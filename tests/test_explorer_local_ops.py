@@ -19,6 +19,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -48,6 +49,76 @@ class _Base(unittest.TestCase):
             self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             self.app.processEvents()
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class TestExplorerDragMove(_Base):
+    def test_drop_and_undo_file_and_folder_as_one_batch(self):
+        from PyQt6.QtCore import Qt, QMimeData, QUrl, QPointF
+        from PyQt6.QtGui import QDropEvent, QKeyEvent, QKeySequence
+        from PyQt6.QtTest import QTest
+
+        root = Path(self.tmp)
+        src = root / 'notes.txt'
+        src.write_text('new')
+        folder = root / 'subdir'
+        folder.mkdir()
+        child = folder / 'data'
+        child.write_text('child')
+        target = root / 'target'
+        target.mkdir()
+        (target / src.name).write_text('old')
+        tree = self.panel.tree_view
+        self.panel.show()
+        idx = self.panel._proxy.mapFromSource(self.panel.model.index(str(target)))
+        for _ in range(100):
+            if tree.visualRect(idx).isValid():
+                break
+            QTest.qWait(10)
+        pos = tree.visualRect(idx).center()
+        self.assertEqual(tree.indexAt(pos), idx)
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(p)) for p in (src, folder, child)])
+        class InternalDrop(QDropEvent):
+            def source(self):
+                return tree
+        event = InternalDrop(QPointF(pos), Qt.DropAction.MoveAction | Qt.DropAction.CopyAction,
+                             mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        with mock.patch.object(QMessageBox, 'warning') as warning:
+            tree.dropEvent(event)
+            self.assertEqual(event.dropAction(), Qt.DropAction.MoveAction)
+            self.assertFalse(src.exists())
+            self.assertFalse(folder.exists())
+            self.assertEqual((target / 'notes (1).txt').read_text(), 'new')
+            self.assertEqual((target / 'subdir/data').read_text(), 'child')
+            combo = QKeySequence(QKeySequence.StandardKey.Undo)[0]
+            QApplication.sendEvent(tree, QKeyEvent(
+                QEvent.Type.KeyPress, combo.key(), combo.keyboardModifiers()))
+            self.assertEqual(src.read_text(), 'new')
+            self.assertEqual(child.read_text(), 'child')
+            self.assertEqual([p.name for p in target.iterdir()], ['notes.txt'])
+            self.assertEqual((target / src.name).read_text(), 'old')
+            warning.assert_not_called()
+
+    def test_undo_conflict_can_retry_and_recursive_drop_is_rejected(self):
+        root = Path(self.tmp)
+        src = root / 'folder'
+        child = src / 'child'
+        child.mkdir(parents=True)
+        target = root / 'target'
+        target.mkdir()
+        with mock.patch.object(QMessageBox, 'warning') as warning:
+            self.panel._handle_drop_move([str(src)], str(child))
+            self.assertFalse(self.panel._move_history)
+            self.panel._handle_drop_move([str(src)], str(target))
+            src.write_text('occupied')
+            self.panel._undo_drop_move()
+            self.assertEqual(src.read_text(), 'occupied')
+            self.assertTrue((target / 'folder/child').is_dir())
+            src.unlink()
+            self.panel._undo_drop_move()
+            self.assertTrue(child.is_dir())
+            self.assertFalse(self.panel._move_history)
+            self.assertEqual(warning.call_count, 2)
 
 
 class TestCopyOffThreadAndSymlinks(_Base):

@@ -10,6 +10,7 @@ import subprocess
 import shutil
 import shlex
 import threading
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
@@ -30,10 +31,10 @@ from PyQt6.QtWidgets import (
     QToolButton,
 )
 from PyQt6.QtCore import (
-    Qt, QDir, QModelIndex, QPersistentModelIndex, pyqtSignal, QTimer, QEvent, QSize, QFileInfo, QSortFilterProxyModel,
+    Qt, QDir, QFile, QModelIndex, QPersistentModelIndex, pyqtSignal, QTimer, QEvent, QSize, QFileInfo, QSortFilterProxyModel,
 )
 from PyQt6.QtGui import (
-    QFileSystemModel, QDesktopServices, QCursor,
+    QFileSystemModel, QDrag, QDesktopServices, QCursor,
     QShortcut, QKeySequence, QColor, QBrush,
     QIcon, QPixmap, QPainter, QPen,
 )
@@ -54,6 +55,8 @@ class _LocalDropTreeView(QTreeView):
         self._indent_guide_color = None   # 由 _update_style 按主题设定
         self.setAcceptDrops(True)
         self.setDragEnabled(True)
+        self.setAutoExpandDelay(700)
+        self.setDragDropOverwriteMode(True)
         self.setDropIndicatorShown(True)
         self.setDragDropMode(QTreeView.DragDropMode.DragDrop)
 
@@ -106,19 +109,50 @@ class _LocalDropTreeView(QTreeView):
         indent = self.indentation()
         return [left + indent * level + indent // 2 for level in range(depth)]
 
+    def startDrag(self, supported_actions):
+        indexes = self.selectionModel().selectedRows()
+        if not indexes:
+            return
+        # Our drop handler owns the move. QAbstractItemView.startDrag can also
+        # remove source rows after MoveAction, even for skipped items.
+        drag = QDrag(self)
+        drag.setMimeData(self.model().mimeData(indexes))
+        rect = self.visualRect(indexes[0]).intersected(self.viewport().rect())
+        if not rect.isEmpty():
+            drag.setPixmap(self.viewport().grab(rect))
+        drag.exec(supported_actions, Qt.DropAction.CopyAction)
+
+    def _drop_action(self, event):
+        return Qt.DropAction.MoveAction if event.source() is self else Qt.DropAction.CopyAction
+
+    def _accept_url_drag(self, event):
+        action = self._drop_action(event)
+        if not event.possibleActions() & action:
+            event.ignore()
+            return
+        event.setDropAction(action)
+        event.accept()
+
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
-            event.acceptProposedAction()
+            self._accept_url_drag(event)
         else:
             super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event):
+        super().dragMoveEvent(event)
         if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-        else:
-            super().dragMoveEvent(event)
+            idx = self.indexAt(event.position().toPoint())
+            if event.source() is self and idx.isValid() and not os.path.isdir(self.model().filePath(idx)):
+                event.ignore()
+                return
+            self._accept_url_drag(event)
 
     def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Undo) and self._panel._move_history:
+            self._panel._undo_drop_move()
+            event.accept()
+            return
         key = event.key()
         mods = event.modifiers()
 
@@ -241,11 +275,19 @@ class _LocalDropTreeView(QTreeView):
                 if os.path.isdir(path):
                     target_dir = path
                 else:
+                    if event.source() is self:
+                        event.ignore()
+                        return
                     target_dir = os.path.dirname(path)
         if not target_dir:
             target_dir = self._panel._current_path or os.path.expanduser("~")
-        event.acceptProposedAction()
-        self._panel._handle_drop_copy(local_paths, target_dir)
+        self._accept_url_drag(event)
+        if not event.isAccepted():
+            return
+        if event.source() is self:
+            self._panel._handle_drop_move(local_paths, target_dir)
+        else:
+            self._panel._handle_drop_copy(local_paths, target_dir)
 
 
 class _RenameNameOnlyDelegate(QStyledItemDelegate):
@@ -593,6 +635,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def __init__(self, theme: dict = None, parent=None):
         super().__init__(parent)
+        self._move_history = deque(maxlen=100)
         self.theme = theme or {}
         self._current_path = os.path.expanduser("~")
         self._editing_file = None  # 当前正在编辑的文件路径
@@ -1182,6 +1225,63 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QScrollBar::handle:vertical:hover {{ background-color: {text_dim}; }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
         """)
+
+    @staticmethod
+    def _rename_entry(src, dst):
+        # QFile.rename refuses an occupied destination. Keep moves on one
+        # volume so undo can identify the same directory entry after renaming.
+        stat = os.lstat(src)
+        if stat.st_dev != os.stat(os.path.dirname(dst)).st_dev:
+            raise OSError(t("explorer.move_volume"))
+        entry = QFile(src)
+        if os.path.lexists(dst):
+            raise FileExistsError(dst)
+        if not entry.rename(dst):
+            raise OSError(entry.errorString())
+        return stat
+
+    def _handle_drop_move(self, paths, target):
+        sources = set(map(os.path.abspath, paths))
+        target = Path(target).resolve()
+        moved, errors = [], []
+        for src in dict.fromkeys(map(os.path.abspath, paths)):
+            path = Path(src)
+            if any(str(parent) in sources for parent in path.parents):
+                continue  # A selected folder already includes its children.
+            if path.parent.resolve() == target:
+                continue
+            try:
+                if not path.is_symlink() and path.is_dir() and target.is_relative_to(path.resolve()):
+                    raise OSError(t("explorer.move_inside"))
+                name = explorer_clipboard.next_free_name(
+                    path.name, lambda name: os.path.lexists(target / name))
+                dst = str(target / name)
+                stat = self._rename_entry(src, dst)
+                moved.append((src, dst, stat))
+                self.file_renamed.emit(src, dst)
+            except OSError as exc:
+                errors.append(f"{src}: {exc}")
+        if moved:
+            self._move_history.append(moved)
+        if errors:
+            QMessageBox.warning(self, t("explorer.error"), "\n".join(errors))
+
+    def _undo_drop_move(self):
+        remaining, errors = [], []
+        for src, dst, original in reversed(self._move_history.pop()):
+            try:
+                current = os.lstat(dst)
+                if (not os.path.samestat(current, original) or
+                        getattr(original, "st_birthtime", None) != getattr(current, "st_birthtime", None)):
+                    raise OSError(t("explorer.move_replaced"))
+                self._rename_entry(dst, src)
+                self.file_renamed.emit(dst, src)
+            except OSError as exc:
+                remaining.append((src, dst, original))
+                errors.append(f"{dst}: {exc}")
+        if remaining:
+            self._move_history.append(list(reversed(remaining)))
+            QMessageBox.warning(self, t("explorer.error"), "\n".join(errors))
 
     def _handle_drop_copy(self, src_paths: list, target_dir: str):
         """把从其他面板/Finder 拖入的文件复制到 target_dir。
