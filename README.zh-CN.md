@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.88 更新说明](docs/releases/v1.35.88.md) — 可将验证成功的 SSH 密码保存到 macOS 钥匙串，本地和远程文件列表的字号由 GUI Font 控制。
+[v1.35.89 更新说明](docs/releases/v1.35.89.md) — 文件管理器支持拖动文件和文件夹并撤销移动，窗口导航支持悬停查看显示不全的标题。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 

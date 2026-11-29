@@ -21,7 +21,6 @@ from PyQt6.QtWidgets import (
     QStyleOptionViewItem, QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget,
 )
 
-import main_window  # 延迟引用 MainWindow，打破 import 环（仅方法内访问 .MainWindow）
 import app_config
 from git_widget import _make_git_tool_icon
 from i18n import t
@@ -1660,3 +1659,7 @@ class WindowNavigatorPanel(QWidget):
                 self.window_list.blockSignals(False)
                 self._update_all_item_colors()
                 break
+
+
+# main_window re-exports WindowNavigatorPanel, so define it before importing either way.
+import main_window

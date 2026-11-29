@@ -1270,10 +1270,15 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         remaining, errors = [], []
         for src, dst, original in reversed(self._move_history.pop()):
             try:
-                current = os.lstat(dst)
+                try:
+                    current = os.lstat(dst)
+                except FileNotFoundError as exc:
+                    errors.append(f"{dst}: {exc}")
+                    continue
                 if (not os.path.samestat(current, original) or
                         getattr(original, "st_birthtime", None) != getattr(current, "st_birthtime", None)):
-                    raise OSError(t("explorer.move_replaced"))
+                    errors.append(f"{dst}: {t('explorer.move_replaced')}")
+                    continue
                 self._rename_entry(dst, src)
                 self.file_renamed.emit(dst, src)
             except OSError as exc:
@@ -1281,6 +1286,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 errors.append(f"{dst}: {exc}")
         if remaining:
             self._move_history.append(list(reversed(remaining)))
+        if errors:
             QMessageBox.warning(self, t("explorer.error"), "\n".join(errors))
 
     def _handle_drop_copy(self, src_paths: list, target_dir: str):
@@ -1298,7 +1304,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         sticky_decision = None
 
         def local_name_exists(name: str) -> bool:
-            return os.path.exists(os.path.join(target_dir, name))
+            return os.path.lexists(os.path.join(target_dir, name))
 
         for src in src_paths:
             try:
@@ -1307,11 +1313,14 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     continue
                 name = os.path.basename(src.rstrip(os.sep)) or os.path.basename(src)
                 dst = os.path.join(target_dir, name)
-                if os.path.abspath(src) == os.path.abspath(dst):
+                if os.path.samefile(os.path.dirname(src), target_dir):
                     skipped += 1
                     continue
+                if (os.path.isdir(src) and not os.path.islink(src)
+                        and Path(target_dir).resolve().is_relative_to(Path(src).resolve())):
+                    raise OSError(t("explorer.move_inside"))
                 overwrite = False
-                if os.path.exists(dst):
+                if os.path.lexists(dst):
                     decision = self._resolve_paste_conflict(name, sticky_decision)
                     if decision is None:
                         break            # 取消：剩余条目一律不复制
@@ -1322,6 +1331,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                         skipped += 1
                         continue
                     if action == "overwrite":
+                        if (not os.path.islink(dst) and os.path.isdir(dst)
+                                and Path(src).parent.resolve().is_relative_to(Path(dst).resolve())):
+                            raise OSError(t("explorer.copy_ancestor"))
                         overwrite = True
                     else:  # keep both → (N) 尾缀另存
                         name = explorer_clipboard.next_free_name(name, local_name_exists)

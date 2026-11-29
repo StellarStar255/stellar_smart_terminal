@@ -69,9 +69,9 @@ class TestExplorerDragMove(_Base):
         (target / src.name).write_text('old')
         tree = self.panel.tree_view
         self.panel.show()
-        idx = self.panel._proxy.mapFromSource(self.panel.model.index(str(target)))
         for _ in range(100):
-            if tree.visualRect(idx).isValid():
+            idx = self.panel._proxy.mapFromSource(self.panel.model.index(str(target)))
+            if idx.isValid() and tree.visualRect(idx).isValid():
                 break
             QTest.qWait(10)
         pos = tree.visualRect(idx).center()
@@ -98,6 +98,39 @@ class TestExplorerDragMove(_Base):
             self.assertEqual([p.name for p in target.iterdir()], ['notes.txt'])
             self.assertEqual((target / src.name).read_text(), 'old')
             warning.assert_not_called()
+
+    def test_deleted_or_replaced_item_does_not_block_earlier_undo(self):
+        root = Path(self.tmp)
+        target = root / 'target'
+        target.mkdir()
+        with mock.patch.object(QMessageBox, 'warning') as warning:
+            for name in ['first', 'replaced', 'deleted']:
+                src = root / name
+                src.touch()
+                self.panel._handle_drop_move([str(src)], str(target))
+            (target / 'replaced').rename(target / 'aside')
+            (target / 'replaced').write_text('other')
+            (target / 'deleted').unlink()
+            for _ in range(3):
+                self.panel._undo_drop_move()
+            self.assertEqual(warning.call_count, 2)
+            self.assertTrue((root / 'first').exists())
+            self.assertEqual((target / 'replaced').read_text(), 'other')
+            self.assertFalse(self.panel._move_history)
+
+    def test_cross_window_copy_rejects_recursive_and_destructive_destinations(self):
+        root = Path(self.tmp)
+        src = root / 'folder' / 'folder'
+        src.mkdir(parents=True)
+        original = src / 'data'
+        original.write_text('original')
+        with mock.patch.object(QMessageBox, 'warning') as warning, mock.patch.object(
+                self.panel, '_resolve_paste_conflict', return_value=('overwrite', False)):
+            self.panel._handle_drop_copy([str(src.parent)], str(src))
+            self.panel._handle_drop_copy([str(src)], str(root))
+            self.assertEqual(warning.call_count, 2)
+            self.assertEqual(original.read_text(), 'original')
+            self.assertEqual(list(src.iterdir()), [original])
 
     def test_undo_conflict_can_retry_and_recursive_drop_is_rejected(self):
         root = Path(self.tmp)
