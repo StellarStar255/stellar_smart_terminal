@@ -7,6 +7,7 @@
 """
 import math
 import os
+from html import escape
 import re
 import time
 import weakref
@@ -17,7 +18,7 @@ from PyQt6.QtGui import QBrush, QColor, QCursor, QPainter, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
-    QStyleOptionViewItem, QStyledItemDelegate, QVBoxLayout, QWidget,
+    QStyleOptionViewItem, QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget,
 )
 
 import main_window  # 延迟引用 MainWindow，打破 import 环（仅方法内访问 .MainWindow）
@@ -36,6 +37,7 @@ logger = get_logger(__name__)
 NAV_ATTENTION_ROLE = Qt.ItemDataRole.UserRole + 1
 NAV_OUTPUT_ROLE = Qt.ItemDataRole.UserRole + 2
 _NAV_PULSE_ROLE = Qt.ItemDataRole.UserRole + 3
+_NAV_CLIPPED_TOOLTIP_ROLE = Qt.ItemDataRole.UserRole + 4
 _PULSE_EPOCH = time.monotonic()
 
 
@@ -275,6 +277,25 @@ class NavListWidget(QListWidget):
 
 class NoHighlightDelegate(QStyledItemDelegate):
     """自定义 delegate，禁用默认的选中高亮，使用 item 的背景色"""
+
+    def helpEvent(self, event, view, option, index):
+        tooltip = index.data(_NAV_CLIPPED_TOOLTIP_ROLE)
+        if event.type() == QEvent.Type.ToolTip and tooltip:
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            style = view.style()
+            rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, view)
+            margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, opt, view) + 1
+            rect.adjust(margin, 0, -margin, 0)
+            visible = view.viewport().rect()
+            if index.data(NAV_ATTENTION_ROLE) or _shows_output_marker(index, view.viewed_window_id):
+                visible.setRight(min(visible.right(), opt.rect.right()) - 22)
+            if (rect.left() < visible.left() or
+                    rect.left() + opt.fontMetrics.horizontalAdvance(opt.text) - 1 >
+                    min(rect.right(), visible.right())):
+                QToolTip.showText(event.globalPos(), tooltip, view.viewport(), opt.rect)
+                return True
+        return super().helpEvent(event, view, option, index)
 
     def paint(self, painter, option, index):
         # 先绘制 item 的背景色
@@ -1106,6 +1127,9 @@ class WindowNavigatorPanel(QWidget):
                 display_title = f"{idx}. {display_title}"
                 color = self._item_text_color(window.get_window_color())
                 item = QListWidgetItem(display_title)
+                details = [alias, title, window._window_cwd] if alias else [title or display_title]
+                item.setData(_NAV_CLIPPED_TOOLTIP_ROLE, "<qt>" + "<br>".join(
+                    escape(line) for line in dict.fromkeys(details) if line) + "</qt>")
                 if alias:
                     item.setToolTip(window._window_cwd)
                 wid = id(window)
