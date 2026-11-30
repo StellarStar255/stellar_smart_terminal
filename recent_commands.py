@@ -1,4 +1,4 @@
-"""Remember local quick-command presets by project, in most-recent-first order."""
+"""Remember local quick-command presets by project, ranked by usage count."""
 import hashlib
 import json
 import os
@@ -15,6 +15,16 @@ def _preset_key(name, commands):
     return hashlib.sha256(payload).hexdigest()
 
 
+def _usage_counts(history):
+    if isinstance(history, list):
+        # Older versions stored each used preset once, without a count.
+        return {key: 1 for key in history if isinstance(key, str)}
+    if isinstance(history, dict):
+        return {key: count for key, count in history.items()
+                if type(count) is int and count > 0}
+    return {}
+
+
 def remember_local_command(directory, name, commands):
     directory = _directory_key(directory)
     key = _preset_key(name, commands)
@@ -23,9 +33,9 @@ def remember_local_command(directory, name, commands):
         by_directory = config.get('recent_local_commands')
         if not isinstance(by_directory, dict):
             by_directory = config['recent_local_commands'] = {}
-        previous = by_directory.get(directory, [])
-        keys = previous if isinstance(previous, list) else []
-        by_directory[directory] = [key] + [item for item in keys if item != key][:19]
+        counts = _usage_counts(by_directory.get(directory))
+        counts[key] = counts.get(key, 0) + 1
+        by_directory[directory] = counts
 
     update_config_with(update, description='recent local quick command')
 
@@ -34,9 +44,9 @@ def recent_local_presets(directory, presets):
     by_directory = read_config().get('recent_local_commands')
     if not isinstance(by_directory, dict):
         return []
-    keys = by_directory.get(_directory_key(directory))
-    if not isinstance(keys, list):
-        return []
+    counts = _usage_counts(by_directory.get(_directory_key(directory)))
     current = {_preset_key(p.get('name'), p['commands']): p for p in presets
                if isinstance(p, dict) and isinstance(p.get('commands'), list)}
-    return [current[key] for key in keys if isinstance(key, str) and key in current]
+    # Stable sorting keeps equally used commands in local preset order.
+    ranked = sorted((key for key in current if key in counts), key=counts.__getitem__, reverse=True)
+    return [current[key] for key in ranked[:20]]

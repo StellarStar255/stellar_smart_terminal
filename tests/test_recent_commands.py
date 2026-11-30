@@ -18,7 +18,7 @@ class RecentLocalCommandTests(unittest.TestCase):
     def test_recent_order_and_limit_survive_a_fresh_process(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STELLAR_DATA_DIR=folder):
             presets = [{'name': str(i), 'commands': ['echo ' + str(i)]} for i in range(23)]
-            for preset in [*presets, presets[5]]:
+            for preset in [presets[22], *presets, presets[5], presets[22], presets[21]]:
                 remember_local_command(folder, preset['name'], preset['commands'])
             code = (
                 "import json, sys; from recent_commands import recent_local_presets; "
@@ -27,8 +27,21 @@ class RecentLocalCommandTests(unittest.TestCase):
             output = subprocess.check_output(
                 [sys.executable, '-c', code, folder], input=json.dumps(presets), text=True,
                 cwd=Path(__file__).resolve().parents[1])
-            expected = [5] + [i for i in range(22, 2, -1) if i != 5]
+            expected = [22, 5, 21] + [i for i in range(18) if i != 5]
             self.assertEqual(json.loads(output), [str(i) for i in expected])
+
+    def test_old_history_starts_each_used_preset_at_one(self):
+        from app_config import update_config_with
+        from recent_commands import _preset_key
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STELLAR_DATA_DIR=folder):
+            a, b = [{'name': name, 'commands': [name]} for name in ('A', 'B')]
+            keys = [_preset_key(p['name'], p['commands']) for p in (b, a)]
+            history = {os.path.normcase(os.path.realpath(folder)): keys}
+            update_config_with(lambda config: config.update(recent_local_commands=history))
+            self.assertEqual(recent_local_presets(folder, [a, b]), [a, b])
+            remember_local_command(folder, b['name'], b['commands'])
+            self.assertEqual(recent_local_presets(folder, [a, b]), [b, a])
 
     def test_only_delivered_local_presets_in_current_directory(self):
         app = QApplication.instance() or QApplication([])
@@ -58,8 +71,10 @@ class RecentLocalCommandTests(unittest.TestCase):
                     run(a, directory)
                     run(b, directory)
                     terminal._populate_recent_commands(menu)
-                    self.assertEqual([item.text() for item in menu.actions()], ['B', 'A'])
+                    self.assertEqual([item.text() for item in menu.actions()], ['A', 'B'])
                     menu.actions()[1].trigger()
+                    self.assertEqual(recent_local_presets(directory, [a, b]), [b, a])
+                    run(a, directory)
                     self.assertEqual(recent_local_presets(directory, [a, b]), [a, b])
                     window._window_cwd = os.path.join(directory, 'other')
                     terminal._populate_recent_commands(menu)
