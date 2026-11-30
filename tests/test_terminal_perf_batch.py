@@ -280,7 +280,13 @@ class TestIdleRendering(_Base):
             producer.join(2)
             self.assertFalse(producer.is_alive())
             self.app.processEvents()
-            QTest.qWait(220)
+            # A busy event loop can coalesce timer ticks. Wait for the output
+            # to drain and both timers to stop before inspecting the idle frame.
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and (
+                not recorded or w.refresh_timer.isActive() or w._output_buffer_timer.isActive()
+            ):
+                QTest.qWait(10)
             self.assertEqual(recorded, ['background text'])
             self.assertFalse(w.refresh_timer.isActive())
             self.assertFalse(w._output_buffer_timer.isActive())
