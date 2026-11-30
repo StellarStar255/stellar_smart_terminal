@@ -10,7 +10,7 @@ import sys
 import unittest
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -123,7 +123,7 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
             palette.line_edit.setText('project_two')
             self.assertEqual(palette.list_widget.count(), 1)
             QTest.keyClick(palette.line_edit, Qt.Key.Key_Return)
-            execute.assert_called_once_with(['tmux attach -t project_two'])
+            execute.assert_called_once_with(['tmux attach -t project_two'], on_delivered=ANY)
             other_execute.assert_not_called()
 
     def test_open_command_menu_rejects_replaced_preset_and_keeps_duplicate_target(self):
@@ -158,7 +158,7 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
             menu = open_results()
             QTest.keyClick(menu.search_box, Qt.Key.Key_Down)
             QTest.keyClick(menu.search_box, Qt.Key.Key_Return)
-            execute.assert_called_once_with(['echo second'])
+            execute.assert_called_once_with(['echo second'], on_delivered=ANY)
             execute.reset_mock()
             menu = open_results()
             window.local_presets = [{'name': 'duplicate', 'commands': ['echo replacement']}]

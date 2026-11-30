@@ -1127,6 +1127,8 @@ TRANSLATIONS = {
     "ctx.quick_commands": {"zh": "快速命令", "en": "Quick Commands", "fr": "Commandes rapides"},
     "ctx.add_command": {"zh": "添加命令...", "en": "Add Command...", "fr": "Ajouter une commande…"},
     "ctx.manage_presets": {"zh": "管理预设...", "en": "Manage Presets...", "fr": "Gérer les préréglages…"},
+    "ctx.recent_commands": {"zh": "最近使用的本地命令", "en": "Recent Local Commands", "fr": "Commandes locales récentes"},
+    "ctx.no_recent_commands": {"zh": "此目录还没有用过的本地快速命令", "en": "No local quick commands used in this directory yet", "fr": "Aucune commande rapide locale utilisée dans ce dossier"},
     "ctx.local_quick_commands": {"zh": "本地快速命令", "en": "Local Quick Commands", "fr": "Commandes rapides locales"},
     "ctx.no_local_commands": {"zh": "(无本地命令)", "en": "(No local commands)", "fr": "(Aucune commande locale)"},
     "ctx.manage_local_presets": {"zh": "管理本地预设...", "en": "Manage Local Presets...", "fr": "Gérer les préréglages locaux…"},

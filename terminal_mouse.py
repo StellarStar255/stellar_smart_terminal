@@ -26,16 +26,52 @@ import time
 from collections import Counter
 from difflib import SequenceMatcher
 
-from PyQt6.QtCore import QPoint, QUrl, Qt
+from PyQt6.QtCore import QPoint, QTimer, QUrl, Qt
 from PyQt6.QtGui import (
-    QAction, QActionGroup, QColor, QPainter, QDesktopServices, QDragEnterEvent, QDropEvent, QKeySequence, QMouseEvent
+    QAction, QActionGroup, QColor, QCursor, QPainter, QDesktopServices, QDragEnterEvent, QDropEvent, QKeySequence, QMouseEvent
 )
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QListWidget, QListWidgetItem, QMenu, QPushButton, QStyle, QTabWidget, QWidgetAction,
 )
 from command_palette import Command, CommandSearchEdit, matching_commands
+from recent_commands import recent_local_presets
 from dialogs import confirm_preset_run
 from i18n import t
+
+
+class _TerminalContextMenu(QMenu):
+    """Keep cascading menus responsive while a child popup owns mouse events."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._hover_timer = QTimer(self, interval=80)
+        self._hover_timer.timeout.connect(self._follow_pointer)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._last_pointer = QCursor.pos()
+        self._hover_timer.start()
+
+    def hideEvent(self, event):
+        self._hover_timer.stop()
+        super().hideEvent(event)
+
+    def _follow_pointer(self):
+        pointer = QCursor.pos()
+        if pointer == self._last_pointer:
+            return
+        self._last_pointer = pointer
+        point = self.mapFromGlobal(pointer)
+        if not self.rect().contains(point):
+            return
+        popup = QApplication.activePopupWidget()
+        if popup is not self:
+            if not isinstance(popup, QMenu) or popup.parentWidget() is not self:
+                return
+            if popup.frameGeometry().contains(pointer):
+                return
+        action = self.actionAt(point)
+        if action is not None and action.isEnabled() and not action.isSeparator():
+            self.setActiveAction(action)
 
 
 class _QuickCommandList(QListWidget):
@@ -176,7 +212,7 @@ class TerminalMenuMixin:
     def _show_terminal_menu(self, popup_pos, terminal):
         window = self.window()
         # 使用窗口作为父对象，确保菜单与正确的顶级窗口关联
-        menu = QMenu(window if window else self)
+        menu = _TerminalContextMenu(window if window else self)
         menu.setToolTipsVisible(True)
         menu.setStyleSheet("""
             QMenu {
@@ -257,6 +293,10 @@ class TerminalMenuMixin:
             self._populate_local_commands_menu,
             window._add_new_local_preset if empty else self.add_local_command_requested,
             window._manage_local_presets if empty else self.manage_local_presets_requested, "ctx.manage_local_presets")
+        if not empty:
+            recent = menu.addMenu(t("ctx.recent_commands"))
+            recent.setToolTipsVisible(True)
+            recent.aboutToShow.connect(lambda: self._populate_recent_commands(recent))
         menu.addSeparator()
         action("ctx.open_current_dir", (lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(window._window_cwd)))
                if empty else self._open_current_directory)
@@ -280,6 +320,23 @@ class TerminalMenuMixin:
             action("ctx.move_split_up", self.move_split_up_requested.emit)
         menu.exec(popup_pos)
         menu.deleteLater()
+
+    def _populate_recent_commands(self, menu):
+        menu.clear()
+        owner = getattr(self, '_owner_window', None)
+        if owner is not None:
+            cwd = owner._window_cwd
+            current = owner._quick_command_target_guard(self)
+            for preset in recent_local_presets(cwd, owner.local_presets):
+                entry = owner._quick_command_entry(self, preset, cwd, menu.title(), current)
+                if entry is None:
+                    continue
+                label = menu.fontMetrics().elidedText(entry.title, Qt.TextElideMode.ElideMiddle, 440)
+                action = menu.addAction(label.replace("&", "&&"))
+                action.setToolTip(entry.search_text)
+                action.triggered.connect(lambda checked=False, cmd=entry: cmd.run())
+        if not menu.actions():
+            menu.addAction(t("ctx.no_recent_commands")).setEnabled(False)
 
     def _add_quick_command_menu(self, parent, popup_pos, title, populate,
                                 add_requested, manage_requested, manage_title):

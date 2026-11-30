@@ -1348,6 +1348,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _quick_command_entry(self, terminal, preset, cwd, group, target_is_current):
         from command_palette import Command
+        from recent_commands import remember_local_command
 
         commands = preset.get("commands")
         if (not isinstance(commands, list) or not commands
@@ -1372,12 +1373,16 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 return
             if not confirm_preset_run(self, preset, displayed) or not is_current():
                 return
-            if terminal is None:
+            target = terminal
+            if target is None:
                 self._new_terminal()
-                self.terminal._execute_commands(displayed)
-                return
-            terminal.setFocus()
-            terminal._execute_commands(displayed)
+                target = self.terminal
+            target.setFocus()
+            if cwd is None:
+                target._execute_commands(displayed)
+            else:
+                name = preset.get("name")
+                target._execute_commands(displayed, on_delivered=lambda: remember_local_command(cwd, name, displayed))
 
         return Command(title=title, run=run, group=group, search_text="\n".join(displayed),
                        insert=(lambda: self._insert_palette_preset(terminal, displayed, is_current)) if terminal else None,

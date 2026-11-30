@@ -262,18 +262,20 @@ class TestCloseLastTab(_WindowCase):
     @unittest.skipIf(os.name == "nt", "Requires a POSIX shell")
     def test_retry_runs_selected_quick_commands_but_discards_typed_input(self):
         term = self.win.terminal
+        delivered = []
         with tempfile.TemporaryDirectory() as cwd:
             term.set_working_dir(cwd)
             shell = Path(cwd, "missing-shell")
             with mock.patch.object(term, "_get_default_shell", return_value=str(shell)):
-                term._execute_commands(["echo first >> steps"])
-                term._execute_commands(["echo second >> steps"])
+                term._execute_commands(["echo first >> steps"], lambda: delivered.append("first"))
+                term._execute_commands(["echo second >> steps"], lambda: delivered.append("second"))
                 term.send_text("touch stale-input\r")
                 self._wait_for_start_result(term)
                 self.assertTrue(term._failed_process_start)
                 QTest.keyClick(term, Qt.Key.Key_Return)
                 self._wait_for_start_result(term)
                 self.assertTrue(term._failed_process_start)
+                self.assertEqual(delivered, [])
                 shell.symlink_to("/bin/sh")
                 QTest.keyClick(term, Qt.Key.Key_Return)
                 self._wait_for_start_result(term)
@@ -285,6 +287,7 @@ class TestCloseLastTab(_WindowCase):
                         break
                 self.assertEqual(marker.read_text().splitlines(), ["first", "second", "done"])
                 self.assertFalse(Path(cwd, "stale-input").exists())
+                self.assertEqual(delivered, ["first", "second"])
 
     @unittest.skipIf(os.name == "nt", "Requires a POSIX shell")
     def test_stop_and_replacement_discard_pending_keys_and_commands(self):
@@ -401,7 +404,7 @@ class TestCloseLastTab(_WindowCase):
             entries[0].run()
             entries[0].run()  # A stale menu must never launch a second shell.
             start.assert_called_once_with([get_terminal_shell()], cwd=win._window_cwd)
-            execute.assert_called_once_with(['echo probe'])
+            execute.assert_called_once_with(['echo probe'], on_delivered=mock.ANY)
         self.assertEqual(tabs.count(), 1)
 
     def test_close_window_only_after_tabs_are_closed(self):

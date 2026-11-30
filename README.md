@@ -10,7 +10,7 @@ A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.90 release notes](docs/releases/v1.35.90.md) — Compact Window Navigator entries use the working folder name. Hover over a clipped entry to read the full folder name.
+[v1.35.91 release notes](docs/releases/v1.35.91.md) — Re-run recently used local quick commands for the current project. Hover to switch between terminal command submenus.
 
 <img src="assets/smart_terminal.png" width="300" />
 

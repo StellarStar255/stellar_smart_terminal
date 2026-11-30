@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.90 更新说明](docs/releases/v1.35.90.md) — 窗口导航简洁模式显示工作目录的末级名称，名称显示不全时可悬停查看。
+[v1.35.91 更新说明](docs/releases/v1.35.91.md) — 在当前项目中重新运行最近用过的本地快速命令，鼠标悬停即可切换命令子菜单。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 

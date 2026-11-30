@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PyQt6.QtCore import QEvent, QPoint, Qt
-from PyQt6.QtGui import QAction, QContextMenuEvent, QInputMethodEvent
+from PyQt6.QtGui import QAction, QContextMenuEvent, QCursor, QInputMethodEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu
 from terminal_mouse import _QuickCommandMenu
@@ -26,6 +26,63 @@ class TestLocalQuickShell(unittest.TestCase):
     def tearDown(self):
         self.w.cleanup()
         self.w.deleteLater()
+
+    def test_pointer_alone_switches_context_submenus_and_closes_on_plain_action(self):
+        from i18n import t
+
+        self.w.quick_commands_provider = self.w.local_quick_commands_provider = (
+            lambda: [{'name': 'Probe', 'commands': ['echo probe']}])
+        self.w.resize(600, 400)
+        self.w.show()
+        self.w.activateWindow()
+        QTest.qWait(150)
+        pointer = Mock()
+        pointer.pos.return_value = QCursor.pos()
+
+        bounds = self.w.windowHandle().screen().availableGeometry()
+
+        def browse(menu, pos):
+            menu.popup(pos)
+            QTest.qWait(100)
+            actions = {a.text(): a for a in menu.actions()}
+            children = [actions[t(key)].menu() for key in (
+                'ctx.quick_commands', 'ctx.local_quick_commands', 'ctx.recent_commands')]
+            try:
+                for child in [*children, children[1]]:
+                    point = menu.actionGeometry(child.menuAction()).center()
+                    pointer.pos.return_value = menu.mapToGlobal(point)
+                    QTest.mouseMove(menu.windowHandle(), point - QPoint(12, 0))
+                    QTest.mouseMove(menu.windowHandle(), point)
+                    QTest.qWait(400)
+                    self.assertEqual([c.title() for c in children if c.isVisible()], [child.title()],
+                                     child.title())
+                    self.assertEqual(child.x() > menu.x(), pos.x() == bounds.left() + 8)
+                    pointer.pos.return_value = child.mapToGlobal(child.rect().center())
+                    QTest.qWait(150)
+                    self.assertTrue(child.isVisible())
+                QTest.keyClick(child, Qt.Key.Key_Escape)
+                QTest.qWait(120)
+                self.assertTrue(menu.isVisible())
+                self.assertFalse(child.isVisible())
+                QTest.keyClick(menu, Qt.Key.Key_Down)
+                QTest.keyClick(menu, Qt.Key.Key_Right)
+                QTest.qWait(150)
+                self.assertTrue(children[2].isVisible())
+                point = menu.actionGeometry(actions[t('ctx.open_current_dir')]).center()
+                pointer.pos.return_value = menu.mapToGlobal(point)
+                QTest.mouseMove(menu.windowHandle(), point)
+                QTest.qWait(400)
+                self.assertFalse(any(c.isVisible() for c in children))
+                self.w._execute_commands.assert_not_called()
+            finally:
+                menu.close()
+
+        # QTest supplies synthetic mouse events. Feed the same coordinates to
+        # the polling fallback regardless of the desktop user's physical mouse.
+        with patch.object(QMenu, 'exec', browse), patch('terminal_mouse.QCursor', pointer):
+            for x in (bounds.left() + 8, bounds.right() - 8):
+                with self.subTest(x=x):
+                    self.w._show_terminal_menu(QPoint(x, bounds.top() + 40), self.w)
 
     def test_platform_shells(self):
         from dialogs import get_terminal_shell

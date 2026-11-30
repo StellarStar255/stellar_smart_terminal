@@ -1372,7 +1372,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         """设置工作目录（用于自动启动终端时）"""
         self._working_dir = path
 
-    def start_process(self, command: List[str], cwd: Optional[str] = None, preset_commands=(), quick_commands=()):
+    def start_process(self, command: List[str], cwd: Optional[str] = None, preset_commands=(), quick_commands=(), quick_batches=()):
         """启动子进程
 
         Args:
@@ -1396,6 +1396,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._pending_process_start = request
         if quick_commands:
             self._queue_startup_commands(quick_commands)
+        for batch, callback in quick_batches:
+            self._queue_startup_commands(batch, callback)
         self.process_start_changed.emit()
         self._try_start_process(request)
 
@@ -1530,7 +1532,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     def _report_start_failure(self, request, reason):
         retry_commands = tuple(self._retryable_quick_commands)
         self.stop_process()
-        self._failed_process_start = (*request, retry_commands)
+        self._failed_process_start = (*request, (), retry_commands)
         detail = "".join(ch if ch.isprintable() else " " for ch in reason)
         message = t("terminal.start_failure_retry", reason=detail)
         with self._screen_lock:
@@ -2947,7 +2949,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
                     return shell
             return 'sh'
 
-    def _execute_commands(self, commands: list):
+    def _execute_commands(self, commands: list, on_delivered=None):
         """执行多个命令（依次执行）"""
         if self._cleaned_up or not commands:
             return
@@ -2960,7 +2962,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             if self._cleaned_up or self._process_start_token is not session or self._backend is not backend:
                 return
             if not was_running:
-                self._start_and_execute(commands)
+                self._start_and_execute(commands, on_delivered)
                 return
             for cmd in commands:
                 if self._backend is not backend or self._process_start_token is not session:
@@ -2969,23 +2971,25 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
                     return
                 if cmd.strip():
                     self.input_recorded.emit(cmd)
+            if on_delivered is not None:
+                on_delivered()
 
         if not self._defer_native_paste_input(deliver):
             deliver()
 
-    def _queue_startup_commands(self, commands):
+    def _queue_startup_commands(self, commands, on_delivered=None):
         batch = tuple(commands)
-        self._retryable_quick_commands.extend(batch)
-        self._startup_input.append(lambda: self._execute_commands(batch))
+        self._retryable_quick_commands.append((batch, on_delivered))
+        self._startup_input.append(lambda: self._execute_commands(batch, on_delivered))
 
-    def _start_and_execute(self, commands: list):
+    def _start_and_execute(self, commands: list, on_delivered=None):
         """启动终端并执行命令"""
         if self._cleaned_up or not commands:
             return
         if self.is_starting():
-            self._queue_startup_commands(commands)
+            self._queue_startup_commands(commands, on_delivered)
         elif self.is_running():
-            self._execute_commands(commands)
+            self._execute_commands(commands, on_delivered)
         else:
             cwd = getattr(self, '_working_dir', None) or str(Path.home())
-            self.start_process([self._get_default_shell()], cwd=cwd, quick_commands=commands)
+            self.start_process([self._get_default_shell()], cwd=cwd, quick_batches=[(commands, on_delivered)])

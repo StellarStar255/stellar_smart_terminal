@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stellar-smart-terminal"
-version = "1.35.90"
+version = "1.35.91"
 description = "A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser"
 readme = "README.md"
 license = { text = "MIT" }
@@ -63,6 +63,7 @@ py-modules = [
     "exporter",
     "file_editor",
     "file_persistence",
+    "recent_commands",
     "remote_file_sync",
     "remote_edit",
     "remote_conflict_dialog",
