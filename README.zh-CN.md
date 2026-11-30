@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.93 更新说明](docs/releases/v1.35.93.md) — 「最近使用的本地命令」可按窗口独立显示或隐藏，即使两个窗口打开同一目录也能分别设置。
+[v1.35.94 更新说明](docs/releases/v1.35.94.md) — 在当前窗口开启后，「最近使用的本地命令」会紧挨在右键菜单的「本地快速命令」上方。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 

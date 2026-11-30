@@ -48,7 +48,7 @@ class TestLocalQuickShell(unittest.TestCase):
             QTest.qWait(100)
             actions = {a.text(): a for a in menu.actions()}
             children = [actions[t(key)].menu() for key in (
-                'ctx.quick_commands', 'ctx.local_quick_commands', 'ctx.recent_commands')]
+                'ctx.quick_commands', 'ctx.recent_commands', 'ctx.local_quick_commands')]
             try:
                 for child in [*children, children[1]]:
                     point = menu.actionGeometry(child.menuAction()).center()
@@ -95,6 +95,10 @@ class TestLocalQuickShell(unittest.TestCase):
                 def inspect(menu, pos):
                     actions = {a.text(): a for a in menu.actions()}
                     self.assertEqual(t('ctx.recent_commands') in actions, expected)
+                    if expected:
+                        order = menu.actions()
+                        local_index = order.index(actions[t('ctx.local_quick_commands')])
+                        self.assertEqual(order.index(actions[t('ctx.recent_commands')]), local_index - 1)
                     local = actions[t('ctx.local_quick_commands')].menu()
                     local.aboutToShow.emit()
                     toggle = next(a for a in local.actions() if a.text() == t('ctx.show_recent_commands'))

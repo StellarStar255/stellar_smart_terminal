@@ -293,11 +293,15 @@ class TerminalMenuMixin:
                     t("palette.quick_commands_global")),
                 window._add_new_preset if empty else self.add_command_requested,
                 window._manage_presets if empty else self.manage_presets_requested, "ctx.manage_presets")
+        show_recent = getattr(window, "_show_recent_local_commands", False)
+        if show_recent:
+            recent = menu.addMenu(t("ctx.recent_commands"))
+            recent.setToolTipsVisible(True)
+            recent.aboutToShow.connect(lambda: self._populate_recent_commands(recent))
         local_menu = self._add_quick_command_menu(menu, popup_pos, "ctx.local_quick_commands",
             self._populate_local_commands_menu,
             window._add_new_local_preset if empty else self.add_local_command_requested,
             window._manage_local_presets if empty else self.manage_local_presets_requested, "ctx.manage_local_presets")
-        show_recent = getattr(window, "_show_recent_local_commands", False)
         toggle = local_menu.addAction(t("ctx.show_recent_commands"))
         toggle.setCheckable(True)
         toggle.setChecked(show_recent)
@@ -308,10 +312,6 @@ class TerminalMenuMixin:
                 checkpoint()
 
         toggle.toggled.connect(set_recent_visible)
-        if show_recent:
-            recent = menu.addMenu(t("ctx.recent_commands"))
-            recent.setToolTipsVisible(True)
-            recent.aboutToShow.connect(lambda: self._populate_recent_commands(recent))
         menu.addSeparator()
         action("ctx.open_current_dir", (lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(window._window_cwd)))
                if empty else self._open_current_directory)
