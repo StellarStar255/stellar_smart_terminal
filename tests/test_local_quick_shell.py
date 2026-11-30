@@ -27,6 +27,7 @@ class TestLocalQuickShell(unittest.TestCase):
     def tearDown(self):
         self.w.cleanup()
         self.w.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def test_pointer_alone_switches_context_submenus_and_closes_on_plain_action(self):
         from i18n import t

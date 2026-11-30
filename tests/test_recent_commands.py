@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
+from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import QApplication, QMenu
 from main_window import MainWindow
 from recent_commands import recent_local_presets, remember_local_command
@@ -84,4 +85,5 @@ class RecentLocalCommandTests(unittest.TestCase):
                 window._force_closing = True
                 window.close()
                 window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 app.processEvents()
