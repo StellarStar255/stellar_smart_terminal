@@ -30,37 +30,6 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         self.assertEqual(window_navigator.WindowNavigatorPanel.__module__,
                          'window_navigator')
 
-    def test_clipped_title_tooltip_tracks_width_and_scroll_position(self):
-        from unittest.mock import patch
-        from PyQt6.QtCore import QEvent
-        from PyQt6.QtGui import QHelpEvent
-        from PyQt6.QtWidgets import QListWidgetItem, QToolTip
-        from window_navigator import NavListWidget, NoHighlightDelegate, _NAV_CLIPPED_TOOLTIP_ROLE
-
-        view = NavListWidget()
-        view.setItemDelegate(NoHighlightDelegate(view))
-        item = QListWidgetItem('1. stellar_central_secretary', view)
-        item.setData(_NAV_CLIPPED_TOOLTIP_ROLE, 'Complete window title')
-        QListWidgetItem('Another much longer row ' * 8, view)
-        view.show()
-        try:
-            for width, scroll_right, clipped in [(95, False, True), (400, False, False),
-                                                 (400, True, True), (95, False, True)]:
-                view.resize(width, 130)
-                self.app.processEvents()
-                bar = view.horizontalScrollBar()
-                bar.setValue(bar.maximum() if scroll_right else 0)
-                pt = view.visualItemRect(item).intersected(view.viewport().rect()).center()
-                event = QHelpEvent(QEvent.Type.ToolTip, pt, view.viewport().mapToGlobal(pt))
-                with patch.object(QToolTip, 'showText') as show:
-                    self.app.sendEvent(view.viewport(), event)
-                    self.assertEqual(show.called, clipped)
-                    if clipped:
-                        self.assertEqual(show.call_args.args[1], 'Complete window title')
-        finally:
-            view.close()
-            view.deleteLater()
-
     def test_navigator_lists_visible_main_windows(self):
         import main_window
         from window_navigator import WindowNavigatorPanel
@@ -75,6 +44,23 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
             nav = WindowNavigatorPanel()
             nav._refresh_window_list()  # 走 isinstance(w, main_window.MainWindow)
+            from PyQt6.QtCore import QEvent, Qt
+            from PyQt6.QtGui import QHelpEvent
+            from PyQt6.QtWidgets import QToolTip
+            nav.show()
+            view = nav.window_list
+            item = next(view.item(i) for i in range(view.count())
+                        if view.item(i).data(Qt.ItemDataRole.UserRole) == id(windows[0]))
+            for width in (95, 600):
+                view.setFixedWidth(width)
+                self.app.processEvents()
+                view.scrollToItem(item)
+                pt = view.visualItemRect(item).intersected(view.viewport().rect()).center()
+                event = QHelpEvent(QEvent.Type.ToolTip, pt, view.viewport().mapToGlobal(pt))
+                self.app.sendEvent(view.viewport(), event)
+                self.assertIn(windows[0]._window_cwd, QToolTip.text())
+                self.assertIn('NAV_T1', QToolTip.text())
+                QToolTip.hideText()
             titles = {nav.window_list.item(i).text()
                       for i in range(nav.window_list.count())}
             # 我们造的两个可见窗口应出现（可能还有别的测试遗留窗口，故用子集断言）

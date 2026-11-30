@@ -18,7 +18,7 @@ from PyQt6.QtGui import QBrush, QColor, QCursor, QPainter, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
-    QStyleOptionViewItem, QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget,
+    QStyleOptionViewItem, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
 import app_config
@@ -36,7 +36,6 @@ logger = get_logger(__name__)
 NAV_ATTENTION_ROLE = Qt.ItemDataRole.UserRole + 1
 NAV_OUTPUT_ROLE = Qt.ItemDataRole.UserRole + 2
 _NAV_PULSE_ROLE = Qt.ItemDataRole.UserRole + 3
-_NAV_CLIPPED_TOOLTIP_ROLE = Qt.ItemDataRole.UserRole + 4
 _PULSE_EPOCH = time.monotonic()
 
 
@@ -276,25 +275,6 @@ class NavListWidget(QListWidget):
 
 class NoHighlightDelegate(QStyledItemDelegate):
     """自定义 delegate，禁用默认的选中高亮，使用 item 的背景色"""
-
-    def helpEvent(self, event, view, option, index):
-        tooltip = index.data(_NAV_CLIPPED_TOOLTIP_ROLE)
-        if event.type() == QEvent.Type.ToolTip and tooltip:
-            opt = QStyleOptionViewItem(option)
-            self.initStyleOption(opt, index)
-            style = view.style()
-            rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, view)
-            margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, opt, view) + 1
-            rect.adjust(margin, 0, -margin, 0)
-            visible = view.viewport().rect()
-            if index.data(NAV_ATTENTION_ROLE) or _shows_output_marker(index, view.viewed_window_id):
-                visible.setRight(min(visible.right(), opt.rect.right()) - 22)
-            if (rect.left() < visible.left() or
-                    rect.left() + opt.fontMetrics.horizontalAdvance(opt.text) - 1 >
-                    min(rect.right(), visible.right())):
-                QToolTip.showText(event.globalPos(), tooltip, view.viewport(), opt.rect)
-                return True
-        return super().helpEvent(event, view, option, index)
 
     def paint(self, painter, option, index):
         # 先绘制 item 的背景色
@@ -808,13 +788,11 @@ class WindowNavigatorPanel(QWidget):
         self.window_list.sync_pulse()
 
     def _extract_folder_name(self, title: str, window=None) -> str:
-        """从窗口标题中提取文件夹名
+        """优先使用窗口工作目录，缺少目录时才解析标题。"""
+        cwd = getattr(window, '_window_cwd', None)
+        if cwd:
+            return os.path.basename(os.path.normpath(cwd)) or cwd
 
-        标题格式通常为: "预设名-文件夹名 - Smart Terminal #N" 或 "预设名-文件夹名"
-        提取最后一个有效的文件夹名部分。
-        如果无法提取，则从窗口的工作目录获取。
-        SSH 远程会话格式为 "SSH: {host}"，需保留完整远程主机名。
-        """
         # 先去掉 " - Smart Terminal" 后缀
         if " - Smart Terminal" in title:
             title = title.split(" - Smart Terminal")[0]
@@ -833,12 +811,6 @@ class WindowNavigatorPanel(QWidget):
             folder_name = title.split("-")[-1].strip()
         else:
             folder_name = None
-
-        # 如果无法从标题提取，尝试从窗口工作目录获取
-        if not folder_name and window and hasattr(window, '_window_cwd'):
-            cwd = window._window_cwd
-            if cwd:
-                folder_name = os.path.basename(cwd) or cwd
 
         return folder_name if folder_name else title.strip()
 
@@ -1126,11 +1098,9 @@ class WindowNavigatorPanel(QWidget):
                 display_title = f"{idx}. {display_title}"
                 color = self._item_text_color(window.get_window_color())
                 item = QListWidgetItem(display_title)
-                details = [alias, title, window._window_cwd] if alias else [title or display_title]
-                item.setData(_NAV_CLIPPED_TOOLTIP_ROLE, "<qt>" + "<br>".join(
+                details = (display_title, window._window_cwd, title)
+                item.setToolTip("<qt>" + "<br>".join(
                     escape(line) for line in dict.fromkeys(details) if line) + "</qt>")
-                if alias:
-                    item.setToolTip(window._window_cwd)
                 wid = id(window)
                 # 只把 id（Python int）塞进 UserRole；真正的对象通过 weakref 解
                 item.setData(Qt.ItemDataRole.UserRole, wid)
