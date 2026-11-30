@@ -2750,6 +2750,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """MainWindow 本体（非 mixin）的关窗/联动标志，唯一默认值"""
         import uuid
         self._workspace_id = uuid.uuid4().hex
+        self._show_recent_local_commands = False
         self._quick_command_search = {}
         self._closing_in_progress = False       # closeEvent 已进入清理阶段（防重入）
         self._force_closing = False             # 强制关闭路径：跳过确认弹窗
@@ -4770,6 +4771,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             entries.append({
                 'window_id': w._workspace_id,
                 'output_marker_enabled': w.window_output_marker_enabled,
+                'show_recent_local_commands': w._show_recent_local_commands,
                 'quick_command_search': dict(w._quick_command_search),
                 'preset_name': w.preset_combo.currentText(),
                 'cwd': getattr(w, '_window_cwd', '') or '',
@@ -4918,6 +4920,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         被当作「无变化」跳过，窗口永远校不回来）。
         """
         self.set_window_output_marker_enabled(entry.get('output_marker_enabled') is not False)
+        self._show_recent_local_commands = entry.get('show_recent_local_commands') is True
         search = entry.get('quick_command_search')
         self._quick_command_search = {key: True for key in ('global', 'local')
                                       if isinstance(search, dict) and search.get(key) is True}

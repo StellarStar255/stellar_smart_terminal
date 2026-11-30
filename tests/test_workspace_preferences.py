@@ -57,6 +57,38 @@ class TestWorkspacePreferences(unittest.TestCase):
             w._apply_restored_window_state(entry)
             self.assertEqual(w.preset_combo.currentText(), expected)
 
+    def test_recent_menu_restores_independently_for_windows_in_same_directory(self):
+        from i18n import t
+
+        a, b = self.windows
+        self.assertEqual(a._window_cwd, b._window_cwd)
+        app_config.update_config({'show_recent_local_commands': True})  # v1.35.92 preference
+
+        def check(window, expected, toggle=False):
+            def inspect(menu, pos):
+                actions = {action.text(): action for action in menu.actions()}
+                self.assertEqual(t('ctx.recent_commands') in actions, expected)
+                local = actions[t('ctx.local_quick_commands')].menu()
+                switch = next(action for action in local.actions() if action.text() == t('ctx.show_recent_commands'))
+                self.assertEqual(switch.isChecked(), expected)
+                if toggle:
+                    switch.trigger()
+
+            with patch.object(QMenu, 'exec', inspect):
+                window.terminal._show_terminal_menu(QPoint(), window.terminal)
+
+        check(a, False, toggle=True)
+        check(b, False)
+        check(a, True)
+        a._write_workspace_snapshot()
+        entries = {entry['window_id']: entry for entry in app_config.read_config()['workspace_snapshot']['windows']}
+        a._apply_restored_window_state({})
+        check(a, False)
+        a._apply_restored_window_state(entries[a._workspace_id])
+        b._apply_restored_window_state(entries[b._workspace_id])
+        check(a, True)
+        check(b, False)
+
     def test_command_search_toggle_is_live_and_restores_per_window_and_menu(self):
         a, b = self.windows
         a.raise_()

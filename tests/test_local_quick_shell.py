@@ -81,8 +81,8 @@ class TestLocalQuickShell(unittest.TestCase):
 
         # QTest supplies synthetic mouse events. Feed the same coordinates to
         # the polling fallback regardless of the desktop user's physical mouse.
-        with patch('terminal_mouse.read_config', return_value={'show_recent_local_commands': True}), \
-             patch.object(QMenu, 'exec', browse), patch('terminal_mouse.QCursor', pointer):
+        self.w._show_recent_local_commands = True
+        with patch.object(QMenu, 'exec', browse), patch('terminal_mouse.QCursor', pointer):
             for x in (bounds.left() + 8, bounds.right() - 8):
                 with self.subTest(x=x):
                     self.w._show_terminal_menu(QPoint(x, bounds.top() + 40), self.w)
@@ -112,7 +112,7 @@ class TestLocalQuickShell(unittest.TestCase):
         other = TerminalWidget()
         try:
             with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STELLAR_DATA_DIR=folder):
-                for widget, expected in ((self.w, False), (other, True), (self.w, False)):
+                for widget, expected in ((self.w, False), (other, False), (self.w, True), (other, True)):
                     widget.local_quick_commands_provider = lambda: presets
                     widget._quick_command_search = {'local': True}
                     widget.show()

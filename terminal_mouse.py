@@ -33,7 +33,6 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QListWidget, QListWidgetItem, QMenu, QPushButton, QStyle, QTabWidget, QWidgetAction,
 )
-from app_config import read_config, update_config
 from command_palette import Command, CommandSearchEdit, matching_commands
 from recent_commands import recent_local_presets
 from dialogs import confirm_preset_run
@@ -298,11 +297,17 @@ class TerminalMenuMixin:
             self._populate_local_commands_menu,
             window._add_new_local_preset if empty else self.add_local_command_requested,
             window._manage_local_presets if empty else self.manage_local_presets_requested, "ctx.manage_local_presets")
-        show_recent = read_config().get("show_recent_local_commands") is True
+        show_recent = getattr(window, "_show_recent_local_commands", False)
         toggle = local_menu.addAction(t("ctx.show_recent_commands"))
         toggle.setCheckable(True)
         toggle.setChecked(show_recent)
-        toggle.toggled.connect(lambda checked: update_config({"show_recent_local_commands": checked}))
+        def set_recent_visible(checked):
+            window._show_recent_local_commands = checked
+            checkpoint = getattr(window, "_checkpoint_workspace", None)
+            if checkpoint is not None:
+                checkpoint()
+
+        toggle.toggled.connect(set_recent_visible)
         if not empty and show_recent:
             recent = menu.addMenu(t("ctx.recent_commands"))
             recent.setToolTipsVisible(True)
