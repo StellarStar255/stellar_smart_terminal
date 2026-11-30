@@ -18,7 +18,7 @@ from PyQt6.QtGui import QBrush, QColor, QCursor, QPainter, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
-    QStyleOptionViewItem, QStyledItemDelegate, QVBoxLayout, QWidget,
+    QStyleOptionViewItem, QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget,
 )
 
 import app_config
@@ -1098,9 +1098,9 @@ class WindowNavigatorPanel(QWidget):
                 display_title = f"{idx}. {display_title}"
                 color = self._item_text_color(window.get_window_color())
                 item = QListWidgetItem(display_title)
-                details = (display_title, window._window_cwd, title)
-                item.setToolTip("<qt>" + "<br>".join(
-                    escape(line) for line in dict.fromkeys(details) if line) + "</qt>")
+                if window._window_cwd:
+                    folder = self._extract_folder_name(title, window)
+                    item.setToolTip("<qt>" + escape(folder) + "</qt>")
                 wid = id(window)
                 # 只把 id（Python int）塞进 UserRole；真正的对象通过 weakref 解
                 item.setData(Qt.ItemDataRole.UserRole, wid)
@@ -1211,9 +1211,20 @@ class WindowNavigatorPanel(QWidget):
         颜色刷新失败绝不能让事件过滤器抛出异常。
         """
         try:
-            if obj == self.window_list.viewport() and event.type() == QEvent.Type.Leave:
-                self._hovered_item = None
-                self._update_all_item_colors()
+            if obj == self.window_list.viewport():
+                if event.type() == QEvent.Type.MouseMove and not event.buttons():
+                    item = self.window_list.itemAt(event.position().toPoint())
+                    if item is not self._hovered_item:
+                        self._hovered_item = item
+                        if item and item.toolTip():
+                            QToolTip.showText(event.globalPosition().toPoint(), item.toolTip(),
+                                              obj, self.window_list.visualItemRect(item))
+                        else:
+                            QToolTip.hideText()
+                        self._update_all_item_colors()
+                elif event.type() == QEvent.Type.Leave:
+                    self._hovered_item = None
+                    self._update_all_item_colors()
         except Exception:
             logger.debug("eventFilter: suppressed exception", exc_info=True)
         return super().eventFilter(obj, event)

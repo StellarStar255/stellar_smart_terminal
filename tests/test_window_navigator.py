@@ -58,8 +58,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 pt = view.visualItemRect(item).intersected(view.viewport().rect()).center()
                 event = QHelpEvent(QEvent.Type.ToolTip, pt, view.viewport().mapToGlobal(pt))
                 self.app.sendEvent(view.viewport(), event)
-                self.assertIn(windows[0]._window_cwd, QToolTip.text())
-                self.assertIn('NAV_T1', QToolTip.text())
+                self.assertEqual(QToolTip.text(), '<qt>' + os.path.basename(windows[0]._window_cwd) + '</qt>')
                 QToolTip.hideText()
             titles = {nav.window_list.item(i).text()
                       for i in range(nav.window_list.count())}
@@ -67,6 +66,16 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertTrue({'NAV_T1', 'NAV_T2'}.issubset(titles) or
                             nav.window_list.count() >= 2,
                             f"导航未列出可见主窗口: {titles}")
+            windows[1].hide()
+            nav._refresh_window_list()
+            self.assertEqual(view.count(), 1)
+            from PyQt6.QtTest import QTest
+            item = view.item(0)
+            view.setCurrentItem(item)
+            pt = view.visualItemRect(item).intersected(view.viewport().rect()).center()
+            QTest.mouseMove(view.viewport(), view.viewport().rect().bottomRight())
+            QTest.mouseMove(view.viewport(), pt)
+            self.assertEqual(QToolTip.text(), '<qt>' + os.path.basename(windows[0]._window_cwd) + '</qt>')
             nav.deleteLater()
         finally:
             from PyQt6.QtCore import QEvent
