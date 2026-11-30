@@ -33,6 +33,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QListWidget, QListWidgetItem, QMenu, QPushButton, QStyle, QTabWidget, QWidgetAction,
 )
+from app_config import read_config, update_config
 from command_palette import Command, CommandSearchEdit, matching_commands
 from recent_commands import recent_local_presets
 from dialogs import confirm_preset_run
@@ -156,9 +157,13 @@ class _QuickCommandMenu(QMenu):
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event):
-        if (self.search_toggle is not None and self.activeAction() is self.search_toggle
+        active = self.activeAction()
+        if (active is not None and active.isCheckable()
                 and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space)):
-            self.search_toggle.trigger()
+            active.trigger()
+            if active is not self.search_toggle:
+                self.close()
+                self.parentWidget().close()
             return
         if (self.command_list is not None and self.search_action.isVisible()
                 and event.text() and event.text().isprintable()):
@@ -289,11 +294,16 @@ class TerminalMenuMixin:
                     t("palette.quick_commands_global")),
                 window._add_new_preset if empty else self.add_command_requested,
                 window._manage_presets if empty else self.manage_presets_requested, "ctx.manage_presets")
-        self._add_quick_command_menu(menu, popup_pos, "ctx.local_quick_commands",
+        local_menu = self._add_quick_command_menu(menu, popup_pos, "ctx.local_quick_commands",
             self._populate_local_commands_menu,
             window._add_new_local_preset if empty else self.add_local_command_requested,
             window._manage_local_presets if empty else self.manage_local_presets_requested, "ctx.manage_local_presets")
-        if not empty:
+        show_recent = read_config().get("show_recent_local_commands") is True
+        toggle = local_menu.addAction(t("ctx.show_recent_commands"))
+        toggle.setCheckable(True)
+        toggle.setChecked(show_recent)
+        toggle.toggled.connect(lambda checked: update_config({"show_recent_local_commands": checked}))
+        if not empty and show_recent:
             recent = menu.addMenu(t("ctx.recent_commands"))
             recent.setToolTipsVisible(True)
             recent.aboutToShow.connect(lambda: self._populate_recent_commands(recent))
@@ -352,6 +362,7 @@ class TerminalMenuMixin:
 
         menu.aboutToShow.connect(prepare, Qt.ConnectionType.SingleShotConnection)
         parent.addMenu(menu)
+        return menu
 
     def _populate_local_commands_menu(self, menu):
         """只列出用户配置的本地命令。Shell 由新建终端流程启动。"""

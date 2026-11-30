@@ -107,6 +107,7 @@ class TestSettingsTransfer(unittest.TestCase):
             'theme': '午夜黑',
             'keyboard_shortcuts': {'split_h': 'Ctrl+Shift+='},
             'terminal_scrollback': 5000,
+            'show_recent_local_commands': True,
         }
         self._write_cfg(dict(original))
         out = Path(self._tmp.name) / 'rt.json'

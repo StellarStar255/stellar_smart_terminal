@@ -1,5 +1,6 @@
 """Local command menus contain user presets; new terminals choose their own shell."""
 import os
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -79,10 +80,74 @@ class TestLocalQuickShell(unittest.TestCase):
 
         # QTest supplies synthetic mouse events. Feed the same coordinates to
         # the polling fallback regardless of the desktop user's physical mouse.
-        with patch.object(QMenu, 'exec', browse), patch('terminal_mouse.QCursor', pointer):
+        with patch('terminal_mouse.read_config', return_value={'show_recent_local_commands': True}), \
+             patch.object(QMenu, 'exec', browse), patch('terminal_mouse.QCursor', pointer):
             for x in (bounds.left() + 8, bounds.right() - 8):
                 with self.subTest(x=x):
                     self.w._show_terminal_menu(QPoint(x, bounds.top() + 40), self.w)
+
+    def test_recent_menu_visibility_is_opt_in_and_persists(self):
+        from i18n import t
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STELLAR_DATA_DIR=folder):
+            for expected in (False, True, False):
+                def inspect(menu, pos):
+                    actions = {a.text(): a for a in menu.actions()}
+                    self.assertEqual(t('ctx.recent_commands') in actions, expected)
+                    local = actions[t('ctx.local_quick_commands')].menu()
+                    local.aboutToShow.emit()
+                    toggle = next(a for a in local.actions() if a.text() == t('ctx.show_recent_commands'))
+                    self.assertTrue(toggle.isCheckable())
+                    self.assertEqual(toggle.isChecked(), expected)
+                    toggle.trigger()
+
+                with patch.object(QMenu, 'exec', inspect):
+                    self.w._show_terminal_menu(QPoint(), self.w)
+
+    def test_recent_toggle_with_long_list_and_search_across_windows(self):
+        from i18n import t
+
+        presets = [{'name': f'Preset {i}', 'commands': ['echo ok']} for i in range(100)]
+        other = TerminalWidget()
+        try:
+            with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STELLAR_DATA_DIR=folder):
+                for widget, expected in ((self.w, False), (other, True), (self.w, False)):
+                    widget.local_quick_commands_provider = lambda: presets
+                    widget._quick_command_search = {'local': True}
+                    widget.show()
+                    widget.activateWindow()
+                    self.assertTrue(QTest.qWaitForWindowActive(widget))
+
+                    def browse(menu, pos):
+                        actions = {a.text(): a for a in menu.actions()}
+                        self.assertEqual(t('ctx.recent_commands') in actions, expected)
+                        menu.popup(pos)
+                        local = actions[t('ctx.local_quick_commands')].menu()
+                        menu.setActiveAction(local.menuAction())
+                        QTest.keyClick(menu, Qt.Key.Key_Right)
+                        try:
+                            self.assertTrue(QTest.qWaitForWindowExposed(local))
+                            self.assertTrue(local.search_box.isVisible())
+                            toggle = next(a for a in local.footer_actions if a.text() == t('ctx.show_recent_commands'))
+                            self.assertEqual(toggle.isChecked(), expected)
+                            point = local.actionGeometry(toggle).center()
+                            self.assertIs(local.actionAt(point), toggle)
+                            if expected:
+                                QTest.mouseClick(local, Qt.MouseButton.LeftButton, pos=point)
+                            else:
+                                local.setActiveAction(toggle)
+                                QTest.keyClick(local, Qt.Key.Key_Space)
+                            self.assertEqual(toggle.isChecked(), not expected)
+                            self.assertEqual(local.search_box.text(), '')
+                        finally:
+                            menu.close()
+
+                    with patch.object(QMenu, 'exec', browse):
+                        widget._show_terminal_menu(QPoint(80, 80), widget)
+                    widget.hide()
+        finally:
+            other.cleanup()
+            other.deleteLater()
 
     def test_platform_shells(self):
         from dialogs import get_terminal_shell

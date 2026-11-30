@@ -29,6 +29,7 @@ PORTABLE_KEYS = (
     'notify_sound',
     'parse_on_reader_thread',
     'mouse_click_forward_enabled',
+    'show_recent_local_commands',
     'spring_mode_enabled',
     'explorer_split_horizontal',
     'remote_split_horizontal',
@@ -52,7 +53,7 @@ _BOOL_KEYS = {
     'spring_mode_enabled', 'explorer_split_horizontal', 'remote_split_horizontal',
     'editor_word_wrap', 'ai_completion_enabled', 'navigator_enabled',
     'image_prefix_enabled', 'image_save_local', 'auto_update_check',
-    'workspace_restore_enabled', 'output_alert_enabled',
+    'workspace_restore_enabled', 'output_alert_enabled', 'show_recent_local_commands',
 }
 
 
