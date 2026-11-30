@@ -51,15 +51,21 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             view = nav.window_list
             item = next(view.item(i) for i in range(view.count())
                         if view.item(i).data(Qt.ItemDataRole.UserRole) == id(windows[0]))
-            for width in (95, 600):
+            from unittest.mock import patch
+            item.setText("1. stellar_smart_terminal")
+            view.item(1 if view.row(item) == 0 else 0).setText("very long row " * 40)
+            for width, scroll, clipped in ((95, 0, True), (600, 0, False), (600, 50, True)):
                 view.setFixedWidth(width)
                 self.app.processEvents()
                 view.scrollToItem(item)
+                view.horizontalScrollBar().setValue(scroll)
                 pt = view.visualItemRect(item).intersected(view.viewport().rect()).center()
                 event = QHelpEvent(QEvent.Type.ToolTip, pt, view.viewport().mapToGlobal(pt))
-                self.app.sendEvent(view.viewport(), event)
-                self.assertEqual(QToolTip.text(), '<qt>' + os.path.basename(windows[0]._window_cwd) + '</qt>')
-                QToolTip.hideText()
+                with patch.object(QToolTip, 'showText') as show:
+                    self.app.sendEvent(view.viewport(), event)
+                    self.assertEqual(show.called, clipped)
+                    if clipped:
+                        self.assertEqual(show.call_args.args[1], item.toolTip())
             titles = {nav.window_list.item(i).text()
                       for i in range(nav.window_list.count())}
             # 我们造的两个可见窗口应出现（可能还有别的测试遗留窗口，故用子集断言）
@@ -67,14 +73,21 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                             nav.window_list.count() >= 2,
                             f"导航未列出可见主窗口: {titles}")
             windows[1].hide()
+            nav._compact_mode = True
             nav._refresh_window_list()
             self.assertEqual(view.count(), 1)
-            from PyQt6.QtTest import QTest
+            from PyQt6.QtCore import QPointF
+            from PyQt6.QtGui import QMouseEvent
             item = view.item(0)
+            view.setFixedWidth(95)
+            self.app.processEvents()
             view.setCurrentItem(item)
             pt = view.visualItemRect(item).intersected(view.viewport().rect()).center()
-            QTest.mouseMove(view.viewport(), view.viewport().rect().bottomRight())
-            QTest.mouseMove(view.viewport(), pt)
+            for pos in (view.viewport().rect().bottomRight(), pt):
+                move = QMouseEvent(QEvent.Type.MouseMove, QPointF(pos),
+                                   QPointF(view.viewport().mapToGlobal(pos)), Qt.MouseButton.NoButton,
+                                   Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+                self.app.sendEvent(view.viewport(), move)
             self.assertEqual(QToolTip.text(), '<qt>' + os.path.basename(windows[0]._window_cwd) + '</qt>')
             nav.deleteLater()
         finally:

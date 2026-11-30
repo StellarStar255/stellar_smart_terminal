@@ -276,6 +276,27 @@ class NavListWidget(QListWidget):
 class NoHighlightDelegate(QStyledItemDelegate):
     """自定义 delegate，禁用默认的选中高亮，使用 item 的背景色"""
 
+    def show_clipped_tooltip(self, view, item, position):
+        if item and item.toolTip():
+            index = view.indexFromItem(item)
+            opt = QStyleOptionViewItem()
+            view.initViewItemOption(opt)
+            self.initStyleOption(opt, index)
+            opt.rect = view.visualRect(index)
+            style = view.style()
+            rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, view)
+            margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, opt, view) + 1
+            rect.adjust(margin, 0, -margin, 0)
+            visible = view.viewport().visibleRegion().boundingRect()
+            if index.data(NAV_ATTENTION_ROLE) or _shows_output_marker(index, view.viewed_window_id):
+                visible.setRight(min(visible.right(), opt.rect.right()) - 22)
+            if (rect.left() < visible.left() or
+                    rect.left() + opt.fontMetrics.horizontalAdvance(opt.text) - 1 >
+                    min(rect.right(), visible.right())):
+                QToolTip.showText(position, item.toolTip(), view.viewport(), opt.rect)
+                return
+        QToolTip.hideText()
+
     def paint(self, painter, option, index):
         # 先绘制 item 的背景色
         bg_brush = index.data(Qt.ItemDataRole.BackgroundRole)
@@ -1203,6 +1224,14 @@ class WindowNavigatorPanel(QWidget):
         self._hovered_item = item
         self._update_all_item_colors()
 
+    def _refresh_hover_tooltip(self):
+        viewport = self.window_list.viewport()
+        position = QCursor.pos()
+        local = viewport.mapFromGlobal(position)
+        if viewport.visibleRegion().contains(local):
+            self.window_list.itemDelegate().show_clipped_tooltip(
+                self.window_list, self.window_list.itemAt(local), position)
+
     def eventFilter(self, obj, event):
         """事件过滤器，处理鼠标离开列表
 
@@ -1214,14 +1243,18 @@ class WindowNavigatorPanel(QWidget):
             if obj == self.window_list.viewport():
                 if event.type() == QEvent.Type.MouseMove and not event.buttons():
                     item = self.window_list.itemAt(event.position().toPoint())
+                    if item is not self._hovered_item or (item and not QToolTip.isVisible()):
+                        self.window_list.itemDelegate().show_clipped_tooltip(
+                            self.window_list, item, event.globalPosition().toPoint())
                     if item is not self._hovered_item:
                         self._hovered_item = item
-                        if item and item.toolTip():
-                            QToolTip.showText(event.globalPosition().toPoint(), item.toolTip(),
-                                              obj, self.window_list.visualItemRect(item))
-                        else:
-                            QToolTip.hideText()
                         self._update_all_item_colors()
+                elif event.type() == QEvent.Type.ToolTip:
+                    self.window_list.itemDelegate().show_clipped_tooltip(
+                        self.window_list, self.window_list.itemAt(event.pos()), event.globalPos())
+                    return True
+                elif event.type() == QEvent.Type.Resize and self._hovered_item is not None:
+                    QTimer.singleShot(0, self._refresh_hover_tooltip)
                 elif event.type() == QEvent.Type.Leave:
                     self._hovered_item = None
                     self._update_all_item_colors()
