@@ -30,6 +30,35 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         self.assertEqual(window_navigator.WindowNavigatorPanel.__module__,
                          'window_navigator')
 
+    def test_embedded_clip_change_queues_hover_check_without_viewport_resize(self):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QWidget
+        from window_navigator import WindowNavigatorPanel
+
+        host = QWidget()
+        panel = WindowNavigatorPanel(host, embedded=True)
+        panel.setFixedSize(600, 400)
+        host.resize(200, 400)
+        host.show()
+        try:
+            self.app.processEvents()
+            viewport = panel.window_list.viewport()
+            original_size = viewport.size()
+            narrow = viewport.visibleRegion().boundingRect().width()
+            with patch.object(panel, '_queue_hover_refresh') as refresh:
+                for width in (600, 200):
+                    host.resize(width, 400)
+                    self.app.processEvents()
+                    viewport.repaint()
+                    self.assertEqual(viewport.size(), original_size)
+                    self.assertEqual(panel._hover_visible_rect, viewport.visibleRegion().boundingRect())
+                    self.assertEqual(panel._hover_visible_rect.width() > narrow, width == 600)
+                    refresh.assert_called()
+                    refresh.reset_mock()
+        finally:
+            host.close()
+            host.deleteLater()
+
     def test_navigator_lists_visible_main_windows(self):
         import main_window
         from window_navigator import WindowNavigatorPanel

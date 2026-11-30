@@ -462,6 +462,12 @@ class WindowNavigatorPanel(QWidget):
         self.window_list.setMouseTracking(True)
         self.window_list.itemEntered.connect(self._on_item_entered)
         self._hovered_item = None
+        self._hover_visible_rect = QRect()
+        self._hover_layout_timer = QTimer(self)
+        self._hover_layout_timer.setSingleShot(True)
+        self._hover_layout_timer.timeout.connect(self._refresh_hover_tooltip)
+        for bar in (self.window_list.horizontalScrollBar(), self.window_list.verticalScrollBar()):
+            bar.valueChanged.connect(self._queue_hover_refresh)
         # 安装事件过滤器处理鼠标离开
         self.window_list.viewport().installEventFilter(self)
         self.window_list.itemDoubleClicked.connect(self._on_item_double_clicked)
@@ -1224,11 +1230,16 @@ class WindowNavigatorPanel(QWidget):
         self._hovered_item = item
         self._update_all_item_colors()
 
+    def _queue_hover_refresh(self):
+        if self.window_list.viewport().underMouse():
+            self._hover_layout_timer.start(0)
+
     def _refresh_hover_tooltip(self):
         viewport = self.window_list.viewport()
         position = QCursor.pos()
         local = viewport.mapFromGlobal(position)
-        if viewport.visibleRegion().contains(local):
+        if (QApplication.widgetAt(position) is viewport and not self.window_list.is_dragging()
+                and viewport.visibleRegion().contains(local)):
             self.window_list.itemDelegate().show_clipped_tooltip(
                 self.window_list, self.window_list.itemAt(local), position)
 
@@ -1253,8 +1264,12 @@ class WindowNavigatorPanel(QWidget):
                     self.window_list.itemDelegate().show_clipped_tooltip(
                         self.window_list, self.window_list.itemAt(event.pos()), event.globalPos())
                     return True
-                elif event.type() == QEvent.Type.Resize and self._hovered_item is not None:
-                    QTimer.singleShot(0, self._refresh_hover_tooltip)
+                elif event.type() == QEvent.Type.Paint:
+                    # The parent splitter can clip a fixed-size viewport without resizing it.
+                    visible = obj.visibleRegion().boundingRect()
+                    if visible != self._hover_visible_rect:
+                        self._hover_visible_rect = visible
+                        self._queue_hover_refresh()
                 elif event.type() == QEvent.Type.Leave:
                     self._hovered_item = None
                     self._update_all_item_colors()
