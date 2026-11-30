@@ -308,7 +308,7 @@ class TerminalMenuMixin:
                 checkpoint()
 
         toggle.toggled.connect(set_recent_visible)
-        if not empty and show_recent:
+        if show_recent:
             recent = menu.addMenu(t("ctx.recent_commands"))
             recent.setToolTipsVisible(True)
             recent.aboutToShow.connect(lambda: self._populate_recent_commands(recent))
@@ -336,14 +336,19 @@ class TerminalMenuMixin:
         menu.exec(popup_pos)
         menu.deleteLater()
 
+    def _command_menu_target(self):
+        if isinstance(self, TerminalTabWidget):
+            return self.window(), None, lambda: self.count() == 0
+        owner = getattr(self, '_owner_window', None)
+        return owner, self, owner._quick_command_target_guard(self) if owner is not None else None
+
     def _populate_recent_commands(self, menu):
         menu.clear()
-        owner = getattr(self, '_owner_window', None)
+        owner, target, current = self._command_menu_target()
         if owner is not None:
             cwd = owner._window_cwd
-            current = owner._quick_command_target_guard(self)
             for preset in recent_local_presets(cwd, owner.local_presets):
-                entry = owner._quick_command_entry(self, preset, cwd, menu.title(), current)
+                entry = owner._quick_command_entry(target, preset, cwd, menu.title(), current)
                 if entry is None:
                     continue
                 label = menu.fontMetrics().elidedText(entry.title, Qt.TextElideMode.ElideMiddle, 440)
@@ -380,13 +385,7 @@ class TerminalMenuMixin:
         ordered = sorted((p for p in presets or () if isinstance(p, dict)),
                          key=lambda preset: preset.get('pinned') is not True)
         has_commands = False
-        owner = getattr(self, '_owner_window', None)
-        target_is_current = (owner._quick_command_target_guard(self) if owner is not None else None)
-        target = self
-        if isinstance(self, TerminalTabWidget):
-            owner = self.window()
-            target = None
-            target_is_current = lambda: self.count() == 0
+        owner, target, target_is_current = self._command_menu_target()
         for preset in ordered:
             if owner is not None:
                 cwd = owner._window_cwd if local else None

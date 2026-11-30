@@ -89,6 +89,32 @@ class TestWorkspacePreferences(unittest.TestCase):
         check(a, True)
         check(b, False)
 
+    def test_enabled_recent_menu_works_after_closing_last_tab(self):
+        from i18n import t
+        from recent_commands import remember_local_command
+        from terminal_widget import TerminalWidget
+
+        w = self.windows[0]
+        w._show_recent_local_commands = True
+        w._close_tab(0)
+        self.assertEqual(w.tab_widget.count(), 0)
+        preset = {'name': 'Empty window probe', 'commands': ['echo probe']}
+        w.local_presets = [preset]
+        remember_local_command(w._window_cwd, preset['name'], preset['commands'])
+
+        def inspect(menu, pos):
+            recent = next((a.menu() for a in menu.actions() if a.text() == t('ctx.recent_commands')), None)
+            self.assertIsNotNone(recent)
+            recent.aboutToShow.emit()
+            self.assertEqual([a.text() for a in recent.actions()], [preset['name']])
+            recent.actions()[0].trigger()
+
+        with patch.object(QMenu, 'exec', inspect), patch.object(w, '_start_empty_terminal_shell'), \
+             patch.object(TerminalWidget, '_execute_commands') as execute:
+            w.tab_widget._show_terminal_menu(QPoint(), None)
+            self.assertEqual(w.tab_widget.count(), 1)
+            self.assertEqual(execute.call_args.args, (preset['commands'],))
+
     def test_command_search_toggle_is_live_and_restores_per_window_and_menu(self):
         a, b = self.windows
         a.raise_()

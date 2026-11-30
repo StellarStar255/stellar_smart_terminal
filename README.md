@@ -10,7 +10,7 @@ A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.92 release notes](docs/releases/v1.35.92.md) — Recent Local Commands is hidden by default. Enable it under Local Quick Commands to see each project’s most-used commands first.
+[v1.35.93 release notes](docs/releases/v1.35.93.md) — Choose whether to show Recent Local Commands in each window, even when two windows share a directory.
 
 <img src="assets/smart_terminal.png" width="300" />
 
