@@ -242,6 +242,9 @@ TRANSLATIONS = {
     "sidebar.sync_heights": "Sincronizar alturas entre ventanas",
     "sidebar.sync_heights_tooltip": "Al arrastrar el separador entre la lista de ventanas y el panel de archivos, todas las ventanas de la misma pantalla adoptan esa altura. La preferencia se guarda automáticamente.",
 
+    "window.short_compact": "Compacto",
+    "window.short_close": "Cierre ráp.",
+    "window.short_embed": "Acoplar",
     "window.embed_checkbox": "Integrar en la barra lateral",
     "window.embed_checkbox_tooltip": "Si se activa, el navegador se integra en el panel izquierdo junto al explorador, Git y el panel remoto. Si se desactiva, se abre como ventana flotante. La preferencia se guarda automáticamente.",
     "window.search_placeholder": "Buscar…",

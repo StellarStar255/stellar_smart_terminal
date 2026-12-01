@@ -14,7 +14,7 @@ import weakref
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QRect, QSize, QTimer, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QCursor, QPainter, QRegion
+from PyQt6.QtGui import QBrush, QColor, QCursor, QIcon, QPainter, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
@@ -22,7 +22,6 @@ from PyQt6.QtWidgets import (
 )
 
 import app_config
-from flow_layout import FlowLayout
 from git_widget import _make_git_tool_icon
 from i18n import t
 from themes import readable_on_light
@@ -98,6 +97,7 @@ class NavListWidget(QListWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.preferred_height = None
         self._drag_row = None     # 正在拖的行；None = 没在拖
         self._drop_row = None     # 列表内的插入位置（插在该行之前；== count 表示末尾）
         self._ghost = None        # 跟随光标的拖影卡片（widgets.TabDragPreview）
@@ -112,6 +112,12 @@ class NavListWidget(QListWidget):
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(80)
         self._pulse_timer.timeout.connect(self._paint_next_pulse)
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        if self.preferred_height is not None:
+            size.setHeight(self.preferred_height)
+        return size
 
     def sync_pulse(self):
         region = QRegion()
@@ -425,6 +431,7 @@ class WindowNavigatorPanel(QWidget):
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.addWidget(self.title_label)
         title_row.addStretch()
+        self.title_label.setMinimumWidth(1)
         self.group_move_grip = GroupMoveGrip(self._group_move_windows)
         self.group_move_grip.setToolTip(t("window.group_move_tooltip"))
         self.group_move_grip.moved.connect(self._force_refresh)
@@ -458,7 +465,8 @@ class WindowNavigatorPanel(QWidget):
         self.EMBED_LIST_MIN_H = 60
         self._embedded_list_height = 180
         if self._embedded:
-            self.window_list.setFixedHeight(self._embedded_list_height)
+            self.window_list.setMinimumHeight(self.EMBED_LIST_MIN_H)
+            self.set_embedded_list_height(self._embedded_list_height)
         # 启用鼠标追踪以支持悬停效果
         self.window_list.setMouseTracking(True)
         self.window_list.itemEntered.connect(self._on_item_entered)
@@ -481,33 +489,31 @@ class WindowNavigatorPanel(QWidget):
         self.window_list.customContextMenuRequested.connect(self._show_window_context_menu)
         layout.addWidget(self.window_list)
 
-        # 简洁显示 + 字体大小行
-        compact_row = QHBoxLayout()
-        options = FlowLayout(h_spacing=8, v_spacing=4)
-        compact_row.addLayout(options, 1)
-        compact_row.setSpacing(8)
+        self._options_row = compact_row = QHBoxLayout()
+        compact_row.setSpacing(4)
 
         self.compact_checkbox = QCheckBox(t("window.compact_display"))
         self.compact_checkbox.setChecked(True)  # 默认开启简洁显示
-        self.compact_checkbox.setToolTip(t("window.compact_tooltip"))
         self.compact_checkbox.stateChanged.connect(self._toggle_compact_mode)
-        options.addWidget(self.compact_checkbox)
 
         # Quick Close 勾选框：勾选后右键"强制关闭"不再弹确认窗
         self.quick_close_checkbox = QCheckBox(t("window.quick_close"))
         self.quick_close_checkbox.setChecked(self._quick_close)
-        self.quick_close_checkbox.setToolTip(t("window.quick_close_tooltip"))
         self.quick_close_checkbox.stateChanged.connect(self._on_quick_close_changed)
-        options.addWidget(self.quick_close_checkbox)
 
         # 「嵌入到侧栏」勾选框：勾选=内嵌到各窗口左侧栏；取消=独立浮动窗口。自动记住。
         self.embed_checkbox = QCheckBox(t("window.embed_checkbox"))
-        self.embed_checkbox.setToolTip(t("window.embed_checkbox_tooltip"))
         self.embed_checkbox.blockSignals(True)
         self.embed_checkbox.setChecked(self._embedded)
         self.embed_checkbox.blockSignals(False)
         self.embed_checkbox.stateChanged.connect(self._on_embed_checkbox_changed)
-        options.addWidget(self.embed_checkbox)
+
+        self._option_boxes = (self.compact_checkbox, self.quick_close_checkbox, self.embed_checkbox)
+        for box in self._option_boxes:
+            box.setMinimumWidth(1)  # Allow the splitter to shrink before switching labels.
+            box.setIconSize(QSize(14, 14))
+            compact_row.addWidget(box)
+        compact_row.addStretch()
 
         # 列表字体大小：固定值（此前的可调下拉已移除）。仍读取历史持久化值，
         # 让老用户外观不突变；_apply_list_font_size() 据此渲染。
@@ -531,6 +537,7 @@ class WindowNavigatorPanel(QWidget):
 
         # 拖拽提示标签（默认隐藏）
         self.drag_hint_label = QLabel(t("window.drag_hint"))
+        self.drag_hint_label.setMinimumWidth(1)
         self.drag_hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.drag_hint_label.setVisible(False)
         layout.addWidget(self.drag_hint_label)
@@ -542,14 +549,48 @@ class WindowNavigatorPanel(QWidget):
         self.title_label.setText(t("window.navigator_list_title"))
         self.group_move_grip.setToolTip(t("window.group_move_tooltip"))
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
-        self.compact_checkbox.setText(t("window.compact_display"))
-        self.compact_checkbox.setToolTip(t("window.compact_tooltip"))
-        self.quick_close_checkbox.setText(t("window.quick_close"))
-        self.quick_close_checkbox.setToolTip(t("window.quick_close_tooltip"))
-        self.embed_checkbox.setText(t("window.embed_checkbox"))
-        self.embed_checkbox.setToolTip(t("window.embed_checkbox_tooltip"))
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
         self.drag_hint_label.setText(t("window.drag_hint"))
+        self._measure_option_labels()
+
+    def _measure_option_labels(self):
+        full = tuple(t(key) for key in ("window.compact_display", "window.quick_close", "window.embed_checkbox"))
+        short = tuple(t(key) for key in ("window.short_compact", "window.short_close", "window.short_embed"))
+        self._option_labels = (full, short, ("", "", ""))
+        self._option_widths = []
+        tips = tuple(t(key) for key in ("window.compact_tooltip", "window.quick_close_tooltip",
+                                        "window.embed_checkbox_tooltip"))
+        for box, name, tip in zip(self._option_boxes, full, tips):
+            box.setToolTip(f"{name}\n{tip}")
+            box.setAccessibleName(name)
+            box.setIcon(QIcon())
+            box.ensurePolished()
+        for labels in (full, short):
+            width = 0
+            for box, label in zip(self._option_boxes, labels):
+                box.setText(label)
+                width += box.sizeHint().width()
+            self._option_widths.append(width)
+        self._option_mode = None
+        self._fit_option_labels()
+
+    def _fit_option_labels(self):
+        if not hasattr(self, '_option_widths'):
+            return
+        margins = self.layout().contentsMargins()
+        available = (self.width() - margins.left() - margins.right()
+                     - self.settings_btn.width() - 4 * self._options_row.spacing())
+        mode = next((i for i, width in enumerate(self._option_widths) if width <= available), 2)
+        if mode == self._option_mode:
+            return
+        self._option_mode = mode
+        for box, label, icon in zip(self._option_boxes, self._option_labels[mode], self._option_icons):
+            box.setText(label)
+            box.setIcon(QIcon() if label else icon)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_option_labels()
 
     def _group_move_windows(self):
         """整组拖动的对象：当前列表里列出的全部窗口（内嵌面板即本屏窗口）；
@@ -876,7 +917,9 @@ class WindowNavigatorPanel(QWidget):
             return self._embedded_list_height
         h = max(self.EMBED_LIST_MIN_H, int(h))
         self._embedded_list_height = h
-        self.window_list.setFixedHeight(h)
+        self.window_list.preferred_height = h
+        self.window_list.setMaximumHeight(h)
+        self.window_list.updateGeometry()
         return h
 
     def embedded_list_height(self):
@@ -1037,6 +1080,9 @@ class WindowNavigatorPanel(QWidget):
 
         # 齿轮图标颜色：深色主题用固定浅灰，浅色主题跟随次要文字色
         icon_color = th['text_dim'] if th.get('is_light_theme') else '#c8c8d8'
+        self._option_icons = tuple(_make_git_tool_icon(kind, icon_color, 14)
+                                   for kind in ("list", "close", "sidebar"))
+        self._measure_option_labels()
         self.settings_btn.setIcon(_make_git_tool_icon('gear', icon_color, 16))
         self.settings_btn.setStyleSheet(f"""
             QPushButton {{

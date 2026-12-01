@@ -59,32 +59,66 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             host.close()
             host.deleteLater()
 
-    def test_navigator_options_wrap_and_return_to_one_row(self):
-        from PyQt6.QtWidgets import QWidget
-        from i18n import get_language, set_language
+    def test_navigator_options_stay_on_one_row_across_sidebar_sizes(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        from i18n import get_language, set_language, SUPPORTED_LANGUAGES, t
         from window_navigator import WindowNavigatorPanel
 
         self.addCleanup(set_language, get_language())
-        host = QWidget()
-        panel = WindowNavigatorPanel(host, embedded=True)
-        self.addCleanup(host.deleteLater)
-        host.resize(800, 450)
-        host.show()
+        panel = WindowNavigatorPanel(embedded=True)
+        self.addCleanup(panel.deleteLater)
+        panel.drag_hint_label.show()
+        panel.show()
         boxes = (panel.compact_checkbox, panel.quick_close_checkbox, panel.embed_checkbox)
-        for language in ('es', 'fr', 'ja'):
+        controls = (*boxes, panel.settings_btn)
+        for language in SUPPORTED_LANGUAGES:
             set_language(language)
             panel.apply_language()
-            for width in (520, 270, 520):
-                panel.setFixedSize(width, 420)
-                self.app.processEvents()
-                for box in (*boxes, panel.settings_btn):
-                    self.assertTrue(box.isVisible())
-                    self.assertEqual(box.visibleRegion().boundingRect(), box.rect())
-                for index, box in enumerate(boxes):
-                    for other in (*boxes[index + 1:], panel.settings_btn):
-                        self.assertFalse(box.geometry().intersects(other.geometry()))
-                self.assertTrue(panel.embed_checkbox.isChecked())
-                self.assertEqual(boxes[0].y() == boxes[-1].y(), width == 520)
+            for scale in (1, 1.5, 2):
+                panel.apply_gui_font_scale(scale)
+                for width in (800, 320, 200, 800):
+                    with self.subTest(language=language, scale=scale, width=width):
+                        panel.resize(width, 420)
+                        self.app.processEvents()
+                        for box in controls:
+                            self.assertEqual(box.visibleRegion().boundingRect(), box.rect())
+                            self.assertGreater(box.y(), panel.window_list.geometry().bottom())
+                            self.assertLess(box.geometry().bottom(), panel.drag_hint_label.y())
+                            self.assertLessEqual(abs(box.geometry().center().y()
+                                                     - controls[0].geometry().center().y()), 1)
+                        for left, right in zip(controls, controls[1:]):
+                            self.assertLess(left.geometry().right(), right.x())
+                        for box in boxes:
+                            self.assertGreaterEqual(box.width(), box.sizeHint().width())
+                            self.assertTrue(box.text() or not box.icon().isNull())
+                        self.assertTrue(panel.embed_checkbox.isChecked())
+                        self.assertEqual(panel.embed_checkbox.accessibleName(), t("window.embed_checkbox"))
+                        if width == 800:
+                            self.assertEqual(panel.embed_checkbox.text(), t("window.embed_checkbox"))
+                        if width == 200:
+                            before = panel.quick_close_checkbox.isChecked()
+                            QTest.mouseClick(panel.quick_close_checkbox, Qt.MouseButton.LeftButton)
+                            self.assertNotEqual(panel.quick_close_checkbox.isChecked(), before)
+                            QTest.keyClick(panel.quick_close_checkbox, Qt.Key.Key_Space)
+                            self.assertEqual(panel.quick_close_checkbox.isChecked(), before)
+
+    def test_short_embedded_panel_preserves_requested_list_height(self):
+        from window_navigator import WindowNavigatorPanel
+
+        panel = WindowNavigatorPanel(embedded=True)
+        self.addCleanup(panel.deleteLater)
+        panel.apply_gui_font_scale(32 / 12)
+        panel.set_embedded_list_height(240)
+        panel.drag_hint_label.show()
+        panel.show()
+        for height in (600, 320, 600):
+            panel.resize(220, height)
+            self.app.processEvents()
+            self.assertEqual(panel.embedded_list_height(), 240)
+            self.assertEqual(panel.window_list.height() == 240, height == 600)
+            self.assertLess(panel.window_list.geometry().bottom(), panel.compact_checkbox.y())
+            self.assertLess(panel.compact_checkbox.geometry().bottom(), panel.drag_hint_label.y())
 
     def test_navigator_lists_visible_main_windows(self):
         import main_window

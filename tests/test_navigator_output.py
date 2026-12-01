@@ -48,6 +48,8 @@ def panels(tmp_path, monkeypatch):
         window.show()
     floating = WindowNavigatorPanel()
     embedded = WindowNavigatorPanel(parent=second, embedded=True, pin_to=second)
+    # This fixture mounts the panel without the sidebar layout. Give both rows room.
+    embedded.resize(embedded.sizeHint())
     with patch.object(MainWindow, '_global_window_navigator', floating):
         for nav in (floating, embedded):
             nav.show()

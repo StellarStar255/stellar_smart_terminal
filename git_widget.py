@@ -115,6 +115,10 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
         for dy in (-m, 0.0, m):
             p.drawLine(QPointF(cx - m, cy + dy), QPointF(cx + m, cy + dy))
 
+    elif kind == 'sidebar':
+        p.drawRoundedRect(QRectF(s * .12, s * .18, s * .76, s * .64), s * .06, s * .06)
+        p.drawLine(QPointF(s * .40, s * .18), QPointF(s * .40, s * .82))
+
     elif kind == 'stash':
         # 收纳箱：箱体 + 上盖分隔线 + 提手，表示"贮藏改动"
         w2, h2 = s * 0.30, s * 0.26

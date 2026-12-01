@@ -242,6 +242,9 @@ TRANSLATIONS = {
     "sidebar.sync_heights": "ウィンドウ間で高さを揃える",
     "sidebar.sync_heights_tooltip": "オンにすると、ウィンドウ一覧とファイルパネルの境界をドラッグしたとき、同じディスプレイの全ウィンドウに高さが反映されます。設定は自動保存されます。",
 
+    "window.short_compact": "簡潔",
+    "window.short_close": "即閉じ",
+    "window.short_embed": "ドック",
     "window.embed_checkbox": "サイドバーに組み込む",
     "window.embed_checkbox_tooltip": "オンにすると各ウィンドウの左側でエクスプローラー、Git、リモートと一緒に表示します。オフにすると独立したフローティングウィンドウになります。設定は自動保存されます。",
     "window.search_placeholder": "検索…",
