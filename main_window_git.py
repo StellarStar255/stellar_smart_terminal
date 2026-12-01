@@ -86,6 +86,8 @@ class GitPanelMixin:
         panel.apply_theme(current_theme)
         self.git_panel = panel
         self.git_panel_container.layout().addWidget(panel)
+        if self._gui_font_size > 0:
+            self._scale_gui_font_sizes(self._gui_font_size, root=panel)
         # 面板默认按 12pt 初始化，但 GUI 字号可能已是别的值（启动时缩放已应用过）→
         # 创建后立刻按当前 GUI 字号重设 diff/graph，避免初始字号不联动。
         self._apply_gui_font_to_git_panel()

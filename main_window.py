@@ -411,6 +411,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         # 加载配置（包括预设）
         self._load_config()
+        if MainWindow._navigator_dock_mode == 'embed':
+            # 字号修改延迟落盘，新窗口应沿用已同步到现有窗口的值。
+            for other in QApplication.topLevelWidgets():
+                if isinstance(other, MainWindow) and other is not self:
+                    timer = getattr(other, '_config_save_timer', None)
+                    if not other._closing_in_progress and timer and timer.isActive():
+                        self._gui_font_size = other._gui_font_size
+                        break
 
         self._setup_ui()
         self._setup_toolbar()
@@ -2278,7 +2286,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return self._gui_font_size / base_px
         return 1.0
 
-    def _scale_gui_font_sizes(self, gui_font_size: int):
+    def _scale_gui_font_sizes(self, gui_font_size: int, *, root=None):
         """按 GUI Font 缩放所有 GUI 组件样式表中的 font-size 值。
         只认显式 GUI 字号；Auto（=0）恢复原始样式（Cmd+± 缩放偏移不再影响界面）。"""
         # 计算缩放比例：以 12px 为基准
@@ -2300,7 +2308,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 缩放后的字号。若在此把它当基准会二次放大（_apply_theme 清缓存后
         # 16px 被当原始值再乘比例 → 19px，各窗口字号漂移不一致）。
         nav = getattr(self, 'nav_panel', None)
-        for widget in (self, *self.findChildren(QWidget)):
+        root = self if root is None else root
+        for widget in (root, *root.findChildren(QWidget)):
             if nav is not None and (widget is nav or nav.isAncestorOf(widget)):
                 continue
             wid = id(widget)
@@ -5895,6 +5904,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if mode == 'embed':
             g = MainWindow._global_window_navigator
             floating_on = (g is not None and not sip.isdeleted(g) and g.isVisible())
+            # 浮动模式允许不同字号；恢复内嵌时沿用活动终端（或导航中高亮的窗口）。
+            if len({w._gui_font_size for w in wins}) > 1:
+                active = app.activeWindow()
+                viewed_id = g.window_list.viewed_window_id if floating_on else None
+                source = min(wins, key=lambda w: (w is not active, id(w) != viewed_id,
+                                                  w.get_created_time()))
+                source._apply_gui_font_to_all_windows()
+                source._save_config_debounced()
             # 关闭浮动面板
             if g is not None:
                 MainWindow._global_window_navigator = None

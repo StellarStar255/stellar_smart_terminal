@@ -336,26 +336,11 @@ class GitFileItem(QWidget):
         btn_layout.setContentsMargins(0, 0, 0, 0)
         btn_layout.setSpacing(4)
 
-        btn_style = f"""
-            QPushButton {{
-                background-color: {self.theme.get('bg_lighter', '#3d3d5c')};
-                color: {self.theme.get('text', '#eaeaea')};
-                border: none;
-                border-radius: 3px;
-                padding: 2px 6px;
-                font-size: 12px;
-            }}
-            QPushButton:hover {{
-                background-color: {self.theme.get('bg_hover', '#4d4d6c')};
-            }}
-        """
-
         if self.is_staged:
             # 取消暂存按钮
             self.unstage_btn = QPushButton("-")
             self.unstage_btn.setToolTip(t("git.unstage_tooltip"))
             self.unstage_btn.setFixedSize(24, 20)
-            self.unstage_btn.setStyleSheet(btn_style)
             self.unstage_btn.clicked.connect(lambda: self.unstage_clicked.emit(self.git_file.path))
             btn_layout.addWidget(self.unstage_btn)
         else:
@@ -363,7 +348,6 @@ class GitFileItem(QWidget):
             self.stage_btn = QPushButton("+")
             self.stage_btn.setToolTip(t("git.stage_tooltip"))
             self.stage_btn.setFixedSize(24, 20)
-            self.stage_btn.setStyleSheet(btn_style)
             self.stage_btn.clicked.connect(lambda: self.stage_clicked.emit(self.git_file.path))
             btn_layout.addWidget(self.stage_btn)
 
@@ -606,12 +590,7 @@ class GitChangesWidget(QScrollArea):
         """设置 UI"""
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setStyleSheet(f"""
-            QScrollArea {{
-                border: none;
-                background-color: {self.theme.get('bg_dark', '#1a1a2e')};
-            }}
-        """)
+        self._update_list_style()
 
         # 内容容器
         content = QWidget()
@@ -692,15 +671,30 @@ class GitChangesWidget(QScrollArea):
             if widget:
                 widget.deleteLater()
 
-    def apply_theme(self, theme: dict):
-        """应用主题"""
-        self.theme = theme
+    def _update_list_style(self):
         self.setStyleSheet(f"""
             QScrollArea {{
                 border: none;
-                background-color: {theme.get('bg_dark', '#1a1a2e')};
+                background-color: {self.theme.get('bg_dark', '#1a1a2e')};
+            }}
+
+            GitFileItem QPushButton {{
+                background-color: {self.theme.get('bg_lighter', '#3d3d5c')};
+                color: {self.theme.get('text', '#eaeaea')};
+                border: none;
+                border-radius: 3px;
+                padding: 2px 6px;
+                font-size: 12px;
+            }}
+            GitFileItem QPushButton:hover {{
+                background-color: {self.theme.get('bg_hover', '#4d4d6c')};
             }}
         """)
+
+    def apply_theme(self, theme: dict):
+        """应用主题"""
+        self.theme = theme
+        self._update_list_style()
         self.staged_section.apply_theme(theme)
         self.unstaged_section.apply_theme(theme)
         # 文件条目在 update_files 时按当时的主题创建；作废指纹，
@@ -2333,7 +2327,9 @@ class GitHeaderWidget(QFrame):
         layout.setContentsMargins(10, 8, 10, 8)
 
         # 标题
-        self.title_label = QLabel(t("git.source_control"))
+        from transfer_progress import ElidedLabel
+        self.title_label = ElidedLabel()
+        self.title_label.setText(t("git.source_control"))
         self.title_label.setStyleSheet(f"""
             QLabel {{
                 color: {self.theme.get('text', '#eaeaea')};
@@ -2341,9 +2337,7 @@ class GitHeaderWidget(QFrame):
                 font-size: 13px;
             }}
         """)
-        layout.addWidget(self.title_label)
-
-        layout.addStretch()
+        layout.addWidget(self.title_label, 2)
 
         # 分支选择器
         self.branch_combo = QComboBox()
@@ -2376,7 +2370,7 @@ class GitHeaderWidget(QFrame):
         view = self.branch_combo.view()
         view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         view.customContextMenuRequested.connect(self._on_branch_combo_context_menu)
-        layout.addWidget(self.branch_combo)
+        layout.addWidget(self.branch_combo, 1)
 
         # 刷新 / 设置：两个统一风格的线条图标按钮（图标在 _update_style 里按主题色绘制）
         # 「新建分支」已移入设置菜单，避免它紧挨刷新按钮时被误点而意外建分支。

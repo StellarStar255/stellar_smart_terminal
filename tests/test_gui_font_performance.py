@@ -181,3 +181,152 @@ def test_moved_split_tab_uses_destination_zoom(windows):
     target = dst._adopt_tab_from(src, moving)
     assert dst.tab_terminals[target] == terms
     assert [term.term_font.pointSize() for term in terms] == [10, 10]
+
+
+def test_git_font_matches_across_panel_open_order(windows):
+    from i18n import get_language, t
+
+    app, (early, late) = windows
+    early._toggle_git_panel()
+    with patch.object(MainWindow, '_navigator_dock_mode', 'embed'):
+        select(early, 11)
+        late._toggle_git_panel()
+        original_lang = get_language()
+        try:
+            for lang, size, expected in (('es', 11, (12, 11)), ('zh', 16, (17, 16)),
+                                         ('es', 0, (13, 12))):
+                early.lang_combo.setCurrentIndex(early.lang_combo.findData(lang))
+                late._toggle_git_panel()
+                select(early, size)
+                late._toggle_git_panel()
+                app.processEvents()
+                for window in (early, late):
+                    panel = window.git_panel
+                    labels = (panel.header.title_label,
+                              panel.changes_widget.staged_section.title_label)
+                    assert window.lang_combo.currentData() == lang
+                    assert labels[0].text() == t('git.source_control')
+                    assert tuple(label.font().pixelSize() for label in labels) == expected
+        finally:
+            early.lang_combo.setCurrentIndex(early.lang_combo.findData(original_lang))
+
+
+def test_git_refresh_keeps_row_action_fonts(windows, tmp_path):
+    import subprocess
+    from PyQt6.QtTest import QTest
+
+    _, (win, _) = windows
+    subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True)
+    (tmp_path / 'staged.txt').touch()
+    subprocess.run(['git', '-C', str(tmp_path), 'add', 'staged.txt'], check=True)
+    (tmp_path / 'new.txt').touch()
+
+    select(win, 16)
+    panel = win._ensure_git_panel()
+    panel.set_repository(str(tmp_path))
+    changes = panel.changes_widget
+    for size, expected in ((16, 16), (8, 8), (32, 32), (0, 12)):
+        select(win, size)
+        win._apply_theme(next(name for name in win.THEMES if name != win.current_theme))
+        (tmp_path / f'new-{size}.txt').touch()
+        panel.refresh()
+        for _ in range(300):
+            if not panel._refresh_running:
+                break
+            QTest.qWait(10)
+        assert not panel._refresh_running
+        assert changes.staged_layout.count() == 1
+        assert changes.unstaged_layout.count() == len(list(tmp_path.glob('new*.txt')))
+        for layout, button in ((changes.staged_layout, 'unstage_btn'),
+                               (changes.unstaged_layout, 'stage_btn')):
+            for i in range(layout.count()):
+                action = getattr(layout.itemAt(i).widget(), button)
+                action.ensurePolished()
+                assert action.font().pixelSize() == expected
+
+
+@pytest.mark.parametrize('wait_for_save', [False, True])
+def test_embedded_new_window_uses_latest_font(windows, wait_for_save):
+    from PyQt6.QtTest import QTest
+    import app_config
+
+    app, (source, _) = windows
+    with patch.object(MainWindow, '_navigator_dock_mode', 'embed'):
+        app_config.update_config({'gui_font_size': 11, 'navigator_dock_mode': 'embed'})
+        select(source, 20)
+        if wait_for_save:
+            for _ in range(100):
+                if not source._config_save_timer.isActive():
+                    break
+                QTest.qWait(10)
+            assert app_config.read_config()['gui_font_size'] == 20
+        fresh = source._open_new_window()
+        try:
+            assert fresh.gui_font_spin.currentData() == 20
+            panel = fresh._ensure_git_panel()
+            panel.header.title_label.ensurePolished()
+            assert panel.header.title_label.font().pixelSize() == 22
+            assert panel.graph_widget._canvas._font.pixelSize() == 20
+        finally:
+            fresh._force_closing = True
+            fresh.close()
+            fresh.deleteLater()
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_git_header_fits_spanish_title_and_actions(windows):
+    from PyQt6.QtCore import Qt
+    from i18n import get_language, t
+
+    app, (win, _) = windows
+    original_lang = get_language()
+    try:
+        win.lang_combo.setCurrentIndex(win.lang_combo.findData('es'))
+        panel = win._ensure_git_panel()
+        header = panel.header
+        header.setParent(win, Qt.WindowType.Window)
+        header.branch_combo.addItem("feature/long-branch-name")
+        header.show()
+        for size in (11, 20, 32):
+            select(win, size)
+            for width in (320, 850):
+                header.resize(width, header.sizeHint().height())
+                app.processEvents()
+                label = header.title_label
+                label.ensurePolished()
+                assert label.toolTip() == t('git.source_control')
+                assert header.minimumSizeHint().width() <= width
+                assert header.settings_btn.geometry().right() < width
+                text_width = label.fontMetrics().horizontalAdvance(label.text())
+                if width == 320:
+                    assert 0 < label.width() < text_width
+                else:
+                    assert label.width() >= text_width
+    finally:
+        win.lang_combo.setCurrentIndex(win.lang_combo.findData(original_lang))
+
+
+@pytest.mark.parametrize('from_navigator', [False, True])
+def test_reembedding_uses_active_windows_font(windows, from_navigator):
+    app, (first, second) = windows
+    MainWindow._set_embed_enabled_all(True)
+    MainWindow._set_navigator_dock_mode('float')
+    try:
+        select(first, 11)
+        select(second, 18)
+        assert first.gui_font_spin.currentData() == 11
+        second.raise_()
+        second.activateWindow()
+        app.processEvents()
+        assert app.activeWindow() is second
+        if from_navigator:
+            navigator = MainWindow._global_window_navigator
+            navigator.select_window(second)
+            navigator.activateWindow()
+            app.processEvents()
+            navigator.embed_checkbox.click()
+        else:
+            MainWindow._set_navigator_dock_mode('embed')
+        assert [w.gui_font_spin.currentData() for w in (first, second)] == [18, 18]
+    finally:
+        MainWindow._set_navigator_dock_mode('embed')
