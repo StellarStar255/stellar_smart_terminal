@@ -1,9 +1,18 @@
 """
 国际化(i18n)模块
-提供中文、英文和法文翻译支持，运行时语言热切换
+界面翻译与运行时语言切换
 """
 
-SUPPORTED_LANGUAGES = {"zh": "中文", "en": "English", "fr": "Français"}
+from i18n_es import TRANSLATIONS as SPANISH_TRANSLATIONS
+from i18n_ja import TRANSLATIONS as JAPANESE_TRANSLATIONS
+
+SUPPORTED_LANGUAGES = {
+    "zh": "中文",
+    "en": "English",
+    "fr": "Français",
+    "ja": "日本語",
+    "es": "Español",
+}
 
 _current_language = "zh"
 
@@ -1389,7 +1398,7 @@ TRANSLATIONS = {
     "onboarding.theme.title": {"zh": "主题", "en": "Theme", "fr": "Thème"},
     "onboarding.theme.body": {"zh": "Theme 切换整套配色，深色、浅色都有，对所有窗口生效；Tint 给 Dock 图标加上主题色，多开几个不同主题的窗口时一眼能认出来。", "en": "Theme switches the whole colour scheme, dark or light, across all windows. Tint colours the Dock icon to match, handy when you run several windows in different themes.", "fr": "Thème change les couleurs, claires ou sombres, de toutes les fenêtres. Teinte adapte l’icône du Dock au thème, utile pour distinguer plusieurs fenêtres."},
     "onboarding.settings.title": {"zh": "界面设置", "en": "Interface settings", "fr": "Paramètres de l’interface"},
-    "onboarding.settings.body": {"zh": "GUI Font 只改界面字号（终端字号用 ⌘+ / ⌘-）；Opacity 调窗口透明度；Language 切换中文、英文或法文；Pin 固定显示工具栏第二行。齿轮里有更多设置，包括工具栏按钮的显示与排序、设置导入导出、检查更新。", "en": "GUI Font changes only the interface font (terminal font uses ⌘+ / ⌘-); Opacity adjusts window transparency; Language switches Chinese / English / French; Pin keeps the second toolbar row visible. The gear holds more: which toolbar buttons show and in what order, settings import/export, and update checks.", "fr": "Police interface change uniquement la police de l’interface (⌘+ / ⌘- pour le terminal) ; Opacité règle la transparence ; Langue choisit le chinois, l’anglais ou le français ; Épingler garde la deuxième ligne visible. La roue dentée permet de choisir les boutons et leur ordre, d’importer/exporter les paramètres et de rechercher des mises à jour."},
+    "onboarding.settings.body": {"zh": "GUI Font 只改界面字号（终端字号用 ⌘+ / ⌘-）；Opacity 调窗口透明度；Language 切换界面语言；Pin 固定显示工具栏第二行。齿轮里有更多设置，包括工具栏按钮的显示与排序、设置导入导出、检查更新。", "en": "GUI Font changes only the interface font (terminal font uses ⌘+ / ⌘-); Opacity adjusts window transparency; Language changes the interface language; Pin keeps the second toolbar row visible. The gear holds more: which toolbar buttons show and in what order, settings import/export, and update checks.", "fr": "Police interface change uniquement la police de l’interface (⌘+ / ⌘- pour le terminal) ; Opacité règle la transparence ; Langue change la langue de l’interface ; Épingler garde la deuxième ligne visible. La roue dentée permet de choisir les boutons et leur ordre, d’importer/exporter les paramètres et de rechercher des mises à jour."},
     "onboarding.terminal.title": {"zh": "终端区", "en": "Terminal area", "fr": "Zone du terminal"},
     "onboarding.terminal.body": {"zh": "双击选词、三击选行，选中即可 ⌘C 复制；⌘+ / ⌘- 缩放字号；点击链接直接打开；把文件拖进来会粘贴路径。", "en": "Double-click selects a word, triple-click a line, then ⌘C to copy; ⌘+ / ⌘- zoom the font; click links to open them; drop a file to paste its path.", "fr": "Double-cliquez pour sélectionner un mot, triple-cliquez pour une ligne, puis ⌘C pour copier ; ⌘+ / ⌘- règle la police ; cliquez sur un lien pour l’ouvrir ; glissez un fichier pour coller son chemin."},
     "onboarding.context_menu.title": {"zh": "终端右键菜单（好用的都藏在这）", "en": "Terminal right-click menu (hidden gems)", "fr": "Menu contextuel du terminal (fonctions cachées)"},
@@ -1398,6 +1407,10 @@ TRANSLATIONS = {
     "onboarding.done.title": {"zh": "完成！", "en": "All set!", "fr": "Tout est prêt !"},
     "onboarding.done.body": {"zh": "主要功能就这些。想再看一遍随时从「帮助 › 新手教程」打开。祝使用愉快！", "en": "That's the tour. You can reopen it any time from Help › Tutorial. Enjoy!", "fr": "Le tour est terminé. Retrouvez-le à tout moment dans Aide › Tutoriel. Bonne utilisation !"},
 }
+
+for _lang, _catalog in (("ja", JAPANESE_TRANSLATIONS), ("es", SPANISH_TRANSLATIONS)):
+    for _key, _text in _catalog.items():
+        TRANSLATIONS[_key][_lang] = _text
 
 
 def t(key: str, **kwargs) -> str:
@@ -1426,7 +1439,7 @@ def set_language(lang: str):
     """设置当前语言
 
     Args:
-        lang: 'zh'、'en' 或 'fr'
+        lang: SUPPORTED_LANGUAGES 中的语言代码
     """
     global _current_language
     if lang in SUPPORTED_LANGUAGES:
@@ -1437,6 +1450,6 @@ def get_language() -> str:
     """获取当前语言
 
     Returns:
-        'zh'、'en' 或 'fr'
+        当前语言代码
     """
     return _current_language

@@ -9,9 +9,9 @@ import time
 from PyQt6.QtWidgets import (
     QAbstractButton, QApplication, QCheckBox, QComboBox, QCompleter, QLineEdit, QProxyStyle,
     QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox,
-    QStylePainter, QTabBar, QWidget
+    QStylePainter, QTabBar, QTabWidget, QWidget
 )
-from PyQt6.QtCore import Qt, QTimer, QEvent, QPoint, QPointF, QRect, QRectF, QStringListModel, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QRegion
 
 from utils import parse_search_tokens, name_matches_tokens
@@ -491,6 +491,16 @@ class DetachableTabBar(QTabBar):
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(80)
         self._pulse_timer.timeout.connect(self._update_output_dots)
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        tabs = self.parentWidget()
+        if self.count() == 0 and isinstance(tabs, QTabWidget):
+            # Qt clips the corner widget to the height of the empty tab bar.
+            corner = tabs.cornerWidget()
+            if corner is not None:
+                return size.expandedTo(QSize(1, corner.sizeHint().height()))
+        return size
 
     def output_changed(self, has_output):
         if not has_output:

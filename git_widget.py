@@ -765,6 +765,8 @@ class _CommitMessageWorker(QThread):
         lang_line = {
             'zh': '请用简体中文写提交信息。',
             'fr': 'Rédige le message de commit en français.',
+            'ja': 'コミットメッセージは日本語で書いてください。',
+            'es': 'Escribe el mensaje de commit en español.',
         }.get(self._lang, 'Write the commit message in English.')
         system = (
             "You are an expert software engineer writing a git commit message. "

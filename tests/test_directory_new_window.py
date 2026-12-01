@@ -114,6 +114,44 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertNotIn(target, app_config.read_config().get('working_dir_history', []))
         self.assertEqual(self.started, [])
 
+    def test_empty_tab_bar_keeps_both_launch_buttons_clickable(self):
+        from terminal_widget import TerminalWidget
+
+        win = self.win
+        tabs = win.tab_widget
+        recent = Path(self.tmp.name) / 'recent project'
+        recent.mkdir()
+        win._add_to_dir_history(str(recent))
+
+        def click_corner(button):
+            self.app.processEvents()
+            self.assertEqual(tabs.count(), 0)
+            self.assertEqual(button.visibleRegion().boundingRect(), button.rect())
+            center = button.mapTo(tabs, button.rect().center())
+            self.assertIs(tabs.childAt(center), button)
+            self.assertLess(center.y(), tabs.cornerWidget().sizeHint().height())
+            self.assertLess(tabs.width() - center.x(), tabs.cornerWidget().sizeHint().width())
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+
+        win._close_tab(0)
+        click_corner(win.quick_launch_btn)
+        self.assertTrue(win._ql_popup.isVisible())
+        win._ql_search.setText('recent project')
+        QTest.keyClick(win._ql_search, Qt.Key.Key_Return)
+        QTest.qWait(150)
+        self.assertEqual(tabs.count(), 1)
+        self.assertEqual(win.tab_cwds[0], str(recent))
+        self.assertEqual([cwd for cwd, _ in self.started], [str(recent)])
+
+        win._apply_restored_window_state({'tabs': []})
+        win.resize(win.width() + 80, win.height())
+        with patch.object(TerminalWidget, 'start_process') as start:
+            click_corner(win.new_tab_btn)
+            self.assertEqual(tabs.count(), 1)
+            start.assert_called_once()
+            self.assertEqual(start.call_args.kwargs['cwd'], win._window_cwd)
+        self.assertFalse(tabs.empty_terminal_button.isVisible())
+
     def test_empty_path_does_not_start_a_session(self):
         self.win.working_dir_combo.setCurrentText('  ')
         self.win.open_dir_window_btn.click()
@@ -156,27 +194,29 @@ class DirectoryNewWindowTest(unittest.TestCase):
         finally:
             i18n.set_language(language)
 
-    def test_french_selection_persists_and_restores(self):
+    def test_language_selection_persists_and_restores(self):
         import app_config
         import i18n
-        language = i18n.get_language()
-        try:
-            index = self.win.lang_combo.findData('fr')
-            self.assertGreaterEqual(index, 0)
-            self.assertEqual(self.win.lang_combo.itemText(index), 'Français')
-            self.win.lang_combo.setCurrentIndex(index)
-            self.assertEqual(self.win.start_btn.text(), 'Démarrer')
-            self.assertEqual(self.win.open_dir_window_btn.text(),
-                             'Ouvrir dans une nouvelle fenêtre')
-            self.assertEqual(app_config.read_config()['language'], 'fr')
-            i18n.set_language('en')
-            restored = self.MW()
-            self.win.detached_windows.append(restored)
-            self.assertEqual(i18n.get_language(), 'fr')
-            self.assertEqual(restored.lang_combo.currentData(), 'fr')
-            self.assertEqual(restored.start_btn.text(), 'Démarrer')
-        finally:
-            i18n.set_language(language)
+        self.addCleanup(i18n.set_language, i18n.get_language())
+        for code, label, start, open_window in (
+            ('fr', 'Français', 'Démarrer', 'Ouvrir dans une nouvelle fenêtre'),
+            ('ja', '日本語', '起動', '新しいウィンドウで開く'),
+            ('es', 'Español', 'Iniciar', 'Abrir en una ventana nueva'),
+        ):
+            with self.subTest(language=code):
+                index = self.win.lang_combo.findData(code)
+                self.assertGreaterEqual(index, 0)
+                self.assertEqual(self.win.lang_combo.itemText(index), label)
+                self.win.lang_combo.setCurrentIndex(index)
+                self.assertEqual(self.win.start_btn.text(), start)
+                self.assertEqual(self.win.open_dir_window_btn.text(), open_window)
+                self.assertEqual(app_config.read_config()['language'], code)
+                i18n.set_language('en')
+                restored = self.MW()
+                self.win.detached_windows.append(restored)
+                self.assertEqual(i18n.get_language(), code)
+                self.assertEqual(restored.lang_combo.currentData(), code)
+                self.assertEqual(restored.start_btn.text(), start)
 
     def test_language_selection_updates_all_existing_windows_and_navigators(self):
         import app_config
@@ -196,7 +236,8 @@ class DirectoryNewWindowTest(unittest.TestCase):
         other._update_running_state(False)
 
         try:
-            for source, language in [(self.win, 'fr'), (other, 'en'), (self.win, 'zh')]:
+            for source, language in [(self.win, 'fr'), (other, 'ja'), (self.win, 'es'),
+                                     (other, 'en'), (self.win, 'zh')]:
                 with patch.object(source, '_save_config', wraps=source._save_config) as save:
                     source.lang_combo.setCurrentIndex(source.lang_combo.findData(language))
                     save.assert_called_once_with()

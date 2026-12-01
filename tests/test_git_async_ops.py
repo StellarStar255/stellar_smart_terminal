@@ -249,6 +249,26 @@ class TestGitAsyncOps(unittest.TestCase):
                 self.assertEqual(request.call_args.kwargs['json']['model'], 'chat-model')
                 completed.assert_called_once_with('fix: sample')
 
+    def test_generate_requests_commit_in_selected_language(self):
+        from i18n import get_language, set_language
+
+        self.addCleanup(set_language, get_language())
+        Path(self.repo, 'a.txt').write_text('ready\n', encoding='utf-8')
+        _git(self.repo, 'add', 'a.txt')
+        config = {'api_base': 'https://example.test/v1', 'model': 'test'}
+        host = SimpleNamespace(get_git_llm_config=lambda: config)
+        response = Mock(status_code=200)
+        response.json.return_value = {'choices': [{'message': {'content': 'fix: sample'}}]}
+        with (patch.object(self.panel, '_find_main_window', return_value=host),
+              patch('requests.post', return_value=response) as post):
+            for code, expected in [('ja', '日本語'), ('es', 'español')]:
+                with self.subTest(language=code):
+                    set_language(code)
+                    self.panel.commit_widget.generate_btn.click()
+                    self._wait_workers()
+                    prompt = post.call_args.kwargs['json']['messages'][0]['content']
+                    self.assertIn(expected, prompt)
+
     def test_language_refresh_keeps_generate_button_busy(self):
         from i18n import get_language, set_language, t
 

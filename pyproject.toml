@@ -73,6 +73,8 @@ py-modules = [
     "git_widget",
     "history_dialog",
     "i18n",
+    "i18n_es",
+    "i18n_ja",
     "main_window",
     "main_window_config",
     "main_window_explorer",
