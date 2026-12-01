@@ -289,15 +289,17 @@ def test_git_header_fits_spanish_title_and_actions(windows):
         header.show()
         for size in (11, 20, 32):
             select(win, size)
-            for width in (320, 850):
+            label = header.title_label
+            app.processEvents()
+            label.ensurePolished()
+            text_width = label.fontMetrics().horizontalAdvance(label.text())
+            # Two thirds of the flexible header space goes to the title.
+            for width in (320, max(850, 2 * text_width + header.minimumSizeHint().width())):
                 header.resize(width, header.sizeHint().height())
                 app.processEvents()
-                label = header.title_label
-                label.ensurePolished()
                 assert label.toolTip() == t('git.source_control')
                 assert header.minimumSizeHint().width() <= width
                 assert header.settings_btn.geometry().right() < width
-                text_width = label.fontMetrics().horizontalAdvance(label.text())
                 if width == 320:
                     assert 0 < label.width() < text_width
                 else:
@@ -412,7 +414,11 @@ def test_git_controls_fit_large_fonts(windows):
         for label in (row.status_label, section.toggle_icon):
             assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())
         filename = row.filename_label.display_text()
-        assert filename.startswith('sub') and filename.endswith(row.filename_label.text()[-4:])
+        full_name = row.filename_label.text()
+        if filename != full_name:
+            prefix, ellipsis, suffix = filename.partition('…')
+            assert ellipsis and prefix and suffix
+            assert full_name.startswith(prefix) and full_name.endswith(suffix)
         assert row.filename_label.fontMetrics().horizontalAdvance(filename) <= row.filename_label.contentsRect().width()
         lengths.append(len(filename))
         for expanded in (False, True):
