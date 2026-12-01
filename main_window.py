@@ -4771,6 +4771,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 logger.debug("_collect_windows_snapshot: suppressed exception", exc_info=True)
             entries.append({
                 'window_id': w._workspace_id,
+                'gui_font_size': w._gui_font_size,
                 'output_marker_enabled': w.window_output_marker_enabled,
                 'show_recent_local_commands': w._show_recent_local_commands,
                 'quick_command_search': dict(w._quick_command_search),
@@ -4925,6 +4926,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         search = entry.get('quick_command_search')
         self._quick_command_search = {key: True for key in ('global', 'local')
                                       if isinstance(search, dict) and search.get(key) is True}
+        # 浮动模式各窗口字号独立；内嵌模式继续使用当前共享字号。
+        size = entry.get('gui_font_size')
+        if (MainWindow._navigator_dock_mode == 'float' and type(size) is int
+                and self.gui_font_spin.findData(size) >= 0 and size != self._gui_font_size):
+            self._gui_font_size = size
+            self._select_combo_value(self.gui_font_spin, size)
+            self._apply_gui_font()
         window_id = entry.get('window_id')
         if isinstance(window_id, str) and window_id:
             self._workspace_id = window_id

@@ -330,3 +330,23 @@ def test_reembedding_uses_active_windows_font(windows, from_navigator):
         assert [w.gui_font_spin.currentData() for w in (first, second)] == [18, 18]
     finally:
         MainWindow._set_navigator_dock_mode('embed')
+
+
+def test_workspace_restores_independent_floating_fonts(windows):
+    _, (first, second) = windows
+    with patch.object(MainWindow, '_navigator_dock_mode', 'float'):
+        select(first, 32)
+        select(second, 0)
+        snapshots = {entry['window_id']: entry for entry in MainWindow._collect_windows_snapshot()}
+        for w, expected in ((first, 32), (second, 0)):
+            select(w, 11)
+            w._apply_restored_window_state(snapshots[w._workspace_id])
+            assert w.gui_font_spin.currentData() == expected
+            assert w._ensure_git_panel().graph_widget._canvas._font.pixelSize() == (expected or 12)
+        for entry in ({}, {'gui_font_size': '11'}, {'gui_font_size': 60}, {'gui_font_size': False}):
+            first._apply_restored_window_state(entry)
+            assert first.gui_font_spin.currentData() == 32
+    with patch.object(MainWindow, '_navigator_dock_mode', 'embed'):
+        select(first, 11)
+        second._apply_restored_window_state(snapshots[second._workspace_id])
+        assert second.gui_font_spin.currentData() == 11
