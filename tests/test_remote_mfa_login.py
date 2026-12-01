@@ -683,7 +683,7 @@ class TestIdleKeepAlive(_PanelBase):
         panel._session = sess
         panel._mfa_keep_secs = 3600
         panel._last_activity = -10_000.0
-        panel._on_download_progress('/x/f.bin', 1024, 4096)
+        panel._on_download_progress('/x/f.bin', 1024, 4096, panel._session)
         panel._check_idle_timeout()
         self.assertEqual(sess.disconnect_calls, 0)
 

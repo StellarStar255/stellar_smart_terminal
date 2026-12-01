@@ -287,6 +287,52 @@ class TestCreateFromContextMenu(_Base):
                              [str(paths[1]), str(paths[0])])
             self.assertEqual(warning.call_count, 2)
 
+    def test_stale_download_signals_after_switch_close_and_retry(self):
+        from PyQt6.QtGui import QDesktopServices
+        from threading import Thread
+
+        panel = self._panel()
+        first = mock.Mock()
+        first.host_config.alias = "first"
+        second = mock.Mock()
+        second.host_config.alias = "second"
+        entry = _make_entry("big.bin", size=5 * 1024**3)
+        with mock.patch.object(QDesktopServices, "openUrl", return_value=True) as launch, mock.patch.object(
+                panel, "_toast_error") as error:
+            for stale_session in (second, None):
+                panel._session = first
+                future = Future()
+                first.submit.return_value = future
+                panel._download_to_local(entry, open_after=True)
+                progress = first.submit.call_args.args[-1]
+                def finish():
+                    progress(3 * 1024**3, entry.size)
+                    if stale_session is None:
+                        future.set_exception(ConnectionError("closed"))
+                    else:
+                        future.set_result(None)
+
+                worker = Thread(target=finish)
+                worker.start()
+                worker.join()
+                if stale_session is None:
+                    panel.close()
+                else:
+                    panel._session = stale_session
+                panel._subtitle_label.setText("current")
+                self.app.processEvents()
+                self.assertEqual(panel._subtitle_label.text(), "current")
+                launch.assert_not_called()
+                error.assert_not_called()
+            panel._session = second
+            second.submit.return_value = Future()
+            panel._download_to_local(entry, open_after=True)
+            progress = second.submit.call_args.args[-1]
+            progress(entry.size, entry.size)
+            self.assertIn(panel._fmt_size(entry.size), panel._subtitle_label.text())
+            second.submit.return_value.set_result(None)
+            launch.assert_called_once()
+
     def test_default_app_handles_session_shutdown_before_submit(self):
         from PyQt6.QtGui import QDesktopServices
         panel = self._panel()

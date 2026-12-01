@@ -1886,11 +1886,11 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     _top_level_ready = pyqtSignal(list)
     _subtree_ready = pyqtSignal(object, int, list)    # (parent_item, req_gen, entries)
     _subtree_failed = pyqtSignal(object, int, str)    # (parent_item, req_gen, error_msg)
-    _external_file_ready = pyqtSignal(QUrl)
+    _local_download_finished = pyqtSignal(object, str, str, str)
     _error_signal = pyqtSignal(str)
     _file_downloaded = pyqtSignal(str, str, str, bytes)  # host_alias, remote_path, local_path, data
     _file_ready = pyqtSignal(str, str, str)  # host_alias, remote_path, local_path (流式下载完成)
-    _download_progress = pyqtSignal(str, int, int)  # remote_path, bytes_done, bytes_total
+    _download_progress = pyqtSignal(str, 'qint64', 'qint64', object)  # remote_path, bytes_done, bytes_total
     _stat_resolved = pyqtSignal(object, str)          # (entry, requested_path)
     _refresh_root_signal = pyqtSignal()
     _refresh_subtree_signal = pyqtSignal(object, str)  # (item, path)
@@ -1978,7 +1978,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._top_level_ready.connect(self._apply_top_level)
         self._subtree_ready.connect(self._apply_children)
         self._subtree_failed.connect(self._on_subtree_failed)
-        self._external_file_ready.connect(self._launch_external_file)
+        self._local_download_finished.connect(self._on_local_download_finished)
         self._error_signal.connect(self._toast_error)
         self._file_downloaded.connect(self._on_file_downloaded)
         self._file_ready.connect(self._on_file_ready)
@@ -5446,7 +5446,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         )
         self._last_progress_emit_ts = 0.0
         fut = sess.submit(sess.download_with_progress, remote_path, local_path,
-                          self._make_progress_cb(remote_path))
+                          self._make_progress_cb(remote_path, sess))
 
         def on_done(f):
             try:
@@ -5455,7 +5455,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 self.file_sync.release_requested.emit(local_path)
                 self._error_signal.emit(str(e))
                 # 还原 subtitle
-                self._download_progress.emit(remote_path, -1, -1)
+                self._download_progress.emit(remote_path, -1, -1, sess)
                 return
             # 把本地 mtime 同步成远端的 mtime —— 下次再开同一文件可以走缓存秒开
             try:
@@ -5467,7 +5467,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             self._file_ready.emit(host_alias, remote_path, local_path)
         fut.add_done_callback(on_done)
 
-    def _make_progress_cb(self, remote_path: str):
+    def _make_progress_cb(self, remote_path: str, session):
         """构造给 paramiko 的字节级进度回调（worker 线程触发，节流后发信号回 UI）。"""
         def progress_cb(done, total):
             # paramiko 在 worker 线程调用 —— 节流后通过信号回 UI 线程
@@ -5479,7 +5479,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if now - self._last_progress_emit_ts < 0.35 and done < total:
                 return
             self._last_progress_emit_ts = now
-            self._download_progress.emit(remote_path, done, total)
+            self._download_progress.emit(remote_path, done, total, session)
         return progress_cb
 
     @staticmethod
@@ -5494,8 +5494,10 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             live["bytes"] = bytes_done
         return cb
 
-    def _on_download_progress(self, remote_path: str, done: int, total: int):
+    def _on_download_progress(self, remote_path: str, done: int, total: int, session):
         """节流后的下载进度更新 —— 写到 subtitle 标签上（含速率/剩余时间）"""
+        if session is not self._session:
+            return
         # 传输本身算活动：几小时的大文件下载期间用户可能一次都不点面板，
         # 空闲看门狗不能把正在传数据的主连接掐掉
         self._touch_activity()
@@ -5752,9 +5754,15 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             except Exception as e:
                 self._error_signal.emit(f"{entry.path}: {e}")
 
-    def _launch_external_file(self, url: QUrl):
-        if not QDesktopServices.openUrl(url):
-            self._toast_error(t("explorer.open_default_failed", name=url.fileName()))
+    def _on_local_download_finished(self, session, remote_path, open_path, error):
+        # A queued result can arrive after disconnect, panel close or host switch.
+        if session is not self._session:
+            return
+        self._on_download_progress(remote_path, -1, -1, session)
+        if error:
+            self._toast_error(error)
+        elif open_path and not QDesktopServices.openUrl(QUrl.fromLocalFile(open_path)):
+            self._toast_error(t("explorer.open_default_failed", name=os.path.basename(open_path)))
 
     def _download_to_local(self, entry: RemoteEntry, *, open_after=False):
         sess = self._session
@@ -5783,10 +5791,9 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._last_progress_emit_ts = 0.0
         try:
             fut = sess.submit(sess.download_with_progress, entry.path, save_path,
-                              self._make_progress_cb(entry.path))
+                              self._make_progress_cb(entry.path, sess))
         except RuntimeError as exc:
-            self._download_progress.emit(entry.path, -1, -1)
-            self._toast_error(str(exc))
+            self._on_local_download_finished(sess, entry.path, "", str(exc))
             return
 
         def on_done(f):
@@ -5794,13 +5801,10 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 return
             try:
                 f.result()
-            except Exception as e:
-                self._error_signal.emit(str(e))
+            except Exception as exc:
+                self._local_download_finished.emit(sess, entry.path, "", str(exc))
             else:
-                if open_after:
-                    self._external_file_ready.emit(QUrl.fromLocalFile(save_path))
-            # 成功/失败都通过信号回 UI 线程还原 subtitle
-            self._download_progress.emit(entry.path, -1, -1)
+                self._local_download_finished.emit(sess, entry.path, save_path if open_after else "", "")
         fut.add_done_callback(on_done)
 
     def _download_entries_to_local(self, entries: list[tuple]):
@@ -5830,10 +5834,10 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 if ent.is_dir:
                     # 目录：递归下载（沿用 paste 走的路径），逐文件报字节进度
                     fut = sess.submit(self._sftp_download_dir_blocking, sess,
-                                      ent.path, dst, self._make_progress_cb)
+                                      ent.path, dst, lambda path: self._make_progress_cb(path, sess))
                 else:
                     fut = sess.submit(sess.download_with_progress, ent.path, dst,
-                                      self._make_progress_cb(ent.path))
+                                      self._make_progress_cb(ent.path, sess))
 
                 def on_done(f, _name=name, _rp=ent.path):
                     try:
@@ -5842,7 +5846,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                         self._error_signal.emit(f"{_name}: {e}")
                     # 单工作线程串行执行：本条收尾后下一条的进度才会出现，
                     # 不会互相覆盖；最后一条收尾把 subtitle 还原成主机名。
-                    self._download_progress.emit(_rp, -1, -1)
+                    self._download_progress.emit(_rp, -1, -1, sess)
                 fut.add_done_callback(on_done)
             except Exception as e:
                 self._error_signal.emit(f"{ent.path}: {e}")
