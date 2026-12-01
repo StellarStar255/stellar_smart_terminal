@@ -61,19 +61,25 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
     def test_narrow_navigator_options_remain_available_in_settings(self):
         from unittest.mock import patch
-        from PyQt6.QtWidgets import QMenu
+        from PyQt6.QtWidgets import QMenu, QWidget
         from i18n import get_language, set_language
         from window_navigator import WindowNavigatorPanel
 
         self.addCleanup(set_language, get_language())
-        panel = WindowNavigatorPanel()
-        self.addCleanup(panel.deleteLater)
-        panel.show()
+        host = QWidget()
+        panel = WindowNavigatorPanel(host, embedded=True)
+        self.addCleanup(host.deleteLater)
+        host.resize(800, 350)
+        host.show()
         boxes = (panel.compact_checkbox, panel.quick_close_checkbox, panel.embed_checkbox)
         for language in ('fr', 'ja', 'es'):
             set_language(language)
             panel.apply_language()
-            panel.resize(200, 330)
+            # Leave room for the first checkbox and gear at this platform's font metrics.
+            margins = panel.layout().contentsMargins()
+            controls = margins.left() + margins.right() + panel.settings_btn.width()
+            spacing = panel._options_row.spacing()
+            panel.setFixedSize(controls + boxes[0].sizeHint().width() + spacing, 330)
             self.app.processEvents()
             self.assertTrue(panel.settings_btn.isVisible())
             self.assertTrue(panel.quick_close_checkbox.isHidden())
@@ -93,7 +99,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
             with patch.object(QMenu, 'exec', inspect):
                 panel.settings_btn.click()
-            panel.resize(650, 330)
+            panel.setFixedWidth(controls + sum(box.sizeHint().width() + spacing for box in boxes))
             self.app.processEvents()
             self.assertTrue(all(box.isVisible() for box in boxes))
 
@@ -114,6 +120,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             from PyQt6.QtCore import QEvent, Qt
             from PyQt6.QtGui import QHelpEvent
             from PyQt6.QtWidgets import QToolTip
+            # A wide child view can still be clipped by its floating parent.
+            nav.resize(650, 330)
             nav.show()
             view = nav.window_list
             item = next(view.item(i) for i in range(view.count())
