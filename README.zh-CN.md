@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.101 更新说明](docs/releases/v1.35.101.md) — Git 面板随界面字号缩放，稍后打开也能保持一致。浮动导航跟随当前窗口字号，重启恢复工作区时各窗口保留各自的字号。
+[v1.35.102 更新说明](docs/releases/v1.35.102.md) — 窗口导航的三个选项始终同排显示。拖窄侧栏时，文字逐步缩为短标签和图标，仍可直接点击。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
