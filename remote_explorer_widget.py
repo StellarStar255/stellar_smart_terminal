@@ -22,6 +22,7 @@ import time
 import weakref
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Optional
 
 from PyQt6.QtWidgets import (
@@ -1892,8 +1893,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     _file_ready = pyqtSignal(str, str, str)  # host_alias, remote_path, local_path (流式下载完成)
     _download_progress = pyqtSignal(str, 'qint64', 'qint64', object)  # remote_path, bytes_done, bytes_total
     _stat_resolved = pyqtSignal(object, str)          # (entry, requested_path)
-    _refresh_root_signal = pyqtSignal()
-    _refresh_subtree_signal = pyqtSignal(object, str)  # (item, path)
+    _file_change_finished = pyqtSignal(object, object, object)  # session, UI callback, error
     _auto_refresh_result = pyqtSignal(str, object)    # (path, entries or None on error)
     _search_result_signal = pyqtSignal(int, list, bool, bool)  # gen, items, truncated, searching
     _search_fallback_signal = pyqtSignal(int, object)
@@ -2009,8 +2009,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._idle_timer.setInterval(60_000)
         self._idle_timer.timeout.connect(self._check_idle_timeout)
 
-        self._refresh_root_signal.connect(self._refresh_current_view)
-        self._refresh_subtree_signal.connect(self._reload_subtree)
+        self._file_change_finished.connect(self._on_file_change_finished)
         self._password_prompt_signal.connect(self._show_auth_prompt)
         self._prompt_expired.connect(self._dismiss_prompt)
         self._interactive_prompt_signal.connect(self._show_auth_prompt)
@@ -3537,6 +3536,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._exit_search()
         # 还在等密码/动态码答复的工作线程先放走（它们没阻塞在 socket 上，
         # 关 socket 对它们无效）
+        self._pending_edit_path = None
         sess, self._session = self._session, None
         self._connecting_session = self._recovering_session = None
         self._restore_path = None
@@ -4732,7 +4732,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             act_open = QAction(t("remote.open_in_editor"), self)
             act_open.triggered.connect(lambda: self._open_remote_file(entry))
             menu.addAction(act_open)
-            default_action = menu.addAction(t("explorer.open_default"))
+            default_action = menu.addAction(t("remote.open_temp_copy"))
             default_action.triggered.connect(lambda: self._download_to_local(entry, open_after=True))
             # 文件没有自身目录，终端开在它所在的父目录
             file_dir = posixpath.dirname(entry.path.rstrip("/")) or "/"
@@ -5587,10 +5587,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 默认无扩展名：用户在原地重命名时自己决定后缀（不强加 .txt）
         name = self._unique_new_name(parent_item, "untitled", "")
         path = posixpath.join(parent_path, name)
-        self._pending_edit_path = path
-        fut = sess.submit(sess.write_file, path, b"")
-        self._refresh_after(fut, parent_item, parent_path)
-        self._clear_pending_on_error(fut, path)
+        self._submit_and_refresh(sess, sess.write_file, (path, b""),
+                                 parent_item, parent_path, edit_path=path)
 
     def _new_folder_at(self, parent_path: str, parent_item: Optional[QTreeWidgetItem]):
         """新建文件夹：用不冲突的默认名建好，刷新后直接进入原地重命名（不弹窗）"""
@@ -5599,10 +5597,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return
         name = self._unique_new_name(parent_item, t("explorer.default_folder_name"), "")
         path = posixpath.join(parent_path, name)
-        self._pending_edit_path = path
-        fut = sess.submit(sess.mkdir, path)
-        self._refresh_after(fut, parent_item, parent_path)
-        self._clear_pending_on_error(fut, path)
+        self._submit_and_refresh(sess, sess.mkdir, (path,),
+                                 parent_item, parent_path, edit_path=path)
 
     def _unique_new_name(self, parent_item: Optional[QTreeWidgetItem],
                          base: str, ext: str) -> str:
@@ -5625,16 +5621,6 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             i += 1
         return f"{base}{i}{ext}"
 
-    def _clear_pending_on_error(self, fut, path: str):
-        """新建失败时清掉待编辑标记，避免后续无关刷新误触发重命名。"""
-        def on_done(f):
-            try:
-                f.result()
-            except Exception:
-                if self._pending_edit_path == path:
-                    self._pending_edit_path = None
-        fut.add_done_callback(on_done)
-
     def _maybe_start_pending_edit(self):
         """populate（_apply_top_level / _apply_children）之后调用：若刚新建的条目
         已经进树，则选中并打开原地重命名编辑框。"""
@@ -5646,7 +5632,11 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return  # 还没进树（或新建失败）→ 等下一次 populate 或保持不动
         self._pending_edit_path = None
 
+        session = self._session
+
         def go():
+            if session is not self._session:
+                return
             try:
                 # 确保祖先都展开，条目才可见、可编辑
                 parent = item.parent()
@@ -5670,9 +5660,10 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     def _rename_entry(self, entry: RemoteEntry, item: Optional[QTreeWidgetItem]):
         """Tree items edit inline; flat search results rename via a name dialog."""
         if item is None:
+            session = self._session
             name, accepted = QInputDialog.getText(
                 self, t('remote.rename'), t('remote.prompt_rename_to'), text=entry.name)
-            if accepted:
+            if accepted and self._session is session:
                 self._do_inline_rename(entry, None, name)
             return
         self._tree.setCurrentItem(item)
@@ -5693,8 +5684,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         sess = self._session
         if sess is None:
             return
-        fut = sess.submit(sess.rename, entry.path, new_path)
-        self._refresh_after(fut, item.parent() if item is not None else None, parent_path)
+        parent = item.parent() if item is not None else None
+        self._submit_and_refresh(sess, sess.rename, (entry.path, new_path), parent, parent_path)
 
     def _selection_entries_including(self, anchor_entry: RemoteEntry,
                                        anchor_item: Optional[QTreeWidgetItem]) -> list[tuple]:
@@ -5733,26 +5724,47 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         else:
             msg = t("remote.confirm_delete_many_msg", count=len(entries))
 
+        targets = [(entry, item.parent() if item is not None else None)
+                   for entry, item in entries]
         confirm = QMessageBox.question(
             self, t("remote.confirm_delete_title"), msg,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
-        if confirm != QMessageBox.StandardButton.Yes:
+        if confirm != QMessageBox.StandardButton.Yes or sess is not self._session:
             return
 
-        # 每个项独立 submit + 在自己的回调里刷新所在父目录；
-        # SSHSession 是单线程 executor，会串行执行这些 remove，不会撞车。
-        for entry, item in entries:
-            try:
-                if entry.is_dir:
-                    fut = sess.submit(sess.remove_tree, entry.path)
-                else:
-                    fut = sess.submit(sess.remove, entry.path)
-                parent_path = posixpath.dirname(entry.path.rstrip("/")) or "/"
-                self._refresh_after(fut, item.parent() if item is not None else None, parent_path)
-            except Exception as e:
-                self._error_signal.emit(f"{entry.path}: {e}")
+        remaining = len(targets)
+        parents = {}
+        errors = []
+
+        def finished(entry, parent, error):
+            nonlocal remaining
+            if error is not None:
+                errors.append(f"{entry.path}: {error}")
+            # A recursive delete can remove children before failing.
+            if error is None or entry.is_dir:
+                path = posixpath.dirname(entry.path.rstrip("/")) or "/"
+                parents[path] = parent
+            remaining -= 1
+            if remaining:
+                return
+            if None in parents.values():
+                # A root rebuild or search refresh covers the entire view.
+                self._refresh_current_view()
+            else:
+                for path, item in parents.items():
+                    if sip.isdeleted(item):
+                        item = self._find_item_by_path(path)
+                    if item is not None:
+                        self._reload_subtree(item, path)
+            if errors:
+                self._toast_error("\n".join(errors))
+
+        for entry, parent in targets:
+            action = sess.remove_tree if entry.is_dir else sess.remove
+            self._submit_file_change(sess, action, (entry.path,),
+                                     partial(finished, entry, parent))
 
     def _on_local_download_finished(self, session, remote_path, open_path, error):
         # A queued result can arrive after disconnect, panel close or host switch.
@@ -6413,19 +6425,41 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             )
         return done_counter["paths"]
 
-    def _refresh_after(self, fut, item: Optional[QTreeWidgetItem], path: str):
-        """操作成功后刷新对应子树。item 为 None 时（顶层操作）重刷整棵树。"""
+    def _submit_file_change(self, session, action, args, finished):
+        try:
+            future = session.submit(action, *args)
+        except RuntimeError as exc:
+            self._on_file_change_finished(session, finished, str(exc))
+            return
+
         def on_done(f):
+            error = None
             try:
                 f.result()
-            except Exception as e:
-                self._error_signal.emit(str(e))
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+            if not sip.isdeleted(self):
+                self._file_change_finished.emit(session, finished, error)
+
+        future.add_done_callback(on_done)
+
+    def _on_file_change_finished(self, session, finished, error):
+        if session is self._session:
+            finished(error)
+
+    def _submit_and_refresh(self, session, action, args, parent, path, *, edit_path=None):
+        def finished(error):
+            if error is not None:
+                self._toast_error(error)
                 return
-            if item is None:
-                self._refresh_root_signal.emit()
+            if edit_path is not None:
+                self._pending_edit_path = edit_path
+            if parent is None:
+                self._refresh_current_view()
             else:
-                self._refresh_subtree_signal.emit(item, path)
-        fut.add_done_callback(on_done)
+                self._reload_subtree(parent, path)
+
+        self._submit_file_change(session, action, args, finished)
 
     def _reload_subtree(self, item: QTreeWidgetItem, path: str):
         try:

@@ -266,7 +266,7 @@ class TestCreateFromContextMenu(_Base):
 
         def select(menu, *_):
             next(action for action in menu.actions()
-                 if action.text() == t("explorer.open_default")).trigger()
+                 if action.text() == t("remote.open_temp_copy")).trigger()
 
         with mock.patch.object(QMenu, "exec", select), mock.patch.object(
                 QDesktopServices, "openUrl", side_effect=[True, False]) as launch, mock.patch.object(
@@ -396,14 +396,69 @@ class TestCreateFromContextMenu(_Base):
         p._session = mock.Mock()
         fut = Future()
         p._session.submit.return_value = fut
-        with mock.patch.object(p, "_refresh_after") as refresh:
+        with mock.patch.object(p, "_reload_subtree") as refresh:
             p._new_file_at("/x/sub", parent)
-        p._session.submit.assert_called_once_with(
-            p._session.write_file, "/x/sub/untitled3", b"")
-        refresh.assert_called_once_with(fut, parent, "/x/sub")
+            p._session.submit.assert_called_once_with(
+                p._session.write_file, "/x/sub/untitled3", b"")
+            self.assertIsNone(p._pending_edit_path)
+            fut.set_result(None)
+            refresh.assert_called_once_with(parent, "/x/sub")
         self.assertEqual(p._pending_edit_path, "/x/sub/untitled3")
-        fut.set_exception(PermissionError("Permission denied"))
-        self.assertIsNone(p._pending_edit_path)
+
+    def test_switch_before_queued_file_changes_reach_ui(self):
+        from threading import Thread
+        p = self._panel()
+        p._session = mock.Mock()
+        create, rename = Future(), Future()
+        p._session.submit.side_effect = [create, rename]
+        with mock.patch.object(p, "_refresh_current_view") as refresh, \
+                mock.patch.object(p, "_toast_error") as toast:
+            p._new_folder_at("/x", None)
+            p._do_inline_rename(_make_entry("old"), None, "new")
+            def finish():
+                create.set_result(None)
+                rename.set_exception(OSError("socket is closed"))
+            worker = Thread(target=finish)
+            worker.start()
+            worker.join()
+            p._session = mock.Mock()
+            self.app.processEvents()
+            refresh.assert_not_called()
+            toast.assert_not_called()
+            self.assertIsNone(p._pending_edit_path)
+
+    def test_batch_delete_refreshes_once_per_parent_and_reports_failures_together(self):
+        from PyQt6.QtWidgets import QMessageBox
+        p = self._panel()
+        p._session = mock.Mock()
+        entries = []
+        parents = []
+        for name in ("one", "two"):
+            parent = p._make_item(_make_entry(name, is_dir=True))
+            p._tree.addTopLevelItem(parent)
+            parents.append(parent)
+            for child in ("a", "b", "c"):
+                entry = _make_entry(name + "/" + child)
+                item = p._make_item(entry)
+                parent.addChild(item)
+                entries.append((entry, item))
+        futures = [Future() for _ in entries]
+        p._session.submit.side_effect = futures
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), \
+                mock.patch.object(p, "_reload_subtree") as refresh, \
+                mock.patch.object(p, "_toast_error") as toast:
+            p._delete_entries(entries)
+            for i, future in enumerate(futures):
+                if i == len(futures) - 1:
+                    refresh.assert_not_called()
+                    toast.assert_not_called()
+                if i in (2, 4):
+                    future.set_exception(PermissionError("denied"))
+                else:
+                    future.set_result(None)
+            self.assertEqual(refresh.call_args_list,
+                             [mock.call(parents[0], "/x/one"), mock.call(parents[1], "/x/two")])
+            toast.assert_called_once_with("/x/one/c: denied\n/x/two/b: denied")
 
     def test_created_item_is_selected_for_inline_rename_after_refresh(self):
         p = self._panel()

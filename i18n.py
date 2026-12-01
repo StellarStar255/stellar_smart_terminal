@@ -504,6 +504,7 @@ TRANSLATIONS = {
     # ===== Explorer 面板 =====
     "explorer.title": {"zh": "资源管理器", "en": "Explorer", "fr": "Explorateur"},
     "explorer.open_default_failed": {"zh": "系统无法用默认程序打开 {name}。", "en": "The system could not open {name} with its default app.", "fr": "Le système n’a pas pu ouvrir {name} avec l’application par défaut."},
+    "remote.open_temp_copy": {"zh": "用默认程序打开临时副本", "en": "Open Temporary Copy with Default App", "fr": "Ouvrir une copie temporaire avec l’application par défaut"},
     "explorer.open_default": {"zh": "默认程序打开", "en": "Open with Default App", "fr": "Ouvrir avec l’application par défaut"},
     "explorer.open": {"zh": "打开", "en": "Open", "fr": "Ouvrir"},
     "explorer.run": {"zh": "运行", "en": "Run", "fr": "Exécuter"},
@@ -1129,8 +1130,8 @@ TRANSLATIONS = {
     "ctx.quick_commands": {"zh": "快速命令", "en": "Quick Commands", "fr": "Commandes rapides"},
     "ctx.add_command": {"zh": "添加命令...", "en": "Add Command...", "fr": "Ajouter une commande…"},
     "ctx.manage_presets": {"zh": "管理预设...", "en": "Manage Presets...", "fr": "Gérer les préréglages…"},
-    "ctx.show_recent_commands": {"zh": "显示最近使用的本地命令", "en": "Show Recent Local Commands", "fr": "Afficher les commandes locales récentes"},
-    "ctx.recent_commands": {"zh": "最近使用的本地命令", "en": "Recent Local Commands", "fr": "Commandes locales récentes"},
+    "ctx.show_recent_commands": {"zh": "显示常用本地命令", "en": "Show Frequently Used Local Commands", "fr": "Afficher les commandes locales fréquentes"},
+    "ctx.recent_commands": {"zh": "常用本地命令", "en": "Frequently Used Local Commands", "fr": "Commandes locales fréquentes"},
     "ctx.no_recent_commands": {"zh": "此目录还没有用过的本地快速命令", "en": "No local quick commands used in this directory yet", "fr": "Aucune commande rapide locale utilisée dans ce dossier"},
     "ctx.local_quick_commands": {"zh": "本地快速命令", "en": "Local Quick Commands", "fr": "Commandes rapides locales"},
     "ctx.no_local_commands": {"zh": "(无本地命令)", "en": "(No local commands)", "fr": "(Aucune commande locale)"},
