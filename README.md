@@ -10,7 +10,7 @@ A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.99 release notes](docs/releases/v1.35.99.md) — Switch to Japanese or Spanish, and use ⚡ or + to start a terminal even after closing the last tab.
+[v1.35.100 release notes](docs/releases/v1.35.100.md) — Git panel text follows the interface font size, even when opened later. The floating navigator follows the active window, and each window restores its own font size after restart in floating mode.
 
 <img src="assets/smart_terminal.png" width="300" />
 

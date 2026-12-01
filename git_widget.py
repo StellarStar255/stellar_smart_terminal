@@ -21,6 +21,8 @@ from PyQt6.QtGui import (
     QFontMetrics, QPainter, QPen, QAction, QIcon, QPixmap, QPainterPath
 )
 
+from transfer_progress import ElidedLabel
+
 
 def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
     """用 QPainter 画出统一风格的线条图标（刷新/加号/齿轮）。
@@ -257,6 +259,11 @@ class _GitResultWorker(QThread):
         self.done.emit(result, self._kind)
 
 
+class _GitActionButton(QPushButton):
+    def sizeHint(self):
+        return super().sizeHint().expandedTo(QSize(24, 20))
+
+
 class GitFileItem(QWidget):
     """Git 文件列表项"""
 
@@ -289,7 +296,7 @@ class GitFileItem(QWidget):
         status_color = '#e06c75' if is_conflict else STATUS_COLORS.get(self.git_file.status, '#888')
 
         self.status_label = QLabel(status_icon)
-        self.status_label.setFixedWidth(20)
+        self.status_label.setMinimumWidth(20)
         self.status_label.setStyleSheet(f"""
             QLabel {{
                 color: {status_color};
@@ -303,15 +310,7 @@ class GitFileItem(QWidget):
         filename_text = self.git_file.path
         if is_conflict:
             filename_text += f"  ({t('git.conflict_suffix')})"
-        self.filename_label = QLabel(filename_text)
-        # 让文件名可被压缩到很窄：路径很长时优先保住分区/行尾的操作按钮（+/- 等），
-        # 文件名用省略号收尾，而不是把整行撑得比可视区还宽、把右侧按钮顶出去看不见
-        # （这正是分区标题 title_label 已采用的同一套办法）。中间省略保留目录头与文件名尾。
-        self._filename_text = filename_text
-        self.filename_label.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
-        )
-        self.filename_label.setMinimumWidth(0)
+        self.filename_label = ElidedLabel(filename_text)
         self.filename_label.setToolTip(self.git_file.path)  # 完整路径仍可悬停查看
         if is_conflict:
             self.filename_label.setStyleSheet("""
@@ -327,8 +326,6 @@ class GitFileItem(QWidget):
                 }}
             """)
         layout.addWidget(self.filename_label, 1)
-        # 宽度随侧栏变化时用省略号重算可见文字（…），避免把字硬裁成半个
-        self.filename_label.resizeEvent = self._elide_filename
 
         # 操作按钮容器
         self.btn_container = QWidget()
@@ -338,16 +335,14 @@ class GitFileItem(QWidget):
 
         if self.is_staged:
             # 取消暂存按钮
-            self.unstage_btn = QPushButton("-")
+            self.unstage_btn = _GitActionButton("-")
             self.unstage_btn.setToolTip(t("git.unstage_tooltip"))
-            self.unstage_btn.setFixedSize(24, 20)
             self.unstage_btn.clicked.connect(lambda: self.unstage_clicked.emit(self.git_file.path))
             btn_layout.addWidget(self.unstage_btn)
         else:
             # 暂存按钮
-            self.stage_btn = QPushButton("+")
+            self.stage_btn = _GitActionButton("+")
             self.stage_btn.setToolTip(t("git.stage_tooltip"))
-            self.stage_btn.setFixedSize(24, 20)
             self.stage_btn.clicked.connect(lambda: self.stage_clicked.emit(self.git_file.path))
             btn_layout.addWidget(self.stage_btn)
 
@@ -358,15 +353,6 @@ class GitFileItem(QWidget):
 
         # 设置鼠标跟踪
         self.setMouseTracking(True)
-
-    def _elide_filename(self, event=None):
-        """按当前标签宽度对文件路径做中间省略（保留目录头与文件名尾）。"""
-        fm = self.filename_label.fontMetrics()
-        elided = fm.elidedText(
-            self._filename_text, Qt.TextElideMode.ElideMiddle, self.filename_label.width()
-        )
-        # 直接 setText 才能让 QLabel 真正显示省略后的文字（宽度未变，不触发递归）
-        QLabel.setText(self.filename_label, elided)
 
     def enterEvent(self, event):
         """鼠标进入"""
@@ -453,21 +439,12 @@ class CollapsibleSection(QWidget):
 
         # 展开/折叠图标
         self.toggle_icon = QLabel("▼")
-        self.toggle_icon.setFixedWidth(16)
+        self.toggle_icon.setMinimumWidth(16)
         header_layout.addWidget(self.toggle_icon)
 
         # 标题
-        self._title_text = title
-        self.title_label = QLabel(title)
-        # 让标题可被压缩到很窄：侧栏过窄时优先保住右侧操作按钮，标题文字用省略号收尾，
-        # 而不是把固定尺寸的按钮容器挤出可视区（设置键在另一布局里，不受此影响）。
-        self.title_label.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
-        )
-        self.title_label.setMinimumWidth(0)
+        self.title_label = ElidedLabel(title, elide_mode=Qt.TextElideMode.ElideRight)
         header_layout.addWidget(self.title_label, 1)
-        # 标题宽度随侧栏变化时，用省略号重算可见文字（…），避免单纯裁剪把字截成半个
-        self.title_label.resizeEvent = self._elide_title
 
         header_layout.addStretch(0)
 
@@ -523,19 +500,8 @@ class CollapsibleSection(QWidget):
             if isinstance(w, QPushButton):
                 w.setStyleSheet(self._action_btn_qss())
 
-    def _elide_title(self, event=None):
-        """按当前标签宽度对标题做省略号处理（窄到放不下时显示 'Staged Cha…'）"""
-        fm = self.title_label.fontMetrics()
-        elided = fm.elidedText(
-            self._title_text, Qt.TextElideMode.ElideRight, self.title_label.width()
-        )
-        # 直接 setText 才能让 QLabel 真正显示省略后的文字（不触发递归：宽度未变）
-        QLabel.setText(self.title_label, elided)
-
     def set_title(self, title: str):
-        """设置标题"""
-        self._title_text = title
-        self._elide_title()
+        self.title_label.setText(title)
 
     def _action_btn_qss(self) -> str:
         """操作按钮的主题样式（新增按钮与切主题重刷共用）"""
@@ -554,9 +520,8 @@ class CollapsibleSection(QWidget):
 
     def add_action_button(self, text: str, tooltip: str = "") -> QPushButton:
         """添加操作按钮"""
-        btn = QPushButton(text)
+        btn = _GitActionButton(text)
         btn.setToolTip(tooltip)
-        btn.setFixedSize(24, 20)
         btn.setStyleSheet(self._action_btn_qss())
         self.action_layout.addWidget(btn)
         return btn
@@ -2327,7 +2292,6 @@ class GitHeaderWidget(QFrame):
         layout.setContentsMargins(10, 8, 10, 8)
 
         # 标题
-        from transfer_progress import ElidedLabel
         self.title_label = ElidedLabel()
         self.title_label.setText(t("git.source_control"))
         self.title_label.setStyleSheet(f"""

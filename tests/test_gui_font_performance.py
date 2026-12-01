@@ -384,3 +384,42 @@ def test_floating_navigator_font_follows_viewed_window(windows):
         assert nav.window_list.font().pixelSize() == round((max(nav._font_size, 14) + 2) * 32 / 12)
     finally:
         MainWindow._set_navigator_dock_mode('embed')
+
+
+def test_git_controls_fit_large_fonts(windows):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from git_manager import FileStatus, GitFile
+    from git_widget import GitChangesWidget
+
+    app, (win, _) = windows
+    changes = GitChangesWidget(parent=win)
+    changes.setWindowFlag(Qt.WindowType.Window)
+    changes.update_files([GitFile('staged.txt', FileStatus.ADDED)],
+                         [GitFile('subfolder/' * 8 + 'conflict.txt', FileStatus.UNMERGED, is_conflict=True)])
+    changes.show()
+    section = changes.unstaged_section
+    row = changes.unstaged_layout.itemAt(0).widget()
+    lengths = []
+    for size, width in ((32, 320), (32, 700), (11, 700), (0, 320)):
+        select(win, size)
+        changes.resize(width, 120)
+        row.btn_container.show()
+        app.processEvents()
+        for button in (row.stage_btn, changes.stage_all_btn, changes.unstage_all_btn):
+            assert button.width() >= button.sizeHint().width()
+            assert button.height() >= button.sizeHint().height()
+        for label in (row.status_label, section.toggle_icon):
+            assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())
+        filename = row.filename_label.display_text()
+        assert filename.startswith('sub') and filename.endswith(row.filename_label.text()[-4:])
+        assert row.filename_label.fontMetrics().horizontalAdvance(filename) <= row.filename_label.contentsRect().width()
+        lengths.append(len(filename))
+        for expanded in (False, True):
+            QTest.mouseClick(section.header, Qt.MouseButton.LeftButton)
+            app.processEvents()
+            assert section.content.isVisible() == expanded
+            arrow = section.toggle_icon
+            assert arrow.width() >= arrow.fontMetrics().horizontalAdvance(arrow.text())
+        assert not changes.grab().isNull()
+    assert lengths[0] < lengths[1] < lengths[2]

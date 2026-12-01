@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
     QApplication,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer
-from PyQt6.QtGui import QPainter, QFontMetrics, QColor, QPalette
+from PyQt6.QtGui import QPainter, QColor, QPalette
 
 from i18n import t
 
@@ -39,8 +39,9 @@ _ROLE_ROW = Qt.ItemDataRole.UserRole
 class ElidedLabel(QLabel):
     """中段省略的单行标签：长远端路径不会把窗口撑到屏幕外，也不会换行抖动。"""
 
-    def __init__(self, text: str = "", parent=None):
+    def __init__(self, text: str = "", parent=None, *, elide_mode=Qt.TextElideMode.ElideMiddle):
         super().__init__(text, parent)
+        self._elide_mode = elide_mode
         self._full = text or ""
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Ignored,
@@ -52,15 +53,15 @@ class ElidedLabel(QLabel):
         super().setText(self._full)
         self.update()
 
+    def display_text(self):
+        return self.fontMetrics().elidedText(self._full, self._elide_mode, self.contentsRect().width())
+
     def paintEvent(self, event):           # noqa: N802 — Qt 回调
         painter = QPainter(self)
-        metrics = QFontMetrics(self.font())
-        elided = metrics.elidedText(self._full, Qt.TextElideMode.ElideMiddle,
-                                    max(0, self.width()))
         painter.setPen(self.palette().color(self.foregroundRole()))
-        painter.drawText(self.rect(),
+        painter.drawText(self.contentsRect(),
                          int(self.alignment()) | int(Qt.TextFlag.TextSingleLine),
-                         elided)
+                         self.display_text())
 
 
 class TransferProgressDialog(QDialog):
