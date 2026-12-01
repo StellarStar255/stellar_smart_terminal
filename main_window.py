@@ -2265,14 +2265,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if updates_enabled:
                 self.setUpdatesEnabled(True)
 
-        # 导航面板（全局单例 + 各窗口内嵌）——不在 findChildren 缩放遍历内，
-        #    必须显式下发 GUI Font 比例，否则列表字号与控制栏对不上（偏小）。
-        nav_scale = self._current_gui_font_scale()
-        for nav in MainWindow._iter_navigators():
-            try:
-                nav.apply_gui_font_scale(nav_scale)
-            except Exception:
-                logger.debug("_apply_gui_font: nav font scale failed", exc_info=True)
+        # 内嵌导航跟随宿主；浮动导航只跟随当前高亮的终端窗口。
+        scale = self._current_gui_font_scale()
+        self.nav_panel.apply_gui_font_scale(scale)
+        floating = MainWindow._global_window_navigator
+        if (floating is not None and not sip.isdeleted(floating)
+                and floating.window_list.viewed_window_id == id(self)):
+            floating.apply_gui_font_scale(scale)
 
     def _current_gui_font_scale(self) -> float:
         """当前 GUI 字体缩放比例（以 12px 为基准）。
@@ -5752,9 +5751,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 _t = self.THEMES.get(self.current_theme)
                 if _t:
                     MainWindow._global_window_navigator.apply_theme(_t)
-                # 补上当前 GUI Font 比例，避免新建的浮动面板字号偏小
-                MainWindow._global_window_navigator.apply_gui_font_scale(
-                    self._current_gui_font_scale())
+            MainWindow._global_window_navigator.select_window(self)
             MainWindow._global_window_navigator.show()
             MainWindow._global_window_navigator.raise_()
             MainWindow._sync_nav_checkbox_state(True)
@@ -5947,9 +5944,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         _t = wins[0].THEMES.get(wins[0].current_theme)
                         if _t:
                             MainWindow._global_window_navigator.apply_theme(_t)
-                        # 补上当前 GUI Font 比例，避免新建的浮动面板字号偏小
-                        MainWindow._global_window_navigator.apply_gui_font_scale(
-                            wins[0]._current_gui_font_scale())
+                        active = app.activeWindow()
+                        MainWindow._global_window_navigator.select_window(
+                            active if active in wins else wins[0])
                 MainWindow._global_window_navigator.show()
                 MainWindow._global_window_navigator.raise_()
                 MainWindow._sync_nav_checkbox_state(True)

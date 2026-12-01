@@ -350,3 +350,37 @@ def test_workspace_restores_independent_floating_fonts(windows):
         select(first, 11)
         second._apply_restored_window_state(snapshots[second._workspace_id])
         assert second.gui_font_spin.currentData() == 11
+
+
+def test_floating_navigator_font_follows_viewed_window(windows):
+    from PyQt6.QtTest import QTest
+
+    app, (first, second) = windows
+    MainWindow._set_embed_enabled_all(True)
+    MainWindow._set_navigator_dock_mode('float')
+    try:
+        nav = MainWindow._global_window_navigator
+        select(first, 11)
+        select(second, 20)
+        for win, size in ((first, 11), (second, 20), (first, 11)):
+            win.raise_()
+            win.activateWindow()
+            assert QTest.qWaitForWindowActive(win)
+            app.processEvents()
+            assert nav.window_list.viewed_window_id == id(win)
+            expected = round((max(nav._font_size, 14) + 2) * size / 12)
+            assert nav.window_list.font().pixelSize() == expected
+            assert win._ensure_git_panel().graph_widget._canvas._font.pixelSize() == size
+        select(second, 32)
+        assert nav.window_list.font().pixelSize() == expected
+        first.window_nav_checkbox.click()
+        assert not nav.isVisible()
+        second.raise_()
+        second.activateWindow()
+        assert QTest.qWaitForWindowActive(second)
+        second.window_nav_checkbox.click()
+        assert nav.isVisible()
+        assert nav.window_list.viewed_window_id == id(second)
+        assert nav.window_list.font().pixelSize() == round((max(nav._font_size, 14) + 2) * 32 / 12)
+    finally:
+        MainWindow._set_navigator_dock_mode('embed')

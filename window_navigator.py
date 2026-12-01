@@ -1724,6 +1724,8 @@ class WindowNavigatorPanel(QWidget):
         target_id = id(window) if window is not None else None
         if target_id is None:
             return
+        if not self._embedded:
+            self.apply_gui_font_scale(window._current_gui_font_scale())
         if self.window_list.viewed_window_id != target_id:
             self.window_list.viewed_window_id = target_id
             self.window_list.sync_pulse()
