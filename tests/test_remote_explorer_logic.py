@@ -283,8 +283,8 @@ class TestCreateFromContextMenu(_Base):
             for index in (1, 0):
                 paths[index].write_text(str(index))
                 futures[index].set_result(None)
-            self.assertEqual([call.args[0].toLocalFile() for call in launch.call_args_list],
-                             [str(paths[1]), str(paths[0])])
+            self.assertEqual([Path(call.args[0].toLocalFile()) for call in launch.call_args_list],
+                             [paths[1], paths[0]])
             self.assertEqual(warning.call_count, 2)
 
     def test_stale_download_signals_after_switch_close_and_retry(self):

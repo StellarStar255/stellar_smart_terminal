@@ -122,7 +122,7 @@ class TestBreadcrumbContextMenu(_Base):
         with patch.object(QDesktopServices, "openUrl", return_value=False) as launch, patch.object(
                 QMessageBox, "warning") as warning:
             _action(menu, self.t("explorer.open_default")).trigger()
-            self.assertEqual(launch.call_args.args[0].toLocalFile(), path)
+            self.assertEqual(os.path.normpath(launch.call_args.args[0].toLocalFile()), path)
             warning.assert_called_once()
 
     def test_default_app_from_search_uses_file_not_line_number(self):
