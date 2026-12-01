@@ -620,11 +620,33 @@ class WindowNavigatorPanel(QWidget):
         return windows
 
     def _maximize_all_windows(self):
-        for window in self._visible_main_windows(QApplication.instance()):
-            # Leave native fullscreen Spaces intact.
-            if not window.isFullScreen():
+        app = QApplication.instance()
+        targets = iter(self._visible_main_windows(app))
+        # A second request from any navigator supersedes the previous batch.
+        batch = object()
+        app._navigator_maximize_batch = batch
+
+        def maximize_next():
+            if app._navigator_maximize_batch is not batch:
+                return
+            for window in targets:
+                if (sip.isdeleted(window) or not window.isVisible()
+                        or getattr(window, '_closing_in_progress', False)
+                        or getattr(window, '_force_closing', False)
+                        or window.isFullScreen()):
+                    continue
                 cancel_pending_placement(window)
+                if window.isMaximized() and not window.isMinimized():
+                    continue
+                if window.isMinimized():
+                    window.showNormal()
                 window.showMaximized()
+                # Give Qt time to dispatch input, layout and paint between windows.
+                QTimer.singleShot(32, maximize_next)
+                return
+
+        # Let the settings menu close before resizing its host window.
+        QTimer.singleShot(0, maximize_next)
 
     def _show_settings_menu(self):
         """弹出设置菜单：排序、刷新和窗口操作。"""

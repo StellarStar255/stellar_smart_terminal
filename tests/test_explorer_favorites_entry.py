@@ -100,6 +100,46 @@ class TestBreadcrumbContextMenu(_Base):
         rm.trigger()
         self.assertFalse(self.fav.is_favorite(self.tmp))
 
+    def test_default_app_action_uses_clicked_file_url(self):
+        from unittest.mock import patch
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtGui import QDesktopServices
+        from PyQt6.QtWidgets import QMessageBox
+
+        name = "中文 #1.txt"
+        path = os.path.join(self.tmp, name)
+        with open(path, "w") as stream:
+            stream.write("test")
+        tree = self.panel.tree_view
+        self.panel.show()
+        for _ in range(100):
+            QTest.qWait(10)
+            index = tree.model().index(0, 0, tree.rootIndex())
+            if index.data() == name:
+                break
+        self.assertEqual(index.data(), name)
+        menu = self.panel._build_context_menu(tree.visualRect(index).center())
+        with patch.object(QDesktopServices, "openUrl", return_value=False) as launch, patch.object(
+                QMessageBox, "warning") as warning:
+            _action(menu, self.t("explorer.open_default")).trigger()
+            self.assertEqual(launch.call_args.args[0].toLocalFile(), path)
+            warning.assert_called_once()
+
+    def test_default_app_from_search_uses_file_not_line_number(self):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMenu
+        path = os.path.join(self.tmp, "search.txt")
+        self.panel._on_search_results(self.panel._search_gen,
+                                      [(path, False, "search.txt", 17, "match")], False)
+        results = self.panel.search_results
+        results.show()
+        self.panel.show()
+        self.app.processEvents()
+        with patch.object(QMenu, "exec", lambda menu, pos: menu.actions()[0]), patch.object(
+                self.panel, "_open_file") as launch:
+            results.customContextMenuRequested.emit(results.visualItemRect(results.item(0)).center())
+            launch.assert_called_once_with(path)
+
     def test_path_menu_has_copy_path(self):
         menu = self.panel._build_path_context_menu(self.tmp)
         self.assertIsNotNone(_action(menu, self.t("explorer.copy_path")))

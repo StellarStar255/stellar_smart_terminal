@@ -1886,6 +1886,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     _top_level_ready = pyqtSignal(list)
     _subtree_ready = pyqtSignal(object, int, list)    # (parent_item, req_gen, entries)
     _subtree_failed = pyqtSignal(object, int, str)    # (parent_item, req_gen, error_msg)
+    _external_file_ready = pyqtSignal(QUrl)
     _error_signal = pyqtSignal(str)
     _file_downloaded = pyqtSignal(str, str, str, bytes)  # host_alias, remote_path, local_path, data
     _file_ready = pyqtSignal(str, str, str)  # host_alias, remote_path, local_path (流式下载完成)
@@ -1977,6 +1978,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._top_level_ready.connect(self._apply_top_level)
         self._subtree_ready.connect(self._apply_children)
         self._subtree_failed.connect(self._on_subtree_failed)
+        self._external_file_ready.connect(self._launch_external_file)
         self._error_signal.connect(self._toast_error)
         self._file_downloaded.connect(self._on_file_downloaded)
         self._file_ready.connect(self._on_file_ready)
@@ -4730,6 +4732,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             act_open = QAction(t("remote.open_in_editor"), self)
             act_open.triggered.connect(lambda: self._open_remote_file(entry))
             menu.addAction(act_open)
+            default_action = menu.addAction(t("explorer.open_default"))
+            default_action.triggered.connect(lambda: self._download_to_local(entry, open_after=True))
             # 文件没有自身目录，终端开在它所在的父目录
             file_dir = posixpath.dirname(entry.path.rstrip("/")) or "/"
             act_term = QAction(t("remote.open_terminal_here"), self)
@@ -5467,6 +5471,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         """构造给 paramiko 的字节级进度回调（worker 线程触发，节流后发信号回 UI）。"""
         def progress_cb(done, total):
             # paramiko 在 worker 线程调用 —— 节流后通过信号回 UI 线程
+            if sip.isdeleted(self):
+                return
             now = time.monotonic()
             # 350ms 节流（~3Hz）：肉眼看着仍流畅，但 setText 不会高频触发
             # 任何 layout 重算，避免给用户"窗口一直在抖"的错觉。
@@ -5746,13 +5752,26 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             except Exception as e:
                 self._error_signal.emit(f"{entry.path}: {e}")
 
-    def _download_to_local(self, entry: RemoteEntry):
-        save_path, _ = QFileDialog.getSaveFileName(self, t("remote.download"), entry.name)
-        if not save_path:
-            return
+    def _launch_external_file(self, url: QUrl):
+        if not QDesktopServices.openUrl(url):
+            self._toast_error(t("explorer.open_default_failed", name=url.fileName()))
+
+    def _download_to_local(self, entry: RemoteEntry, *, open_after=False):
         sess = self._session
         if sess is None:
             return
+        if open_after:
+            # Keep external edits separate from the editor's synchronized cache.
+            try:
+                directory = tempfile.mkdtemp(prefix="open-", dir=_remote_cache_root())
+                save_path = os.path.join(directory, os.path.basename(entry.name))
+            except OSError as exc:
+                self._toast_error(str(exc))
+                return
+        else:
+            save_path, _ = QFileDialog.getSaveFileName(self, t("remote.download"), entry.name)
+            if not save_path:
+                return
         # download_with_progress：内部先写 <目标>.part、完成后原子 rename ——
         # 中途失败/断线不会留下半成品覆盖用户文件；顺带拿到字节级进度。
         size_hint = entry.size or 0
@@ -5762,14 +5781,24 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             else t("remote.downloading_unknown", name=entry.name)
         )
         self._last_progress_emit_ts = 0.0
-        fut = sess.submit(sess.download_with_progress, entry.path, save_path,
-                          self._make_progress_cb(entry.path))
+        try:
+            fut = sess.submit(sess.download_with_progress, entry.path, save_path,
+                              self._make_progress_cb(entry.path))
+        except RuntimeError as exc:
+            self._download_progress.emit(entry.path, -1, -1)
+            self._toast_error(str(exc))
+            return
 
         def on_done(f):
+            if sip.isdeleted(self):
+                return
             try:
                 f.result()
             except Exception as e:
                 self._error_signal.emit(str(e))
+            else:
+                if open_after:
+                    self._external_file_ready.emit(QUrl.fromLocalFile(save_path))
             # 成功/失败都通过信号回 UI 线程还原 subtitle
             self._download_progress.emit(entry.path, -1, -1)
         fut.add_done_callback(on_done)

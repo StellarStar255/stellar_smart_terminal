@@ -133,6 +133,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
     def test_maximize_menu_ignores_filter_and_only_targets_open_main_windows(self):
         from unittest.mock import patch
         from PyQt6.QtCore import QEvent
+        from PyQt6.QtTest import QTest
         from PyQt6.QtWidgets import QMenu
         import main_window
         from i18n import t
@@ -147,6 +148,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             closing.show()
             closing._closing_in_progress = True
             floating.show()
+            if self.app.platformName() == "cocoa":
+                QTest.qWait(1000)  # Allow the native fullscreen Space transition to settle.
 
             def select_maximize(menu, *_):
                 refresh, separator, maximize = menu.actions()[-3:]
@@ -159,10 +162,16 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             for panel in (normal.nav_panel, floating):
                 normal.showNormal()
                 minimized.showMinimized()
+                if self.app.platformName() == "cocoa":
+                    QTest.qWait(600)  # macOS animates minimization asynchronously.
                 panel.search_input.setText("no-matching-window")
                 with patch.object(QMenu, "exec", select_maximize):
                     panel.settings_btn.click()
-                self.app.processEvents()
+                self.assertFalse(normal.isMaximized())
+                for _ in range(300):
+                    QTest.qWait(10)
+                    if normal.isMaximized() and not minimized.isMinimized():
+                        break
                 self.assertTrue(normal.isMaximized())
                 self.assertTrue(minimized.isMaximized())
                 self.assertFalse(minimized.isMinimized())

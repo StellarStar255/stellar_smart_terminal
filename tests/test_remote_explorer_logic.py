@@ -252,6 +252,54 @@ class TestUniqueNewName(_Base):
 
 
 class TestCreateFromContextMenu(_Base):
+    def test_default_app_opens_only_successful_downloads_in_isolated_paths(self):
+        from PyQt6.QtGui import QDesktopServices
+        from PyQt6.QtWidgets import QMenu, QMessageBox
+        from i18n import t
+
+        panel = self._panel()
+        panel._session = mock.Mock()
+        panel._session.host_config.alias = "test-host"
+        futures = [Future() for _ in range(3)]
+        panel._session.submit.side_effect = futures
+        entry = _make_entry("测试 #1.txt")
+
+        def select(menu, *_):
+            next(action for action in menu.actions()
+                 if action.text() == t("explorer.open_default")).trigger()
+
+        with mock.patch.object(QMenu, "exec", select), mock.patch.object(
+                QDesktopServices, "openUrl", side_effect=[True, False]) as launch, mock.patch.object(
+                QMessageBox, "warning") as warning:
+            for search in (False, True, True):
+                item = None if search else panel._make_item(entry)
+                panel._show_file_context_menu(entry, item, search=search)
+            paths = [Path(call.args[2]) for call in panel._session.submit.call_args_list]
+            self.assertEqual(len(set(paths)), 3)
+            self.assertTrue(all(path.name == entry.name for path in paths))
+            launch.assert_not_called()
+            futures[2].set_exception(OSError("transfer failed"))
+            launch.assert_not_called()
+            for index in (1, 0):
+                paths[index].write_text(str(index))
+                futures[index].set_result(None)
+            self.assertEqual([call.args[0].toLocalFile() for call in launch.call_args_list],
+                             [str(paths[1]), str(paths[0])])
+            self.assertEqual(warning.call_count, 2)
+
+    def test_default_app_handles_session_shutdown_before_submit(self):
+        from PyQt6.QtGui import QDesktopServices
+        panel = self._panel()
+        panel._session = mock.Mock()
+        panel._session.host_config.alias = "closed-host"
+        panel._session.submit.side_effect = RuntimeError("session closed")
+        with mock.patch.object(panel, "_toast_error") as error, mock.patch.object(
+                QDesktopServices, "openUrl") as launch:
+            panel._download_to_local(_make_entry("file.txt"), open_after=True)
+            error.assert_called_once_with("session closed")
+            launch.assert_not_called()
+            self.assertEqual(panel._subtitle_label.text(), "closed-host")
+
     def test_creation_actions_use_clicked_directory_or_file_parent(self):
         from PyQt6.QtCore import QPoint
         from PyQt6.QtWidgets import QMenu

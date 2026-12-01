@@ -503,6 +503,8 @@ TRANSLATIONS = {
 
     # ===== Explorer 面板 =====
     "explorer.title": {"zh": "资源管理器", "en": "Explorer", "fr": "Explorateur"},
+    "explorer.open_default_failed": {"zh": "系统无法用默认程序打开 {name}。", "en": "The system could not open {name} with its default app.", "fr": "Le système n’a pas pu ouvrir {name} avec l’application par défaut."},
+    "explorer.open_default": {"zh": "默认程序打开", "en": "Open with Default App", "fr": "Ouvrir avec l’application par défaut"},
     "explorer.open": {"zh": "打开", "en": "Open", "fr": "Ouvrir"},
     "explorer.run": {"zh": "运行", "en": "Run", "fr": "Exécuter"},
     "explorer.save": {"zh": "保存", "en": "Save", "fr": "Enregistrer"},

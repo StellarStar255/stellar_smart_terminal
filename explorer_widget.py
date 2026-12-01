@@ -941,6 +941,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.search_results = QListWidget()
         self.search_results.setUniformItemSizes(True)
         self.search_results.setVisible(False)
+        self.search_results.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.search_results.customContextMenuRequested.connect(self._show_search_result_menu)
         self.search_results.itemDoubleClicked.connect(self._open_search_result)
 
         # 文件系统模型。**必须挂在面板下面**（parent=self）：QFileSystemModel 有一条
@@ -1794,6 +1796,18 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             note.setFlags(Qt.ItemFlag.NoItemFlags)
             self.search_results.addItem(note)
 
+    def _show_search_result_menu(self, pos):
+        item = self.search_results.itemAt(pos)
+        data = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if not data or data[1]:
+            return
+        path = data[0]
+        menu = QMenu()
+        menu.setStyleSheet(self._menu_qss())
+        action = menu.addAction(t("explorer.open_default"))
+        if menu.exec(self.search_results.viewport().mapToGlobal(pos)) is action:
+            self._open_file(path)
+
     def _open_search_result(self, item: QListWidgetItem):
         """双击搜索结果：文件 → 打开；文件夹 → 退出搜索并在树里定位展开。"""
         data = item.data(Qt.ItemDataRole.UserRole)
@@ -1936,7 +1950,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
     def _open_file(self, file_path: str):
         """使用系统默认应用打开文件"""
         url = QUrl.fromLocalFile(file_path)
-        QDesktopServices.openUrl(url)
+        if not QDesktopServices.openUrl(url):
+            QMessageBox.warning(self, t("explorer.error"),
+                                t("explorer.open_default_failed", name=os.path.basename(file_path)))
 
     def _open_for_editing(self, file_path: str):
         """使用编辑器打开文件进行查看/编辑"""
@@ -2110,6 +2126,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if not is_dir:
                 open_action = menu.addAction(t("explorer.open"))
                 open_action.triggered.connect(lambda: self._open_for_editing(file_path))
+
+                default_action = menu.addAction(t("explorer.open_default"))
+                default_action.triggered.connect(lambda: self._open_file(file_path))
 
                 # 运行（针对可执行脚本）
                 _, ext = os.path.splitext(file_path)
