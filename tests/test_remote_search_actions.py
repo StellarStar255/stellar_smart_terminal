@@ -166,6 +166,23 @@ class TestSearchActions(_Base):
             second.set_result(None)
             self.assertEqual(panel._search_edit.text(), 'match')
 
+    def test_changed_query_does_not_reopen_old_rename_prompt(self):
+        panel = self.panel
+        future = Future()
+        panel._session.submit.return_value = future
+        with mock.patch('remote_explorer_widget.QInputDialog.getText',
+                        side_effect=[('occupied', True), ('', False)]) as prompt, \
+                mock.patch('remote_explorer_widget.QMessageBox.warning') as warning:
+            messages = []
+            panel.error_occurred.connect(messages.append)
+            self.menu_action(0, t('remote.rename'))
+            panel._search_edit.setText('another search')
+            future.set_exception(FileExistsError())
+            warning.assert_not_called()
+            self.assertEqual(messages, [t('remote.rename_exists', name='occupied')])
+            self.assertEqual(prompt.call_count, 1)
+            self.assertEqual(panel._session.submit.call_count, 1)
+
     def test_delete_multiselection_and_download_action_pass_real_targets(self):
         panel = self.panel
         self.select(0, 1)

@@ -2101,7 +2101,10 @@ class SSHSession(QObject):
         try:
             sftp.rename(old, new)
         except OSError as exc:
+            if exc.errno not in (None, errno.EEXIST):
+                raise
             try:
+                sftp.lstat(old)
                 sftp.lstat(new)
             except OSError:
                 raise exc

@@ -1956,7 +1956,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # local_path -> 发起下载时所用的 session（回调时 self._session 可能已切换/断开）
         self._open_session_map: dict[str, "SSHSession"] = {}
         # 新建文件/文件夹后，等刷新把它装进树里再原地重命名（不弹窗）
-        self._pending_edit_path: Optional[str] = None
+        self._pending_edit: Optional[tuple[str, str]] = None  # view root, newly created path
         # 是否显示隐藏文件（以点开头），从配置读取，默认显示
         self._show_hidden = self._load_show_hidden()
         # 排序方式（默认按名称升序，文件夹始终置顶），从配置读取
@@ -3536,7 +3536,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._exit_search()
         # 还在等密码/动态码答复的工作线程先放走（它们没阻塞在 socket 上，
         # 关 socket 对它们无效）
-        self._pending_edit_path = None
+        self._pending_edit = None
         sess, self._session = self._session, None
         self._connecting_session = self._recovering_session = None
         self._restore_path = None
@@ -3595,6 +3595,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         和本地 Explorer 行为一致：path 在路径栏里显示，文件/目录直接平铺在树根。
         """
+        if self._pending_edit and self._pending_edit[0] != self._current_path:
+            self._pending_edit = None
         # 任何导航（上一级/主目录/路径栏/刷新/双击进目录）都退出搜索态：
         # 清掉搜索框、作废在途搜索、恢复显示文件树。
         if self._search_edit.text():
@@ -4329,6 +4331,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def _on_search_text_changed(self, _text: str):
         """输入变化：空 → 立即退出搜索；非空 → 防抖后发起递归搜索。"""
+        self._pending_edit = None
         self._search_gen += 1  # 让上一轮后台结果作废
         if self._session is None or not self._search_edit.text().strip():
             self._search_timer.stop()
@@ -5594,18 +5597,21 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     def _maybe_start_pending_edit(self):
         """populate（_apply_top_level / _apply_children）之后调用：若刚新建的条目
         已经进树，则选中并打开原地重命名编辑框。"""
-        path = self._pending_edit_path
-        if not path:
+        if not self._pending_edit:
+            return
+        root, path = self._pending_edit
+        if root != self._current_path or self._search_edit.text():
+            self._pending_edit = None
             return
         item = self._find_item_by_path(path)
         if item is None:
             return  # 还没进树（或新建失败）→ 等下一次 populate 或保持不动
-        self._pending_edit_path = None
+        self._pending_edit = None
 
         session = self._session
 
         def go():
-            if session is not self._session:
+            if session is not self._session or root != self._current_path or self._search_edit.text():
                 return
             try:
                 # 确保祖先都展开，条目才可见、可编辑
@@ -6430,22 +6436,38 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def _submit_and_refresh(self, session, action, args, parent, path, *, edit_created=False,
                             retry_rename=None):
+        root = self._current_path
+        query = self._search_edit.text()
+
+        def same_view():
+            return root == self._current_path and query == self._search_edit.text()
+
         def finished(result, error):
             if retry_rename and isinstance(error, FileExistsError):
                 message = t("remote.rename_exists", name=posixpath.basename(args[1]))
+                if not same_view():
+                    self.error_occurred.emit(message)
+                    return
                 QMessageBox.warning(self, t("remote.rename"), message)
-                if session is self._session:
+                if session is self._session and same_view():
                     retry_rename()
                 return
             if error is not None:
                 self._toast_error(str(error))
                 return
+            if not same_view():
+                return
+            live_parent = parent
+            if parent is not None and (sip.isdeleted(parent) or parent.treeWidget() is not self._tree):
+                live_parent = self._find_item_by_path(path)
+                if live_parent is None:
+                    return
             if edit_created:
-                self._pending_edit_path = result
-            if parent is None:
+                self._pending_edit = (root, result)
+            if live_parent is None:
                 self._refresh_current_view()
             else:
-                self._reload_subtree(parent, path)
+                self._reload_subtree(live_parent, path)
 
         self._submit_file_change(session, action, args, finished)
 

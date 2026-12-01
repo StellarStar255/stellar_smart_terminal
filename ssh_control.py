@@ -1396,6 +1396,8 @@ function run(paths) {
         command = f'''old={_qpath(old)}
 new={_qpath(new)}
 occupied() {{ [ -e "$new" ] || [ -L "$new" ]; }}
+source_exists() {{ [ -e "$old" ] || [ -L "$old" ]; }}
+if ! source_exists; then ls -d -- "$old" >&2; exit 1; fi
 if occupied; then printf exists; exit 0; fi
 if [ "$(uname -s)" = Darwin ]; then
     /usr/bin/osascript -l JavaScript -e {_q(darwin_rename)} -- "$old" "$new"
@@ -1404,7 +1406,7 @@ else
 fi
 status=$?
 # Some mv implementations report success when -n skips an existing target.
-if {{ [ -e "$old" ] || [ -L "$old" ]; }} && occupied; then
+if source_exists && occupied; then
     printf exists; exit 0
 fi
 exit "$status"'''

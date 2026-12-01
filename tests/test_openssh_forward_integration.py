@@ -498,3 +498,34 @@ def test_two_explorer_panels_edit_their_own_new_files(file_sessions, tmp_path, m
             panel.close()
             panel.deleteLater()
         app.processEvents()
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_missing_rename_source_is_not_a_name_conflict(file_sessions, tmp_path, backend):
+    target = tmp_path / 'existing'
+    target.write_text('keep')
+    with pytest.raises((OSError, RuntimeError)) as failure:
+        file_sessions[backend].rename(str(tmp_path / 'gone'), str(target))
+    assert not isinstance(failure.value, FileExistsError)
+    assert target.read_text() == 'keep'
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_read_only_directory_keeps_original_entry(file_sessions, tmp_path, backend):
+    existing = tmp_path / 'untitled'
+    existing.write_bytes(b'keep')
+    tmp_path.chmod(0o555)
+    try:
+        if os.access(tmp_path, os.W_OK):
+            pytest.skip('Test process can write read-only directories')
+        session = file_sessions[backend]
+        for directory in (False, True):
+            with pytest.raises((OSError, RuntimeError)):
+                session.create_unique(str(tmp_path), 'untitled', directory)
+        with pytest.raises((OSError, RuntimeError)) as failure:
+            session.rename(str(existing), str(tmp_path / 'available'))
+        assert not isinstance(failure.value, FileExistsError)
+        assert list(tmp_path.iterdir()) == [existing]
+        assert existing.read_bytes() == b'keep'
+    finally:
+        tmp_path.chmod(0o755)

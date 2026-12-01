@@ -387,10 +387,10 @@ class TestCreateFromContextMenu(_Base):
             p._new_file_at("/x/sub", parent)
             p._session.submit.assert_called_once_with(
                 p._session.create_unique, "/x/sub", "untitled", False)
-            self.assertIsNone(p._pending_edit_path)
+            self.assertIsNone(p._pending_edit)
             fut.set_result("/x/sub/untitled4")
             refresh.assert_called_once_with(parent, "/x/sub")
-        self.assertEqual(p._pending_edit_path, "/x/sub/untitled4")
+        self.assertEqual(p._pending_edit, (p._current_path, "/x/sub/untitled4"))
 
     def test_switch_before_queued_file_changes_reach_ui(self):
         from threading import Thread
@@ -412,7 +412,34 @@ class TestCreateFromContextMenu(_Base):
             self.app.processEvents()
             refresh.assert_not_called()
             toast.assert_not_called()
-            self.assertIsNone(p._pending_edit_path)
+            self.assertIsNone(p._pending_edit)
+
+    def test_create_completion_after_navigation_does_not_start_an_edit(self):
+        p = self._panel()
+        p._current_path = "/x"
+        p._session = mock.Mock()
+        future = Future()
+        p._session.submit.return_value = future
+        p._new_file_at("/x", None)
+        p._current_path = "/elsewhere"
+        with mock.patch.object(p, "_refresh_current_view") as refresh:
+            future.set_result("/x/untitled")
+            self.assertIsNone(p._pending_edit)
+            refresh.assert_not_called()
+
+    def test_create_refresh_finds_rebuilt_parent(self):
+        p = self._panel()
+        p._session = mock.Mock()
+        p._current_path = "/x"
+        p._apply_top_level([_make_entry("sub", is_dir=True)])
+        parent = p._tree.topLevelItem(0)
+        future = Future()
+        p._session.submit.return_value = future
+        p._new_file_at("/x/sub", parent)
+        p._apply_top_level([_make_entry("sub", is_dir=True)])
+        with mock.patch.object(p, "_reload_subtree") as refresh:
+            future.set_result("/x/sub/untitled")
+            refresh.assert_called_once_with(p._tree.topLevelItem(0), "/x/sub")
 
     def test_batch_delete_refreshes_once_per_parent_and_reports_failures_together(self):
         from PyQt6.QtWidgets import QMessageBox
@@ -449,14 +476,14 @@ class TestCreateFromContextMenu(_Base):
 
     def test_created_item_is_selected_for_inline_rename_after_refresh(self):
         p = self._panel()
-        p._pending_edit_path = "/x/untitled"
+        p._pending_edit = (p._current_path, "/x/untitled")
         with mock.patch.object(p._tree, "editItem") as edit:
             p._apply_top_level([_make_entry("untitled")])
             self.app.processEvents()
         item = p._tree.topLevelItem(0)
         edit.assert_called_once_with(item, 0)
         self.assertIs(p._tree.currentItem(), item)
-        self.assertIsNone(p._pending_edit_path)
+        self.assertIsNone(p._pending_edit)
 
 
 class TestTempLocalPath(_Base):
