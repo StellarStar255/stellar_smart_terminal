@@ -943,6 +943,7 @@ TRANSLATIONS = {
     "remote.go_home": {"zh": "回到主目录", "en": "Go Home", "fr": "Dossier d’accueil"},
     "remote.new_file": {"zh": "新建文件", "en": "New File", "fr": "Nouveau fichier"},
     "remote.new_folder": {"zh": "新建文件夹", "en": "New Folder", "fr": "Nouveau dossier"},
+    "remote.rename_exists": {"zh": "名称“{name}”已存在，请输入其他名称。", "en": "“{name}” already exists. Enter a different name.", "fr": "Le nom « {name} » existe déjà. Saisissez un autre nom."},
     "remote.rename": {"zh": "重命名", "en": "Rename", "fr": "Renommer"},
     "remote.open_directory": {"zh": "打开目录", "en": "Open Directory", "fr": "Ouvrir le dossier"},
     "remote.open_containing_folder": {"zh": "打开所在目录", "en": "Open Containing Folder", "fr": "Ouvrir le dossier contenant"},

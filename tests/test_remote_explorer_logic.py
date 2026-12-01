@@ -5,7 +5,6 @@
 - _looks_like_disconnect 断线文案判定（驱动一键重连提示）
 - _sorted_entries / _visible_entries：目录置顶 + 各排序键 + 隐藏文件过滤
 - _entries_fingerprint：自动刷新的变更指纹
-- _unique_new_name：新建文件/文件夹重名递增
 - _temp_local_path_for：别名净化 + 远端路径映射到稳定 temp 目录
 - _upload_local_dir：本地目录递归上传的 os.sep→posix 路径映射（假 session）
 - set_sort：非法排序键回退 name + 持久化
@@ -239,18 +238,6 @@ class TestEntriesFingerprint(_Base):
                             P._entries_fingerprint([_make_entry("a", is_dir=True)]))
 
 
-class TestUniqueNewName(_Base):
-    def test_increments_until_free(self):
-        p = self._panel()
-        for name in ("untitled.txt", "untitled2.txt", "keep"):
-            item = p._make_item(_make_entry(name))
-            p._tree.addTopLevelItem(item)
-        self.assertEqual(p._unique_new_name(None, "untitled", ".txt"),
-                         "untitled3.txt")
-        self.assertEqual(p._unique_new_name(None, "fresh", ".txt"),
-                         "fresh.txt")
-
-
 class TestCreateFromContextMenu(_Base):
     def test_default_app_opens_only_successful_downloads_in_isolated_paths(self):
         from PyQt6.QtGui import QDesktopServices
@@ -387,7 +374,7 @@ class TestCreateFromContextMenu(_Base):
                         p._on_context_menu(QPoint())
                     create.assert_called_once_with(target, target_item)
 
-    def test_new_file_uses_siblings_and_refreshes_its_parent(self):
+    def test_new_file_edits_server_selected_name_and_refreshes_its_parent(self):
         p = self._panel()
         parent = p._make_item(_make_entry("sub", is_dir=True))
         p._tree.addTopLevelItem(parent)
@@ -399,11 +386,11 @@ class TestCreateFromContextMenu(_Base):
         with mock.patch.object(p, "_reload_subtree") as refresh:
             p._new_file_at("/x/sub", parent)
             p._session.submit.assert_called_once_with(
-                p._session.write_file, "/x/sub/untitled3", b"")
+                p._session.create_unique, "/x/sub", "untitled", False)
             self.assertIsNone(p._pending_edit_path)
-            fut.set_result(None)
+            fut.set_result("/x/sub/untitled4")
             refresh.assert_called_once_with(parent, "/x/sub")
-        self.assertEqual(p._pending_edit_path, "/x/sub/untitled3")
+        self.assertEqual(p._pending_edit_path, "/x/sub/untitled4")
 
     def test_switch_before_queued_file_changes_reach_ui(self):
         from threading import Thread

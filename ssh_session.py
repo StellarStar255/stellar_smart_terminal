@@ -10,6 +10,7 @@ Design notes:
   host configs (with HostName/User/Port/IdentityFile already resolved) so the
   UI doesn't have to know about ssh_config quirks.
 """
+import errno
 import functools
 import getpass
 import json
@@ -2026,6 +2027,38 @@ class SSHSession(QObject):
             raise ValueError(f"file too large (limit {max_bytes} bytes)")
         return data
 
+    def _sftp_before_mutation(self):
+        # Recovery is safe before sending a request. Replaying a request after
+        # losing its reply could create a second entry or rename another file.
+        if self._was_connected and not self.is_alive():
+            self._reconnect_or_fail_fast()
+        return self._require()
+
+    def create_unique(self, parent: str, base: str, directory: bool) -> str:
+        """Reserve a name on the server; an ambiguous disconnect must not replay a create."""
+        sftp = self._sftp_before_mutation()
+        number = 1
+        while True:
+            name = base if number == 1 else f"{base}{number}"
+            path = posixpath.join(parent, name)
+            try:
+                if directory:
+                    sftp.mkdir(path)
+                else:
+                    handle = sftp.open(path, "wx")
+            except OSError as exc:
+                # SFTP v3 servers often report generic FAILURE for EEXIST.
+                try:
+                    sftp.lstat(path)
+                except OSError:
+                    raise exc
+                number += 1
+                continue
+            if not directory:
+                handle.close()
+            self.invalidate_cache(parent)
+            return path
+
     @_auto_reconnect
     def write_file(self, path: str, content: bytes):
         sftp = self._require()
@@ -2061,10 +2094,18 @@ class SSHSession(QObject):
         sftp.remove(path)
         self.invalidate_cache(self._parent(path))
 
-    @_auto_reconnect
     def rename(self, old: str, new: str):
-        sftp = self._require()
-        sftp.rename(old, new)
+        sftp = self._sftp_before_mutation()
+        # Standard SFTP RENAME requires an unused destination (unlike the
+        # posix-rename extension). Translate generic v3 FAILURE on collisions.
+        try:
+            sftp.rename(old, new)
+        except OSError as exc:
+            try:
+                sftp.lstat(new)
+            except OSError:
+                raise exc
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), new) from exc
         self.invalidate_cache(self._parent(old))
         self.invalidate_cache(self._parent(new))
         self.invalidate_cache(old)

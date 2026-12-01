@@ -367,3 +367,134 @@ def test_sftp_recovery_preserves_live_ssh_terminal(local_ssh, monkeypatch):
         term.deleteLater()
         panel.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture
+def file_sessions(local_ssh):
+    """Independent SFTP and shell sessions targeting the same private test files."""
+    import paramiko
+    from PyQt6.QtWidgets import QApplication
+    from ssh_session import SSHSession
+
+    app = QApplication.instance() or QApplication([])
+    host = local_ssh.cfg
+    client = paramiko.SSHClient()
+    client.get_host_keys().add(
+        f'[{host.hostname}]:{host.port}', 'ssh-ed25519',
+        paramiko.Ed25519Key.from_private_key_file(str(local_ssh.directory / 'host_key')))
+    client.connect(host.hostname, host.port, host.user, look_for_keys=False,
+                   allow_agent=False, key_filename=str(local_ssh.directory / 'client_key'))
+    sftp = SSHSession(host)
+    sftp._client = client
+    shell = ssh_control.ControlMasterSession(host)
+    try:
+        sftp._sftp = client.open_sftp()
+        yield sftp, shell
+    finally:
+        sftp.disconnect()
+        shell.disconnect()
+        app.processEvents()
+
+
+@pytest.mark.parametrize('directory', [False, True])
+def test_concurrent_create_preserves_existing_entries(file_sessions, tmp_path, directory):
+    base = "new ' entry"
+    (tmp_path / base).write_bytes(b'keep')
+    occupied = tmp_path / (base + '2')
+    occupied.mkdir()
+    dangling = tmp_path / (base + '3')
+    dangling.symlink_to('absent')
+    start = threading.Barrier(2)
+
+    def create(session):
+        start.wait(timeout=5)
+        return session.create_unique(str(tmp_path), base, directory)
+
+    jobs = [s.submit(create, s) for s in file_sessions]
+    created = {Path(job.result(timeout=10)) for job in jobs}
+    assert created == {tmp_path / (base + '4'), tmp_path / (base + '5')}
+    assert all(p.is_dir() if directory else p.is_file() for p in created)
+    assert (tmp_path / base).read_bytes() == b'keep'
+    assert not list(occupied.iterdir())
+    assert dangling.is_symlink() and not dangling.exists()
+
+
+def test_exact_name_rename_preserves_occupied_targets(file_sessions, tmp_path):
+    for n, session in enumerate(file_sessions):
+        root = tmp_path / str(n)
+        root.mkdir()
+        source = root / "source ' file"
+        source.write_bytes(b'source')
+        target = root / 'target'
+        target.write_bytes(b'target')
+        folder = root / 'dir'
+        folder.mkdir()
+        dangling = root / 'link'
+        dangling.symlink_to('absent')
+        for occupied in (target, folder, dangling):
+            with pytest.raises(FileExistsError):
+                session.rename(str(source), str(occupied))
+            assert source.read_bytes() == b'source'
+        assert target.read_bytes() == b'target'
+        assert not list(folder.iterdir())
+        assert dangling.is_symlink() and not dangling.exists()
+        session.rename(str(source), str(root / 'renamed'))
+        assert (root / 'renamed').read_bytes() == b'source'
+        assert not source.exists()
+        session.rename(str(folder), str(root / 'renamed folder'))
+        assert (root / 'renamed folder').is_dir()
+
+
+def test_competing_renames_keep_both_file_contents(file_sessions, tmp_path):
+    target = tmp_path / 'target'
+    start = threading.Barrier(2)
+
+    def rename(session, source):
+        start.wait(timeout=5)
+        try:
+            session.rename(str(source), str(target))
+        except FileExistsError:
+            return False
+        return True
+
+    sources = [tmp_path / 'one', tmp_path / 'two']
+    for source in sources:
+        source.write_text(source.name)
+    jobs = [s.submit(rename, s, source) for s, source in zip(file_sessions, sources)]
+    results = [job.result(timeout=10) for job in jobs]
+    assert sorted(results) == [False, True]
+    winner = sources[results.index(True)]
+    loser = sources[results.index(False)]
+    assert not winner.exists()
+    assert target.read_text() == winner.name
+    assert loser.read_text() == loser.name
+
+
+def test_two_explorer_panels_edit_their_own_new_files(file_sessions, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtTest import QTest
+    from remote_explorer_widget import RemoteExplorerPanel, _ROLE_ENTRY
+
+    app = QApplication.instance() or QApplication([])
+    (tmp_path / 'untitled').write_bytes(b'original')
+    panels = [RemoteExplorerPanel(), RemoteExplorerPanel()]
+    edits = []
+    try:
+        for panel, session in zip(panels, file_sessions):
+            panel._session = session
+            panel._current_path = str(tmp_path)
+            monkeypatch.setattr(panel._tree, 'editItem',
+                                lambda item, column, p=panel: edits.append((p, item.data(0, _ROLE_ENTRY).path)))
+            panel._new_file_at(str(tmp_path), None)
+        deadline = time.monotonic() + 8
+        while len(edits) < 2 and time.monotonic() < deadline:
+            QTest.qWait(20)
+        assert {panel for panel, _ in edits} == set(panels)
+        assert {Path(path).name for _, path in edits} == {'untitled2', 'untitled3'}
+        assert (tmp_path / 'untitled').read_bytes() == b'original'
+    finally:
+        for panel in panels:
+            panel._session = None  # fixture owns the session
+            panel.close()
+            panel.deleteLater()
+        app.processEvents()

@@ -1322,6 +1322,33 @@ class ControlMasterSession(QObject):
             raise ValueError(f"file too large (limit {max_bytes} bytes)")
         return out or b""
 
+    def create_unique(self, parent: str, base: str, directory: bool) -> str:
+        # For files, link a private empty inode into the parent directory. Giving
+        # ln the parent as its destination makes even a directory-name collision
+        # fail without following a symlink or placing a file inside that directory.
+        setup = "" if directory else """
+stage=$(mktemp -d .stellar-create.XXXXXXXX) || exit 1
+trap 'rm -rf -- "$stage"' EXIT
+"""
+        create = ('mkdir -- "$name"' if directory else
+                  'touch -- "$stage/$name" && ln -- "$stage/$name" .')
+        command = f'''cd {_qpath(parent)} || exit 1
+base={_q(base)}
+{setup}
+number=1
+name=$base
+while :; do
+    if [ ! -e "$name" ] && [ ! -L "$name" ]; then
+        if {create}; then printf '%s' "$name"; exit 0; fi
+        [ -e "$name" ] || [ -L "$name" ] || exit 1
+    fi
+    number=$((number + 1))
+    name=$base$number
+done'''
+        name = self._run("sh -c " + _q(command))
+        self.invalidate_cache(parent)
+        return posixpath.join(parent, name)
+
     def write_file(self, path: str, content: bytes):
         with self._lock:
             proc = self._spawn(f"cat > {_qpath(path)}", stdin=subprocess.PIPE,
@@ -1357,7 +1384,32 @@ class ControlMasterSession(QObject):
         self.invalidate_cache(path)
 
     def rename(self, old: str, new: str):
-        self._run(f"mv -- {_qpath(old)} {_qpath(new)}")
+        # BSD mv has no -T. On macOS call the native exclusive rename via the
+        # system JavaScript bridge so a directory can never become a container.
+        darwin_rename = """
+ObjC.bindFunction("renamex_np", ["int", ["string", "string", "unsigned int"]]);
+function run(paths) {
+    if ($.renamex_np(paths[0], paths[1], 4) !== 0)  // RENAME_EXCL
+        throw Error("renamex_np failed");
+}
+"""
+        command = f'''old={_qpath(old)}
+new={_qpath(new)}
+occupied() {{ [ -e "$new" ] || [ -L "$new" ]; }}
+if occupied; then printf exists; exit 0; fi
+if [ "$(uname -s)" = Darwin ]; then
+    /usr/bin/osascript -l JavaScript -e {_q(darwin_rename)} -- "$old" "$new"
+else
+    mv -nT -- "$old" "$new"
+fi
+status=$?
+# Some mv implementations report success when -n skips an existing target.
+if {{ [ -e "$old" ] || [ -L "$old" ]; }} && occupied; then
+    printf exists; exit 0
+fi
+exit "$status"'''
+        if self._run("sh -c " + _q(command)).strip() == "exists":
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), new)
         self.invalidate_cache(self._parent(old))
         self.invalidate_cache(self._parent(new))
         self.invalidate_cache(old)

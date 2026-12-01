@@ -1893,7 +1893,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     _file_ready = pyqtSignal(str, str, str)  # host_alias, remote_path, local_path (流式下载完成)
     _download_progress = pyqtSignal(str, 'qint64', 'qint64', object)  # remote_path, bytes_done, bytes_total
     _stat_resolved = pyqtSignal(object, str)          # (entry, requested_path)
-    _file_change_finished = pyqtSignal(object, object, object)  # session, UI callback, error
+    _file_change_finished = pyqtSignal(object, object, object, object)  # session, callback, result, error
     _auto_refresh_result = pyqtSignal(str, object)    # (path, entries or None on error)
     _search_result_signal = pyqtSignal(int, list, bool, bool)  # gen, items, truncated, searching
     _search_fallback_signal = pyqtSignal(int, object)
@@ -5580,46 +5580,16 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.file_sync.save(local_path, data)
 
     def _new_file_at(self, parent_path: str, parent_item: Optional[QTreeWidgetItem]):
-        """新建文件：用不冲突的默认名建好，刷新后直接进入原地重命名（不弹窗）"""
-        sess = self._session
-        if sess is None:
-            return
-        # 默认无扩展名：用户在原地重命名时自己决定后缀（不强加 .txt）
-        name = self._unique_new_name(parent_item, "untitled", "")
-        path = posixpath.join(parent_path, name)
-        self._submit_and_refresh(sess, sess.write_file, (path, b""),
-                                 parent_item, parent_path, edit_path=path)
+        self._create_remote_entry(parent_path, parent_item, "untitled", False)
 
     def _new_folder_at(self, parent_path: str, parent_item: Optional[QTreeWidgetItem]):
-        """新建文件夹：用不冲突的默认名建好，刷新后直接进入原地重命名（不弹窗）"""
-        sess = self._session
-        if sess is None:
-            return
-        name = self._unique_new_name(parent_item, t("explorer.default_folder_name"), "")
-        path = posixpath.join(parent_path, name)
-        self._submit_and_refresh(sess, sess.mkdir, (path,),
-                                 parent_item, parent_path, edit_path=path)
+        self._create_remote_entry(parent_path, parent_item, t("explorer.default_folder_name"), True)
 
-    def _unique_new_name(self, parent_item: Optional[QTreeWidgetItem],
-                         base: str, ext: str) -> str:
-        """基于树里当前显示的同级条目生成一个不冲突的名字：base+ext，已存在则
-        base2/base3…+ext。parent_item 为 None 时看顶层条目。"""
-        existing: set[str] = set()
-        if parent_item is None:
-            items = [self._tree.topLevelItem(i)
-                     for i in range(self._tree.topLevelItemCount())]
-        else:
-            items = [parent_item.child(i) for i in range(parent_item.childCount())]
-        for it in items:
-            e: Optional[RemoteEntry] = it.data(0, _ROLE_ENTRY)
-            if e is not None:
-                existing.add(e.name)
-        if base + ext not in existing:
-            return base + ext
-        i = 2
-        while f"{base}{i}{ext}" in existing:
-            i += 1
-        return f"{base}{i}{ext}"
+    def _create_remote_entry(self, parent_path, parent_item, base, directory):
+        session = self._session
+        if session is not None:
+            self._submit_and_refresh(session, session.create_unique, (parent_path, base, directory),
+                                     parent_item, parent_path, edit_created=True)
 
     def _maybe_start_pending_edit(self):
         """populate（_apply_top_level / _apply_children）之后调用：若刚新建的条目
@@ -5685,7 +5655,16 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if sess is None:
             return
         parent = item.parent() if item is not None else None
-        self._submit_and_refresh(sess, sess.rename, (entry.path, new_path), parent, parent_path)
+
+        def retry():
+            if item is not None and (sip.isdeleted(item) or item.treeWidget() is not self._tree):
+                return
+            if item is None and self._search_results.isHidden():
+                return
+            self._rename_entry(entry, item)
+
+        self._submit_and_refresh(sess, sess.rename, (entry.path, new_path), parent, parent_path,
+                                 retry_rename=retry)
 
     def _selection_entries_including(self, anchor_entry: RemoteEntry,
                                        anchor_item: Optional[QTreeWidgetItem]) -> list[tuple]:
@@ -5738,7 +5717,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         parents = {}
         errors = []
 
-        def finished(entry, parent, error):
+        def finished(entry, parent, _result, error):
             nonlocal remaining
             if error is not None:
                 errors.append(f"{entry.path}: {error}")
@@ -6429,31 +6408,40 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         try:
             future = session.submit(action, *args)
         except RuntimeError as exc:
-            self._on_file_change_finished(session, finished, str(exc))
+            self._on_file_change_finished(session, finished, None, str(exc))
             return
 
         def on_done(f):
-            error = None
+            result = error = None
             try:
-                f.result()
+                result = f.result()
+            except FileExistsError as exc:
+                error = exc
             except Exception as exc:
                 error = str(exc) or type(exc).__name__
             if not sip.isdeleted(self):
-                self._file_change_finished.emit(session, finished, error)
+                self._file_change_finished.emit(session, finished, result, error)
 
         future.add_done_callback(on_done)
 
-    def _on_file_change_finished(self, session, finished, error):
+    def _on_file_change_finished(self, session, finished, result, error):
         if session is self._session:
-            finished(error)
+            finished(result, error)
 
-    def _submit_and_refresh(self, session, action, args, parent, path, *, edit_path=None):
-        def finished(error):
-            if error is not None:
-                self._toast_error(error)
+    def _submit_and_refresh(self, session, action, args, parent, path, *, edit_created=False,
+                            retry_rename=None):
+        def finished(result, error):
+            if retry_rename and isinstance(error, FileExistsError):
+                message = t("remote.rename_exists", name=posixpath.basename(args[1]))
+                QMessageBox.warning(self, t("remote.rename"), message)
+                if session is self._session:
+                    retry_rename()
                 return
-            if edit_path is not None:
-                self._pending_edit_path = edit_path
+            if error is not None:
+                self._toast_error(str(error))
+                return
+            if edit_created:
+                self._pending_edit_path = result
             if parent is None:
                 self._refresh_current_view()
             else:

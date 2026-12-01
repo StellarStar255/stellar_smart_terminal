@@ -150,6 +150,22 @@ class TestSearchActions(_Base):
         self.assertEqual(panel._search_edit.text(), 'match')
         self.assertTrue(panel._search_timer.isActive())
 
+    def test_name_conflict_allows_another_name_for_same_search_result(self):
+        panel = self.panel
+        first, second = Future(), Future()
+        panel._session.submit.side_effect = [first, second]
+        with mock.patch('remote_explorer_widget.QInputDialog.getText',
+                        side_effect=[('occupied', True), ('available', True)]), \
+                mock.patch('remote_explorer_widget.QMessageBox.warning') as warning:
+            self.menu_action(0, t('remote.rename'))
+            first.set_exception(FileExistsError())
+            warning.assert_called_once_with(panel, t('remote.rename'),
+                                            t('remote.rename_exists', name='occupied'))
+            self.assertEqual(panel._session.submit.call_args.args,
+                             (panel._session.rename, '/work/nested/match.txt', '/work/nested/available'))
+            second.set_result(None)
+            self.assertEqual(panel._search_edit.text(), 'match')
+
     def test_delete_multiselection_and_download_action_pass_real_targets(self):
         panel = self.panel
         self.select(0, 1)

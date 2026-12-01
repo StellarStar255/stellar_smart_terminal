@@ -229,8 +229,9 @@ class TestSessionCommands(unittest.TestCase):
         self.assertNotIn("'~/work'", cmd)
 
     def test_rename_and_remove_shapes(self):
-        self.assertEqual(self._capture('rename', '/a/b', '/a/c'),
-                         "mv -- /a/b /a/c")
+        command = self._capture('rename', '/a/b', '/a/c')
+        self.assertIn('mv -nT -- "$old" "$new"', command)
+        self.assertIn('renamex_np', command)
         self.assertEqual(self._capture('remove', '/a/b'), "rm -f -- /a/b")
         self.assertEqual(self._capture('remove_tree', '/a/b'), "rm -rf -- /a/b")
 
