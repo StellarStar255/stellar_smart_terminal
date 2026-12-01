@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 import app_config
+from flow_layout import FlowLayout
 from git_widget import _make_git_tool_icon
 from i18n import t
 from themes import readable_on_light
@@ -481,21 +482,23 @@ class WindowNavigatorPanel(QWidget):
         layout.addWidget(self.window_list)
 
         # 简洁显示 + 字体大小行
-        self._options_row = compact_row = QHBoxLayout()
+        compact_row = QHBoxLayout()
+        options = FlowLayout(h_spacing=8, v_spacing=4)
+        compact_row.addLayout(options, 1)
         compact_row.setSpacing(8)
 
         self.compact_checkbox = QCheckBox(t("window.compact_display"))
         self.compact_checkbox.setChecked(True)  # 默认开启简洁显示
         self.compact_checkbox.setToolTip(t("window.compact_tooltip"))
         self.compact_checkbox.stateChanged.connect(self._toggle_compact_mode)
-        compact_row.addWidget(self.compact_checkbox)
+        options.addWidget(self.compact_checkbox)
 
         # Quick Close 勾选框：勾选后右键"强制关闭"不再弹确认窗
         self.quick_close_checkbox = QCheckBox(t("window.quick_close"))
         self.quick_close_checkbox.setChecked(self._quick_close)
         self.quick_close_checkbox.setToolTip(t("window.quick_close_tooltip"))
         self.quick_close_checkbox.stateChanged.connect(self._on_quick_close_changed)
-        compact_row.addWidget(self.quick_close_checkbox)
+        options.addWidget(self.quick_close_checkbox)
 
         # 「嵌入到侧栏」勾选框：勾选=内嵌到各窗口左侧栏；取消=独立浮动窗口。自动记住。
         self.embed_checkbox = QCheckBox(t("window.embed_checkbox"))
@@ -504,9 +507,7 @@ class WindowNavigatorPanel(QWidget):
         self.embed_checkbox.setChecked(self._embedded)
         self.embed_checkbox.blockSignals(False)
         self.embed_checkbox.stateChanged.connect(self._on_embed_checkbox_changed)
-        compact_row.addWidget(self.embed_checkbox)
-        compact_row.addStretch()
-        self._option_boxes = (self.compact_checkbox, self.quick_close_checkbox, self.embed_checkbox)
+        options.addWidget(self.embed_checkbox)
 
         # 列表字体大小：固定值（此前的可调下拉已移除）。仍读取历史持久化值，
         # 让老用户外观不突变；_apply_list_font_size() 据此渲染。
@@ -549,23 +550,6 @@ class WindowNavigatorPanel(QWidget):
         self.embed_checkbox.setToolTip(t("window.embed_checkbox_tooltip"))
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
         self.drag_hint_label.setText(t("window.drag_hint"))
-        self._fit_options_row()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._fit_options_row()
-
-    def _fit_options_row(self):
-        if not hasattr(self, 'settings_btn'):
-            return
-        margins = self.layout().contentsMargins()
-        available = self.width() - margins.left() - margins.right() - self.settings_btn.width()
-        for box in self._option_boxes:
-            needed = box.sizeHint().width() + self._options_row.spacing()
-            fits = needed <= available
-            box.setVisible(fits)
-            if fits:
-                available -= needed
 
     def _group_move_windows(self):
         """整组拖动的对象：当前列表里列出的全部窗口（内嵌面板即本屏窗口）；
@@ -668,14 +652,6 @@ class WindowNavigatorPanel(QWidget):
     def _show_settings_menu(self):
         """弹出设置菜单：排序、刷新和窗口操作。"""
         menu = QMenu(self)
-        for box in self._option_boxes:
-            if box.isHidden():
-                action = menu.addAction(box.text())
-                action.setCheckable(True)
-                action.setChecked(box.isChecked())
-                action.triggered.connect(box.setChecked)
-        if menu.actions():
-            menu.addSeparator()
         title = menu.addAction(t("window.sort_menu_label"))
         title.setEnabled(False)
         for mode, label in (
@@ -1076,7 +1052,6 @@ class WindowNavigatorPanel(QWidget):
         self.drag_hint_label.setStyleSheet(
             f"color: {th['accent']}; font-size: {self._sf(10)}px; border: none;")
 
-        self._fit_options_row()
         # 列表样式依赖主题 + 字号，统一走 _apply_list_font_size
         self._apply_list_font_size()
 

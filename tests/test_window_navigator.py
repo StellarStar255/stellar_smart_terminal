@@ -59,9 +59,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             host.close()
             host.deleteLater()
 
-    def test_narrow_navigator_options_remain_available_in_settings(self):
-        from unittest.mock import patch
-        from PyQt6.QtWidgets import QMenu, QWidget
+    def test_navigator_options_wrap_and_return_to_one_row(self):
+        from PyQt6.QtWidgets import QWidget
         from i18n import get_language, set_language
         from window_navigator import WindowNavigatorPanel
 
@@ -69,39 +68,23 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         host = QWidget()
         panel = WindowNavigatorPanel(host, embedded=True)
         self.addCleanup(host.deleteLater)
-        host.resize(800, 350)
+        host.resize(800, 450)
         host.show()
         boxes = (panel.compact_checkbox, panel.quick_close_checkbox, panel.embed_checkbox)
-        for language in ('fr', 'ja', 'es'):
+        for language in ('es', 'fr', 'ja'):
             set_language(language)
             panel.apply_language()
-            # Leave room for the first checkbox and gear at this platform's font metrics.
-            margins = panel.layout().contentsMargins()
-            controls = margins.left() + margins.right() + panel.settings_btn.width()
-            spacing = panel._options_row.spacing()
-            panel.setFixedSize(controls + boxes[0].sizeHint().width() + spacing, 330)
-            self.app.processEvents()
-            self.assertTrue(panel.settings_btn.isVisible())
-            self.assertTrue(panel.quick_close_checkbox.isHidden())
-
-            def inspect(menu, _pos):
-                actions = {action.text(): action for action in menu.actions()}
-                for box in boxes:
-                    if box.isVisible():
-                        self.assertGreaterEqual(box.width(), box.sizeHint().width())
-                    else:
-                        self.assertEqual(actions[box.text()].isChecked(), box.isChecked())
-                checkbox = panel.quick_close_checkbox
-                was_checked = checkbox.isChecked()
-                actions[checkbox.text()].trigger()
-                self.assertNotEqual(checkbox.isChecked(), was_checked)
-                actions[checkbox.text()].trigger()
-
-            with patch.object(QMenu, 'exec', inspect):
-                panel.settings_btn.click()
-            panel.setFixedWidth(controls + sum(box.sizeHint().width() + spacing for box in boxes))
-            self.app.processEvents()
-            self.assertTrue(all(box.isVisible() for box in boxes))
+            for width in (520, 270, 520):
+                panel.setFixedSize(width, 420)
+                self.app.processEvents()
+                for box in (*boxes, panel.settings_btn):
+                    self.assertTrue(box.isVisible())
+                    self.assertEqual(box.visibleRegion().boundingRect(), box.rect())
+                for index, box in enumerate(boxes):
+                    for other in (*boxes[index + 1:], panel.settings_btn):
+                        self.assertFalse(box.geometry().intersects(other.geometry()))
+                self.assertTrue(panel.embed_checkbox.isChecked())
+                self.assertEqual(boxes[0].y() == boxes[-1].y(), width == 520)
 
     def test_navigator_lists_visible_main_windows(self):
         import main_window
