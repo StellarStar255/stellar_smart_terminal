@@ -2691,26 +2691,18 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             dir_name = self._tab_name_for_dir(dir_path)
 
             # 创建新标签页，并存储独立的工作目录
+            source_cwd = self._window_cwd
             idx = self._add_new_tab(tab_name=dir_name, tab_cwd=dir_path)
-            # 用 page 引用而非索引定位待分离的 tab：分离前索引可能因增删 tab 变化
-            detach_page = self.tab_widget.widget(idx) if detach else None
-
-            # 自动启动当前预设，传递目标工作目录
-            # 使用闭包捕获 dir_path，避免时序问题
-            def start_session_delayed(cwd=dir_path):
-                if sip.isdeleted(self):
-                    return
-                self._start_session(cwd=cwd)
-                if detach_page is not None:
-                    # 会话已启动（后续预设命令经闭包绑定终端对象发送，
-                    # 跟着 tab 一起搬走不受影响），直接扩展为新窗口
-                    i = self.tab_widget.indexOf(detach_page)
-                    if i >= 0:
-                        self._detach_tab(i, None, follow_drag=False)
-                        if (on_detached is not None
-                                and self.tab_widget.indexOf(detach_page) < 0):
-                            on_detached()
-            QTimer.singleShot(100, start_session_delayed)
+            page = self.tab_widget.widget(idx)
+            # Start while the chosen page and preset are current. A delayed call
+            # can otherwise run in a different tab, or reopen one just closed.
+            self._start_session(cwd=dir_path)
+            if detach and not sip.isdeleted(page):
+                idx = self.tab_widget.indexOf(page)
+                if idx >= 0:
+                    child = self._detach_tab(idx, empty_source_cwd=source_cwd)
+                    if child is not None and on_detached is not None:
+                        on_detached()
 
         except Exception as e:
             self._styled_message_box(QMessageBox.Icon.Warning, t("msg.error"), t("msg.terminal_launch_error", error=str(e)))
@@ -5415,7 +5407,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.quick_launch_btn.setToolTip(t("toolbar.quick_launch_tooltip"))
         if hasattr(self, '_ql_search'):
             self._ql_search.setPlaceholderText(t("quick_launch.placeholder"))
+            item = self._ql_list.currentItem()
+            selected = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+            self._ql_rebuild_dirs()
             self._ql_update_list(self._ql_search.text())
+            for row in range(self._ql_list.count()):
+                if self._ql_list.item(row).data(Qt.ItemDataRole.UserRole) == selected:
+                    self._ql_list.setCurrentRow(row)
+                    break
         if hasattr(self, 'color_btn'):
             self.color_btn.setToolTip(t("toolbar.color_tooltip"))
         if hasattr(self, 'dir_dropdown_btn'):

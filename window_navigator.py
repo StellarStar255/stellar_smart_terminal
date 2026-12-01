@@ -481,7 +481,7 @@ class WindowNavigatorPanel(QWidget):
         layout.addWidget(self.window_list)
 
         # 简洁显示 + 字体大小行
-        compact_row = QHBoxLayout()
+        self._options_row = compact_row = QHBoxLayout()
         compact_row.setSpacing(8)
 
         self.compact_checkbox = QCheckBox(t("window.compact_display"))
@@ -505,8 +505,8 @@ class WindowNavigatorPanel(QWidget):
         self.embed_checkbox.blockSignals(False)
         self.embed_checkbox.stateChanged.connect(self._on_embed_checkbox_changed)
         compact_row.addWidget(self.embed_checkbox)
-
         compact_row.addStretch()
+        self._option_boxes = (self.compact_checkbox, self.quick_close_checkbox, self.embed_checkbox)
 
         # 列表字体大小：固定值（此前的可调下拉已移除）。仍读取历史持久化值，
         # 让老用户外观不突变；_apply_list_font_size() 据此渲染。
@@ -516,7 +516,7 @@ class WindowNavigatorPanel(QWidget):
         # 列表字号不跟着控制栏一起变大，看着偏小。见 apply_gui_font_scale()。
         self._gui_font_scale = 1.0
 
-        # 设置按钮（小齿轮）：与 Compact/Quick Close/Embed/字号 同在一行，靠最右。
+        # 设置按钮（小齿轮）：与导航选项同在一行，靠最右。
         # 用矢量绘制的齿轮图标（_make_git_tool_icon），避免 macOS 上 ⚙ 字形被渲染成
         # 彩色 emoji / 小点，保证清晰统一。
         self.settings_btn = QPushButton()
@@ -549,6 +549,23 @@ class WindowNavigatorPanel(QWidget):
         self.embed_checkbox.setToolTip(t("window.embed_checkbox_tooltip"))
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
         self.drag_hint_label.setText(t("window.drag_hint"))
+        self._fit_options_row()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_options_row()
+
+    def _fit_options_row(self):
+        if not hasattr(self, 'settings_btn'):
+            return
+        margins = self.layout().contentsMargins()
+        available = self.width() - margins.left() - margins.right() - self.settings_btn.width()
+        for box in self._option_boxes:
+            needed = box.sizeHint().width() + self._options_row.spacing()
+            fits = needed <= available
+            box.setVisible(fits)
+            if fits:
+                available -= needed
 
     def _group_move_windows(self):
         """整组拖动的对象：当前列表里列出的全部窗口（内嵌面板即本屏窗口）；
@@ -651,6 +668,14 @@ class WindowNavigatorPanel(QWidget):
     def _show_settings_menu(self):
         """弹出设置菜单：排序、刷新和窗口操作。"""
         menu = QMenu(self)
+        for box in self._option_boxes:
+            if box.isHidden():
+                action = menu.addAction(box.text())
+                action.setCheckable(True)
+                action.setChecked(box.isChecked())
+                action.triggered.connect(box.setChecked)
+        if menu.actions():
+            menu.addSeparator()
         title = menu.addAction(t("window.sort_menu_label"))
         title.setEnabled(False)
         for mode, label in (
@@ -1051,6 +1076,7 @@ class WindowNavigatorPanel(QWidget):
         self.drag_hint_label.setStyleSheet(
             f"color: {th['accent']}; font-size: {self._sf(10)}px; border: none;")
 
+        self._fit_options_row()
         # 列表样式依赖主题 + 字号，统一走 _apply_list_font_size
         self._apply_list_font_size()
 

@@ -152,6 +152,53 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertEqual(start.call_args.kwargs['cwd'], win._window_cwd)
         self.assertFalse(tabs.empty_terminal_button.isVisible())
 
+    def test_quick_launch_starts_each_preset_in_its_own_tab(self):
+        win = self.win
+        win._close_tab(0)
+        folders = [Path(self.tmp.name) / name for name in ('日本語', 'español')]
+        starts = []
+        with patch.object(win, '_start_session', side_effect=lambda cwd: starts.append(
+                (win.tab_widget.currentWidget(), win.working_dir_combo.currentText(), cwd))):
+            pages = []
+            for folder in folders:
+                folder.mkdir()
+                win._quick_launch_with_dir(str(folder))
+                pages.append(win.tab_widget.currentWidget())
+            QTest.qWait(150)
+        self.assertEqual(starts, [(page, str(folder), str(folder))
+                                  for page, folder in zip(pages, folders)])
+
+    def test_open_directory_in_new_window_from_empty_window(self):
+        win = self.win
+        target = Path(self.tmp.name) / '新規 proyecto'
+        target.mkdir()
+        win._close_tab(0)
+        source_cwd = win._window_cwd
+        win.working_dir_combo.setCurrentText(str(target))
+        win.open_dir_window_btn.click()
+        QTest.qWait(150)
+        self.assertEqual(len(win.detached_windows), 1)
+        child = win.detached_windows[0]
+        self.assertEqual(child.tab_cwds, {0: str(target)})
+        self.assertEqual(win.tab_widget.count(), 0)
+        self.assertIsNone(win.terminal)
+        self.assertEqual(win._window_cwd, source_cwd)
+        self.assertEqual(win.working_dir_combo.currentText(), source_cwd)
+        self.assertEqual([cwd for cwd, _ in self.started], [str(target)])
+
+    def test_quick_launch_popup_retranslates_without_losing_selection(self):
+        from i18n import get_language, set_language, t
+
+        self.addCleanup(set_language, get_language())
+        win = self.win
+        win.lang_combo.setCurrentIndex(win.lang_combo.findData('ja'))
+        win._show_quick_launch_menu()
+        listing = win._ql_list
+        listing.setCurrentRow(listing.count() - 1)
+        win.lang_combo.setCurrentIndex(win.lang_combo.findData('es'))
+        self.assertEqual(listing.currentItem().text(), t('quick_launch.manage_paths'))
+        self.assertEqual(listing.item(listing.count() - 2).text(), t('quick_launch.browse'))
+
     def test_empty_path_does_not_start_a_session(self):
         self.win.working_dir_combo.setCurrentText('  ')
         self.win.open_dir_window_btn.click()

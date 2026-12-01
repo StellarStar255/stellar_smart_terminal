@@ -122,7 +122,8 @@ class TabSplitMixin:
             self.current_session = external_session
             self._update_running_state(True)
         elif was_empty and hasattr(self, "stop_btn"):
-            self._update_running_state(any(term.is_running() for term in terminals))
+            # addTab emitted currentChanged before the first tab's mappings existed.
+            self._on_tab_changed(idx)
 
         # 工作区快照：标签结构变化，限流补写
         self._checkpoint_workspace()
@@ -895,7 +896,8 @@ class TabSplitMixin:
                              attempt, new_window.geometry(), target_geo)
         QTimer.singleShot(loop_delay, _realign)
 
-    def _detach_tab(self, index, global_pos=None, follow_drag=False, drop_pos=None):
+    def _detach_tab(self, index, global_pos=None, follow_drag=False, drop_pos=None, *,
+                    empty_source_cwd=None):
         """将标签页分离为独立窗口（创建完整的 host_class(self)）
 
         drop_pos=None（右键菜单）：新窗口与父窗口逐像素重合地"原地出现"；
@@ -904,7 +906,7 @@ class TabSplitMixin:
         follow_drag 参数已无作用，保留只为兼容旧调用。
         """
         # 唯一的标签页拆不出新窗口（拖拽路径里松手在空白处什么都不发生）
-        if self.tab_widget.count() <= 1:
+        if self.tab_widget.count() <= 1 and empty_source_cwd is None:
             return
 
         # 获取标签页标题
@@ -986,9 +988,16 @@ class TabSplitMixin:
         if new_window.active_terminal:
             new_window.active_terminal.setFocus()
 
-        # 如果主窗口没有标签页了，创建一个新的
         if self.tab_widget.count() == 0:
-            self._new_terminal()
+            # Explicitly opening a directory in a new window can start from an
+            # empty window. Restore that window's own directory and empty state.
+            self.active_terminal = None
+            self._window_cwd = empty_source_cwd
+            self._on_tab_changed(-1)
+            self._load_local_commands()
+            self._update_running_state(False)
+            self.setWindowTitle("Smart Terminal")
+        return new_window
 
     def _take_tab_out(self, index):
         """把第 index 页从本窗口摘下来（不销毁内容），返回它的全部随身数据。

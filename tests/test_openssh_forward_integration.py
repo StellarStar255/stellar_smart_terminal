@@ -314,16 +314,22 @@ def test_diagnostics_do_not_start_stopped_forward_or_reconnect(local_ssh):
         h.start()
 
 
-def test_sftp_recovery_preserves_live_ssh_terminal(local_ssh, monkeypatch):
+@pytest.fixture(scope='module')
+def qt_app():
+    # Standalone SSH runs create Qt lazily. Keep one application alive while
+    # asynchronous sessions and their deferred widget deletions are pending.
+    from PyQt6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def test_sftp_recovery_preserves_live_ssh_terminal(local_ssh, monkeypatch, qt_app):
     from dataclasses import replace
     from PyQt6.QtCore import QEvent
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QApplication
     import ssh_session
     from remote_explorer_widget import RemoteExplorerPanel
     from terminal_widget import TerminalWidget
 
-    app = QApplication.instance() or QApplication([])
     h = local_ssh
     host = replace(h.cfg, identity_file=str(h.directory / 'client_key'))
     monkeypatch.setattr(ssh_session, '_append_known_hosts', lambda entries: None)
@@ -366,17 +372,15 @@ def test_sftp_recovery_preserves_live_ssh_terminal(local_ssh, monkeypatch):
         term.cleanup()
         term.deleteLater()
         panel.deleteLater()
-        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qt_app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 @pytest.fixture
-def file_sessions(local_ssh):
+def file_sessions(local_ssh, qt_app):
     """Independent SFTP and shell sessions targeting the same private test files."""
     import paramiko
-    from PyQt6.QtWidgets import QApplication
     from ssh_session import SSHSession
 
-    app = QApplication.instance() or QApplication([])
     host = local_ssh.cfg
     client = paramiko.SSHClient()
     client.get_host_keys().add(
@@ -393,7 +397,7 @@ def file_sessions(local_ssh):
     finally:
         sftp.disconnect()
         shell.disconnect()
-        app.processEvents()
+        qt_app.processEvents()
 
 
 @pytest.mark.parametrize('directory', [False, True])
@@ -470,12 +474,11 @@ def test_competing_renames_keep_both_file_contents(file_sessions, tmp_path):
     assert loser.read_text() == loser.name
 
 
-def test_two_explorer_panels_edit_their_own_new_files(file_sessions, tmp_path, monkeypatch):
-    from PyQt6.QtWidgets import QApplication
+def test_two_explorer_panels_edit_their_own_new_files(file_sessions, tmp_path, monkeypatch, qt_app):
+    from PyQt6.QtCore import QEvent
     from PyQt6.QtTest import QTest
     from remote_explorer_widget import RemoteExplorerPanel, _ROLE_ENTRY
 
-    app = QApplication.instance() or QApplication([])
     (tmp_path / 'untitled').write_bytes(b'original')
     panels = [RemoteExplorerPanel(), RemoteExplorerPanel()]
     edits = []
@@ -497,7 +500,7 @@ def test_two_explorer_panels_edit_their_own_new_files(file_sessions, tmp_path, m
             panel._session = None  # fixture owns the session
             panel.close()
             panel.deleteLater()
-        app.processEvents()
+        qt_app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])

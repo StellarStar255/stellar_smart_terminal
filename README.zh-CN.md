@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.97 更新说明](docs/releases/v1.35.97.md) — 远程新建文件或文件夹时会自动选择空闲名称，重命名遇到同名项时会保留双方内容并提示换名。
+[v1.35.98 更新说明](docs/releases/v1.35.98.md) — 新增日语和西班牙语。关闭最后一个标签后，仍可用 ⚡ 从最近目录启动，或点 ＋ 在当前目录打开终端。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 

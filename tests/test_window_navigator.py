@@ -59,6 +59,44 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             host.close()
             host.deleteLater()
 
+    def test_narrow_navigator_options_remain_available_in_settings(self):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMenu
+        from i18n import get_language, set_language
+        from window_navigator import WindowNavigatorPanel
+
+        self.addCleanup(set_language, get_language())
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.show()
+        boxes = (panel.compact_checkbox, panel.quick_close_checkbox, panel.embed_checkbox)
+        for language in ('fr', 'ja', 'es'):
+            set_language(language)
+            panel.apply_language()
+            panel.resize(200, 330)
+            self.app.processEvents()
+            self.assertTrue(panel.settings_btn.isVisible())
+            self.assertTrue(panel.quick_close_checkbox.isHidden())
+
+            def inspect(menu, _pos):
+                actions = {action.text(): action for action in menu.actions()}
+                for box in boxes:
+                    if box.isVisible():
+                        self.assertGreaterEqual(box.width(), box.sizeHint().width())
+                    else:
+                        self.assertEqual(actions[box.text()].isChecked(), box.isChecked())
+                checkbox = panel.quick_close_checkbox
+                was_checked = checkbox.isChecked()
+                actions[checkbox.text()].trigger()
+                self.assertNotEqual(checkbox.isChecked(), was_checked)
+                actions[checkbox.text()].trigger()
+
+            with patch.object(QMenu, 'exec', inspect):
+                panel.settings_btn.click()
+            panel.resize(650, 330)
+            self.app.processEvents()
+            self.assertTrue(all(box.isVisible() for box in boxes))
+
     def test_navigator_lists_visible_main_windows(self):
         import main_window
         from window_navigator import WindowNavigatorPanel
