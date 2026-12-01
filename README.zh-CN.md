@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.94 更新说明](docs/releases/v1.35.94.md) — 在当前窗口开启后，「最近使用的本地命令」会紧挨在右键菜单的「本地快速命令」上方。
+[v1.35.95 更新说明](docs/releases/v1.35.95.md) — 右键本地或远程文件可用电脑的默认程序打开。「最大化所有窗口」现会逐个调整窗口，减少连续卡顿。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
