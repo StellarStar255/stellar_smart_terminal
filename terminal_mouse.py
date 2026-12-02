@@ -445,13 +445,14 @@ class TerminalMenuMixin:
                 background: #667eea;
                 color: #ffffff;
             }
-            QScrollBar:vertical { width: 12px; background: #383850; }
+            QScrollBar:vertical { width: 10px; background: #2d2d44; }
             QScrollBar::handle:vertical {
-                background: #8b8ba3;
+                background: #696980;
                 min-height: 24px;
-                border: 2px solid #383850;
+                border: 2px solid #2d2d44;
                 border-radius: 5px;
             }
+            QScrollBar::handle:vertical:hover { background: #9292aa; }
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
         """)
@@ -502,18 +503,23 @@ class TerminalMenuMixin:
         menu.search_box = search
         search.textChanged.connect(populate)
         populate("")
-        width = min(width_limit, max(240, widest + 48))
+        footer_width = max(font.horizontalAdvance(action.text()) +
+                           (font.horizontalAdvance("✓") + 8 if action.isCheckable() else 0)
+                           for action in menu.footer_actions)
+        width = min(width_limit, max(240, widest + 48, footer_width + 32))
         # Measure the fixed controls before inserting the scrollable list.
         # QMenu caches QWidgetAction rectangles while a popup is open.
         budget = available.height() * 85 // 100
-        list_height = sum(commands.sizeHintForRow(row) for row in range(commands.count()))
+        visible_rows = min(commands.count(), 14)
+        list_height = sum(commands.sizeHintForRow(row) for row in range(visible_rows))
         heights = {}
         for show_search in (True, False):
             search_action.setVisible(show_search)
             heights[show_search] = min(list_height, max(row_height, budget - menu.sizeHint().height()))
         search_action.setVisible(enabled)
         search.setVisible(enabled)
-        commands.setFixedSize(width, heights[enabled])
+        commands.setMinimumWidth(width)
+        commands.setFixedHeight(heights[enabled])
         commands.setCurrentRow(0)
         scroll_action = QWidgetAction(menu)
         scroll_action.setDefaultWidget(commands)

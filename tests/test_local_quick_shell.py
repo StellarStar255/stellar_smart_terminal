@@ -376,6 +376,22 @@ class TestLocalQuickShell(unittest.TestCase):
         add.assert_called_once_with()
         self.w._execute_commands.assert_not_called()
 
+    def test_short_commands_fill_popup_with_wide_footer(self):
+        self.w.local_quick_commands_provider = lambda: [
+            {'name': 'ssh 13', 'commands': ['ssh 13']} for _ in range(40)]
+        submenu = _QuickCommandMenu('Local commands', self.menu)
+        self.w._populate_local_commands_menu(submenu)
+        footer = submenu.addAction('Show Frequently Used Local Commands')
+        footer.setCheckable(True)
+        self.w._fit_quick_command_menu(submenu, QPoint(30, 30))
+        submenu.popup(QPoint(30, 30))
+        self.assertTrue(QTest.qWaitForWindowExposed(submenu))
+        listing = submenu.command_list
+        self.assertEqual(listing.geometry(), submenu.actionGeometry(submenu.command_list_action))
+        self.assertGreaterEqual(submenu.actionGeometry(footer).width(),
+                                submenu.fontMetrics().horizontalAdvance(footer.text() + '✓') + 32)
+        submenu.close()
+
     def test_long_submenu_scrolls_inside_popup_and_runs_last_preset(self):
         self.w.show()
         self.w.activateWindow()
@@ -404,7 +420,8 @@ class TestLocalQuickShell(unittest.TestCase):
             listing = submenu.command_list
             screen = self.app.screenAt(pos) or self.w.window().screen()
             budget = screen.availableGeometry().height() * 85 // 100
-            self.assertAlmostEqual(submenu.height(), budget, delta=submenu.fontMetrics().height())
+            self.assertLessEqual(submenu.height(), budget + submenu.fontMetrics().height())
+            self.assertLessEqual(listing.height(), 14 * listing.sizeHintForRow(0))
             self.assertEqual([listing.item(i).text() for i in range(4)],
                              ['★  Command 3', '★  Command 9', 'Command 0', 'Command 1'])
             self.assertEqual(listing.count(), len(presets))

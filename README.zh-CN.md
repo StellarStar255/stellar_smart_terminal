@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.102 更新说明](docs/releases/v1.35.102.md) — 窗口导航的三个选项始终同排显示。拖窄侧栏时，文字逐步缩为短标签和图标，仍可直接点击。
+[v1.35.103 更新说明](docs/releases/v1.35.103.md) — 快速命令列表铺满子菜单宽度，最多显示 14 行。滚动条靠右，底部管理操作始终可见。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
