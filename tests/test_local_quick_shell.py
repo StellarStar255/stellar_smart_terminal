@@ -279,6 +279,36 @@ class TestLocalQuickShell(unittest.TestCase):
         QTest.keyClick(menu.search_box, Qt.Key.Key_Return)
         self.w._execute_commands.assert_called_once_with(['echo other'])
 
+    def test_typing_from_footer_returns_activation_to_filtered_result(self):
+        menu = self._open_project_menu_with_keyboard()
+        QTest.mouseMove(menu.windowHandle(), menu.actionGeometry(menu.footer_actions[1]).center())
+        self.assertIs(menu.activeAction(), menu.footer_actions[1])
+        QTest.keyClicks(self.app.focusWidget(), 'other')
+        self.assertEqual(menu.search_box.text(), 'other')
+        self.assertNotIn(menu.activeAction(), menu.footer_actions)
+        self.assertEqual(menu.command_list.currentRow(), 0)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Return)
+        self.w._execute_commands.assert_called_once_with(['echo other'])
+
+    def test_up_from_first_footer_selects_last_command(self):
+        menu = self._open_project_menu_with_keyboard()
+        QTest.mouseMove(menu.windowHandle(), menu.actionGeometry(menu.footer_actions[0]).center())
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Up)
+        self.assertNotIn(menu.activeAction(), menu.footer_actions)
+        self.assertEqual(menu.command_list.currentRow(), 1)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Return)
+        self.w._execute_commands.assert_called_once_with(['echo selected'])
+
+    def test_keyboard_activation_after_hiding_search(self):
+        menu = self._open_project_menu_with_keyboard()
+        point = menu.actionGeometry(menu.search_toggle).center()
+        QTest.mouseMove(menu.windowHandle(), point)
+        QTest.mouseClick(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=point)
+        self.assertFalse(menu.search_box.isVisible())
+        self.assertEqual(menu.command_list.selectedItems(), [menu.command_list.item(0)])
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Return)
+        self.w._execute_commands.assert_called_once_with(['echo other'])
+
     def test_preedit_return_preserves_menu_until_committed_query_is_confirmed(self):
         menu = self._open_project_menu_with_keyboard()
         field = menu.search_box

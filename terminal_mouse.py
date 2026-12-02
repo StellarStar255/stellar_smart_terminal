@@ -87,6 +87,10 @@ class _QuickCommandList(QListWidget):
     def keyPressEvent(self, event):
         # Let the enclosing menu handle submenu navigation and dismissal.
         key = event.key()
+        menu = self.parentWidget()
+        if menu.activeAction() in menu.footer_actions:
+            event.ignore()
+            return
         if (key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Escape)
                 or (key == Qt.Key.Key_Down and self.currentRow() in (-1, self.count() - 1))):
             event.ignore()
@@ -168,6 +172,14 @@ class _QuickCommandMenu(QMenu):
 
     def keyPressEvent(self, event):
         active = self.activeAction()
+        if (self.footer_actions and active is self.footer_actions[0]
+                and event.key() == Qt.Key.Key_Up):
+            last = self.command_list.count() - 1
+            item = self.command_list.item(last)
+            if item is not None and item.flags() & Qt.ItemFlag.ItemIsSelectable:
+                self.setActiveAction(self.command_list_action)
+                self.command_list.setCurrentRow(last)
+                return
         if (active is not None and active.isCheckable()
                 and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space)):
             active.trigger()
@@ -479,6 +491,8 @@ class TerminalMenuMixin:
             widest = max(widest, font.horizontalAdvance(label))
 
         def populate(query):
+            if menu.activeAction() in menu.footer_actions:
+                menu.setActiveAction(menu.search_action)
             commands.clear()
             matches = matching_commands(query, entries) if query.strip() else entries
             for entry in matches:
@@ -569,6 +583,8 @@ class TerminalMenuMixin:
                 menu.resize(menu.sizeHint())
                 menu.setActiveAction(None)
                 (search if checked else commands).setFocus()
+                if entries and not commands.selectedItems():
+                    commands.setCurrentRow(0)
                 menu.fit_vertical_position()
 
         toggle.toggled.connect(toggle_search)
