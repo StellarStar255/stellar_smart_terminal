@@ -392,10 +392,36 @@ class TestLocalQuickShell(unittest.TestCase):
                                 submenu.fontMetrics().horizontalAdvance(footer.text() + '✓') + 32)
         submenu.close()
 
+    def test_small_window_keeps_search_and_footer_on_screen(self):
+        self.w.resize(420, 100)
+        self.w.show()
+        self.assertTrue(QTest.qWaitForWindowExposed(self.w))
+        self.w.local_quick_commands_provider = lambda: [
+            {'name': str(i), 'commands': ['echo ok']} for i in range(100)]
+        submenu = _QuickCommandMenu('Local commands', self.menu)
+        self.w._populate_local_commands_menu(submenu)
+        submenu.addAction('Add')
+        submenu.addAction('Manage')
+        bounds = self.w.windowHandle().screen().availableGeometry()
+        pos = bounds.bottomRight() - QPoint(10, 10)
+        self.w._fit_quick_command_menu(submenu, pos)
+        submenu.popup(pos)
+        self.assertTrue(QTest.qWaitForWindowExposed(submenu))
+        for checked in (True, False):
+            submenu.search_toggle.setChecked(checked)
+            self.app.processEvents()
+            self.assertGreater(submenu.command_list.height(), self.w.height())
+            self.assertTrue(bounds.contains(submenu.geometry()), (bounds, submenu.geometry()))
+            for action in submenu.footer_actions:
+                self.assertTrue(submenu.rect().contains(submenu.actionGeometry(action)))
+        submenu.close()
+
     def test_long_submenu_scrolls_inside_popup_and_runs_last_preset(self):
         self.w.show()
         self.w.activateWindow()
         self.assertTrue(QTest.qWaitForWindowActive(self.w))
+        self.w.resize(640, self.w.windowHandle().screen().availableGeometry().height() - 100)
+        self.app.processEvents()
         long_name = 'Long command 中文 & ' * 20
         presets = [{'name': f'Command {i}', 'commands': [f'echo {i}']} for i in range(100)]
         presets[-1]['name'] = long_name.strip()
@@ -419,9 +445,11 @@ class TestLocalQuickShell(unittest.TestCase):
         try:
             listing = submenu.command_list
             screen = self.app.screenAt(pos) or self.w.window().screen()
-            budget = screen.availableGeometry().height() * 85 // 100
+            budget = self.w.frameGeometry().intersected(screen.availableGeometry()).height() - 16
             self.assertLessEqual(submenu.height(), budget + submenu.fontMetrics().height())
-            self.assertLessEqual(listing.height(), 14 * listing.sizeHintForRow(0))
+            self.assertGreaterEqual(submenu.height(), budget - submenu.fontMetrics().height())
+            self.assertGreaterEqual(submenu.geometry().top(), self.w.frameGeometry().top())
+            self.assertLessEqual(submenu.geometry().bottom(), self.w.frameGeometry().bottom())
             self.assertEqual([listing.item(i).text() for i in range(4)],
                              ['★  Command 3', '★  Command 9', 'Command 0', 'Command 1'])
             self.assertEqual(listing.count(), len(presets))

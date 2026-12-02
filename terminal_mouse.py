@@ -114,6 +114,13 @@ class _QuickCommandMenu(QMenu):
     search_toggle = None
 
     footer_actions = ()
+    popup_bounds = None
+
+    def fit_vertical_position(self):
+        bounds = self.popup_bounds
+        if bounds is not None:
+            bottom_limit = bounds.bottom() - self.height() + 1
+            self.move(self.x(), max(bounds.top(), min(self.y(), bottom_limit)))
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -146,6 +153,7 @@ class _QuickCommandMenu(QMenu):
     def showEvent(self, event):
         super().showEvent(event)
         if self.command_list is not None:
+            self.fit_vertical_position()
             (self.search_box if self.search_action.isVisible() else self.command_list).setFocus()
 
     def mouseReleaseEvent(self, event):
@@ -413,7 +421,7 @@ class TerminalMenuMixin:
             menu.insertSeparator(footer)
 
     def _fit_quick_command_menu(self, menu, popup_pos, scope="global"):
-        screen = QApplication.screenAt(popup_pos) or self.window().screen()
+        screen = QApplication.screenAt(popup_pos) or QApplication.primaryScreen()
         available = screen.availableGeometry()
         font = menu.fontMetrics()
         row_height = font.height() + 12
@@ -509,13 +517,21 @@ class TerminalMenuMixin:
         width = min(width_limit, max(240, widest + 48, footer_width + 32))
         # Measure the fixed controls before inserting the scrollable list.
         # QMenu caches QWidgetAction rectangles while a popup is open.
-        budget = available.height() * 85 // 100
-        visible_rows = min(commands.count(), 14)
-        list_height = sum(commands.sizeHintForRow(row) for row in range(visible_rows))
-        heights = {}
+        bounds = self.window().frameGeometry().intersected(available)
+        if bounds.isEmpty():
+            bounds = available
+        menu.popup_bounds = bounds.adjusted(0, 8, 0, -8)
+        # Command labels are single-line items with identical padding.
+        list_height = commands.count() * commands.sizeHintForRow(0)
+        controls = {}
         for show_search in (True, False):
             search_action.setVisible(show_search)
-            heights[show_search] = min(list_height, max(row_height, budget - menu.sizeHint().height()))
+            controls[show_search] = menu.sizeHint().height()
+        # A mostly off-screen window may expose less than one row plus the footer.
+        if max(controls.values()) + row_height > menu.popup_bounds.height():
+            menu.popup_bounds = available.adjusted(0, 8, 0, -8)
+        heights = {state: min(list_height, max(row_height, menu.popup_bounds.height() - height))
+                   for state, height in controls.items()}
         search_action.setVisible(enabled)
         search.setVisible(enabled)
         commands.setMinimumWidth(width)
@@ -543,7 +559,7 @@ class TerminalMenuMixin:
                 menu.resize(menu.sizeHint())
                 menu.setActiveAction(None)
                 (search if checked else commands).setFocus()
-                menu.move(menu.x(), max(available.top(), min(menu.y(), available.bottom() - menu.height() + 1)))
+                menu.fit_vertical_position()
 
         toggle.toggled.connect(toggle_search)
 
