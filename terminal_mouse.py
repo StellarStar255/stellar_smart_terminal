@@ -79,6 +79,9 @@ class _QuickCommandList(QListWidget):
         super().mouseMoveEvent(event)
         item = self.itemAt(event.position().toPoint())
         if item is not None and item.flags() & Qt.ItemFlag.ItemIsSelectable:
+            menu = self.parentWidget()
+            if menu.activeAction() in menu.footer_actions:
+                menu.setActiveAction(menu.command_list_action)
             self.setCurrentItem(item)
 
     def keyPressEvent(self, event):
@@ -543,6 +546,12 @@ class TerminalMenuMixin:
         menu.insertAction(separator, scroll_action)
         menu.command_list = commands
         menu.command_list_action = scroll_action
+
+        def clear_command_on_footer(action):
+            if action in menu.footer_actions:
+                commands.setCurrentRow(-1)
+
+        menu.hovered.connect(clear_command_on_footer)
 
         def toggle_search(checked):
             preferences[scope] = checked

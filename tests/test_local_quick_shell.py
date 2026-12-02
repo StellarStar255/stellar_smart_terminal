@@ -266,6 +266,12 @@ class TestLocalQuickShell(unittest.TestCase):
         for row in (0, 1):
             point = listing.visualItemRect(listing.item(row)).center()
             QTest.mouseMove(menu.windowHandle(), listing.viewport().mapTo(menu, point))
+        for action in menu.footer_actions:
+            QTest.mouseMove(menu.windowHandle(), menu.actionGeometry(action).center())
+            self.assertIs(menu.activeAction(), action)
+            self.assertEqual(listing.selectedItems(), [])
+        QTest.mouseMove(menu.windowHandle(), listing.viewport().mapTo(menu, point))
+        self.assertNotIn(menu.activeAction(), menu.footer_actions)
         self.assertEqual(listing.selectedItems(), [listing.item(1)])
         self.w._execute_commands.assert_not_called()
         QTest.keyClick(menu.search_box, Qt.Key.Key_Up)
