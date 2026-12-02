@@ -506,6 +506,7 @@ TRANSLATIONS = {
     "explorer.save": "Guardar",
     "explorer.save_as": "Guardar como",
     "explorer.new_file": "Nuevo archivo",
+    "explorer.new_sibling_folder": "Nueva carpeta al mismo nivel",
     "explorer.new_folder": "Nueva carpeta",
     "explorer.rename": "Cambiar nombre",
     "explorer.delete": "Eliminar",

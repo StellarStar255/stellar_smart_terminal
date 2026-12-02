@@ -523,6 +523,7 @@ TRANSLATIONS = {
     "explorer.save": {"zh": "保存", "en": "Save", "fr": "Enregistrer"},
     "explorer.save_as": {"zh": "另存为", "en": "Save As", "fr": "Enregistrer sous"},
     "explorer.new_file": {"zh": "新建文件", "en": "New File", "fr": "Nouveau fichier"},
+    "explorer.new_sibling_folder": {"zh": "新建同级文件夹", "en": "New Sibling Folder", "fr": "Nouveau dossier au même niveau"},
     "explorer.new_folder": {"zh": "新建文件夹", "en": "New Folder", "fr": "Nouveau dossier"},
     "explorer.rename": {"zh": "重命名", "en": "Rename", "fr": "Renommer"},
     "explorer.delete": {"zh": "删除", "en": "Delete", "fr": "Supprimer"},

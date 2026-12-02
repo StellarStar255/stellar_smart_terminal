@@ -506,6 +506,7 @@ TRANSLATIONS = {
     "explorer.save": "保存",
     "explorer.save_as": "名前を付けて保存",
     "explorer.new_file": "新規ファイル",
+    "explorer.new_sibling_folder": "同じ階層にフォルダーを作成",
     "explorer.new_folder": "新規フォルダー",
     "explorer.rename": "名前を変更",
     "explorer.delete": "削除",

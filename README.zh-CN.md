@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.104 更新说明](docs/releases/v1.35.104.md) — 快速命令菜单根据窗口可见高度展开，一次可显示更多命令，底部管理操作始终可见。
+[v1.35.104 更新说明](docs/releases/v1.35.104.md) — 快速命令菜单根据窗口可见高度展开，一次可显示更多命令，底部管理操作始终可见。本地与远程文件浏览器支持右键新建同级文件夹。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 

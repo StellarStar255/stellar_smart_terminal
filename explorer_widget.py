@@ -2156,6 +2156,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             # 新建文件夹
             new_folder_action = menu.addAction(t("explorer.new_folder"))
             new_folder_action.triggered.connect(lambda: self._new_folder(target_dir))
+            if is_dir:
+                menu.addAction(t("explorer.new_sibling_folder"),
+                               lambda: self._new_folder(os.path.dirname(file_path)))
 
             menu.addSeparator()
 

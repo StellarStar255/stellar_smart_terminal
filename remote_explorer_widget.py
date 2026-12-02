@@ -4775,6 +4775,11 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             act_new_dir.triggered.connect(
                 lambda: self._new_folder_at(target_dir, target_item))
             menu.addAction(act_new_dir)
+            if entry.is_dir:
+                parent_path = posixpath.dirname(entry.path.rstrip("/")) or "/"
+                parent_item = item.parent()
+                menu.addAction(t("explorer.new_sibling_folder"),
+                               lambda: self._new_folder_at(parent_path, parent_item))
 
         if entry.is_dir:
             act_upload = QAction(t("remote.upload"), self)

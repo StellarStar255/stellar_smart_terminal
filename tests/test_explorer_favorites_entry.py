@@ -100,6 +100,22 @@ class TestBreadcrumbContextMenu(_Base):
         rm.trigger()
         self.assertFalse(self.fav.is_favorite(self.tmp))
 
+    def test_new_sibling_folder_in_directory_only_view(self):
+        from PyQt6.QtTest import QTest
+        os.mkdir(os.path.join(self.tmp, "downloads"))
+        tree = self.panel.tree_view
+        self.panel.show()
+        for _ in range(100):
+            QTest.qWait(10)
+            index = tree.model().index(0, 0, tree.rootIndex())
+            if index.data() == "downloads":
+                break
+        self.assertEqual(index.data(), "downloads")
+        menu = self.panel._build_context_menu(tree.visualRect(index).center())
+        _action(menu, self.t("explorer.new_sibling_folder")).trigger()
+        self.assertTrue(os.path.isdir(os.path.join(self.tmp, self.t("explorer.default_folder_name"))))
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "downloads")), [])
+
     def test_default_app_action_uses_clicked_file_url(self):
         from unittest.mock import patch
         from PyQt6.QtTest import QTest

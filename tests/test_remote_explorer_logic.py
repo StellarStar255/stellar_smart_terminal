@@ -340,7 +340,7 @@ class TestCreateFromContextMenu(_Base):
         from ssh_session import RemoteEntry
 
         for location in ("blank", "root_file", "nested_file", "directory"):
-            for kind in ("file", "folder"):
+            for kind in (("file", "folder", "sibling") if location == "directory" else ("file", "folder")):
                 with self.subTest(location=location, kind=kind):
                     p = self._panel()
                     p._session = mock.Mock()
@@ -362,6 +362,10 @@ class TestCreateFromContextMenu(_Base):
                     }[location]
                     method = "_new_file_at" if kind == "file" else "_new_folder_at"
                     label = t("remote.new_file" if kind == "file" else "remote.new_folder")
+
+                    if kind == "sibling":
+                        label = t("explorer.new_sibling_folder")
+                        target, target_item = "/work", None
 
                     def trigger(menu, *_args):
                         actions = [a for a in menu.actions() if a.text() == label]

@@ -530,7 +530,8 @@ class TerminalMenuMixin:
         # A mostly off-screen window may expose less than one row plus the footer.
         if max(controls.values()) + row_height > menu.popup_bounds.height():
             menu.popup_bounds = available.adjusted(0, 8, 0, -8)
-        heights = {state: min(list_height, max(row_height, menu.popup_bounds.height() - height))
+        # The separator gains vertical padding once a list precedes it.
+        heights = {state: min(list_height, max(row_height, menu.popup_bounds.height() - height - 12))
                    for state, height in controls.items()}
         search_action.setVisible(enabled)
         search.setVisible(enabled)
