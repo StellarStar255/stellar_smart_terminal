@@ -144,6 +144,7 @@ def test_paste_then_enter_submits_pasted_command_and_records_correct_history(ter
 
 def test_interleaved_pastes_keyboard_and_programmatic_input_keep_order(terminal):
     widget, written = terminal
+    widget._PASTE_DRAIN_MAX_ACTIONS = 1
     with slow_probe(.1):
         widget._paste_from_clipboard_macos(SimpleNamespace(text=lambda: 'one'))
         widget.send_text('+')
@@ -151,7 +152,7 @@ def test_interleaved_pastes_keyboard_and_programmatic_input_keep_order(terminal)
         press(widget, Qt.Key.Key_Exclam, '!')
         press(widget, Qt.Key.Key_Return, '\r')
         assert not written
-        pump_until(lambda: widget._native_paste_process is None)
+        pump_until(lambda: widget._native_paste_process is None and not widget._native_paste_queue)
     assert written == [b'one', b'+', b'two', b'!', b'\r']
     assert widget.input_buffer == ''
 
