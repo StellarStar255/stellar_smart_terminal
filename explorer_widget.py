@@ -1018,7 +1018,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.home_btn = QToolButton()
         self.home_btn.clicked.connect(self.home_requested.emit)
         for btn in (self.up_btn, self.home_btn):
-            btn.setIconSize(QSize(22, 22))
+            btn.setIconSize(QSize(17, 17))
             btn.setFixedSize(30, 28)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
