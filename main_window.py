@@ -5203,9 +5203,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         play_notify_sound(name)
 
 
-    def _show_llm_config(self):
+    def _show_llm_config(self, *, selected_config=None):
         """显示 LLM API 配置对话框"""
         dialog = LLMConfigDialog(self.llm_configs, self.default_llm_config, self, theme=self.THEMES.get(self.current_theme, self.THEMES["午夜黑"]))
+        if selected_config in self.llm_configs:
+            dialog.config_list.setCurrentRow(self.llm_configs.index(selected_config))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.llm_configs = dialog.get_configs()
             self.default_llm_config = dialog.get_default_index()

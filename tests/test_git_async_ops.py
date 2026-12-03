@@ -300,7 +300,7 @@ class TestGitAsyncOps(unittest.TestCase):
             host._show_llm_config.assert_not_called()
             warning.return_value = QMessageBox.StandardButton.Open
             widget.generate_btn.click()
-            host._show_llm_config.assert_called_once_with()
+            host._show_llm_config.assert_called_once_with(selected_config=profile)
             collect.assert_not_called()
             post.assert_not_called()
             self.assertEqual(widget.message_input.toPlainText(), 'draft')
@@ -322,11 +322,13 @@ class TestGitAsyncOps(unittest.TestCase):
             profile['api_base'] = True
             widget.generate_btn.click()
             self.assertEqual(warning.call_args.args[1], t('git.generate_no_config_title'))
-            profile['api_base'] = 'example.test/v1'
-            widget.generate_btn.click()
-            self._wait_workers()
+            for invalid in ('example.test/v1', 'https://[bad', 'https://example.test:abc'):
+                profile['api_base'] = invalid
+                with patch.object(self.panel, '_run_git_async') as collect:
+                    widget.generate_btn.click()
+                    collect.assert_not_called()
             self.assertIn(t('git.generate_invalid_url'), warning.call_args.args[2])
-            self.assertEqual(warning.call_count, 3)
+            self.assertEqual(warning.call_count, 5)
             post.assert_not_called()
             self.assertTrue(widget.generate_btn.isEnabled())
 

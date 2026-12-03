@@ -678,6 +678,16 @@ class GitChangesWidget(QScrollArea):
         self.stage_all_btn.setToolTip(t("git.stage_all_tooltip"))
 
 
+def _model_api_endpoint(url):
+    endpoint = urlsplit(url.strip())
+    if endpoint.scheme not in ('http', 'https') or not endpoint.hostname:
+        raise ValueError("invalid API URL")
+    # Accessing port validates both its syntax and range before collecting a diff.
+    if endpoint.port == 0:
+        raise ValueError("invalid API port")
+    return endpoint
+
+
 class _CommitMessageWorker(QThread):
     """后台线程：调用 OpenAI 兼容的 /chat/completions，根据 diff 生成提交信息。
 
@@ -707,12 +717,9 @@ class _CommitMessageWorker(QThread):
 
         cfg = self._config
         try:
-            endpoint = urlsplit((cfg.get('api_base') or 'https://api.openai.com/v1').strip())
+            endpoint = _model_api_endpoint(cfg.get('api_base') or 'https://api.openai.com/v1')
             host = endpoint.hostname
         except ValueError:
-            self._fail(t("git.generate_invalid_url"), 'invalid API URL')
-            return
-        if endpoint.scheme not in ('http', 'https') or not host:
             self._fail(t("git.generate_invalid_url"), 'invalid API URL')
             return
         path = endpoint.path.rstrip('/')
@@ -3843,11 +3850,13 @@ class GitPanel(QWidget):
             problem = "git.generate_no_config_msg"
         else:
             try:
-                host = urlsplit(config['api_base'].strip()).hostname
+                host = _model_api_endpoint(config['api_base']).hostname.rstrip('.')
             except ValueError:
-                host = None  # The worker reports malformed URLs.
-            if host == 'api.openai.com' and not str(config.get('api_key') or '').strip():
-                problem = "git.generate_missing_openai_key"
+                problem = "git.generate_invalid_url"
+            else:
+                key = config.get('api_key')
+                if host == 'api.openai.com' and not (isinstance(key, str) and key.strip()):
+                    problem = "git.generate_missing_openai_key"
         if problem:
             choice = QMessageBox.warning(
                 self, t("git.generate_no_config_title"), t(problem),
@@ -3855,7 +3864,7 @@ class GitPanel(QWidget):
                 QMessageBox.StandardButton.Open,
             )
             if choice == QMessageBox.StandardButton.Open and main_window is not None:
-                main_window._show_llm_config()
+                main_window._show_llm_config(selected_config=config)
             return
 
         request = self._message_generation = object()

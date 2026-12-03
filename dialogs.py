@@ -1104,9 +1104,11 @@ class LLMConfigDialog(QDialog):
                 # 阻止信号以避免循环更新
                 self._block_signals(True)
                 self.name_edit.setText(config.get('name', ''))
-                self.api_base_edit.setText(config.get('api_base', ''))
-                self.api_key_edit.setText(config.get('api_key', ''))
-                self.model_edit.setText(config.get('model', ''))
+                for field, edit in (('api_base', self.api_base_edit),
+                                    ('api_key', self.api_key_edit),
+                                    ('model', self.model_edit)):
+                    value = config.get(field)
+                    edit.setText(value if isinstance(value, str) else '')
                 self.timeout_edit.setText(str(config.get('timeout', 30)))
                 self.max_tokens_edit.setText(str(config.get('max_tokens', 4096)))
                 self.temperature_edit.setText(str(config.get('temperature', 1.0)))

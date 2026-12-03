@@ -68,6 +68,33 @@ class TestConfigSaveTiming(unittest.TestCase):
                     self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                     self.app.processEvents()
 
+    def test_git_settings_opens_the_profile_that_needs_repair(self):
+        from dialogs import LLMConfigDialog
+
+        win = self.mw_mod.MainWindow()
+        default = {'name': 'Catalog', 'api_base': 'http://localhost/v1', 'model': 'demo'}
+        assigned = dict(default, name='Catalog', for_git=True, api_base=True, api_key=12)
+        profiles = [default, assigned]
+        try:
+            with (mock.patch.object(win, 'llm_configs', profiles),
+                  mock.patch.object(win, '_save_config') as save):
+                def repair(dialog):
+                    self.assertEqual(dialog.config_list.currentRow(), 1)
+                    self.assertEqual(dialog.api_base_edit.text(), '')
+                    self.assertEqual(dialog.api_key_edit.text(), '')
+                    dialog.api_base_edit.setText('http://localhost:8080/v1')
+                    return dialog.DialogCode.Accepted
+
+                with mock.patch.object(LLMConfigDialog, 'exec', repair):
+                    win._show_llm_config(selected_config=win.get_git_llm_config())
+                save.assert_called_once()
+                self.assertEqual(win.llm_configs[0], default)
+                self.assertEqual(win.get_git_llm_config()['api_base'], 'http://localhost:8080/v1')
+        finally:
+            win.close()
+            win.deleteLater()
+            self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
     def test_zoom_burst_writes_config_once(self):
         """连按 5 次缩放：立即 0 次写盘，防抖到期后恰好 1 次"""
         win = self.mw_mod.MainWindow()
