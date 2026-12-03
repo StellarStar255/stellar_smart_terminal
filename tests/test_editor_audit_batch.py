@@ -152,6 +152,55 @@ class TestModifiedTracking(_Base):
 
 
 class TestPythonHighlighterBlockState(_Base):
+    def test_graphite_switch_recolors_visible_code_without_editing_or_reparsing(self):
+        from unittest.mock import patch
+        from PyQt6.QtGui import QFont, QTextFormat
+        from PyQt6.QtTest import QSignalSpy
+        from themes import THEMES
+
+        source = b"def count(self):\n    # Count available items\n    return 2\n" * 500
+        path = self._write("inventory.py", source)
+        area, pane = self._open(path)
+        area.resize(650, 320)
+        area.show()
+        self.app.processEvents()
+        editor = pane.editor
+        doc = editor.document()
+        signals = QSignalSpy(editor.textChanged)
+        revision = doc.revision()
+
+        def format_at(line, column):
+            for span in doc.findBlockByNumber(line).layout().formats():
+                if span.start <= column < span.start + span.length:
+                    return span.format
+            self.fail(f"No syntax format at {line}, {column}")
+
+        def show_theme(name):
+            area.apply_theme(THEMES[name])
+            editor.viewport().grab()
+
+        with patch.object(pane._highlighter, 'highlightBlock',
+                          wraps=pane._highlighter.highlightBlock) as parse:
+            show_theme('石墨灰')
+            self.assertEqual(format_at(0, 0).fontWeight(), QFont.Weight.Normal)
+            self.assertFalse(format_at(0, 10).hasProperty(QTextFormat.Property.ForegroundBrush))
+            self.assertEqual(format_at(1, 4).foreground().color().name(), '#8b949e')
+            self.assertFalse(format_at(1, 4).fontItalic())
+            self.assertEqual(editor._line_number_bg.name(), THEMES['石墨灰']['terminal_bg'])
+            self.assertEqual(editor._current_line_color.name(), '#242526')
+            # Unseen blocks pick up their palette when scrolled into view.
+            self.assertTrue(format_at(1498, 4).fontItalic())
+            editor.verticalScrollBar().setValue(editor.verticalScrollBar().maximum())
+            editor.viewport().grab()
+            self.assertFalse(format_at(1498, 4).fontItalic())
+            show_theme('午夜黑')
+            self.assertTrue(format_at(1498, 4).fontItalic())
+            self.assertEqual(format_at(1497, 10).fontWeight(), QFont.Weight.Bold)
+            parse.assert_not_called()
+        self.assertEqual(len(signals), 0)
+        self.assertEqual(doc.revision(), revision)
+        self.assertFalse(pane.is_modified())
+
     def test_multiline_docstring_second_line_is_string(self):
         from PyQt6.QtGui import QColor
         p = self._write("m.py", b'def f():\n    """first\n    second # not comment\n    """\n    return 1\n')

@@ -4,17 +4,8 @@ This module depends on Qt text documents, not editor panes or file persistence.
 """
 import re
 
+from PyQt6.QtCore import QEvent
 from PyQt6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextFormat
-
-# OneDark 调色板（与 MarkdownHighlighter 一致）
-_COLOR_KEYWORD = "#c678dd"
-_COLOR_STRING = "#98c379"
-_COLOR_COMMENT = "#5c6370"
-_COLOR_NUMBER = "#d19a66"
-_COLOR_FUNC = "#61afef"
-_COLOR_CLASS = "#e5c07b"
-_COLOR_VAR = "#e06c75"
-_COLOR_OP = "#56b6c2"
 
 
 def _make_format(color, bold=False, italic=False, underline=False):
@@ -27,6 +18,32 @@ def _make_format(color, bold=False, italic=False, underline=False):
     if underline:
         f.setFontUnderline(True)
     return f
+
+
+_SYNTAX_ROLE = QTextFormat.Property.UserProperty + 1
+
+
+class _CodeFormats:
+    def __init__(self, *, graphite=False):
+        self.keyword = _make_format("#ff7b72" if graphite else "#c678dd", bold=not graphite)
+        self.string = _make_format("#a5d6ff" if graphite else "#98c379")
+        self.comment = _make_format("#8b949e" if graphite else "#5c6370", italic=not graphite)
+        self.number = _make_format("#79c0ff" if graphite else "#d19a66")
+        function = "#d2a8ff" if graphite else "#61afef"
+        self.function = _make_format(function)
+        self.function_decl = _make_format(function, bold=not graphite)
+        type_name = "#7ee1cd" if graphite else "#e5c07b"
+        self.type_name = _make_format(type_name)
+        self.section = _make_format(type_name, bold=not graphite)
+        self.variable = _make_format("#79c0ff" if graphite else "#e06c75")
+        self.operator = _make_format("#bfbfbf" if graphite else "#56b6c2")
+        self.receiver = QTextCharFormat() if graphite else QTextCharFormat(self.keyword)
+        for role, fmt in vars(self).items():
+            fmt.setProperty(_SYNTAX_ROLE, role)
+
+
+_DEFAULT_FORMATS = _CodeFormats()
+_GRAPHITE_FORMATS = _CodeFormats(graphite=True)
 
 
 class MarkdownHighlighter(QSyntaxHighlighter):
@@ -243,9 +260,64 @@ class GenericHighlighter(QSyntaxHighlighter):
                     blocked.append((start, end))
 
 
+class SourceHighlighter(GenericHighlighter):
+    """Keep syntax rules and the document in place when changing the editor palette."""
+
+    def __init__(self, editor, rule_factory, theme):
+        self._editor = editor
+        self._rule_factory = rule_factory
+        self._formats = self._theme_formats(theme)
+        self._visible_blocks = None
+        rules, blocks = rule_factory(formats=self._formats)
+        super().__init__(editor.document(), rules, blocks, theme)
+
+    @staticmethod
+    def _theme_formats(theme):
+        return _GRAPHITE_FORMATS if theme.get('editor_syntax') == 'graphite' else _DEFAULT_FORMATS
+
+    def apply_theme(self, theme):
+        formats = self._theme_formats(theme)
+        if formats is self._formats:
+            return
+        self._formats = formats
+        self.rules, self.block_rules = self._rule_factory(formats=formats)
+        # Existing blocks already have token ranges. Recolour only the visible ones,
+        # without running regexes or emitting document edit signals in every window.
+        self._visible_blocks = None
+        self._editor.viewport().installEventFilter(self)
+        self._editor.viewport().update()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Paint and self.document() is not None:
+            first = self._editor.firstVisibleBlock()
+            last = self._editor.cursorForPosition(obj.rect().bottomRight()).block()
+            if self._visible_blocks != (first, last):
+                self._visible_blocks = (first, last)
+                self._recolor_blocks(first, last)
+        return False
+
+    def _recolor_blocks(self, block, last):
+        doc = self.document()
+        while block.isValid() and block.blockNumber() <= last.blockNumber():
+            layout = block.layout()
+            ranges = layout.formats()
+            changed = False
+            for span in ranges:
+                role = span.format.property(_SYNTAX_ROLE)
+                if role:
+                    fmt = getattr(self._formats, role)
+                    if span.format != fmt:
+                        span.format = fmt
+                        changed = True
+            if changed:
+                layout.setFormats(ranges)
+                doc.markContentsDirty(block.position(), block.length())
+            block = block.next()
+
+
 # ---------- 各语言规则表 ----------
 
-def _shell_rules():
+def _shell_rules(formats=_DEFAULT_FORMATS):
     keywords = (
         r'\b(if|then|else|elif|fi|for|while|until|do|done|case|esac|in|'
         r'function|return|break|continue|local|export|readonly|declare|'
@@ -256,13 +328,13 @@ def _shell_rules():
         r'\b(echo|printf|cd|pwd|read|test|kill|wait|getopts|popd|pushd|'
         r'dirs|jobs|bg|fg|type|which|command|builtin|enable|mapfile|readarray)\b'
     )
-    kw = _make_format(_COLOR_KEYWORD, bold=True)
-    bt = _make_format(_COLOR_FUNC)
-    st = _make_format(_COLOR_STRING)
-    cm = _make_format(_COLOR_COMMENT, italic=True)
-    vr = _make_format(_COLOR_VAR)
-    nm = _make_format(_COLOR_NUMBER)
-    fn = _make_format(_COLOR_FUNC, bold=True)
+    kw = formats.keyword
+    bt = formats.function
+    st = formats.string
+    cm = formats.comment
+    vr = formats.variable
+    nm = formats.number
+    fn = formats.function_decl
 
     rules = [
         (re.compile(r'"(?:[^"\\]|\\.)*"'), st, 0, True),
@@ -281,11 +353,11 @@ def _shell_rules():
     return rules, []
 
 
-def _json_rules():
-    key = _make_format(_COLOR_VAR)
-    st = _make_format(_COLOR_STRING)
-    nm = _make_format(_COLOR_NUMBER)
-    bl = _make_format(_COLOR_KEYWORD, bold=True)
+def _json_rules(formats=_DEFAULT_FORMATS):
+    key = formats.variable
+    st = formats.string
+    nm = formats.number
+    bl = formats.keyword
 
     rules = [
         (re.compile(r'"(?:[^"\\]|\\.)*"\s*(?=:)'), key, 0, True),
@@ -296,14 +368,14 @@ def _json_rules():
     return rules, []
 
 
-def _yaml_rules():
-    key = _make_format(_COLOR_VAR)
-    st = _make_format(_COLOR_STRING)
-    cm = _make_format(_COLOR_COMMENT, italic=True)
-    nm = _make_format(_COLOR_NUMBER)
-    kw = _make_format(_COLOR_KEYWORD, bold=True)
-    anchor = _make_format(_COLOR_CLASS)
-    dash = _make_format(_COLOR_OP)
+def _yaml_rules(formats=_DEFAULT_FORMATS):
+    key = formats.variable
+    st = formats.string
+    cm = formats.comment
+    nm = formats.number
+    kw = formats.keyword
+    anchor = formats.type_name
+    dash = formats.operator
 
     rules = [
         (re.compile(r'"(?:[^"\\]|\\.)*"'), st, 0, True),
@@ -319,7 +391,7 @@ def _yaml_rules():
     return rules, []
 
 
-def _js_ts_rules(is_ts=False):
+def _js_ts_rules(is_ts=False, formats=_DEFAULT_FORMATS):
     kws = [
         'const', 'let', 'var', 'function', 'if', 'else', 'for', 'while', 'do',
         'return', 'class', 'extends', 'import', 'export', 'from', 'as',
@@ -335,12 +407,12 @@ def _js_ts_rules(is_ts=False):
             'keyof', 'infer', 'is', 'any', 'unknown', 'never', 'number',
             'string', 'boolean', 'object',
         ]
-    kw = _make_format(_COLOR_KEYWORD, bold=True)
-    st = _make_format(_COLOR_STRING)
-    cm = _make_format(_COLOR_COMMENT, italic=True)
-    nm = _make_format(_COLOR_NUMBER)
-    fn = _make_format(_COLOR_FUNC)
-    cls = _make_format(_COLOR_CLASS)
+    kw = formats.keyword
+    st = formats.string
+    cm = formats.comment
+    nm = formats.number
+    fn = formats.function
+    cls = formats.type_name
 
     block_rules = [
         (re.compile(r'/\*'), re.compile(r'\*/'), cm),
@@ -358,15 +430,15 @@ def _js_ts_rules(is_ts=False):
     return rules, block_rules
 
 
-def _dockerfile_rules():
+def _dockerfile_rules(formats=_DEFAULT_FORMATS):
     instructions = (
         r'^\s*(FROM|RUN|CMD|LABEL|MAINTAINER|EXPOSE|ENV|ADD|COPY|ENTRYPOINT|'
         r'VOLUME|USER|WORKDIR|ARG|ONBUILD|STOPSIGNAL|HEALTHCHECK|SHELL)\b'
     )
-    kw = _make_format(_COLOR_KEYWORD, bold=True)
-    st = _make_format(_COLOR_STRING)
-    cm = _make_format(_COLOR_COMMENT, italic=True)
-    vr = _make_format(_COLOR_VAR)
+    kw = formats.keyword
+    st = formats.string
+    cm = formats.comment
+    vr = formats.variable
 
     rules = [
         (re.compile(r'"(?:[^"\\]|\\.)*"'), st, 0, True),
@@ -379,17 +451,17 @@ def _dockerfile_rules():
     return rules, []
 
 
-def _makefile_rules():
+def _makefile_rules(formats=_DEFAULT_FORMATS):
     directives = (
         r'^\s*(include|sinclude|-include|ifeq|ifneq|ifdef|ifndef|else|endif|'
         r'define|endef|export|unexport|override|vpath)\b'
     )
-    kw = _make_format(_COLOR_KEYWORD, bold=True)
-    st = _make_format(_COLOR_STRING)
-    cm = _make_format(_COLOR_COMMENT, italic=True)
-    vr = _make_format(_COLOR_VAR)
-    target = _make_format(_COLOR_FUNC, bold=True)
-    auto = _make_format(_COLOR_CLASS)
+    kw = formats.keyword
+    st = formats.string
+    cm = formats.comment
+    vr = formats.variable
+    target = formats.function_decl
+    auto = formats.type_name
 
     rules = [
         (re.compile(r'"(?:[^"\\]|\\.)*"'), st, 0, True),
@@ -404,13 +476,13 @@ def _makefile_rules():
     return rules, []
 
 
-def _ini_rules():
-    section = _make_format(_COLOR_CLASS, bold=True)
-    key = _make_format(_COLOR_VAR)
-    st = _make_format(_COLOR_STRING)
-    cm = _make_format(_COLOR_COMMENT, italic=True)
-    nm = _make_format(_COLOR_NUMBER)
-    bl = _make_format(_COLOR_KEYWORD, bold=True)
+def _ini_rules(formats=_DEFAULT_FORMATS):
+    section = formats.section
+    key = formats.variable
+    st = formats.string
+    cm = formats.comment
+    nm = formats.number
+    bl = formats.keyword
 
     rules = [
         (re.compile(r'"(?:[^"\\]|\\.)*"'), st, 0, True),
@@ -424,24 +496,24 @@ def _ini_rules():
     return rules, []
 
 
-def _python_rules():
+def _python_rules(formats=_DEFAULT_FORMATS):
     """Python 规则表：编辑器里的 .py 与 markdown 预览代码块共用。
 
     以前编辑器用一个逐关键字 35 次正则、且没有跨行状态的 PythonHighlighter：
     大文件打开慢，多行 docstring 第二行起不是字符串色、里面的 # 被当注释。
     GenericHighlighter 的 block_rules 用 blockState 维持三引号状态。"""
-    kw = _make_format(_COLOR_KEYWORD, bold=True)
-    st = _make_format(_COLOR_STRING)
-    cm = _make_format(_COLOR_COMMENT, italic=True)
-    nm = _make_format(_COLOR_NUMBER)
-    fn = _make_format(_COLOR_FUNC)
-    cls_f = _make_format(_COLOR_CLASS)
-    dec = _make_format(_COLOR_VAR)
+    kw = formats.keyword
+    st = formats.string
+    cm = formats.comment
+    nm = formats.number
+    fn = formats.function
+    cls_f = formats.type_name
+    dec = formats.variable
     keywords = (
         r'\b(and|as|assert|async|await|break|class|continue|def|del|elif|'
         r'else|except|finally|for|from|global|if|import|in|is|lambda|'
         r'nonlocal|not|or|pass|raise|return|try|while|with|yield|'
-        r'True|False|None|self)\b'
+        r'True|False|None)\b'
     )
     rules = [
         (re.compile(r'"(?:[^"\\]|\\.)*"'), st, 0, True),
@@ -450,6 +522,7 @@ def _python_rules():
         (re.compile(r'\bdef\s+(\w+)'), fn, 1, False),
         (re.compile(r'\bclass\s+(\w+)'), cls_f, 1, False),
         (re.compile(r'^\s*@[\w.]+'), dec, 0, False),
+        (re.compile(r'\bself\b'), formats.receiver, 0, False),
         (re.compile(keywords), kw, 0, False),
         (re.compile(r'\b\d+\.?\d*\b'), nm, 0, False),
     ]

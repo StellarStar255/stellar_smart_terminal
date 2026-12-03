@@ -5,6 +5,7 @@
 from array import array
 from bisect import bisect_left
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 import json
 import os
@@ -19,7 +20,7 @@ from file_persistence import atomic_writer, file_sha256
 from remote_edit import REMOTE_MISSING
 from utils import utf16_length
 from editor_highlighting import (
-    MarkdownHighlighter, GenericHighlighter, _MdCodeHighlighter,
+    MarkdownHighlighter, SourceHighlighter, _MdCodeHighlighter,
     _shell_rules, _json_rules, _yaml_rules, _js_ts_rules,
     _dockerfile_rules, _makefile_rules, _ini_rules, _python_rules,
 )
@@ -2235,6 +2236,8 @@ class FileEditorWidget(QWidget):
         """应用新主题"""
         self.theme = theme
         self._apply_theme()
+        if isinstance(self._highlighter, SourceHighlighter):
+            self._highlighter.apply_theme(theme)
         if hasattr(self, 'search_bar'):
             self.search_bar.apply_theme(theme)
 
@@ -3752,36 +3755,31 @@ class FileEditorWidget(QWidget):
         doc = self.editor.document()
 
         if ext == '.py':
-            rules, blocks = _python_rules()
-            self._highlighter = GenericHighlighter(doc, rules, blocks, self.theme)
+            factory = _python_rules
         elif ext in ('.md', '.markdown'):
             self._highlighter = MarkdownHighlighter(doc, self.theme)
+            return
         elif ext in ('.sh', '.bash', '.zsh', '.ksh', '.fish') or \
                 name in ('.bashrc', '.bash_profile', '.zshrc', '.profile', '.zprofile'):
-            rules, blocks = _shell_rules()
-            self._highlighter = GenericHighlighter(doc, rules, blocks, self.theme)
+            factory = _shell_rules
         elif ext == '.json':
-            rules, blocks = _json_rules()
-            self._highlighter = GenericHighlighter(doc, rules, blocks, self.theme)
+            factory = _json_rules
         elif ext in ('.yml', '.yaml'):
-            rules, blocks = _yaml_rules()
-            self._highlighter = GenericHighlighter(doc, rules, blocks, self.theme)
+            factory = _yaml_rules
         elif ext in ('.js', '.jsx', '.mjs', '.cjs'):
-            rules, blocks = _js_ts_rules(is_ts=False)
-            self._highlighter = GenericHighlighter(doc, rules, blocks, self.theme)
+            factory = partial(_js_ts_rules, is_ts=False)
         elif ext in ('.ts', '.tsx'):
-            rules, blocks = _js_ts_rules(is_ts=True)
-            self._highlighter = GenericHighlighter(doc, rules, blocks, self.theme)
+            factory = partial(_js_ts_rules, is_ts=True)
         elif name == 'dockerfile' or name.startswith('dockerfile.') or ext == '.dockerfile':
-            rules, blocks = _dockerfile_rules()
-            self._highlighter = GenericHighlighter(doc, rules, blocks, self.theme)
+            factory = _dockerfile_rules
         elif name in ('makefile', 'gnumakefile', 'bsdmakefile') or \
                 name.startswith('makefile.') or ext in ('.mk', '.make'):
-            rules, blocks = _makefile_rules()
-            self._highlighter = GenericHighlighter(doc, rules, blocks, self.theme)
+            factory = _makefile_rules
         elif ext in ('.toml', '.ini', '.conf', '.cfg', '.properties'):
-            rules, blocks = _ini_rules()
-            self._highlighter = GenericHighlighter(doc, rules, blocks, self.theme)
+            factory = _ini_rules
+        else:
+            return
+        self._highlighter = SourceHighlighter(self.editor, factory, self.theme)
 
     def _atomic_write_bytes(self, path: str, data: bytes):
         """保存到真实目标，保留权限；失败时保留旧文件和编辑缓冲区。"""
