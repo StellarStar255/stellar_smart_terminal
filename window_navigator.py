@@ -432,6 +432,7 @@ class WindowNavigatorPanel(QWidget):
         title_row.setContentsMargins(0, 0, 0, 0)
         if self._embedded:
             self._header_row = title_row
+            self._fold_shortcut_hint = ""
             title_row.setSpacing(4)
             self.fold_button = QToolButton()
             self.fold_button.setObjectName("navigatorDisclosure")
@@ -593,16 +594,28 @@ class WindowNavigatorPanel(QWidget):
         self.window_menu_button.setVisible(folded)
         self._refresh_header_actions()
 
+    def set_fold_shortcut_hint(self, shortcut):
+        if shortcut != self._fold_shortcut_hint:
+            self._fold_shortcut_hint = shortcut
+            self._refresh_header_actions()
+
     def _refresh_header_actions(self):
         folded = self.fold_button.isChecked()
         verb = "show" if folded else "hide"
         full = (t(f"window.{verb}_window_list"), t("window.switch_window"))
         short = (t(f"window.{verb}_list_short"), t("window.switch_short"))
+        shortcut = self._fold_shortcut_hint
+        # QToolButton treats '&' as a mnemonic in its text.
+        suffix = "  " + shortcut.replace("&", "&&") if shortcut else ""
+        full_fold = full[0] + suffix
+        short_fold = short[0] + suffix
         style = Qt.ToolButtonStyle
         self._header_variants = (
-            (full, style.ToolButtonTextBesideIcon),
-            ((short[0], full[1]), style.ToolButtonTextBesideIcon),
-            ((short[0], full[1]), style.ToolButtonTextOnly),
+            ((full_fold, full[1]), style.ToolButtonTextBesideIcon),
+            ((short_fold, full[1]), style.ToolButtonTextBesideIcon),
+            ((short_fold, short[1]), style.ToolButtonTextBesideIcon),
+            ((short_fold, full[1]), style.ToolButtonTextOnly),
+            ((short_fold, short[1]), style.ToolButtonTextOnly),
             (short, style.ToolButtonTextOnly), (short, style.ToolButtonIconOnly),
         )
         icons = ("caret_right" if folded else "caret_down", "windows")
@@ -612,6 +625,9 @@ class WindowNavigatorPanel(QWidget):
             button.setAccessibleName(name)
             button.setIcon(_make_git_tool_icon(kind, self._theme['text'], icon_px))
             button.setIconSize(QSize(icon_px, icon_px))
+        if shortcut:
+            self.fold_button.setToolTip(f"{full[0]} ({shortcut})")
+        self.fold_button.setAccessibleDescription(shortcut)
         # Measure translated labels at the current GUI font size once per change.
         self._header_widths = []
         for labels, button_style in self._header_variants[:-1]:

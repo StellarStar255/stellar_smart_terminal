@@ -1851,6 +1851,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         QApplication.instance().focusChanged.connect(self._on_folder_shortcut_focus_changed)
         self.shortcut_actions["new_terminal"].changed.connect(self._refresh_empty_terminal_button)
         self._refresh_empty_terminal_button()
+        self.shortcut_actions["toggle_navigator"].changed.connect(self._sync_navigator_shortcut_hint)
+        self._sync_navigator_shortcut_hint()
         self.shortcut_actions["toggle_remote"].changed.connect(self._sync_remote_toggle_tooltip)
         self._sync_remote_toggle_tooltip()
 
@@ -1899,6 +1901,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _refresh_empty_terminal_button(self):
         self.tab_widget.refresh_empty_button(self.shortcut_actions["new_terminal"].shortcut())
+
+    def _sync_navigator_shortcut_hint(self):
+        sequence = self.shortcut_actions["toggle_navigator"].shortcut()
+        self.nav_panel.set_fold_shortcut_hint(sequence.toString(QKeySequence.SequenceFormat.NativeText))
 
     def _setup_window_menu(self):
         """兼容旧入口：菜单栏现由 main_window_menus.MenusMixin 统一搭建。"""
