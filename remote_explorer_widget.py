@@ -1533,7 +1533,7 @@ class _HostListWidget(QListWidget):
             self.editItem(item)
 
 
-class _RemoteTreeWidget(QTreeWidget):
+class _RemoteTreeWidget(explorer_common.NewFolderShortcutMixin, QTreeWidget):
     """支持文件拖入（上传）/ 拖出（下载到临时文件后给外部 URL）的远程文件树。
     并支持**内部**拖拽（同一棵远程树里把文件/目录移动到另一个文件夹）。
 
@@ -1582,6 +1582,14 @@ class _RemoteTreeWidget(QTreeWidget):
         # 仍是唯一选中项时才进入编辑，避免延迟期间用户已切走
         if item.isSelected() and len(self.selectedItems()) == 1:
             self.editItem(item, 0)
+
+    def _new_folder_from_selection(self):
+        panel = self._panel
+        item = self.currentItem()
+        entry = item.data(0, _ROLE_ENTRY) if item and item.isSelected() else None
+        path, parent = (panel._tree_creation_target(entry, item) if entry
+                        else (panel._current_path, None))
+        panel._new_folder_at(path, parent)
 
     def _editable_single_selection(self) -> Optional["QTreeWidgetItem"]:
         sel = self.selectedItems()
@@ -4687,6 +4695,12 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # Pass entries by value; tree-only refresh/edit helpers receive None.
         self._show_file_context_menu(entry, None, search=True)
 
+    @staticmethod
+    def _tree_creation_target(entry, item):
+        if entry.is_dir:
+            return entry.path, item
+        return posixpath.dirname(entry.path.rstrip("/")) or "/", item.parent()
+
     def _show_file_context_menu(self, entry, item, search=False):
         menu = self._make_menu()
 
@@ -4762,11 +4776,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 与本地 Explorer 一致：目录内新建，文件旁新建。
         # 文件的 parent() 为 None 表示顶层；嵌套文件则刷新对应父节点，
         # 保证名称去重和创建后的原地重命名都作用在正确的同级条目上。
-        target_dir = entry.path if entry.is_dir else (
-            posixpath.dirname(entry.path.rstrip("/")) or "/"
-        )
         if not search:
-            target_item = item if entry.is_dir else item.parent()
+            target_dir, target_item = self._tree_creation_target(entry, item)
             act_new_file = QAction(t("remote.new_file"), self)
             act_new_file.triggered.connect(
                 lambda: self._new_file_at(target_dir, target_item))

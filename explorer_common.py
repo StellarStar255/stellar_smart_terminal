@@ -11,7 +11,7 @@ from collections import deque
 from typing import Optional, Tuple
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QTimer, QEventLoop, QPoint, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, QEvent, QEventLoop, QPoint, pyqtSignal
 from PyQt6.QtGui import QFontMetrics
 from PyQt6.QtWidgets import (
     QMessageBox, QCheckBox, QProgressDialog, QWidget, QLabel, QToolButton,
@@ -24,6 +24,24 @@ from app_logging import get_logger
 import app_config
 
 logger = get_logger(__name__)
+
+class NewFolderShortcutMixin:
+    """Give the focused file tree priority over the window's New Window action."""
+
+    def event(self, event):
+        kind = event.type()
+        if (kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
+                and event.key() == Qt.Key.Key_N
+                and event.modifiers() == (Qt.KeyboardModifier.ControlModifier
+                                          | Qt.KeyboardModifier.ShiftModifier)
+                and self.hasFocus()):
+            event.accept()
+            if kind == QEvent.Type.KeyPress and not event.isAutoRepeat():
+                self._cancel_pending_rename()
+                self._new_folder_from_selection()
+            return True
+        return super().event(event)
+
 
 # 冲突框「记住上次选择」：默认按钮跟着用户上次点的动作走（keep / skip /
 # overwrite；取消永远不当默认）。进程内存一份，另落到配置里跨重启保留。

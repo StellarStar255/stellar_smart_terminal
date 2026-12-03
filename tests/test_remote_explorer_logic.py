@@ -333,6 +333,32 @@ class TestCreateFromContextMenu(_Base):
             launch.assert_not_called()
             self.assertEqual(panel._subtitle_label.text(), "closed-host")
 
+    def test_folder_shortcut_on_nested_file_targets_its_remote_parent(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QAction
+        from PyQt6.QtTest import QTest
+        from ssh_session import RemoteEntry
+
+        panel = self._panel()
+        tree = panel._tree
+        parent = panel._make_item(_make_entry("photos", is_dir=True))
+        tree.addTopLevelItem(parent)
+        child = panel._make_item(RemoteEntry(name="sky.png", path="/x/photos/sky.png", is_dir=False))
+        parent.addChild(child)
+        parent.setExpanded(True)
+        panel._stack.setCurrentWidget(panel._tree_page)
+        panel.show()
+        panel.activateWindow()
+        self.app.processEvents()
+        action = QAction(panel)
+        action.setShortcut("Ctrl+Shift+N")
+        panel.addAction(action)
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualItemRect(child).center())
+        with mock.patch.object(panel, "_new_folder_at") as create:
+            QTest.keyClick(tree, Qt.Key.Key_N,
+                           Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            create.assert_called_once_with("/x/photos", parent)
+
     def test_creation_actions_use_clicked_directory_or_file_parent(self):
         from PyQt6.QtCore import QPoint
         from PyQt6.QtWidgets import QMenu

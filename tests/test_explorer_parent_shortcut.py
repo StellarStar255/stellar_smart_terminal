@@ -6,6 +6,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtGui import QAction
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
 
@@ -72,3 +73,38 @@ def test_shortcut_at_filesystem_root_is_safe(explorer):
     press_up(app, panel.tree_view)
     assert os.path.realpath(panel._current_path) == os.path.realpath(root)
     assert not panel.up_btn.isEnabled()
+
+
+def test_new_folder_shortcut_takes_priority_after_tree_click(explorer):
+    from i18n import t
+
+    app, host, panel, other, child = explorer
+    directory = child / 'photos'
+    directory.mkdir()
+    action = QAction(host)
+    action.setShortcut('Ctrl+Shift+N')
+    host.addAction(action)
+    windows = []
+    action.triggered.connect(lambda: windows.append(True))
+    tree = panel.tree_view
+    for _ in range(100):
+        index = tree.model().index(0, 0, tree.rootIndex())
+        if index.data() == 'photos':
+            break
+        QTest.qWait(10)
+    assert index.data() == 'photos'
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualRect(index).center())
+    mods = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+    QTest.keyClick(tree, Qt.Key.Key_N, mods)
+    assert (directory / t('explorer.default_folder_name')).is_dir()
+    assert not windows
+    for _ in range(100):
+        if isinstance(app.focusWidget(), QLineEdit):
+            break
+        QTest.qWait(10)
+    editor = app.focusWidget()
+    assert isinstance(editor, QLineEdit) and tree.isAncestorOf(editor)
+    QTest.keyClick(editor, Qt.Key.Key_Escape)
+    other.setFocus()
+    QTest.keyClick(other, Qt.Key.Key_N, mods)
+    assert windows == [True]

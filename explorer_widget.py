@@ -42,7 +42,7 @@ from PyQt6.QtCore import QUrl
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
 
 
-class _LocalDropTreeView(QTreeView):
+class _LocalDropTreeView(explorer_common.NewFolderShortcutMixin, QTreeView):
     """支持把 file:// URL 拖入并复制到落点目录的本地文件树
 
     与 QFileSystemModel 默认的"移动"语义不同：这里所有外部 URL 都做 **复制**，
@@ -65,6 +65,9 @@ class _LocalDropTreeView(QTreeView):
         self._rename_timer = QTimer(self)
         self._rename_timer.setSingleShot(True)
         self._rename_timer.timeout.connect(self._fire_pending_rename)
+
+    def _new_folder_from_selection(self):
+        self._panel._new_folder(self._panel._selected_target_directory())
 
     def set_indent_guide_color(self, color):
         """设置缩进参考线颜色（主题切换时重设；None = 不画）。"""
@@ -1048,18 +1051,17 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def _paste_via_shortcut(self):
         """Cmd+V：粘贴到当前选中项目录（或当前根目录）"""
-        target = None
+        self._clipboard_paste_into(self._selected_target_directory())
+
+    def _selected_target_directory(self):
         for idx in self.tree_view.selectionModel().selectedIndexes():
             if idx.column() != 0:
                 continue
             p = self._proxy.filePath(idx)
             if not p:
                 continue
-            target = p if os.path.isdir(p) else os.path.dirname(p)
-            break
-        if not target:
-            target = self._current_path or os.path.expanduser("~")
-        self._clipboard_paste_into(target)
+            return p if os.path.isdir(p) else os.path.dirname(p)
+        return self._current_path or os.path.expanduser("~")
 
     def _update_style(self):
         """更新样式"""
