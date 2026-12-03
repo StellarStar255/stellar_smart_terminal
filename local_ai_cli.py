@@ -23,6 +23,14 @@ EFFORTS = {
 }
 
 
+_MODEL_ID = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}')
+
+
+def _catalog_ids(rows, key):
+    return list(dict.fromkeys(row[key] for row in rows if isinstance(row, dict)
+                              and isinstance(row.get(key), str) and _MODEL_ID.fullmatch(row[key])))
+
+
 def model_choices(provider):
     """Read local CLI catalogs without sending a generation request."""
     if provider == 'claude':
@@ -31,10 +39,9 @@ def model_choices(provider):
         cache = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'models_cache.json'
         try:
             catalog = json.loads(cache.read_bytes())
-            rows = catalog.get('models', []) if isinstance(catalog, dict) else []
+            rows = catalog.get('models') if isinstance(catalog, dict) else None
             if isinstance(rows, list):
-                return [row['slug'] for row in rows if isinstance(row, dict)
-                        and row.get('visibility') == 'list' and isinstance(row.get('slug'), str)]
+                return _catalog_ids((row for row in rows if isinstance(row, dict) and row.get('visibility') == 'list'), 'slug')
         except (OSError, ValueError):
             pass
         return ['gpt-6.2-astra', 'gpt-6.2-sol']
@@ -49,8 +56,7 @@ def model_choices(provider):
                                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 rows = json.loads(result.stdout) if result.returncode == 0 else []
                 if isinstance(rows, list):
-                    return [row['modelId'] for row in rows if isinstance(row, dict)
-                            and isinstance(row.get('modelId'), str)]
+                    return _catalog_ids(rows, 'modelId')
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 pass
     return []
@@ -71,7 +77,7 @@ def model_args(provider, options):
     args = []
     if model:
         # Model IDs are passed to native executables and Windows npm launchers.
-        if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}', model):
+        if not _MODEL_ID.fullmatch(model):
             raise ValueError(t('llm.cli_invalid_model'))
         args.extend(['--model', model])
     if effort:

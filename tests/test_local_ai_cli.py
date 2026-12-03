@@ -310,3 +310,63 @@ def test_codex_model_picker_reads_visible_models(tmp_path, monkeypatch):
     assert local_ai_cli.model_choices('codex') == ['example-model']
     cache.write_text('{')
     assert local_ai_cli.model_choices('codex')
+
+
+def test_existing_invalid_options_do_not_break_other_profiles(app):
+    profiles = [
+        {'name': 'Current', 'cli': 'claude'},
+        {'name': 'Damaged', 'cli': 'codex', 'cli_options': None},
+        {'name': 'Legacy', 'cli_options': {'claude': {'model': []}, 'codex': 'bad'}},
+    ]
+    dialog = LLMConfigDialog(profiles)
+    try:
+        combo = dialog.cli_model_combo
+        assert combo.findData('sonnet') > 0
+        combo.setCurrentIndex(combo.findData('sonnet'))
+        combo.activated.emit(combo.currentIndex())
+        dialog.accept()
+        restored = LLMConfigDialog(dialog.get_configs())
+        try:
+            assert restored.cli_model.text() == 'sonnet'
+            assert local_ai_cli.model_args('claude', restored.get_configs()[0]['cli_options']) == ['--model', 'sonnet']
+        finally:
+            restored.deleteLater()
+        assert profiles[1]['cli_options'] is None
+    finally:
+        dialog.deleteLater()
+
+
+def test_gemini_catalog_reply_after_switch_keeps_other_provider(app, monkeypatch):
+    from PyQt6.QtTest import QTest
+    import threading
+    ready = threading.Event()
+    def discover(cli):
+        if cli == 'gemini':
+            ready.wait(2)
+        return [cli + '-test-model']
+    monkeypatch.setattr(local_ai_cli, 'model_choices', discover)
+    d = LLMConfigDialog([{'name': 'Demo', 'cli': 'gemini'}])
+    try:
+        d.source_combo.setCurrentIndex(d.source_combo.findData('claude'))
+        ready.set()
+        for _ in range(100):
+            if 'gemini-test-model' in d._model_choices['gemini']:
+                break
+            QTest.qWait(10)
+        assert d.cli_model_combo.findData('gemini-test-model') == -1
+        d.source_combo.setCurrentIndex(d.source_combo.findData('gemini'))
+        assert d.cli_model_combo.findData('gemini-test-model') > 0
+    finally:
+        ready.set()
+        d.deleteLater()
+
+
+@pytest.mark.parametrize(('output', 'expected'), [
+    ('no catalog', []),
+    ('{"error":"unavailable"}', []),
+    ('[{"modelId":"demo-1"},{"id":"missing-id"},{"modelId":"demo-1"},{"modelId":"bad id"},null]', ['demo-1']),
+])
+def test_gemini_discovery_filters_unusable_entries(monkeypatch, output, expected):
+    monkeypatch.setattr(local_ai_cli, 'executable', lambda provider: 'example-cli')
+    monkeypatch.setattr(subprocess, 'run', lambda args, **kw: subprocess.CompletedProcess(args, 0, output))
+    assert local_ai_cli.model_choices('gemini') == expected

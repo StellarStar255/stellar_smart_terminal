@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMessageBox, QPlainTextEdit, QProxyStyle, QPushButton, QStyle,
-    QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+    QSizePolicy, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 )
 from PyQt6.QtCore import QLineF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QCursor, QFont, QKeySequence, QPainter, QPen, QPixmap, QTextCursor
@@ -699,7 +699,10 @@ class LLMConfigDialog(QDialog):
         self.window_proxy_changed = False
         self.legacy_proxy = legacy_proxy
         self._theme = _theme_palette(theme)
-        self.configs = [c.copy() for c in configs]  # 深拷贝
+        self.configs = [c.copy() for c in configs]
+        for cfg in self.configs:
+            if 'cli_options' in cfg:
+                cfg['cli_options'] = self._sanitize_cli_options(cfg['cli_options'])
         self.default_index = default_index
         self.setWindowTitle(t("llm.config_title"))
         self.setMinimumSize(680, 460)
@@ -844,6 +847,7 @@ class LLMConfigDialog(QDialog):
         self._model_choices = {}
         self._models_loaded.connect(self._receive_model_choices)
         self.cli_model_combo = QComboBox()
+        self.cli_model_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.cli_model_combo.setEditable(True)
         self.cli_model_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.cli_model_combo.setCompleter(None)
@@ -1496,6 +1500,15 @@ class LLMConfigDialog(QDialog):
         QApplication.clipboard().setText(text)
         QMessageBox.information(self, t("llm.copy_success"), t("llm.copy_done"))
 
+    @staticmethod
+    def _sanitize_cli_options(options):
+        if not isinstance(options, dict):
+            return {}
+        return {
+            cli: {k: v for k, v in settings.items() if k in ('model', 'effort') and isinstance(v, str)}
+            for cli, settings in options.items() if cli in local_ai_cli.PROVIDERS and isinstance(settings, dict)
+        }
+
     def _sanitize_config(self, raw):
         """将任意 dict 规范化为合法的配置（基于默认模板，做类型转换）"""
         config = self.DEFAULT_CONFIG.copy()
@@ -1505,9 +1518,7 @@ class LLMConfigDialog(QDialog):
                 config['cli_timeout'] = raw['cli_timeout']
             options = raw.get('cli_options')
             if isinstance(options, dict):
-                config['cli_options'] = {
-                    cli: {k: v for k, v in settings.items() if k in ('model', 'effort') and isinstance(v, str)}
-                    for cli, settings in options.items() if cli in local_ai_cli.PROVIDERS and isinstance(settings, dict)}
+                config['cli_options'] = self._sanitize_cli_options(options)
         # 名称
         name = str(raw.get('name', '')).strip()
         if name:
