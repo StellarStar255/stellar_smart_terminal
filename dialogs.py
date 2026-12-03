@@ -6,10 +6,11 @@ import os
 import sys
 import json
 import shutil
+import threading
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
-    QApplication, QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFileDialog,
+    QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMessageBox, QPlainTextEdit, QProxyStyle, QPushButton, QStyle,
     QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
@@ -18,6 +19,7 @@ from PyQt6.QtCore import QLineF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QCursor, QFont, QKeySequence, QPainter, QPen, QPixmap, QTextCursor
 
 from i18n import t
+import local_ai_cli
 import themes
 
 
@@ -652,6 +654,8 @@ class PresetDialog(QDialog):
 class LLMConfigDialog(QDialog):
     """LLM API 配置管理对话框"""
 
+    _cli_test_finished = pyqtSignal(object, str)
+
     # 默认配置模板
     DEFAULT_CONFIG = {
         'name': t("llm.new_config_name"),
@@ -688,6 +692,9 @@ class LLMConfigDialog(QDialog):
         # API Key 显示状态
         self._api_key_visible = False
 
+        self._cli_test_cancel = None
+        self._cli_test_finished.connect(self._finish_cli_test)
+        self.finished.connect(self._cancel_cli_test)
         self._setup_ui()
         self._apply_style()
 
@@ -802,6 +809,25 @@ class LLMConfigDialog(QDialog):
         role_widget.setLayout(role_layout)
         form_layout.addRow(t("llm.role_label"), role_widget)
 
+        self.source_combo = QComboBox()
+        self.source_combo.addItem("API", '')
+        for cli, label in local_ai_cli.PROVIDERS.items():
+            self.source_combo.addItem(label + " (CLI)", cli)
+        self.source_combo.currentIndexChanged.connect(self._source_changed)
+        form_layout.addRow(t("llm.source"), self.source_combo)
+        self.cli_status = QLabel()
+        self.cli_status.setWordWrap(True)
+        self.test_cli_btn = QPushButton(t("llm.cli_test"))
+        self.test_cli_btn.setAutoDefault(False)
+        self.test_cli_btn.clicked.connect(self._test_cli)
+        self.cli_info = QWidget()
+        info_layout = QHBoxLayout(self.cli_info)
+        info_layout.setContentsMargins(0, 0, 0, 0)
+        info_layout.addWidget(self.cli_status, 1)
+        info_layout.addWidget(self.test_cli_btn)
+        form_layout.addRow(self.cli_info)
+        self.source_form = form_layout
+
         # API Base URL
         self.api_base_edit = QLineEdit()
         self.api_base_edit.setPlaceholderText("https://api.openai.com/v1")
@@ -834,6 +860,7 @@ class LLMConfigDialog(QDialog):
         self.model_edit.textChanged.connect(self._on_field_changed)
         form_layout.addRow(t("llm.model_label"), self.model_edit)
 
+        self.api_fields = (self.api_base_edit, api_key_widget, self.model_edit)
         right_layout.addLayout(form_layout)
 
         # 高级参数（默认折叠：超时/最大 Tokens/温度/Top P/代理）
@@ -897,7 +924,74 @@ class LLMConfigDialog(QDialog):
         # 填充列表
         self._populate_list()
         if not self.configs:
+            self._update_source_fields(None)
             self.editor_panel.setEnabled(False)
+
+    def _source_changed(self):
+        config = self._current_config()
+        if config is None:
+            return
+        cli = self.source_combo.currentData()
+        if cli:
+            prior_label = local_ai_cli.PROVIDERS.get(config.get('cli'))
+            auto_name = t("llm.default_name", n=self.configs.index(config) + 1)
+            if not config.get('name') or config['name'] in (auto_name, prior_label):
+                self.name_edit.setText(local_ai_cli.PROVIDERS[cli])
+            config['cli'] = cli
+        else:
+            config.pop('cli', None)
+        self._update_source_fields(cli)
+
+    def _update_source_fields(self, cli):
+        for field in self.api_fields:
+            self.source_form.setRowVisible(field, not cli)
+        grid = self.adv_widget.layout()
+        for row, col in ((0, 2), (0, 3), (1, 0), (1, 1), (1, 2), (1, 3)):
+            grid.itemAtPosition(row, col).widget().setVisible(not cli)
+        self._cancel_cli_test()
+        self.source_form.setRowVisible(self.cli_info, bool(cli))
+        if cli:
+            path = local_ai_cli.executable(cli)
+            self.cli_status.setText(t("llm.cli_ready" if path else "llm.cli_missing", name=cli))
+            self.cli_status.setToolTip(path or '')
+            self.test_cli_btn.setEnabled(bool(path))
+
+    def _cancel_cli_test(self):
+        if self._cli_test_cancel is not None:
+            self._cli_test_cancel.set()
+            self._cli_test_cancel = None
+
+    def _test_cli(self):
+        cfg = self._current_config()
+        if not cfg or not cfg.get('cli') or self._cli_test_cancel is not None:
+            return
+        provider = cfg['cli']
+        timeout = cfg.get('timeout') or 90
+        proxy = cfg.get('proxy')
+        cancel = self._cli_test_cancel = threading.Event()
+        self.test_cli_btn.setEnabled(False)
+        self.cli_status.setText(t("llm.cli_testing"))
+
+        def run():
+            try:
+                reply = local_ai_cli.generate(provider, "Reply with only OK. Use no tools.",
+                                              cancel.is_set, timeout=timeout, proxy=proxy)
+                message = t("llm.cli_verified" if reply.strip() else "llm.cli_failed", name=provider)
+            except Exception as exc:
+                message = str(exc)
+            if not cancel.is_set():
+                try:
+                    self._cli_test_finished.emit(cancel, message)
+                except RuntimeError:
+                    pass  # The parent window was destroyed during the request.
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _finish_cli_test(self, cancel, message):
+        if cancel is self._cli_test_cancel:
+            self._cli_test_cancel = None
+            self.cli_status.setText(message)
+            self.test_cli_btn.setEnabled(True)
 
     def _toggle_advanced(self, checked):
         """展开/折叠高级参数区"""
@@ -1103,6 +1197,9 @@ class LLMConfigDialog(QDialog):
             if config:
                 # 阻止信号以避免循环更新
                 self._block_signals(True)
+                cli = config.get('cli', '')
+                self.source_combo.setCurrentIndex(max(0, self.source_combo.findData(cli)))
+                self._update_source_fields(cli)
                 self.name_edit.setText(config.get('name', ''))
                 for field, edit in (('api_base', self.api_base_edit),
                                     ('api_key', self.api_key_edit),
@@ -1126,11 +1223,13 @@ class LLMConfigDialog(QDialog):
         self._block_signals(True)
         self._clear_edit_fields()
         self._block_signals(False)
+        self._update_source_fields(None)
         self.editor_panel.setEnabled(False)
 
     def _block_signals(self, block):
         """阻止或恢复编辑控件的信号"""
         self.name_edit.blockSignals(block)
+        self.source_combo.blockSignals(block)
         self.api_base_edit.blockSignals(block)
         self.api_key_edit.blockSignals(block)
         self.model_edit.blockSignals(block)
@@ -1143,6 +1242,7 @@ class LLMConfigDialog(QDialog):
     def _clear_edit_fields(self):
         """清空编辑字段"""
         self.name_edit.clear()
+        self.source_combo.setCurrentIndex(0)
         self.api_base_edit.clear()
         self.api_key_edit.clear()
         self.model_edit.clear()
@@ -1258,7 +1358,7 @@ class LLMConfigDialog(QDialog):
             return
         # 同步当前编辑内容后再导出
         self._on_field_changed()
-        export = {k: v for k, v in config.items() if k != '_id'}
+        export = self._saved_profile(config)
         text = json.dumps(export, ensure_ascii=False, indent=2)
         QApplication.clipboard().setText(text)
         QMessageBox.information(self, t("llm.copy_success"), t("llm.copy_done"))
@@ -1266,6 +1366,8 @@ class LLMConfigDialog(QDialog):
     def _sanitize_config(self, raw):
         """将任意 dict 规范化为合法的配置（基于默认模板，做类型转换）"""
         config = self.DEFAULT_CONFIG.copy()
+        if isinstance(raw.get('cli'), str) and raw['cli'] in local_ai_cli.PROVIDERS:
+            config['cli'] = raw['cli']
         # 名称
         name = str(raw.get('name', '')).strip()
         if name:
@@ -1362,13 +1464,14 @@ class LLMConfigDialog(QDialog):
         self._on_field_changed()
         super().accept()
 
+    @staticmethod
+    def _saved_profile(config):
+        if config.get('cli'):
+            return {k: config[k] for k in ('name', 'cli', 'for_git', 'for_completion', 'proxy', 'timeout') if k in config}
+        return {k: v for k, v in config.items() if k != '_id'}
+
     def get_configs(self) -> list:
-        """获取配置列表（不包含内部 _id 字段）"""
-        result = []
-        for c in self.configs:
-            config_copy = {k: v for k, v in c.items() if k != '_id'}
-            result.append(config_copy)
-        return result
+        return [{k: v for k, v in c.items() if k != '_id'} for c in self.configs]
 
     def get_default_index(self) -> int:
         """获取默认配置索引"""

@@ -306,6 +306,29 @@ class TestGitAsyncOps(unittest.TestCase):
             self.assertEqual(widget.message_input.toPlainText(), 'draft')
             self.assertTrue(widget.generate_btn.isEnabled())
 
+    def test_git_role_uses_cli_without_api_fields(self):
+        Path(self.repo, 'guide.txt').write_text('Sample chapter', encoding='utf-8')
+        _git(self.repo, 'add', 'guide.txt')
+        host = SimpleNamespace(get_git_llm_config=lambda: {'cli': 'agy', 'name': 'Catalog'})
+        widget = self.panel.commit_widget
+        with (patch.object(self.panel, '_find_main_window', return_value=host),
+              patch('local_ai_cli.executable', return_value='/example/bin/agy'),
+              patch('local_ai_cli.generate', return_value='docs: add a chapter') as generate,
+              patch('requests.post') as post):
+            widget.generate_btn.click()
+            self._wait_workers()
+            self.assertIn('Sample chapter', generate.call_args.args[1])
+            self.assertEqual(widget.message_input.toPlainText(), 'docs: add a chapter')
+            post.assert_not_called()
+
+        with (patch.object(self.panel, '_find_main_window', return_value=host),
+              patch('local_ai_cli.executable', return_value=None),
+              patch('git_widget.QMessageBox.warning') as warning,
+              patch.object(self.panel, '_run_git_async') as collect):
+            widget.generate_btn.click()
+            self.assertIn('agy', warning.call_args.args[2])
+            collect.assert_not_called()
+
     def test_generate_reports_invalid_gateway_settings_without_request(self):
         from i18n import t
 

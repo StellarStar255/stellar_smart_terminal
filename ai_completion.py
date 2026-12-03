@@ -14,6 +14,7 @@ import re
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QTextCursor
 
+import local_ai_cli
 from app_logging import get_logger
 
 logger = get_logger(__name__)
@@ -71,6 +72,15 @@ class CompletionWorker(QThread):
             return
         try:
             cfg = self._cfg
+            if cfg.get('cli'):
+                prompt = (f"Complete the {self._language} text at {_CURSOR_MARKER}. Return only the "
+                          "characters to insert, preserving indentation. Use no tools or Markdown fences.\n\n"
+                          f"{self._prefix}{_CURSOR_MARKER}{self._suffix}")
+                answer = local_ai_cli.generate(cfg['cli'], prompt, lambda: self._cancelled,
+                                               timeout=cfg.get('timeout') or 45, proxy=cfg.get('proxy'))
+                if not self._cancelled:
+                    self.done.emit(self._gen, answer)
+                return
             api_base = (cfg.get('api_base') or '').strip().rstrip('/')
             if not api_base:
                 self.failed.emit(self._gen, 'no api_base')
@@ -387,7 +397,15 @@ class InlineCompletionController(QObject):
         # 任何文本变化都先撤掉旧建议，再防抖请求新的
         if self._suggestion:
             self.dismiss()
-        self._timer.start(self.DEBOUNCE_MS)
+        get_config = getattr(self._editor, 'ai_get_config', None)
+        cfg = (get_config() if get_config else None) or {}
+        if cfg.get('cli'):
+            if self._active_worker is not None:
+                self._gen += 1
+                self._cancel_active()
+            self._timer.start(1200)
+        else:
+            self._timer.start(self.DEBOUNCE_MS)
 
     def on_cursor_moved(self):
         # 光标离开锚点（方向键等）则撤销建议
@@ -438,7 +456,7 @@ class InlineCompletionController(QObject):
             cfg = ed.ai_get_config()
         except Exception:
             cfg = None
-        if not cfg or not (cfg.get('api_key') or '').strip():
+        if not cfg or not (cfg.get('cli') or (cfg.get('api_key') or '').strip()):
             return
 
         self._request_pending = False

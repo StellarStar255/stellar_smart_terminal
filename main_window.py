@@ -3763,10 +3763,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if enabled:
             cfg = None
             try:
-                cfg = self.get_llm_config()
+                cfg = self.get_completion_llm_config()
             except Exception:
                 cfg = None
-            if not cfg or not (cfg.get('api_key') or '').strip():
+            if not cfg or not (cfg.get('cli') or (cfg.get('api_key') or '').strip()):
                 try:
                     self.statusBar().showMessage(
                         t("status.ai_need_llm_config"), 6000)

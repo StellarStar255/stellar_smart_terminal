@@ -21,6 +21,7 @@ from PyQt6.QtGui import (
     QFontMetrics, QPainter, QPen, QAction, QIcon, QPixmap, QPainterPath
 )
 
+import local_ai_cli
 from transfer_progress import ElidedLabel
 
 
@@ -716,22 +717,6 @@ class _CommitMessageWorker(QThread):
             return
 
         cfg = self._config
-        try:
-            endpoint = _model_api_endpoint(cfg.get('api_base') or 'https://api.openai.com/v1')
-            host = endpoint.hostname
-        except ValueError:
-            self._fail(t("git.generate_invalid_url"), 'invalid API URL')
-            return
-        path = endpoint.path.rstrip('/')
-        if not path.endswith('/chat/completions'):
-            path += '/chat/completions'
-        url = urlunsplit((endpoint.scheme, endpoint.netloc, path, endpoint.query, ''))
-
-        headers = {'Content-Type': 'application/json'}
-        key = (cfg.get('api_key') or '').strip()
-        if key:
-            headers['Authorization'] = f'Bearer {key}'
-
         lang_line = {
             'zh': '请用简体中文写提交信息。',
             'fr': 'Rédige le message de commit en français.',
@@ -749,6 +734,34 @@ class _CommitMessageWorker(QThread):
         )
         user = ("Here are the repository changes. Write a single commit message "
                 "for them:\n\n" + self._diff)
+
+        provider = cfg.get('cli')
+        if provider:
+            answer = local_ai_cli.generate(provider, system + "\n\n" + user,
+                                           self.isInterruptionRequested, timeout=cfg.get('timeout') or 90,
+                                           proxy=cfg.get('proxy'))
+            cleaned = self._clean(answer)
+            if cleaned:
+                self.succeeded.emit(cleaned)
+            elif not self.isInterruptionRequested():
+                self.failed.emit(t("git.generate_empty_response"))
+            return
+
+        try:
+            endpoint = _model_api_endpoint(cfg.get('api_base') or 'https://api.openai.com/v1')
+            host = endpoint.hostname
+        except ValueError:
+            self._fail(t("git.generate_invalid_url"), 'invalid API URL')
+            return
+        path = endpoint.path.rstrip('/')
+        if not path.endswith('/chat/completions'):
+            path += '/chat/completions'
+        url = urlunsplit((endpoint.scheme, endpoint.netloc, path, endpoint.query, ''))
+
+        headers = {'Content-Type': 'application/json'}
+        key = (cfg.get('api_key') or '').strip()
+        if key:
+            headers['Authorization'] = f'Bearer {key}'
 
         payload = {
             'model': (cfg.get('model') or '').strip() or 'gpt-4',
@@ -3686,6 +3699,8 @@ class GitPanel(QWidget):
             logger.debug("shutdown: suppressed exception", exc_info=True)
         for worker in list(self._active_workers):
             try:
+                if isinstance(worker, _CommitMessageWorker):
+                    worker.requestInterruption()
                 if worker.isRunning() and not worker.wait(self._SHUTDOWN_WAIT_MS):
                     # 不再 terminate()：对阻塞在 Python 代码里的线程它会连 GIL
                     # 一起带走（死锁），对阻塞在 C 库里的又不可靠。等不到就让
@@ -3843,7 +3858,10 @@ class GitPanel(QWidget):
             else:
                 config = main_window.get_llm_config()
         problem = None
-        if not isinstance(config, dict) or not all(
+        if isinstance(config, dict) and config.get('cli'):
+            if not local_ai_cli.executable(config['cli']):
+                problem = "llm.cli_missing"
+        elif not isinstance(config, dict) or not all(
             isinstance(config.get(field), str) and config[field].strip()
             for field in ('api_base', 'model')
         ):
@@ -3858,8 +3876,9 @@ class GitPanel(QWidget):
                 if host == 'api.openai.com' and not (isinstance(key, str) and key.strip()):
                     problem = "git.generate_missing_openai_key"
         if problem:
+            message = t(problem, name=config['cli']) if problem == "llm.cli_missing" else t(problem)
             choice = QMessageBox.warning(
-                self, t("git.generate_no_config_title"), t(problem),
+                self, t("git.generate_no_config_title"), message,
                 QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Open,
             )

@@ -48,6 +48,7 @@ addopts = "-p no:pytest-qt"
 [tool.setuptools]
 py-modules = [
     "ai_completion",
+    "local_ai_cli",
     "app",
     "app_config",
     "app_logging",
