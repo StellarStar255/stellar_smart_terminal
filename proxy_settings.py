@@ -112,5 +112,5 @@ def apply_env(env, url):
                 env[name] = url
             else:
                 env.pop(name, None)
-    if not url:
-        env['no_proxy'] = env['NO_PROXY'] = '*'
+    # An inherited wildcard would silently bypass an explicitly selected proxy.
+    env['no_proxy'] = env['NO_PROXY'] = 'localhost,127.0.0.1,::1' if url else '*'

@@ -49,6 +49,17 @@ reply = ' + value' if '<|CURSOR|>' in prompt else 'docs: update catalog'
 if provider == 'codex':
     assert 'read-only' in args and '--ephemeral' in args
     Path(args[args.index('-o') + 1]).write_text(reply)
+elif provider == 'gemini':
+    assert 'json' == args[args.index('--output-format')+1]
+    assert 'decision = "deny"' in Path(args[args.index('--admin-policy')+1]).read_text()
+    assert '--skip-trust' in args and args[args.index('--allowed-mcp-server-names')+1]
+    if prompt == 'INVALID_JSON':
+        print('not json')
+    elif prompt == 'MISSING_AUTH':
+        print(json.dumps({'error':{'message':'Please set an Auth method', 'code':41}}))
+        sys.exit(41)
+    else:
+        print(json.dumps({'response':reply}))
 elif provider == 'agy':
     print(json.dumps({'event':'result','result':{'status':'OK','response':reply}}))
 else:
@@ -86,6 +97,11 @@ def test_git_and_completion_use_cli_without_api_fields(app, fake_cli, provider):
 def test_cli_model_and_effort_are_optional_and_scoped(provider):
     assert local_ai_cli.model_args(provider, None) == []
     options = {provider: {'model': 'sample-model', 'effort': 'high'}}
+    if provider == 'gemini':
+        with pytest.raises(ValueError):
+            local_ai_cli.model_args(provider, options)
+        assert local_ai_cli.model_args(provider, {provider: {'model': 'sample-model'}}) == ['--model', 'sample-model']
+        return
     args = local_ai_cli.model_args(provider, options)
     assert args[:2] == ['--model', 'sample-model']
     assert args[2:] == (['-c', 'model_reasoning_effort="high"'] if provider == 'codex'
@@ -102,10 +118,19 @@ def test_proxy_url(value, expected):
     assert local_ai_cli.proxy_url(value) == expected
 
 
+@pytest.mark.parametrize(('prompt', 'key'), [('INVALID_JSON', 'llm.cli_failed'), ('MISSING_AUTH', 'llm.gemini_auth')])
+def test_gemini_failure_does_not_become_generated_text(fake_cli, prompt, key):
+    from i18n import t
+    with pytest.raises(RuntimeError) as exc:
+        local_ai_cli.generate('gemini', prompt, lambda: False)
+    assert str(exc.value) == t(key, name='gemini')
+
+
 def test_eligibility_network_failure_is_distinct_from_region_restriction():
     from i18n import t
     assert str(local_ai_cli._cli_failure('agy', b'Eligibility check failed: Post: EOF')) == t('llm.cli_network', name='agy')
-    assert str(local_ai_cli._cli_failure('agy', b'not currently available in your location')) == t('llm.cli_region', name='agy')
+    assert str(local_ai_cli._cli_failure('agy', b'not currently available in your location')) == t('llm.agy_region', name='agy')
+    assert str(local_ai_cli._cli_failure('agy', b'403 UNSUPPORTED_LOCATION')) == t('llm.agy_region', name='agy')
 
 
 @pytest.mark.parametrize('port', ['0', '65536', 'localhost:bad'])

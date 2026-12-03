@@ -13,7 +13,7 @@ from proxy_settings import proxy_url
 
 from i18n import t
 
-PROVIDERS = {'codex': 'Codex', 'agy': 'Antigravity', 'claude': 'Claude Code'}
+PROVIDERS = {'codex': 'Codex', 'agy': 'Antigravity', 'claude': 'Claude Code', 'gemini': 'Gemini'}
 
 
 EFFORTS = {
@@ -42,7 +42,7 @@ def model_args(provider, options):
             raise ValueError(t('llm.cli_invalid_model'))
         args.extend(['--model', model])
     if effort:
-        if effort not in EFFORTS[provider]:
+        if effort not in EFFORTS.get(provider, ()):
             raise ValueError(t('llm.cli_effort'))
         if provider == 'codex':
             args.extend(['-c', f'model_reasoning_effort="{effort}"'])
@@ -68,7 +68,12 @@ def executable(provider):
 def _cli_failure(provider, diagnostic):
     # Diagnostics may echo prompts or credentials. Only surface the category.
     diagnostic = diagnostic.lower()
-    if b'not currently available in your location' in diagnostic:
+    if provider == 'gemini' and (b'set an auth method' in diagnostic or b'invalid auth method' in diagnostic):
+        key = 'llm.gemini_auth'
+    elif provider == 'agy' and (b'not currently available in your location' in diagnostic
+                              or b'unsupported_location' in diagnostic):
+        key = 'llm.agy_region'
+    elif b'not currently available in your location' in diagnostic:
         key = 'llm.cli_region'
     elif provider == 'claude' and b'token has been revoked' in diagnostic:
         key = 'llm.cli_revoked'
@@ -94,6 +99,11 @@ def generate(provider, prompt, cancelled, timeout=90, proxy=None, options=None):
             args = ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
                     '--disable', 'shell_tool', '--disable', 'hooks', '-c', 'mcp_servers={}',
                     '-o', 'reply.txt']
+        elif provider == 'gemini':
+            policy = Path(work, 'text-only.toml')
+            policy.write_text('[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n', encoding='utf-8')
+            args = ['--prompt', 'Respond to the input on stdin. Use no tools.', '--output-format', 'json',
+                    '--skip-trust', '--admin-policy', str(policy), '--extensions', 'none', '--allowed-mcp-server-names', 'stellar-text-only-no-mcp']
         elif provider == 'claude':
             args = ['-p', '--tools', '', '--strict-mcp-config', '--disable-slash-commands',
                     '--no-session-persistence', '--permission-mode', 'dontAsk', '--output-format', 'text']
@@ -143,6 +153,18 @@ def generate(provider, prompt, cancelled, timeout=90, proxy=None, options=None):
         if provider == 'codex':
             return result_file.read_text(encoding='utf-8') if result_file.is_file() else ''
         output = out.decode('utf-8', errors='replace')
+        if provider == 'gemini':
+            try:
+                payload = json.loads(output)
+            except ValueError:
+                raise RuntimeError(t('llm.cli_failed', name=provider)) from None
+            if isinstance(payload, dict):
+                if payload.get('error'):
+                    raise _cli_failure(provider, json.dumps(payload['error']).encode())
+                response = payload.get('response')
+                if isinstance(response, str) and response.strip():
+                    return response
+            raise RuntimeError(t('llm.cli_failed', name=provider))
         if provider == 'agy':
             for line in reversed(output.splitlines()):
                 event = json.loads(line)

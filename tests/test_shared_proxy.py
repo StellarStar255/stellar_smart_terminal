@@ -98,3 +98,14 @@ def test_cancel_proxy_dialog_and_disable_inherited_proxy(windows, monkeypatch):
     assert 'https_proxy' not in env and env['NO_PROXY'] == '*'
     assert proxy_settings.http_proxies(cfg)['https'] == ''
     assert os.environ['https_proxy'].endswith(':8221')
+
+
+def test_explicit_proxy_overrides_inherited_bypass_for_child_only():
+    inherited = {'NO_PROXY': '*', 'no_proxy': '.example.org'}
+    env = inherited.copy()
+    proxy_settings.apply_env(env, None)
+    assert env == inherited
+    url = 'http://127.0.0.1:8221'
+    proxy_settings.apply_env(env, url)
+    assert env['no_proxy'] == env['NO_PROXY'] == 'localhost,127.0.0.1,::1'
+    assert env['https_proxy'] == env['HTTPS_PROXY'] == url

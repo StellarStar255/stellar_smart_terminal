@@ -1015,8 +1015,8 @@ class LLMConfigDialog(QDialog):
             self._update_source_fields(cli, load_options=False)
 
     def _update_source_fields(self, cli, load_options=True):
-        for field in (self.cli_model, self.cli_effort):
-            self.source_form.setRowVisible(field, bool(cli))
+        self.source_form.setRowVisible(self.cli_model, bool(cli))
+        self.source_form.setRowVisible(self.cli_effort, bool(local_ai_cli.EFFORTS.get(cli)))
         if cli and load_options:
             settings = self._current_config().get('cli_options', {}).get(cli, {})
             self.cli_model.setText(settings.get('model', ''))
