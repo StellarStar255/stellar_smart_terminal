@@ -289,3 +289,130 @@ def test_single_root_title_becomes_a_picker_after_refresh(window, tmp_path):
     assert picker.currentData() == str(parent)
     choose(picker, child)
     until(lambda: window.git_panel.header.branch_combo.currentText() == 'revision')
+
+
+def test_scan_arriving_while_popup_is_open_keeps_clicked_repository(app, tmp_path):
+    base = tmp_path.resolve()
+    first, last, added = (base / name for name in ('east', 'west', 'central'))
+    init_repo(first)
+    init_repo(last)
+    picker = GitRepositoryPicker()
+    picker.resize(320, 32)
+    picker.show()
+    try:
+        picker.set_workspace(str(base))
+        until(lambda: picker.count() == 2)
+        choose(picker, first)
+        picker.showPopup()
+        view = picker.view()
+        row = picker.findData(str(last))
+        click = view.visualRect(picker.model().index(row, 0)).center()
+        assert view.indexAt(click).data(Qt.ItemDataRole.UserRole) == str(last)
+        init_repo(added)
+        completed = []
+        picker.scan_finished.connect(lambda token, roots: completed.append(token))
+        picker.rescan()
+        until(lambda: picker._scan in completed)
+        assert picker.count() == 2
+        assert view.indexAt(click).data(Qt.ItemDataRole.UserRole) == str(last)
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=click)
+        until(lambda: picker.count() == 3 and not view.isVisible())
+        assert picker.currentData() == picker.active_root == str(last)
+    finally:
+        picker.cancel_scan()
+        picker.close()
+        picker.deleteLater()
+
+
+@pytest.mark.parametrize('refresh', ['toolbar', 'poll'])
+def test_moved_child_requires_selection_before_parent_actions(window, tmp_path, refresh):
+    parent = tmp_path.resolve() / 'album'
+    child = parent / 'maps'
+    init_repo(parent)
+    init_repo(child)
+    window.working_dir_combo.setCurrentText(str(parent))
+    window._apply_working_dir()
+    window._open_git_repository(str(child))
+    picker = window._git_picker
+    until(lambda: picker.count() == 2 and not window.git_panel._active_workers)
+    window.git_panel.commit_widget.set_message('Maps draft')
+    child.rename(tmp_path / 'moved')
+    if refresh == 'toolbar':
+        window.git_panel.header.refresh_btn.click()
+    else:
+        window.git_panel.git_manager.status_changed.emit()
+    until(lambda: picker.findData(str(child)) == -1)
+    assert picker.currentIndex() == -1
+    assert picker.isVisible()
+    assert window.git_panel.git_manager._repo_path is None
+    assert not window.git_panel.commit_widget.isVisible()
+    window._toggle_git_panel()
+    window._toggle_git_panel()
+    assert picker.active_root == ''
+    choose(picker, parent)
+    assert window.git_panel.git_manager._repo_path == str(parent)
+    assert window.git_panel.commit_widget.message_input.toPlainText() == ''
+    assert window._git_single_repo.text() == parent.name
+    (tmp_path / 'moved').rename(child)
+    window.git_panel.header.refresh_btn.click()
+    until(lambda: picker.findData(str(child)) >= 0)
+    choose(picker, child)
+    assert window.git_panel.commit_widget.message_input.toPlainText() == 'Maps draft'
+
+
+def test_changing_workspaces_restores_explicit_repository_and_draft(window, tmp_path):
+    east, west = tmp_path.resolve() / 'east', tmp_path.resolve() / 'west'
+    for directory in (east, west):
+        init_repo(directory / 'atlas')
+        init_repo(directory / 'ledger')
+    picker = window._git_picker
+    for i, directory in enumerate((east, west, east, west)):
+        window.working_dir_combo.setCurrentText(str(directory))
+        window._apply_working_dir()
+        if not window.git_panel_visible:
+            window._toggle_git_panel()
+        until(lambda: picker.count() == 2)
+        if i < 2:
+            assert not picker.active_root
+            choose(picker, directory / 'atlas')
+        assert picker.active_root == str(directory / 'atlas')
+        edit = window.git_panel.commit_widget.message_input
+        assert edit.toPlainText() == (directory.name if i >= 2 else '')
+        edit.setPlainText(directory.name)
+
+
+def test_close_window_with_work_in_two_repositories(window, tmp_path):
+    base = tmp_path.resolve()
+    repos = [base / 'north', base / 'south']
+    for root in repos:
+        init_repo(root)
+    window.working_dir_combo.setCurrentText(str(base))
+    window._apply_working_dir()
+    window._toggle_git_panel()
+    picker = window._git_picker
+    until(lambda: picker.count() == 2)
+    processes = []
+    for root in repos:
+        choose(picker, root)
+        manager = window.git_panel.git_manager
+        started = Event()
+
+        def read_stdin(gm=manager, ready=started):
+            # Keep this real, read-only git process waiting for input until close.
+            with gm._spawn_git(['hash-object', '--stdin'], stdin=subprocess.PIPE) as proc:
+                processes.append(proc)
+                ready.set()
+                try:
+                    return proc.wait(timeout=10)
+                finally:
+                    gm._release_proc(proc)
+
+        window.git_panel._run_git_async(read_stdin, 'test')
+        until(started.is_set)
+    assert len(window._pending_git_panels) == 1
+    assert all(proc.poll() is None for proc in processes)
+    window._force_closing = True
+    window.close()
+    assert all(proc.poll() is not None for proc in processes)
+    assert not window._pending_git_panels
+    assert not window.git_panel._active_workers

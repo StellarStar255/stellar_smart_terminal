@@ -184,7 +184,7 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
     p.end()
     return QIcon(pm)
 
-from git_manager import GitManager, GitFile, FileStatus
+from git_manager import GitManager, GitFile, FileStatus, worktree_git_dir
 from widgets import suppress_popup_flash
 from i18n import t, get_language
 import app_config
@@ -2700,6 +2700,7 @@ class GitPanel(QWidget):
 
     # 用户拖拽分隔条改变提交区高度时发出（主窗口据此持久化）
     background_notice = pyqtSignal(str, str)
+    repository_missing = pyqtSignal(str, str)
     workers_idle = pyqtSignal()
     proxy_chosen = pyqtSignal(str)
     commit_height_changed = pyqtSignal(int)
@@ -3991,11 +3992,15 @@ class GitPanel(QWidget):
         成功（_apply_*refresh 拿到 ok）会清掉去重标记，使日后真的换了别的错误
         （或同一错误再次发生）仍能再次提示。
         """
-        if message == self._last_error_message:
+        if self._shutting_down or message == self._last_error_message:
             return
         self._last_error_message = message
+        root = self._git_manager._repo_path
         if self._background:
-            self.background_notice.emit(self._git_manager._repo_path, message)
+            self.background_notice.emit(root, message)
+            return
+        if root and self.receivers(self.repository_missing) and not worktree_git_dir(root):
+            self.repository_missing.emit(root, message)
             return
         QMessageBox.warning(self, t("git.error_title"), message)
 

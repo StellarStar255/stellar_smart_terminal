@@ -94,6 +94,7 @@ class GitPanelMixin:
         panel.output_requested.connect(self._show_git_output)
         panel.workers_idle.connect(self._release_idle_git_panel)
         panel.background_notice.connect(self._show_background_git_notice)
+        panel.repository_missing.connect(self._on_git_repository_missing)
         panel.header.refresh_clicked.connect(self._git_picker.rescan)
         panel.proxy_chosen.connect(self._set_window_proxy)
         panel.commit_height_changed.connect(self._on_git_commit_height_changed)
@@ -128,8 +129,9 @@ class GitPanelMixin:
 
     def _update_git_repository_title(self):
         count = self._git_picker.count()
-        self._git_picker.setVisible(count > 1)
-        self._git_single_repo.setVisible(count <= 1)
+        show_picker = count > 1 or (count == 1 and not self._git_picker.active_root)
+        self._git_picker.setVisible(show_picker)
+        self._git_single_repo.setVisible(not show_picker)
         self._git_single_repo.setText(self._git_picker.currentText() if count == 1 else '')
         self._git_single_repo.setToolTip(self._git_picker.active_root)
 
@@ -161,6 +163,11 @@ class GitPanelMixin:
             else:
                 self._attach_git_panel(panel)
         panel.set_repository(root, exact=True, has_choices=bool(self._git_picker.count()))
+
+    def _on_git_repository_missing(self, root, message):
+        if self.sender() is self.git_panel and root == self._git_picker.active_root:
+            self._git_picker.set_workspace(self._git_picker.workspace, rescan=True)
+            self._show_background_git_notice(root, message)
 
     def _show_background_git_notice(self, root, message):
         self.statusbar.showMessage(f"{root} — {message}", 10000)

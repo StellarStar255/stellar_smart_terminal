@@ -3,7 +3,7 @@ import os
 from collections import deque
 from threading import Event
 
-from PyQt6.QtCore import QRunnable, QThreadPool, Qt, pyqtSignal
+from PyQt6.QtCore import QRunnable, QThreadPool, QTimer, Qt, pyqtSignal
 from PyQt6.QtWidgets import QSizePolicy
 
 from git_manager import enclosing_worktree, worktree_git_dir
@@ -64,6 +64,7 @@ class GitRepositoryPicker(QuietPopupComboBox):
         self._opened = {}
         self._roots = set()
         self._scan = None
+        self._deferred_scan = None
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setMinimumWidth(0)
         self.apply_language()
@@ -78,22 +79,27 @@ class GitRepositoryPicker(QuietPopupComboBox):
     def set_workspace(self, path, *, selected=None, rescan=False):
         workspace = os.path.realpath(path)
         changed = workspace != self.workspace
-        self.workspace = workspace
-        self._enclosing = enclosing_worktree(workspace)[0] or ''
-        if selected:
-            selected = os.path.realpath(selected)
-        preferred = selected or self._choices.get(workspace) or (self.active_root if not changed else '')
-        root = preferred if preferred and worktree_git_dir(preferred) else self._enclosing
-        if selected and root == selected:
-            self._choices[workspace] = selected
-            self._opened.setdefault(workspace, set()).add(selected)
+        if self.view().isVisible():
+            self.hidePopup()
         if changed:
             self._roots.clear()
+        self.workspace = workspace
+        self._enclosing = enclosing_worktree(workspace)[0] or ''
+        default = self.active_root if not changed and self.active_root else self._enclosing
+        root = os.path.realpath(selected) if selected else self._choices.get(workspace, default)
+        if root and not worktree_git_dir(root):
+            self._roots.discard(root)
+            # Keep actions unavailable until the user explicitly chooses another root.
+            root = self._choices[workspace] = ''
+        elif selected:
+            self._choices[workspace] = root
+            self._opened.setdefault(workspace, set()).add(root)
         self._display(root, refresh=True)
         if changed or rescan:
             self.rescan()
 
     def cancel_scan(self):
+        self._deferred_scan = None
         if self._scan is not None:
             self._scan.set()
             self._scan = None
@@ -106,14 +112,35 @@ class GitRepositoryPicker(QuietPopupComboBox):
     def _apply_scan(self, token, roots):
         if token is not self._scan:
             return
+        if self.view().isVisible():
+            self._deferred_scan = (token, roots)
+            return
         self._roots = set(roots)
         self._enclosing = enclosing_worktree(self.workspace)[0] or ''
         root = self.active_root
-        if not root or not worktree_git_dir(root):
+        if root and not worktree_git_dir(root):
+            self._roots.discard(root)
+            root = self._choices[self.workspace] = ''
+        elif not root and self.workspace not in self._choices:
             root = self._enclosing
             if not root and len(roots) == 1:
-                root = roots[0]
+                candidate = roots[0]
+                if worktree_git_dir(candidate):
+                    root = candidate
+                else:
+                    self._roots.discard(candidate)
         self._display(root, refresh=not root)
+
+    def hidePopup(self):
+        super().hidePopup()
+        # Qt commits the selected row during popup dismissal. Rebuild afterwards.
+        if self._deferred_scan is not None:
+            QTimer.singleShot(0, self._apply_deferred_scan)
+
+    def _apply_deferred_scan(self):
+        pending, self._deferred_scan = self._deferred_scan, None
+        if pending is not None:
+            self._apply_scan(*pending)
 
     def _on_activated(self, index):
         path = self.itemData(index)
@@ -122,6 +149,7 @@ class GitRepositoryPicker(QuietPopupComboBox):
             if path != self.active_root:
                 self.active_root = path
                 self.setToolTip(path)
+                self.choices_changed.emit()
                 self.repository_selected.emit(path)
         else:
             self.set_workspace(self.workspace, rescan=True)
