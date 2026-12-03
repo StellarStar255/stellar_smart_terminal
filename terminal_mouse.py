@@ -1318,15 +1318,12 @@ class TerminalMouseMixin(TerminalMenuMixin):
 
     def contextMenuEvent(self, event):
         """右键菜单"""
-        from PyQt6.QtWidgets import QApplication
-
-        # 强制激活窗口并处理事件队列，确保窗口状态正确
-        # 这修复了从其他窗口拖拽过来的 terminal 右键菜单无法正常操作的问题
+        # A moved terminal belongs to its current top-level window. The menu's
+        # event loop handles activation without draining unrelated work first.
         window = self.window()
-        if window:
+        if window and not window.isActiveWindow():
             window.raise_()
             window.activateWindow()
-            QApplication.processEvents()
 
         # 确保当前终端获得焦点，使其成为活动终端
         self.setFocus()

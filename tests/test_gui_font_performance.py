@@ -10,6 +10,7 @@ from PyQt6.QtGui import QPalette
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QPushButton
 from main_window import MainWindow
+from appearance_helpers import wait_for_appearance
 
 
 _app = None  # Keep QApplication alive across test modules.
@@ -169,7 +170,7 @@ def test_embed_sync_and_auto_restore_without_compounding(windows):
     with patch.object(MainWindow, '_navigator_dock_mode', 'embed'):
         for size in (14, 16, 14):
             select(a, size)
-            QTest.qWait(40)
+            wait_for_appearance(b)
             for w in (a, b):
                 assert w._gui_font_size == size
                 assert w.gui_font_spin.currentData() == size
@@ -182,7 +183,7 @@ def test_embed_sync_and_auto_restore_without_compounding(windows):
         assert a.styleSheet().count('QWidget { font-size:') == 1
         select(a, 0)
         assert a.styleSheet() == baseline
-        QTest.qWait(40)
+        wait_for_appearance(b)
         assert 'QWidget { font-size:' not in b.styleSheet()
 
 
@@ -211,6 +212,38 @@ def test_background_appearance_uses_latest_theme_and_font(windows):
         assert background.styleSheet() == src.styleSheet()
         assert background.nav_panel._gui_font_scale == 15 / 12
         assert not MainWindow._pending_appearance
+
+
+def test_reopened_dropdown_keeps_background_restyling_paused(windows):
+    from PyQt6.QtCore import Qt
+
+    app, (src, background) = windows
+    src.activateWindow()
+    QApplication.setActiveWindow(src)
+    app.processEvents()
+    target = next(key for key in src.THEMES if key != src.current_theme)
+    src.theme_combo.setCurrentIndex(src.theme_combo.findData(target))
+    timer = MainWindow._appearance_timer
+    assert background in MainWindow._pending_appearance
+    assert timer.interval() == app.doubleClickInterval()
+
+    combo = src.gui_font_spin
+    QTest.mouseClick(combo, Qt.MouseButton.LeftButton)
+    assert app.activePopupWidget() is not None
+    try:
+        # Deliver a real timer expiry while the user is navigating the list.
+        timer.start(0)
+        app.processEvents()
+        assert timer.isActive() and timer.interval() == app.doubleClickInterval()
+        assert background in MainWindow._pending_appearance
+        QTest.keyClick(combo.view(), Qt.Key.Key_Down)
+        QTest.keyClick(combo.view(), Qt.Key.Key_Return)
+    finally:
+        combo.hidePopup()
+    assert src._gui_font_size == combo.currentData() != 0
+    wait_for_appearance(background)
+    assert background.styleSheet() == src.styleSheet()
+    assert background.gui_font_spin.currentData() == src._gui_font_size
 
 
 def test_floating_mode_does_not_resize_other_window(windows):
@@ -340,7 +373,7 @@ def test_git_font_matches_across_panel_open_order(windows):
                 late._toggle_git_panel()
                 select(early, size)
                 late._toggle_git_panel()
-                QTest.qWait(40)
+                wait_for_appearance(late)
                 for window in (early, late):
                     panel = window.git_panel
                     labels = (panel.header.title_label,

@@ -214,8 +214,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     # 窗口计数器（用于生成唯一窗口标题）
     _window_counter = 0
     _pending_appearance = weakref.WeakKeyDictionary()
-    _appearance_tick_scheduled = False
-    _appearance_interval_ms = 16  # Leave a frame for input and painting between windows.
+    _appearance_timer = None
     # 整批关闭（Dock 上 Quit / Cmd+Q）：Qt 在同一条调用链里逐个给窗口发
     # closeEvent，每个有进程在跑的窗口都会弹"确认退出"。记下上一次确认的
     # 时刻，紧随其后的窗口不再重复问——见 _quit_recently_confirmed。
@@ -2194,25 +2193,38 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _update_appearance_from_control(self, change):
         MainWindow._pending_appearance.setdefault(self, set()).add(change)
         self._flush_window_appearance(shared_theme=(change == 'theme'))
-        if MainWindow._pending_appearance and not MainWindow._appearance_tick_scheduled:
-            MainWindow._appearance_tick_scheduled = True
-            QTimer.singleShot(MainWindow._appearance_interval_ms, MainWindow._update_next_window_appearance)
+        if MainWindow._pending_appearance:
+            timer = MainWindow._appearance_timer
+            if timer is None or sip.isdeleted(timer):
+                timer = QTimer(QApplication.instance())
+                timer.setSingleShot(True)
+                timer.timeout.connect(MainWindow._update_next_window_appearance)
+                MainWindow._appearance_timer = timer
+            # A second click commonly follows the first selection. Restart the
+            # grace period even when an earlier selection already queued work.
+            timer.start(QApplication.doubleClickInterval())
 
     @staticmethod
     def _update_next_window_appearance():
         pending = MainWindow._pending_appearance
+        if not pending:
+            return
+        timer = MainWindow._appearance_timer
+        if QApplication.activePopupWidget() is not None or QApplication.mouseButtons():
+            timer.start(QApplication.doubleClickInterval())
+            return
+        started = time.monotonic()
+        window = next(iter(pending))
         try:
-            window = next(iter(pending), None)
-            if window is not None:
-                if sip.isdeleted(window) or window._closing_in_progress:
-                    pending.pop(window, None)
-                else:
-                    window._flush_window_appearance()
+            if sip.isdeleted(window) or window._closing_in_progress:
+                pending.pop(window, None)
+            else:
+                window._flush_window_appearance()
         finally:
-            MainWindow._appearance_tick_scheduled = bool(pending)
-            if pending:
-                # Allow paint and input events between window-wide Qt style changes.
-                QTimer.singleShot(MainWindow._appearance_interval_ms, MainWindow._update_next_window_appearance)
+            if pending and not timer.isActive():
+                # Give input and painting at least as much time as the last
+                # window took to restyle, including on slower machines.
+                timer.start(max(16, round((time.monotonic() - started) * 1000)))
 
     def _flush_window_appearance(self, *, shared_theme=False):
         changes = MainWindow._pending_appearance.pop(self, ())

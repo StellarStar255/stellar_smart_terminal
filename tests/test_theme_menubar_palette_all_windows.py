@@ -55,15 +55,15 @@ class TestMenuBarPaletteFollowsThemeInAllWindows(unittest.TestCase):
             a, b = wins
             # 两窗口先统一到源主题（走与用户操作相同的联动路径）
             a.theme_combo.setCurrentIndex(a.theme_combo.findData(src_key))
-            from PyQt6.QtTest import QTest
-            QTest.qWait(40)
+            from appearance_helpers import wait_for_appearance
+            wait_for_appearance(b)
             src_bg = a.THEMES[src_key]['bg_dark']
             for w in wins:
                 self.assertEqual(self._menubar_window_color(w), src_bg)
 
             # 在 A 上切到目标主题：B 的菜单栏调色板必须同步换过去
             a.theme_combo.setCurrentIndex(a.theme_combo.findData(dst_key))
-            QTest.qWait(40)
+            wait_for_appearance(b)
             dst_bg = a.THEMES[dst_key]['bg_dark']
             self.assertEqual(self._menubar_window_color(a), dst_bg)
             self.assertEqual(
