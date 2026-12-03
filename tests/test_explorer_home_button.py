@@ -41,7 +41,8 @@ class TestExplorerHomeButton(unittest.TestCase):
         try:
             proj = os.path.realpath(tempfile.mkdtemp(prefix="proj_"))
             other = os.path.realpath(tempfile.mkdtemp(prefix="other_"))
-            win._window_cwd = proj
+            win.working_dir_combo.setCurrentText(proj)
+            win._apply_working_dir()
             panel = win._ensure_explorer_panel()
             panel.set_root_path(other)
             # The deferred startup warm-up must respect this explicit navigation.
