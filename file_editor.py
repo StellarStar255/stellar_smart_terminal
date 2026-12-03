@@ -1497,6 +1497,8 @@ class FileEditorWidget(QWidget):
         self._remote_sync_states = {}
         self._recovery_slots = {}
         self.destroyed.connect(self._recovery_slots.clear)
+        self._previous_recovery_slots = {}
+        self.destroyed.connect(self._previous_recovery_slots.clear)
         self._buffers = {}
         self._preview_path = None
         self._current_file = None
@@ -3885,6 +3887,7 @@ class FileEditorWidget(QWidget):
             buffer.disk_hash = hashlib.sha256(data).hexdigest()
             buffer.dirty = False
             buffer.backup_hash = None
+            buffer.backup_pending = False
             self._remove_autosave_backup(path)
             self._refresh_file_tab(self._tab_paths().index(path))
             self.file_saved.emit(path)
@@ -4237,6 +4240,7 @@ class FileEditorWidget(QWidget):
                 logger.debug('obsolete recovery metadata cleanup failed', exc_info=True)
             if path == self._current_file:
                 self._last_autosave_hash = digest
+            self._clear_previous_recovery_slots(path)
             return True
         except OSError:
             # 写备份失败（磁盘满 / 权限等）不打扰用户，下个周期再试
@@ -4250,16 +4254,33 @@ class FileEditorWidget(QWidget):
         base = self._recovery_base(target)
         slot = self._recovery_slots.pop(base, None)
         if slot:
-            prefix, lock = slot
-            try:
-                for suffix in ('.autosave', '.meta.json'):
-                    Path(prefix + suffix).unlink(missing_ok=True)
-            except OSError:
-                logger.debug("recovery cleanup failed", exc_info=True)
-            finally:
-                lock.unlock()
+            self._delete_recovery_slot(slot)
+        self._clear_previous_recovery_slots(target)
         if path is None or path == self._current_file:
             self._last_autosave_hash = None
+
+    @staticmethod
+    def _delete_recovery_slot(slot):
+        prefix, lock = slot
+        try:
+            for suffix in ('.autosave', '.meta.json'):
+                Path(prefix + suffix).unlink(missing_ok=True)
+        except OSError:
+            logger.debug("recovery cleanup failed", exc_info=True)
+        finally:
+            lock.unlock()
+
+    def _clear_previous_recovery_slots(self, path):
+        for slot in self._previous_recovery_slots.pop(path, []):
+            self._delete_recovery_slot(slot)
+
+    def _retain_recovery_on_rename(self, old, new):
+        previous = self._previous_recovery_slots.pop(old, [])
+        slot = self._recovery_slots.pop(self._recovery_base(old), None)
+        if slot:
+            previous.append(slot)
+        if previous:
+            self._previous_recovery_slots.setdefault(new, []).extend(previous)
 
     def _maybe_restore_autosave(self, file_path: str, disk_content: str) -> str | None:
         """打开文件时检查崩溃恢复备份。
@@ -4641,11 +4662,14 @@ class FileEditorWidget(QWidget):
                 if previous_path in self._buffers:
                     buffer = self._buffers[mapped] = self._buffers.pop(previous_path)
                     if buffer.dirty:
+                        self._retain_recovery_on_rename(previous_path, mapped)
                         content = buffer.document.toPlainText()
                         digest = hashlib.sha1(content.encode('utf-8')).hexdigest()
-                        if self._write_autosave_backup(content, digest, path=mapped, encoding=buffer.encoding):
-                            buffer.backup_hash = digest
-                            self._remove_autosave_backup(previous_path)
+                        written = self._write_autosave_backup(content, digest, path=mapped, encoding=buffer.encoding)
+                        buffer.backup_hash = digest if written else None
+                        buffer.backup_pending = not written
+                        if not written:
+                            self._autosave_timer.start()
                 if previous_path == self._preview_path:
                     self._preview_path = mapped
                 self.tab_bar.setTabData(i, mapped)
@@ -4665,16 +4689,16 @@ class FileEditorWidget(QWidget):
         if state is not None:
             _VIEW_STATE_REGISTRY[os.path.abspath(mapped)] = state
         # 崩溃恢复备份：键含路径，旧键作废；有未保存改动就按新键立即重写一份
-        had_backup = self._last_autosave_hash is not None
-        self._remove_autosave_backup(cur)
+        self._retain_recovery_on_rename(cur, mapped)
+        self._last_autosave_hash = None
         self._current_file = mapped
         if self._disk_content_path == cur:
             self._disk_content_path = mapped
         self._file_missing = False
-        if had_backup and not self._in_image_mode and self.is_modified():
-            content = self.editor.toPlainText()
-            self._write_autosave_backup(
-                content, hashlib.sha1(content.encode('utf-8')).hexdigest())
+        if not self._in_image_mode and self.is_modified():
+            self._autosave_tick()
+        else:
+            self._clear_previous_recovery_slots(mapped)
         # 监听换到新路径（_known_mtime 随之刷新）
         if not self._in_image_mode:
             self._start_watching(mapped)
@@ -4889,11 +4913,10 @@ class EditorArea(QWidget):
 
     def clear_recovery_after_confirmed_close(self):
         for pane in self._panes:
-            if pane._last_autosave_hash and pane.get_current_file():
+            if pane.get_current_file():
                 pane._remove_autosave_backup()
-            for path, buffer in pane._buffers.items():
-                if buffer.backup_hash:
-                    pane._remove_autosave_backup(path)
+            for path in pane._buffers:
+                pane._remove_autosave_backup(path)
 
     def flush_autosave_all(self):
         """强制退出路径（Ctrl+C / 强制关闭）：不弹窗，但同步刷每个有改动窗格的

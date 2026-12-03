@@ -16,7 +16,7 @@ import unittest
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt6.QtCore import QEventLoop, QTimer, Qt  # noqa: E402
+from PyQt6.QtCore import QEvent, Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
@@ -43,6 +43,7 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
     def tearDown(self):
         self.panel.close()
         self.panel.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -51,14 +52,12 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
         idx = model.index(path)
         if model.canFetchMore(idx):
             model.fetchMore(idx)
-        if model.rowCount(idx) > 0:
-            self.app.processEvents()
-            return
-        loop = QEventLoop()
-        model.directoryLoaded.connect(lambda p: loop.quit() if p == path else None)
-        QTimer.singleShot(ms, loop.quit)
-        loop.exec()
-        self.app.processEvents()
+        for _ in range(ms // 10):
+            if model.rowCount(model.index(path)) > 0:
+                self.app.processEvents()
+                return
+            QTest.qWait(10)
+        self.fail(f'Directory did not load: {path}')
 
     def _sub_index(self):
         idx = self.panel._proxy.mapFromSource(self.panel.model.index(self.sub))
@@ -133,11 +132,14 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
 
         tree = self.panel.tree_view
         def click(name, double=False):
-            idx = index(name)
-            tree.scrollTo(idx)
+            tree.scrollTo(index(name))
             self.app.processEvents()
+            # The proxy may reorder rows while pending directory updates run.
+            idx = index(name)
+            pos = tree.visualRect(idx).center()
+            self.assertEqual(tree.indexAt(pos), idx)
             method = QTest.mouseDClick if double else QTest.mouseClick
-            method(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualRect(idx).center())
+            method(tree.viewport(), Qt.MouseButton.LeftButton, pos=pos)
             self.app.processEvents()
 
         with patch('app_config.update_config'):
