@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.105 更新说明](docs/releases/v1.35.105.md) — 快速命令菜单中，在命令列表、搜索结果和底部操作之间切换时，只高亮当前操作目标。
+[v1.35.106 更新说明](docs/releases/v1.35.106.md) — 用本地 AI CLI 生成 Git 提交说明和编辑器补全，跨窗口共享代理地址，在本地和远程文件浏览器中用快捷键新建文件夹。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
