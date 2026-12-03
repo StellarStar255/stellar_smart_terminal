@@ -2,15 +2,53 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
 import tempfile
 import time
+import proxy_settings
+from proxy_settings import proxy_url
 
 from i18n import t
 
 PROVIDERS = {'codex': 'Codex', 'agy': 'Antigravity', 'claude': 'Claude Code'}
+
+
+EFFORTS = {
+    'codex': ('low', 'medium', 'high', 'xhigh', 'max', 'ultra'),
+    'claude': ('low', 'medium', 'high', 'xhigh', 'max'),
+    'agy': ('low', 'medium', 'high', 'xhigh', 'max'),
+}
+
+
+def cli_timeout(config):
+    # Older profiles shared the API template's 30-second timeout.
+    value = config.get('cli_timeout', config.get('timeout'))
+    if 'cli_timeout' not in config and value == 30:
+        value = None
+    return value if isinstance(value, int) and value > 0 else 120
+
+
+def model_args(provider, options):
+    settings = (options or {}).get(provider, {})
+    model = settings.get('model', '').strip()
+    effort = settings.get('effort', '')
+    args = []
+    if model:
+        # Model IDs are passed to native executables and Windows npm launchers.
+        if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}', model):
+            raise ValueError(t('llm.cli_invalid_model'))
+        args.extend(['--model', model])
+    if effort:
+        if effort not in EFFORTS[provider]:
+            raise ValueError(t('llm.cli_effort'))
+        if provider == 'codex':
+            args.extend(['-c', f'model_reasoning_effort="{effort}"'])
+        else:
+            args.extend(['--effort', effort])
+    return args
 
 
 def _search_path():
@@ -27,7 +65,24 @@ def executable(provider):
     return shutil.which(provider, path=_search_path())
 
 
-def generate(provider, prompt, cancelled, timeout=90, proxy=None):
+def _cli_failure(provider, diagnostic):
+    # Diagnostics may echo prompts or credentials. Only surface the category.
+    diagnostic = diagnostic.lower()
+    if b'not currently available in your location' in diagnostic:
+        key = 'llm.cli_region'
+    elif provider == 'claude' and b'token has been revoked' in diagnostic:
+        key = 'llm.cli_revoked'
+    elif any(s in diagnostic for s in (b' eof', b'connection refused', b'connection reset',
+                                        b'deadline exceeded', b'timed out', b'proxyconnect')):
+        key = 'llm.cli_network'
+    elif any(s in diagnostic for s in (b'authenticat', b'401', b'log in', b'not eligible')):
+        key = 'llm.cli_auth'
+    else:
+        key = 'llm.cli_failed'
+    return RuntimeError(t(key, name=provider))
+
+
+def generate(provider, prompt, cancelled, timeout=90, proxy=None, options=None):
     binary = executable(provider)
     if not binary:
         raise RuntimeError(t('llm.cli_missing', name=provider))
@@ -38,7 +93,7 @@ def generate(provider, prompt, cancelled, timeout=90, proxy=None):
         if provider == 'codex':
             args = ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
                     '--disable', 'shell_tool', '--disable', 'hooks', '-c', 'mcp_servers={}',
-                    '-o', 'reply.txt', '-']
+                    '-o', 'reply.txt']
         elif provider == 'claude':
             args = ['-p', '--tools', '', '--strict-mcp-config', '--disable-slash-commands',
                     '--no-session-persistence', '--permission-mode', 'dontAsk', '--output-format', 'text']
@@ -46,10 +101,11 @@ def generate(provider, prompt, cancelled, timeout=90, proxy=None):
             args = ['--mode', 'plan', '--sandbox', '--disable-slash-commands', '--input-format',
                     'stream-json', '--output-format', 'stream-json']
             prompt = json.dumps({'event': 'user', 'message': {'content': prompt}}) + '\n'
+        args.extend(model_args(provider, options))
+        if provider == 'codex':
+            args.append('-')
         env = dict(os.environ, PATH=_search_path())
-        if proxy:
-            for name in ('https_proxy', 'http_proxy', 'HTTPS_PROXY', 'HTTP_PROXY'):
-                env[name] = proxy
+        proxy_settings.apply_env(env, proxy_url(proxy) if proxy is not None else None)
         with tempfile.TemporaryFile() as stdin:
             stdin.write(prompt.encode('utf-8'))
             stdin.seek(0)
@@ -83,12 +139,7 @@ def generate(provider, prompt, cancelled, timeout=90, proxy=None):
                     proc.kill()
                     proc.communicate()
         if proc.returncode:
-            # CLI diagnostics can echo the prompt. Show an actionable error without logging it.
-            diagnostic = (err + out).lower()
-            key = ('llm.cli_auth' if any(s in diagnostic for s in
-                   (b'authenticat', b'401', b'log in', b'not eligible', b'eligibility'))
-                   else 'llm.cli_failed')
-            raise RuntimeError(t(key, name=provider))
+            raise _cli_failure(provider, err + out)
         if provider == 'codex':
             return result_file.read_text(encoding='utf-8') if result_file.is_file() else ''
         output = out.decode('utf-8', errors='replace')
@@ -98,7 +149,7 @@ def generate(provider, prompt, cancelled, timeout=90, proxy=None):
                 if event.get('event') == 'result':
                     result = event['result']
                     if result.get('status') == 'ERROR':
-                        raise RuntimeError(t('llm.cli_failed', name=provider))
+                        raise _cli_failure(provider, str(result.get('error', '')).encode())
                     return result.get('response', '')
             raise RuntimeError(t('llm.cli_failed', name=provider))
         return output.rstrip('\r\n')

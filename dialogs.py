@@ -20,6 +20,7 @@ from PyQt6.QtGui import QColor, QCursor, QFont, QKeySequence, QPainter, QPen, QP
 
 from i18n import t
 import local_ai_cli
+import proxy_settings
 import themes
 
 
@@ -651,6 +652,26 @@ class PresetDialog(QDialog):
         return result
 
 
+class _ProxyCombo(QComboBox):
+    """Refresh on open so changes from another window are immediately available."""
+
+    def showPopup(self):
+        current = self.currentText()
+        self.blockSignals(True)
+        self.lineEdit().blockSignals(True)
+        try:
+            self.clear()
+            self.addItem(t("git.proxy_none"), '')
+            for url in proxy_settings.history():
+                self.addItem(url, url)
+            self.setCurrentIndex(self.findData(proxy_settings.saved_url(current)))
+            self.setEditText(current)
+        finally:
+            self.lineEdit().blockSignals(False)
+            self.blockSignals(False)
+        super().showPopup()
+
+
 class LLMConfigDialog(QDialog):
     """LLM API 配置管理对话框"""
 
@@ -670,8 +691,12 @@ class LLMConfigDialog(QDialog):
     }
 
     def __init__(self, configs: list, default_index: int = 0, parent=None,
-                 theme: dict = None):
+                 theme: dict = None, *, window_scope=False, window_proxy=None, legacy_proxy=None):
         super().__init__(parent)
+        self.window_scope = window_scope
+        self.window_proxy = window_proxy
+        self.window_proxy_changed = False
+        self.legacy_proxy = legacy_proxy
         self._theme = _theme_palette(theme)
         self.configs = [c.copy() for c in configs]  # 深拷贝
         self.default_index = default_index
@@ -815,6 +840,14 @@ class LLMConfigDialog(QDialog):
             self.source_combo.addItem(label + " (CLI)", cli)
         self.source_combo.currentIndexChanged.connect(self._source_changed)
         form_layout.addRow(t("llm.source"), self.source_combo)
+        self.cli_model = QLineEdit()
+        self.cli_model.setPlaceholderText(t("llm.cli_default"))
+        self.cli_model.setMaxLength(200)
+        self.cli_model.textEdited.connect(self._cli_options_changed)
+        form_layout.addRow(t("llm.model_label"), self.cli_model)
+        self.cli_effort = QComboBox()
+        self.cli_effort.activated.connect(self._cli_options_changed)
+        form_layout.addRow(t("llm.cli_effort"), self.cli_effort)
         self.cli_status = QLabel()
         self.cli_status.setWordWrap(True)
         self.test_cli_btn = QPushButton(t("llm.cli_test"))
@@ -883,9 +916,16 @@ class LLMConfigDialog(QDialog):
         self.top_p_edit = QLineEdit()
         self.top_p_edit.setPlaceholderText(t("llm.top_p_placeholder"))
         self.top_p_edit.textChanged.connect(self._on_field_changed)
-        self.proxy_edit = QLineEdit()
+        self.proxy_combo = _ProxyCombo()
+        self.proxy_combo.setEditable(True)
+        self.proxy_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.proxy_edit = self.proxy_combo.lineEdit()
+        self.proxy_combo.activated.connect(self._pick_proxy)
+        self.proxy_edit.textEdited.connect(self._edit_proxy)
         self.proxy_edit.setPlaceholderText(t("llm.proxy_placeholder"))
-        self.proxy_edit.textChanged.connect(self._on_field_changed)
+        if not self.window_scope:
+            self.proxy_edit.textChanged.connect(self._on_field_changed)
+        self.proxy_edit.textEdited.connect(self._cli_connection_edited)
 
         self.adv_widget = QWidget()
         adv_grid = QGridLayout(self.adv_widget)
@@ -900,8 +940,8 @@ class LLMConfigDialog(QDialog):
         adv_grid.addWidget(self.temperature_edit, 1, 1)
         adv_grid.addWidget(QLabel("Top P:"), 1, 2)
         adv_grid.addWidget(self.top_p_edit, 1, 3)
-        adv_grid.addWidget(QLabel(t("llm.proxy_label")), 2, 0)
-        adv_grid.addWidget(self.proxy_edit, 2, 1, 1, 3)
+        adv_grid.addWidget(QLabel(t("llm.window_proxy" if self.window_scope else "llm.proxy_label")), 2, 0)
+        adv_grid.addWidget(self.proxy_combo, 2, 1, 1, 3)
         adv_grid.setColumnStretch(1, 1)
         adv_grid.setColumnStretch(3, 1)
         self.adv_widget.setVisible(False)
@@ -940,9 +980,51 @@ class LLMConfigDialog(QDialog):
             config['cli'] = cli
         else:
             config.pop('cli', None)
+        self.timeout_edit.blockSignals(True)
+        self.timeout_edit.setText(str(local_ai_cli.cli_timeout(config) if cli else config.get('timeout', 30)))
+        self.timeout_edit.blockSignals(False)
         self._update_source_fields(cli)
 
-    def _update_source_fields(self, cli):
+    def _pick_proxy(self, index):
+        value = self.proxy_combo.itemData(index) or ''
+        self.proxy_edit.setText(value)
+        self._edit_proxy(value)
+        self._cli_connection_edited()
+
+    def _edit_proxy(self, value):
+        if self.window_scope:
+            self.window_proxy_changed = True
+            self.window_proxy = value
+
+    def _profile_proxy(self, cfg):
+        if self.window_scope and self.window_proxy is not None:
+            return self.window_proxy
+        return cfg.get('proxy') or self.legacy_proxy
+
+    def _cli_connection_edited(self):
+        cli = self.source_combo.currentData()
+        if cli:
+            self._update_source_fields(cli, load_options=False)
+
+    def _cli_options_changed(self):
+        config = self._current_config()
+        cli = self.source_combo.currentData()
+        if config and cli:
+            config['cli_options'] = {**config.get('cli_options', {}), cli: {
+                'model': self.cli_model.text().strip(), 'effort': self.cli_effort.currentData() or ''}}
+            self._update_source_fields(cli, load_options=False)
+
+    def _update_source_fields(self, cli, load_options=True):
+        for field in (self.cli_model, self.cli_effort):
+            self.source_form.setRowVisible(field, bool(cli))
+        if cli and load_options:
+            settings = self._current_config().get('cli_options', {}).get(cli, {})
+            self.cli_model.setText(settings.get('model', ''))
+            self.cli_effort.clear()
+            self.cli_effort.addItem(t("llm.cli_default"), '')
+            for effort in local_ai_cli.EFFORTS.get(cli, ()):
+                self.cli_effort.addItem(effort, effort)
+            self.cli_effort.setCurrentIndex(max(0, self.cli_effort.findData(settings.get('effort', ''))))
         for field in self.api_fields:
             self.source_form.setRowVisible(field, not cli)
         grid = self.adv_widget.layout()
@@ -966,8 +1048,9 @@ class LLMConfigDialog(QDialog):
         if not cfg or not cfg.get('cli') or self._cli_test_cancel is not None:
             return
         provider = cfg['cli']
-        timeout = cfg.get('timeout') or 90
-        proxy = cfg.get('proxy')
+        timeout = local_ai_cli.cli_timeout(cfg)
+        proxy = self._profile_proxy(cfg)
+        options = cfg.get('cli_options')
         cancel = self._cli_test_cancel = threading.Event()
         self.test_cli_btn.setEnabled(False)
         self.cli_status.setText(t("llm.cli_testing"))
@@ -975,8 +1058,8 @@ class LLMConfigDialog(QDialog):
         def run():
             try:
                 reply = local_ai_cli.generate(provider, "Reply with only OK. Use no tools.",
-                                              cancel.is_set, timeout=timeout, proxy=proxy)
-                message = t("llm.cli_verified" if reply.strip() else "llm.cli_failed", name=provider)
+                                              cancel.is_set, timeout=timeout, proxy=proxy, options=options)
+                message = t("llm.cli_verified" if reply.strip().casefold() == "ok" else "llm.cli_failed", name=provider)
             except Exception as exc:
                 message = str(exc)
             if not cancel.is_set():
@@ -1206,11 +1289,11 @@ class LLMConfigDialog(QDialog):
                                     ('model', self.model_edit)):
                     value = config.get(field)
                     edit.setText(value if isinstance(value, str) else '')
-                self.timeout_edit.setText(str(config.get('timeout', 30)))
+                self.timeout_edit.setText(str(local_ai_cli.cli_timeout(config) if cli else config.get('timeout', 30)))
                 self.max_tokens_edit.setText(str(config.get('max_tokens', 4096)))
                 self.temperature_edit.setText(str(config.get('temperature', 1.0)))
                 self.top_p_edit.setText(str(config.get('top_p', 1.0)))
-                self.proxy_edit.setText(config.get('proxy', ''))
+                self.proxy_edit.setText(self._profile_proxy(config) or '')
                 # 同步角色胶囊状态（chips 只连 clicked，setChecked 不会触发回调）
                 idx = self.configs.index(config)
                 self.default_chip.setChecked(idx == self.default_index)
@@ -1281,9 +1364,12 @@ class LLMConfigDialog(QDialog):
             config['model'] = self.model_edit.text()
             # 数值字段需要验证和转换
             try:
-                config['timeout'] = int(self.timeout_edit.text()) if self.timeout_edit.text() else 30
+                timeout_key = 'cli_timeout' if config.get('cli') else 'timeout'
+                value = int(self.timeout_edit.text() or (120 if config.get('cli') else 30))
+                if value > 0:
+                    config[timeout_key] = value
             except ValueError:
-                config['timeout'] = 30
+                pass  # Keep the last valid timeout while the field is being edited.
             try:
                 config['max_tokens'] = int(self.max_tokens_edit.text()) if self.max_tokens_edit.text() else 4096
             except ValueError:
@@ -1298,7 +1384,8 @@ class LLMConfigDialog(QDialog):
                 config['top_p'] = max(0.0, min(1.0, top_p))  # 限制范围 0-1
             except ValueError:
                 config['top_p'] = 1.0
-            config['proxy'] = self.proxy_edit.text()
+            if not self.window_scope:
+                config['proxy'] = self.proxy_edit.text()
 
     def _toggle_api_key_visibility(self):
         """切换 API Key 的显示/隐藏"""
@@ -1368,6 +1455,13 @@ class LLMConfigDialog(QDialog):
         config = self.DEFAULT_CONFIG.copy()
         if isinstance(raw.get('cli'), str) and raw['cli'] in local_ai_cli.PROVIDERS:
             config['cli'] = raw['cli']
+            if isinstance(raw.get('cli_timeout'), int) and raw['cli_timeout'] > 0:
+                config['cli_timeout'] = raw['cli_timeout']
+            options = raw.get('cli_options')
+            if isinstance(options, dict):
+                config['cli_options'] = {
+                    cli: {k: v for k, v in settings.items() if k in ('model', 'effort') and isinstance(v, str)}
+                    for cli, settings in options.items() if cli in local_ai_cli.PROVIDERS and isinstance(settings, dict)}
         # 名称
         name = str(raw.get('name', '')).strip()
         if name:
@@ -1459,6 +1553,15 @@ class LLMConfigDialog(QDialog):
 
     def accept(self):
         """重写 accept 方法，确保当前编辑在关闭前被保存"""
+        if self.window_proxy_changed:
+            try:
+                self.window_proxy = proxy_settings.proxy_url(self.window_proxy)
+            except ValueError as exc:
+                QMessageBox.warning(self, t("llm.window_proxy"), str(exc))
+                return
+            if not proxy_settings.remember(self.window_proxy):
+                QMessageBox.warning(self, t("llm.window_proxy"), t("llm.proxy_save_failed"))
+                return
         self._closing = True
         # 保存当前编辑
         self._on_field_changed()
@@ -1467,7 +1570,7 @@ class LLMConfigDialog(QDialog):
     @staticmethod
     def _saved_profile(config):
         if config.get('cli'):
-            return {k: config[k] for k in ('name', 'cli', 'for_git', 'for_completion', 'proxy', 'timeout') if k in config}
+            return {k: config[k] for k in ('name', 'cli', 'for_git', 'for_completion', 'proxy', 'timeout', 'cli_timeout', 'cli_options') if k in config}
         return {k: v for k, v in config.items() if k != '_id'}
 
     def get_configs(self) -> list:

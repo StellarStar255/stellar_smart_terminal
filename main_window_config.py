@@ -6,6 +6,7 @@ _navigator_dock_mode / _global_window_navigator 的读写走延迟引用
 host_class(self)（见下方 import 注释），落在真正的 MainWindow 类上。
 """
 import app_config
+import proxy_settings
 import os
 import shutil
 import sys
@@ -87,6 +88,7 @@ class ConfigMixin:
     def _load_config(self):
         """加载配置（预设命令等）：先重置为默认值，再按文件覆盖"""
         self._init_config_state()
+        self._legacy_git_proxy = None
         # 迁移旧配置文件（从用户目录迁移到程序目录）
         old_config = Path.home() / ".smart_terminal_config.json"
         if not self.CONFIG_FILE.exists() and old_config.exists():
@@ -94,6 +96,7 @@ class ConfigMixin:
         try:
             config = app_config.read_config()
             if config:
+                self._legacy_git_proxy = proxy_settings.saved_url(config.get('git_proxy')) or None
                 self.presets = config.get('presets', [])
                 self.last_preset_index = config.get('last_preset_index', 0)
                 self.image_prefix_enabled = config.get('image_prefix_enabled', False)
@@ -384,6 +387,7 @@ class ConfigMixin:
                 self._build_config_for_save, description='main-window')
             if ok:
                 self._presets_modified = False
+                self._llm_configs_modified = False
             if not ok:
                 # 写失败不再无声丢失（磁盘满/权限/文件损坏），状态栏提示
                 try:
@@ -573,6 +577,37 @@ class ConfigMixin:
             QMessageBox.Icon.Information, t("settings.import_title"),
             t("settings.import_done", count=n))
 
+    def _set_window_proxy(self, value):
+        self._window_proxy = value
+        panel = getattr(self, 'git_panel', None)
+        if panel is not None:
+            panel.git_manager.set_proxy(value)
+        self._checkpoint_workspace()
+
+    def _on_proxy_replaced(self, old, new):
+        if self._legacy_git_proxy == old:
+            self._legacy_git_proxy = new or None
+        for cfg in self.llm_configs:
+            if proxy_settings.saved_url(cfg.get('proxy')) == old:
+                cfg['proxy'] = new
+        if self._window_proxy == old:
+            self._set_window_proxy(new)
+        elif self._window_proxy is None:
+            panel = getattr(self, 'git_panel', None)
+            if panel is not None and panel.git_manager.get_proxy() == old:
+                panel.git_manager.set_proxy(new)
+
+    def _model_for_window(self, profile):
+        cfg = profile.copy()
+        selected = getattr(self, '_window_proxy', None)
+        if selected is not None:
+            cfg['proxy'] = selected
+            if not selected:
+                cfg['_direct_proxy'] = True
+        elif not cfg.get('proxy') and getattr(self, '_legacy_git_proxy', None):
+            cfg['proxy'] = self._legacy_git_proxy
+        return cfg
+
     def get_llm_config(self, name: str = None) -> dict:
         """获取指定名称的 LLM 配置，若不指定则返回默认配置
 
@@ -588,13 +623,13 @@ class ConfigMixin:
         if name is None:
             # 返回默认配置
             if 0 <= self.default_llm_config < len(self.llm_configs):
-                return self.llm_configs[self.default_llm_config].copy()
-            return self.llm_configs[0].copy() if self.llm_configs else None
+                return self._model_for_window(self.llm_configs[self.default_llm_config])
+            return self._model_for_window(self.llm_configs[0]) if self.llm_configs else None
 
         # 按名称查找
         for config in self.llm_configs:
             if config.get('name') == name:
-                return config.copy()
+                return self._model_for_window(config)
         return None
 
     def get_completion_llm_config(self) -> dict:
@@ -606,10 +641,10 @@ class ConfigMixin:
         if self.llm_configs:
             for config in self.llm_configs:
                 if config.get('for_completion'):
-                    return config.copy()
+                    return self._model_for_window(config)
             for config in self.llm_configs:
                 if (config.get('name') or '').strip().lower() in self._COMPLETION_CONFIG_NAMES:
-                    return config.copy()
+                    return self._model_for_window(config)
         return self.get_llm_config()
 
     def get_git_llm_config(self) -> dict:
@@ -618,7 +653,7 @@ class ConfigMixin:
         if self.llm_configs:
             for config in self.llm_configs:
                 if config.get('for_git'):
-                    return config.copy()
+                    return self._model_for_window(config)
         return self.get_llm_config()
 
     def get_all_llm_configs(self) -> list:

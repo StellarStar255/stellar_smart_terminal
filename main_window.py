@@ -80,6 +80,7 @@ from i18n import get_language, set_language, t
 from utils import (get_config_path, list_notify_sounds, play_notify_sound,
                    rect_visible_on_any_screen)
 import app_config
+import proxy_settings
 from app_logging import get_logger
 
 logger = get_logger(__name__)
@@ -410,6 +411,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._stats_dirty = False
 
         # 加载配置（包括预设）
+        self._window_proxy = None  # None preserves legacy per-profile defaults.
+        proxy_settings.events().replaced.connect(self._on_proxy_replaced)
         self._load_config()
         if MainWindow._navigator_dock_mode == 'embed':
             # 字号修改延迟落盘，新窗口应沿用已同步到现有窗口的值。
@@ -4770,6 +4773,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 logger.debug("_collect_windows_snapshot: suppressed exception", exc_info=True)
             entries.append({
                 'window_id': w._workspace_id,
+                'window_proxy': w._window_proxy,
                 'gui_font_size': w._gui_font_size,
                 'output_marker_enabled': w.window_output_marker_enabled,
                 'show_recent_local_commands': w._show_recent_local_commands,
@@ -4932,6 +4936,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._gui_font_size = size
             self._select_combo_value(self.gui_font_spin, size)
             self._apply_gui_font()
+        if isinstance(entry.get('window_proxy'), str):
+            self._set_window_proxy(proxy_settings.saved_url(entry['window_proxy']))
         window_id = entry.get('window_id')
         if isinstance(window_id, str) and window_id:
             self._workspace_id = window_id
@@ -5205,16 +5211,24 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _show_llm_config(self, *, selected_config=None):
         """显示 LLM API 配置对话框"""
-        dialog = LLMConfigDialog(self.llm_configs, self.default_llm_config, self, theme=self.THEMES.get(self.current_theme, self.THEMES["午夜黑"]))
-        if selected_config in self.llm_configs:
-            dialog.config_list.setCurrentRow(self.llm_configs.index(selected_config))
+        dialog = LLMConfigDialog(self.llm_configs, self.default_llm_config, self,
+                                 theme=self.THEMES.get(self.current_theme, self.THEMES["午夜黑"]),
+                                 window_scope=True, window_proxy=self._window_proxy,
+                                 legacy_proxy=self._legacy_git_proxy)
+        if selected_config is not None:
+            current = next((i for i, cfg in enumerate(self.llm_configs) if cfg.get('for_git')),
+                           self.default_llm_config)
+            dialog.config_list.setCurrentRow(current if 0 <= current < len(self.llm_configs) else 0)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.llm_configs = dialog.get_configs()
-            self.default_llm_config = dialog.get_default_index()
-            # 标记本窗口改过 LLM 配置 → _save_config 才会用本窗口的内存值落盘，
-            # 否则默认从磁盘取最新值，避免覆盖其它窗口的改动。
-            self._llm_configs_modified = True
-            self._save_config()
+            if dialog.window_proxy_changed:
+                self._set_window_proxy(dialog.window_proxy)
+            configs = dialog.get_configs()
+            default_index = dialog.get_default_index()
+            if configs != self.llm_configs or default_index != self.default_llm_config:
+                self.llm_configs = configs
+                self.default_llm_config = default_index
+                self._llm_configs_modified = True
+                self._save_config()
             self.statusbar.showMessage(t("status.llm_config_saved"), 3000)
 
 

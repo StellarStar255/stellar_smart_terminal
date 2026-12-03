@@ -49,6 +49,7 @@ addopts = "-p no:pytest-qt"
 py-modules = [
     "ai_completion",
     "local_ai_cli",
+    "proxy_settings",
     "app",
     "app_config",
     "app_logging",

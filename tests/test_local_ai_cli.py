@@ -36,6 +36,10 @@ if provider == 'agy':
     message = json.loads(prompt)
     assert message['event'] == 'user'
     prompt = message['message']['content']
+if 'CHECK_PROXY' in prompt:
+    expected = 'http://127.0.0.1:10808'
+    for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+        assert os.environ[name] == expected
 if 'WAIT_FOR_CANCEL' in prompt:
     time.sleep(30)
 if 'FAIL_LOGIN' in prompt:
@@ -76,6 +80,72 @@ def test_git_and_completion_use_cli_without_api_fields(app, fake_cli, provider):
     completion.done.connect(lambda gen, text: replies.append((gen, text)))
     completion.run()
     assert replies[-1] == (4, ' + value')
+
+
+@pytest.mark.parametrize('provider', local_ai_cli.PROVIDERS)
+def test_cli_model_and_effort_are_optional_and_scoped(provider):
+    assert local_ai_cli.model_args(provider, None) == []
+    options = {provider: {'model': 'sample-model', 'effort': 'high'}}
+    args = local_ai_cli.model_args(provider, options)
+    assert args[:2] == ['--model', 'sample-model']
+    assert args[2:] == (['-c', 'model_reasoning_effort="high"'] if provider == 'codex'
+                        else ['--effort', 'high'])
+    with pytest.raises(ValueError):
+        local_ai_cli.model_args(provider, {provider: {'model': 'bad & value'}})
+
+
+@pytest.mark.parametrize(('value', 'expected'), [
+    ('', ''), (' 7897 ', 'http://127.0.0.1:7897'), ('10808', 'http://127.0.0.1:10808'),
+    ('localhost:8080', 'http://localhost:8080'),
+    ('socks5://[::1]:10808', 'socks5://[::1]:10808')])
+def test_proxy_url(value, expected):
+    assert local_ai_cli.proxy_url(value) == expected
+
+
+def test_eligibility_network_failure_is_distinct_from_region_restriction():
+    from i18n import t
+    assert str(local_ai_cli._cli_failure('agy', b'Eligibility check failed: Post: EOF')) == t('llm.cli_network', name='agy')
+    assert str(local_ai_cli._cli_failure('agy', b'not currently available in your location')) == t('llm.cli_region', name='agy')
+
+
+@pytest.mark.parametrize('port', ['0', '65536', 'localhost:bad'])
+def test_invalid_proxy_port_is_rejected(port):
+    with pytest.raises(ValueError):
+        local_ai_cli.proxy_url(port)
+
+
+@pytest.mark.parametrize('provider', local_ai_cli.PROVIDERS)
+def test_cli_proxy_port_overrides_inherited_proxy(fake_cli, monkeypatch, provider):
+    monkeypatch.setenv('https_proxy', 'http://localhost:8888')
+    assert local_ai_cli.generate(provider, 'CHECK_PROXY', lambda: False, proxy='10808')
+    assert os.environ['https_proxy'] == 'http://localhost:8888'
+
+
+def test_cli_settings_round_trip_and_timeout(app):
+    profile = {'name': 'Catalog', 'cli': 'codex', 'timeout': 30}
+    dialog = LLMConfigDialog([profile])
+    try:
+        dialog.cli_model.setText('sample-model')
+        dialog.cli_effort.setCurrentIndex(dialog.cli_effort.findData('medium'))
+        dialog._cli_options_changed()
+        assert dialog.timeout_edit.text() == '120'
+        dialog.timeout_edit.setText('55')
+        for cli in ('agy', 'codex'):
+            dialog.source_combo.setCurrentIndex(dialog.source_combo.findData(cli))
+            if cli == 'agy':
+                assert dialog.cli_model.text() == ''
+                assert dialog.cli_effort.currentData() == ''
+        assert dialog.cli_model.text() == 'sample-model'
+        assert dialog.cli_effort.currentData() == 'medium'
+        saved = dialog.get_configs()[0]
+        imported = dialog._sanitize_config(dialog._saved_profile(saved))
+        assert imported['cli_options'] == saved['cli_options']
+        assert local_ai_cli.cli_timeout(imported) == 55
+        assert local_ai_cli.cli_timeout({'timeout': 65}) == 65
+        assert local_ai_cli.cli_timeout({'cli_timeout': 30}) == 30
+        assert saved['timeout'] == 30
+    finally:
+        dialog.deleteLater()
 
 
 def test_cancel_timeout_and_authentication_error(fake_cli):

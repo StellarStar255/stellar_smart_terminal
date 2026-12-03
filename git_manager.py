@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import signal
+import proxy_settings
 import subprocess
 import sys
 import threading
@@ -205,7 +206,7 @@ class GitManager(QObject):
         # 应用级 git 代理：通过 HTTPS_PROXY / HTTP_PROXY / ALL_PROXY 注入子进程
         # 环境，覆盖 push/pull/fetch/clone/ls-remote 等所有走 HTTPS 的 git 操作。
         # 注意：对 SSH 协议的远端（git@host:repo.git）不生效；那种需要 ~/.ssh/config 配置。
-        self._proxy: str = ''
+        self._proxy = None
         self._git_missing_reported = False  # git 缺失只提示一次
 
     def set_proxy(self, url: str):
@@ -214,10 +215,10 @@ class GitManager(QObject):
         Args:
             url: 形如 'http://127.0.0.1:7897'，传空字符串表示不使用代理。
         """
-        self._proxy = (url or '').strip()
+        self._proxy = url.strip() if url is not None else None
 
     def get_proxy(self) -> str:
-        return self._proxy
+        return self._proxy or ''
 
     def set_repository(self, path: str) -> bool:
         """设置仓库路径
@@ -398,14 +399,7 @@ class GitManager(QObject):
             env['GIT_SSH_COMMAND'] = 'ssh -oBatchMode=yes'
         if stdin is None:
             stdin = subprocess.DEVNULL
-        if self._proxy:
-            env['HTTPS_PROXY'] = self._proxy
-            env['HTTP_PROXY'] = self._proxy
-            env['ALL_PROXY'] = self._proxy
-            # 小写变体：部分库（如 libcurl）也会读
-            env['https_proxy'] = self._proxy
-            env['http_proxy'] = self._proxy
-            env['all_proxy'] = self._proxy
+        proxy_settings.apply_env(env, self._proxy)
         proc = subprocess.Popen(
             # core.quotepath=false：默认 true 时非 ASCII 文件名（中文等）在
             # status/diff/log 输出里会变成 "\345\256\211..." 八进制转义，

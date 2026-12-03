@@ -21,6 +21,7 @@ from PyQt6.QtGui import (
     QFontMetrics, QPainter, QPen, QAction, QIcon, QPixmap, QPainterPath
 )
 
+import proxy_settings
 import local_ai_cli
 from transfer_progress import ElidedLabel
 
@@ -738,8 +739,8 @@ class _CommitMessageWorker(QThread):
         provider = cfg.get('cli')
         if provider:
             answer = local_ai_cli.generate(provider, system + "\n\n" + user,
-                                           self.isInterruptionRequested, timeout=cfg.get('timeout') or 90,
-                                           proxy=cfg.get('proxy'))
+                                           self.isInterruptionRequested, timeout=local_ai_cli.cli_timeout(cfg),
+                                           proxy=proxy_settings.request_proxy(cfg), options=cfg.get('cli_options'))
             cleaned = self._clean(answer)
             if cleaned:
                 self.succeeded.emit(cleaned)
@@ -777,10 +778,7 @@ class _CommitMessageWorker(QThread):
             payload['max_tokens'] = min(mt, 1024)  # 提交信息不需要太长
         self._configure_minimax_request(host, payload, mt)
 
-        proxies = None
-        proxy = (cfg.get('proxy') or '').strip()
-        if proxy:
-            proxies = {'http': proxy, 'https': proxy}
+        proxies = proxy_settings.http_proxies(cfg)
 
         timeout = cfg.get('timeout') or 30
 
@@ -2698,6 +2696,7 @@ class GitPanel(QWidget):
     """Git 管理面板"""
 
     # 用户拖拽分隔条改变提交区高度时发出（主窗口据此持久化）
+    proxy_chosen = pyqtSignal(str)
     commit_height_changed = pyqtSignal(int)
     # 用户拖拽分隔条改变 body 各栏高度时发出完整 sizes（主窗口据此持久化）
     body_sizes_changed = pyqtSignal(list)
@@ -3315,93 +3314,22 @@ class GitPanel(QWidget):
 
     # ---------- Git 设置（代理等） ----------
 
-    def _load_config(self) -> dict:
-        return app_config.read_config()
-
-    def _save_config(self, patch: dict):
-        """把 patch 合并写回主配置文件（app_config 单点：锁 + 原子写 + 失败日志）。"""
-        app_config.update_config(patch, description='git-panel')
-
     def _apply_persisted_git_proxy(self):
-        """启动时从配置文件读取 git_proxy 并应用到 GitManager。
+        legacy = app_config.read_config().get('git_proxy')
+        self._git_manager.set_proxy(proxy_settings.saved_url(legacy) or None)
 
-        历史列表保存在 git_proxies（list[str]），当前激活的在 git_proxy（str）。
-        - 启动时把历史 / 激活值统一归一化（旧版可能存了不带 http:// 的裸地址）。
-        - 若当前激活不在历史里，自动补进历史。
-        """
-        cfg = self._load_config()
-        active = self._normalize_proxy(cfg.get('git_proxy') or '')
-        history_raw = cfg.get('git_proxies') or []
-        history = self._sanitize_proxy_history(
-            [self._normalize_proxy(x) for x in history_raw]
-        )
-        patch = {}
-        if active and active not in history:
-            history.append(active)
-        # 仅在归一化后真正变化时写回，避免无谓的文件写
-        if active != (cfg.get('git_proxy') or '').strip():
-            patch['git_proxy'] = active
-        if history != history_raw:
-            patch['git_proxies'] = history
-        if patch:
-            self._save_config(patch)
-        self._git_manager.set_proxy(active)
+    def _get_proxy_history(self):
+        return proxy_settings.history()
 
-    @staticmethod
-    def _sanitize_proxy_history(items) -> list:
-        """去重 + 去空白 + 保持原顺序。"""
-        if not isinstance(items, list):
-            return []
-        out = []
-        seen = set()
-        for x in items:
-            s = str(x or '').strip()
-            if s and s not in seen:
-                out.append(s)
-                seen.add(s)
-        return out
-
-    def _get_proxy_history(self) -> list:
-        return self._sanitize_proxy_history(self._load_config().get('git_proxies') or [])
-
-    @staticmethod
-    def _normalize_proxy(url: str) -> str:
-        """补全 proxy URL：缺 scheme 时自动加 http://。
-
-        - 'http://127.0.0.1:7897'      → 不变
-        - '127.0.0.1:7897'             → 'http://127.0.0.1:7897'
-        - 'socks5://127.0.0.1:1080'    → 不变（其它 scheme 不动）
-        - 空串                          → 空串
-
-        中文输入法很容易打出全角字符（如 'http://127.0.0.1：7897' 里的全角
-        冒号 U+FF1A），git/curl 会报 "URL using bad/illegal format" 导致
-        push/pull 全部失败，这里统一折算成半角。启动时 _apply_persisted_git_proxy
-        会用归一化结果回写配置，历史上存坏的值也能自愈。
-        """
-        url = (url or '').strip()
-        if not url:
-            return ''
-        # 全角 ASCII 区（U+FF01–U+FF5E）→ 半角；全角空格 → 普通空格
-        url = url.translate(
-            {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)} | {0x3000: 0x20}
-        ).strip()
-        if not url:
-            return ''
-        if '://' in url:
-            return url
-        return 'http://' + url
-
-    def _apply_proxy_choice(self, url: str):
-        """切换激活代理：写 GitManager + 持久化（输入会被归一化）。"""
-        url = self._normalize_proxy(url)
-        self._git_manager.set_proxy(url)
-        patch = {'git_proxy': url}
-        if url:
-            history = self._get_proxy_history()
-            if url not in history:
-                history.append(url)
-                patch['git_proxies'] = history
-        self._save_config(patch)
+    def _apply_proxy_choice(self, url):
+        try:
+            url = proxy_settings.proxy_url(url)
+        except ValueError as exc:
+            QMessageBox.warning(self, t("git.error_title"), str(exc))
+            return
+        if proxy_settings.remember(url):
+            self._git_manager.set_proxy(url)
+            self.proxy_chosen.emit(url)
 
     def _on_settings_clicked(self):
         """齿轮按钮 → 弹出快速切换菜单。"""
@@ -3512,25 +3440,14 @@ class GitPanel(QWidget):
         btns.addWidget(close_btn)
         v.addLayout(btns)
 
-        def _persist_from_list(old_url: str = '', new_url: str = ''):
-            """从列表当前内容回写配置；如果 old→new 是当前激活的修改，同步激活值。"""
-            history = [list_widget.item(i).text() for i in range(list_widget.count())]
-            patch = {'git_proxies': history}
-            active = self._git_manager.get_proxy()
-            if old_url and old_url == active:
-                # 当前激活被改名/删除
-                self._git_manager.set_proxy(new_url)
-                patch['git_proxy'] = new_url
-            self._save_config(patch)
-
         def do_remove():
             item = list_widget.currentItem()
             if not item:
                 return
             url = item.text()
             row = list_widget.row(item)
-            list_widget.takeItem(row)
-            _persist_from_list(old_url=url, new_url='')
+            if proxy_settings.replace(url, ''):
+                list_widget.takeItem(row)
 
         def do_edit():
             item = list_widget.currentItem()
@@ -3546,8 +3463,12 @@ class GitPanel(QWidget):
             )
             if not ok:
                 return
-            new = self._normalize_proxy(text)
-            if not new or new == old:
+            try:
+                new = proxy_settings.proxy_url(text)
+            except ValueError as exc:
+                QMessageBox.warning(dlg, t("git.error_title"), str(exc))
+                return
+            if not new or new == old or not proxy_settings.replace(old, new):
                 return
             # 去重：若新值已存在于其他行，删除原行并选中已存在那行
             for i in range(list_widget.count()):
@@ -3556,10 +3477,8 @@ class GitPanel(QWidget):
                     list_widget.takeItem(item_row)
                     # takeItem 后 item 已移除，须用移除前缓存的行号判断
                     list_widget.setCurrentRow(i if i < item_row else i - 1)
-                    _persist_from_list(old_url=old, new_url=new)
                     return
             item.setText(new)
-            _persist_from_list(old_url=old, new_url=new)
 
         edit_btn.clicked.connect(do_edit)
         remove_btn.clicked.connect(do_remove)

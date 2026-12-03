@@ -14,6 +14,7 @@ import re
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QTextCursor
 
+import proxy_settings
 import local_ai_cli
 from app_logging import get_logger
 
@@ -77,7 +78,7 @@ class CompletionWorker(QThread):
                           "characters to insert, preserving indentation. Use no tools or Markdown fences.\n\n"
                           f"{self._prefix}{_CURSOR_MARKER}{self._suffix}")
                 answer = local_ai_cli.generate(cfg['cli'], prompt, lambda: self._cancelled,
-                                               timeout=cfg.get('timeout') or 45, proxy=cfg.get('proxy'))
+                                               timeout=local_ai_cli.cli_timeout(cfg), proxy=proxy_settings.request_proxy(cfg), options=cfg.get('cli_options'))
                 if not self._cancelled:
                     self.done.emit(self._gen, answer)
                 return
@@ -164,8 +165,7 @@ class CompletionWorker(QThread):
                 else:
                     payload['max_tokens'] = min(mt, 120) if mt > 0 else 120
 
-            proxy = (cfg.get('proxy') or '').strip()
-            proxies = {'http': proxy, 'https': proxy} if proxy else None
+            proxies = proxy_settings.http_proxies(cfg)
             timeout = cfg.get('timeout') or 30
             # (连接, 读取) 分开设超时：cancel() 只能关已建立的 Response，
             # 连接建立阶段无法打断，若用单一超时最长会白等 30s

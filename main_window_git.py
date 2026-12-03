@@ -85,6 +85,9 @@ class GitPanelMixin:
         # 完成的初始化（头部工具按钮的图标等）要在这里补一遍
         panel.apply_theme(current_theme)
         self.git_panel = panel
+        panel.proxy_chosen.connect(self._set_window_proxy)
+        if self._window_proxy is not None:
+            panel.git_manager.set_proxy(self._window_proxy)
         self.git_panel_container.layout().addWidget(panel)
         if self._gui_font_size > 0:
             self._scale_gui_font_sizes(self._gui_font_size, root=panel)
