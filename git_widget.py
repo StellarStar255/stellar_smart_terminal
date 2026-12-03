@@ -1635,8 +1635,8 @@ class GitDiffView(QWidget):
         # 的 C++ 对象抛 RuntimeError（PyQt 默认 excepthook 下直接 qFatal）。
         def work():
             if not gm.apply_patch(patch, cached=True, reverse=staged):
-                return (None, path, staged)
-            return (gm.get_diff(path, staged), path, staged)
+                return (None, gm, path, staged)
+            return (gm.get_diff(path, staged), gm, path, staged)
 
         self._hunk_busy = True
         # 不设 parent：视图先于线程销毁时 QThread 不能被连带删除（会 abort）
@@ -1644,7 +1644,10 @@ class GitDiffView(QWidget):
         worker.done.connect(self._on_hunk_done)
         self._hunk_workers.add(worker)
         worker.finished.connect(self._on_hunk_worker_finished)
-        worker.finished.connect(worker.deleteLater)
+        if isinstance(gm, GitManager) and isinstance(gm.parent(), GitPanel):
+            gm.parent()._register_worker(worker)
+        else:
+            worker.finished.connect(worker.deleteLater)
         worker.start()
 
     def _on_hunk_worker_finished(self):
@@ -1654,9 +1657,9 @@ class GitDiffView(QWidget):
         self._hunk_busy = False
         if not isinstance(result, tuple):
             return   # work() 抛了异常（已记日志）
-        new_diff, path, staged = result
+        new_diff, manager, path, staged = result
         # 期间用户已切到别的文件/视图：结果作废
-        if new_diff is None or path != self._ctx_path or staged != self._ctx_staged:
+        if new_diff is None or manager is not self._gm or path != self._ctx_path or staged != self._ctx_staged:
             return
         self.set_diff(self.title_label.text(), new_diff)
 
@@ -2696,6 +2699,8 @@ class GitPanel(QWidget):
     """Git 管理面板"""
 
     # 用户拖拽分隔条改变提交区高度时发出（主窗口据此持久化）
+    background_notice = pyqtSignal(str, str)
+    workers_idle = pyqtSignal()
     proxy_chosen = pyqtSignal(str)
     commit_height_changed = pyqtSignal(int)
     # 用户拖拽分隔条改变 body 各栏高度时发出完整 sizes（主窗口据此持久化）
@@ -2734,6 +2739,8 @@ class GitPanel(QWidget):
         self._status_stale = False      # 隐藏期间跳过了刷新 → 重新可见时补一次
         self._last_error_message = None  # 上次弹过的错误文案，去重连珠弹窗（如目录被删后每次轮询都报同一错）
 
+        self._shutting_down = False
+        self._background = False
         self._setup_ui()
         self._connect_signals()
 
@@ -2838,7 +2845,8 @@ class GitPanel(QWidget):
         layout.addWidget(self.body_scroll, 1)
 
         # 无仓库提示
-        self.no_repo_label = QLabel(t("git.no_repo"))
+        self._no_repo_key = "git.no_repo"
+        self.no_repo_label = QLabel(t(self._no_repo_key))
         self.no_repo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.no_repo_label.setStyleSheet(f"""
             QLabel {{
@@ -2976,14 +2984,20 @@ class GitPanel(QWidget):
         self.commit_widget.pull_requested.connect(self._on_pull)
         self.commit_widget.generate_requested.connect(self._on_generate_message)
 
-    def set_repository(self, path: str):
+    def set_background(self, background):
+        self._background = background
+        if background:
+            self._finish_message_generation(self._message_generation)
+
+    def set_repository(self, path: str, *, exact=False, has_choices=False):
         """设置仓库路径"""
         prev_repo = self._git_manager._repo_path
-        is_repo = self._git_manager.set_repository(path)
+        is_repo = self._git_manager.set_repository(path, exact=exact)
         if self._git_manager._repo_path != prev_repo:
             self._head_ref = ('unknown', '')   # 换仓库：旧 HEAD 缓存作废，等刷新
             self._finish_message_generation(self._message_generation)
 
+        self.body_scroll.setVisible(is_repo)
         if is_repo:
             self.no_repo_label.hide()
             self.header.show()
@@ -3003,6 +3017,8 @@ class GitPanel(QWidget):
             # 后台抓一次远程，刷新"可 pull 条数"
             self._fetch_async()
         else:
+            self._no_repo_key = "git.select_repository" if has_choices else "git.no_repo"
+            self.no_repo_label.setText(t(self._no_repo_key))
             self.no_repo_label.show()
             self.header.hide()
             self.merge_banner.hide()
@@ -3068,7 +3084,7 @@ class GitPanel(QWidget):
 
         合并策略：已有刷新在跑时只置 pending，跑完再补一次，避免叠 worker。
         """
-        if self._git_manager._repo_path is None:
+        if self._background or self._shutting_down or self._git_manager._repo_path is None:
             return
         if self._refresh_running:
             self._refresh_pending = True
@@ -3128,10 +3144,10 @@ class GitPanel(QWidget):
         - 数据收集在 _StatusWorker 线程，避免 Windows 上 30-100ms/个的
           子进程 spawn 把 UI 线程卡出每 5 秒一顿的节奏。
         """
-        if not self.isVisible():
+        if self._shutting_down or not self.isVisible():
             self._status_stale = True
             return
-        if self._status_refresh_running:
+        if self._status_refresh_running or not self._git_manager._repo_path:
             return
         self._status_refresh_running = True
         worker = _StatusWorker(self._git_manager, self)
@@ -3288,6 +3304,10 @@ class GitPanel(QWidget):
         ok, output = result if isinstance(result, tuple) else (False, '')
         if ok:
             self._refresh_all_async()
+            return
+
+        if self._background:
+            self.background_notice.emit(self._git_manager._repo_path, t('git.delete_branch_failed_msg', error=output))
             return
 
         # 未合并 → 询问是否强制删除
@@ -3546,6 +3566,9 @@ class GitPanel(QWidget):
         if not success:
             return  # 失败信息已由 error_occurred 弹出
         if 'no local changes' in (output or '').lower():
+            if self._background:
+                self.background_notice.emit(self._git_manager._repo_path, t('git.stash_nothing_msg'))
+                return
             QMessageBox.information(
                 self,
                 t("git.stash_nothing_title"),
@@ -3593,8 +3616,13 @@ class GitPanel(QWidget):
     def _register_worker(self, worker):
         """登记后台线程：跑完自动从集合移除并 deleteLater；关闭时统一等待。"""
         self._active_workers.add(worker)
-        worker.finished.connect(lambda w=worker: self._active_workers.discard(w))
+        worker.finished.connect(self._worker_finished)
         worker.finished.connect(worker.deleteLater)
+
+    def _worker_finished(self):
+        self._active_workers.discard(self.sender())
+        if not self._active_workers:
+            self.workers_idle.emit()
 
     # shutdown() 给每个后台线程的等待上限（测试里会调短）
     _SHUTDOWN_WAIT_MS = 3000
@@ -3606,8 +3634,10 @@ class GitPanel(QWidget):
         worker 一直阻塞在 subprocess.communicate()，QThread.terminate() 对
         阻塞在 C 库里的 Python 线程不可靠，会导致整个程序无法退出。
         """
+        self._shutting_down = True
         self._finish_message_generation(self._message_generation)
         try:
+            self._git_manager._stop_watching()
             self._fetch_timer.stop()
         except RuntimeError:  # Qt 对象已销毁（窗口/面板已关）
             pass
@@ -3964,6 +3994,9 @@ class GitPanel(QWidget):
         if message == self._last_error_message:
             return
         self._last_error_message = message
+        if self._background:
+            self.background_notice.emit(self._git_manager._repo_path, message)
+            return
         QMessageBox.warning(self, t("git.error_title"), message)
 
     def _on_status_ok(self):
@@ -3997,7 +4030,7 @@ class GitPanel(QWidget):
         self.changes_widget.apply_language()
         self.graph_widget.apply_language()
         self.commit_widget.apply_language()
-        self.no_repo_label.setText(t("git.no_repo"))
+        self.no_repo_label.setText(t(self._no_repo_key))
         # 提示条标签文本由下一次状态刷新按当前语言重算，这里只更新按钮
         self.abort_merge_btn.setText(t("git.merge_abort_btn"))
 

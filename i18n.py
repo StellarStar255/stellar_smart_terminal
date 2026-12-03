@@ -653,6 +653,8 @@ TRANSLATIONS = {
     "git.commit_placeholder": {"zh": "提交信息...", "en": "Commit message...", "fr": "Message de commit…"},
     "git.pull_tooltip": {"zh": "从远程拉取更新", "en": "Pull from remote", "fr": "Récupérer depuis le dépôt distant"},
     "git.push_tooltip": {"zh": "推送到远程仓库", "en": "Push to remote", "fr": "Envoyer vers le dépôt distant"},
+    "git.select_repository": {"zh": "选择仓库", "en": "Select a repository", "fr": "Sélectionner un dépôt"},
+    "git.open_repository": {"zh": "在 Git 面板中打开此仓库", "en": "Open Repository in Git Panel", "fr": "Ouvrir le dépôt dans le panneau Git"},
     "git.no_repo": {"zh": "当前目录不是 Git 仓库", "en": "Current directory is not a Git repository", "fr": "Le dossier actuel n’est pas un dépôt Git"},
     "git.confirm_discard_title": {"zh": "确认放弃更改", "en": "Confirm Discard Changes", "fr": "Confirmer l’abandon des modifications"},
     "git.confirm_discard_msg": {"zh": "确定要放弃对 '{path}' 的更改吗？\n此操作不可撤销。", "en": "Discard changes to '{path}'?\nThis cannot be undone.", "fr": "Abandonner les modifications de « {path} » ?\nCette action est irréversible."},

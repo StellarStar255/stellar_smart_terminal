@@ -73,6 +73,7 @@ py-modules = [
     "forward_diagnostics",
     "git_manager",
     "git_widget",
+    "git_repository_picker",
     "history_dialog",
     "i18n",
     "i18n_es",

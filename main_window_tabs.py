@@ -2068,7 +2068,7 @@ class TabSplitMixin:
             if hasattr(self, 'explorer_panel') and self.explorer_panel_visible:
                 self.explorer_panel.set_root_path(tab_cwd)
             if hasattr(self, 'git_panel') and self.git_panel_visible:
-                self.git_panel.set_repository(tab_cwd)
+                self._git_picker.set_workspace(tab_cwd)
             # 本地命令是「目录级」的：tab 切到不同目录时必须重载，否则 local_presets
             # 仍是上一个目录的内容，而保存路径已指向当前目录 → 跨文件夹串写/覆盖。
             # （local_presets 始终是「磁盘加载」或「刚保存」的状态，无未落盘的内存修改，

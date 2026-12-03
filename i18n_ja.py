@@ -641,6 +641,8 @@ TRANSLATIONS = {
     "git.commit_placeholder": "コミットメッセージ…",
     "git.pull_tooltip": "リモートからプル",
     "git.push_tooltip": "リモートにプッシュ",
+    "git.select_repository": "リポジトリを選択",
+    "git.open_repository": "Git パネルでこのリポジトリを開く",
     "git.no_repo": "現在のディレクトリはGitリポジトリではありません",
     "git.confirm_discard_title": "変更の破棄を確認",
     "git.confirm_discard_msg": "「{path}」の変更を破棄しますか？\nこの操作は取り消せません。",

@@ -259,6 +259,7 @@ class ExplorerPanelMixin:
         panel.file_preview_requested.connect(lambda path, line: self._open_file_in_editor(path, line, preview=True))
         panel.favorites_changed.connect(self._on_explorer_favorites_changed)
         # 主页按钮 → 回到本窗口的工作目录（顶部 Directory 里的路径）
+        panel.open_git_repository.connect(self._open_git_repository)
         panel.home_requested.connect(self._explorer_go_home)
         # 资源管理器的保存信号 → 活动窗格
         panel.save_file_requested.connect(self.editor_area.save_active)

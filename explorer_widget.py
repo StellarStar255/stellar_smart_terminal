@@ -646,6 +646,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
     favorites_changed = pyqtSignal()  # 快捷方式（收藏）增删后通知外部刷新 ★ 菜单
     # 「主页」按钮：回到窗口当前工作目录（顶部 Directory 里的项目路径）。
     # 面板自己不知道那是哪，由宿主窗口接这个信号
+    open_git_repository = pyqtSignal(str)
     home_requested = pyqtSignal()
     # 文件树里原地改名后：(旧完整路径, 新完整路径)。编辑器等外部订阅者据此
     # 把打开的文件跟着改过去，否则会继续按旧路径自动保存产生两份文件
@@ -2256,10 +2257,16 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 lambda checked=False, p=path: self._toggle_favorite(p, add=True))
         return act
 
+    def _add_git_repository_action(self, menu, path):
+        from git_manager import worktree_git_dir
+        if worktree_git_dir(path):
+            menu.addAction(t("git.open_repository"), lambda: self.open_git_repository.emit(path))
+
     def _build_path_context_menu(self, path: str) -> QMenu:
         """面包屑某一段（或当前目录）的右键菜单：收藏 + 复制路径。"""
         menu = QMenu(self)
         menu.setStyleSheet(self._menu_qss())
+        self._add_git_repository_action(menu, path)
         self._add_favorite_action(menu, path)
         menu.addSeparator()
         copy_action = menu.addAction(t("explorer.copy_path"))
@@ -2285,6 +2292,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if index.isValid():
             file_path = self._proxy.filePath(index)
             is_dir = os.path.isdir(file_path)
+
+            if is_dir:
+                self._add_git_repository_action(menu, file_path)
 
             # 打开（编辑）
             if not is_dir:
@@ -2394,6 +2404,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             cursor_action.triggered.connect(lambda: self._open_in_editor(file_path, 'cursor'))
         else:
             # 点击空白区域
+            self._add_git_repository_action(menu, self._current_path)
             new_file_action = menu.addAction(t("explorer.new_file"))
             new_file_action.triggered.connect(lambda: self._new_file(self._current_path))
 

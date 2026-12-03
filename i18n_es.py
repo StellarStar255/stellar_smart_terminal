@@ -641,6 +641,8 @@ TRANSLATIONS = {
     "git.commit_placeholder": "Mensaje de commit…",
     "git.pull_tooltip": "Traer cambios del remoto",
     "git.push_tooltip": "Enviar cambios al remoto",
+    "git.select_repository": "Seleccionar repositorio",
+    "git.open_repository": "Abrir el repositorio en el panel Git",
     "git.no_repo": "El directorio actual no es un repositorio Git",
     "git.confirm_discard_title": "Confirmar descarte de cambios",
     "git.confirm_discard_msg": "¿Descartar los cambios en «{path}»?\nEsta operación no se puede deshacer.",

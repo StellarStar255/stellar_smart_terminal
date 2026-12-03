@@ -1,7 +1,9 @@
 """MainWindow 的 Git 侧面板混入（从 main_window.py 拆出）。面板搭建、显示/隐藏、diff/output 查看、GUI 字体应用。纯方法搬迁，行为不变。"""
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from git_repository_picker import GitRepositoryPicker
 from git_widget import GitPanel
+from transfer_progress import ElidedLabel
 
 
 class GitPanelMixin:
@@ -50,7 +52,14 @@ class GitPanelMixin:
         self._git_title.setStyleSheet("color: #f97316; font-weight: bold;")
         git_header_layout.addWidget(self._git_title)
 
-        git_header_layout.addStretch()
+        self._git_single_repo = ElidedLabel()
+        git_header_layout.addWidget(self._git_single_repo, 1)
+        self._git_picker = GitRepositoryPicker()
+        self._git_picker.choices_changed.connect(self._update_git_repository_title)
+        git_header_layout.addWidget(self._git_picker, 1)
+        self._git_picker.repository_selected.connect(self._activate_git_repository)
+        self._pending_git_panels = {}
+        self._git_drafts = {}
 
         # 隐藏按钮
         hide_btn = QPushButton("×")
@@ -81,11 +90,25 @@ class GitPanelMixin:
             return panel
         current_theme = self.THEMES.get(self.current_theme, self.THEMES["午夜黑"])
         panel = GitPanel(theme=current_theme)
+        panel.diff_requested.connect(self._show_git_diff)
+        panel.output_requested.connect(self._show_git_output)
+        panel.workers_idle.connect(self._release_idle_git_panel)
+        panel.background_notice.connect(self._show_background_git_notice)
+        panel.header.refresh_clicked.connect(self._git_picker.rescan)
+        panel.proxy_chosen.connect(self._set_window_proxy)
+        panel.commit_height_changed.connect(self._on_git_commit_height_changed)
+        panel.body_sizes_changed.connect(self._on_git_body_sizes_changed)
+        self._attach_git_panel(panel)
+        return panel
+
+    def _attach_git_panel(self, panel):
+        current_theme = self.THEMES.get(self.current_theme, self.THEMES["午夜黑"])
         # 懒建的面板错过了启动时那次 _apply_theme：所有只在 apply_theme 里
         # 完成的初始化（头部工具按钮的图标等）要在这里补一遍
         panel.apply_theme(current_theme)
         self.git_panel = panel
-        panel.proxy_chosen.connect(self._set_window_proxy)
+        panel.set_background(False)
+        panel.apply_language()
         if self._window_proxy is not None:
             panel.git_manager.set_proxy(self._window_proxy)
         self.git_panel_container.layout().addWidget(panel)
@@ -95,19 +118,74 @@ class GitPanelMixin:
         # 创建后立刻按当前 GUI 字号重设 diff/graph，避免初始字号不联动。
         self._apply_gui_font_to_git_panel()
 
-        # 持久化提交区高度 + body 各栏尺寸：拖拽时记下，加载配置时恢复
-        panel.commit_height_changed.connect(self._on_git_commit_height_changed)
-        panel.body_sizes_changed.connect(self._on_git_body_sizes_changed)
+        # Restore the splitter sizes shared by the Git sidebar.
         if isinstance(self._saved_git_body_sizes, list) and self._saved_git_body_sizes:
             panel.apply_body_sizes(self._saved_git_body_sizes)
         elif isinstance(self._saved_git_commit_height, int) and self._saved_git_commit_height > 0:
             panel.apply_commit_height(self._saved_git_commit_height)
 
-        # 双击文件查看 diff → 在右侧大空间显示左右并排对比（不挤在左面板里）
-        panel.diff_requested.connect(self._show_git_diff)
-        # pull 完成 → 在右侧大空间显示 git 输出（进度 / fast-forward / 文件统计）
-        panel.output_requested.connect(self._show_git_output)
-        return panel
+        panel.show()
+
+    def _update_git_repository_title(self):
+        count = self._git_picker.count()
+        self._git_picker.setVisible(count > 1)
+        self._git_single_repo.setVisible(count <= 1)
+        self._git_single_repo.setText(self._git_picker.currentText() if count == 1 else '')
+        self._git_single_repo.setToolTip(self._git_picker.active_root)
+
+    def _open_git_repository(self, path):
+        if self.git_panel_visible:
+            self._git_picker.set_workspace(self._window_cwd, selected=path)
+        else:
+            self._toggle_git_panel(selected=path)
+
+    def _activate_git_repository(self, root):
+        panel = getattr(self, 'git_panel', None)
+        if panel is not None and (panel.git_manager._repo_path or '') != root:
+            # Each in-flight operation keeps the panel and manager it started with.
+            self.git_diff_view.set_context(None, None, False)
+            if self._main_content_stack.currentWidget() in (self.git_diff_view, self.git_output_view):
+                self._hide_git_diff()
+            self._pending_git_panels[panel.git_manager._repo_path] = panel
+            panel.set_background(True)
+            panel.hide()
+            self.git_panel_container.layout().removeWidget(panel)
+            self.git_panel = None
+            self._retire_git_panel(panel)
+            panel = None
+        if panel is None:
+            panel = self._pending_git_panels.pop(root, None)
+            if panel is None:
+                panel = self._ensure_git_panel()
+                panel.commit_widget.set_message(self._git_drafts.pop(root, ''))
+            else:
+                self._attach_git_panel(panel)
+        panel.set_repository(root, exact=True, has_choices=bool(self._git_picker.count()))
+
+    def _show_background_git_notice(self, root, message):
+        self.statusbar.showMessage(f"{root} — {message}", 10000)
+
+    def _release_idle_git_panel(self):
+        self._retire_git_panel(self.sender())
+
+    def _retire_git_panel(self, panel):
+        root = panel.git_manager._repo_path
+        if self._pending_git_panels.get(root) is not panel or panel._active_workers:
+            return
+        del self._pending_git_panels[root]
+        draft = panel.commit_widget.message_input.toPlainText()
+        if draft:
+            self._git_drafts[root] = draft
+        else:
+            self._git_drafts.pop(root, None)
+        panel.shutdown()
+        panel.deleteLater()
+
+    def _shutdown_git_panels(self):
+        self._git_picker.cancel_scan()
+        for panel in [self.git_panel, *self._pending_git_panels.values()]:
+            panel.shutdown()
+        self._pending_git_panels.clear()
 
     def _on_git_commit_height_changed(self, height: int):
         """记住用户拖拽出的 Git 提交区高度（关闭时随配置一起落盘）。"""
@@ -126,6 +204,8 @@ class GitPanelMixin:
         file_path/staged 来自 GitPanel.diff_requested，连同 GitManager 一起
         交给 GitDiffView，使其支持 hunk 级暂存/取消暂存；为空则纯展示。
         """
+        if isinstance(self.sender(), GitPanel) and self.sender() is not self.git_panel:
+            return
         if file_path and getattr(self, 'git_panel', None) is not None:
             self.git_diff_view.set_context(self.git_panel.git_manager, file_path, staged)
         else:
@@ -135,6 +215,8 @@ class GitPanelMixin:
 
     def _show_git_output(self, title: str, output: str):
         """在主内容区显示 pull 的 git 输出（进度 / fast-forward / 文件统计）。"""
+        if isinstance(self.sender(), GitPanel) and self.sender() is not self.git_panel:
+            return
         self.git_output_view.set_output(title, output)
         self._main_content_stack.setCurrentWidget(self.git_output_view)
 
@@ -142,7 +224,7 @@ class GitPanelMixin:
         """关闭 diff / 输出视图，回到终端。"""
         self._main_content_stack.setCurrentWidget(self.tab_widget)
 
-    def _toggle_git_panel(self):
+    def _toggle_git_panel(self, *, selected=None):
         """切换 Git 面板显示"""
         self.git_panel_visible = not self.git_panel_visible
         self.git_toggle_btn.setChecked(self.git_panel_visible)
@@ -173,11 +255,10 @@ class GitPanelMixin:
                 # 没有打开的文件：照旧收回默认家并隐藏
                 self._home_editor_hidden()
 
-            self._ensure_git_panel()
             self.git_panel_container.show()
             self.left_panel_container.show()
             # 设置仓库路径
-            self.git_panel.set_repository(self._window_cwd)
+            self._git_picker.set_workspace(self._window_cwd, selected=selected, rescan=True)
             # 同时隐藏 Remote 面板
             if getattr(self, 'remote_panel_visible', False):
                 self.remote_panel_visible = False

@@ -44,6 +44,36 @@ _LOCK_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.6)
 MAX_DIFF_CHARS = 2_000_000
 
 
+def worktree_git_dir(directory: str) -> Optional[str]:
+    """Return the metadata directory for this worktree root, including gitfiles."""
+    marker = os.path.join(directory, '.git')
+    if os.path.isfile(marker):
+        try:
+            with open(marker, 'rb') as stream:
+                prefix, _, target = stream.readline(8192).rstrip(b'\r\n').partition(b': ')
+            if prefix != b'gitdir' or not target or b'\0' in target:
+                return None
+            marker = os.path.normpath(os.path.join(directory, os.fsdecode(target)))
+        except OSError:
+            return None
+    return marker if os.path.isfile(os.path.join(marker, 'HEAD')) else None
+
+
+def enclosing_worktree(path: str):
+    """Return (worktree root, git directory) for the nearest enclosing repository."""
+    if not path:
+        return None, None
+    directory = os.path.realpath(path)
+    while True:
+        git_dir = worktree_git_dir(directory)
+        if git_dir:
+            return directory, git_dir
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            return None, None
+        directory = parent
+
+
 def _on_gui_thread() -> bool:
     """当前是否在 Qt GUI 线程（无 QApplication 时按"是"处理，保守不睡）。"""
     app = QCoreApplication.instance()
@@ -220,7 +250,7 @@ class GitManager(QObject):
     def get_proxy(self) -> str:
         return self._proxy or ''
 
-    def set_repository(self, path: str) -> bool:
+    def set_repository(self, path: str, *, exact=False) -> bool:
         """设置仓库路径
 
         Args:
@@ -230,17 +260,18 @@ class GitManager(QObject):
             是否成功设置（目录是否为 Git 仓库）
         """
         # 检查是否为 Git 仓库
-        git_dir = self._find_git_dir(path)
+        if exact:
+            repo_root = os.path.realpath(path) if path else None
+            git_dir = worktree_git_dir(repo_root) if repo_root else None
+        else:
+            repo_root, git_dir = enclosing_worktree(path)
         if not git_dir:
             self._repo_path = None
             self._git_dir = None
             self._stop_watching()
             return False
 
-        # 同一个仓库（.git 目录没变）→ 什么都不用做。这个短路必须排在 which /
-        # rev-parse 之前：每次切标签都会调到这里，以前在 GUI 线程白起一次
-        # `git rev-parse` 才发现"同一仓库不重设"。
-        if self._repo_path is not None and git_dir == self._git_dir:
+        if repo_root == self._repo_path and git_dir == self._git_dir:
             return True
 
         # git 不在 PATH：以前一路走到 _run_git 才报原始的
@@ -257,62 +288,28 @@ class GitManager(QObject):
                 return False
             self._git_found = True
 
-        # 获取仓库根目录 (prefer git rev-parse for worktree correctness)
+        # Respect Git's configured work tree. Never accept a different root
+        # when the user explicitly picked one (e.g. if its marker disappeared).
         try:
             result = subprocess.run(
-                ['git', 'rev-parse', '--show-toplevel'],
-                cwd=path, capture_output=True, text=True, timeout=5,
-                encoding='utf-8', errors='replace',
-                creationflags=SUBPROCESS_FLAGS,
+                ['git', 'rev-parse', '--show-toplevel'], cwd=repo_root,
+                capture_output=True, text=True, timeout=5, encoding='utf-8',
+                errors='replace', creationflags=SUBPROCESS_FLAGS,
             )
-            if result.returncode == 0:
-                repo_root = result.stdout.strip()
-            else:
-                repo_root = os.path.dirname(git_dir)
-        except Exception:
-            repo_root = os.path.dirname(git_dir)
-
-        # 如果是同一个仓库，不需要重新设置
-        if self._repo_path == repo_root:
-            self._git_dir = git_dir
-            return True
-
+            resolved = os.path.realpath(result.stdout.rstrip('\r\n')) if result.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            resolved = None
+        if not resolved or (exact and os.path.normcase(resolved) != os.path.normcase(repo_root)):
+            self._repo_path = None
+            self._git_dir = None
+            self._stop_watching()
+            return False
+        repo_root = resolved
         self._repo_path = repo_root
         self._git_dir = git_dir
         self._setup_watcher(git_dir)
         self._refresh_timer.start()
         return True
-
-    def _find_git_dir(self, path: str) -> Optional[str]:
-        """查找 .git 目录（支持普通仓库和 git worktree）
-
-        Args:
-            path: 起始目录
-
-        Returns:
-            .git 目录路径，如果不是 Git 仓库则返回 None
-        """
-        current = os.path.abspath(path)
-        while current != os.path.dirname(current):  # 不是根目录
-            git_path = os.path.join(current, '.git')
-            if os.path.isdir(git_path):
-                return git_path
-            # Support git worktrees where .git is a file containing "gitdir: <path>"
-            if os.path.isfile(git_path):
-                try:
-                    with open(git_path, 'r') as f:
-                        content = f.read().strip()
-                    if content.startswith('gitdir:'):
-                        gitdir = content[len('gitdir:'):].strip()
-                        if not os.path.isabs(gitdir):
-                            gitdir = os.path.join(current, gitdir)
-                        gitdir = os.path.normpath(gitdir)
-                        if os.path.isdir(gitdir):
-                            return gitdir
-                except Exception:
-                    logger.debug("_find_git_dir: suppressed exception", exc_info=True)
-            current = os.path.dirname(current)
-        return None
 
     def _setup_watcher(self, git_dir: str):
         """设置文件监视器
@@ -390,6 +387,12 @@ class GitManager(QObject):
             stdin: 传给 Popen 的 stdin（如 subprocess.PIPE，用于喂 patch 等输入）
         """
         env = dict(os.environ)
+        cwd = repo_path if repo_path is not None else self._repo_path
+        if cwd:
+            # A removed nested .git must never redirect an operation to its parent.
+            ceiling = os.path.dirname(os.path.realpath(cwd))
+            previous = env.get('GIT_CEILING_DIRECTORIES')
+            env['GIT_CEILING_DIRECTORIES'] = ceiling + (os.pathsep + previous if previous else '')
         env['GIT_TERMINAL_PROMPT'] = '0'
         # GIT_TERMINAL_PROMPT 只管 git 自己的凭据提示，管不到 ssh 的口令 /
         # host-key 确认：从终端启动本程序时子进程继承的 stdin 就是那个 tty，
@@ -405,7 +408,7 @@ class GitManager(QObject):
             # status/diff/log 输出里会变成 "\345\256\211..." 八进制转义，
             # 面板上就显示不出中文名。关掉后按 UTF-8 原样输出。
             ['git', '-c', 'core.quotepath=false'] + list(args),
-            cwd=repo_path if repo_path is not None else self._repo_path,
+            cwd=cwd,
             stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -837,7 +840,7 @@ class GitManager(QObject):
         """仓库是否处于合并中（.git/MERGE_HEAD 存在）。"""
         if not self._repo_path:
             return False
-        git_dir = self._find_git_dir(self._repo_path)
+        git_dir = worktree_git_dir(self._repo_path)
         if not git_dir:
             return False
         return os.path.exists(os.path.join(git_dir, 'MERGE_HEAD'))

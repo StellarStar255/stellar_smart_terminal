@@ -1,0 +1,291 @@
+"""Repository selection through the Git sidebar and Explorer, using local Git remotes."""
+import os
+import subprocess
+import time
+from threading import Event
+
+import pytest
+
+from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtGui import QCloseEvent
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QMessageBox
+
+from git_manager import GitManager
+from git_repository_picker import GitRepositoryPicker
+from i18n import t
+
+
+def git(directory, *args):
+    return subprocess.run(
+        ['git', '-C', str(directory), *map(str, args)], check=True,
+        capture_output=True, text=True, timeout=10,
+    ).stdout.strip()
+
+
+def init_repo(path):
+    path.mkdir(parents=True, exist_ok=True)
+    git(path, 'init', '-b', 'main')
+    git(path, 'config', 'user.name', 'Example Author')
+    git(path, 'config', 'user.email', 'author@example.invalid')
+    git(path, 'config', 'commit.gpgsign', 'false')
+    (path / 'notes.txt').write_text(path.name + '\n', encoding='utf-8')
+    git(path, 'add', 'notes.txt')
+    git(path, 'commit', '-m', path.name)
+
+
+def until(predicate):
+    deadline = time.monotonic() + 10
+    while not predicate() and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert predicate()
+
+
+@pytest.fixture(scope='module')
+def app():
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def window(app, monkeypatch):
+    import app_config
+    from main_window import MainWindow
+    messages = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: messages.append(args[2]))
+    app_config.update_config({'git_panel_visible': False, 'explorer_panel_visible': False}, description='test')
+    win = MainWindow()
+    win.show()
+    yield win
+    win._force_closing = True
+    app.sendEvent(win, QCloseEvent())
+    win.deleteLater()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not messages
+
+
+def choose(picker, path):
+    index = picker.findData(str(path))
+    assert index >= 0
+    picker.setCurrentIndex(index)
+    picker.activated.emit(index)
+
+
+def test_ignored_child_from_explorer_commit_diff_history_and_local_remotes(window, tmp_path):
+    parent = tmp_path.resolve() / 'notebook'
+    child = parent / 'appendix'
+    init_repo(parent)
+    init_repo(child)
+    (parent / '.gitignore').write_text('/appendix/\n')
+    git(parent, 'add', '.gitignore')
+    git(parent, 'commit', '-m', 'Keep appendix independent')
+    parent_head = git(parent, 'rev-parse', 'HEAD')
+    for repo in (parent, child):
+        remote = tmp_path / (repo.name + '.git')
+        git(tmp_path, 'init', '--bare', '-b', 'main', remote)
+        git(repo, 'remote', 'add', 'origin', remote)
+        git(repo, 'push', '-u', 'origin', 'main')
+    (child / 'notes.txt').write_text('child edit\n')
+    assert git(parent, 'status', '--porcelain') == ''
+
+    window.working_dir_combo.setCurrentText(str(parent))
+    window._apply_working_dir()
+    window._toggle_explorer_panel()
+    explorer = window.explorer_panel
+    tree = explorer.tree_view
+
+    def child_index():
+        return explorer._proxy.mapFromSource(explorer.model.index(str(child)))
+
+    until(lambda: child_index().isValid() and tree.visualRect(child_index()).isValid())
+    menu = explorer._build_context_menu(tree.visualRect(child_index()).center())
+    next(a for a in menu.actions() if a.text() == t('git.open_repository')).trigger()
+    picker = window._git_picker
+    until(lambda: picker.count() == 2 and window.git_panel.changes_widget.unstaged_layout.count() == 1)
+    panel = window.git_panel
+    assert picker.currentData() == str(child)
+    assert picker.toolTip() == str(child)
+    assert window._window_cwd == str(parent)
+    assert panel.git_manager._repo_path == str(child)
+    until(lambda: panel.header.branch_combo.currentText() == 'main')
+    panel.changes_widget.view_diff.emit('notes.txt', False)
+    until(lambda: window._main_content_stack.currentWidget() is window.git_diff_view)
+    assert 'child edit' in window.git_diff_view.right_edit.toPlainText()
+    panel.commit_widget.set_message('Child draft')
+    picker.showPopup()
+    view = picker.view()
+    parent_row = picker.model().index(picker.findData(str(parent)), 0)
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=view.visualRect(parent_row).center())
+    until(lambda: picker.currentData() == str(parent) and not view.isVisible())
+    assert window._main_content_stack.currentWidget() is not window.git_diff_view
+    assert window.git_diff_view._gm is None
+    assert window.git_panel.commit_widget.message_input.toPlainText() == ''
+    window.git_panel.commit_widget.set_message('Parent draft')
+    choose(picker, child)
+    window._toggle_git_panel()
+    window._toggle_git_panel()
+    assert picker.currentData() == str(child)
+    panel = window.git_panel
+    assert panel.commit_widget.message_input.toPlainText() == 'Child draft'
+    panel.changes_widget.stage_all_btn.click()
+    until(lambda: git(child, 'diff', '--cached', '--name-only') == 'notes.txt')
+    panel.commit_widget.commit_btn.click()
+    until(lambda: git(child, 'log', '-1', '--format=%s') == 'Child draft' and not panel._commit_running)
+    until(lambda: panel.graph_widget._commits and panel.graph_widget._commits[0]['hash'] == git(child, 'rev-parse', 'HEAD'))
+    panel.commit_widget.push_btn.click()
+    child_remote = tmp_path / 'appendix.git'
+    until(lambda: git(child_remote, 'rev-parse', 'main') == git(child, 'rev-parse', 'HEAD'))
+    peer = tmp_path / 'peer'
+    git(tmp_path, 'clone', child_remote, peer)
+    git(peer, '-c', 'user.name=Example', '-c', 'user.email=test@example.invalid',
+        '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'Local peer update')
+    git(peer, 'push', 'origin', 'main')
+    panel.commit_widget.pull_btn.click()
+    until(lambda: git(child, 'rev-parse', 'HEAD') == git(peer, 'rev-parse', 'HEAD'))
+    choose(picker, parent)
+    assert window.git_panel.commit_widget.message_input.toPlainText() == 'Parent draft'
+    assert git(parent, 'rev-parse', 'HEAD') == parent_head
+    assert git(tmp_path / 'notebook.git', 'rev-parse', 'main') == parent_head
+    assert git(parent, 'status', '--porcelain') == ''
+
+
+def test_pending_stage_never_moves_to_same_named_file_in_sibling(window, tmp_path, monkeypatch):
+    directory = tmp_path.resolve()
+    first, second = directory / 'north', directory / 'south'
+    for repo in (first, second):
+        init_repo(repo)
+        (repo / 'notes.txt').write_text('changed\n')
+    window.working_dir_combo.setCurrentText(str(directory))
+    window._apply_working_dir()
+    window._toggle_git_panel()
+    picker = window._git_picker
+    until(lambda: picker.count() == 2)
+    assert picker.currentIndex() == -1
+    assert window.git_panel.git_manager._repo_path is None
+    choose(picker, first)
+    started, release = Event(), Event()
+    manager = window.git_panel.git_manager
+    original_stage = manager.stage_file
+
+    def delayed_stage(path):
+        started.set()
+        release.wait(5)
+        return original_stage(path)
+
+    monkeypatch.setattr(manager, 'stage_file', delayed_stage)
+    window.git_panel.changes_widget.stage_file.emit('notes.txt')
+    try:
+        until(started.is_set)
+        choose(picker, second)
+        assert window.git_panel.git_manager is not manager
+    finally:
+        release.set()
+    until(lambda: not window._pending_git_panels)
+    assert git(first, 'diff', '--cached', '--name-only') == 'notes.txt'
+    assert git(second, 'diff', '--cached', '--name-only') == ''
+    assert window.git_panel.changes_widget.staged_layout.count() == 0
+
+
+def test_worktree_deep_manual_selection_and_stale_discovery(app, tmp_path):
+    base = tmp_path.resolve()
+    original, linked = base / 'a' / 'book', base / 'b' / 'book'
+    init_repo(original)
+    linked.parent.mkdir()
+    git(original, 'worktree', 'add', '-b', 'review', linked)
+    assert (linked / '.git').is_file()
+    deep = base / 'one' / 'two' / 'three' / 'four'
+    init_repo(deep)
+    picker = GitRepositoryPicker()
+    picker.set_workspace(str(base))
+    until(lambda: picker.count() == 2)
+    assert {picker.itemText(i) for i in range(2)} == {
+        '.' + os.sep + os.path.relpath(p, base) for p in (original, linked)}
+    choose(picker, linked)
+    manager = GitManager()
+    assert manager.set_repository(picker.currentData(), exact=True)
+    assert manager.get_current_branch() == 'review'
+    manager._stop_watching()
+    picker.set_workspace(str(base), selected=str(deep))
+    choose(picker, linked)
+    assert picker.findData(str(deep)) >= 0
+    stale = picker._scan
+    picker.set_workspace(str(original))
+    picker._apply_scan(stale, [str(linked)])
+    assert picker.currentData() == str(original)
+    assert picker.findData(str(linked)) < 0
+    picker.cancel_scan()
+    picker.deleteLater()
+
+
+def test_removed_nested_metadata_cannot_stage_parent_file(app, tmp_path):
+    parent = tmp_path.resolve()
+    child = parent / 'leaf'
+    init_repo(parent)
+    init_repo(child)
+    manager = GitManager()
+    assert manager.set_repository(str(child), exact=True)
+    manager._stop_watching()
+    (child / '.git').rename(tmp_path / 'detached-metadata')
+    assert not manager.stage_all()
+    assert git(parent, 'diff', '--cached', '--name-only') == ''
+    assert not manager.set_repository(str(child), exact=True)
+
+
+def test_late_hunk_result_cannot_replace_diff_of_sibling(window, tmp_path, monkeypatch):
+    directory = tmp_path.resolve()
+    first, second = directory / 'blue', directory / 'green'
+    for repo in (first, second):
+        init_repo(repo)
+        (repo / 'notes.txt').write_text(repo.name + ' edit\n')
+    window.working_dir_combo.setCurrentText(str(directory))
+    window._apply_working_dir()
+    window._toggle_git_panel()
+    picker = window._git_picker
+    until(lambda: picker.count() == 2)
+    choose(picker, first)
+    view = window.git_diff_view
+    window.git_panel.changes_widget.view_diff.emit('notes.txt', False)
+    until(lambda: view._hunk_patches and view._ctx_path == 'notes.txt')
+    manager = view._gm
+    started, release = Event(), Event()
+    original = manager.apply_patch
+
+    def delayed_apply(*args, **kwargs):
+        started.set()
+        release.wait(8)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(manager, 'apply_patch', delayed_apply)
+    view._apply_hunk(0)
+    try:
+        until(started.is_set)
+        choose(picker, second)
+        window.git_panel.changes_widget.view_diff.emit('notes.txt', False)
+        until(lambda: 'green edit' in view.right_edit.toPlainText())
+    finally:
+        release.set()
+    until(lambda: not view._hunk_workers and not window._pending_git_panels)
+    assert 'green edit' in view.right_edit.toPlainText()
+    assert git(first, 'diff', '--cached', '--name-only') == 'notes.txt'
+    assert git(second, 'diff', '--cached', '--name-only') == ''
+
+def test_single_root_title_becomes_a_picker_after_refresh(window, tmp_path):
+    parent = tmp_path.resolve() / 'shelf'
+    init_repo(parent)
+    window.working_dir_combo.setCurrentText(str(parent))
+    window._apply_working_dir()
+    window._toggle_git_panel()
+    picker = window._git_picker
+    assert window._git_single_repo.isVisible()
+    assert window._git_single_repo.text() == 'shelf'
+    assert window._git_single_repo.toolTip() == str(parent)
+    assert not picker.isVisible()
+
+    child = parent / 'edition'
+    git(parent, 'worktree', 'add', '-b', 'revision', child)
+    window.git_panel.header.refresh_btn.click()
+    until(lambda: picker.isVisible() and picker.count() == 2)
+    assert not window._git_single_repo.isVisible()
+    assert picker.currentData() == str(parent)
+    choose(picker, child)
+    until(lambda: window.git_panel.header.branch_combo.currentText() == 'revision')

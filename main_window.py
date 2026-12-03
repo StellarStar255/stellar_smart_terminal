@@ -1714,7 +1714,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         # 更新 Git 面板仓库路径
         if hasattr(self, 'git_panel') and self.git_panel_visible:
-            self.git_panel.set_repository(dir_path)
+            self._git_picker.set_workspace(dir_path)
 
         # 更新所有终端的工作目录（用于自动启动时）
         current_tab = self.tab_widget.currentIndex()
@@ -5511,6 +5511,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         QTimer.singleShot(0, self._update_flow_toolbar_height)
 
         # 子组件 apply_language
+        self._git_picker.apply_language()
         if hasattr(self, 'explorer_panel'):
             if hasattr(self.explorer_panel, 'apply_language'):
                 self.explorer_panel.apply_language()
@@ -6392,7 +6393,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 否则线程仍在运行时被销毁会触发 QThread abort
         try:
             if hasattr(self, 'git_panel') and self.git_panel is not None:
-                self.git_panel.shutdown()
+                self._shutdown_git_panels()
         except Exception as e:
             logger.warning(f"[Close] git panel shutdown failed: {e}")
 
