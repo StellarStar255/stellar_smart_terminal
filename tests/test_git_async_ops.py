@@ -282,6 +282,30 @@ class TestGitAsyncOps(unittest.TestCase):
         widget.set_generating(False)
         self.assertEqual(widget.generate_btn.text(), t('git.generate_msg'))
 
+    def test_generate_prompts_before_reading_diff_when_openai_key_is_missing(self):
+        from PyQt6.QtWidgets import QMessageBox
+        from i18n import t
+
+        profile = {'api_base': 'https://api.openai.com/v1', 'model': 'test', 'api_key': ' '}
+        host = SimpleNamespace(get_git_llm_config=lambda: profile, _show_llm_config=Mock())
+        widget = self.panel.commit_widget
+        widget.message_input.setPlainText('draft')
+        with (patch.object(self.panel, '_find_main_window', return_value=host),
+              patch.object(self.panel, '_run_git_async') as collect,
+              patch('git_widget.QMessageBox.warning') as warning,
+              patch('requests.post') as post):
+            warning.return_value = QMessageBox.StandardButton.Cancel
+            widget.generate_btn.click()
+            self.assertEqual(warning.call_args.args[2], t('git.generate_missing_openai_key'))
+            host._show_llm_config.assert_not_called()
+            warning.return_value = QMessageBox.StandardButton.Open
+            widget.generate_btn.click()
+            host._show_llm_config.assert_called_once_with()
+            collect.assert_not_called()
+            post.assert_not_called()
+            self.assertEqual(widget.message_input.toPlainText(), 'draft')
+            self.assertTrue(widget.generate_btn.isEnabled())
+
     def test_generate_reports_invalid_gateway_settings_without_request(self):
         from i18n import t
 

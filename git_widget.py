@@ -3835,14 +3835,27 @@ class GitPanel(QWidget):
                 config = main_window.get_git_llm_config()
             else:
                 config = main_window.get_llm_config()
+        problem = None
         if not isinstance(config, dict) or not all(
             isinstance(config.get(field), str) and config[field].strip()
             for field in ('api_base', 'model')
         ):
-            QMessageBox.warning(
-                self, t("git.generate_no_config_title"),
-                t("git.generate_no_config_msg")
+            problem = "git.generate_no_config_msg"
+        else:
+            try:
+                host = urlsplit(config['api_base'].strip()).hostname
+            except ValueError:
+                host = None  # The worker reports malformed URLs.
+            if host == 'api.openai.com' and not str(config.get('api_key') or '').strip():
+                problem = "git.generate_missing_openai_key"
+        if problem:
+            choice = QMessageBox.warning(
+                self, t("git.generate_no_config_title"), t(problem),
+                QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Open,
             )
+            if choice == QMessageBox.StandardButton.Open and main_window is not None:
+                main_window._show_llm_config()
             return
 
         request = self._message_generation = object()
