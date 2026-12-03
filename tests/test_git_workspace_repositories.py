@@ -503,3 +503,183 @@ def test_two_windows_stage_and_commit_in_independent_repositories_with_same_name
         app.sendEvent(other, QCloseEvent())
         other.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_single_file_actions_preserve_neighbor_with_matching_name(window, tmp_path):
+    repo = tmp_path.resolve() / '图册 archive'
+    init_repo(repo)
+    target, neighbor = 'report[ab].txt', 'reporta.txt'
+    for name in (target, neighbor):
+        (repo / name).write_text('original\n')
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-m', 'Add reports')
+    for name in (target, neighbor):
+        (repo / name).write_text(name + ' revised\n')
+    window.working_dir_combo.setCurrentText(str(repo))
+    window._apply_working_dir()
+    window._open_git_repository(str(repo))
+    panel = window.git_panel
+    panel.changes_widget.stage_file.emit(target)
+    until(lambda: not panel._active_workers)
+    assert git(repo, 'diff', '--cached', '--name-only') == target
+    assert neighbor + ' revised' not in panel.git_manager.get_diff(target, staged=True)
+    git(repo, 'add', '--', neighbor)
+    panel.changes_widget.unstage_file.emit(target)
+    until(lambda: not panel._active_workers)
+    assert git(repo, 'diff', '--cached', '--name-only') == neighbor
+    (repo / neighbor).write_text('keep this edit\n')
+    assert panel.git_manager.discard_changes(target)
+    assert (repo / target).read_text() == 'original\n'
+    assert (repo / neighbor).read_text() == 'keep this edit\n'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Angle brackets are unavailable in Windows filenames')
+def test_literal_arrow_in_names_and_both_sides_of_rename(app, tmp_path):
+    repo = tmp_path.resolve()
+    init_repo(repo)
+    old, new = 'first -> draft.txt', 'second -> final.txt'
+    git(repo, 'mv', 'notes.txt', old)
+    git(repo, 'commit', '-m', 'Name draft')
+    git(repo, 'mv', old, new)
+    regular = 'notes -> 版本.txt'
+    (repo / regular).write_text('addition')
+    manager = GitManager()
+    assert manager.set_repository(str(repo), exact=True)
+    try:
+        staged, changes = manager.get_status()
+        assert [(item.old_path, item.path) for item in staged] == [(old, new)]
+        assert [(item.old_path, item.path) for item in changes] == [(None, regular)]
+        assert manager.discard_changes(regular)
+        assert not (repo / regular).exists()
+        assert (repo / new).is_file()
+    finally:
+        manager._stop_watching()
+
+
+def test_nested_repository_boundary_with_path_list_separator(app, tmp_path):
+    parent = tmp_path.resolve() / ('library' + os.pathsep + 'shelf')
+    child = parent / 'book'
+    init_repo(parent)
+    init_repo(child)
+    manager = GitManager()
+    assert manager.set_repository(str(child), exact=True)
+    manager._stop_watching()
+    (child / '.git').rename(tmp_path / 'saved-metadata')
+    assert not manager.stage_all()
+    assert git(parent, 'diff', '--cached', '--name-only') == ''
+
+
+def test_real_index_lock_retry_stays_in_original_repo_after_switch(window, tmp_path, monkeypatch):
+    import git_manager
+    base = tmp_path.resolve()
+    left, right = base / 'east', base / 'west'
+    target = 'edition[1].txt'
+    for root in (left, right):
+        init_repo(root)
+        (root / target).write_text('selected file')
+        (root / 'edition1.txt').write_text('keep untracked')
+    window.working_dir_combo.setCurrentText(str(base))
+    window._apply_working_dir()
+    window._open_git_repository(str(left))
+    picker = window._git_picker
+    until(lambda: picker.count() == 2 and not window.git_panel._active_workers)
+    observed_lock = Event()
+    is_lock = git_manager._is_lock_contention
+
+    def observe(message):
+        locked = is_lock(message)
+        if locked:
+            observed_lock.set()
+        return locked
+
+    monkeypatch.setattr(git_manager, '_is_lock_contention', observe)
+    lock = left / '.git' / 'index.lock'
+    lock.touch(exist_ok=False)
+    try:
+        window.git_panel.changes_widget.stage_file.emit(target)
+        until(observed_lock.is_set)
+        choose(picker, right)
+    finally:
+        lock.unlink()
+    until(lambda: not window._pending_git_panels)
+    assert git(left, 'diff', '--cached', '--name-only') == target
+    assert git(right, 'diff', '--cached', '--name-only') == ''
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Creating symlinks can require Windows developer mode')
+def test_discard_untracked_symlink_leaves_other_repository_intact(app, tmp_path):
+    left, right = tmp_path.resolve() / 'left', tmp_path.resolve() / 'right'
+    for root in (left, right):
+        init_repo(root)
+    link = left / 'reference'
+    link.symlink_to(right / 'notes.txt')
+    manager = GitManager()
+    assert manager.set_repository(str(left), exact=True)
+    try:
+        assert manager.discard_changes(link.name)
+        assert not link.is_symlink()
+        assert (right / 'notes.txt').read_text() == 'right\n'
+        assert git(right, 'status', '--porcelain') == ''
+    finally:
+        manager._stop_watching()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='CR and LF are unavailable in Windows filenames')
+def test_status_keeps_exact_control_characters_in_filenames(app, tmp_path):
+    root = tmp_path.resolve()
+    init_repo(root)
+    names = {'draft\r1.txt', 'draft\r\n2.txt', 'sec\u2028tion.txt', ':(glob)draft.txt'}
+    for name in names:
+        (root / name).write_text('example')
+    manager = GitManager()
+    assert manager.set_repository(str(root), exact=True)
+    try:
+        assert {f.path for f in manager.get_status()[1]} == names
+        for name in names:
+            assert manager.stage_file(name)
+        assert {f.path for f in manager.get_status()[0]} == names
+    finally:
+        manager._stop_watching()
+
+
+def test_discard_recreated_untracked_file_preserves_staged_deletion(app, tmp_path):
+    root = tmp_path.resolve()
+    init_repo(root)
+    git(root, 'rm', 'notes.txt')
+    (root / 'notes.txt').write_text('local replacement')
+    manager = GitManager()
+    assert manager.set_repository(str(root), exact=True)
+    try:
+        assert manager.discard_changes('notes.txt')
+        assert not (root / 'notes.txt').exists()
+        assert git(root, 'diff', '--cached', '--name-status') == 'D\tnotes.txt'
+    finally:
+        manager._stop_watching()
+
+
+def test_conflict_list_preserves_unicode_line_separator_in_filename(app, tmp_path):
+    root = tmp_path.resolve()
+    init_repo(root)
+    name = 'chapter\u2028notes.txt'
+    path = root / name
+    path.write_text('initial\n')
+    git(root, 'add', '--', name)
+    git(root, 'commit', '-m', 'Start chapter')
+    git(root, 'checkout', '-b', 'review')
+    path.write_text('review\n')
+    git(root, 'commit', '-am', 'Review chapter')
+    git(root, 'checkout', 'main')
+    path.write_text('main\n')
+    git(root, 'commit', '-am', 'Edit chapter')
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        git(root, 'merge', 'review')
+    assert failure.value.returncode == 1
+    manager = GitManager()
+    assert manager.set_repository(str(root), exact=True)
+    try:
+        assert manager.get_conflict_files() == [name]
+        assert manager.resolve_conflict_with(name, 'ours')
+        assert not manager.get_conflict_files()
+        assert path.read_text() == 'main\n'
+    finally:
+        manager._stop_watching()

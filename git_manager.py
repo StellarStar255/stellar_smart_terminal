@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from enum import Enum
+from pathlib import Path
 from dataclasses import dataclass
 from typing import List, Tuple, Optional
 from PyQt6.QtCore import (QObject, pyqtSignal, QFileSystemWatcher, QTimer,
@@ -421,11 +422,14 @@ class GitManager(QObject):
         """
         env = _git_environment()
         cwd = repo_path if repo_path is not None else self._repo_path
-        if cwd:
-            # A removed nested .git must never redirect an operation to its parent.
-            ceiling = os.path.dirname(os.path.realpath(cwd))
-            previous = env.get('GIT_CEILING_DIRECTORIES')
-            env['GIT_CEILING_DIRECTORIES'] = ceiling + (os.pathsep + previous if previous else '')
+        # Bind the subprocess to the worktree marker. Git accepts both a .git
+        # directory and a gitfile here and cannot walk up into a parent repository.
+        command = ['git', '--git-dir=.git', '-c', 'core.quotepath=false']
+        if '--' in args:
+            # These operands come from selected file rows, including literal glob characters.
+            for key in ('GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS'):
+                env.pop(key, None)
+            command.append('--literal-pathspecs')
         env['GIT_TERMINAL_PROMPT'] = '0'
         # GIT_TERMINAL_PROMPT 只管 git 自己的凭据提示，管不到 ssh 的口令 /
         # host-key 确认：从终端启动本程序时子进程继承的 stdin 就是那个 tty，
@@ -436,21 +440,23 @@ class GitManager(QObject):
         if stdin is None:
             stdin = subprocess.DEVNULL
         proxy_settings.apply_env(env, self._proxy)
+        # Text pipes translate CR and CRLF. Preserve the names from Git's -z output.
+        raw_names = len(args) > 1 and args[0] in ('status', 'diff') and args[1] == '-z'
         proc = subprocess.Popen(
             # core.quotepath=false：默认 true 时非 ASCII 文件名（中文等）在
             # status/diff/log 输出里会变成 "\345\256\211..." 八进制转义，
             # 面板上就显示不出中文名。关掉后按 UTF-8 原样输出。
-            ['git', '-c', 'core.quotepath=false'] + list(args),
+            command + list(args),
             cwd=cwd,
             stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            text=not raw_names,
             # git 的输出（diff 内容、路径等）是 UTF-8；Windows 中文系统的默认
             # locale 编码是 cp936/GBK，不显式指定会在 diff 含中文时抛
             # UnicodeDecodeError（表现为生成提交信息拿不到 diff、查看 diff 报错）
-            encoding='utf-8',
-            errors='replace',
+            encoding=None if raw_names else 'utf-8',
+            errors=None if raw_names else 'replace',
             env=env,
             start_new_session=True,
             creationflags=SUBPROCESS_FLAGS,
@@ -605,6 +611,9 @@ class GitManager(QObject):
                     logger.debug("_run_git: suppressed exception", exc_info=True)
                 return False, t("git_mgr.timeout")
 
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode('utf-8', errors='replace')
+                stderr = stderr.decode('utf-8', errors='replace')
             if check and proc.returncode != 0:
                 return False, (stderr or '').strip() or (stdout or '').strip()
             return True, stdout
@@ -631,7 +640,7 @@ class GitManager(QObject):
         if not self._repo_path:
             return staged, unstaged
 
-        success, output = self._run_git('status', '--porcelain=v1', '-uall')
+        success, output = self._run_git('status', '-z', '--porcelain=v1', '-uall')
         if not success:
             self.error_occurred.emit(t("git_mgr.status_failed", error=output))
             return staged, unstaged
@@ -640,21 +649,15 @@ class GitManager(QObject):
         # 不会到这里，所以这条只在确实成功时发）
         self.status_ok.emit()
 
-        for line in output.splitlines():
-            if len(line) < 3:
+        records = iter(output.split('\0'))
+        for record in records:
+            if len(record) < 3:
                 continue
-
-            index_status = line[0]    # 暂存区状态
-            worktree_status = line[1]  # 工作区状态
-            path = line[3:]            # 文件路径
-
-            # 处理重命名（格式：R  old_path -> new_path）
-            old_path = None
-            if ' -> ' in path:
-                old_path, path = path.split(' -> ', 1)
-                old_path = unquote_git_path(old_path)
-            # 含特殊字符（引号/反斜杠/控制字符）的路径 git 会加引号转义，还原之
-            path = unquote_git_path(path)
+            index_status, worktree_status = record[:2]
+            path = record[3:]
+            # Porcelain -z puts the destination first and the source in its own record.
+            renamed = index_status in 'RC' or worktree_status in 'RC'
+            old_path = next(records, None) if renamed else None
 
             # 合并冲突（porcelain 的 XY 组合：UU/AA/DD/AU/UA/DU/UD）：
             # 归入"未暂存"列表并打上 is_conflict 标记，由 UI 显著提示，
@@ -801,32 +804,34 @@ class GitManager(QObject):
         Returns:
             是否成功
         """
-        # 先检查文件是否为未跟踪文件
-        success, output = self._run_git('ls-files', '--error-unmatch', '--', path, check=False)
-
+        # Only unlink a file when Git positively identifies it as untracked.
+        success, status = self._run_git('status', '--porcelain=v1', '-uall', '--', path)
         if not success:
-            # 未跟踪文件，直接删除（with path traversal protection）
+            self.error_occurred.emit(t("git_mgr.discard_failed", error=status))
+            return False
+        if not status:
+            return True
+        # A staged deletion and an untracked replacement can share the same name.
+        if any(line.startswith('?? ') for line in status.split('\n')):
             try:
-                full_path = os.path.realpath(os.path.join(self._repo_path, path))
-                repo_real = os.path.realpath(self._repo_path)
-                if not full_path.startswith(repo_real + os.sep) and full_path != repo_real:
-                    self.error_occurred.emit(t("git_mgr.delete_failed", error="Path outside repository"))
-                    return False
-                if os.path.exists(full_path):
-                    os.remove(full_path)
-                self.status_changed.emit()
-                return True
-            except Exception as e:
-                self.error_occurred.emit(t("git_mgr.delete_failed", error=str(e)))
+                # Remove the directory entry itself, including a dangling symlink.
+                # Resolving the final component would delete the link's target.
+                root = os.path.realpath(self._repo_path)
+                full_path = os.path.join(root, path)
+                parent = os.path.realpath(os.path.dirname(full_path))
+                if os.path.commonpath((root, parent)) != root:
+                    raise ValueError("Path outside repository")
+                Path(full_path).unlink(missing_ok=True)
+            except (ValueError, OSError) as exc:
+                self.error_occurred.emit(t("git_mgr.delete_failed", error=str(exc)))
                 return False
         else:
-            # 已跟踪文件，使用 checkout
             success, output = self._run_git('checkout', '--', path)
             if not success:
                 self.error_occurred.emit(t("git_mgr.discard_failed", error=output))
                 return False
-            self.status_changed.emit()
-            return True
+        self.status_changed.emit()
+        return True
 
     def commit(self, message: str) -> bool:
         """提交暂存的更改
@@ -864,10 +869,10 @@ class GitManager(QObject):
 
     def get_conflict_files(self) -> List[str]:
         """获取当前未解决冲突的文件列表（git diff --diff-filter=U）。"""
-        success, output = self._run_git('diff', '--name-only', '--diff-filter=U')
+        success, output = self._run_git('diff', '-z', '--name-only', '--diff-filter=U')
         if not success:
             return []
-        return [unquote_git_path(line.strip()) for line in output.splitlines() if line.strip()]
+        return [path for path in output.split('\0') if path]
 
     def is_merging(self) -> bool:
         """仓库是否处于合并中（.git/MERGE_HEAD 存在）。"""
