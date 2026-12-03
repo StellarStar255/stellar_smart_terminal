@@ -32,7 +32,7 @@ from PyQt6.QtWidgets import (
     QToolButton,
 )
 from PyQt6.QtCore import (
-    Qt, QDir, QFile, QModelIndex, QPersistentModelIndex, pyqtSignal, QTimer, QEvent, QSize, QFileInfo, QSortFilterProxyModel,
+    Qt, QDir, QFile, QItemSelectionModel, QModelIndex, QPersistentModelIndex, pyqtSignal, QTimer, QEvent, QSize, QFileInfo, QSortFilterProxyModel,
 )
 from PyQt6.QtGui import (
     QFileSystemModel, QDrag, QDesktopServices, QCursor,
@@ -1517,10 +1517,10 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         刷新 API，唯一可靠的方式是重建模型。"""
         current = self._current_path
         expanded = self._expanded_dir_paths()
-        sel_path: Optional[str] = None
+        selection = self.tree_view.selectionModel()
+        selected_paths = [self._proxy.filePath(i) for i in selection.selectedRows()]
         idx = self.tree_view.currentIndex()
-        if idx.isValid():
-            sel_path = self._proxy.filePath(idx)
+        current_item = self._proxy.filePath(idx) if idx.isValid() else None
 
         old_model = self.model
         self.model = FilteredFileSystemModel(self)
@@ -1548,8 +1548,15 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 pi = self._proxy.mapFromSource(self.model.index(p))
                 if pi.isValid():
                     self.tree_view.expand(pi)
-        if sel_path and os.path.exists(sel_path):
-            QTimer.singleShot(50, lambda p=sel_path: self._reselect_path(p))
+        flags = QItemSelectionModel.SelectionFlag
+        for path in selected_paths:
+            idx = self._proxy.mapFromSource(self.model.index(path))
+            if idx.isValid():
+                selection.select(idx, flags.Select | flags.Rows)
+        if current_item:
+            idx = self._proxy.mapFromSource(self.model.index(current_item))
+            if idx.isValid():
+                selection.setCurrentIndex(idx, flags.NoUpdate)
         self._auto_refresh_fingerprints.clear()
 
     def _expanded_dir_paths(self, limit: int = 512) -> list:
@@ -2005,12 +2012,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if changed:
             self.refresh()  # 内部保留展开/选中状态
         self._auto_refresh_fingerprints = fresh
-
-    def _reselect_path(self, path: str):
-        idx = self._proxy.mapFromSource(self.model.index(path))
-        if idx.isValid():
-            self.tree_view.setCurrentIndex(idx)
-            self.tree_view.scrollTo(idx)
 
     def apply_theme(self, theme: dict):
         """应用主题"""

@@ -1465,6 +1465,7 @@ class _FileBuffer:
     dirty: bool
     cursor: QTextCursor
     scroll: int
+    backup_pending: bool = False
 
 
 class FileEditorWidget(QWidget):
@@ -1549,10 +1550,10 @@ class FileEditorWidget(QWidget):
 
         # --- 自动保存（崩溃恢复）---
         # 周期检查未保存修改并写入 ~/.smart_terminal_autosave/；
-        # open_file 时启动、关闭/切图片时停止，QTimer 以 self 为父随窗格销毁
+        # 同一窗格切换标签后也要重试尚未写成功的后台草稿
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setInterval(_AUTOSAVE_INTERVAL_MS)
-        self._autosave_timer.timeout.connect(self._autosave_tick)
+        self._autosave_timer.timeout.connect(self._flush_recovery)
 
         # markdown 预览视口 resize 防抖：停止变宽 200ms 后重渲染重算大图缩放
         self._md_refit_timer = QTimer(self)
@@ -2349,11 +2350,12 @@ class FileEditorWidget(QWidget):
         old.setParent(self)
         if keep:
             dirty = self.is_modified()
-            self._autosave_tick()
+            backed_up = self._autosave_tick()
             self._buffers[path] = _FileBuffer(
                 old, self._original_content, self._file_encoding, self._file_eol,
                 self._disk_content_hash, self._last_autosave_hash, dirty,
-                self.editor.textCursor(), self.editor.verticalScrollBar().value())
+                self.editor.textCursor(), self.editor.verticalScrollBar().value(),
+                backup_pending=dirty and not backed_up)
         if target is None:
             target = QTextDocument(self)
             target.setDocumentLayout(QPlainTextDocumentLayout(target))
@@ -3594,8 +3596,10 @@ class FileEditorWidget(QWidget):
         finally:
             self._loading = False
 
-        # 图片只读，不参与自动保存
-        self._autosave_timer.stop()
+        if any(buffer.backup_pending for buffer in self._buffers.values()):
+            self._autosave_timer.start()
+        else:
+            self._autosave_timer.stop()
         self._last_autosave_hash = None
 
         # 关闭可能正在显示文本搜索栏
@@ -4149,7 +4153,7 @@ class FileEditorWidget(QWidget):
         key = hashlib.sha1(self._backup_identity(path).encode('utf-8')).hexdigest()
         return os.path.join(_AUTOSAVE_DIR, key)
 
-    def _claim_recovery(self, path, *, restore):
+    def _claim_recovery(self, path, *, restore, skip=()):
         """Hold an advisory lock for this draft until it is saved or discarded."""
         base = self._recovery_base(path)
         if base in self._recovery_slots:
@@ -4165,6 +4169,8 @@ class FileEditorWidget(QWidget):
             os.makedirs(_AUTOSAVE_DIR, mode=0o700, exist_ok=True)
             candidates = [base, base + '.' + uuid.uuid4().hex]
         for candidate in candidates:
+            if candidate in skip:
+                continue
             record = candidate + '.autosave'
             if os.path.isfile(record) != restore:
                 continue
@@ -4177,20 +4183,34 @@ class FileEditorWidget(QWidget):
                 lock.unlock()
         return False
 
+    def _flush_recovery(self):
+        if self._loading:
+            return
+        self._autosave_tick()
+        for path, buffer in self._buffers.items():
+            if buffer.dirty and buffer.backup_pending:
+                content = buffer.document.toPlainText()
+                digest = hashlib.sha1(content.encode('utf-8')).hexdigest()
+                if self._write_autosave_backup(content, digest, path=path, encoding=buffer.encoding):
+                    buffer.backup_hash = digest
+                    buffer.backup_pending = False
+        if self._in_image_mode and not any(b.backup_pending for b in self._buffers.values()):
+            self._autosave_timer.stop()
+
     def _autosave_tick(self):
         """30 秒周期：有未保存修改且内容自上次备份后有变化 → 写备份；
         回到未修改状态（撤销 / 外部重载等）→ 顺手清理遗留备份。"""
         if not self._current_file or self._in_image_mode:
-            return
+            return True
         if not self.is_modified():
             if self._last_autosave_hash is not None:
                 self._remove_autosave_backup()
-            return
+            return True
         content = self.editor.toPlainText()
         digest = hashlib.sha1(content.encode('utf-8')).hexdigest()
         if digest == self._last_autosave_hash:
-            return
-        self._write_autosave_backup(content, digest)
+            return True
+        return self._write_autosave_backup(content, digest)
 
     def _write_autosave_backup(self, content: str, digest: str, *, path=None, encoding=None):
         """把内容和元数据作为一个 UTF-8 记录原子写入备份目录。"""
@@ -4247,8 +4267,20 @@ class FileEditorWidget(QWidget):
         返回要载入编辑器的备份内容；无备份 / 与磁盘一致（删备份）/
         用户拒绝（删备份）时返回 None。
         """
-        if not self._claim_recovery(file_path, restore=True):
-            return None
+        base = self._recovery_base(file_path)
+        skipped = set()
+        while self._claim_recovery(file_path, restore=True, skip=skipped):
+            prefix, lock = self._recovery_slots[base]
+            content = self._read_recovery_draft(file_path, disk_content)
+            if content is not None:
+                return content
+            skipped.add(prefix)
+            # Unreadable records stay on disk for inspection.
+            if self._recovery_slots.pop(base, None):
+                lock.unlock()
+        return None
+
+    def _read_recovery_draft(self, file_path, disk_content):
         paths = self._backup_paths(file_path)
         if paths is None:
             return None
@@ -4868,12 +4900,7 @@ class EditorArea(QWidget):
         崩溃恢复备份，保证下次打开可恢复、不丢数据。"""
         for pane in list(self._panes):
             try:
-                pane._autosave_tick()
-                for path, buffer in pane._buffers.items():
-                    if buffer.dirty and not buffer.backup_hash:
-                        content = buffer.document.toPlainText()
-                        digest = hashlib.sha1(content.encode('utf-8')).hexdigest()
-                        pane._write_autosave_backup(content, digest, path=path, encoding=buffer.encoding)
+                pane._flush_recovery()
             except Exception:
                 # 崩溃恢复的最后防线：一个窗格失败不能拖累其它窗格备份，
                 # 但绝不能静默——否则用户以为已备份、实则丢数据无从排查

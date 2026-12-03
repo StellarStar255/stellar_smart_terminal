@@ -597,6 +597,44 @@ class TestContentConflict(_Base):
 
 
 class TestRecoveryAtomicity(_Base):
+    def test_background_retry_after_switch_to_image(self):
+        import json
+        from pathlib import Path
+        from PyQt6.QtGui import QImage
+        area, pane, path = self._area_with_file()
+        image_path = Path(path).with_suffix('.png')
+        image = QImage(8, 8, QImage.Format.Format_RGB32)
+        image.fill(0)
+        self.assertTrue(image.save(str(image_path)))
+        pane.editor.setPlainText('first draft')
+        pane._autosave_tick()
+        backup = Path(pane._backup_paths()[0])
+        pane.editor.setPlainText('latest draft')
+        with unittest.mock.patch('file_persistence.os.replace', side_effect=OSError('disk full')):
+            self.assertTrue(area.open_file_in_active(str(image_path)))
+        self.assertTrue(pane._autosave_timer.isActive())
+        pane._autosave_timer.timeout.emit()
+        self.assertEqual(json.loads(backup.read_text().split('\n', 1)[1])['content'], 'latest draft')
+        with unittest.mock.patch.object(pane, '_write_autosave_backup') as write:
+            area.flush_autosave_all()
+            write.assert_not_called()
+
+    def test_unusable_first_record_does_not_hide_another_draft(self):
+        from pathlib import Path
+        from PyQt6.QtWidgets import QMessageBox
+        for first in ['disk', 'STELLAR_RECOVERY_V1\n{']:
+            with self.subTest(first=first):
+                _, pane, path = self._area_with_file('disk')
+                base = pane._recovery_base(path)
+                record = Path(base + '.autosave')
+                record.write_text(first)
+                Path(base + '.second.autosave').write_text('recover me')
+                with unittest.mock.patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as ask:
+                    self.assertEqual(pane._maybe_restore_autosave(path, 'disk'), 'recover me')
+                    ask.assert_called_once()
+                self.assertFalse(Path(base + '.lock').exists())
+                self.assertEqual(record.exists(), first != 'disk')
+
     def test_failed_backup_preserves_old_content_and_timestamp(self):
         import json
         from pathlib import Path

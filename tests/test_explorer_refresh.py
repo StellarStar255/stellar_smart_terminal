@@ -20,7 +20,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import QEventLoop, QTimer
+from PyQt6.QtCore import QEventLoop, QItemSelectionModel, QTimer
+from PyQt6.QtTest import QTest
 from PyQt6.QtGui import QFileSystemModel
 
 import explorer_widget
@@ -145,6 +146,32 @@ class ExplorerRefreshTest(unittest.TestCase):
         idx = proxy.mapFromSource(self.panel.model.index(self.sub))
         self.assertTrue(idx.isValid())
         self.assertTrue(self.panel.tree_view.isExpanded(idx))
+
+    def test_refresh_preserves_multiselection_across_folders(self):
+        self._expand_sub()
+        tree = self.panel.tree_view
+        proxy = self.panel._proxy
+        flags = QItemSelectionModel.SelectionFlag
+        paths = [os.path.join(self.tmp, 'root_a.txt'), os.path.join(self.sub, 'sub_a.txt')]
+        for path in paths:
+            idx = proxy.mapFromSource(self.panel.model.index(path))
+            tree.selectionModel().select(idx, flags.Select | flags.Rows)
+        tree.selectionModel().setCurrentIndex(idx, flags.NoUpdate)
+        self.panel.refresh()
+        QTest.qWait(100)
+        self.assertEqual({self._norm(proxy.filePath(i)) for i in tree.selectionModel().selectedRows()},
+                         {self._norm(path) for path in paths})
+        self.assertEqual(self._norm(proxy.filePath(tree.currentIndex())), self._norm(paths[-1]))
+
+    def test_refresh_does_not_override_next_selection(self):
+        tree = self.panel.tree_view
+        proxy = self.panel._proxy
+        tree.setCurrentIndex(proxy.mapFromSource(self.panel.model.index(self.sub)))
+        self.panel.refresh()
+        new_path = os.path.join(self.tmp, 'root_a.txt')
+        tree.setCurrentIndex(proxy.mapFromSource(self.panel.model.index(new_path)))
+        QTest.qWait(100)
+        self.assertEqual(self._norm(proxy.filePath(tree.currentIndex())), self._norm(new_path))
 
     def test_auto_refresh_detects_subdir_change(self):
         """自动刷新兜底：已展开子目录里的变化也要能触发刷新。"""
