@@ -7,7 +7,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
-from PyQt6.QtCore import QEvent, Qt, QTimer
+from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu
@@ -106,13 +106,17 @@ def test_floating_navigator_hands_focus_to_terminal(windows):
         nav.deleteLater()
 
 
-def test_folded_header_switches_windows_without_expanding(windows):
+@pytest.mark.parametrize('theme', ['午夜黑', '浅色'])
+def test_folded_header_switches_windows_without_expanding(windows, theme):
     app, (host, target) = windows
     MainWindow._set_navigator_dock_mode('embed')
     if not host.explorer_panel_visible:
         host._toggle_explorer_panel()
     MainWindow._set_embed_enabled_all(True)
+    host._apply_theme(theme)
     host.activateWindow()
+    QApplication.setActiveWindow(host)
+    QTest.qWait(350)
     nav = host.nav_panel
     with patch('app_config.update_config'):
         nav.fold_button.setChecked(False)
@@ -123,18 +127,42 @@ def test_folded_header_switches_windows_without_expanding(windows):
     listing = nav.window_list
     target_row = next(i for i in range(listing.count()) if nav._resolve_window(listing.item(i)) is target)
 
+    host_row = next(i for i in range(listing.count()) if nav._resolve_window(listing.item(i)) is host)
+    hover_samples = []
     open_menu = QMenu.exec
+
     def choose_target(menu, pos):
         action = menu.actions()[target_row]
         def click_row():
+            for row, previous in ((host_row, target_row), (target_row, host_row)):
+                hovered = menu.actions()[row]
+                point = menu.actionGeometry(hovered).center()
+                # Move across the row as a pointer would, including Qt's
+                # initial movement threshold when a menu has just opened.
+                for dx in range(-12, 1, 2):
+                    QTest.mouseMove(menu.windowHandle(), point + QPoint(dx, 0))
+                app.processEvents()
+                pixmap = menu.grab()
+                image = pixmap.toImage()
+                colors = []
+                for index in (row, previous):
+                    rect = menu.actionGeometry(menu.actions()[index])
+                    # Sample the row background inside the trailing padding.
+                    colors.append(image.pixelColor(round((rect.right() - 6) * pixmap.devicePixelRatio()),
+                                                   round(rect.center().y() * pixmap.devicePixelRatio())).name())
+                hover_samples.append((menu.activeAction() is hovered, *colors))
             QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
             menu.close()
         QTimer.singleShot(60, click_row)
         return open_menu(menu, pos)
 
     with patch.object(QMenu, 'exec', choose_target):
-        QTest.mouseClick(nav.window_menu_button, Qt.MouseButton.LeftButton)
+        nav.window_menu_button.click()
     app.processEvents()
+    assert len(hover_samples) == 2
+    for active, hovered, previous in hover_samples:
+        assert active and hovered == nav._theme['accent'].lower()
+        assert previous != hovered
     assert not nav.navigator_body.isVisible()
     assert_keyboard_reaches(target.terminal)
 

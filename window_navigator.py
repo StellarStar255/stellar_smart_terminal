@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 import app_config
 from git_widget import _make_git_tool_icon
 from i18n import t
+from main_window_theme import menu_qss
 from themes import readable_on_light
 from window_group_move import (GroupMoveGrip, cancel_pending_placement, move_window_to_point,
                                move_windows_to_screen)
@@ -578,6 +579,7 @@ class WindowNavigatorPanel(QWidget):
 
     def _show_folded_windows(self):
         menu = QMenu(self)
+        menu.setStyleSheet(menu_qss(self._theme))
         for i in range(self.window_list.count()):
             item = self.window_list.item(i)
             window = self._resolve_window(item)

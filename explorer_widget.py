@@ -1217,7 +1217,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QTreeView {{
                 padding-left: 15px;
                 background-color: {bg_dark};
-                color: {text};
+                color: {self.theme.get('explorer_text', text)};
                 font-weight: normal;
                 border: none;
                 outline: none;

@@ -84,6 +84,7 @@ THEMES = {
         "accent_hover": "#60a5fa",
         "accent_pressed": "#2563eb",
         "text": "#f5f5f5",
+        "explorer_text": "#d4d4d4",
         "text_dim": "#888888",
         "border": "#2a2a2a",
         "success": "#22c55e",
