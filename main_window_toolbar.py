@@ -407,7 +407,7 @@ class ToolbarMixin:
                 background-color: #16a34a;
             }
         """)
-        self.explorer_toggle_btn.clicked.connect(self._toggle_explorer_panel)
+        self.explorer_toggle_btn.clicked.connect(lambda: self._toggle_explorer_panel(focus_view=True))
 
         self.git_toggle_btn = QPushButton("Git")
         self.git_toggle_btn.setObjectName("gitToggleBtn")
@@ -441,7 +441,7 @@ class ToolbarMixin:
                 background-color: #0284c7;
             }
         """)
-        self.remote_toggle_btn.clicked.connect(self._toggle_remote_panel)
+        self.remote_toggle_btn.clicked.connect(lambda: self._toggle_remote_panel(focus_view=True))
 
         self.vscode_open_btn = QPushButton("VS Code")
         self.vscode_open_btn.setObjectName("vscodeOpenBtn")

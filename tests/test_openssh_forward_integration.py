@@ -504,6 +504,56 @@ def test_two_explorer_panels_edit_their_own_new_files(file_sessions, tmp_path, m
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_folder_shortcut_creates_and_renames_on_server(file_sessions, tmp_path, qt_app, backend):
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QLineEdit
+    from i18n import t
+    from remote_explorer_widget import RemoteExplorerPanel
+
+    def wait_for(check):
+        deadline = time.monotonic() + 8
+        while not check() and time.monotonic() < deadline:
+            QTest.qWait(20)
+        assert check()
+
+    folder = tmp_path / 'photos'
+    folder.mkdir()
+    occupied = folder / t('explorer.default_folder_name')
+    occupied.write_bytes(b'keep')
+    panel = RemoteExplorerPanel()
+    tree = panel._tree
+    try:
+        panel._session = file_sessions[backend]
+        panel._current_path = str(tmp_path)
+        panel._stack.setCurrentWidget(panel._tree_page)
+        panel.show()
+        panel.activateWindow()
+        panel._populate_tree_root()
+        wait_for(lambda: panel._find_item_by_path(str(folder)) is not None)
+        item = panel._find_item_by_path(str(folder))
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualItemRect(item).center())
+        QTest.keyClick(tree, Qt.Key.Key_N,
+                       Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        wait_for(lambda: isinstance(qt_app.focusWidget(), QLineEdit) and tree.isAncestorOf(qt_app.focusWidget()))
+        editor = qt_app.focusWidget()
+        created = folder / editor.text()
+        assert created.is_dir()
+        editor.selectAll()
+        QTest.keyClicks(editor, 'album')
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        wait_for(lambda: (folder / 'album').is_dir())
+        assert not created.exists()
+        assert occupied.read_bytes() == b'keep'
+        wait_for(lambda: panel._find_item_by_path(str(folder / 'album')) is not None)
+    finally:
+        panel._session = None
+        panel.close()
+        panel.deleteLater()
+        qt_app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
 def test_missing_rename_source_is_not_a_name_conflict(file_sessions, tmp_path, backend):
     target = tmp_path / 'existing'
     target.write_text('keep')

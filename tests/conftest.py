@@ -107,6 +107,10 @@ def _dispose_module_toplevels():
     # Hide 事件再流经补全器/面板的 eventFilter 就踩到悬空指针——本地偶发
     # SIGSEGV（QCompleter::eventFilter ← hideChildren ← ~QMainWindow）。主窗口
     # 先删会连带删掉补全器和它的弹窗，后面循环里 sip.isdeleted 自然跳过。
+    # Honor deleteLater() calls from class fixtures before enumerating Qt-owned
+    # menus and completer popups belonging to windows already scheduled to die.
+    from PyQt6.QtCore import QEvent
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     from PyQt6.QtWidgets import QMainWindow
     pending = [w for w in app.topLevelWidgets()
                if id(w) not in before and not sip.isdeleted(w)]

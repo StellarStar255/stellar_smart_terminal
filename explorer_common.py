@@ -25,6 +25,7 @@ import app_config
 
 logger = get_logger(__name__)
 
+
 class NewFolderShortcutMixin:
     """Give the focused file tree priority over the window's New Window action."""
 
@@ -34,9 +35,9 @@ class NewFolderShortcutMixin:
                 and event.key() == Qt.Key.Key_N
                 and event.modifiers() == (Qt.KeyboardModifier.ControlModifier
                                           | Qt.KeyboardModifier.ShiftModifier)
-                and self.hasFocus()):
+                and (self.hasFocus() or self.state() == self.State.EditingState)):
             event.accept()
-            if kind == QEvent.Type.KeyPress and not event.isAutoRepeat():
+            if kind == QEvent.Type.KeyPress and self.hasFocus() and not event.isAutoRepeat():
                 self._cancel_pending_rename()
                 self._new_folder_from_selection()
             return True

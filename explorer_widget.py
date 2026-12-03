@@ -67,7 +67,12 @@ class _LocalDropTreeView(explorer_common.NewFolderShortcutMixin, QTreeView):
         self._rename_timer.timeout.connect(self._fire_pending_rename)
 
     def _new_folder_from_selection(self):
-        self._panel._new_folder(self._panel._selected_target_directory())
+        index = self.currentIndex()
+        target = self._panel._current_path
+        if index.isValid() and self.selectionModel().isSelected(index):
+            path = self.model().filePath(index)
+            target = path if os.path.isdir(path) else os.path.dirname(path)
+        self._panel._new_folder(target)
 
     def set_indent_guide_color(self, color):
         """设置缩进参考线颜色（主题切换时重设；None = 不画）。"""

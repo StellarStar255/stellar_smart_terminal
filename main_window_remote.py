@@ -184,7 +184,7 @@ class RemotePanelMixin:
         label = t("shortcuts.act.toggle_remote")
         self.remote_toggle_btn.setToolTip(f"{label} ({shortcut})" if shortcut else label)
 
-    def _toggle_remote_panel(self):
+    def _toggle_remote_panel(self, *, focus_view=False):
         """切换 Remote Explorer 面板显示（与 Explorer / Git 互斥）"""
         self.remote_panel_visible = not getattr(self, 'remote_panel_visible', False)
         if hasattr(self, 'remote_toggle_btn'):
@@ -232,6 +232,9 @@ class RemotePanelMixin:
                 self._home_editor_hidden()
             if not self.explorer_panel_visible and not self.git_panel_visible:
                 self.left_panel_container.hide()
+
+        if focus_view and self.remote_panel_visible:
+            self.remote_panel.focus_current_view()
 
         self._sync_embedded_nav()
         self._update_splitter_sizes()

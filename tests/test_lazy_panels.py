@@ -121,6 +121,34 @@ class TestLazyPanels(unittest.TestCase):
         self.assertEqual(
             win.remote_panel.receivers(win.remote_panel.open_terminal_at), 1)
 
+    def test_toolbar_open_focuses_file_tree_for_new_folder(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+
+        win = self._new_window()
+        win.show()
+        win.activateWindow()
+        self.app.processEvents()
+        mods = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+        QTest.mouseClick(win.explorer_toggle_btn, Qt.MouseButton.LeftButton)
+        panel = win.explorer_panel
+        self.assertIs(self.app.focusWidget(), panel.tree_view)
+        with patch.object(panel, '_new_folder') as create:
+            QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_N, mods)
+            create.assert_called_once()
+
+        QTest.mouseClick(win.remote_toggle_btn, Qt.MouseButton.LeftButton)
+        remote = win.remote_panel
+        self.assertIs(self.app.focusWidget(), remote._hosts_list)
+        remote._show_tree_view()
+        QTest.mouseClick(win.remote_toggle_btn, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(win.remote_toggle_btn, Qt.MouseButton.LeftButton)
+        self.assertIs(self.app.focusWidget(), remote._tree)
+        with patch.object(remote, '_new_folder_at') as create:
+            QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_N, mods)
+            create.assert_called_once()
+
     def test_remote_view_shortcut_works_from_terminal_and_preserves_session(self):
         from unittest.mock import Mock
         from PyQt6.QtCore import Qt

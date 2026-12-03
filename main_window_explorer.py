@@ -373,7 +373,7 @@ class ExplorerPanelMixin:
         if hasattr(self, 'explorer_panel'):
             self.explorer_panel.refresh()
 
-    def _toggle_explorer_panel(self):
+    def _toggle_explorer_panel(self, *, focus_view=False):
         """切换 Explorer 面板显示"""
         self.explorer_panel_visible = not self.explorer_panel_visible
         self.explorer_toggle_btn.setChecked(self.explorer_panel_visible)
@@ -431,6 +431,11 @@ class ExplorerPanelMixin:
                 self.left_panel_container.hide()
 
             self._update_splitter_sizes()
+
+        if focus_view and self.explorer_panel_visible:
+            panel = self.explorer_panel
+            view = panel.search_results if panel.search_results.isVisible() else panel.tree_view
+            view.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
         # 内嵌导航条只与文件面板同时出现：随每次开关同步
         self._sync_embedded_nav()
