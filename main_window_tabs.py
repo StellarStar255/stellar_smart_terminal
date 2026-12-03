@@ -2371,6 +2371,7 @@ class TabSplitMixin:
         """更新分割器大小"""
         left_visible = (
             self.explorer_panel_visible
+            or self._nav_sidebar_preview
             or self.git_panel_visible
             or getattr(self, 'remote_panel_visible', False)
         )

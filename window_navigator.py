@@ -362,6 +362,8 @@ class WindowNavigatorPanel(QWidget):
             super().__init__(parent)
         else:
             super().__init__(parent, Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            self._toggle_action = None
             self.setWindowTitle(t("window.navigator_title"))
             self.setMinimumSize(200, 150)
             self.resize(250, 300)
@@ -1796,6 +1798,14 @@ class WindowNavigatorPanel(QWidget):
         if target_id is None:
             return
         if not self._embedded:
+            # The floating tool is its own shortcut context. Share exactly one
+            # main window's action so rebinding and menu rebuilds stay in sync.
+            action = window.shortcut_actions['toggle_navigator']
+            if action is not self._toggle_action:
+                if self._toggle_action is not None and not sip.isdeleted(self._toggle_action):
+                    self.removeAction(self._toggle_action)
+                self.addAction(action)
+                self._toggle_action = action
             self.apply_gui_font_scale(window._current_gui_font_scale())
         if self.window_list.viewed_window_id != target_id:
             self.window_list.viewed_window_id = target_id

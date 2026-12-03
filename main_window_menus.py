@@ -162,8 +162,8 @@ class MenusMixin:
         self._shortcut_menu_action(menu, "switch_remote_view", "shortcuts.act.switch_remote_view")
         self._shortcut_menu_action(menu, "toggle_remote", "shortcuts.act.toggle_remote")
         self._own_action(menu, "menu.show_log", self._toggle_log_panel)
-        nav = self._own_action(menu, "toolbar.window_nav",
-                               self._toggle_window_navigator_from_menu, checkable=True)
+        nav = self._shortcut_menu_action(menu, "toggle_navigator", "toolbar.window_nav")
+        nav.setCheckable(True)
         menu.aboutToShow.connect(lambda a=nav: self._sync_nav_menu_state(a))
         menu.addSeparator()
         self._shortcut_menu_action(menu, "toggle_editor", "shortcuts.act.toggle_editor")
@@ -177,14 +177,10 @@ class MenusMixin:
         self._view_menu = menu
 
     def _sync_nav_menu_state(self, action):
-        cb = getattr(self, 'window_nav_checkbox', None)
-        if cb is not None:
-            action.setChecked(cb.isChecked())
-
-    def _toggle_window_navigator_from_menu(self):
-        cb = getattr(self, 'window_nav_checkbox', None)
-        if cb is not None:
-            cb.setChecked(not cb.isChecked())
+        if host_class(self)._navigator_dock_mode == 'embed':
+            action.setChecked(self.nav_panel_visible)
+        else:
+            action.setChecked(self.window_nav_checkbox.isChecked())
 
     # ---------- 终端 ----------
 

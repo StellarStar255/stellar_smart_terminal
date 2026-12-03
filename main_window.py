@@ -1039,7 +1039,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.left_panel_layout.setContentsMargins(0, 0, 0, 0)
         self.left_panel_layout.setSpacing(0)
 
-        # 窗口导航面板（内嵌模式）容器：固定在左侧栏顶部，只与 Explorer/Git/Remote 一起出现，
+        # 窗口导航面板（内嵌模式）容器：固定在左侧栏顶部，也可用快捷键临时单独展开，
         # 自身保持紧凑（取内容高度，不抢占文件面板的纵向空间）。
         self.nav_panel_container = QWidget()
         self.nav_panel_container.setSizePolicy(
@@ -1067,6 +1067,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.nav_panel.fold_button.toggled.connect(lambda _: self._sync_embedded_nav())
         self.nav_panel_container.hide()
         self.nav_panel_visible = False
+        self._nav_sidebar_preview = False
         self.nav_embed_enabled = False  # 内嵌导航条是否启用（勾选框控制，per-window）
 
         # Explorer 面板容器
@@ -1809,6 +1810,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("split_v",         "Ctrl+Shift+-",   "shortcuts.act.split_v",         "_split_vertical_current_terminal"),
         ("close_split",     "Ctrl+Shift+X",   "shortcuts.act.close_split",     "_close_current_split"),
         ("toggle_explorer", "Ctrl+1",         "shortcuts.act.toggle_explorer", "_toggle_explorer_panel"),
+        ("toggle_navigator", "Ctrl+Esc" if sys.platform == "darwin" else "",
+         "toolbar.window_nav", "_toggle_window_navigator"),
         ("toggle_git",      "Ctrl+2",         "shortcuts.act.toggle_git",      "_toggle_git_panel"),
         ("switch_remote_view", "Ctrl+3",      "shortcuts.act.switch_remote_view", "_switch_remote_view"),
         ("toggle_remote",   "Ctrl+Shift+3",   "shortcuts.act.toggle_remote",   "_toggle_remote_panel"),
@@ -1829,6 +1832,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         for action_id, default_seq, _label_key, slot_name in self._SHORTCUT_SPECS:
             seq = overrides.get(action_id, default_seq)
             action = QAction(self)
+            if action_id == "toggle_navigator":
+                action.setAutoRepeat(False)
             if seq:  # 允许用户把某项清空（seq == ""）
                 action.setShortcut(QKeySequence(seq))
             if action_id == "close_tab":
@@ -5879,29 +5884,70 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return
         self._saved_nav_list_height = self.nav_panel.set_embedded_list_height(h)
 
-    def _sync_embedded_nav(self):
-        """内嵌模式下让导航条「只与 Explorer/Git/Remote 同时出现，不单独出现」。
+    def _file_sidebar_open(self):
+        return self.explorer_panel_visible or self.git_panel_visible or self.remote_panel_visible
 
-        导航条可见 = 已启用(nav_embed_enabled) 且 左侧有文件面板(Explorer/Git/Remote)正显示。
-        其余情况一律隐藏，避免它单独占满整个左侧栏。
-        """
+    def _toggle_window_navigator(self):
+        """切换当前可见的导航；侧栏关闭时只临时展开本窗口。"""
+        embedded = MainWindow._navigator_dock_mode == 'embed'
+        floating = MainWindow._global_window_navigator
+        focus = QApplication.focusWidget()
+        from_floating = floating is not None and QApplication.activeWindow() is floating
+        from_embedded = focus is self.nav_panel or (focus is not None and self.nav_panel.isAncestorOf(focus))
+        if embedded and not self._file_sidebar_open():
+            self._toggle_nav_sidebar_preview()
+        else:
+            self.window_nav_checkbox.toggle()
+
+        if not embedded and self.window_nav_checkbox.isChecked():
+            # Showing a top-level tool can activate it even with ShowWithoutActivating.
+            self.activateWindow()
+        elif from_floating:
+            self.raise_()
+            self.activateWindow()
+        if from_floating or from_embedded:
+            WindowNavigatorPanel._focus_window_terminal(self)
+
+    def _toggle_nav_sidebar_preview(self):
+        splitter = self.main_splitter
+        sizes = splitter.sizes()
+        self._nav_sidebar_preview = not self._nav_sidebar_preview
+        self._sync_embedded_nav()
+        splitter.refresh()
+        if self._nav_sidebar_preview:
+            original_sizes = sizes.copy()
+            sizes[0] = self._saved_left_panel_width or 300
+            terminal = splitter.indexOf(self._main_content_stack)
+            sizes[terminal] = max(1, sizes[terminal] - sizes[0] - splitter.handleWidth())
+            splitter.setSizes(sizes)
+            self._nav_preview_sizes = original_sizes, splitter.sizes()
+        else:
+            original_sizes, preview_sizes = self._nav_preview_sizes
+            # Restore exact widths only if the user kept the same layout.
+            if sizes == preview_sizes:
+                splitter.setSizes(original_sizes)
+        QTimer.singleShot(0, self._flush_terminal_resizes)
+
+    def _sync_embedded_nav(self):
+        """文件面板沿用共享开关，侧栏关闭时可在本窗口单独查看导航。"""
         if not hasattr(self, 'nav_panel_container'):
             return
-        file_panel_open = (
-            self.explorer_panel_visible
-            or self.git_panel_visible
-            or getattr(self, 'remote_panel_visible', False)
-        )
-        show = (MainWindow._navigator_dock_mode == 'embed'
-                and bool(getattr(self, 'nav_embed_enabled', False))
-                and file_panel_open)
+        file_panel_open = self._file_sidebar_open()
+        embedded = MainWindow._navigator_dock_mode == 'embed'
+        if file_panel_open or not embedded:
+            self._nav_sidebar_preview = False
+        show = embedded and (self._nav_sidebar_preview or (self.nav_embed_enabled and file_panel_open))
+        self.left_panel_container.setVisible(file_panel_open or show)
+        self.left_panel_layout.setAlignment(
+            Qt.AlignmentFlag.AlignTop if self._nav_sidebar_preview else Qt.AlignmentFlag(0))
         self.nav_panel_visible = show
         self.nav_panel_container.setVisible(show)
         if hasattr(self, 'nav_resize_handle'):
-            self.nav_resize_handle.setVisible(show and not self.nav_panel.fold_button.isChecked())
+            self.nav_resize_handle.setVisible(
+                show and file_panel_open and not self.nav_panel.fold_button.isChecked())
         # 「联动高度」开关只在分隔条存在（导航条内嵌显示）时才有意义
         if hasattr(self, 'sidebar_sync_row'):
-            self.sidebar_sync_row.setVisible(show)
+            self.sidebar_sync_row.setVisible(show and file_panel_open)
         if show:
             try:
                 self.nav_panel._force_refresh()
@@ -5915,6 +5961,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         wins = [w for w in (app.topLevelWidgets() if app else [])
                 if isinstance(w, MainWindow) and not sip.isdeleted(w)]
         for w in wins:
+            w._nav_sidebar_preview = False
             w.nav_embed_enabled = enabled
             w.main_splitter.setUpdatesEnabled(False)
             w._sync_embedded_nav()
@@ -5980,7 +6027,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 for w in wins)
             MainWindow._set_embed_enabled_all(bool(was_on))
         else:  # float
-            any_on = MainWindow._current_embed_enabled()
+            any_on = MainWindow._current_embed_enabled() or any(w._nav_sidebar_preview for w in wins)
             MainWindow._set_embed_enabled_all(False)
             if any_on:
                 if MainWindow._global_window_navigator is None:

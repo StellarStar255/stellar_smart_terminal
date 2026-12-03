@@ -559,6 +559,13 @@ class TerminalInputMixin:
             key = key_event.key()
             modifiers = key_event.modifiers()
 
+            # A user-assigned navigator shortcut also works with terminal focus.
+            if modifiers:
+                nav = getattr(self.window(), 'shortcut_actions', {}).get('toggle_navigator')
+                if nav is not None and nav.shortcut() == QKeySequence(key_event.keyCombination()):
+                    event.ignore()
+                    return False
+
             # Ctrl+字母键 需要发送到终端，不能被 Qt 快捷键系统拦截
             # 注意：macOS 上 Qt 会交换 Control 和 Command 键
             # 物理 Control 键 → MetaModifier, 物理 Command 键 → ControlModifier

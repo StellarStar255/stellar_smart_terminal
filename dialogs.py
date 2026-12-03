@@ -1930,7 +1930,7 @@ class _ShortcutCaptureButton(QPushButton):
         key = event.key()
         if key in self._MOD_KEYS:
             return  # 等待主键
-        if key == Qt.Key.Key_Escape:
+        if key == Qt.Key.Key_Escape and event.modifiers() == Qt.KeyboardModifier.NoModifier:
             self._stop_record()
             return
         if key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):

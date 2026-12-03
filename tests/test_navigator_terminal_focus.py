@@ -1,5 +1,6 @@
 """Clicking a navigator hands keyboard input to the destination's active pane."""
 import os
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -7,6 +8,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 from main_window import MainWindow
@@ -122,3 +124,159 @@ def test_deferred_focus_does_not_steal_back_from_another_window(windows):
     app.processEvents()
     assert app.activeWindow() is a
     assert not b.terminal.hasFocus()
+
+
+def press_nav_key(widget):
+    if QApplication.platformName() == 'cocoa':
+        from AppKit import (NSApplication, NSEvent, NSEventModifierFlagCommand,
+                            NSEventTypeKeyDown, NSEventTypeKeyUp)
+        import objc
+        view = objc.objc_object(c_void_p=int(widget.window().winId()))
+        native_app = NSApplication.sharedApplication()
+        native_app.activateIgnoringOtherApps_(True)
+        view.window().makeKeyAndOrderFront_(None)
+        QTest.qWait(30)
+        for kind in (NSEventTypeKeyDown, NSEventTypeKeyUp):
+            event = NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+                kind, (0, 0), NSEventModifierFlagCommand, 0,
+                view.window().windowNumber(), None, '\x1b', '\x1b', False, 53)
+            native_app.postEvent_atStart_(event, False)
+        QTest.qWait(30)
+    else:
+        QTest.keyClick(widget, Qt.Key.Key_Escape, Qt.KeyboardModifier.ControlModifier)
+    QApplication.processEvents()
+
+
+def prepare_shortcut(window):
+    action = window.shortcut_actions['toggle_navigator']
+    assert action in window._view_menu.actions()
+    assert not action.autoRepeat()
+    if sys.platform != 'darwin':
+        assert action.shortcut().isEmpty()
+        action.setShortcut(QKeySequence('Ctrl+Esc'))
+    assert action.shortcut() == QKeySequence('Ctrl+Esc')
+    QApplication.processEvents()
+    window.activateWindow()
+    QApplication.setActiveWindow(window)
+    window.terminal.setFocus()
+    QApplication.processEvents()
+    assert QApplication.focusWidget() is window.terminal
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_shortcut_temporarily_reveals_closed_sidebar(windows, enabled):
+    app, (w, other) = windows
+    MainWindow._set_navigator_dock_mode('embed')
+    if w.explorer_panel_visible:
+        w._toggle_explorer_panel()
+    if w.git_panel_visible:
+        w._toggle_git_panel()
+    MainWindow._set_embed_enabled_all(enabled)
+    other_visible = other.nav_panel.isVisible()
+    prepare_shortcut(w)
+    for expected in (True, False):
+        press_nav_key(w.terminal)
+        assert w.nav_panel.isVisible() == expected
+        assert w.left_panel_container.isVisible() == expected
+        assert not w._file_sidebar_open()
+        assert w.window_nav_checkbox.isChecked() == enabled
+        assert other.nav_panel.isVisible() == other_visible
+        assert_keyboard_reaches(w.terminal)
+
+
+def test_shortcut_preserves_open_explorer_and_plain_escape(windows):
+    app, (w, _) = windows
+    MainWindow._set_navigator_dock_mode('embed')
+    if not w.explorer_panel_visible:
+        w._toggle_explorer_panel()
+    MainWindow._set_embed_enabled_all(True)
+    prepare_shortcut(w)
+    press_nav_key(w.terminal)
+    assert w.explorer_panel_container.isVisible()
+    assert not w.nav_panel.isVisible()
+    w.shortcut_actions['toggle_navigator'].setShortcut(QKeySequence('Ctrl+J'))
+    QTest.keyClick(w.terminal, Qt.Key.Key_J, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    assert w.nav_panel.isVisible()
+    with patch.object(w.terminal, '_backend', SimpleNamespace(is_running=True)), \
+            patch.object(w.terminal, '_write_to_backend', return_value=True) as write:
+        QTest.keyClick(w.terminal, Qt.Key.Key_Escape)
+    write.assert_called_once_with(b'\x1b')
+    assert w.nav_panel.isVisible()
+
+
+def test_shortcut_from_floating_search_returns_to_last_terminal(windows):
+    app, (w, other) = windows
+    MainWindow._set_navigator_dock_mode('float')
+    try:
+        w.window_nav_checkbox.setChecked(False)
+        prepare_shortcut(w)
+        press_nav_key(w.terminal)
+        nav = MainWindow._global_window_navigator
+        assert nav.isVisible()
+        assert_keyboard_reaches(w.terminal)
+        prepare_shortcut(other)
+        nav.activateWindow()
+        nav.search_input.setFocus()
+        app.processEvents()
+        assert nav.search_input.hasFocus()
+        press_nav_key(nav.search_input)
+        assert not nav.isVisible()
+        assert_keyboard_reaches(other.terminal)
+        press_nav_key(other.terminal)
+        assert nav.isVisible()
+        assert_keyboard_reaches(other.terminal)
+    finally:
+        MainWindow._set_navigator_dock_mode('embed')
+
+
+def test_sidebar_preview_restores_editor_and_log_widths(windows, tmp_path):
+    app, (w, _) = windows
+    MainWindow._set_navigator_dock_mode('embed')
+    if w.explorer_panel_visible:
+        w._toggle_explorer_panel()
+    if w.git_panel_visible:
+        w._toggle_git_panel()
+    path = tmp_path / 'sample.txt'
+    path.write_text('sample')
+    w._explorer_split_horizontal = True
+    w._open_file_in_editor(str(path))
+    if not w.log_panel_visible:
+        w._toggle_log_panel()
+    w.resize(1300, 700)
+    prepare_shortcut(w)
+    editor = w.editor_area.active_pane.editor
+    editor.setFocus()
+    # Finish the focus-driven editor/terminal spring before the manual resize.
+    QTest.qWait(450)
+    w.main_splitter.setSizes([0, 375, 610, 195])
+    before = w.main_splitter.sizes()
+    press_nav_key(editor)
+    assert w.nav_panel.isVisible()
+    assert app.focusWidget() is editor
+    press_nav_key(editor)
+    assert w.main_splitter.sizes() == before
+    assert app.focusWidget() is editor
+
+
+def test_shortcut_settings_can_record_modified_escape(windows):
+    from dialogs import ShortcutSettingsDialog
+    _, (w, _) = windows
+    settings = ShortcutSettingsDialog(w._SHORTCUT_SPECS, {'toggle_navigator': 'F8'}, w)
+    button = settings._buttons['toggle_navigator']
+    try:
+        settings.setModal(True)
+        settings.show()
+        settings.activateWindow()
+        button.setFocus()
+        QApplication.processEvents()
+        for key, modifiers, expected in (
+            (Qt.Key.Key_Escape, Qt.KeyboardModifier.ControlModifier, 'Ctrl+Esc'),
+            (Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier, 'Ctrl+Esc'),
+            (Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier, ''),
+        ):
+            button.click()
+            QTest.keyClick(button, key, modifiers)
+            assert settings.get_shortcuts()['toggle_navigator'] == expected
+    finally:
+        settings.close()
