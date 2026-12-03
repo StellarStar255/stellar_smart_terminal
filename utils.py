@@ -175,7 +175,9 @@ def _scan_path_candidates(text: str) -> Set[str]:
     三者可同时命中同一锚点（与旧正则并集的行为一致）。
     """
     out = set()
-    if not text:
+    # Every supported filename has an extension. Avoid tokenizing large pasted
+    # payloads (such as base64 images) when no extension is possible.
+    if not text or '.' not in text:
         return out
 
     runs = list(_RE_PATH_RUN.finditer(text))
