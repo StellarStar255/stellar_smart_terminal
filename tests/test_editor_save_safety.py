@@ -597,6 +597,29 @@ class TestContentConflict(_Base):
 
 
 class TestRecoveryAtomicity(_Base):
+    def test_rename_keeps_last_backup_until_new_path_is_protected(self):
+        import json
+        from pathlib import Path
+        for background in (False, True):
+            with self.subTest(background=background):
+                area, pane, path = self._area_with_file()
+                pane.editor.setPlainText('unfinished work')
+                pane._autosave_tick()
+                original = Path(pane._backup_paths()[0])
+                if background:
+                    other = Path(path).with_name('other.txt')
+                    other.write_text('other')
+                    self.assertTrue(area.open_file_in_active(str(other)))
+                renamed = str(Path(path).with_name('renamed.txt'))
+                os.rename(path, renamed)
+                with unittest.mock.patch('file_persistence.os.replace', side_effect=OSError('disk full')):
+                    pane._apply_path_renamed(path, renamed)
+                self.assertTrue(original.exists())
+                area.flush_autosave_all()
+                migrated = Path(pane._backup_paths(renamed)[0])
+                self.assertEqual(json.loads(migrated.read_text().split('\n', 1)[1])['content'], 'unfinished work')
+                self.assertFalse(original.exists())
+
     def test_background_retry_after_switch_to_image(self):
         import json
         from pathlib import Path

@@ -28,11 +28,11 @@ import app_config
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QTreeView, QMenu, QLineEdit, QMessageBox,
-    QAbstractItemView, QApplication, QStyledItemDelegate, QFileIconProvider, QListWidgetItem,
+    QAbstractItemView, QApplication, QStyledItemDelegate, QListWidgetItem,
     QToolButton,
 )
 from PyQt6.QtCore import (
-    Qt, QDir, QFile, QItemSelectionModel, QModelIndex, QPersistentModelIndex, pyqtSignal, QTimer, QEvent, QSize, QFileInfo, QSortFilterProxyModel,
+    Qt, QDir, QFile, QItemSelectionModel, QModelIndex, QPersistentModelIndex, pyqtSignal, QTimer, QEvent, QSize, QLibraryInfo, QVersionNumber, QSortFilterProxyModel,
 )
 from PyQt6.QtGui import (
     QFileSystemModel, QDrag, QDesktopServices, QCursor,
@@ -401,37 +401,19 @@ class _RenameNameOnlyDelegate(QStyledItemDelegate):
         QTimer.singleShot(0, _apply)
 
 
-class _FastIconProvider(QFileIconProvider):
-    """轻量图标提供器：只用通用「文件夹 / 文件」两种图标。
-
-    默认的 QFileIconProvider 会对每个文件按类型走 macOS NSWorkspace 查询系统图标，
-    几十个文件的目录展开时，这些查询全在 UI 线程同步发生 → 卡顿主因。
-    这里把图标收敛成两种、各只解析一次并缓存，大目录展开/收起即时完成。
-    """
-
-    def __init__(self):
-        super().__init__()
-        self._folder_icon = None
-        self._file_icon = None
-
-    def icon(self, arg):
-        # icon() 有两个重载：icon(IconType) 与 icon(QFileInfo)。
-        # 只拦截按文件信息取图标的热路径，其余仍交给基类。
-        if isinstance(arg, QFileInfo):
-            if arg.isDir():
-                if self._folder_icon is None:
-                    self._folder_icon = super().icon(QFileIconProvider.IconType.Folder)
-                return self._folder_icon
-            if self._file_icon is None:
-                self._file_icon = super().icon(QFileIconProvider.IconType.File)
-            return self._file_icon
-        return super().icon(arg)
-
-
 class FilteredFileSystemModel(QFileSystemModel):
     """The view paints a compact file-type or disclosure mark in its branch gutter."""
 
     hidden_color = QColor("#adb0bc")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # The view draws its own marks. Older Qt gatherers require a provider
+        # and must keep their native, model-owned default.
+        if QLibraryInfo.version() >= QVersionNumber(6, 8):
+            self.setIconProvider(None)
+        else:
+            self.setOption(QFileSystemModel.Option.DontUseCustomDirectoryIcons, True)
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if role == Qt.ItemDataRole.DecorationRole and index.column() == 0:
@@ -1041,20 +1023,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.search_results.itemClicked.connect(self._preview_search_result)
         self.search_results.itemDoubleClicked.connect(self._open_search_result)
 
-        # 文件系统模型。**必须挂在面板下面**（parent=self）：QFileSystemModel 有一条
-        # 后台 QFileInfoGatherer 线程，目录读完会往主线程投递 updates 事件，处理时
-        # 会调用图标提供器。模型没 parent 时它的生死只靠 Python 引用计数/GC，
-        # 面板销毁后模型可能还活着、而 _icon_provider 已被回收 →
-        # QFileInfoGatherer::getInfo 里悬空指针段错误（macOS CI 上抓到的 core）。
-        # 有 parent 后面板的 C++ 析构会先删掉模型（析构里等 gatherer 线程退出），
-        # 再轮到 Python 侧回收提供器，顺序永远安全。
+        # The directory worker is stopped when its parent model is destroyed.
         self.model = FilteredFileSystemModel(self)
-        # 用轻量图标提供器，避免大目录展开时逐文件查询系统图标导致卡顿。
-        # setIconProvider 不接管所有权：把提供器再挂到模型的 Python 包装上，
-        # 保证只要模型活着提供器就活着（refresh() 换模型时旧模型也各自持有）。
-        self._icon_provider = _FastIconProvider()
-        self.model.setIconProvider(self._icon_provider)
-        self.model._icon_provider_keepalive = self._icon_provider
         self.model.setRootPath("")
         # 是否显示以点开头的隐藏文件/文件夹由 _show_hidden 决定（始终排除 . 和 ..）
         self.model.setFilter(self._build_filter())
@@ -1484,26 +1454,11 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 self.search_edit.clear()
 
     def prewarm(self, path: str = None):
-        """启动后空闲预热：提前完成首次 ⌘B 才会触发的一次性开销。
-
-        1) 把模型指向目标目录，后台抓取条目并装上文件监听（首次扫描）。
-        2) 主动取一次文件夹/文件图标，触发 macOS 系统图标库初始化——
-           这是首次展开最耗时的部分，预热后真正展示时图标已按类型缓存。
-        预热时面板仍隐藏，不影响启动；之后 set_root_path 路径未变会直接跳过。"""
+        """在空闲时载入根目录，供首次打开面板时使用。"""
         try:
             target = path or self._current_path
             if target and os.path.isdir(target):
-                # 与 set_root_path 一致地设置根，使首次 ⌘B 命中“路径未变”快路径
                 self.set_root_path(target)
-
-            # 预热系统图标提供器（首次调用会初始化 NSWorkspace 整套图标子系统）
-            provider = self.model.iconProvider()
-            if provider is not None:
-                folder_icon = provider.icon(QFileIconProvider.IconType.Folder)
-                file_icon = provider.icon(QFileIconProvider.IconType.File)
-                # 强制栅格化，确保初始化真正发生而非被惰性推迟
-                folder_icon.pixmap(QSize(16, 16))
-                file_icon.pixmap(QSize(16, 16))
         except Exception:
             logger.debug("prewarm: suppressed exception", exc_info=True)
 
@@ -1525,8 +1480,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         old_model = self.model
         self.model = FilteredFileSystemModel(self)
         self.model.hidden_color = self._mark_color
-        self.model.setIconProvider(self._icon_provider)
-        self.model._icon_provider_keepalive = self._icon_provider
         self.model.setFilter(self._build_filter())
         self.model.setReadOnly(False)
         self.model.setRootPath("")

@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PyQt6 import sip
-from PyQt6.QtCore import QObject
+from PyQt6.QtCore import QEvent, QLibraryInfo, QObject, QVersionNumber
 from PyQt6.QtWidgets import QApplication
 
 
@@ -41,20 +41,26 @@ class TestExplorerModelLifetime(unittest.TestCase):
     def test_model_is_owned_by_the_panel(self):
         p = self._panel()
         self.assertIs(QObject.parent(p.model), p)
-        self.assertIs(p.model._icon_provider_keepalive, p._icon_provider)
+        if QLibraryInfo.version() >= QVersionNumber(6, 8):
+            self.assertIsNone(p.model.iconProvider())
+        else:
+            self.assertIsNotNone(p.model.iconProvider())
         model = p.model
         sip.delete(p)          # 面板的 C++ 析构 → 子对象（模型）一起删，gatherer 线程随之收工
         self.assertTrue(sip.isdeleted(model))
 
-    def test_refresh_keeps_new_model_owned_and_provider_alive(self):
+    def test_refresh_stops_both_directory_workers(self):
         p = self._panel()
         old = p.model
         p.refresh()
         self.assertIsNot(p.model, old)
         self.assertIs(QObject.parent(p.model), p)
-        self.assertIs(p.model._icon_provider_keepalive, p._icon_provider)
-        sip.delete(p)
-        self.assertTrue(sip.isdeleted(p.model) if not sip.isdeleted(p) else True)
+        new = p.model
+        p.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+        self.assertTrue(sip.isdeleted(old))
+        self.assertTrue(sip.isdeleted(new))
 
 
 if __name__ == '__main__':
