@@ -504,8 +504,9 @@ def test_two_explorer_panels_edit_their_own_new_files(file_sessions, tmp_path, m
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
-def test_folder_shortcut_creates_and_renames_on_server(file_sessions, tmp_path, qt_app, backend):
-    from PyQt6.QtCore import QEvent, Qt
+@pytest.mark.parametrize('search', ['', 'file', 'folder', 'blank'], ids=['tree', 'search-file', 'search-folder', 'search-blank'])
+def test_folder_shortcut_creates_and_renames_on_server(file_sessions, tmp_path, qt_app, backend, search):
+    from PyQt6.QtCore import QEvent, QPoint, Qt
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QLineEdit
     from i18n import t
@@ -519,7 +520,8 @@ def test_folder_shortcut_creates_and_renames_on_server(file_sessions, tmp_path, 
 
     folder = tmp_path / 'photos'
     folder.mkdir()
-    occupied = folder / t('explorer.default_folder_name')
+    target = tmp_path if search == 'blank' else folder
+    occupied = target / t('explorer.default_folder_name')
     occupied.write_bytes(b'keep')
     panel = RemoteExplorerPanel()
     tree = panel._tree
@@ -531,21 +533,33 @@ def test_folder_shortcut_creates_and_renames_on_server(file_sessions, tmp_path, 
         panel.activateWindow()
         panel._populate_tree_root()
         wait_for(lambda: panel._find_item_by_path(str(folder)) is not None)
+        view = tree
         item = panel._find_item_by_path(str(folder))
-        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualItemRect(item).center())
-        QTest.keyClick(tree, Qt.Key.Key_N,
+        if search:
+            (folder / 'catalog.txt').touch()
+            panel._search_edit.setText('photos' if search == 'folder' else 'catalog.txt')
+            view = panel._search_results
+            wait_for(lambda: view.count() and view.item(0).data(Qt.ItemDataRole.UserRole))
+            item = view.item(0)
+        pos = view.visualItemRect(item).center()
+        if search == 'blank':
+            view.setCurrentItem(item)
+            pos = view.viewport().rect().bottomRight() - QPoint(2, 2)
+            assert view.itemAt(pos) is None
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+        QTest.keyClick(view, Qt.Key.Key_N,
                        Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
         wait_for(lambda: isinstance(qt_app.focusWidget(), QLineEdit) and tree.isAncestorOf(qt_app.focusWidget()))
         editor = qt_app.focusWidget()
-        created = folder / editor.text()
+        created = target / editor.text()
         assert created.is_dir()
         editor.selectAll()
         QTest.keyClicks(editor, 'album')
         QTest.keyClick(editor, Qt.Key.Key_Return)
-        wait_for(lambda: (folder / 'album').is_dir())
+        wait_for(lambda: (target / 'album').is_dir())
         assert not created.exists()
         assert occupied.read_bytes() == b'keep'
-        wait_for(lambda: panel._find_item_by_path(str(folder / 'album')) is not None)
+        wait_for(lambda: panel._find_item_by_path(str(target / 'album')) is not None)
     finally:
         panel._session = None
         panel.close()

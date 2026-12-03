@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.106 更新说明](docs/releases/v1.35.106.md) — 用本地 AI CLI 生成 Git 提交说明和编辑器补全，跨窗口共享代理地址，在本地和远程文件浏览器中用快捷键新建文件夹。
+[v1.35.107 更新说明](docs/releases/v1.35.107.md) — 单击本地或远程文件浏览器中的文件，再按 ⌘⇧N，即可在文件所在目录新建文件夹。搜索结果也支持这个快捷键。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 

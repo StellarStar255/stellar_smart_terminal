@@ -91,6 +91,8 @@ class MenusMixin:
         self._shortcut_menu_action(menu, "new_tab", "shortcuts.act.new_tab")
         # Cmd+N / Cmd+Shift+N / Cmd+O：终端聚焦时由 ShortcutOverride 放行
         # （macOS 上 Cmd+字母默认被终端抢走），见那里的说明
+        self._folder_shortcut_action.setText(t("explorer.new_folder"))
+        menu.addAction(self._folder_shortcut_action)
         self._shortcut_menu_action(menu, "new_window", "menu.new_window")
         menu.addSeparator()
         self._own_action(menu, "menu.open_folder", self._browse_working_dir, "Ctrl+O")

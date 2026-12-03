@@ -1964,7 +1964,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # local_path -> 发起下载时所用的 session（回调时 self._session 可能已切换/断开）
         self._open_session_map: dict[str, "SSHSession"] = {}
         # 新建文件/文件夹后，等刷新把它装进树里再原地重命名（不弹窗）
-        self._pending_edit: Optional[tuple[str, str]] = None  # view root, newly created path
+        self._pending_edit: Optional[tuple[str, str, bool]] = None  # root, created path, started with tree focus
         # 是否显示隐藏文件（以点开头），从配置读取，默认显示
         self._show_hidden = self._load_show_hidden()
         # 排序方式（默认按名称升序，文件夹始终置顶），从配置读取
@@ -2226,7 +2226,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         tp_layout.addWidget(self._tree, 1)
 
         # 搜索结果列表（扁平展示命中项；默认隐藏，搜索时替换 _tree）
-        self._search_results = QListWidget()
+        self._search_results = explorer_common.ExplorerSearchResults()
+        self._search_results.folder_requested.connect(self._new_folder_from_result)
         self._search_results.setUniformItemSizes(True)
         self._search_results.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._search_results.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -4529,6 +4530,20 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             self._search_results.addItem(note)
         self._search_results.verticalScrollBar().setValue(scroll)
 
+    def _new_folder_from_result(self, entry):
+        if self._session is None:
+            return
+        target = self._current_path
+        if entry:
+            target = entry.path if entry.is_dir else posixpath.dirname(entry.path) or "/"
+        self._search_edit.clear()
+        if target != self._current_path:
+            self._current_path = target
+            self._set_path_bar(target)
+            self._populate_tree_root()
+        self._tree.setFocus()
+        self._new_folder_at(target, None)
+
     def _open_search_result(self, item: QListWidgetItem):
         """双击搜索结果：文件 → 打开；文件夹 → 进入该目录并退出搜索。"""
         e: RemoteEntry = item.data(Qt.ItemDataRole.UserRole)
@@ -5615,7 +5630,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         已经进树，则选中并打开原地重命名编辑框。"""
         if not self._pending_edit:
             return
-        root, path = self._pending_edit
+        root, path, started_in_tree = self._pending_edit
         if root != self._current_path or self._search_edit.text():
             self._pending_edit = None
             return
@@ -5627,7 +5642,9 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         session = self._session
 
         def go():
-            if session is not self._session or root != self._current_path or self._search_edit.text():
+            if sip.isdeleted(self) or session is not self._session or root != self._current_path or self._search_edit.text():
+                return
+            if started_in_tree and not self._tree.hasFocus():
                 return
             try:
                 # 确保祖先都展开，条目才可见、可编辑
@@ -6455,6 +6472,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         root = self._current_path
         query = self._search_edit.text()
 
+        started_in_tree = edit_created and self._tree.hasFocus()
+
         def same_view():
             return root == self._current_path and query == self._search_edit.text()
 
@@ -6478,8 +6497,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 live_parent = self._find_item_by_path(path)
                 if live_parent is None:
                     return
-            if edit_created:
-                self._pending_edit = (root, result)
+            if edit_created and (not started_in_tree or self._tree.hasFocus()):
+                self._pending_edit = (root, result, started_in_tree)
             if live_parent is None:
                 self._refresh_current_view()
             else:

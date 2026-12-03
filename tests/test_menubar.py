@@ -151,6 +151,51 @@ class TestMenuBar(unittest.TestCase):
         for key in ('new_terminal', 'new_window'):
             self.assertIn(actions[key], self._menus()[0].actions())
 
+    def test_click_file_transfers_menu_shortcut_to_explorer(self):
+        import tempfile
+        from pathlib import Path
+        from PyQt6.QtGui import QKeySequence
+        from PyQt6.QtTest import QTest
+        from i18n import t
+
+        w = self.win
+        if not w.explorer_panel_visible:
+            w._toggle_explorer_panel()
+        panel = w.explorer_panel
+        tree = panel.tree_view
+        root = panel._current_path
+        opened_windows = len(w.detached_windows)
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                path = Path(directory, 'sample.txt')
+                path.touch()
+                panel.set_root_path(directory)
+                for _ in range(100):
+                    idx = panel._proxy.mapFromSource(panel.model.index(str(path)))
+                    if idx.isValid() and tree.visualRect(idx).isValid():
+                        break
+                    QTest.qWait(10)
+                self.app.processEvents()
+                w.activateWindow()
+                QApplication.setActiveWindow(w)
+                w.terminal.setFocus()
+                pos = tree.viewport().mapTo(w, tree.visualRect(idx).center())
+                QTest.mouseClick(w.windowHandle(), Qt.MouseButton.LeftButton, pos=pos)
+                self.assertIs(self.app.focusWidget(), tree)
+                window = w.shortcut_actions['new_window']
+                folder = w._folder_shortcut_action
+                self.assertTrue(window.shortcut().isEmpty())
+                self.assertEqual(folder.shortcut(), QKeySequence('Ctrl+Shift+N'))
+                self.assertIn(folder, w._file_menu.actions())
+                folder.trigger()
+                self.assertTrue(Path(directory, t('explorer.default_folder_name')).is_dir())
+                self.assertEqual(len(w.detached_windows), opened_windows)
+                w.terminal.setFocus()
+                self.assertEqual(window.shortcut(), QKeySequence('Ctrl+Shift+N'))
+                self.assertFalse(folder.isVisible())
+            finally:
+                panel.set_root_path(root)
+
     def test_context_menu_new_terminal_requests_creation(self):
         from PyQt6.QtCore import QPoint
         from PyQt6.QtGui import QContextMenuEvent

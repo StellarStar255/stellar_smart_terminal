@@ -15,7 +15,7 @@ from PyQt6.QtCore import Qt, QTimer, QEvent, QEventLoop, QPoint, pyqtSignal
 from PyQt6.QtGui import QFontMetrics
 from PyQt6.QtWidgets import (
     QMessageBox, QCheckBox, QProgressDialog, QWidget, QLabel, QToolButton,
-    QHBoxLayout, QMenu, QSizePolicy,
+    QHBoxLayout, QMenu, QSizePolicy, QListWidget,
 )
 
 from i18n import t
@@ -29,6 +29,16 @@ logger = get_logger(__name__)
 class NewFolderShortcutMixin:
     """Give the focused file tree priority over the window's New Window action."""
 
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and not self.hasFocus():
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
+        super().mousePressEvent(event)
+
+    def create_folder_from_shortcut(self):
+        if self.state() != self.State.EditingState:
+            self._cancel_pending_rename()
+            self._new_folder_from_selection()
+
     def event(self, event):
         kind = event.type()
         if (kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
@@ -38,10 +48,25 @@ class NewFolderShortcutMixin:
                 and (self.hasFocus() or self.state() == self.State.EditingState)):
             event.accept()
             if kind == QEvent.Type.KeyPress and self.hasFocus() and not event.isAutoRepeat():
-                self._cancel_pending_rename()
-                self._new_folder_from_selection()
+                self.create_folder_from_shortcut()
             return True
         return super().event(event)
+
+
+class ExplorerSearchResults(NewFolderShortcutMixin, QListWidget):
+    folder_requested = pyqtSignal(object)
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        if (event.button() == Qt.MouseButton.LeftButton
+                and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                and self.itemAt(event.position().toPoint()) is None):
+            self.clearSelection()
+
+    def create_folder_from_shortcut(self):
+        item = self.currentItem()
+        data = item.data(Qt.ItemDataRole.UserRole) if item and item.isSelected() else None
+        self.folder_requested.emit(data)
 
 
 # 冲突框「记住上次选择」：默认按钮跟着用户上次点的动作走（keep / skip /

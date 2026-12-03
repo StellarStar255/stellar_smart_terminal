@@ -130,3 +130,62 @@ def test_new_folder_shortcut_takes_priority_after_tree_click(explorer, location)
     other.setFocus()
     QTest.keyClick(other, Qt.Key.Key_N, mods)
     assert windows == [True]
+
+
+@pytest.mark.parametrize('location', ['file', 'folder', 'blank'])
+def test_folder_shortcut_after_clicking_nested_search_result(explorer, location):
+    from i18n import t
+
+    app, host, panel, _, root = explorer
+    folder = root / 'collection'
+    folder.mkdir()
+    (folder / 'example.txt').touch()
+    window_action = QAction(host)
+    window_action.setShortcut('Ctrl+Shift+N')
+    host.addAction(window_action)
+    opened = []
+    window_action.triggered.connect(lambda: opened.append(True))
+    panel.search_edit.setText('collection' if location == 'folder' else 'example.txt')
+    results = panel.search_results
+    for _ in range(200):
+        if results.count() and results.item(0).data(Qt.ItemDataRole.UserRole):
+            break
+        QTest.qWait(10)
+    item = results.item(0)
+    assert item is not None and item.data(Qt.ItemDataRole.UserRole)
+    pos = results.visualItemRect(item).center()
+    if location == 'blank':
+        results.setCurrentItem(item)
+        pos = results.viewport().rect().bottomRight() - QPoint(2, 2)
+        assert results.itemAt(pos) is None
+    QTest.mouseClick(results.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+    QTest.keyClick(app.focusWidget(), Qt.Key.Key_N, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+    assert not opened
+    target = root if location == 'blank' else folder
+    assert (target / t('explorer.default_folder_name')).is_dir()
+    assert panel.tree_view.isVisible()
+    for _ in range(100):
+        if isinstance(app.focusWidget(), QLineEdit) and panel.tree_view.isAncestorOf(app.focusWidget()):
+            break
+        QTest.qWait(10)
+    assert isinstance(app.focusWidget(), QLineEdit) and panel.tree_view.isAncestorOf(app.focusWidget())
+    QTest.keyClick(app.focusWidget(), Qt.Key.Key_Escape)
+
+
+def test_folder_waiting_for_layout_does_not_take_focus_back(explorer, monkeypatch):
+    from PyQt6.QtCore import QRect
+    from i18n import t
+
+    app, _, panel, other, root = explorer
+    tree = panel.tree_view
+    tree.setFocus()
+    app.processEvents()
+    assert tree.hasFocus()
+    with monkeypatch.context() as patch:
+        patch.setattr(tree, 'visualRect', lambda index: QRect())
+        panel._new_folder(str(root))
+    assert (root / t('explorer.default_folder_name')).is_dir()
+    other.setFocus()
+    QTest.qWait(100)
+    assert other.hasFocus()
+    assert tree.state() != tree.State.EditingState

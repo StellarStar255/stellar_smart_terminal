@@ -420,7 +420,27 @@ class TestCreateFromContextMenu(_Base):
             self.assertIsNone(p._pending_edit)
             fut.set_result("/x/sub/untitled4")
             refresh.assert_called_once_with(parent, "/x/sub")
-        self.assertEqual(p._pending_edit, (p._current_path, "/x/sub/untitled4"))
+        self.assertEqual(p._pending_edit, (p._current_path, "/x/sub/untitled4", False))
+
+    def test_switch_focus_before_remote_creation_returns(self):
+        p = self._panel()
+        p._stack.setCurrentWidget(p._tree_page)
+        p.show()
+        p.activateWindow()
+        self.app.setActiveWindow(p)
+        p._tree.setFocus()
+        self.app.processEvents()
+        self.assertTrue(p._tree.hasFocus())
+        p._session = mock.Mock()
+        future = Future()
+        p._session.submit.return_value = future
+        with mock.patch.object(p, "_refresh_current_view") as refresh:
+            p._new_folder_at("/x", None)
+            p._search_edit.setFocus()
+            future.set_result("/x/album")
+            refresh.assert_called_once()
+        self.assertIsNone(p._pending_edit)
+        self.assertTrue(p._search_edit.hasFocus())
 
     def test_switch_before_queued_file_changes_reach_ui(self):
         from threading import Thread
@@ -506,7 +526,7 @@ class TestCreateFromContextMenu(_Base):
 
     def test_created_item_is_selected_for_inline_rename_after_refresh(self):
         p = self._panel()
-        p._pending_edit = (p._current_path, "/x/untitled")
+        p._pending_edit = (p._current_path, "/x/untitled", False)
         with mock.patch.object(p._tree, "editItem") as edit:
             p._apply_top_level([_make_entry("untitled")])
             self.app.processEvents()

@@ -27,7 +27,7 @@ import app_config
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QTreeView, QMenu, QLineEdit, QMessageBox,
-    QAbstractItemView, QApplication, QStyledItemDelegate, QFileIconProvider, QListWidget, QListWidgetItem,
+    QAbstractItemView, QApplication, QStyledItemDelegate, QFileIconProvider, QListWidgetItem,
     QToolButton,
 )
 from PyQt6.QtCore import (
@@ -776,7 +776,15 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         return parent
 
     def eventFilter(self, obj, event):        # noqa: N802 — Qt 回调
-        """路径编辑框里按 Esc = 放弃编辑，退回面包屑。"""
+        # Cocoa treats Command-Up as a text navigation key in the search field.
+        if (sys.platform == 'darwin' and obj is getattr(self, 'search_edit', None)
+                and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
+                and event.key() == Qt.Key.Key_Up
+                and event.modifiers() == Qt.KeyboardModifier.ControlModifier):
+            event.accept()
+            if event.type() == QEvent.Type.KeyPress:
+                self.go_up()
+            return True
         if (obj is getattr(self, 'path_edit', None)
                 and event.type() == QEvent.Type.KeyPress
                 and event.key() == Qt.Key.Key_Escape):
@@ -904,6 +912,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(t("search.placeholder"))
         self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.installEventFilter(self)
         self.search_edit.textChanged.connect(self._on_search_text_changed)
         search_bar.addWidget(self.search_edit, 1)
 
@@ -946,7 +955,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         # 搜索结果列表（扁平展示命中项；默认隐藏，搜索时替换 tree_view）。
         # 在此处先创建，确保 _update_style() 引用时已存在；稍后再加入布局。
-        self.search_results = QListWidget()
+        self.search_results = explorer_common.ExplorerSearchResults()
+        self.search_results.folder_requested.connect(self._new_folder_from_result)
         self.search_results.setUniformItemSizes(True)
         self.search_results.setVisible(False)
         self.search_results.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -1815,6 +1825,15 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if menu.exec(self.search_results.viewport().mapToGlobal(pos)) is action:
             self._open_file(path)
 
+    def _new_folder_from_result(self, data):
+        target = self._current_path
+        if data:
+            path, is_dir = data[:2]
+            target = path if is_dir else os.path.dirname(path)
+        self.search_edit.clear()
+        self.tree_view.setFocus()
+        self._new_folder(target)
+
     def _open_search_result(self, item: QListWidgetItem):
         """双击搜索结果：文件 → 打开；文件夹 → 退出搜索并在树里定位展开。"""
         data = item.data(Qt.ItemDataRole.UserRole)
@@ -2336,9 +2355,17 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     self._select_basename_in_editor()
                     return
         if _attempts < 60:
-            QTimer.singleShot(
-                25, lambda: self._begin_inline_edit_for_new(target_dir, new_path, _attempts + 1)
-            )
+            root = self._current_path
+            started_in_tree = self.tree_view.hasFocus()
+
+            def retry():
+                if sip.isdeleted(self) or self._current_path != root or not self.tree_view.isVisible():
+                    return
+                if started_in_tree and not self.tree_view.hasFocus():
+                    return
+                self._begin_inline_edit_for_new(target_dir, new_path, _attempts + 1)
+
+            QTimer.singleShot(25, retry)
 
     def _select_basename_in_editor(self):
         """编辑框打开后，文件选中主名（不含扩展名），文件夹/无扩展名则全选 —— 仿 Finder。"""

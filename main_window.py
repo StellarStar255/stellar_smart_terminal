@@ -1841,6 +1841,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self.addAction(action)
             self.shortcut_actions[action_id] = action
 
+        self._folder_shortcut_action = QAction(self)
+        self._folder_shortcut_action.setAutoRepeat(False)
+        self._folder_shortcut_action.setVisible(False)
+        self._folder_shortcut_action.triggered.connect(self._create_folder_in_focused_tree)
+        self.addAction(self._folder_shortcut_action)
+        QApplication.instance().focusChanged.connect(self._on_folder_shortcut_focus_changed)
         self.shortcut_actions["new_terminal"].changed.connect(self._refresh_empty_terminal_button)
         self._refresh_empty_terminal_button()
         self.shortcut_actions["toggle_remote"].changed.connect(self._sync_remote_toggle_tooltip)
@@ -1856,6 +1862,38 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         debug_action.setShortcut("Ctrl+Shift+D")
         debug_action.triggered.connect(self._debug_special_chars)
         self.addAction(debug_action)
+
+    def _focused_file_tree(self, widget):
+        from explorer_common import NewFolderShortcutMixin
+        if widget is None or widget.window() is not self:
+            return None
+        while widget is not None:
+            if isinstance(widget, NewFolderShortcutMixin):
+                return widget
+            widget = widget.parentWidget()
+        return None
+
+    def _on_folder_shortcut_focus_changed(self, old, current):
+        # Make the native File menu and the Qt widget agree on who owns the key.
+        folder = self._folder_shortcut_action
+        if isinstance(current, QMenu):
+            return
+        in_tree = self._focused_file_tree(current) is not None
+        key = QKeySequence('Ctrl+Shift+N')
+        configured = QKeySequence(self._effective_shortcut('new_window', 'Ctrl+Shift+N'))
+        window = self.shortcut_actions['new_window']
+        window_key = QKeySequence() if in_tree and configured == key else configured
+        folder_key = key if in_tree else QKeySequence()
+        if window.shortcut() != window_key:
+            window.setShortcut(window_key)
+        if folder.shortcut() != folder_key:
+            folder.setShortcut(folder_key)
+        folder.setVisible(in_tree)
+
+    def _create_folder_in_focused_tree(self):
+        tree = self._focused_file_tree(self.focusWidget())
+        if tree is not None:
+            tree.create_folder_from_shortcut()
 
     def _refresh_empty_terminal_button(self):
         self.tab_widget.refresh_empty_button(self.shortcut_actions["new_terminal"].shortcut())
@@ -1968,6 +2006,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if action is not None:
                 action.setShortcut(QKeySequence(seq) if seq else QKeySequence())
         self._custom_shortcuts = overrides
+        self._on_folder_shortcut_focus_changed(None, QApplication.focusWidget())
         self._shortcuts_modified = True
         self._save_config()
         self.statusbar.showMessage(t("shortcuts.saved"), 3000)
