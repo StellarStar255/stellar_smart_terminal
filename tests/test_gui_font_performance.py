@@ -7,6 +7,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import pytest
 from PyQt6.QtCore import QEvent, QObject
 from PyQt6.QtGui import QPalette
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QPushButton
 from main_window import MainWindow
 
@@ -168,7 +169,7 @@ def test_embed_sync_and_auto_restore_without_compounding(windows):
     with patch.object(MainWindow, '_navigator_dock_mode', 'embed'):
         for size in (14, 16, 14):
             select(a, size)
-            app.processEvents()
+            QTest.qWait(40)
             for w in (a, b):
                 assert w._gui_font_size == size
                 assert w.gui_font_spin.currentData() == size
@@ -181,7 +182,35 @@ def test_embed_sync_and_auto_restore_without_compounding(windows):
         assert a.styleSheet().count('QWidget { font-size:') == 1
         select(a, 0)
         assert a.styleSheet() == baseline
+        QTest.qWait(40)
         assert 'QWidget { font-size:' not in b.styleSheet()
+
+
+def test_background_appearance_uses_latest_theme_and_font(windows):
+    app, (src, background) = windows
+    closing = MainWindow()
+    closing.show()
+    src.activateWindow()
+    app.processEvents()
+    with patch.object(background, '_apply_theme', wraps=background._apply_theme) as apply:
+        for theme, size in (('石墨灰', 18), ('浅色', 15)):
+            src.theme_combo.setCurrentIndex(src.theme_combo.findData(theme))
+            select(src, size)
+        assert background.theme_combo.currentData() == '浅色'
+        assert background.gui_font_spin.currentData() == 15
+        apply.assert_not_called()
+        closing._force_closing = True
+        closing.close()
+        closing.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        for _ in range(100):
+            if not MainWindow._pending_appearance:
+                break
+            QTest.qWait(10)
+        apply.assert_called_once_with('浅色', shared=False)
+        assert background.styleSheet() == src.styleSheet()
+        assert background.nav_panel._gui_font_scale == 15 / 12
+        assert not MainWindow._pending_appearance
 
 
 def test_floating_mode_does_not_resize_other_window(windows):
@@ -311,7 +340,7 @@ def test_git_font_matches_across_panel_open_order(windows):
                 late._toggle_git_panel()
                 select(early, size)
                 late._toggle_git_panel()
-                app.processEvents()
+                QTest.qWait(40)
                 for window in (early, late):
                     panel = window.git_panel
                     labels = (panel.header.title_label,

@@ -213,6 +213,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     # 窗口计数器（用于生成唯一窗口标题）
     _window_counter = 0
+    _pending_appearance = weakref.WeakKeyDictionary()
+    _appearance_tick_scheduled = False
+    _appearance_interval_ms = 16  # Leave a frame for input and painting between windows.
     # 整批关闭（Dock 上 Quit / Cmd+Q）：Qt 在同一条调用链里逐个给窗口发
     # closeEvent，每个有进程在跑的窗口都会弹"确认退出"。记下上一次确认的
     # 时刻，紧随其后的窗口不再重复问——见 _quit_recently_confirmed。
@@ -609,6 +612,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         super().changeEvent(event)
         if event.type() == QEvent.Type.ActivationChange:
             if self.isActiveWindow():
+                self._flush_window_appearance()
                 # 用户切到本窗口 → 视为已查看，清除导航提醒小标
                 self._clear_nav_attention()
                 # 窗口激活时恢复定时器
@@ -1200,7 +1204,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             # spring 动画期间的任何鼠标按下 → 立刻冻结动画（防止窗格在
             # 指针下移动被文本控件当成拖选），松开+静默后续播
             self._spring_press_watcher = _SpringPressWatcher(self)
-            _app.installEventFilter(self._spring_press_watcher)
 
         # 日志面板默认隐藏
         self.log_panel_visible = False
@@ -2180,17 +2183,43 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         缩放本窗口的控件，所以必须逐窗口分别应用，不能只在当前窗口跑一次。
         """
         app = QApplication.instance()
-        if not app or MainWindow._navigator_dock_mode != 'embed':
-            self._apply_gui_font()
-            return
-        for widget in app.topLevelWidgets():
-            if not isinstance(widget, MainWindow):
-                continue
-            if widget is not self:
-                widget._gui_font_size = self._gui_font_size
-                if hasattr(widget, 'gui_font_spin'):
-                    self._select_combo_value(widget.gui_font_spin, self._gui_font_size)
-            widget._apply_gui_font()
+        if app and MainWindow._navigator_dock_mode == 'embed':
+            for window in app.topLevelWidgets():
+                if isinstance(window, MainWindow) and window is not self and window._gui_font_size != self._gui_font_size:
+                    window._gui_font_size = self._gui_font_size
+                    self._select_combo_value(window.gui_font_spin, self._gui_font_size)
+                    MainWindow._pending_appearance.setdefault(window, set()).add('font')
+        self._update_appearance_from_control('font')
+
+    def _update_appearance_from_control(self, change):
+        MainWindow._pending_appearance.setdefault(self, set()).add(change)
+        self._flush_window_appearance(shared_theme=(change == 'theme'))
+        if MainWindow._pending_appearance and not MainWindow._appearance_tick_scheduled:
+            MainWindow._appearance_tick_scheduled = True
+            QTimer.singleShot(MainWindow._appearance_interval_ms, MainWindow._update_next_window_appearance)
+
+    @staticmethod
+    def _update_next_window_appearance():
+        pending = MainWindow._pending_appearance
+        try:
+            window = next(iter(pending), None)
+            if window is not None:
+                if sip.isdeleted(window) or window._closing_in_progress:
+                    pending.pop(window, None)
+                else:
+                    window._flush_window_appearance()
+        finally:
+            MainWindow._appearance_tick_scheduled = bool(pending)
+            if pending:
+                # Allow paint and input events between window-wide Qt style changes.
+                QTimer.singleShot(MainWindow._appearance_interval_ms, MainWindow._update_next_window_appearance)
+
+    def _flush_window_appearance(self, *, shared_theme=False):
+        changes = MainWindow._pending_appearance.pop(self, ())
+        if 'theme' in changes:
+            self._apply_theme(self.current_theme, shared=shared_theme)
+        if 'font' in changes:
+            self._apply_gui_font(styles_scaled='theme' in changes)
 
     def _on_opacity_changed(self, _index: int = -1):
         """窗口透明度调整 — 同步到所有窗口"""
@@ -2231,18 +2260,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         app = QApplication.instance()
         windows = [w for w in (app.topLevelWidgets() if app else [])
                    if isinstance(w, MainWindow)]
-        if self not in windows:
-            windows.append(self)
-        for widget in windows:
-            widget.current_theme = theme_key
-            combo = getattr(widget, 'theme_combo', None)
-            if widget is not self and combo is not None:
-                combo.blockSignals(True)
-                idx = combo.findData(theme_key)
-                if idx >= 0:
-                    combo.setCurrentIndex(idx)
-                combo.blockSignals(False)
-            widget._apply_theme(theme_key)
+        self.current_theme = theme_key
+        for window in windows:
+            if window is not self:
+                window.current_theme = theme_key
+                self._select_combo_value(window.theme_combo, theme_key)
+                MainWindow._pending_appearance.setdefault(window, set()).add('theme')
+        self._update_appearance_from_control('theme')
 
     def _on_pin_row2_changed(self, state):
         """固定/取消固定第二排工具栏"""
@@ -2359,7 +2383,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if hasattr(self, 'editor_area') and self.editor_area is not None:
             self.editor_area.set_editor_font_size(target_size)
 
-    def _apply_gui_font(self):
+    def _apply_gui_font(self, *, styles_scaled=False):
         """只更新界面字号，避免重设编辑器主题、Markdown 预览及终端字体。
 
         通用字号并入窗口样式一次提交，避免 QApplication.setStyleSheet
@@ -2369,7 +2393,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if updates_enabled:
             self.setUpdatesEnabled(False)
         try:
-            self._scale_gui_font_sizes(self._gui_font_size)
+            if not styles_scaled:
+                self._scale_gui_font_sizes(self._gui_font_size)
             self._apply_gui_font_to_git_panel()
         finally:
             if updates_enabled:
@@ -2395,19 +2420,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return self._gui_font_size / base_px
         return 1.0
 
+    _gui_font_rule = re.compile(r'font-size:\s*(\d+)px')
+
+    @classmethod
+    def _scaled_gui_style(cls, base, size, *, window=False):
+        if size <= 0:
+            return base
+        scaled = cls._gui_font_rule.sub(
+            lambda m: f'font-size: {max(7, round(int(m.group(1)) * (size / 12)))}px', base)
+        return f'QWidget {{ font-size: {max(7, size)}px; }}\n' + scaled if window else scaled
+
     def _scale_gui_font_sizes(self, gui_font_size: int, *, root=None):
         """按 GUI Font 缩放所有 GUI 组件样式表中的 font-size 值。
         只认显式 GUI 字号；Auto（=0）恢复原始样式（Cmd+± 缩放偏移不再影响界面）。"""
-        # 计算缩放比例：以 12px 为基准
-        base_px = 12
-        if gui_font_size > 0:
-            scale = gui_font_size / base_px
-        else:
-            # Auto：恢复原始样式
+        if gui_font_size <= 0:
             self._restore_original_styles()
             return
-
-        _font_size_re = re.compile(r'font-size:\s*(\d+)px')
 
         from PyQt6.QtWidgets import QWidget
         # 含主窗口自身：主题写在窗口级样式表里的字号（QToolBar QPushButton 13px、
@@ -2427,7 +2455,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             ss = widget.styleSheet()
             # Only cache styles this pass actually scales. Content widgets set
             # their own point sizes whenever the window zoom changes.
-            if widget is not self and not _font_size_re.search(ss):
+            if widget is not self and not self._gui_font_rule.search(ss):
                 continue
 
             # 首次遇到：记录原始样式表
@@ -2437,13 +2465,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 # 使用存储的原始样式表作为缩放基准
                 _, ss = self._original_widget_styles[wid]
 
-            new_ss = _font_size_re.sub(
-                lambda m: f'font-size: {max(7, round(int(m.group(1)) * scale))}px',
-                ss
-            )
-            if widget is self:
-                # 放在具体规则之前：工具栏/输入框原有字号优先，其他控件继承。
-                new_ss = f'QWidget {{ font-size: {max(7, gui_font_size)}px; }}\n' + new_ss
+            new_ss = self._scaled_gui_style(ss, gui_font_size, window=widget is self)
             if new_ss != widget.styleSheet():
                 widget.setStyleSheet(new_ss)
 
@@ -4251,11 +4273,15 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         reg = getattr(self, '_live_spring_anims', None)
         if reg is None:
             reg = self._live_spring_anims = set()
+        if not reg:
+            QApplication.instance().installEventFilter(self._spring_press_watcher)
         reg.add(anim)
         # stop() on a superseded animation does not emit finished.
         def unregister(state, previous):
             if state == QAbstractAnimation.State.Stopped:
                 reg.discard(anim)
+                if not reg and not sip.isdeleted(self._spring_press_watcher):
+                    QApplication.instance().removeEventFilter(self._spring_press_watcher)
 
         anim.stateChanged.connect(unregister)
 

@@ -255,16 +255,24 @@ class ThemeMixin:
 
     def _update_app_icon_by_theme(self):
         """根据当前主题和蒙版设置更新图标"""
-        if self._use_icon_tint:
-            t = self.THEMES.get(self.current_theme, self.THEMES["午夜黑"])
-            self._update_app_icon(t['accent'])
+        path = getattr(self, '_icon_path', None)
+        if path is None or not path.exists():
+            return
+        theme = self.THEMES.get(self.current_theme, self.THEMES["午夜黑"])
+        accent = theme['accent'] if self._use_icon_tint else None
+        key = (path, accent)
+        app = QApplication.instance()
+        cached = getattr(app, '_stellar_theme_icon', None)
+        if cached is None or cached[0] != key:
+            icon = self._create_themed_icon(accent) if accent else QIcon(str(path))
+            if icon.isNull():
+                return
+            app._stellar_theme_icon = key, icon
+            app.setWindowIcon(icon)
         else:
-            # 恢复原始图标
-            if hasattr(self, '_icon_path') and self._icon_path.exists():
-                original_icon = QIcon(str(self._icon_path))
-                self.setWindowIcon(original_icon)
-                from PyQt6.QtWidgets import QApplication
-                QApplication.instance().setWindowIcon(original_icon)
+            icon = cached[1]
+        if self.windowIcon().cacheKey() != icon.cacheKey():
+            self.setWindowIcon(icon)
 
     @staticmethod
     def _message_box_qss(theme: dict) -> str:
@@ -310,7 +318,7 @@ class ThemeMixin:
         except AttributeError:
             pass  # Qt < 6.8 没有 setColorScheme，保持系统外观
 
-    def _apply_theme(self, theme_name: str):
+    def _apply_theme(self, theme_name: str, *, shared=True):
         """应用主题到整个界面"""
         if theme_name not in self.THEMES:
             return
@@ -325,17 +333,19 @@ class ThemeMixin:
         # 如菜单栏）不吃应用级调色板的传播，只在重新 polish 时按"此刻"的
         # 应用调色板取色。若先重设样式表、后换调色板，逐窗口联动时先处理的
         # 窗口就会永远停在旧主题色上（Ubuntu 双窗口菜单栏颜色不一致）。
-        self._sync_app_palette(t)
+        if shared:
+            self._sync_app_palette(t)
 
         # 主题会重写大量控件样式表。先把上次缩放过的控件还原成"未缩放基准"再清缓存：
         # _scale_gui_font_sizes 缓存未命中时会把控件当前样式当基准，若此时还停在已缩放
         # 的字号上，就会逐次放大（如 Switch 12→14→16）。先还原再清，保证下面重新缩放
         # 始终从未缩放基准算起。
+        self._original_widget_styles.pop(id(self), None)  # Replaced below in a single subtree polish.
         self._restore_original_styles()
         self._original_widget_styles.clear()
 
         # 主窗口样式
-        self.setStyleSheet(f"""
+        window_style = f"""
             QMainWindow {{
                 background-color: {t['bg_darkest']};
             }}
@@ -441,7 +451,10 @@ class ThemeMixin:
                 border: {bw} solid {t['accent']};
                 background-color: {t['accent']};
             }}
-        """ + self._message_box_qss(t))
+        """ + self._message_box_qss(t)
+        if self._gui_font_size:
+            self._original_widget_styles[id(self)] = (self, window_style)
+        self.setStyleSheet(self._scaled_gui_style(window_style, self._gui_font_size, window=True))
 
         # 主分割器样式
         self.main_splitter.setStyleSheet(f"""
@@ -1108,7 +1121,7 @@ class ThemeMixin:
         if getattr(self, 'nav_panel', None) is not None:
             self.nav_panel.apply_theme(t)
         _global_nav = host_class(self)._global_window_navigator
-        if _global_nav is not None:
+        if shared and _global_nav is not None:
             try:
                 if not sip.isdeleted(_global_nav):
                     _global_nav.apply_theme(t)
@@ -1177,15 +1190,6 @@ class ThemeMixin:
         painter.end()
 
         return QIcon(result)
-
-    def _update_app_icon(self, accent_color: str):
-        """更新应用程序图标（窗口和Dock）"""
-        themed_icon = self._create_themed_icon(accent_color)
-        if not themed_icon.isNull():
-            self.setWindowIcon(themed_icon)
-            # 同时更新应用程序级别的图标（影响Dock）
-            from PyQt6.QtWidgets import QApplication
-            QApplication.instance().setWindowIcon(themed_icon)
 
     def _update_title_label_color(self):
         """更新标题标签颜色

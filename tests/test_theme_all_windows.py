@@ -69,7 +69,8 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
             self.assertNotEqual(b.current_theme, target)
 
             a.theme_combo.setCurrentIndex(a.theme_combo.findData(target))
-            self.app.processEvents()
+            from PyQt6.QtTest import QTest
+            QTest.qWait(40)
 
             self.assertEqual(a.current_theme, target)
             self.assertEqual(b.current_theme, target,
