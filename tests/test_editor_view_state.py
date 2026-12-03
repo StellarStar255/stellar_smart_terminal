@@ -60,6 +60,19 @@ class _Base(unittest.TestCase):
 
 
 class TestViewStateRestore(_Base):
+    def test_content_hit_uses_file_line_when_previous_line_wraps(self):
+        from pathlib import Path
+        area = self._make_area()
+        path = self._write_file('catalog.txt')
+        Path(path).write_text('🥝目录 ' * 700 + '\nsecond\n命中词', encoding='utf-8')
+        self.assertTrue(area.open_file_in_active(path))
+        editor = area.active_pane.editor
+        editor.set_word_wrap(True)
+        self.app.processEvents()
+        self.assertGreater(editor.document().firstBlock().lineCount(), 1)
+        area.goto_line_in_active(3)
+        self.assertEqual(editor.textCursor().block().text(), '命中词')
+
     def test_switch_back_restores_cursor_and_scroll(self):
         area = self._make_area()
         pa = self._write_file("a.txt")

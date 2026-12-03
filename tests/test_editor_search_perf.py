@@ -34,6 +34,18 @@ class _Base(unittest.TestCase):
 
 
 class TestDebounce(_Base):
+    def test_typing_in_document_updates_count_without_selecting_a_match(self):
+        from PyQt6.QtTest import QTest
+        self.editor.setPlainText('pear pear')
+        self.bar.open_search()
+        self.bar.input.setText('pear')
+        self.editor.insertPlainText('pear ')
+        position = self.editor.textCursor().position()
+        QTest.qWait(self.bar._debounce.interval() + 80)
+        self.assertEqual(len(self.bar._matches), 3)
+        self.assertFalse(self.editor.textCursor().hasSelection())
+        self.assertEqual(self.editor.textCursor().position(), position)
+
     def test_typing_defers_update(self):
         self.editor.setPlainText('abc abc abc')
         self.bar.input.setText('abc')
@@ -95,6 +107,49 @@ class TestHighlightCap(_Base):
 
 
 class TestReplaceSnapshot(_Base):
+    def test_unicode_highlights_navigation_and_single_replace(self):
+        self.editor.setPlainText('🥝苹果\n🍋苹果')
+        self.bar.input.setText('苹果')
+        self.bar._flush_pending()
+        self.assertEqual([s.cursor.selectedText() for s in self.editor._search_selections],
+                         ['苹果', '苹果'])
+        self.bar._goto_next()
+        self.assertEqual(self.editor.textCursor().blockNumber(), 1)
+        self.bar.replace_input.setText('🍊')
+        self.bar._replace_one()
+        self.assertEqual(self.editor.toPlainText(), '🥝苹果\n🍋🍊')
+        self.assertEqual(self.editor.textCursor().selectedText(), '苹果')
+
+    def test_regex_replacement_keeps_lookaround_captures_and_is_one_undo(self):
+        original = '🥝 A:12/3 B:12/4'
+        self.editor.setPlainText(original)
+        self.bar.regex_btn.setChecked(True)
+        self.bar.input.setText(r'(?<=([AB]):)(\d+)(?=/(\d))')
+        self.bar.replace_input.setText(r'\1-\3-\2')
+        self.bar._replace_all()
+        self.assertEqual(self.editor.toPlainText(), '🥝 A:A-3-12/3 B:B-4-12/4')
+        self.editor.undo()
+        self.assertEqual(self.editor.toPlainText(), original)
+
+    def test_replace_after_edit_uses_current_document(self):
+        self.editor.setPlainText('red red')
+        self.bar.input.setText('red')
+        self.bar._flush_pending()
+        self.editor.setPlainText('blue red!')
+        self.bar.replace_input.setText('green')
+        self.bar._replace_all()
+        self.assertEqual(self.editor.toPlainText(), 'blue green!')
+
+    def test_unknown_capture_preserves_document(self):
+        self.editor.setPlainText('red red')
+        self.bar.regex_btn.setChecked(True)
+        self.bar.input.setText('(red)')
+        for value in (r'\2', r'\g<missing>'):
+            self.bar.replace_input.setText(value)
+            self.bar._replace_all()
+            self.assertEqual(self.editor.toPlainText(), 'red red')
+            self.assertTrue(self.bar.replace_input.toolTip())
+
     def test_replace_all_uses_snapshot(self):
         self.editor.setPlainText('foo bar foo')
         self.bar.input.setText('foo')

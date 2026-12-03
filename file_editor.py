@@ -2,6 +2,8 @@
 内置文件编辑器组件
 提供在程序内部编辑文件的功能
 """
+from array import array
+from bisect import bisect_left
 from dataclasses import dataclass
 import hashlib
 import json
@@ -891,11 +893,11 @@ class _SearchBar(QFrame):
         super().__init__(parent)
         self.editor = editor
         self.theme = theme or {}
-        self._matches = []  # list[(start, end)]
+        self._matches = []
         self._current = -1
-        # _matches 对应的全文快照；替换时从这里取命中文本，
-        # 避免每次替换再整份 toPlainText()
-        self._matched_text = ""
+        self._supplementary_positions = array('I')
+        self._matched_revision = -1
+        self._select_on_update = False
         # 输入防抖：大文件下每敲一键就全文 finditer + 重建高亮太重。
         # 必须连绑定方法而非 lambda：lambda 不随接收者销毁自动断开，
         # 已排队的 timeout 会投递到删掉的对象上（崩溃）
@@ -903,6 +905,7 @@ class _SearchBar(QFrame):
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(120)
         self._debounce.timeout.connect(self._on_debounce_timeout)
+        self.editor.textChanged.connect(self._on_document_changed)
 
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
@@ -986,6 +989,7 @@ class _SearchBar(QFrame):
         replace_row.addWidget(spacer)
 
         self.replace_input = QLineEdit()
+        self.replace_input.textChanged.connect(self._clear_replacement_error)
         self.replace_input.setPlaceholderText(t("editor.replace_placeholder"))
         self.replace_input.returnPressed.connect(self._replace_one)
         self.replace_input.installEventFilter(self)
@@ -1149,19 +1153,28 @@ class _SearchBar(QFrame):
 
     def close_search(self):
         self._debounce.stop()
+        self._matches.clear()
+        self._supplementary_positions = array('I')
+        self._matched_revision = -1
         self.hide()
         self.editor.set_search_selections([])
         self.editor.setFocus()
 
     def _on_text_changed(self, _text):
+        self._select_on_update = True
         self._debounce.start()
 
+    def _on_document_changed(self):
+        if not self.isHidden():
+            self._select_on_update = False
+            self._debounce.start()
+
     def _on_debounce_timeout(self):
-        self._update_matches(reset_current=True)
+        self._update_matches(reset_current=True, select_current=self._select_on_update)
 
     def _flush_pending(self):
         """有未生效的防抖更新时立即执行（Enter 跳转/替换前调用，保证结果不滞后）"""
-        if self._debounce.isActive():
+        if self._debounce.isActive() or self._matched_revision != self.editor.document().revision():
             self._debounce.stop()
             self._update_matches(reset_current=True)
 
@@ -1182,38 +1195,35 @@ class _SearchBar(QFrame):
         except re.error:
             return None
 
-    def _update_matches(self, reset_current: bool):
+    def _update_matches(self, reset_current: bool, select_current: bool = True):
         self._debounce.stop()  # 显式更新后取消排队中的防抖触发
+        self._select_on_update = False
         query = self.input.text()
         text = self.editor.toPlainText()
-        self._matched_text = text
+        self._matched_revision = self.editor.document().revision()
         pattern = self._build_pattern(query)
 
         self._matches = []
+        self._supplementary_positions = array('I')
         if pattern and text:
-            for m in pattern.finditer(text):
-                start, end = m.start(), m.end()
-                if end > start:
-                    self._matches.append((start, end))
-                else:
-                    # 防止零宽匹配死循环
-                    continue
+            self._matches = [m for m in pattern.finditer(text) if m.end() > m.start()]
+            if self._matches and not text.isascii():
+                self._supplementary_positions = array('I', (
+                    m.start() for m in re.finditer(r'[\U00010000-\U0010ffff]', text)))
 
         if not self._matches:
             self._current = -1
         elif reset_current:
             cursor_pos = self.editor.textCursor().selectionStart()
-            self._current = 0
-            for i, (s, _e) in enumerate(self._matches):
-                if s >= cursor_pos:
-                    self._current = i
-                    break
+            next_index = bisect_left(self._matches, cursor_pos,
+                                     key=lambda m: self._qt_position(m.start()))
+            self._current = next_index % len(self._matches)
         else:
             if self._current < 0 or self._current >= len(self._matches):
                 self._current = 0
 
         self._refresh_highlights()
-        if self._current >= 0:
+        if select_current and self._current >= 0:
             self._scroll_to_current()
         self._update_count()
         self._update_input_validity(query, pattern)
@@ -1222,6 +1232,14 @@ class _SearchBar(QFrame):
     # 大文件搜 "e" 能命中上万，全建出来 GUI 直接冻住。超限时只高亮
     # 当前命中前后一个窗口；计数标签仍显示全部命中数。
     _MAX_HIGHLIGHTS = 500
+
+    def _qt_position(self, offset):
+        # Qt counts two UTF-16 units for each preceding supplementary character.
+        return offset + bisect_left(self._supplementary_positions, offset)
+
+    def _select_match(self, cursor, match):
+        cursor.setPosition(self._qt_position(match.start()))
+        cursor.setPosition(self._qt_position(match.end()), QTextCursor.MoveMode.KeepAnchor)
 
     def _refresh_highlights(self):
         selections = []
@@ -1238,15 +1256,13 @@ class _SearchBar(QFrame):
 
         doc = self.editor.document()
         for i in range(lo, hi):
-            start, end = self._matches[i]
             sel = QTextEdit.ExtraSelection()
             fmt = QTextCharFormat()
             fmt.setBackground(current_match_color if i == self._current else all_match_color)
             fmt.setForeground(text_color)
             sel.format = fmt
             cur = QTextCursor(doc)
-            cur.setPosition(start)
-            cur.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            self._select_match(cur, self._matches[i])
             sel.cursor = cur
             selections.append(sel)
         self.editor.set_search_selections(selections)
@@ -1254,15 +1270,10 @@ class _SearchBar(QFrame):
     def _scroll_to_current(self):
         if self._current < 0 or not self._matches:
             return
-        start, end = self._matches[self._current]
-        # 用一个临时 cursor 让编辑器滚动到位，但不修改实际选择/焦点
         cur = QTextCursor(self.editor.document())
-        cur.setPosition(start)
-        cur.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        self._select_match(cur, self._matches[self._current])
         self.editor.setTextCursor(cur)
         self.editor.ensureCursorVisible()
-        # 把焦点还给输入框，让用户继续输入
-        self.input.setFocus()
 
     def _goto_next(self):
         self._flush_pending()
@@ -1282,18 +1293,22 @@ class _SearchBar(QFrame):
         self._scroll_to_current()
         self._update_count()
 
-    def _expand_replacement(self, repl: str, match_text: str) -> str:
-        """非正则模式：原样替换；正则模式：按 re 语义展开（支持 \\1 反向引用）"""
+    def _clear_replacement_error(self):
+        self.replace_input.setToolTip("")
+        self.replace_input.setStyleSheet("")
+
+    def _valid_replacement(self, template, match):
+        self._clear_replacement_error()
         if not self.regex_btn.isChecked():
-            return repl
-        pattern = self._build_pattern(self.input.text())
-        if pattern is None:
-            return repl
+            return True
         try:
-            # 用 re.sub 在仅有一段匹配文本上处理反向引用，count=1 避免越界
-            return pattern.sub(repl, match_text, count=1)
-        except re.error:
-            return repl
+            match.expand(template)
+        except (re.error, IndexError) as exc:
+            self.replace_input.setToolTip(str(exc))
+            color = self.theme.get('error', '#ef4444')
+            self.replace_input.setStyleSheet(f"QLineEdit {{ border: 1px solid {color}; }}")
+            return False
+        return True
 
     def _replace_one(self):
         """替换当前命中，再跳到下一个；无命中时仅触发一次匹配"""
@@ -1301,25 +1316,24 @@ class _SearchBar(QFrame):
         if not self._matches or self._current < 0:
             self._update_matches(reset_current=True)
             return
-        start, end = self._matches[self._current]
+        match = self._matches[self._current]
         doc = self.editor.document()
-        match_text = self._matched_text[start:end]
-        new_text = self._expand_replacement(self.replace_input.text(), match_text)
+        template = self.replace_input.text()
+        if not self._valid_replacement(template, match):
+            return
+        new_text = match.expand(template) if self.regex_btn.isChecked() else template
 
         edit_cursor = QTextCursor(doc)
         edit_cursor.beginEditBlock()
         try:
-            edit_cursor.setPosition(start)
-            edit_cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            self._select_match(edit_cursor, match)
             edit_cursor.insertText(new_text)
         finally:
             edit_cursor.endEditBlock()
 
         # 文本变了，重算匹配；下一次 _update_matches 会按光标位置定位到下一个
         # 把光标挪到替换文本末尾，确保 reset_current=True 时选到后续匹配
-        cur = self.editor.textCursor()
-        cur.setPosition(start + len(new_text))
-        self.editor.setTextCursor(cur)
+        self.editor.setTextCursor(edit_cursor)
         self._update_matches(reset_current=True)
         # 焦点回到替换输入框，方便连按 Enter
         self.replace_input.setFocus()
@@ -1329,18 +1343,18 @@ class _SearchBar(QFrame):
         if not self._matches:
             return
         doc = self.editor.document()
-        full_text = self._matched_text
         replacement = self.replace_input.text()
+        if not self._valid_replacement(replacement, self._matches[0]):
+            return
+        regex = self.regex_btn.isChecked()
 
         edit_cursor = QTextCursor(doc)
         edit_cursor.beginEditBlock()
         try:
             # 反向遍历，避免位置偏移
-            for start, end in reversed(self._matches):
-                match_text = full_text[start:end]
-                new_text = self._expand_replacement(replacement, match_text)
-                edit_cursor.setPosition(start)
-                edit_cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            for match in reversed(self._matches):
+                new_text = match.expand(replacement) if regex else replacement
+                self._select_match(edit_cursor, match)
                 edit_cursor.insertText(new_text)
         finally:
             edit_cursor.endEditBlock()
@@ -3573,7 +3587,7 @@ class FileEditorWidget(QWidget):
         if self._in_md_preview:
             self._set_md_preview(False)
         doc = self.editor.document()
-        block = doc.findBlockByLineNumber(line_no - 1)
+        block = doc.findBlockByNumber(line_no - 1)
         if not block.isValid():
             # 行号超出范围（文件可能已变化）→ 退到末行
             block = doc.lastBlock()
