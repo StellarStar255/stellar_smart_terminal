@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.107 更新说明](docs/releases/v1.35.107.md) — 单击本地或远程文件浏览器中的文件，再按 ⌘⇧N，即可在文件所在目录新建文件夹。搜索结果也支持这个快捷键。
+[v1.35.108 更新说明](docs/releases/v1.35.108.md) — 在同一个窗口切换嵌套或并列的 Git 仓库。文件树支持单击预览，编辑器可准确定位含表情符号的文本并替换正则匹配。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
