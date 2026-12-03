@@ -139,11 +139,11 @@ def press_nav_key(widget):
         for kind in (NSEventTypeKeyDown, NSEventTypeKeyUp):
             event = NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
                 kind, (0, 0), NSEventModifierFlagCommand, 0,
-                view.window().windowNumber(), None, '\x1b', '\x1b', False, 53)
+                view.window().windowNumber(), None, '4', '4', False, 21)
             native_app.postEvent_atStart_(event, False)
         QTest.qWait(30)
     else:
-        QTest.keyClick(widget, Qt.Key.Key_Escape, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(widget, Qt.Key.Key_4, Qt.KeyboardModifier.ControlModifier)
     QApplication.processEvents()
 
 
@@ -153,8 +153,8 @@ def prepare_shortcut(window):
     assert not action.autoRepeat()
     if sys.platform != 'darwin':
         assert action.shortcut().isEmpty()
-        action.setShortcut(QKeySequence('Ctrl+Esc'))
-    assert action.shortcut() == QKeySequence('Ctrl+Esc')
+        action.setShortcut(QKeySequence('Ctrl+4'))
+    assert action.shortcut() == QKeySequence('Ctrl+4')
     QApplication.processEvents()
     window.activateWindow()
     QApplication.setActiveWindow(window)
