@@ -604,6 +604,35 @@ def copy_local_entry(src: str, dst: str, move: bool = False,
         _cf(src, dst)
 
 
+class _LocalSearchState:
+    """Pair each local scan with the process that must stop when it expires."""
+
+    def __init__(self):
+        self.generation = 0
+        self._process = None
+        self._lock = threading.Lock()
+
+    def invalidate(self):
+        with self._lock:
+            self.generation += 1
+            proc, self._process = self._process, None
+        if proc is not None:
+            proc.kill()
+        return self.generation
+
+    def attach(self, gen, proc):
+        with self._lock:
+            if gen != self.generation:
+                return False
+            self._process = proc
+            return True
+
+    def detach(self, proc):
+        with self._lock:
+            if self._process is proc:
+                self._process = None
+
+
 class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
     """Explorer 文件浏览器面板"""
 
@@ -690,7 +719,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._sort_key, self._sort_desc = self._load_sort(cfg)
 
         # 文件搜索状态：generation 用于丢弃过期的后台结果
-        self._search_gen = 0
+        self._local_search = _LocalSearchState()
+        self.destroyed.connect(self._local_search.invalidate)
         # 搜索模式：'name' 按文件名 / 'content' 按文件内容
         self._search_mode = 'name'
 
@@ -826,6 +856,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return
         self._hide_junk = hide
         self._proxy.set_hide_junk(hide)
+        if self.search_edit.text().strip():
+            self._on_search_text_changed(self.search_edit.text())
         app_config.update_config({self.CONFIG_KEY_HIDE_JUNK: hide})
 
     @staticmethod
@@ -939,6 +971,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if hasattr(self, '_proxy'):
             self._proxy.set_hide_dot_files(not show)
         self._save_show_hidden()
+        if self.search_edit.text().strip():
+            self._on_search_text_changed(self.search_edit.text())
 
     def _setup_ui(self):
         """设置 UI"""
@@ -1034,7 +1068,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.search_results.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.search_results.customContextMenuRequested.connect(self._show_search_result_menu)
         self.search_results.itemClicked.connect(self._preview_search_result)
-        self.search_results.itemDoubleClicked.connect(self._open_search_result)
+        self.search_results.open_requested.connect(self._open_search_result)
 
         # The directory worker is stopped when its parent model is destroyed.
         self.model = FilteredFileSystemModel(self)
@@ -1590,14 +1624,20 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     # ---------- 文件搜索（递归、多关键词组合） ----------
 
+    @property
+    def _search_gen(self):
+        return self._local_search.generation
+
     def _on_search_text_changed(self, _text: str):
         """输入变化：空 → 立即退出搜索；非空 → 防抖后发起后台搜索。"""
         # 每次输入都让上一轮后台结果作废
-        self._search_gen += 1
+        self._local_search.invalidate()
         if not self.search_edit.text().strip():
             self._search_timer.stop()
             self._exit_search()
             return
+        self.tree_view.hide()
+        self.search_results.show_pending()
         self._search_timer.start()
 
     def _on_search_mode_toggled(self, checked: bool):
@@ -1612,12 +1652,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             self.search_mode_btn.setToolTip(t("search.mode_filename"))
             self.search_edit.setPlaceholderText(t("search.placeholder"))
         # 让上一轮后台结果作废；有内容则用新模式重搜，否则退出搜索态
-        self._search_gen += 1
-        if self.search_edit.text().strip():
-            self._search_timer.start()
-        else:
-            self._search_timer.stop()
-            self._exit_search()
+        self._on_search_text_changed(self.search_edit.text())
 
     def _exit_search(self):
         """退出搜索态：隐藏结果列表，恢复正常文件树。"""
@@ -1638,17 +1673,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 self._exit_search()
                 return
         # 每次发起都占一个唯一 generation，避免重复调用时两个后台线程同 gen 并行
-        self._search_gen += 1
-        gen = self._search_gen
+        gen = self._local_search.invalidate()
         root = self._current_path
         show_hidden = self._show_hidden
-        # 切到结果视图并给个「搜索中」占位
-        self.tree_view.setVisible(False)
-        self.search_results.setVisible(True)
-        self.search_results.clear()
-        placeholder = QListWidgetItem(t("search.searching"))
-        placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
-        self.search_results.addItem(placeholder)
 
         if mode == 'content':
             target = self._run_content_search
@@ -1660,7 +1687,16 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         t_thread.start()
 
     def _excluded_name(self, name):
-        return any(fnmatchcase(name, pattern) for pattern in self.project_filters)
+        return ((self._hide_junk and _DotFileProxy.is_junk(name))
+                or any(fnmatchcase(name, pattern) for pattern in self.project_filters))
+
+    def _publish_search_results(self, gen, rows, truncated):
+        if gen == self._search_gen:
+            try:
+                self._search_result_signal.emit(gen, rows, truncated)
+            except RuntimeError:
+                if not sip.isdeleted(self):
+                    raise
 
     def _run_search(self, gen: int, root: str, tokens: list, show_hidden: bool):
         """后台线程：os.walk 递归匹配，命中/已扫描达到上限即停。"""
@@ -1707,8 +1743,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         except Exception:
             # 意外错误不能静默——否则搜索出错和"真的没命中"在 UI 上无法区分
             logger.exception("filename search failed under %s", root)
-        if gen == self._search_gen:
-            self._search_result_signal.emit(gen, results, truncated)
+        self._publish_search_results(gen, results, truncated)
 
     # ---------- 内容搜索（在文件正文中查找，类似 grep） ----------
 
@@ -1717,8 +1752,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         query 支持空格分隔的多关键词：同一行需包含全部关键词（AND，忽略顺序/大小写）。"""
         tokens = parse_search_tokens(query)  # 已小写化、去重
         if not tokens:
-            if gen == self._search_gen:
-                self._search_result_signal.emit(gen, [], False)
+            self._publish_search_results(gen, [], False)
             return
         rg = shutil.which('rg')
         if rg:
@@ -1753,30 +1787,31 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             # 显示隐藏文件时也搜隐藏文件、无视 .gitignore，但仍要排除重型目录，
             # 否则 rg 会一头扎进 .git/.m2/target，慢且全是噪音。
             cmd += ['--hidden', '--no-ignore']
-            for d in self._SEARCH_SKIP_DIRS:
-                cmd += ['-g', f'!{d}']
+        for directory in self._SEARCH_SKIP_DIRS:
+            cmd += ['-g', f'!**/{directory}/**']
         for excluded in self.project_filters:
             # Only push down patterns with identical fnmatch and rg syntax.
             # Braces, character classes and backslashes differ between engines.
             if re.fullmatch(r'[\w. *?-]+', excluded):
                 cmd += ['-g', '!' + excluded]
-        cmd += ['--', pattern, root]
+        # Exclusions apply below the chosen root, even when one of its
+        # ancestors itself has a name such as "build".
+        cmd += ['--', pattern, '.']
         try:
             proc = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                text=True, errors='replace',
+                cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             )
         except Exception:
             logger.debug("_run_content_search_rg: rg unavailable", exc_info=True)
             return False
         try:
-            for line in proc.stdout:
+            if not self._local_search.attach(gen, proc):
+                proc.kill()
+                return True
+            for parsed in self._iter_rg_matches(proc.stdout, root):
                 if gen != self._search_gen:
                     proc.kill()
                     return True  # 查询已变化，丢弃本轮（不再回退）
-                parsed = self._parse_rg_line(line, root)
-                if parsed is None:
-                    continue
                 if any(self._excluded_name(part) for part in Path(parsed[2]).parts):
                     continue
                 results.append(parsed)
@@ -1784,42 +1819,39 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     truncated = True
                     proc.kill()
                     break
-            proc.wait()
         except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                logger.debug("_run_content_search_rg: suppressed exception", exc_info=True)
+            proc.kill()
             return False  # rg 读取异常 → 回退纯 Python
+        finally:
+            proc.stdout.close()
+            proc.wait()
+            self._local_search.detach(proc)
         # rg 退出码：0=有命中，1=无命中（均正常），>=2 表示出错（如旧版本不识别参数）。
         # 出错且未截断时回退纯 Python，避免静默地把「报错」显示成「无结果」。
         if not truncated and (proc.returncode or 0) >= 2:
             return False
-        if gen == self._search_gen:
-            self._search_result_signal.emit(gen, results, truncated)
+        self._publish_search_results(gen, results, truncated)
         return True
 
-    def _parse_rg_line(self, line: str, root: str):
-        """解析一行 rg --null 输出：`abs_path\\0line_no:content` → 5 元组。"""
-        line = line.rstrip('\n')
-        nul = line.find('\0')
-        if nul < 0:
-            return None
-        abs_path = line[:nul]
-        rest = line[nul + 1:]
-        colon = rest.find(':')
-        if colon < 0:
-            return None
-        try:
-            line_no = int(rest[:colon])
-        except ValueError:
-            return None
-        preview = rest[colon + 1:].strip()[:self._CONTENT_PREVIEW_LEN]
-        try:
-            rel = os.path.relpath(abs_path, root)
-        except ValueError:
-            rel = abs_path
-        return (abs_path, False, rel, line_no, preview)
+    def _iter_rg_matches(self, stream, root):
+        """A NUL ends the filename, including any literal newlines in it."""
+        prefix = bytearray()
+        for line in stream:
+            name, nul, rest = line.partition(b'\0')
+            if not nul:
+                prefix.extend(name)
+                continue
+            abs_path = os.path.normpath(os.path.join(root, os.fsdecode(bytes(prefix) + name)))
+            prefix.clear()
+            number, colon, content = rest.partition(b':')
+            if not colon or not number.isdigit():
+                continue
+            preview = content.decode('utf-8', errors='replace').strip()[:self._CONTENT_PREVIEW_LEN]
+            try:
+                rel = os.path.relpath(abs_path, root)
+            except ValueError:
+                rel = abs_path
+            yield abs_path, False, rel, int(number), preview
 
     def _run_content_search_py(self, gen, root, tokens, show_hidden):
         """纯 Python 回退：逐文件逐行查找，跳过二进制/超大文件与噪音目录。
@@ -1884,8 +1916,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         except Exception:
             # 意外错误不能静默——否则搜索出错和"真的没命中"在 UI 上无法区分
             logger.exception("content search failed under %s", root)
-        if gen == self._search_gen:
-            self._search_result_signal.emit(gen, results, truncated)
+        self._publish_search_results(gen, results, truncated)
 
     def _on_search_results(self, gen: int, results: list, truncated: bool):
         """回到 UI 线程：把命中项填进结果列表。"""
@@ -1893,7 +1924,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return  # 过期结果
         self.search_results.clear()
         if not results:
-            empty = QListWidgetItem(t("search.no_results"))
+            message = t("search.incomplete", count=0) if truncated else t("search.no_results")
+            empty = QListWidgetItem(message)
             empty.setFlags(Qt.ItemFlag.NoItemFlags)
             self.search_results.addItem(empty)
             return
@@ -2616,11 +2648,14 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def shutdown(self):
         """释放本地工作线程池（关窗/关面板时调用；幂等）。"""
+        self._search_timer.stop()
+        self._local_search.invalidate()
         pool = self._local_pool
         if pool is not None:
             pool.shutdown(wait=False)
 
     def closeEvent(self, event):
+        self.search_edit.clear()
         self.shutdown()
         super().closeEvent(event)
 

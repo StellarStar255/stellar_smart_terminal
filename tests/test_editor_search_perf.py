@@ -34,6 +34,34 @@ class _Base(unittest.TestCase):
 
 
 class TestDebounce(_Base):
+    def test_return_during_debounce_selects_first_hit_then_advances(self):
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtCore import Qt
+        self.editor.setPlainText('pear pear pear')
+        self.bar.open_search()
+        self.bar.input.setText('pear')
+        for expected in (0, 5, 10, 0):
+            QTest.keyClick(self.bar.input, Qt.Key.Key_Return)
+            self.assertEqual(self.editor.textCursor().selectionStart(), expected)
+
+    def test_reopen_and_keyboard_navigation_follow_current_selection(self):
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QTextCursor
+        self.editor.setPlainText('pear pear pear')
+        cur = self.editor.textCursor()
+        cur.setPosition(10)
+        cur.setPosition(14, QTextCursor.MoveMode.KeepAnchor)
+        self.editor.setTextCursor(cur)
+        self.bar.open_search()
+        self.assertEqual(self.editor.textCursor().selectionStart(), 10)
+        cur.setPosition(6)
+        self.editor.setTextCursor(cur)
+        QTest.keyClick(self.bar.input, Qt.Key.Key_F3)
+        self.assertEqual(self.editor.textCursor().selectionStart(), 10)
+        QTest.keyClick(self.bar.input, Qt.Key.Key_F3, Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(self.editor.textCursor().selectionStart(), 5)
+
     def test_typing_in_document_updates_count_without_selecting_a_match(self):
         from PyQt6.QtTest import QTest
         self.editor.setPlainText('pear pear')

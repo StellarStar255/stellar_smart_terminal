@@ -1105,8 +1105,9 @@ class _SearchBar(QFrame):
                 else:
                     self._replace_one()
                 return True
-            if obj is self.replace_input and key == Qt.Key.Key_Tab and (
-                mods & Qt.KeyboardModifier.ShiftModifier
+            if obj is self.replace_input and (
+                key == Qt.Key.Key_Backtab or
+                (key == Qt.Key.Key_Tab and mods & Qt.KeyboardModifier.ShiftModifier)
             ):
                 self.input.setFocus()
                 self.input.selectAll()
@@ -1149,7 +1150,7 @@ class _SearchBar(QFrame):
             self.input.selectAll()
         self.input.setFocus()
         self.input.selectAll()
-        self._update_matches(reset_current=False)
+        self._update_matches(reset_current=True)
 
     def close_search(self):
         self._debounce.stop()
@@ -1172,11 +1173,11 @@ class _SearchBar(QFrame):
     def _on_debounce_timeout(self):
         self._update_matches(reset_current=True, select_current=self._select_on_update)
 
-    def _flush_pending(self):
+    def _flush_pending(self, *, select_current=True):
         """有未生效的防抖更新时立即执行（Enter 跳转/替换前调用，保证结果不滞后）"""
         if self._debounce.isActive() or self._matched_revision != self.editor.document().revision():
             self._debounce.stop()
-            self._update_matches(reset_current=True)
+            self._update_matches(reset_current=True, select_current=select_current)
 
     def _build_pattern(self, query):
         if not query:
@@ -1276,19 +1277,19 @@ class _SearchBar(QFrame):
         self.editor.ensureCursorVisible()
 
     def _goto_next(self):
-        self._flush_pending()
-        if not self._matches:
-            return
-        self._current = (self._current + 1) % len(self._matches)
-        self._refresh_highlights()
-        self._scroll_to_current()
-        self._update_count()
+        self._navigate_match(backwards=False)
 
     def _goto_prev(self):
-        self._flush_pending()
+        self._navigate_match(backwards=True)
+
+    def _navigate_match(self, *, backwards):
+        self._flush_pending(select_current=False)
         if not self._matches:
             return
-        self._current = (self._current - 1) % len(self._matches)
+        cursor = self.editor.textCursor()
+        position = cursor.selectionStart() if backwards else cursor.selectionEnd()
+        index = bisect_left(self._matches, position, key=lambda m: self._qt_position(m.start()))
+        self._current = ((index - 1) if backwards else index) % len(self._matches)
         self._refresh_highlights()
         self._scroll_to_current()
         self._update_count()

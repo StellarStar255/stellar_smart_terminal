@@ -74,6 +74,81 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
         self.app.processEvents()
         return tv.isExpanded(self._sub_index())
 
+    def test_new_search_immediately_retires_old_results(self):
+        from unittest.mock import patch
+        for method in ('app_config.update_config', 'app_config.update_config_with'):
+            config_write = patch(method)
+            config_write.start()
+            self.addCleanup(config_write.stop)
+        panel = self.panel
+        panel.search_edit.setText('child')
+        hit = (os.path.join(self.sub, 'child.txt'), False, 'subdir/child.txt', None, None)
+        for change in (lambda: panel.search_edit.setText('pear'),
+                       lambda: panel.search_mode_btn.setChecked(True),
+                       lambda: panel.set_show_hidden(not panel.is_showing_hidden()),
+                       lambda: panel.set_project_filters(['child.txt'])):
+            previous = panel._search_gen
+            panel._on_search_results(previous, [hit], False)
+            change()
+            panel._on_search_results(previous, [hit], False)
+            self.assertGreater(panel._search_gen, previous)
+            self.assertTrue(panel._search_timer.isActive())
+            self.assertIsNone(panel.search_results.item(0).data(Qt.ItemDataRole.UserRole))
+        previous = panel._search_gen
+        panel.set_root_path(self.sub)
+        panel._on_search_results(previous, [hit], False)
+        self.assertFalse(panel._search_timer.isActive())
+        self.assertEqual(panel.search_results.count(), 0)
+
+    def test_selected_search_hit_opens_once_with_return(self):
+        panel = self.panel
+        path = os.path.join(self.sub, 'child.txt')
+        panel._on_search_results(panel._search_gen, [(path, False, 'child.txt', 7, 'pear')], False)
+        panel.search_results.show()
+        panel.search_results.setCurrentRow(0)
+        opened = []
+        panel.file_edit_requested.connect(lambda p, line: opened.append((p, line)))
+        QTest.keyClick(panel.search_results, Qt.Key.Key_Return)
+        self.assertEqual(opened, [(path, 7)])
+
+    def test_empty_truncated_search_reports_incomplete_scan(self):
+        from i18n import t
+        panel = self.panel
+        panel._on_search_results(panel._search_gen, [], True)
+        self.assertEqual(panel.search_results.item(0).text(), t('search.incomplete', count=0))
+
+    def test_query_change_stops_silent_content_search_process(self):
+        import subprocess
+        import threading
+        from unittest.mock import patch
+        panel = self.panel
+        started = threading.Event()
+        launch = subprocess.Popen
+        children = []
+
+        def start_silent_process(_cmd, **kwargs):
+            proc = launch([sys.executable, '-c', 'import time; time.sleep(30)'], **kwargs)
+            children.append(proc)
+            started.set()
+            return proc
+
+        panel.search_edit.setText('pear')
+        panel._search_timer.stop()
+        with patch('explorer_widget.subprocess.Popen', side_effect=start_silent_process):
+            worker = threading.Thread(target=panel._run_content_search_rg,
+                                      args=(panel._search_gen, self.tmp, ['pear'], False, 'rg'))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(2))
+                panel.search_edit.clear()
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+                self.assertIsNotNone(children[0].returncode)
+            finally:
+                for proc in children:
+                    proc.kill()
+                worker.join(3)
+
     @unittest.skipUnless(shutil.which('rg'), 'ripgrep not installed')
     def test_content_search_uses_same_wildcards_as_tree(self):
         from pathlib import Path
@@ -90,6 +165,32 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
         panel._run_content_search_py(panel._search_gen, self.tmp, ['orchard'], True)
         self.assertTrue(panel._run_content_search_rg(panel._search_gen, self.tmp, ['orchard'], True, shutil.which('rg')))
         self.assertEqual(hits, [['apple.txt'], ['apple.txt']])
+
+    @unittest.skipUnless(shutil.which('rg'), 'ripgrep not installed')
+    def test_both_search_engines_skip_build_directories_with_hidden_files_off(self):
+        from pathlib import Path
+        root = Path(self.tmp) / 'build' / 'catalog'
+        root.mkdir(parents=True)
+        (root / 'build').mkdir()
+        (root / 'build' / 'copy.txt').write_text('kiwi')
+        (root / 'kiwi.txt').write_text('kiwi')
+        panel = self.panel
+        hits = []
+        panel._search_result_signal.connect(lambda gen, rows, cut: hits.append([r[2] for r in rows]))
+        panel._run_content_search_py(panel._search_gen, str(root), ['kiwi'], False)
+        self.assertTrue(panel._run_content_search_rg(panel._search_gen, str(root), ['kiwi'], False, shutil.which('rg')))
+        self.assertEqual(hits, [['kiwi.txt'], ['kiwi.txt']])
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('rg'), 'requires POSIX filenames and ripgrep')
+    def test_rg_keeps_full_filename_with_newlines(self):
+        from pathlib import Path
+        name = 'green\rpear\nnotes.txt'
+        (Path(self.tmp) / name).write_text('kiwi\nkiwi')
+        panel = self.panel
+        rows = []
+        panel._search_result_signal.connect(lambda gen, hits, cut: rows.extend(hits))
+        self.assertTrue(panel._run_content_search_rg(panel._search_gen, self.tmp, ['kiwi'], False, shutil.which('rg')))
+        self.assertEqual([(r[0], r[3]) for r in rows], [(os.path.join(self.tmp, name), n) for n in (1, 2)])
 
     def test_inline_rename_selects_entire_dotted_folder(self):
         from pathlib import Path

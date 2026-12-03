@@ -182,6 +182,16 @@ class TestSearchChannel(unittest.TestCase):
 
 
 class TestSearchPanel(_Base):
+    def test_new_query_immediately_retires_partial_results(self):
+        from PyQt6.QtCore import Qt
+        panel = self.panel(mock.Mock())
+        generation = panel._search_gen
+        hit = RemoteEntry('grouped', '/x/grouped', False)
+        panel._on_search_results(generation, [hit], False, True)
+        panel._search_edit.setText('pear')
+        panel._on_search_results(generation, [hit], False)
+        self.assertIsNone(panel._search_results.item(0).data(Qt.ItemDataRole.UserRole))
+
     def pump_until(self, condition):
         deadline = time.monotonic() + 2
         while not condition() and time.monotonic() < deadline:

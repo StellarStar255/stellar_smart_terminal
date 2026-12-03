@@ -15,7 +15,7 @@ from PyQt6.QtCore import Qt, QTimer, QEvent, QEventLoop, QPoint, pyqtSignal
 from PyQt6.QtGui import QFontMetrics
 from PyQt6.QtWidgets import (
     QMessageBox, QCheckBox, QProgressDialog, QWidget, QLabel, QToolButton,
-    QHBoxLayout, QMenu, QSizePolicy, QListWidget,
+    QHBoxLayout, QMenu, QSizePolicy, QListWidget, QListWidgetItem,
 )
 
 from i18n import t
@@ -55,6 +55,28 @@ class NewFolderShortcutMixin:
 
 class ExplorerSearchResults(NewFolderShortcutMixin, QListWidget):
     folder_requested = pyqtSignal(object)
+    open_requested = pyqtSignal(QListWidgetItem)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.itemDoubleClicked.connect(self.open_requested)
+
+    def keyPressEvent(self, event):
+        if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)):
+            item = self.currentItem()
+            if item and item.isSelected() and item.data(Qt.ItemDataRole.UserRole) is not None:
+                self.open_requested.emit(item)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def show_pending(self):
+        self.clear()
+        placeholder = QListWidgetItem(t("search.searching"))
+        placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
+        self.addItem(placeholder)
+        self.show()
 
     def mousePressEvent(self, event):
         super().mousePressEvent(event)

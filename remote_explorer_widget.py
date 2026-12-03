@@ -2233,7 +2233,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._search_results.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._search_results.customContextMenuRequested.connect(self._on_search_context_menu)
         self._search_results.setVisible(False)
-        self._search_results.itemDoubleClicked.connect(self._open_search_result)
+        self._search_results.open_requested.connect(self._open_search_result)
         tp_layout.addWidget(self._search_results, 1)
 
         # Keep the search input's native text clipboard shortcuts independent.
@@ -4346,6 +4346,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             self._search_timer.stop()
             self._exit_search()
             return
+        self._tree.hide()
+        self._search_results.show_pending()
         self._search_timer.start()
 
     def _exit_search(self):
@@ -4369,13 +4371,6 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         gen = self._search_gen
         sess = self._session
         root = self._current_path or "/"
-        # 切到结果视图并给个「搜索中」占位
-        self._tree.setVisible(False)
-        self._search_results.setVisible(True)
-        self._search_results.clear()
-        placeholder = QListWidgetItem(t("search.searching"))
-        placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
-        self._search_results.addItem(placeholder)
 
         # 遍历状态通过参数显式贯穿各回调（不放 self.*），这样即便用户又发起了
         # 新搜索，旧链条也只会改它自己那份 state，绝不会污染新搜索。
