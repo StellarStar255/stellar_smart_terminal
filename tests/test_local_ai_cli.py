@@ -258,3 +258,55 @@ def test_cli_login_diagnostics(cli, diagnostic, key):
     from i18n import t
     command = 'claude auth login' if cli == 'claude' else 'codex login'
     assert str(local_ai_cli._cli_failure(cli, diagnostic)) == t(key, name=cli, command=command)
+
+
+def test_model_picker_keeps_defaults_custom_text_and_provider_boundaries(app, monkeypatch):
+    from PyQt6.QtTest import QTest
+    import threading
+
+    ready = threading.Event()
+    def discover(cli):
+        if cli == 'gemini':
+            ready.wait(2)
+        return [cli + '-example']
+    monkeypatch.setattr(local_ai_cli, 'model_choices', discover)
+    dialog = LLMConfigDialog([{'name': 'Demo', 'cli': 'codex', 'cli_options':
+                               {'codex': {'model': 'saved-example'}}}])
+    combo = dialog.cli_model_combo
+    try:
+        assert combo.currentText() == 'saved-example'
+        combo.setCurrentIndex(combo.findData('codex-example'))
+        combo.activated.emit(combo.currentIndex())
+        assert dialog.get_configs()[0]['cli_options']['codex']['model'] == 'codex-example'
+        dialog.source_combo.setCurrentIndex(dialog.source_combo.findData('gemini'))
+        QTest.keyClicks(dialog.cli_model, 'custom-example')
+        ready.set()
+        for _ in range(100):
+            if combo.findData('gemini-example') >= 0:
+                break
+            QTest.qWait(10)
+        assert combo.findData('gemini-example') >= 0
+        assert combo.currentText() == 'custom-example'
+        assert combo.findData('codex-example') < 0
+        dialog.source_combo.setCurrentIndex(dialog.source_combo.findData('claude'))
+        assert combo.findData('claude-example') >= 0
+        dialog.source_combo.setCurrentIndex(dialog.source_combo.findData('gemini'))
+        assert combo.currentText() == 'custom-example'
+        combo.setCurrentIndex(0)
+        combo.activated.emit(0)
+        assert combo.currentText() == ''
+        assert local_ai_cli.model_args('gemini', dialog.get_configs()[0]['cli_options']) == []
+    finally:
+        ready.set()
+        dialog.reject()
+        dialog.deleteLater()
+
+
+def test_codex_model_picker_reads_visible_models(tmp_path, monkeypatch):
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path))
+    cache = tmp_path / 'models_cache.json'
+    cache.write_text(json.dumps({'models': [
+        {'visibility':'list', 'slug':'example-model'}, {'visibility':'hide', 'slug':'hidden-example'}]}))
+    assert local_ai_cli.model_choices('codex') == ['example-model']
+    cache.write_text('{')
+    assert local_ai_cli.model_choices('codex')

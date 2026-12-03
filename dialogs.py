@@ -676,6 +676,7 @@ class LLMConfigDialog(QDialog):
     """LLM API 配置管理对话框"""
 
     _cli_test_finished = pyqtSignal(object, str)
+    _models_loaded = pyqtSignal(str, list)
 
     # 默认配置模板
     DEFAULT_CONFIG = {
@@ -840,11 +841,18 @@ class LLMConfigDialog(QDialog):
             self.source_combo.addItem(label + " (CLI)", cli)
         self.source_combo.currentIndexChanged.connect(self._source_changed)
         form_layout.addRow(t("llm.source"), self.source_combo)
-        self.cli_model = QLineEdit()
+        self._model_choices = {}
+        self._models_loaded.connect(self._receive_model_choices)
+        self.cli_model_combo = QComboBox()
+        self.cli_model_combo.setEditable(True)
+        self.cli_model_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.cli_model_combo.setCompleter(None)
+        self.cli_model_combo.activated.connect(self._select_cli_model)
+        self.cli_model = self.cli_model_combo.lineEdit()
         self.cli_model.setPlaceholderText(t("llm.cli_default"))
         self.cli_model.setMaxLength(200)
         self.cli_model.textEdited.connect(self._cli_options_changed)
-        form_layout.addRow(t("llm.model_label"), self.cli_model)
+        form_layout.addRow(t("llm.model_label"), self.cli_model_combo)
         self.cli_effort = QComboBox()
         self.cli_effort.activated.connect(self._cli_options_changed)
         form_layout.addRow(t("llm.cli_effort"), self.cli_effort)
@@ -1006,6 +1014,44 @@ class LLMConfigDialog(QDialog):
         if cli:
             self._update_source_fields(cli, load_options=False)
 
+    def _select_cli_model(self, index):
+        self.cli_model.setText(self.cli_model_combo.itemData(index) or '')
+        self._cli_options_changed()
+
+    def _receive_model_choices(self, cli, choices):
+        self._model_choices[cli] = choices
+        if self.source_combo.currentData() == cli:
+            for model in choices:
+                if model and self.cli_model_combo.findData(model) < 0:
+                    self.cli_model_combo.addItem(model, model)
+
+    def _fill_model_choices(self, cli, selected):
+        combo = self.cli_model_combo
+        saved = [cfg.get('cli_options', {}).get(cli, {}).get('model', '') for cfg in self.configs]
+        choices = dict.fromkeys([*self._model_choices.get(cli, []), *saved, selected])
+        combo.clear()
+        combo.addItem(t('llm.cli_default'), '')
+        for model in choices:
+            if model:
+                combo.addItem(model, model)
+        combo.setCurrentIndex(max(0, combo.findData(selected)))
+        self.cli_model.setText(selected)
+
+    def _load_model_choices(self, cli, selected):
+        if cli not in self._model_choices:
+            if cli == 'gemini':
+                self._model_choices[cli] = ['auto']
+                def discover():
+                    choices = local_ai_cli.model_choices(cli)
+                    try:
+                        self._models_loaded.emit(cli, choices or ['auto'])
+                    except RuntimeError:
+                        pass  # Dialog already closed.
+                threading.Thread(target=discover, daemon=True).start()
+            else:
+                self._model_choices[cli] = local_ai_cli.model_choices(cli)
+        self._fill_model_choices(cli, selected)
+
     def _cli_options_changed(self):
         config = self._current_config()
         cli = self.source_combo.currentData()
@@ -1015,11 +1061,11 @@ class LLMConfigDialog(QDialog):
             self._update_source_fields(cli, load_options=False)
 
     def _update_source_fields(self, cli, load_options=True):
-        self.source_form.setRowVisible(self.cli_model, bool(cli))
+        self.source_form.setRowVisible(self.cli_model_combo, bool(cli))
         self.source_form.setRowVisible(self.cli_effort, bool(local_ai_cli.EFFORTS.get(cli)))
         if cli and load_options:
             settings = self._current_config().get('cli_options', {}).get(cli, {})
-            self.cli_model.setText(settings.get('model', ''))
+            self._load_model_choices(cli, settings.get('model', ''))
             self.cli_effort.clear()
             self.cli_effort.addItem(t("llm.cli_default"), '')
             for effort in local_ai_cli.EFFORTS.get(cli, ()):

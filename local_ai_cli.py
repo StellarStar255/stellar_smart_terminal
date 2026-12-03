@@ -23,6 +23,39 @@ EFFORTS = {
 }
 
 
+def model_choices(provider):
+    """Read local CLI catalogs without sending a generation request."""
+    if provider == 'claude':
+        return ['sonnet', 'opus', 'haiku', 'fable']
+    if provider == 'codex':
+        cache = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'models_cache.json'
+        try:
+            catalog = json.loads(cache.read_bytes())
+            rows = catalog.get('models', []) if isinstance(catalog, dict) else []
+            if isinstance(rows, list):
+                return [row['slug'] for row in rows if isinstance(row, dict)
+                        and row.get('visibility') == 'list' and isinstance(row.get('slug'), str)]
+        except (OSError, ValueError):
+            pass
+        return ['gpt-6.2-astra', 'gpt-6.2-sol']
+    if provider == 'gemini':
+        binary = executable(provider)
+        if binary:
+            try:
+                with tempfile.TemporaryDirectory(prefix='stellar-models-') as cwd:
+                    result = subprocess.run([binary, '--list-models', '--output-format', 'json'],
+                                            cwd=cwd, env=dict(os.environ, PATH=_search_path()),
+                                            stdin=subprocess.DEVNULL, capture_output=True, timeout=6,
+                                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                rows = json.loads(result.stdout) if result.returncode == 0 else []
+                if isinstance(rows, list):
+                    return [row['modelId'] for row in rows if isinstance(row, dict)
+                            and isinstance(row.get('modelId'), str)]
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass
+    return []
+
+
 def cli_timeout(config):
     # Older profiles shared the API template's 30-second timeout.
     value = config.get('cli_timeout', config.get('timeout'))
