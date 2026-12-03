@@ -1187,6 +1187,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         text_dim = self.theme.get('text_dim', '#888888')
         border = self.theme.get('border', '#3d3d5c')
         accent = self.theme.get('accent', '#667eea')
+        selection_bg = self.theme.get('file_list_selection', accent)
 
         self._dark_tree = QColor(bg_dark).lightness() < 128
         ink, muted = QColor(text), QColor(text_dim)
@@ -1230,7 +1231,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 background-color: {bg_hover};
             }}
             QTreeView::item:selected {{
-                background-color: {accent};
+                background-color: {selection_bg};
                 color: white;
             }}
             /* 原地重命名时的编辑框 —— 显式控制配色和边距以避免文本被裁切 */
@@ -1320,7 +1321,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             }}
             QListWidget::item {{ padding: 4px 8px; }}
             QListWidget::item:hover {{ background-color: {bg_hover}; }}
-            QListWidget::item:selected {{ background-color: {accent}; color: white; }}
+            QListWidget::item:selected {{ background-color: {selection_bg}; color: white; }}
             QScrollBar:vertical {{
                 background-color: {bg_dark}; width: 10px; border: none;
             }}

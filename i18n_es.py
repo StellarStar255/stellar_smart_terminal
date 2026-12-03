@@ -459,6 +459,7 @@ TRANSLATIONS = {
     "theme.琥珀": "Ámbar",
     "theme.暖橙": "Naranja cálido",
     "theme.午夜黑": "Negro medianoche",
+    "theme.VS Code 深色": "VS Code oscuro",
     "theme.浅色": "Claro",
     "theme.粉红": "Rosa",
     "theme.switched": "Se cambió al tema {name}",

@@ -2272,6 +2272,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             self.breadcrumb.set_colors(text, text_dim)
         border = self.theme.get('border', '#3d3d5c')
         accent = self.theme.get('accent', '#667eea')
+        selection_bg = self.theme.get('file_list_selection', accent)
 
         self.setStyleSheet(f"""
             QWidget {{ background-color: {bg_dark}; color: {text}; }}
@@ -2317,7 +2318,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 padding: 4px 6px;
             }}
             QListWidget::item:selected, QTreeWidget::item:selected {{
-                background-color: {accent}; color: white;
+                background-color: {selection_bg}; color: white;
             }}
             QListWidget::item:hover, QTreeWidget::item:hover {{
                 background-color: {bg_hover};
@@ -2361,7 +2362,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             }}
             QListWidget::item {{ padding: 4px 8px; }}
             QListWidget::item:hover {{ background-color: {bg_hover}; }}
-            QListWidget::item:selected {{ background-color: {accent}; color: white; }}
+            QListWidget::item:selected {{ background-color: {selection_bg}; color: white; }}
             QScrollBar:vertical {{
                 background-color: {bg_dark}; width: 10px; border: none;
             }}
