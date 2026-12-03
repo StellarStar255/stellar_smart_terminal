@@ -1084,6 +1084,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 搜索结果列表（扁平展示命中项；默认隐藏，搜索时替换 tree_view）。
         # 在此处先创建，确保 _update_style() 引用时已存在；稍后再加入布局。
         self.search_results = explorer_common.ExplorerSearchResults()
+        self.search_results.setObjectName("explorerSearchResults")
         self.search_results.folder_requested.connect(self._new_folder_from_result)
         self.search_results.setUniformItemSizes(True)
         self.search_results.setVisible(False)
@@ -1111,6 +1112,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         # 树形视图（自定义子类，支持把 file:// URL 拖入并复制）
         self.tree_view = _LocalDropTreeView(self)
+        self.tree_view.setObjectName("explorerFileTree")
         self.tree_view.setUniformRowHeights(True)
         self.tree_view.setModel(self._proxy)
         self.tree_view.setRootIndex(self._proxy.mapFromSource(self.model.index(self._current_path)))

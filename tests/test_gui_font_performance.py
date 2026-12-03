@@ -75,19 +75,24 @@ def test_gui_change_keeps_app_style_and_content_untouched(windows):
 def test_file_lists_follow_gui_font_across_content_zoom(windows):
     app, (win, _) = windows
     remote = win._ensure_remote_panel()
-    trees = (win._ensure_explorer_panel().tree_view, remote._tree, remote._hosts_list)
+    explorer = win._ensure_explorer_panel()
+    local_lists = (explorer.tree_view, explorer.search_results)
+    buttons = (win.explorer_toggle_btn, win.git_toggle_btn, win.remote_toggle_btn)
+    trees = (*local_lists, remote._tree, remote._hosts_list)
     for tree in trees:
         tree.ensurePolished()
     baseline = [tree.font() for tree in trees]
-    for size, theme in ((11, '午夜黑'), (16, '石墨灰'), (11, '浅色')):
+    for size, theme in ((11, '午夜黑'), (16, '石墨灰'), (32, '浅色'), (11, '浅色'), (0, '石墨灰')):
         select(win, size)
         win.theme_combo.setCurrentIndex(win.theme_combo.findData(theme))
         with patch.object(win, '_apply_gui_font', wraps=win._apply_gui_font) as gui:
             win._global_zoom_in()
             app.processEvents()
             gui.assert_not_called()
+        assert len({widget.font().pixelSize() for widget in (*local_lists, *buttons)}) == 1
+        if size:
+            assert remote._tree.font().pixelSize() == remote._hosts_list.font().pixelSize() == size
         for tree in trees:
-            assert tree.font().pixelSize() == size
             assert tree.font().weight() == remote._hosts_list.font().weight()
             assert tree.palette().color(QPalette.ColorRole.Text) == remote._hosts_list.palette().color(QPalette.ColorRole.Text)
     select(win, 0)
