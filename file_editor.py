@@ -15,6 +15,7 @@ from pathlib import Path
 
 from file_persistence import atomic_writer, file_sha256
 from remote_edit import REMOTE_MISSING
+from utils import utf16_length
 from editor_highlighting import (
     MarkdownHighlighter, GenericHighlighter, _MdCodeHighlighter,
     _shell_rules, _json_rules, _yaml_rules, _js_ts_rules,
@@ -1503,6 +1504,7 @@ class FileEditorWidget(QWidget):
         self._preview_path = None
         self._current_file = None
         self._original_content = ""  # 保存原始内容用于比较
+        self._baseline_length = 0
         # is_modified 的增量判定：基准 revision（装载/保存时的 document().revision()）
         # + 按 revision 缓存的比较结果，避免每次击键都 toPlainText() 整份缓冲区
         self._baseline_revision = -1
@@ -4088,6 +4090,7 @@ class FileEditorWidget(QWidget):
         """
         doc = self.editor.document()
         self._baseline_revision = -1 if dirty else doc.revision()
+        self._baseline_length = utf16_length(self._original_content) if dirty else doc.characterCount() - 1
         self._mod_cache = (-1, False)
         doc.setModified(dirty)
 
@@ -4109,7 +4112,7 @@ class FileEditorWidget(QWidget):
         if rev == self._mod_cache[0]:
             return self._mod_cache[1]
         # characterCount 含末尾段落符；段落分隔符与 toPlainText 的 \n 一一对应
-        if doc.characterCount() - 1 != len(self._original_content):
+        if doc.characterCount() - 1 != self._baseline_length:
             val = True
         else:
             val = self.editor.toPlainText() != self._original_content

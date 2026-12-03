@@ -142,6 +142,14 @@ class TestModifiedTracking(_Base):
         pane.editor.setPlainText("hello\n")
         self.assertFalse(pane.is_modified())
 
+    def test_undo_in_text_with_supplementary_characters_clears_dirty_state(self):
+        p = self._write("catalog.txt", "水果 🥝\n".encode())
+        area, pane = self._open(p)
+        pane.editor.insertPlainText("x")
+        self.assertTrue(pane.is_modified())
+        pane.editor.undo()
+        self.assertFalse(pane.is_modified())
+
 
 class TestPythonHighlighterBlockState(_Base):
     def test_multiline_docstring_second_line_is_string(self):

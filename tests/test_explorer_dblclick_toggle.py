@@ -108,6 +108,21 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
         self.assertEqual(editor.selectedText(), 'samples.v2')
         QTest.keyClick(editor, Qt.Key.Key_Escape)
 
+    def test_inline_rename_selects_unicode_stem(self):
+        from pathlib import Path
+        from PyQt6.QtWidgets import QLineEdit
+        root = Path(self.tmp) / 'catalog'
+        root.mkdir()
+        target = root / '🥝样本.txt'
+        target.touch()
+        self.panel.set_root_path(str(root))
+        self._wait_loaded(str(root))
+        self.panel._rename_item(str(target))
+        QTest.qWait(20)
+        editor = self.panel.tree_view.findChild(QLineEdit)
+        self.assertEqual(editor.selectedText(), target.stem)
+        QTest.keyClick(editor, Qt.Key.Key_Escape)
+
     def test_file_mouse_preview_pin_and_project_filters(self):
         from pathlib import Path
         from file_editor import FileEditorWidget

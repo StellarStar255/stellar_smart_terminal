@@ -55,7 +55,7 @@ from ssh_session import (
     looks_like_password_prompt, is_login_password_prompt, INTERACTIVE_AUTH_TIMEOUT,
 )
 from git_widget import _make_git_tool_icon  # 复用统一风格的矢量线条图标
-from utils import parse_search_tokens, name_matches_tokens
+from utils import parse_search_tokens, name_matches_tokens, utf16_length
 from widgets import suppress_popup_flash
 import app_config
 from app_logging import get_logger
@@ -1843,7 +1843,7 @@ class _RemoteItemDelegate(QStyledItemDelegate):
             if not ext or not stem:
                 editor.selectAll()
                 return
-            sel_len = len(stem)
+            sel_len = utf16_length(stem)
 
             def _apply():
                 try:

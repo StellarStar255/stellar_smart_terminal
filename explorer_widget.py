@@ -20,7 +20,7 @@ from i18n import t
 import explorer_clipboard
 import explorer_common
 import explorer_favorites
-from utils import parse_search_tokens, name_matches_tokens
+from utils import parse_search_tokens, name_matches_tokens, utf16_length
 from app_logging import get_logger
 
 logger = get_logger(__name__)
@@ -398,7 +398,7 @@ class _RenameNameOnlyDelegate(QStyledItemDelegate):
         stem, ext = os.path.splitext(text)
         if not ext or not stem:
             return
-        sel_len = len(stem)
+        sel_len = utf16_length(stem)
 
         def _apply():
             try:
@@ -2481,7 +2481,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         name = editor.text()
         base, ext = os.path.splitext(name)
         if ext and base:
-            editor.setSelection(0, len(base))
+            editor.setSelection(0, utf16_length(base))
         else:
             editor.selectAll()
 

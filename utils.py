@@ -23,6 +23,11 @@ CODE_EXTENSIONS = {'.py', '.js', '.ts', '.jsx', '.tsx', '.html', '.css', '.json'
 ALL_EXTENSIONS = IMAGE_EXTENSIONS | DOCUMENT_EXTENSIONS | CODE_EXTENSIONS
 
 
+def utf16_length(text: str) -> int:
+    """Length in the code units used by Qt text cursors and selections."""
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
 def parse_search_tokens(query: str) -> list:
     """把搜索框文本拆成空格分隔的关键词（小写、去空白、去重保序）。
 
