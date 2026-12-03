@@ -380,6 +380,7 @@ class TestEditorAreaWithTabs(unittest.TestCase):
 
     def test_image_preview_follows_atomic_replacement(self):
         from PyQt6.QtGui import QImage, QColor
+        from file_persistence import _replace_file
         pane = self.area.active_pane
         path = Path(self._tmp.name) / 'cover.png'
         for color in ('red', 'blue', 'green'):
@@ -387,7 +388,9 @@ class TestEditorAreaWithTabs(unittest.TestCase):
             image.fill(QColor(color))
             replacement = path.with_name('new.png')
             self.assertTrue(image.save(str(replacement)))
-            replacement.replace(path)
+            # Exercise the same atomic replacement and bounded Windows sharing
+            # retries as a save. A persistent lock still fails this test.
+            _replace_file(replacement, path)
             if color == 'red':
                 pane.open_from_explorer(str(path), preview=True)
             else:
