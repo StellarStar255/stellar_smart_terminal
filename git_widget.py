@@ -57,22 +57,26 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
         p.drawLine(QPointF(cx + m, cy - m), QPointF(cx - m, cy + m))
 
     elif kind == 'up':
-        m = s * 0.26
+        m = s * 0.32
         p.drawLine(QPointF(cx, cy - m), QPointF(cx, cy + m))  # 竖杆
-        head = s * 0.17                                       # 箭头
-        p.drawLine(QPointF(cx, cy - m), QPointF(cx - head, cy - m + head))
-        p.drawLine(QPointF(cx, cy - m), QPointF(cx + head, cy - m + head))
+        head = s * 0.25
+        p.drawPolyline(QPointF(cx - head, cy - m + head), QPointF(cx, cy - m),
+                       QPointF(cx + head, cy - m + head))
 
     elif kind == 'home':
-        apex = QPointF(cx, cy - s * 0.30)        # 屋脊
-        eave_y = cy - s * 0.02                    # 屋檐高度
-        p.drawLine(QPointF(cx - s * 0.32, eave_y), apex)   # 左斜屋顶（带出檐）
-        p.drawLine(apex, QPointF(cx + s * 0.32, eave_y))   # 右斜屋顶
-        bw = s * 0.22                             # 墙体半宽
-        bottom = cy + s * 0.28
-        p.drawLine(QPointF(cx - bw, eave_y), QPointF(cx - bw, bottom))
-        p.drawLine(QPointF(cx + bw, eave_y), QPointF(cx + bw, bottom))
-        p.drawLine(QPointF(cx - bw, bottom), QPointF(cx + bw, bottom))
+        p.scale(s, s)
+        pen.setWidthF(0.085)
+        p.setPen(pen)
+        p.drawPolyline(QPointF(.09, .47), QPointF(.50, .11), QPointF(.91, .47))
+        outline = QPainterPath(QPointF(.20, .38))
+        outline.lineTo(.20, .86)
+        outline.lineTo(.41, .86)
+        outline.lineTo(.41, .60)
+        outline.lineTo(.59, .60)
+        outline.lineTo(.59, .86)
+        outline.lineTo(.80, .86)
+        outline.lineTo(.80, .38)
+        p.drawPath(outline)
 
     elif kind in ('star', 'star_filled'):
         r_out = s * 0.34

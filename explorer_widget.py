@@ -1012,21 +1012,17 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 「上一级」：换根之后必须有路可回。以前这个面板的根只由主窗口
         # 路径栏驱动，所以没这个按钮；加了双击进入之后不给回路 = 把人困住。
         self.up_btn = QToolButton()
-        self.up_btn.setText("↑")
-        self.up_btn.setToolTip(t("explorer.go_up"))
-        self.up_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.up_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.up_btn.clicked.connect(self.go_up)
-        search_bar.addWidget(self.up_btn)
 
         # 主页：一键回到窗口工作目录。往上翻了几层想回项目根，不用逐级点回去
         self.home_btn = QToolButton()
-        self.home_btn.setIconSize(QSize(14, 14))
-        self.home_btn.setToolTip(t("explorer.go_home"))
-        self.home_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.home_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.home_btn.clicked.connect(self.home_requested.emit)
-        search_bar.addWidget(self.home_btn)
+        for btn in (self.up_btn, self.home_btn):
+            btn.setIconSize(QSize(22, 22))
+            btn.setFixedSize(30, 28)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            search_bar.addWidget(btn)
 
         self.search_mode_btn = QToolButton()
         self.search_mode_btn.setCheckable(True)
@@ -1174,8 +1170,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QKeySequence('Ctrl+Up' if sys.platform == 'darwin' else 'Alt+Up'), self)
         self._go_up_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._go_up_shortcut.activated.connect(self.go_up)
-        shortcut_text = self._go_up_shortcut.key().toString(QKeySequence.SequenceFormat.NativeText)
-        self.up_btn.setToolTip(f'{t("explorer.go_up")} ({shortcut_text})')
+        self.apply_language()
 
         # Cmd+C / Cmd+X / Cmd+V — 当 tree_view 或其子项有焦点时触发
         copy_sc = QShortcut(QKeySequence.StandardKey.Copy, self.tree_view)
@@ -1222,8 +1217,17 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             (ink.blueF() + muted.blueF()) / 2)
         self.model.hidden_color = self._mark_color
         self.breadcrumb.set_colors(text, text_dim)
-        if getattr(self, 'home_btn', None) is not None:
-            self.home_btn.setIcon(_make_git_tool_icon('home', text, 14))
+        navigation_style = f"""
+            QToolButton {{
+                background-color: {bg_medium}; border: 1px solid {border};
+                border-radius: 4px; padding: 0;
+            }}
+            QToolButton:hover:enabled {{ background-color: {bg_hover}; border-color: {accent}; }}
+            QToolButton:pressed {{ background-color: {border}; }}
+        """
+        for btn, icon in ((self.up_btn, 'up'), (self.home_btn, 'home')):
+            btn.setIcon(_make_git_tool_icon(icon, text, btn.iconSize().width()))
+            btn.setStyleSheet(navigation_style)
         self.path_edit.setStyleSheet(
             f"QLineEdit {{ background: transparent; border: none;"
             f" color: {text_dim}; padding: 0 2px; font-size: 11px; }}"
@@ -2107,8 +2111,11 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         但常驻的搜索框 placeholder 需要在切换语言时更新。
         """
         self.search_edit.setPlaceholderText(t("search.placeholder"))
-        if getattr(self, 'home_btn', None) is not None:
-            self.home_btn.setToolTip(t("explorer.go_home"))
+        shortcut = self._go_up_shortcut.key().toString(QKeySequence.SequenceFormat.NativeText)
+        self.up_btn.setAccessibleName(t("explorer.go_up"))
+        self.up_btn.setToolTip(f'{t("explorer.go_up")} ({shortcut})')
+        self.home_btn.setAccessibleName(t("explorer.go_home"))
+        self.home_btn.setToolTip(t("explorer.go_home"))
 
     def set_editing_file(self, file_path: str):
         """设置当前正在编辑的文件路径"""
