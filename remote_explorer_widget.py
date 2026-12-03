@@ -1432,7 +1432,7 @@ class _HostAliasDelegate(QStyledItemDelegate):
             QTimer.singleShot(0, lambda: panel._apply_host_rename(host, new_alias))
 
 
-class _HostListWidget(QListWidget):
+class _HostListWidget(explorer_common.DelayedRenameMixin, QListWidget):
     """主机列表：手动排序模式下支持内部拖拽改顺序；Enter/F2 或 Finder 式单击原地
     重命名别名；双击保留给「连接」。
 
@@ -1533,7 +1533,7 @@ class _HostListWidget(QListWidget):
             self.editItem(item)
 
 
-class _RemoteTreeWidget(explorer_common.NewFolderShortcutMixin, QTreeWidget):
+class _RemoteTreeWidget(explorer_common.DelayedRenameMixin, explorer_common.NewFolderShortcutMixin, QTreeWidget):
     """支持文件拖入（上传）/ 拖出（下载到临时文件后给外部 URL）的远程文件树。
     并支持**内部**拖拽（同一棵远程树里把文件/目录移动到另一个文件夹）。
 

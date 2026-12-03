@@ -1802,10 +1802,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("close_tab",       "Ctrl+W",         "shortcuts.act.close_tab",       "_close_tab_or_window"),
         ("next_tab",        "Ctrl+Tab",       "shortcuts.act.next_tab",        "_next_tab"),
         ("prev_tab",        "Ctrl+Shift+Tab", "shortcuts.act.prev_tab",        "_prev_tab"),
-        # 拆分键位：Cmd+Shift++ 左右并排、Cmd+Shift+- 上下叠放（Windows 上即 Ctrl+Shift+ +/-）。
-        # 放大已不再绑定 Cmd 加号（去掉了 Ctrl++ 别名，放大只剩 Cmd+=），腾出 + 给分屏。
-        # +/- 都是「需 Shift 才打出/会被 Shift 改写」的键，Qt 上报 Shift 的方式不一，
-        # 故 _setup_shortcuts 里给每个方向补了几种等价写法，保证稳定触发。
         ("split_h",         "Ctrl+Shift++",   "shortcuts.act.split_h",         "_split_current_tab"),
         ("split_v",         "Ctrl+Shift+-",   "shortcuts.act.split_v",         "_split_vertical_current_terminal"),
         ("close_split",     "Ctrl+Shift+X",   "shortcuts.act.close_split",     "_close_current_split"),
@@ -1843,7 +1839,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self.addAction(action)
             self.shortcut_actions[action_id] = action
 
-        QApplication.instance().focusChanged.connect(self._sync_browser_zoom_shortcuts)
+        QApplication.instance().focusChanged.connect(self._sync_focused_zoom_shortcuts)
         self._folder_shortcut_action = QAction(self)
         self._folder_shortcut_action.setAutoRepeat(False)
         self._folder_shortcut_action.setVisible(False)
@@ -1857,19 +1853,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.shortcut_actions["toggle_remote"].changed.connect(self._sync_remote_toggle_tooltip)
         self._sync_remote_toggle_tooltip()
 
-        # 放大只保留 Cmd+=（不再注册 Cmd 加号别名），把 Cmd 加号这个物理键让给分屏。
-        # 分屏的实际触发在终端 keyPressEvent 里（terminal_widget.event() 的
-        # ShortcutOverride 已把 Cmd+ =/+/-/_ 抢给终端自己处理）；这里 split_h/split_v
-        # 仍保留在 _SHORTCUT_SPECS 中，仅用于速查表展示与自定义。
-
         # Ctrl+Shift+D 调试特殊字符（开发用，不在自定义列表中）
         debug_action = QAction(self)
         debug_action.setShortcut("Ctrl+Shift+D")
         debug_action.triggered.connect(self._debug_special_chars)
         self.addAction(debug_action)
 
-    def _sync_browser_zoom_shortcuts(self, old, current):
-        """The shifted plus key normally splits. In a file browser it enlarges the list."""
+    def _sync_focused_zoom_shortcuts(self, old, current):
+        """Give the physical plus key to zoom in the focused terminal or file browser."""
         if isinstance(current, QMenu):
             return
         zoom = self.shortcut_actions['zoom_in']
@@ -1877,7 +1868,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         zoom_key = self._effective_shortcut('zoom_in', 'Ctrl+=')
         split_key = self._effective_shortcut('split_h', 'Ctrl+Shift++')
         zoom_keys = [QKeySequence(zoom_key)] if zoom_key else []
-        if self._file_browser_has_focus(current) and zoom_key == 'Ctrl+=':
+        in_terminal = isinstance(current, TerminalWidget) and current.window() is self
+        if (in_terminal or self._file_browser_has_focus(current)) and zoom_key == 'Ctrl+=':
             # Qt can report the same physical plus as shifted or unshifted.
             # Leave both spellings alone if the user assigned that key elsewhere.
             plus_keys = ('Ctrl++', 'Ctrl+Shift++')
@@ -1892,6 +1884,19 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             split.setShortcut(QKeySequence(split_key))
         if zoom.shortcuts() != zoom_keys:
             zoom.setShortcuts(zoom_keys)
+
+        # The native macOS menu uses the first sequence as its key equivalent.
+        # Give it the shifted character, or it can send plain Cmd+- to zoom-out.
+        if sys.platform == 'darwin':
+            vertical = self.shortcut_actions['split_v']
+            key = self._effective_shortcut('split_v', 'Ctrl+Shift+-')
+            keys = [QKeySequence(key)] if key else []
+            if in_terminal and key == 'Ctrl+Shift+-' and not any(
+                    seq in ('Ctrl+_', 'Ctrl+Shift+_') for action_id, seq in (self._custom_shortcuts or {}).items()
+                    if action_id != 'split_v'):
+                keys.insert(0, QKeySequence('Ctrl+Shift+_'))
+            if vertical.shortcuts() != keys:
+                vertical.setShortcuts(keys)
 
     def _focused_file_tree(self, widget):
         from explorer_common import NewFolderShortcutMixin
@@ -2041,7 +2046,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 action.setShortcut(QKeySequence(seq) if seq else QKeySequence())
         self._custom_shortcuts = overrides
         self._on_folder_shortcut_focus_changed(None, QApplication.focusWidget())
-        self._sync_browser_zoom_shortcuts(None, QApplication.focusWidget())
+        self._sync_focused_zoom_shortcuts(None, QApplication.focusWidget())
         self._shortcuts_modified = True
         self._save_config()
         self.statusbar.showMessage(t("shortcuts.saved"), 3000)

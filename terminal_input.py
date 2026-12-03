@@ -220,46 +220,11 @@ class TerminalInputMixin:
                 event.accept()
                 return
 
-        # Cmd+= 放大 / Cmd+- 缩小；Cmd+Shift+= 左右分屏 / Cmd+Shift+- 上下分屏。
-        # 关键：用「字符键」本身区分是否按了 Shift —— =/- 是未加 Shift（缩放），
-        # +/_ 是加了 Shift（分屏）；再叠加 Shift 修饰位兜底。这样无论 Qt 在 macOS
-        # 上把「需 Shift 的字符」上报成 ⇧⌘+ / ⌘+ / ⇧⌘= 中的哪种，都能准确区分。
-        # （之前这里只看 Key_Plus/Key_Equal 不看 Shift，把 Cmd+Shift+= 也吃成放大，
-        #  导致分屏快捷键收不到事件。）
-        if modifiers & Qt.KeyboardModifier.ControlModifier:
-            shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
-            main_win = self.window()
-            # 左右分屏：Cmd+Shift+=（+ 键，或 = 键且带 Shift）。直接调主窗口方法
-            # （whole_tab 默认 False=只分当前小窗口），与原键盘行为一致——不能走
-            # split_*_requested 信号，那条路会注入 _shift_held()，而这里 Shift 是
-            # 打出快捷键必须按的，会被误当成「分裂整个标签页」。
-            if key == Qt.Key.Key_Plus or (key == Qt.Key.Key_Equal and shift):
-                if hasattr(main_win, '_split_current_tab'):
-                    main_win._split_current_tab()
-                    event.accept()
-                    return
-            # 放大：纯 Cmd+=
-            if key == Qt.Key.Key_Equal:
-                if hasattr(main_win, '_global_zoom_in'):
-                    main_win._global_zoom_in()
-                else:
-                    self._zoom_in()
-                event.accept()
-                return
-            # 上下分屏：Cmd+Shift+-（_ 键，或 - 键且带 Shift）
-            if key == Qt.Key.Key_Underscore or (key == Qt.Key.Key_Minus and shift):
-                if hasattr(main_win, '_split_vertical_current_terminal'):
-                    main_win._split_vertical_current_terminal()
-                    event.accept()
-                    return
-            # 缩小：纯 Cmd+-
-            if key == Qt.Key.Key_Minus:
-                if hasattr(main_win, '_global_zoom_out'):
-                    main_win._global_zoom_out()
-                else:
-                    self._zoom_out()
-                event.accept()
-                return
+        zoom_or_split = self._terminal_zoom_or_split(key, modifiers)
+        if zoom_or_split is not None:
+            zoom_or_split()
+            event.accept()
+            return
 
         # macOS: Cmd+Right/Left 跳到行末/行首
         if sys.platform == 'darwin':
@@ -536,6 +501,27 @@ class TerminalInputMixin:
     # 给 macOS 的菜单栏和命令面板保留应用快捷键，物理 Ctrl 仍交给 shell。
     _MENU_RESERVED_KEYS = (Qt.Key.Key_N, Qt.Key.Key_O)
 
+    def _terminal_zoom_or_split(self, key, modifiers):
+        if key not in (Qt.Key.Key_Equal, Qt.Key.Key_Plus, Qt.Key.Key_Minus, Qt.Key.Key_Underscore):
+            return None
+        command = Qt.KeyboardModifier.ControlModifier
+        mods = modifiers & ~Qt.KeyboardModifier.KeypadModifier
+        if mods not in (command, command | Qt.KeyboardModifier.ShiftModifier):
+            return None
+        if key in (Qt.Key.Key_Equal, Qt.Key.Key_Plus):
+            action_id = 'zoom_in'
+            shortcut = 'Ctrl+=' if key == Qt.Key.Key_Equal and mods == command else 'Ctrl++'
+        elif key == Qt.Key.Key_Minus and mods == command:
+            action_id, shortcut = 'zoom_out', 'Ctrl+-'
+        else:
+            action_id, shortcut = 'split_v', 'Ctrl+Shift+-'
+
+        actions = getattr(self.window(), 'shortcut_actions', None)
+        if actions is None:
+            return {'zoom_in': self._zoom_in, 'zoom_out': self._zoom_out}.get(action_id)
+        action = actions[action_id]
+        return action.trigger if QKeySequence(shortcut) in action.shortcuts() else None
+
     def _is_menu_reserved_combo(self, key, modifiers) -> bool:
         if sys.platform != 'darwin':
             return False
@@ -566,6 +552,12 @@ class TerminalInputMixin:
                     event.ignore()
                     return False
 
+            # Cocoa can probe an unshifted menu shortcut even when Shift is held.
+            # Resolve the actual key in keyPressEvent before invoking its action.
+            if self._terminal_zoom_or_split(key, modifiers) is not None:
+                event.accept()
+                return True
+
             # Ctrl+字母键 需要发送到终端，不能被 Qt 快捷键系统拦截
             # 注意：macOS 上 Qt 会交换 Control 和 Command 键
             # 物理 Control 键 → MetaModifier, 物理 Command 键 → ControlModifier
@@ -574,16 +566,6 @@ class TerminalInputMixin:
                 if Qt.Key.Key_A <= key <= Qt.Key.Key_Z and not self._is_menu_reserved_combo(key, modifiers):
                     event.accept()  # 接受事件，阻止 Qt 将其作为快捷键处理
                     return True
-
-            # Cmd + =/+/-/_ 由终端自己处理（缩放 / 分屏，见 keyPressEvent）。
-            # 必须在这里抢下来：交给 Qt 快捷键系统时，(Key_Plus, Cmd+Shift) 这种
-            # 「需 Shift 的字符」匹配不到任何 QKeySequence，事件被吞、keyPressEvent
-            # 也收不到，导致 Cmd+Shift+= 分屏无效。
-            if (modifiers & Qt.KeyboardModifier.ControlModifier) and key in (
-                    Qt.Key.Key_Plus, Qt.Key.Key_Equal,
-                    Qt.Key.Key_Minus, Qt.Key.Key_Underscore):
-                event.accept()
-                return True
 
             # Tab 键也需要自己处理
             if key == Qt.Key.Key_Tab or key == Qt.Key.Key_Backtab:

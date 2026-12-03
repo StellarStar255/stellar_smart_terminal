@@ -43,7 +43,7 @@ from PyQt6.QtCore import QUrl
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
 
 
-class _LocalDropTreeView(explorer_common.NewFolderShortcutMixin, QTreeView):
+class _LocalDropTreeView(explorer_common.DelayedRenameMixin, explorer_common.NewFolderShortcutMixin, QTreeView):
     """支持把 file:// URL 拖入并复制到落点目录的本地文件树
 
     与 QFileSystemModel 默认的"移动"语义不同：这里所有外部 URL 都做 **复制**，

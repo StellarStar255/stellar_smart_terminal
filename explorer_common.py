@@ -40,6 +40,14 @@ def style_file_list(view, *, theme_css=None, font_size=None):
         view.setStyleSheet(css)
 
 
+class DelayedRenameMixin:
+    def focusOutEvent(self, event):
+        # A second click queues a rename after the double-click interval. Once
+        # the user leaves the list, creating that editor would steal focus back.
+        self._cancel_pending_rename()
+        super().focusOutEvent(event)
+
+
 class NewFolderShortcutMixin:
     """Give the focused file tree priority over the window's New Window action."""
 

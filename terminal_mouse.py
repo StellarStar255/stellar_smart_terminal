@@ -222,19 +222,11 @@ def _history_gesture(method):
 
 class TerminalMenuMixin:
     def _shortcut_hint(self, action_id, default_seq):
-        """返回某分屏操作当前生效快捷键的「 (原生格式)」后缀，用于右键菜单标签。
-
-        向主窗口读取用户覆盖后的键序列（与速查表/实际绑定保持一致），找不到主窗口
-        或该项被清空时回退到默认值/空字符串。"""
-        seq = default_seq
-        window = self.window()
-        getter = getattr(window, '_effective_shortcut', None)
-        if callable(getter):
-            seq = getter(action_id, default_seq)
-        if not seq:
-            return ""
-        native = QKeySequence(seq).toString(QKeySequence.SequenceFormat.NativeText)
-        return f"  ({native or seq})"
+        """Show the window action's current binding, including focus-dependent shortcuts."""
+        action = getattr(self.window(), 'shortcut_actions', {}).get(action_id)
+        sequence = action.shortcut() if action is not None else QKeySequence(default_seq)
+        native = sequence.toString(QKeySequence.SequenceFormat.NativeText)
+        return f"  ({native})" if native else ""
 
     def _show_terminal_menu(self, popup_pos, terminal):
         window = self.window()

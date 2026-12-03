@@ -202,25 +202,66 @@ def test_window_content_shortcuts_keep_editor_and_terminal_in_sync(windows, tmp_
     source = tmp_path / 'example.sh'
     source.write_text('echo hello\n')
     win._open_file_in_editor(str(source))
-    win.raise_()
-    win.activateWindow()
-    assert QTest.qWaitForWindowActive(win)
     select(win, 16)
     app.processEvents()
     editor = win.editor_area.active_pane.editor
     terminal = win.terminal
     initial = terminal.term_font.pointSize()
     other_initial = other.terminal.term_font.pointSize()
-    for widget, key, expected in (
-        (terminal, Qt.Key.Key_Equal, initial + 1),
-        (editor, Qt.Key.Key_Minus, initial),
+    if not win.explorer_panel_visible:
+        win._toggle_explorer_panel()
+    panel = win.explorer_panel
+    panel.set_root_path(str(tmp_path))
+    QTest.qWait(350)
+    win.raise_()
+    win.activateWindow()
+    QApplication.setActiveWindow(win)
+    assert QTest.qWaitForWindowActive(win)
+    tree = panel.tree_view
+    index = panel._proxy.mapFromSource(panel.model.index(str(source)))
+    assert index.isValid()
+    tree.setCurrentIndex(index)
+    tree.scrollTo(index)
+    app.processEvents()
+    browser_size = tree.font().pixelSize()
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualRect(index).center())
+    assert app.focusWidget() is tree
+    assert tree._rename_timer.isActive()
+    QTest.mouseClick(terminal, Qt.MouseButton.LeftButton, pos=terminal.rect().center())
+    assert not tree._rename_timer.isActive()
+    QTest.qWait(app.doubleClickInterval() + 100)
+    assert app.focusWidget() is terminal
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    shifted = ctrl | Qt.KeyboardModifier.ShiftModifier
+    pane_count = len(win.tab_terminals[win.tab_widget.currentIndex()])
+    for widget, key, modifiers, delta in (
+        (terminal, Qt.Key.Key_Plus, shifted, 1),
+        (terminal, Qt.Key.Key_Minus, ctrl, 0),
+        (terminal, Qt.Key.Key_Equal, shifted, 1),
+        (terminal, Qt.Key.Key_Plus, ctrl, 2),
+        (terminal, Qt.Key.Key_Minus, ctrl, 1),
+        (terminal, Qt.Key.Key_Equal, ctrl, 2),
+        (editor, Qt.Key.Key_Minus, ctrl, 1),
     ):
         widget.setFocus()
-        QTest.keyClick(widget, key, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(widget, key, modifiers)
         app.processEvents()
-        assert terminal.term_font.pointSize() == expected
-        assert editor.font().pointSize() == expected
+        assert terminal.term_font.pointSize() == initial + delta
+        assert editor.font().pointSize() == initial + delta
+        assert tree.font().pixelSize() == browser_size
+        assert win.gui_font_spin.currentData() == 16
+        assert len(win.tab_terminals[win.tab_widget.currentIndex()]) == pane_count
         assert other.terminal.term_font.pointSize() == other_initial
+
+    terminal.setFocus()
+    assert terminal._shortcut_hint('split_h', 'Ctrl+Shift++') == ''
+    QTest.keyClick(terminal, Qt.Key.Key_Underscore, shifted)
+    app.processEvents()
+    panes = win.tab_terminals[win.tab_widget.currentIndex()]
+    assert len(panes) == pane_count + 1
+    panes[-1].setFocus()
+    QTest.keyClick(panes[-1], Qt.Key.Key_Plus, shifted)
+    assert all(pane.term_font.pointSize() == initial + 2 for pane in panes)
 
 
 @pytest.mark.parametrize(('boundary', 'direction'), [(8, -1), (32, 1)])
