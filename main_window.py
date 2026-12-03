@@ -5895,7 +5895,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         from_floating = floating is not None and QApplication.activeWindow() is floating
         from_embedded = focus is self.nav_panel or (focus is not None and self.nav_panel.isAncestorOf(focus))
         if embedded and not self._file_sidebar_open():
+            if not self._nav_sidebar_preview:
+                self.nav_panel.fold_button.setChecked(False)
             self._toggle_nav_sidebar_preview()
+        elif embedded:
+            # Toggle the same list as the arrow in the sidebar header.
+            fold = self.nav_panel.navigator_body.isVisible()
+            self.window_nav_checkbox.setChecked(True)
+            self.nav_panel.fold_button.setChecked(fold)
         else:
             self.window_nav_checkbox.toggle()
 

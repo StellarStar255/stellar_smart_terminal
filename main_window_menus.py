@@ -178,7 +178,7 @@ class MenusMixin:
 
     def _sync_nav_menu_state(self, action):
         if host_class(self)._navigator_dock_mode == 'embed':
-            action.setChecked(self.nav_panel_visible)
+            action.setChecked(self.nav_panel.navigator_body.isVisible())
         else:
             action.setChecked(self.window_nav_checkbox.isChecked())
 

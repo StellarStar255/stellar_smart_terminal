@@ -172,11 +172,13 @@ def test_shortcut_temporarily_reveals_closed_sidebar(windows, enabled):
     if w.git_panel_visible:
         w._toggle_git_panel()
     MainWindow._set_embed_enabled_all(enabled)
+    w.nav_panel.fold_button.setChecked(True)
     other_visible = other.nav_panel.isVisible()
     prepare_shortcut(w)
     for expected in (True, False):
         press_nav_key(w.terminal)
         assert w.nav_panel.isVisible() == expected
+        assert w.nav_panel.window_list.isVisible() == expected
         assert w.left_panel_container.isVisible() == expected
         assert not w._file_sidebar_open()
         assert w.window_nav_checkbox.isChecked() == enabled
@@ -184,25 +186,36 @@ def test_shortcut_temporarily_reveals_closed_sidebar(windows, enabled):
         assert_keyboard_reaches(w.terminal)
 
 
-def test_shortcut_preserves_open_explorer_and_plain_escape(windows):
-    app, (w, _) = windows
+@pytest.mark.parametrize('enabled', [False, True])
+def test_shortcut_preserves_open_explorer_and_plain_escape(windows, enabled):
+    app, (w, other) = windows
     MainWindow._set_navigator_dock_mode('embed')
     if not w.explorer_panel_visible:
         w._toggle_explorer_panel()
-    MainWindow._set_embed_enabled_all(True)
+    MainWindow._set_embed_enabled_all(enabled)
+    w.nav_panel.fold_button.setChecked(True)
+    other.nav_panel.fold_button.setChecked(True)
     prepare_shortcut(w)
-    press_nav_key(w.terminal)
-    assert w.explorer_panel_container.isVisible()
-    assert not w.nav_panel.isVisible()
+    for expected in (True, False):
+        press_nav_key(w.terminal)
+        assert w.nav_panel.window_list.isVisible() == expected
+        assert w.nav_panel.fold_button.isChecked() != expected
+        assert w.nav_panel.title_label.isVisible()
+        assert w.window_nav_checkbox.isChecked()
+        assert w.explorer_panel_container.isVisible()
+        assert other.nav_panel.fold_button.isChecked()
+        w._view_menu.aboutToShow.emit()
+        assert w.shortcut_actions['toggle_navigator'].isChecked() == expected
+        assert_keyboard_reaches(w.terminal)
     w.shortcut_actions['toggle_navigator'].setShortcut(QKeySequence('Ctrl+J'))
     QTest.keyClick(w.terminal, Qt.Key.Key_J, Qt.KeyboardModifier.ControlModifier)
     app.processEvents()
-    assert w.nav_panel.isVisible()
+    assert w.nav_panel.window_list.isVisible()
     with patch.object(w.terminal, '_backend', SimpleNamespace(is_running=True)), \
             patch.object(w.terminal, '_write_to_backend', return_value=True) as write:
         QTest.keyClick(w.terminal, Qt.Key.Key_Escape)
     write.assert_called_once_with(b'\x1b')
-    assert w.nav_panel.isVisible()
+    assert w.nav_panel.window_list.isVisible()
 
 
 def test_shortcut_from_floating_search_returns_to_last_terminal(windows):
