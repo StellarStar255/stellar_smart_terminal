@@ -597,6 +597,24 @@ class TestContentConflict(_Base):
 
 
 class TestRecoveryAtomicity(_Base):
+    def test_undo_after_two_failed_rename_backups_cleans_recovery(self):
+        from pathlib import Path
+        area, pane, path = self._area_with_file()
+        pane.editor.insertPlainText('draft')
+        pane._autosave_tick()
+        folder = Path(pane._backup_paths()[0]).parent
+        with unittest.mock.patch('file_persistence.os.replace', side_effect=OSError('disk full')):
+            for name in ('apples.txt', 'pears.txt'):
+                new = str(Path(path).with_name(name))
+                os.rename(path, new)
+                pane._apply_path_renamed(path, new)
+                path = new
+                self.assertEqual(len(list(folder.glob('*.autosave'))), 1)
+        pane.editor.undo()
+        self.assertFalse(pane.is_modified())
+        area.flush_autosave_all()
+        self.assertEqual(list(folder.iterdir()), [])
+
     def test_rename_keeps_last_backup_until_new_path_is_protected(self):
         import json
         from pathlib import Path

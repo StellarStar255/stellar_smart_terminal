@@ -32,7 +32,7 @@ from PyQt6.QtWidgets import (
     QToolButton,
 )
 from PyQt6.QtCore import (
-    Qt, QDir, QFile, QItemSelectionModel, QModelIndex, QPersistentModelIndex, pyqtSignal, QTimer, QEvent, QSize, QLibraryInfo, QVersionNumber, QSortFilterProxyModel,
+    Qt, QDir, QFile, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, pyqtSignal, QTimer, QEvent, QSize, QLibraryInfo, QVersionNumber, QSortFilterProxyModel,
 )
 from PyQt6.QtGui import (
     QFileSystemModel, QDrag, QDesktopServices, QCursor,
@@ -263,11 +263,19 @@ class _LocalDropTreeView(explorer_common.NewFolderShortcutMixin, QTreeView):
 
         # 选中单个条目时，Enter / F2 进入原地重命名
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_F2):
+            if self.state() == QAbstractItemView.State.EditingState:
+                # Return from the line edit already queued its commit.
+                event.accept()
+                return
             sel = self.selectionModel()
             if sel is not None:
-                rows = {i.row(): i for i in sel.selectedIndexes() if i.column() == 0}
+                rows = sel.selectedRows()
+                if len(rows) > 1:
+                    self._cancel_pending_rename()
+                    event.accept()
+                    return
                 if len(rows) == 1:
-                    idx = next(iter(rows.values()))
+                    idx = rows[0]
                     if idx.isValid() and idx != self.rootIndex():
                         self._cancel_pending_rename()
                         self.setCurrentIndex(idx)
@@ -294,7 +302,7 @@ class _LocalDropTreeView(explorer_common.NewFolderShortcutMixin, QTreeView):
         if not idx.isValid() or idx == self.rootIndex():
             return
         sel = self.selectionModel()
-        if sel is None or not sel.isSelected(idx):
+        if sel is None or not sel.isSelected(idx) or len(sel.selectedRows()) != 1:
             return
         self.edit(idx)
 
@@ -686,6 +694,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 搜索模式：'name' 按文件名 / 'content' 按文件内容
         self._search_mode = 'name'
 
+        self._refresh_after_edit = False
+        self._refresh_scroll = None
         self._setup_ui()
         self._connect_signals()
 
@@ -835,6 +845,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         return parent
 
     def eventFilter(self, obj, event):        # noqa: N802 — Qt 回调
+        if self._refresh_scroll and event.type() in (
+                QEvent.Type.Wheel, QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
+            self._refresh_scroll = None
         # Cocoa treats Command-Up as a text navigation key in the search field.
         if (sys.platform == 'darwin' and obj is getattr(self, 'search_edit', None)
                 and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
@@ -1059,6 +1072,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         # 重命名时默认只选中"基名"，扩展名保留不选
         self.tree_view.setItemDelegate(_RenameNameOnlyDelegate(self.tree_view))
+        self.tree_view.itemDelegate().closeEditor.connect(self._on_rename_editor_closed)
+        for widget in (self.tree_view, self.tree_view.viewport(), self.tree_view.verticalScrollBar()):
+            widget.installEventFilter(self)
 
         # 关闭展开/收起动画：动画会对所有新出现的行反复重新布局+重绘，
         # 大目录（几十个文件）展开/收起时明显卡顿；关掉后即时完成。
@@ -1439,6 +1455,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if path == self._current_path and self.model.rootPath() == path:
                 # 路径未变，无需重新加载
                 return
+            self._refresh_scroll = None
+            self._refresh_after_edit = False
             self._current_path = path
             self.project_filters = self._load_project_filters(app_config.read_config(), path)
             self._proxy.project_filters = self.project_filters
@@ -1470,12 +1488,23 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         已展开子目录里被 watcher 漏掉的变更（FSEvents 丢事件、网络卷上
         远端写入无事件等）连 fetchMore 都补不回来。Qt 没有公开的强制
         刷新 API，唯一可靠的方式是重建模型。"""
+        if self.tree_view.state() == QAbstractItemView.State.EditingState:
+            self._refresh_after_edit = True
+            return
+        self._refresh_after_edit = False
         current = self._current_path
         expanded = self._expanded_dir_paths()
         selection = self.tree_view.selectionModel()
         selected_paths = [self._proxy.filePath(i) for i in selection.selectedRows()]
         idx = self.tree_view.currentIndex()
         current_item = self._proxy.filePath(idx) if idx.isValid() else None
+        bar = self.tree_view.verticalScrollBar()
+        if self._refresh_scroll:
+            top_path, old_value, _ = self._refresh_scroll
+        else:
+            old_value = bar.value()
+            top = self.tree_view.indexAt(QPoint(self.tree_view.viewport().width() // 2, 0))
+            top_path = self._proxy.filePath(top) if top.isValid() else None
 
         old_model = self.model
         self.model = FilteredFileSystemModel(self)
@@ -1484,6 +1513,12 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.model.setReadOnly(False)
         self.model.setRootPath("")
         self.model.fileRenamed.connect(self._on_model_file_renamed)
+        waiting_dirs = {os.path.normcase(os.path.normpath(current))}
+        if old_value:
+            # The directory workers populate the new model asynchronously.
+            self._refresh_scroll = (top_path, old_value, waiting_dirs)
+            self.model.directoryLoaded.connect(
+                self._restore_refresh_scroll, Qt.ConnectionType.QueuedConnection)
         self._proxy.setSourceModel(self.model)
         old_model.deleteLater()
 
@@ -1500,6 +1535,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if os.path.isdir(p):
                 pi = self._proxy.mapFromSource(self.model.index(p))
                 if pi.isValid():
+                    if old_value:
+                        waiting_dirs.add(os.path.normcase(os.path.normpath(p)))
                     self.tree_view.expand(pi)
         flags = QItemSelectionModel.SelectionFlag
         for path in selected_paths:
@@ -1511,6 +1548,30 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if idx.isValid():
                 selection.setCurrentIndex(idx, flags.NoUpdate)
         self._auto_refresh_fingerprints.clear()
+
+    def _on_rename_editor_closed(self):
+        if self._refresh_after_edit:
+            QTimer.singleShot(0, self._finish_deferred_refresh)
+
+    def _finish_deferred_refresh(self):
+        if self._refresh_after_edit:
+            self.refresh()
+
+    def _restore_refresh_scroll(self, directory):
+        if not self._refresh_scroll or self.sender() is not self.model:
+            return
+        path, value, waiting = self._refresh_scroll
+        waiting.discard(os.path.normcase(os.path.normpath(directory)))
+        if waiting:
+            return
+        self._refresh_scroll = None
+        # Apply the filesystem model's pending sort before resolving the row.
+        self._apply_sort()
+        idx = self._proxy.mapFromSource(self.model.index(path)) if path else QModelIndex()
+        if idx.isValid():
+            self.tree_view.scrollTo(idx, QAbstractItemView.ScrollHint.PositionAtTop)
+        else:
+            self.tree_view.verticalScrollBar().setValue(value)
 
     def _expanded_dir_paths(self, limit: int = 512) -> list:
         """收集树里当前已展开的目录路径（只走已展开分支，数量有限、开销小）。"""

@@ -4206,7 +4206,7 @@ class FileEditorWidget(QWidget):
         if not self._current_file or self._in_image_mode:
             return True
         if not self.is_modified():
-            if self._last_autosave_hash is not None:
+            if self._recovery_slots or self._previous_recovery_slots:
                 self._remove_autosave_backup()
             return True
         content = self.editor.toPlainText()

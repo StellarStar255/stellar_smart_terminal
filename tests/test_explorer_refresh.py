@@ -19,8 +19,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import QEventLoop, QItemSelectionModel, QTimer
+from PyQt6.QtWidgets import QApplication, QLineEdit, QAbstractItemView
+from PyQt6.QtCore import QEvent, QEventLoop, QItemSelectionModel, QPoint, Qt, QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtGui import QFileSystemModel
 
@@ -64,6 +64,7 @@ class ExplorerRefreshTest(unittest.TestCase):
     def tearDown(self):
         explorer_widget.FilteredFileSystemModel = self._orig_model_cls
         self.panel.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -172,6 +173,74 @@ class ExplorerRefreshTest(unittest.TestCase):
         tree.setCurrentIndex(proxy.mapFromSource(self.panel.model.index(new_path)))
         QTest.qWait(100)
         self.assertEqual(self._norm(proxy.filePath(tree.currentIndex())), self._norm(new_path))
+
+    def test_refresh_during_rename_waits_for_commit_or_cancel(self):
+        self.panel.show()
+        tree = self.panel.tree_view
+        path = os.path.join(self.tmp, 'root_a.txt')
+        for key in (Qt.Key.Key_Escape, Qt.Key.Key_Return):
+            old_model = self.panel.model
+            self.panel._rename_item(path)
+            self.app.processEvents()
+            editor = tree.findChild(QLineEdit)
+            editor.setText('renamed.txt')
+            self._tick()
+            new_file = os.path.join(self.tmp, f'added-{key.value}.txt')
+            open(new_file, 'w').close()
+            self._tick()
+            self.panel.refresh()
+            self.assertIs(self.panel.model, old_model)
+            self.assertEqual(editor.text(), 'renamed.txt')
+            QTest.keyClick(editor, key)
+            QTest.qWait(80)
+            self.assertIsNot(self.panel.model, old_model)
+            self.assertEqual(os.path.isfile(path), key == Qt.Key.Key_Escape)
+            self.assertIn(os.path.basename(new_file), self._visible_names(self.tmp))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, 'renamed.txt')))
+
+    def test_refresh_keeps_scrolled_file_at_top(self):
+        from pathlib import Path
+        root = Path(self.tmp) / 'catalog'
+        root.mkdir()
+        for i in range(160):
+            (root / f'entry-{i:03}.txt').touch()
+        self.panel.resize(320, 300)
+        self.panel.show()
+        self.panel.set_root_path(str(root))
+        self._wait_loaded(self.panel.model, str(root))
+        tree = self.panel.tree_view
+        target = str(root / 'entry-100.txt')
+        tree.scrollTo(self.panel._proxy.mapFromSource(self.panel.model.index(target)),
+                      QAbstractItemView.ScrollHint.PositionAtTop)
+        top = QPoint(32, 0)
+        self.assertEqual(self._norm(self.panel._proxy.filePath(tree.indexAt(top))), self._norm(target))
+        (root / '000-new.txt').touch()
+        self.panel.refresh()
+        QTest.qWait(100)
+        self.assertEqual(self._norm(self.panel._proxy.filePath(tree.indexAt(top))), self._norm(target))
+
+        # Changing the root during asynchronous loading takes priority.
+        self.panel.refresh()
+        self.panel.set_root_path(self.sub)
+        QTest.qWait(80)
+        self.assertEqual(self.panel._proxy.fileName(tree.indexAt(top)), 'sub_a.txt')
+
+    def test_rename_key_ignores_multiple_rows_with_the_same_row_number(self):
+        self.panel.show()
+        self._expand_sub()
+        tree = self.panel.tree_view
+        proxy = self.panel._proxy
+        first = proxy.mapFromSource(self.panel.model.index(self.sub))
+        second = proxy.mapFromSource(self.panel.model.index(os.path.join(self.sub, 'sub_a.txt')))
+        self.assertEqual(first.row(), second.row())
+        tree.setCurrentIndex(first)
+        flags = QItemSelectionModel.SelectionFlag
+        tree.selectionModel().select(second, flags.Rows | flags.Select)
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_F2):
+            QTest.keyClick(tree, key)
+            QTest.qWait(30)
+            self.assertNotEqual(tree.state(), QAbstractItemView.State.EditingState)
+            self.assertEqual(len(tree.selectionModel().selectedRows()), 2)
 
     def test_auto_refresh_detects_subdir_change(self):
         """自动刷新兜底：已展开子目录里的变化也要能触发刷新。"""
