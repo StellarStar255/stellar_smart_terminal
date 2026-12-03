@@ -114,7 +114,9 @@ THEMES = {
         "terminal_bg": "#121314",
         "terminal_fg": "#bbbebf",
         "file_list_selection": "#38393a",
-        "neutral_buttons": True,
+        "toolbar_action_bg": "#4a4360",
+        "toolbar_action_hover": "#5a5370",
+        "toolbar_action_text": "#f0e6ff",
     },
     "浅色": {
         "name": "浅色",

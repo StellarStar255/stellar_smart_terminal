@@ -341,6 +341,8 @@ class ToolbarMixin:
 
         self.clear_btn = QPushButton(t("toolbar.clear"))
         self.clear_btn.clicked.connect(self._clear_terminal)
+        for button in (self.export_btn, self.history_btn, self.images_btn, self.clear_btn):
+            button.setProperty("toolbarGroup", "actions")
 
         # --- 分屏管理组 ---
         self.split_btn = QPushButton(t("toolbar.split"))

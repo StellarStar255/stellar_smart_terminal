@@ -452,6 +452,16 @@ class ThemeMixin:
                 background-color: {t['accent']};
             }}
         """ + self._message_box_qss(t)
+        if 'toolbar_action_bg' in t:
+            window_style += f"""
+                QToolBar QPushButton[toolbarGroup="actions"]:enabled {{
+                    background-color: {t['toolbar_action_bg']};
+                    color: {t['toolbar_action_text']};
+                }}
+                QToolBar QPushButton[toolbarGroup="actions"]:enabled:hover {{
+                    background-color: {t['toolbar_action_hover']};
+                }}
+            """
         if self._gui_font_size:
             self._original_widget_styles[id(self)] = (self, window_style)
         self.setStyleSheet(self._scaled_gui_style(window_style, self._gui_font_size, window=True))
@@ -1078,7 +1088,7 @@ class ThemeMixin:
         ):
             _btn = getattr(self, _name, None)
             if _btn is not None:
-                style = brand_button_qss(t, _bg, _hover, text_color=t['text'])
+                style = brand_button_qss(t, _bg, _hover, text_color=t.get('toolbar_action_text', t['text']))
                 _btn.setStyleSheet(style + f"QPushButton:disabled {{ background-color: {t['bg_lighter']}; color: {t['text_dim']}; }}")
 
         if self.tab_widget.count() == 0:

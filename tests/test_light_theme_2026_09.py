@@ -108,10 +108,12 @@ class TestBrandButtonQss(unittest.TestCase):
 
     def test_dark_theme_keeps_brand_colours(self):
         from main_window_theme import brand_button_qss
-        qss = brand_button_qss(DARK, '#22c55e', '#4ade80', '#16a34a')
-        for c in ('#22c55e', '#4ade80', '#16a34a'):
-            self.assertIn(c, qss)
-        self.assertIn('color: white', qss)
+        for theme in (DARK, THEMES['石墨灰']):
+            with self.subTest(theme=theme['name']):
+                qss = brand_button_qss(theme, '#22c55e', '#4ade80', '#16a34a')
+                for c in ('#22c55e', '#4ade80', '#16a34a'):
+                    self.assertIn(c, qss)
+                self.assertIn('color: white', qss)
 
     def test_tab_close_button(self):
         """× 平时是次要文字色（不再挂红球），hover 才浮出危险色圆底——深浅主题一致。"""
