@@ -311,6 +311,7 @@ TRANSLATIONS = {
     "llm.cli_network": "La conexión de {name} con el servicio falló o se interrumpió. Comprueba el proxy, el puerto y la red.",
     "llm.agy_region": "Antigravity indica una restricción regional. Comprueba el país o territorio asociado a tu cuenta de Google.",
     "llm.cli_region": "{name} indica que el servicio no está disponible en tu región.",
+    "llm.cli_login_required": "Falló la autenticación de {name}. Ejecuta {command} en un terminal para iniciar sesión y vuelve a intentarlo.",
     "llm.cli_revoked": "La sesión de {name} ha sido revocada. Ejecuta claude auth login en un terminal y vuelve a intentarlo.",
     "llm.cli_ready": "Se encontró {name}. Puedes probar los ajustes del modelo.",
     "llm.cli_missing": "No se encuentra {name}. Instala la CLI e inicia sesión en un terminal, o elige otro proveedor.",

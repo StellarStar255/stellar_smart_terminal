@@ -243,3 +243,18 @@ def test_settings_tests_cli_and_ignores_result_after_switch(app, monkeypatch):
     finally:
         dialog.reject()
         dialog.deleteLater()
+
+
+@pytest.mark.parametrize(('cli', 'diagnostic', 'key'), [
+    ('claude', b'Not logged in \xc2\xb7 Please run /login', 'llm.cli_login_required'),
+    ('codex', b'401 Unauthorized: Missing bearer or basic authentication in header', 'llm.cli_login_required'),
+    ('claude', b'OAuth token has been revoked', 'llm.cli_revoked'),
+    ('codex', b'connect: connection refused', 'llm.cli_network'),
+    ('claude', b'407 Proxy Authentication Required', 'llm.cli_network'),
+    ('claude', b'account is not eligible', 'llm.cli_auth'),
+    ('codex', b'unknown failure, request id 74012', 'llm.cli_failed'),
+])
+def test_cli_login_diagnostics(cli, diagnostic, key):
+    from i18n import t
+    command = 'claude auth login' if cli == 'claude' else 'codex login'
+    assert str(local_ai_cli._cli_failure(cli, diagnostic)) == t(key, name=cli, command=command)

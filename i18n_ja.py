@@ -311,6 +311,7 @@ TRANSLATIONS = {
     "llm.cli_network": "{name} とサービスの接続に失敗しました。プロキシ、ポート、ネットワークを確認してください。",
     "llm.agy_region": "Antigravity から地域制限が報告されました。Google アカウントに関連付けられた国または地域を確認してください。",
     "llm.cli_region": "{name} は現在の地域では利用できません。",
+    "llm.cli_login_required": "{name} の認証に失敗しました。端末で {command} を実行してログインし、再試行してください。",
     "llm.cli_revoked": "{name} の認証が失効しました。端末で claude auth login を実行してください。",
     "llm.cli_ready": "{name} を検出しました。現在のモデル設定をテストできます。",
     "llm.cli_missing": "{name} が見つかりません。CLI をインストールしてログインするか、別のプロバイダーを選んでください。",

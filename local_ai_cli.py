@@ -78,9 +78,18 @@ def _cli_failure(provider, diagnostic):
     elif provider == 'claude' and b'token has been revoked' in diagnostic:
         key = 'llm.cli_revoked'
     elif any(s in diagnostic for s in (b' eof', b'connection refused', b'connection reset',
-                                        b'deadline exceeded', b'timed out', b'proxyconnect')):
+                                        b'deadline exceeded', b'timed out', b'proxyconnect',
+                                        b'proxy authentication required', b'econnrefused', b'econnreset')):
         key = 'llm.cli_network'
-    elif any(s in diagnostic for s in (b'authenticat', b'401', b'log in', b'not eligible')):
+    elif provider in ('claude', 'codex') and (
+        any(s in diagnostic for s in (b'not logged in', b'/login', b'codex login', b'not signed in',
+                                      b'missing bearer', b'unauthorized', b'refresh token',
+                                      b'authentication failed', b'please log in', b'please sign in'))
+        or re.search(rb'\b401\b', diagnostic)
+    ):
+        command = 'claude auth login' if provider == 'claude' else 'codex login'
+        return RuntimeError(t('llm.cli_login_required', name=provider, command=command))
+    elif any(s in diagnostic for s in (b'authenticat', b'log in', b'not eligible')) or re.search(rb'\b401\b', diagnostic):
         key = 'llm.cli_auth'
     else:
         key = 'llm.cli_failed'
@@ -96,7 +105,7 @@ def generate(provider, prompt, cancelled, timeout=90, proxy=None, options=None):
     with tempfile.TemporaryDirectory(prefix='stellar-ai-') as work:
         result_file = Path(work, 'reply.txt')
         if provider == 'codex':
-            args = ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
+            args = ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
                     '--disable', 'shell_tool', '--disable', 'hooks', '-c', 'mcp_servers={}',
                     '-o', 'reply.txt']
         elif provider == 'gemini':
