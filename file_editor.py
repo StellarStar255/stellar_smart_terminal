@@ -2,6 +2,7 @@
 内置文件编辑器组件
 提供在程序内部编辑文件的功能
 """
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -21,14 +22,14 @@ from editor_highlighting import (
 )
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QPlainTextEdit,
+    QWidget, QVBoxLayout, QHBoxLayout, QPlainTextEdit, QPlainTextDocumentLayout,
     QPushButton, QLabel, QFrame, QMessageBox,
     QSplitter, QLineEdit, QTextEdit, QTextBrowser, QStackedWidget, QScrollArea,
     QSizePolicy, QMenu, QFileDialog, QTabBar, QApplication,
 )
 from PyQt6.QtCore import (
     Qt, pyqtSignal, QRect, QSize, QFileSystemWatcher, QTimer, QEvent, QUrl,
-    QBuffer, QIODevice,
+    QBuffer, QIODevice, QLockFile,
 )
 from PyQt6.QtGui import (
     QFont, QFontMetrics, QColor, QTextCharFormat,
@@ -1453,6 +1454,19 @@ class _PaneTabBar(QTabBar):
             self.close_paths_requested.emit(target)
 
 
+@dataclass
+class _FileBuffer:
+    document: QTextDocument
+    original: str
+    encoding: str
+    eol: str
+    disk_hash: str | None
+    backup_hash: str | None
+    dirty: bool
+    cursor: QTextCursor
+    scroll: int
+
+
 class FileEditorWidget(QWidget):
     """文件编辑器组件"""
 
@@ -1480,6 +1494,10 @@ class FileEditorWidget(QWidget):
         super().__init__(parent)
         self.theme = theme or {}
         self._remote_sync_states = {}
+        self._recovery_slots = {}
+        self.destroyed.connect(self._recovery_slots.clear)
+        self._buffers = {}
+        self._preview_path = None
         self._current_file = None
         self._original_content = ""  # 保存原始内容用于比较
         # is_modified 的增量判定：基准 revision（装载/保存时的 document().revision()）
@@ -1494,6 +1512,7 @@ class FileEditorWidget(QWidget):
         # 正在装载文件：此期间 _original_content 已指向新文件、而缓冲区尚未填好，
         # 任何自动保存都必须让路（否则会把空/旧内容写进新文件）。见 open_file。
         self._loading = False
+        self._confirming_file_close = False
         self._highlighter = None
         self._in_image_mode = False  # 当前显示的是否是图片预览
         self._image_pixmap: QPixmap | None = None  # 原始未缩放的 QPixmap
@@ -1559,7 +1578,7 @@ class FileEditorWidget(QWidget):
         self.header.setFixedHeight(36)
         header_layout = QHBoxLayout(self.header)
         header_layout.setContentsMargins(10, 0, 10, 0)
-        header_layout.setSpacing(8)
+        header_layout.setSpacing(4)
 
         # 文件名标签
         self.file_label = QLabel(t("editor.no_file"))
@@ -1640,6 +1659,7 @@ class FileEditorWidget(QWidget):
         self.tab_bar.setVisible(False)
         self.tab_bar.currentChanged.connect(self._on_file_tab_changed)
         self.tab_bar.tabCloseRequested.connect(self._on_file_tab_close_requested)
+        self.tab_bar.tabBarDoubleClicked.connect(self._pin_preview_tab)
         self.tab_bar.close_paths_requested.connect(self._close_tab_paths)
         layout.addWidget(self.tab_bar)
 
@@ -2303,20 +2323,52 @@ class FileEditorWidget(QWidget):
         vsb.setValue(state['scroll'])
         if vsb.value() != state['scroll']:
             # 自动换行等场景下布局未完成、范围还不够：下一轮事件循环补一次
-            QTimer.singleShot(0, lambda v=state['scroll']: self._apply_scroll_later(v))
+            QTimer.singleShot(0, lambda v=state['scroll']: self._apply_scroll_later(file_path, v))
         if self._in_md_preview:
             self._md_browser.verticalScrollBar().setValue(state.get('md_scroll', 0))
 
-    def _apply_scroll_later(self, value: int):
+    def _apply_scroll_later(self, path: str, value: int):
         """布局完成后的延迟滚动恢复；窗格可能已销毁，静默忽略。"""
         try:
-            self.editor.verticalScrollBar().setValue(value)
+            if self._current_file == path:
+                self.editor.verticalScrollBar().setValue(value)
         except RuntimeError:  # Qt 对象已销毁（窗口/面板已关）
             pass
 
+    def _switch_document(self, target=None):
+        """Detach the outgoing document without destroying its undo stack."""
+        old = self.editor.document()
+        if self._external_change_timer:
+            self._external_change_timer.stop()
+        path = self._current_file
+        if self._highlighter:
+            self._highlighter.setDocument(None)
+            self._highlighter.deleteLater()
+            self._highlighter = None
+        keep = path and not self._in_image_mode and path in self._tab_paths()
+        old.setParent(self)
+        if keep:
+            dirty = self.is_modified()
+            self._autosave_tick()
+            self._buffers[path] = _FileBuffer(
+                old, self._original_content, self._file_encoding, self._file_eol,
+                self._disk_content_hash, self._last_autosave_hash, dirty,
+                self.editor.textCursor(), self.editor.verticalScrollBar().value())
+        if target is None:
+            target = QTextDocument(self)
+            target.setDocumentLayout(QPlainTextDocumentLayout(target))
+        target.setDefaultFont(self.editor.font())
+        self.editor.setDocument(target)
+        if not keep:
+            old.deleteLater()
+
     def open_file(self, file_path: str) -> bool:
         """打开文件"""
-        if not os.path.isfile(file_path):
+        if file_path == self._current_file:
+            return True
+        buffer = self._buffers.get(file_path)
+        missing = not os.path.isfile(file_path)
+        if missing and not buffer:
             QMessageBox.warning(self, t("editor.error"), t("editor.file_not_found", path=file_path))
             return False
 
@@ -2324,53 +2376,38 @@ class FileEditorWidget(QWidget):
         self._save_view_state()
 
         # 图片：走内联预览（QPixmap），跳过 "5MB 文本限制 / UTF-8 解码" 那条路径
-        if Path(file_path).suffix.lower() in _IMAGE_EXTENSIONS:
+        if buffer is None and Path(file_path).suffix.lower() in _IMAGE_EXTENSIONS:
             return self._open_image_file(file_path)
 
-        # 检查文件大小，太大的文件不打开
-        file_size = os.path.getsize(file_path)
-        if file_size > _MAX_TEXT_FILE_BYTES:
-            QMessageBox.warning(self, t("editor.file_too_large_title"),
-                              t("editor.file_too_large_msg", size=f"{file_size / 1024 / 1024:.1f}"))
-            return False
-
-        # 读原始字节自行解码（utf-8 → utf-8-sig → gb18030 → latin-1 兜底）；
-        # 含 NUL 的二进制文件保持原先「拒绝打开」的行为
-        try:
-            raw = _read_editor_bytes(file_path)
-        except _EditorFileTooLargeError as e:
-            QMessageBox.warning(self, t('editor.file_too_large_title'),
-                                t('editor.file_too_large_msg', size=f'{e.size / 1024 / 1024:.1f}'))
-            return False
-        except Exception as e:
-            QMessageBox.warning(self, t("editor.error"), t("editor.read_error", error=e))
-            return False
-        if _looks_binary(raw):
-            QMessageBox.warning(self, t("editor.binary_title"),
-                              t("editor.binary_msg"))
-            return False
-        content, encoding = _decode_with_fallback(raw)
-
-        # 如果当前文件已修改，提示保存
-        if self.is_modified():
-            reply = QMessageBox.question(
-                self, t("editor.save_changes_title"),
-                t("editor.save_changes_msg", name=os.path.basename(self._current_file)),
-                QMessageBox.StandardButton.Save |
-                QMessageBox.StandardButton.Discard |
-                QMessageBox.StandardButton.Cancel
-            )
-            if reply == QMessageBox.StandardButton.Save:
-                if not self.save_file():
-                    return False
-            elif reply == QMessageBox.StandardButton.Cancel:
+        # A dirty document owns its text even if the file changed or disappeared.
+        if buffer and not buffer.dirty and not missing:
+            try:
+                unchanged = (os.path.getsize(file_path) <= _MAX_TEXT_FILE_BYTES
+                             and file_sha256(file_path) == buffer.disk_hash)
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                buffer = None
+        if buffer is None:
+            # 检查文件大小，太大的文件不打开
+            try:
+                file_size = os.path.getsize(file_path)
+                if file_size > _MAX_TEXT_FILE_BYTES:
+                    raise _EditorFileTooLargeError(file_size)
+                raw = _read_editor_bytes(file_path)
+            except _EditorFileTooLargeError as e:
+                QMessageBox.warning(self, t('editor.file_too_large_title'),
+                                    t('editor.file_too_large_msg', size=f'{e.size / 1024 / 1024:.1f}'))
                 return False
-            else:
-                # 用户明确放弃旧文件的修改 → 它的崩溃恢复备份也一并清掉
-                self._remove_autosave_backup()
-
+            except Exception as e:
+                QMessageBox.warning(self, t("editor.error"), t("editor.read_error", error=e))
+                return False
+            if _looks_binary(raw):
+                QMessageBox.warning(self, t("editor.binary_title"),
+                                  t("editor.binary_msg"))
+                return False
+            content, encoding = _decode_with_fallback(raw)
         # 切到文本编辑器视图（可能此前在显示图片）
-        self._in_image_mode = False
         self._image_pixmap = None
         self._stack.setCurrentIndex(0)
         # 上一个文件的预览态必须在填充新内容之前清掉：否则下面 setPlainText
@@ -2388,27 +2425,44 @@ class FileEditorWidget(QWidget):
         # 直接把空内容写进刚打开的文件，造成数据丢失（实测可复现）。
         self._loading = True
         try:
+            self._switch_document(buffer.document if buffer else None)
+            self._in_image_mode = False
+            previous = self._buffers.pop(file_path, None)
+            if previous and previous is not buffer:
+                previous.document.deleteLater()
             self._current_file = file_path
-            self._file_encoding = encoding
-            self._file_eol = _detect_eol(raw)
-            self._file_missing = False
-            self._original_content = content  # 保存原始内容用于比较
-            self._disk_content_hash = hashlib.sha256(raw).hexdigest()
-            self._disk_content_path = file_path
-            self._last_saved_hash = None
-            # 先挂高亮器再填内容：否则旧高亮器先扫一遍、新高亮器再全量重扫
-            self._setup_highlighter(file_path)
-            # 崩溃恢复：存在更新的自动保存备份 → 询问是否恢复（恢复后为「已修改」态）
-            restored = self._maybe_restore_autosave(file_path, content)
-            if restored is not None:
-                self.editor.setPlainText(restored)
-                self._last_autosave_hash = hashlib.sha1(
-                    restored.encode('utf-8')).hexdigest()
-                self._mark_baseline(dirty=True)
+            if buffer:
+                self._original_content = buffer.original
+                self._file_encoding = buffer.encoding
+                self._file_eol = buffer.eol
+                self._file_missing = missing
+                self._disk_content_hash = buffer.disk_hash
+                self._disk_content_path = file_path
+                self._last_autosave_hash = buffer.backup_hash
+                self._last_saved_hash = None
+                self._setup_highlighter(file_path)
+                self._mark_baseline(dirty=buffer.dirty)
             else:
-                self.editor.setPlainText(content)
-                self._last_autosave_hash = None
-                self._mark_baseline()
+                self._file_encoding = encoding
+                self._file_eol = _detect_eol(raw)
+                self._file_missing = False
+                self._original_content = content  # 保存原始内容用于比较
+                self._disk_content_hash = hashlib.sha256(raw).hexdigest()
+                self._disk_content_path = file_path
+                self._last_saved_hash = None
+                # 先挂高亮器再填内容：否则旧高亮器先扫一遍、新高亮器再全量重扫
+                self._setup_highlighter(file_path)
+                # 崩溃恢复：存在更新的自动保存备份 → 询问是否恢复（恢复后为「已修改」态）
+                restored = self._maybe_restore_autosave(file_path, content)
+                if restored is not None:
+                    self.editor.setPlainText(restored)
+                    self._last_autosave_hash = hashlib.sha1(
+                        restored.encode('utf-8')).hexdigest()
+                    self._mark_baseline(dirty=True)
+                else:
+                    self.editor.setPlainText(content)
+                    self._last_autosave_hash = None
+                    self._mark_baseline()
         finally:
             self._loading = False
         # 启动周期性自动保存（崩溃恢复）
@@ -2429,11 +2483,16 @@ class FileEditorWidget(QWidget):
         is_md = suffix in ('.md', '.markdown')
         self._set_md_support(is_md)
         self._set_html_support(suffix in ('.html', '.htm'))
-        if is_md and self.MD_DEFAULT_PREVIEW and len(raw) <= _MD_AUTO_PREVIEW_MAX_BYTES:
-            self._set_md_preview(True, sync_scroll=False)
+        if is_md and self.MD_DEFAULT_PREVIEW:
+            size = len(raw) if buffer is None else len(buffer.document.toPlainText().encode('utf-8'))
+            if size <= _MD_AUTO_PREVIEW_MAX_BYTES:
+                self._set_md_preview(True, sync_scroll=False)
 
         # 恢复上次离开该文件时的视图位置（光标 + 滚动）
         self._restore_view_state(file_path)
+        if buffer:
+            self.editor.setTextCursor(buffer.cursor)
+            self.editor.verticalScrollBar().setValue(buffer.scroll)
 
         # 更新标题
         self._update_title()
@@ -2453,7 +2512,7 @@ class FileEditorWidget(QWidget):
         return [self.tab_bar.tabData(i) for i in range(self.tab_bar.count())]
 
     def _refresh_tab_strip_visibility(self):
-        self.tab_bar.setVisible(self.tab_bar.count() >= 2)
+        self.tab_bar.setVisible(self.tab_bar.count() >= 2 or self._preview_path is not None)
 
     def _sync_tab_for_current_file(self):
         """open_file 成功后登记/选中当前文件的标签（幂等，重复打开不加重）。"""
@@ -2475,7 +2534,46 @@ class FileEditorWidget(QWidget):
             self._tab_guard = False
         self._refresh_tab_strip_visibility()
 
+    def _pin_preview_tab(self, index):
+        if index >= 0 and self._preview_path and self.tab_bar.tabData(index) == self._preview_path:
+            self._preview_path = None
+            self._refresh_file_tab(index)
+            self._refresh_tab_strip_visibility()
+
+    def _refresh_file_tab(self, index):
+        path = self.tab_bar.tabData(index)
+        if not path:
+            return
+        buffer = self._buffers.get(path)
+        dirty = self.is_modified() if path == self._current_file else buffer and buffer.dirty
+        mark = '● ' if dirty else '◇ ' if path == self._preview_path else ''
+        title = mark + os.path.basename(path)
+        if title != self.tab_bar.tabText(index):
+            self.tab_bar.setTabText(index, title)
+
+    def open_from_explorer(self, path, preview=False):
+        existing = path in self._tab_paths()
+        previous = self._preview_path
+        if not self.open_file(path):
+            return False
+        if preview and not existing and not self.is_modified():
+            if previous and previous in self._tab_paths():
+                buffer = self._buffers.get(previous)
+                if not buffer or not buffer.dirty:
+                    self._remove_tab_by_path(previous)
+            self._preview_path = path
+        elif not preview and path == previous:
+            self._preview_path = None
+        self._refresh_file_tab(self.tab_bar.currentIndex())
+        self._refresh_tab_strip_visibility()
+        return True
+
     def _remove_tab_by_path(self, path: str):
+        buffer = self._buffers.pop(path, None)
+        if buffer:
+            buffer.document.deleteLater()
+        if path == self._preview_path:
+            self._preview_path = None
         paths = self._tab_paths()
         if path in paths:
             self._tab_guard = True
@@ -2515,9 +2613,14 @@ class FileEditorWidget(QWidget):
             # 关当前文件：与 × 按钮/Cmd+W 同路径（含未保存提示、切到邻座）
             self._close_editor()
             return
-        # 非当前标签没有内存态（只有当前文件可能有未保存改动），直接摘掉
         if path:
-            self._remove_tab_by_path(path)
+            buffer = self._buffers.get(path)
+            if buffer and buffer.dirty:
+                active = self._current_file
+                if self.open_file(path):
+                    self._close_editor(prefer_path=active)
+            else:
+                self._remove_tab_by_path(path)
 
     def _close_tab_paths(self, paths: list):
         """按路径批量关闭标签（右键菜单的关闭其他/左侧/右侧走这里）。
@@ -2527,8 +2630,10 @@ class FileEditorWidget(QWidget):
         """
         current = self._current_file
         for path in [p for p in paths if p and p != current]:
-            self._remove_tab_by_path(path)
-        if current and current in paths:
+            self._on_file_tab_close_requested(self._tab_paths().index(path))
+            if path in self._tab_paths():
+                return
+        if current and current in paths and self.open_file(current):
             self._close_editor()
 
     def _reset_md_preview_state(self):
@@ -3483,23 +3588,11 @@ class FileEditorWidget(QWidget):
             )
             return False
 
-        # 当前在文本编辑器里有未保存改动 → 沿用文本路径的提示
-        if not self._in_image_mode and self.is_modified():
-            reply = QMessageBox.question(
-                self, t("editor.save_changes_title"),
-                t("editor.save_changes_msg", name=os.path.basename(self._current_file or "")),
-                QMessageBox.StandardButton.Save |
-                QMessageBox.StandardButton.Discard |
-                QMessageBox.StandardButton.Cancel
-            )
-            if reply == QMessageBox.StandardButton.Save:
-                if not self.save_file():
-                    return False
-            elif reply == QMessageBox.StandardButton.Cancel:
-                return False
-            else:
-                # 用户明确放弃旧文件的修改 → 它的崩溃恢复备份也一并清掉
-                self._remove_autosave_backup()
+        self._loading = True
+        try:
+            self._switch_document()
+        finally:
+            self._loading = False
 
         # 图片只读，不参与自动保存
         self._autosave_timer.stop()
@@ -3512,6 +3605,7 @@ class FileEditorWidget(QWidget):
         # 清掉文本编辑器内容，避免再次切回文本时还残留上一个图片之前的文本
         if self._highlighter is not None:
             self._highlighter.setDocument(None)
+            self._highlighter.deleteLater()
             self._highlighter = None
         self.editor.blockSignals(True)
         self.editor.clear()
@@ -3629,6 +3723,7 @@ class FileEditorWidget(QWidget):
         # 移除旧的高亮器
         if self._highlighter:
             self._highlighter.setDocument(None)
+            self._highlighter.deleteLater()
             self._highlighter = None
 
         doc = self.editor.document()
@@ -3717,6 +3812,82 @@ class FileEditorWidget(QWidget):
             QMessageBox.warning(self, t('editor.paste_image'),
                                 t('editor.paste_image_failed', error=str(exc)))
 
+    def _write_document(self, path, content, encoding, eol, baseline, silent):
+        # 兜底红线：自动保存绝不把非空文件清空。
+        # 「缓冲区空、磁盘非空」几乎总是程序状态错乱（装载中途、窗格复用、
+        # 控件已析构等），而不是用户意图；真要清空文件，手动 Cmd+S 仍然可以。
+        # 这条与 _loading 守卫互为冗余——数据丢失不可逆，宁可多一道。
+        if silent and not content:
+            try:
+                if (os.path.isfile(path)
+                        and os.path.getsize(path) > 0):
+                    logger.warning(
+                        "auto-save refused: buffer empty but %s is not",
+                        path)
+                    return None
+            except OSError:
+                logger.debug("auto-save empty check failed", exc_info=True)
+
+        # 比对读取时的字节基线：时间戳可能被同步/恢复工具保留或回退。
+        # 读取失败向外抛出，不能在无法确认磁盘状态时覆盖文件。
+        if baseline is not None and os.path.isfile(path):
+            disk_hash = file_sha256(path)
+            if disk_hash != baseline:
+                if silent:
+                    logger.debug("auto-save skipped (disk changed): %s",
+                                 path)
+                    return None
+                reply = QMessageBox.question(
+                    self, t("editor.save_conflict_title"),
+                    t("editor.save_conflict_msg",
+                      name=os.path.basename(path)),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    return None
+
+        # 用打开时检测到的编码写回（utf-8-sig 自动带 BOM）；新建文件默认 utf-8
+        # 缓冲区恒为 LF；按打开时记下的行尾写回（CRLF 文件保持 CRLF）
+        out_text = content if eol == '\n' else content.replace('\n', eol)
+        try:
+            data = out_text.encode(encoding)
+        except (UnicodeEncodeError, LookupError):
+            # 新输入的字符旧编码放不下（如往 latin-1 文件里打中文）→ 升级 utf-8
+            encoding = 'utf-8'
+            data = out_text.encode(encoding)
+        # 记下我们写下的字节指纹：watcher 据此识别"这是我自己的保存"，而不是
+        # 用一个 1.5s 时间窗盲目吞掉这期间的所有事件（那会漏掉真实的外部改动）。
+        # 原子写：避免写一半崩溃截断原文件（见 _atomic_write_bytes）
+        self._atomic_write_bytes(path, data)
+        return data, encoding
+
+    def _save_background_documents(self):
+        saved = 0
+        for path, buffer in list(self._buffers.items()):
+            if not buffer.dirty:
+                continue
+            content = buffer.document.toPlainText()
+            try:
+                written = self._write_document(path, content, buffer.encoding, buffer.eol,
+                                               buffer.disk_hash, silent=True)
+            except OSError:
+                logger.debug('background save failed for %s', path, exc_info=True)
+                continue
+            if written is None:
+                continue
+            data, buffer.encoding = written
+            buffer.original = content
+            buffer.disk_hash = hashlib.sha256(data).hexdigest()
+            buffer.dirty = False
+            buffer.backup_hash = None
+            self._remove_autosave_backup(path)
+            self._refresh_file_tab(self._tab_paths().index(path))
+            self.file_saved.emit(path)
+            self.remote_save_requested.emit(path, data)
+            saved += 1
+        return saved
+
     def save_file(self, silent: bool = False) -> bool:
         """保存文件。
 
@@ -3733,58 +3904,12 @@ class FileEditorWidget(QWidget):
         try:
             content = self.editor.toPlainText()
 
-            # 兜底红线：自动保存绝不把非空文件清空。
-            # 「缓冲区空、磁盘非空」几乎总是程序状态错乱（装载中途、窗格复用、
-            # 控件已析构等），而不是用户意图；真要清空文件，手动 Cmd+S 仍然可以。
-            # 这条与 _loading 守卫互为冗余——数据丢失不可逆，宁可多一道。
-            if silent and not content:
-                try:
-                    if (os.path.isfile(self._current_file)
-                            and os.path.getsize(self._current_file) > 0):
-                        logger.warning(
-                            "auto-save refused: buffer empty but %s is not",
-                            self._current_file)
-                        return False
-                except OSError:
-                    logger.debug("auto-save empty check failed", exc_info=True)
-
-            # 比对读取时的字节基线：时间戳可能被同步/恢复工具保留或回退。
-            # 读取失败向外抛出，不能在无法确认磁盘状态时覆盖文件。
-            if (self._disk_content_path == self._current_file
-                    and self._disk_content_hash is not None
-                    and os.path.isfile(self._current_file)):
-                disk_hash = file_sha256(self._current_file)
-                if disk_hash != self._disk_content_hash:
-                    if silent:
-                        logger.debug("auto-save skipped (disk changed): %s",
-                                     self._current_file)
-                        return False
-                    reply = QMessageBox.question(
-                        self, t("editor.save_conflict_title"),
-                        t("editor.save_conflict_msg",
-                          name=os.path.basename(self._current_file)),
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.No,
-                    )
-                    if reply != QMessageBox.StandardButton.Yes:
-                        return False
-
-            # 用打开时检测到的编码写回（utf-8-sig 自动带 BOM）；新建文件默认 utf-8
-            encoding = self._file_encoding or 'utf-8'
-            # 缓冲区恒为 LF；按打开时记下的行尾写回（CRLF 文件保持 CRLF）
-            eol = self._file_eol or '\n'
-            out_text = content if eol == '\n' else content.replace('\n', eol)
-            try:
-                data = out_text.encode(encoding)
-            except (UnicodeEncodeError, LookupError):
-                # 新输入的字符旧编码放不下（如往 latin-1 文件里打中文）→ 升级 utf-8
-                encoding = 'utf-8'
-                data = out_text.encode(encoding)
-                self._file_encoding = encoding
-            # 记下我们写下的字节指纹：watcher 据此识别"这是我自己的保存"，而不是
-            # 用一个 1.5s 时间窗盲目吞掉这期间的所有事件（那会漏掉真实的外部改动）。
-            # 原子写：避免写一半崩溃截断原文件（见 _atomic_write_bytes）
-            self._atomic_write_bytes(self._current_file, data)
+            baseline = self._disk_content_hash if self._disk_content_path == self._current_file else None
+            written = self._write_document(self._current_file, content, self._file_encoding,
+                                           self._file_eol, baseline, silent)
+            if written is None:
+                return False
+            data, self._file_encoding = written
             self._last_saved_hash = hashlib.sha1(data).hexdigest()
             self._disk_content_hash = hashlib.sha256(data).hexdigest()
             self._disk_content_path = self._current_file
@@ -3833,24 +3958,40 @@ class FileEditorWidget(QWidget):
             return False
 
         old_path = self._current_file
+        destination = self._buffers.get(file_path)
+        if destination and destination.dirty:
+            QMessageBox.warning(self, t("editor.save_as_title"), t("editor.target_open"))
+            return False
         self._current_file = file_path
         ok = self.save_file()
-        if ok:
-            # 另存为改变了路径：把当前标签改指新路径（标题/tooltip 一并更新）
-            paths = self._tab_paths()
-            if old_path in paths:
-                idx = paths.index(old_path)
-                self.tab_bar.setTabData(idx, file_path)
-                self.tab_bar.setTabText(idx, os.path.basename(file_path))
-                self.tab_bar.setTabToolTip(idx, file_path)
-            else:
-                self._sync_tab_for_current_file()
-            if old_path and old_path != file_path:
-                self._release_remote_tab(old_path)
-        return ok
+        if not ok:
+            self._current_file = old_path
+            return False
+        if file_path != old_path and file_path in self._tab_paths():
+            self._remove_tab_by_path(file_path)
+        if old_path == self._preview_path:
+            self._preview_path = None
+        # 另存为改变了路径：把当前标签改指新路径（标题/tooltip 一并更新）
+        paths = self._tab_paths()
+        if old_path in paths:
+            idx = paths.index(old_path)
+            self.tab_bar.setTabData(idx, file_path)
+            self.tab_bar.setTabText(idx, os.path.basename(file_path))
+            self.tab_bar.setTabToolTip(idx, file_path)
+        else:
+            self._sync_tab_for_current_file()
+        if old_path and old_path != file_path:
+            self._remove_autosave_backup(old_path)
+            self._release_remote_tab(old_path)
+        self._start_watching(file_path)
+        self._refresh_tab_strip_visibility()
+        return True
 
     def _on_text_changed(self):
         """文本变化时更新标题"""
+        if not self._loading and self.is_modified() and self._current_file == self._preview_path:
+            self._preview_path = None
+            self._refresh_tab_strip_visibility()
         self._update_title()
         # 预览可见时缓冲区只可能被程序改动（外部变更重载/恢复备份）→ 同步重渲染。
         # open_file 装载中的 setPlainText 不算：那时是否进预览还没决定，
@@ -3886,6 +4027,9 @@ class FileEditorWidget(QWidget):
             self.file_label.setToolTip("")
             self.modified_label.setText("")
 
+        index = self.tab_bar.currentIndex()
+        if index >= 0 and not self._loading and self.tab_bar.tabData(index) == self._current_file:
+            self._refresh_file_tab(index)
         self._update_remote_sync_ui()
 
     def set_remote_sync_state(self, path, state, error=''):
@@ -3996,9 +4140,42 @@ class FileEditorWidget(QWidget):
         p = path or self._current_file
         if not p:
             return None
-        key = hashlib.sha1(self._backup_identity(p).encode('utf-8')).hexdigest()
-        base = os.path.join(_AUTOSAVE_DIR, key)
+        base = self._recovery_base(p)
+        if base in self._recovery_slots:
+            base, _ = self._recovery_slots[base]
         return base + '.autosave', base + '.meta.json'
+
+    def _recovery_base(self, path):
+        key = hashlib.sha1(self._backup_identity(path).encode('utf-8')).hexdigest()
+        return os.path.join(_AUTOSAVE_DIR, key)
+
+    def _claim_recovery(self, path, *, restore):
+        """Hold an advisory lock for this draft until it is saved or discarded."""
+        base = self._recovery_base(path)
+        if base in self._recovery_slots:
+            return True
+        if restore:
+            if not os.path.isdir(_AUTOSAVE_DIR):
+                return False
+            # The unsuffixed record also covers previous app versions.
+            candidates = [base]
+            candidates.extend(str(p.with_suffix('')) for p in
+                              sorted(Path(_AUTOSAVE_DIR).glob(Path(base).name + '.*.autosave')))
+        else:
+            os.makedirs(_AUTOSAVE_DIR, mode=0o700, exist_ok=True)
+            candidates = [base, base + '.' + uuid.uuid4().hex]
+        for candidate in candidates:
+            record = candidate + '.autosave'
+            if os.path.isfile(record) != restore:
+                continue
+            lock = QLockFile(candidate + '.lock')
+            lock.setStaleLockTime(0)
+            if lock.tryLock(0):
+                if os.path.isfile(record) == restore:
+                    self._recovery_slots[base] = (candidate, lock)
+                    return True
+                lock.unlock()
+        return False
 
     def _autosave_tick(self):
         """30 秒周期：有未保存修改且内容自上次备份后有变化 → 写备份；
@@ -4015,20 +4192,18 @@ class FileEditorWidget(QWidget):
             return
         self._write_autosave_backup(content, digest)
 
-    def _write_autosave_backup(self, content: str, digest: str):
+    def _write_autosave_backup(self, content: str, digest: str, *, path=None, encoding=None):
         """把内容和元数据作为一个 UTF-8 记录原子写入备份目录。"""
-        paths = self._backup_paths()
-        if paths is None:
-            return
-        backup_path, meta_path = paths
+        path = path or self._current_file
         try:
-            # mode 仅在新建目录时生效：备份可能含敏感内容，仅本用户可读
-            os.makedirs(_AUTOSAVE_DIR, mode=0o700, exist_ok=True)
+            if not self._claim_recovery(path, restore=False):
+                return False
+            backup_path, meta_path = self._backup_paths(path)
             meta = {
-                'path': os.path.abspath(self._current_file),
-                'identity': self._backup_identity(self._current_file),
+                'path': os.path.abspath(path),
+                'identity': self._backup_identity(path),
                 'timestamp': time.time(),
-                'encoding': self._file_encoding,
+                'encoding': encoding or self._file_encoding,
             }
             # One atomic record keeps content and its timestamp consistent.
             with atomic_writer(backup_path, prefix='.stellar-recovery-') as f:
@@ -4040,22 +4215,31 @@ class FileEditorWidget(QWidget):
                 pass  # 新格式不再创建独立元数据文件，缺失是预期情况
             except OSError:
                 logger.debug('obsolete recovery metadata cleanup failed', exc_info=True)
-            self._last_autosave_hash = digest
+            if path == self._current_file:
+                self._last_autosave_hash = digest
+            return True
         except OSError:
             # 写备份失败（磁盘满 / 权限等）不打扰用户，下个周期再试
             pass
 
     def _remove_autosave_backup(self, path: str | None = None):
         """删除 path（默认当前文件）对应的备份与元数据，幂等。"""
-        paths = self._backup_paths(path)
-        if paths is None:
+        target = path or self._current_file
+        if target is None:
             return
-        for p in paths:
+        base = self._recovery_base(target)
+        slot = self._recovery_slots.pop(base, None)
+        if slot:
+            prefix, lock = slot
             try:
-                os.remove(p)
+                for suffix in ('.autosave', '.meta.json'):
+                    Path(prefix + suffix).unlink(missing_ok=True)
             except OSError:
-                logger.debug("_remove_autosave_backup: remove failed", exc_info=True)
-        self._last_autosave_hash = None
+                logger.debug("recovery cleanup failed", exc_info=True)
+            finally:
+                lock.unlock()
+        if path is None or path == self._current_file:
+            self._last_autosave_hash = None
 
     def _maybe_restore_autosave(self, file_path: str, disk_content: str) -> str | None:
         """打开文件时检查崩溃恢复备份。
@@ -4063,6 +4247,8 @@ class FileEditorWidget(QWidget):
         返回要载入编辑器的备份内容；无备份 / 与磁盘一致（删备份）/
         用户拒绝（删备份）时返回 None。
         """
+        if not self._claim_recovery(file_path, restore=True):
+            return None
         paths = self._backup_paths(file_path)
         if paths is None:
             return None
@@ -4183,9 +4369,11 @@ class FileEditorWidget(QWidget):
 
     def _handle_external_change(self):
         path = self._current_file
-        if not path or self._in_image_mode:
+        if not path:
             return
-
+        if self._preview_path == path and not os.path.isfile(path) and not self.is_modified():
+            self._close_editor()
+            return
         # 文件被删除：保留缓冲区，下次 save 会重建；不再重复弹。
         # 文件树里删的（on_path_deleted 已打标记）不再弹模态。
         if not os.path.isfile(path):
@@ -4198,6 +4386,20 @@ class FileEditorWidget(QWidget):
                 self._file_missing = True
                 self._update_title()
             self._known_mtime = None
+            return
+
+        # Atomic replacements can remove the watch even when decoding fails.
+        if path not in self._file_watcher.files():
+            self._file_watcher.addPath(path)
+        if self._in_image_mode:
+            reader = QImageReader(path)
+            reader.setAutoTransform(True)
+            image = reader.read()
+            if not image.isNull():
+                self._image_pixmap = QPixmap.fromImage(image)
+                self._apply_image_to_label()
+                self._file_missing = False
+                self._update_title()
             return
 
         try:
@@ -4224,6 +4426,7 @@ class FileEditorWidget(QWidget):
             if path not in self._file_watcher.files():
                 self._file_watcher.addPath(path)
             return
+        self._last_saved_hash = None
         if _looks_binary(raw):
             QMessageBox.warning(self, t("editor.binary_title"), t("editor.binary_msg"))
             self._known_mtime = new_mtime
@@ -4232,11 +4435,16 @@ class FileEditorWidget(QWidget):
 
         # 内容相同（不同进程写入了相同字节）：仅同步 mtime
         if new_content == self.editor.toPlainText():
+            self._original_content = new_content
+            self._file_encoding = new_encoding
+            self._file_eol = _detect_eol(raw)
+            self._file_missing = False
+            self._mark_baseline()
             self._disk_content_hash = hashlib.sha256(raw).hexdigest()
             self._disk_content_path = path
             self._known_mtime = new_mtime
-            if path not in self._file_watcher.files():
-                self._file_watcher.addPath(path)
+            self._remove_autosave_backup()
+            self._update_title()
             return
 
         if self.is_modified():
@@ -4256,7 +4464,13 @@ class FileEditorWidget(QWidget):
 
         # 干净状态或用户同意丢弃：静默重载，并尽量保留光标位置
         cursor_pos = self.editor.textCursor().position()
-        self.editor.setPlainText(new_content)
+        scroll = self.editor.verticalScrollBar().value()
+        self._loading = True
+        try:
+            self.editor.setPlainText(new_content)
+        finally:
+            self._loading = False
+        self._file_missing = False
         self._original_content = new_content
         self._disk_content_hash = hashlib.sha256(raw).hexdigest()
         self._disk_content_path = path
@@ -4268,10 +4482,13 @@ class FileEditorWidget(QWidget):
         self._remove_autosave_backup()
         try:
             cur = self.editor.textCursor()
-            cur.setPosition(min(cursor_pos, len(new_content)))
+            cur.setPosition(min(cursor_pos, self.editor.document().characterCount() - 1))
             self.editor.setTextCursor(cur)
         except Exception:
             logger.debug("_handle_external_change: suppressed exception", exc_info=True)
+        self.editor.verticalScrollBar().setValue(scroll)
+        if self._in_md_preview:
+            self._render_md_preview()
         self._update_title()
         if path not in self._file_watcher.files():
             self._file_watcher.addPath(path)
@@ -4285,35 +4502,27 @@ class FileEditorWidget(QWidget):
         """
         if not self.is_modified():
             return True
-        reply = QMessageBox.question(
-            self, t("editor.save_changes_title"),
-            t("editor.save_changes_msg", name=os.path.basename(self._current_file or "")),
-            QMessageBox.StandardButton.Save |
-            QMessageBox.StandardButton.Discard |
-            QMessageBox.StandardButton.Cancel
-        )
-        if reply == QMessageBox.StandardButton.Save:
-            return self.save_file()
-        if reply == QMessageBox.StandardButton.Cancel:
-            return False
-        return True  # Discard
-
-    def _close_editor(self):
-        """关闭编辑器"""
-        # 如果文件已修改，提示保存
-        if self.is_modified():
+        self._confirming_file_close = True
+        try:
             reply = QMessageBox.question(
                 self, t("editor.save_changes_title"),
-                t("editor.save_changes_msg", name=os.path.basename(self._current_file)),
+                t("editor.save_changes_msg", name=os.path.basename(self._current_file or "")),
                 QMessageBox.StandardButton.Save |
                 QMessageBox.StandardButton.Discard |
                 QMessageBox.StandardButton.Cancel
             )
             if reply == QMessageBox.StandardButton.Save:
-                if not self.save_file():
-                    return
-            elif reply == QMessageBox.StandardButton.Cancel:
-                return
+                return self.save_file()
+            if reply == QMessageBox.StandardButton.Cancel:
+                return False
+            return True  # Discard
+        finally:
+            self._confirming_file_close = False
+
+    def _close_editor(self, *, prefer_path=None):
+        """关闭编辑器"""
+        if not self._prompt_save_before_quit():
+            return
 
         # 关闭前记住视图位置，之后重新打开该文件仍能回到原位
         self._save_view_state()
@@ -4339,18 +4548,17 @@ class FileEditorWidget(QWidget):
             self.editor.blockSignals(True)
             self.editor.clear()
             self.editor.blockSignals(False)
-            neighbor_idx = min(closed_idx, self.tab_bar.count() - 1)
-            neighbor = self.tab_bar.tabData(neighbor_idx)
-            self._tab_guard = True
-            try:
-                self.tab_bar.setCurrentIndex(neighbor_idx)
-            finally:
-                self._tab_guard = False
-            if neighbor:
-                self.open_file(neighbor)
-            return
+            while self.tab_bar.count():
+                idx = min(closed_idx, self.tab_bar.count() - 1)
+                neighbor = prefer_path if prefer_path in self._tab_paths() else self.tab_bar.tabData(idx)
+                if self.open_file(neighbor):
+                    return
+                # A vanished image or unreadable clean file must not strand the
+                # remaining tabs with an empty editor and no current document.
+                self._remove_tab_by_path(neighbor)
 
         # 最后一个标签：走原有清空窗格路径
+        self._preview_path = None
         self._tab_guard = True
         try:
             while self.tab_bar.count():
@@ -4398,8 +4606,18 @@ class FileEditorWidget(QWidget):
                 mapped = self._map_renamed(previous_path, old, new)
                 if mapped is None:
                     continue
+                if previous_path in self._buffers:
+                    buffer = self._buffers[mapped] = self._buffers.pop(previous_path)
+                    if buffer.dirty:
+                        content = buffer.document.toPlainText()
+                        digest = hashlib.sha1(content.encode('utf-8')).hexdigest()
+                        if self._write_autosave_backup(content, digest, path=mapped, encoding=buffer.encoding):
+                            buffer.backup_hash = digest
+                            self._remove_autosave_backup(previous_path)
+                if previous_path == self._preview_path:
+                    self._preview_path = mapped
                 self.tab_bar.setTabData(i, mapped)
-                self.tab_bar.setTabText(i, os.path.basename(mapped))
+                self._refresh_file_tab(i)
                 self.tab_bar.setTabToolTip(i, mapped)
                 if previous_path != mapped:
                     self._release_remote_tab(previous_path)
@@ -4438,7 +4656,9 @@ class FileEditorWidget(QWidget):
             if tab_path == cur:
                 continue
             if tab_path == path or (tab_path and tab_path.startswith(prefix)):
-                self._remove_tab_by_path(tab_path)
+                buffer = self._buffers.get(tab_path)
+                if not buffer or not buffer.dirty:
+                    self._remove_tab_by_path(tab_path)
         if cur and (cur == path or cur.startswith(prefix)):
             self._file_missing = True
             self._known_mtime = None
@@ -4549,11 +4769,17 @@ class EditorArea(QWidget):
         由主窗口在「焦点离开编辑器」「窗口失活」时调用；关闭时不需要——
         那里已有明确的保存/丢弃询问流程。
         """
-        if not self._auto_save_enabled:
+        if (not self._auto_save_enabled
+                or getattr(self.window(), '_checking_window_close', False)
+                or getattr(self.window(), '_closing_in_progress', False)
+                or any(p._confirming_file_close for p in self._panes)):
             return 0
         saved = 0
         for p in list(self._panes):
             try:
+                if p._loading:
+                    continue
+                saved += p._save_background_documents()
                 if p.auto_save_if_dirty():
                     saved += 1
             except RuntimeError:
@@ -4607,7 +4833,8 @@ class EditorArea(QWidget):
 
     def has_unsaved(self) -> bool:
         """任一窗格有未保存改动。"""
-        return any(p.is_modified() for p in self._panes)
+        return any(p.is_modified() or any(b.dirty for b in p._buffers.values())
+                   for p in self._panes)
 
     def prompt_save_all(self) -> bool:
         """退出前逐个提示保存有改动的窗格（供 MainWindow.closeEvent 调用）。
@@ -4616,15 +4843,25 @@ class EditorArea(QWidget):
         """
         for pane in list(self._panes):
             try:
-                if not pane.is_modified():
-                    continue
-                self._set_active(pane)  # 让用户看清弹的是哪个文件
-                if not pane._prompt_save_before_quit():
-                    return False
+                dirty = [path for path, buf in pane._buffers.items() if buf.dirty]
+                if pane.is_modified():
+                    dirty.insert(0, pane.get_current_file())
+                for path in dirty:
+                    self._set_active(pane)
+                    if not pane.open_file(path) or not pane._prompt_save_before_quit():
+                        return False
             except Exception:
-                # 单个窗格异常不阻断其它窗格的保存提示
-                logger.debug("prompt_save_all: suppressed exception", exc_info=True)
+                logger.exception("Could not confirm all edited documents")
+                return False
         return True
+
+    def clear_recovery_after_confirmed_close(self):
+        for pane in self._panes:
+            if pane._last_autosave_hash and pane.get_current_file():
+                pane._remove_autosave_backup()
+            for path, buffer in pane._buffers.items():
+                if buffer.backup_hash:
+                    pane._remove_autosave_backup(path)
 
     def flush_autosave_all(self):
         """强制退出路径（Ctrl+C / 强制关闭）：不弹窗，但同步刷每个有改动窗格的
@@ -4632,6 +4869,11 @@ class EditorArea(QWidget):
         for pane in list(self._panes):
             try:
                 pane._autosave_tick()
+                for path, buffer in pane._buffers.items():
+                    if buffer.dirty and not buffer.backup_hash:
+                        content = buffer.document.toPlainText()
+                        digest = hashlib.sha1(content.encode('utf-8')).hexdigest()
+                        pane._write_autosave_backup(content, digest, path=path, encoding=buffer.encoding)
             except Exception:
                 # 崩溃恢复的最后防线：一个窗格失败不能拖累其它窗格备份，
                 # 但绝不能静默——否则用户以为已备份、实则丢数据无从排查
@@ -4657,8 +4899,19 @@ class EditorArea(QWidget):
         new_pane = self._create_pane()
         # _create_pane 已让新窗格继承当前统一字号（含 font-size 样式表），
         # 与终端及其它窗格保持联动，无需再单独复制字号。
-        if pane.get_current_file():
-            new_pane.open_file(pane.get_current_file())
+        path = pane.get_current_file()
+        if path and pane.is_modified():
+            document = QTextDocument(new_pane)
+            document.setDocumentLayout(QPlainTextDocumentLayout(document))
+            document.setPlainText(pane.editor.toPlainText())
+            cursor = QTextCursor(document)
+            cursor.setPosition(pane.editor.textCursor().anchor())
+            cursor.setPosition(pane.editor.textCursor().position(), QTextCursor.MoveMode.KeepAnchor)
+            new_pane._buffers[path] = _FileBuffer(
+                document, pane._original_content, pane._file_encoding, pane._file_eol,
+                pane._disk_content_hash, None, True, cursor, pane.editor.verticalScrollBar().value())
+        if path:
+            new_pane.open_file(path)
 
         parent = pane.parent()
         if isinstance(parent, QSplitter):
@@ -4865,7 +5118,10 @@ class EditorArea(QWidget):
     def open_file_in_active(self, file_path: str) -> bool:
         if self._active is None:
             return False
-        return self._active.open_file(file_path)
+        return self._active.open_from_explorer(file_path)
+
+    def preview_file_in_active(self, path):
+        return bool(self._active and self._active.open_from_explorer(path, preview=True))
 
     def goto_line_in_active(self, line_no: int):
         if self._active is not None:

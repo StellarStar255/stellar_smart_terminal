@@ -44,7 +44,9 @@ class TestExplorerHomeButton(unittest.TestCase):
             win._window_cwd = proj
             panel = win._ensure_explorer_panel()
             panel.set_root_path(other)
-            self.app.processEvents()
+            # The deferred startup warm-up must respect this explicit navigation.
+            from PyQt6.QtTest import QTest
+            QTest.qWait(1500)
             self.assertEqual(os.path.realpath(panel._current_path), other)
             panel.home_btn.click()
             self.app.processEvents()

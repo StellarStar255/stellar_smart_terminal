@@ -1,13 +1,6 @@
 # -*- coding: utf-8 -*-
 """编辑窗格内文件标签（与终端标签同型）的行为测试。
 
-设计要点：
-- 标签路径以 QTabBar tabData 为唯一事实来源（拖动重排 tabData 跟随，不会错位）；
-- 切换/关闭标签完全复用 open_file/_close_editor 既有机制（脏缓冲提示、
-  视图状态记忆、崩溃恢复备份天然生效）；
-- 只有当前文件可能有未保存改动 → 非当前标签可以直接摘掉；
-- 标签数 ≥2 才显示标签条，单文件界面与原来一致。
-
     QT_QPA_PLATFORM=offscreen python3 -m pytest tests/test_editor_tabs.py -v
 """
 import os
@@ -57,6 +50,9 @@ class _Base(unittest.TestCase):
         self.pane = FileEditorWidget(theme={})
         self.pane.resize(800, 600)
         self._tmp = tempfile.TemporaryDirectory()
+        backup_dir = patch("file_editor._AUTOSAVE_DIR", str(Path(self._tmp.name) / "recovery"))
+        backup_dir.start()
+        self.addCleanup(backup_dir.stop)
         self.a = str(Path(self._tmp.name) / 'a.txt')
         self.b = str(Path(self._tmp.name) / 'b.txt')
         Path(self.a).write_text('content-a', encoding='utf-8')
@@ -129,30 +125,115 @@ class TestEditorFileTabs(_Base):
         self.assertEqual(p.get_current_file(), self.b)
         self.assertEqual(p.editor.toPlainText(), 'content-b')
 
-    def test_dirty_switch_discard(self):
+    def test_two_dirty_files_keep_text_cursor_and_undo(self):
         p = self.pane
-        p.open_file(self.a)
-        p.open_file(self.b)
-        p.editor.setPlainText('modified-b')
-        with patch.object(QMessageBox, 'question',
-                          return_value=QMessageBox.StandardButton.Discard):
-            p.tab_bar.setCurrentIndex(0)
-        self.assertEqual(p.get_current_file(), self.a)
-        # 丢弃后 b 落盘内容不变
-        self.assertEqual(Path(self.b).read_text(encoding='utf-8'), 'content-b')
+        with patch.object(QMessageBox, 'question') as prompt:
+            for path, text in ((self.a, 'apple'), (self.b, 'pear')):
+                p.open_file(path)
+                p.editor.insertPlainText(text)
+            for index, text in enumerate(('apple', 'pear')):
+                p.tab_bar.setCurrentIndex(index)
+                self.assertTrue(p.editor.toPlainText().startswith(text))
+                self.assertEqual(p.editor.textCursor().position(), len(text))
+                p.editor.undo()
+                self.assertFalse(p.is_modified())
+            prompt.assert_not_called()
 
-    def test_dirty_switch_cancel_reverts_selection(self):
+    def test_cancel_close_dirty_background_tab(self):
         p = self.pane
         p.open_file(self.a)
+        p.editor.insertPlainText('pear')
         p.open_file(self.b)
-        p.editor.setPlainText('modified-b')
-        with patch.object(QMessageBox, 'question',
-                          return_value=QMessageBox.StandardButton.Cancel):
-            p.tab_bar.setCurrentIndex(0)
-        self.assertEqual(p.get_current_file(), self.b, "取消后应停留在原文件")
-        self.assertEqual(p.tab_bar.currentIndex(), 1, "取消后标签选择应回弹")
-        self.assertEqual(p.editor.toPlainText(), 'modified-b',
-                         "取消后未保存修改必须原样保留")
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel):
+            p._on_file_tab_close_requested(0)
+        self.assertEqual(self._paths(), [self.a, self.b])
+        self.assertTrue(p.editor.toPlainText().startswith('pear'))
+
+    def test_preview_replacement_and_pinning(self):
+        p = self.pane
+        p.open_from_explorer(self.a, preview=True)
+        p.open_from_explorer(self.b, preview=True)
+        self.assertEqual(self._paths(), [self.b])
+        p.editor.insertPlainText('pear')
+        p.open_from_explorer(self.a, preview=True)
+        self.assertEqual(self._paths(), [self.b, self.a])
+        p.open_from_explorer(self.a)
+        self.assertIsNone(p._preview_path)
+
+    def test_background_edit_survives_rename_delete_and_recovery(self):
+        p = self.pane
+        with patch('file_editor._AUTOSAVE_DIR', str(Path(self._tmp.name) / 'recovery')):
+            p.open_file(self.a)
+            p.editor.insertPlainText('apple')
+            p.open_file(self.b)
+            target = str(Path(self._tmp.name) / 'renamed.txt')
+            Path(self.a).rename(target)
+            p._apply_path_renamed(self.a, target)
+            self.assertFalse(Path(p._backup_paths(self.a)[0]).exists())
+            self.assertTrue(Path(p._backup_paths(target)[0]).exists())
+            Path(target).unlink()
+            p._apply_path_deleted(target)
+            self.assertTrue(p.open_file(target))
+            self.assertTrue(p.is_modified())
+            self.assertTrue(p.save_file())
+            self.assertTrue(Path(target).read_text().startswith('apple'))
+
+    def test_vanished_clean_preview_returns_to_pinned_draft(self):
+        p = self.pane
+        p.open_file(self.a)
+        p.editor.insertPlainText('draft ')
+        p.open_from_explorer(self.b, preview=True)
+        Path(self.b).unlink()
+        with patch.object(QMessageBox, 'warning') as warning:
+            p._handle_external_change()
+            warning.assert_not_called()
+        self.assertEqual(self._paths(), [self.a])
+        self.assertEqual(p.get_current_file(), self.a)
+        self.assertTrue(p.is_modified())
+
+    def test_close_skips_an_unreadable_neighbor(self):
+        from PyQt6.QtGui import QImage
+        p = self.pane
+        image_path = str(Path(self._tmp.name) / 'cover.png')
+        cover = QImage(2, 2, QImage.Format.Format_RGB32)
+        cover.fill(0)
+        self.assertTrue(cover.save(image_path))
+        p.open_file(self.a)
+        p.editor.insertPlainText('draft ')
+        p.open_file(image_path)
+        p.open_file(self.b)
+        Path(image_path).unlink()
+        with patch.object(QMessageBox, 'warning'):
+            p._close_editor()
+        self.assertEqual(p.get_current_file(), self.a)
+        self.assertEqual(self._paths(), [self.a])
+        self.assertTrue(p.editor.toPlainText().startswith('draft '))
+
+    def test_rename_keeps_dirty_badge_and_close_keeps_active_file(self):
+        p = self.pane
+        p.open_file(self.a)
+        p.editor.insertPlainText('draft ')
+        p.open_file(self.b)
+        other = str(Path(self._tmp.name) / 'other.txt')
+        Path(other).write_text('other')
+        p.open_file(other)
+        renamed = str(Path(self._tmp.name) / 'pear.txt')
+        Path(self.a).rename(renamed)
+        p._apply_path_renamed(self.a, renamed)
+        self.assertIn('●', p.tab_bar.tabText(0))
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Save):
+            p._on_file_tab_close_requested(0)
+        self.assertEqual(p.get_current_file(), other)
+        self.assertTrue(Path(renamed).read_text().startswith('draft '))
+
+    def test_file_disappearing_during_open_preserves_active_draft(self):
+        p = self.pane
+        p.open_file(self.a)
+        p.editor.insertPlainText('draft ')
+        with patch('file_editor.os.path.getsize', side_effect=FileNotFoundError), patch.object(QMessageBox, 'warning'):
+            self.assertFalse(p.open_from_explorer(self.b, preview=True))
+        self.assertTrue(p.is_modified())
+        self.assertEqual(self._paths(), [self.a])
 
     def test_save_as_retargets_tab(self):
         from PyQt6.QtWidgets import QFileDialog
@@ -188,6 +269,9 @@ class TestEditorAreaWithTabs(unittest.TestCase):
         self.area = EditorArea(theme={})
         self.area.resize(1000, 700)
         self._tmp = tempfile.TemporaryDirectory()
+        backup_dir = patch("file_editor._AUTOSAVE_DIR", str(Path(self._tmp.name) / "recovery"))
+        backup_dir.start()
+        self.addCleanup(backup_dir.stop)
         self.a = str(Path(self._tmp.name) / 'a.txt')
         self.b = str(Path(self._tmp.name) / 'b.txt')
         Path(self.a).write_text('aa', encoding='utf-8')
@@ -205,6 +289,111 @@ class TestEditorAreaWithTabs(unittest.TestCase):
         area.open_file_in_active(self.b)
         pane = area.active_pane
         self.assertEqual(pane._tab_paths(), [self.a, self.b])
+
+    def test_autosave_all_including_dirty_background(self):
+        pane = self.area.active_pane
+        self.area.set_auto_save_enabled(True)
+        for path in (self.a, self.b):
+            pane.open_file(path)
+            pane.editor.insertPlainText('pear')
+        self.assertTrue(self.area.has_unsaved())
+        self.assertEqual(self.area.auto_save_all_dirty(), 2)
+        self.assertFalse(self.area.has_unsaved())
+        self.assertEqual(pane.get_current_file(), self.b)
+        for path in (self.a, self.b):
+            self.assertTrue(Path(path).read_text().startswith('pear'))
+
+    def test_automatic_save_during_discard_dialog_preserves_disk(self):
+        pane = self.area.active_pane
+        self.area.set_auto_save_enabled(True)
+        for path in (self.a, self.b):
+            pane.open_file(path)
+            pane.editor.insertPlainText('draft ')
+        def discard(*args):
+            self.assertEqual(self.area.auto_save_all_dirty(), 0)
+            return QMessageBox.StandardButton.Discard
+        with patch.object(QMessageBox, 'question', side_effect=discard):
+            pane._close_editor()
+        self.assertEqual(Path(self.b).read_text(), 'bb')
+        self.assertEqual(Path(self.a).read_text(), 'aa')
+        self.assertTrue(pane.is_modified())
+        self.assertEqual(self.area.auto_save_all_dirty(), 1)
+
+
+    def test_external_change_blocks_only_conflicting_background_save(self):
+        pane = self.area.active_pane
+        self.area.set_auto_save_enabled(True)
+        for path in (self.a, self.b):
+            pane.open_file(path)
+            pane.editor.insertPlainText('apple')
+        Path(self.a).write_text('external')
+        self.assertEqual(self.area.auto_save_all_dirty(), 1)
+        self.assertEqual(Path(self.a).read_text(), 'external')
+        self.assertTrue(self.area.has_unsaved())
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel):
+            self.assertFalse(self.area.prompt_save_all())
+        self.assertTrue(pane.editor.toPlainText().startswith('apple'))
+
+    def test_split_drafts_have_independent_recovery(self):
+        from PyQt6.QtCore import Qt
+        import json
+
+        left = self.area.active_pane
+        left.open_file(self.a)
+        left.editor.insertPlainText('draft ')
+        left._autosave_tick()
+        with patch.object(QMessageBox, 'question') as question:
+            self.area.split_pane(left, Qt.Orientation.Horizontal)
+            question.assert_not_called()
+        right = self.area.active_pane
+        self.assertEqual(right.editor.toPlainText(), left.editor.toPlainText())
+        right.editor.insertPlainText('second ')
+        right._autosave_tick()
+        backups = [Path(pane._backup_paths()[0]) for pane in (left, right)]
+        self.assertNotEqual(*backups)
+        for backup, pane in zip(backups, (left, right)):
+            self.assertEqual(json.loads(backup.read_text().split('\n', 1)[1])['content'],
+                             pane.editor.toPlainText())
+        self.assertTrue(right.save_file())
+        self.assertTrue(backups[0].exists())
+        self.assertFalse(backups[1].exists())
+        self.assertFalse(left.save_file(silent=True))
+
+    def test_external_reload_keeps_preview_replaceable(self):
+        pane = self.area.active_pane
+        pane.open_from_explorer(self.a, preview=True)
+        Path(self.a).write_text('revised')
+        pane._handle_external_change()
+        self.assertEqual(pane.editor.toPlainText(), 'revised')
+        pane.open_from_explorer(self.b, preview=True)
+        self.assertEqual(pane._tab_paths(), [self.b])
+
+    def test_external_eol_only_change_is_preserved_on_save(self):
+        pane = self.area.active_pane
+        Path(self.a).write_bytes(b'first\nsecond\n')
+        pane.open_file(self.a)
+        Path(self.a).write_bytes(b'first\r\nsecond\r\n')
+        pane._handle_external_change()
+        pane.editor.insertPlainText('draft ')
+        self.assertTrue(pane.save_file())
+        self.assertEqual(Path(self.a).read_bytes(), b'draft first\r\nsecond\r\n')
+
+    def test_image_preview_follows_atomic_replacement(self):
+        from PyQt6.QtGui import QImage, QColor
+        pane = self.area.active_pane
+        path = Path(self._tmp.name) / 'cover.png'
+        for color in ('red', 'blue', 'green'):
+            image = QImage(5, 5, QImage.Format.Format_RGB32)
+            image.fill(QColor(color))
+            replacement = path.with_name('new.png')
+            self.assertTrue(image.save(str(replacement)))
+            replacement.replace(path)
+            if color == 'red':
+                pane.open_from_explorer(str(path), preview=True)
+            else:
+                pane._handle_external_change()
+            self.assertEqual(pane._image_pixmap.toImage().pixelColor(1, 1), QColor(color))
+            self.assertEqual(pane._preview_path, str(path))
 
     def test_split_pane_starts_with_single_tab(self):
         from PyQt6.QtCore import Qt

@@ -612,7 +612,8 @@ class TestRecoveryAtomicity(_Base):
         self.assertEqual(record['content'], 'old unsaved text')
         self.assertGreater(record['meta']['timestamp'], 0)
         self.assertFalse(Path(meta).exists())
-        self.assertEqual(list(Path(backup).parent.iterdir()), [Path(backup)])
+        self.assertEqual(set(Path(backup).parent.iterdir()),
+                         {Path(backup), Path(backup).with_suffix(".lock")})
 
     def test_serialization_failure_preserves_previous_backup(self):
         from pathlib import Path

@@ -3,7 +3,7 @@ import explorer_favorites
 import os
 from PyQt6.QtCore import QSize, QTimer, Qt
 from PyQt6.QtGui import QActionGroup
-from PyQt6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QSplitter, QVBoxLayout
+from PyQt6.QtWidgets import QInputDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QSplitter, QVBoxLayout
 from explorer_widget import ExplorerPanel
 from file_editor import EditorArea
 from git_widget import _make_git_tool_icon
@@ -39,44 +39,6 @@ class ExplorerPanelMixin:
         explorer_header_layout.addWidget(self._explorer_title)
 
         explorer_header_layout.addStretch()
-
-        # 分屏方向切换 checkbox
-        self._explorer_split_checkbox = QCheckBox(t("explorer.left_right_split"))
-        self._explorer_split_checkbox.setToolTip(t("explorer.split_tooltip"))
-        self._explorer_split_checkbox.setStyleSheet("""
-            QCheckBox {
-                color: #888;
-                font-size: 11px;
-                spacing: 4px;
-            }
-            QCheckBox:hover {
-                color: #eaeaea;
-            }
-            QCheckBox::indicator {
-                width: 14px;
-                height: 14px;
-            }
-            QCheckBox::indicator:unchecked {
-                border: 1px solid #3d3d5c;
-                border-radius: 2px;
-                background-color: #16213e;
-            }
-            QCheckBox::indicator:checked {
-                border: 1px solid #667eea;
-                border-radius: 2px;
-                background-color: #667eea;
-            }
-        """)
-        self._explorer_split_checkbox.stateChanged.connect(self._on_explorer_split_orientation_changed)
-        explorer_header_layout.addWidget(self._explorer_split_checkbox)
-
-        # 弹簧模式 checkbox：编辑器与终端左右并排时，点哪边哪边自动展宽
-        self._spring_checkbox = QCheckBox(t("explorer.spring_mode"))
-        self._spring_checkbox.setToolTip(t("explorer.spring_tooltip"))
-        self._spring_checkbox.setStyleSheet(self._explorer_split_checkbox.styleSheet())
-        self._spring_checkbox.setChecked(bool(getattr(self, '_spring_mode_enabled', False)))
-        self._spring_checkbox.stateChanged.connect(self._on_spring_mode_toggled)
-        explorer_header_layout.addWidget(self._spring_checkbox)
 
         # 快捷方式（收藏）★ 按钮：下拉列出收藏，文件夹点了切换目录、文件点了打开
         self._explorer_favorites_btn = QPushButton()
@@ -216,6 +178,22 @@ class ExplorerPanelMixin:
         act_junk.setChecked(self.explorer_panel.is_hiding_junk())
         act_junk.toggled.connect(self.explorer_panel.set_hide_junk)
 
+        panel = self.explorer_panel
+        menu.addAction(t('explorer.project_filters'), self._edit_project_filters)
+        preview = menu.addAction(t('explorer.single_preview'))
+        preview.setCheckable(True)
+        preview.setChecked(panel.single_preview)
+        preview.toggled.connect(panel.set_single_preview)
+        for label, checked, toggle in (
+            ('explorer.left_right_split', self._explorer_split_horizontal, self._on_explorer_split_orientation_changed),
+            ('explorer.spring_mode', self._spring_mode_enabled, self._on_spring_mode_toggled),
+        ):
+            action = menu.addAction(t(label))
+            action.setCheckable(True)
+            action.setChecked(checked)
+            action.toggled.connect(lambda on, handler=toggle: handler(
+                Qt.CheckState.Checked.value if on else Qt.CheckState.Unchecked.value))
+
         act_enter = menu.addAction(t("explorer.double_click_enter"))
         act_enter.setCheckable(True)
         act_enter.setChecked(self.explorer_panel.is_double_click_enter())
@@ -253,6 +231,14 @@ class ExplorerPanelMixin:
             self._explorer_settings_btn.rect().bottomLeft()
         ))
 
+    def _edit_project_filters(self):
+        panel = self.explorer_panel
+        value, ok = QInputDialog.getMultiLineText(
+            self, t('explorer.project_filters'), t('explorer.filter_hint'),
+            '\n'.join(panel.project_filters))
+        if ok:
+            panel.set_project_filters(value.splitlines())
+
     def _ensure_explorer_panel(self):
         """首次需要时才构造 ExplorerPanel 并接线；之后直接返回已建实例。
 
@@ -270,6 +256,7 @@ class ExplorerPanelMixin:
             self.explorer_splitter.setSizes([400, 0])
         # 文件编辑请求 → 编辑器；快捷方式增删 → 刷新 ★ 按钮提示
         panel.file_edit_requested.connect(self._open_file_in_editor)
+        panel.file_preview_requested.connect(lambda path, line: self._open_file_in_editor(path, line, preview=True))
         panel.favorites_changed.connect(self._on_explorer_favorites_changed)
         # 主页按钮 → 回到本窗口的工作目录（顶部 Directory 里的路径）
         panel.home_requested.connect(self._explorer_go_home)

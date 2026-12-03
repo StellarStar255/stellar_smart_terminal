@@ -75,6 +75,87 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
         self.app.processEvents()
         return tv.isExpanded(self._sub_index())
 
+    @unittest.skipUnless(shutil.which('rg'), 'ripgrep not installed')
+    def test_content_search_uses_same_wildcards_as_tree(self):
+        from pathlib import Path
+        root = Path(self.tmp)
+        for name in ('apple.txt', '{apple,pear}.txt'):
+            (root / name).write_text('orchard')
+        hidden_dir = root / '{green,red}'
+        hidden_dir.mkdir()
+        (hidden_dir / 'notes.txt').write_text('orchard')
+        panel = self.panel
+        panel.set_project_filters(['{apple,pear}.txt', '{green,red}'])
+        hits = []
+        panel._search_result_signal.connect(lambda gen, rows, cut: hits.append(sorted(r[2] for r in rows)))
+        panel._run_content_search_py(panel._search_gen, self.tmp, ['orchard'], True)
+        self.assertTrue(panel._run_content_search_rg(panel._search_gen, self.tmp, ['orchard'], True, shutil.which('rg')))
+        self.assertEqual(hits, [['apple.txt'], ['apple.txt']])
+
+    def test_inline_rename_selects_entire_dotted_folder(self):
+        from pathlib import Path
+        from PyQt6.QtWidgets import QLineEdit
+        root = Path(self.tmp) / 'library'
+        target = root / 'samples.v2'
+        target.mkdir(parents=True)
+        self.panel.set_root_path(str(root))
+        self._wait_loaded(str(root))
+        tree = self.panel.tree_view
+        index = self.panel._proxy.mapFromSource(self.panel.model.index(str(target)))
+        tree.setCurrentIndex(index)
+        tree.edit(index)
+        self.app.processEvents()
+        editor = tree.findChild(QLineEdit)
+        self.assertEqual(editor.selectedText(), 'samples.v2')
+        QTest.keyClick(editor, Qt.Key.Key_Escape)
+
+    def test_file_mouse_preview_pin_and_project_filters(self):
+        from pathlib import Path
+        from file_editor import FileEditorWidget
+        from unittest.mock import patch
+
+        pane = FileEditorWidget()
+        self.addCleanup(pane.deleteLater)
+        self.panel.file_edit_requested.connect(lambda path, line: pane.open_from_explorer(path))
+        self.panel.file_preview_requested.connect(lambda path, line: pane.open_from_explorer(path, True))
+        folder = Path(self.tmp) / 'catalog'
+        folder.mkdir()
+        for name in ('apple.txt', 'pear.txt', 'build.tmp', '.gitignore'):
+            (folder / name).write_text(name)
+        self.panel.set_root_path(str(folder))
+        self._wait_loaded(str(folder))
+        self.panel.set_project_filters(['*.tmp'])
+        def index(name):
+            return self.panel._proxy.mapFromSource(self.panel.model.index(str(folder / name)))
+        self.assertFalse(index('build.tmp').isValid())
+        self.panel.set_show_hidden(True)
+        self.assertTrue(index('.gitignore').isValid())
+
+        tree = self.panel.tree_view
+        def click(name, double=False):
+            idx = index(name)
+            tree.scrollTo(idx)
+            self.app.processEvents()
+            method = QTest.mouseDClick if double else QTest.mouseClick
+            method(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualRect(idx).center())
+            self.app.processEvents()
+
+        with patch('app_config.update_config'):
+            self.panel.set_single_preview(True)
+            click('apple.txt')
+            click('pear.txt')
+            self.assertEqual(pane._tab_paths(), [str(folder / 'pear.txt')])
+            click('pear.txt', double=True)
+            click('apple.txt')
+            self.assertEqual(len(pane._tab_paths()), 2)
+            self.panel.set_single_preview(False)
+            click('pear.txt')
+            self.assertEqual(pane.get_current_file(), str(folder / 'apple.txt'))
+        self.panel.set_root_path(self.tmp)
+        self.assertNotIn('*.tmp', self.panel.project_filters)
+        self.panel.set_root_path(str(folder))
+        self.assertIn('*.tmp', self.panel.project_filters)
+
     def test_double_click_toggles_loaded_folder(self):
         # 预热：第一下双击 Qt 可能因 pressedIndex 未就绪而当成单击，
         # 最多两下把目录弄到展开态并装载子项

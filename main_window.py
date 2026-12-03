@@ -479,11 +479,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._apply_global_zoom()
         self._apply_gui_font()
 
-        # 恢复左右分屏偏好
-        if hasattr(self, '_explorer_split_checkbox') and self._explorer_split_horizontal:
-            self._explorer_split_checkbox.blockSignals(True)
-            self._explorer_split_checkbox.setChecked(True)
-            self._explorer_split_checkbox.blockSignals(False)
+        # 恢复远程面板的左右分屏偏好
         if hasattr(self, '_remote_split_checkbox') and getattr(self, '_remote_split_horizontal', False):
             self._remote_split_checkbox.blockSignals(True)
             self._remote_split_checkbox.setChecked(True)
@@ -532,7 +528,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 图标库初始化提前在后台做掉，使首次展开瞬开。若面板已恢复为打开状态则跳过。
         if not getattr(self, 'explorer_panel_visible', False):
             def _prewarm_explorer():
-                if sip.isdeleted(self):
+                if sip.isdeleted(self) or getattr(self, "explorer_panel", None) is not None:
                     return
                 # 面板本体是懒建的：预热即在空闲时把它建出来并扫一遍目录
                 self._ensure_explorer_panel().prewarm(getattr(self, '_window_cwd', None))
@@ -1068,6 +1064,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._on_nav_resize_drag, self._save_config)
         self.left_panel_layout.addWidget(self.nav_resize_handle)
         self.nav_resize_handle.hide()
+        self.nav_panel.fold_button.toggled.connect(lambda _: self._sync_embedded_nav())
         self.nav_panel_container.hide()
         self.nav_panel_visible = False
         self.nav_embed_enabled = False  # 内嵌导航条是否启用（勾选框控制，per-window）
@@ -3592,14 +3589,15 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         else:
             self.explorer_panel.clear_editing_file()
 
-    def _open_file_in_editor(self, file_path: str, line_no: int = 0):
+    def _open_file_in_editor(self, file_path: str, line_no: int = 0, *, preview=False):
         """在内置编辑器中打开文件（落到当前活动窗格）。
         line_no > 0 时（来自内容搜索结果）打开后跳转到该行。"""
         if not hasattr(self, 'editor_area'):
             return
 
         # 在活动窗格中打开文件
-        if not self.editor_area.open_file_in_active(file_path):
+        open_file = self.editor_area.preview_file_in_active if preview else self.editor_area.open_file_in_active
+        if not open_file(file_path):
             return
 
         # 内容搜索：打开后跳到命中行
@@ -3768,13 +3766,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     SPRING_PANE_DISABLE = 1000
 
     def _set_spring_checkboxes(self, enabled: bool):
-        """把本窗口两处弹簧复选框设为指定状态（屏蔽信号，避免回环触发）。"""
-        for cb in (getattr(self, '_spring_checkbox', None),
-                   getattr(self, '_remote_spring_checkbox', None)):
-            if cb is not None and cb.isChecked() != enabled:
-                cb.blockSignals(True)
-                cb.setChecked(enabled)
-                cb.blockSignals(False)
+        """Keep the Remote panel control in sync with the Explorer menu."""
+        cb = getattr(self, '_remote_spring_checkbox', None)
+        if cb is not None and cb.isChecked() != enabled:
+            cb.blockSignals(True)
+            cb.setChecked(enabled)
+            cb.blockSignals(False)
 
     def _broadcast_spring_state(self):
         """把弹簧模式开关同步到所有 MainWindow 窗口。
@@ -4402,8 +4399,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._update_spring_width_gate()
         if not self._spring_applicable():
             return
-        target = (self._spring_target_for_widget(QApplication.focusWidget())
-                  or self._spring_current_side or 'editor')
+        target = (self._spring_current_side or
+                  self._spring_target_for_widget(QApplication.focusWidget()) or 'editor')
         self._apply_spring(target, animate=False)
 
     def _set_terminals_fast_resize(self, on: bool):
@@ -5494,12 +5491,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # Explorer 面板标题
         if hasattr(self, '_explorer_title'):
             self._explorer_title.setText(t("explorer.title"))
-        if hasattr(self, '_explorer_split_checkbox'):
-            self._explorer_split_checkbox.setText(t("explorer.left_right_split"))
-            self._explorer_split_checkbox.setToolTip(t("explorer.split_tooltip"))
-        if hasattr(self, '_spring_checkbox'):
-            self._spring_checkbox.setText(t("explorer.spring_mode"))
-            self._spring_checkbox.setToolTip(t("explorer.spring_tooltip"))
         if hasattr(self, '_remote_split_checkbox'):
             self._remote_split_checkbox.setText(t("explorer.left_right_split"))
             self._remote_split_checkbox.setToolTip(t("explorer.split_tooltip"))
@@ -5906,7 +5897,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.nav_panel_visible = show
         self.nav_panel_container.setVisible(show)
         if hasattr(self, 'nav_resize_handle'):
-            self.nav_resize_handle.setVisible(show)
+            self.nav_resize_handle.setVisible(show and not self.nav_panel.fold_button.isChecked())
         # 「联动高度」开关只在分隔条存在（导航条内嵌显示）时才有意义
         if hasattr(self, 'sidebar_sync_row'):
             self.sidebar_sync_row.setVisible(show)
@@ -6306,6 +6297,18 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         QTimer.singleShot(0, _do_close)
 
     def closeEvent(self, event):
+        if getattr(self, '_checking_window_close', False):
+            event.ignore()
+            return
+        # Modal editor and terminal confirmations move focus. During this
+        # operation the explicit Save/Discard choice owns disk writes.
+        self._checking_window_close = True
+        try:
+            self._close_main_window(event)
+        finally:
+            self._checking_window_close = False
+
+    def _close_main_window(self, event):
         """窗口关闭事件"""
         # 防止重入：closeEvent 在 macOS 上可能因 native 事件链被多次触发，
         # 第二次触发时已经清理过的资源会再次被访问 → 段错误
@@ -6325,6 +6328,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                     return
             except Exception as e:
                 logger.warning(f"[Close] editor save prompt failed: {e}")
+                event.ignore()
+                return
 
         # 检查是否有任何终端在运行
         try:
@@ -6343,6 +6348,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 event.ignore()
                 return
             MainWindow._quit_confirmed_at = time.monotonic()
+
+        if not force_closing and getattr(self, "editor_area", None) is not None:
+            self.editor_area.clear_recovery_after_confirmed_close()
 
         # 在首个窗口关闭前刷新完整快照；退出级联后续窗口不可覆盖它。
         if not MainWindow._batch_closing and not force_closing and not any(

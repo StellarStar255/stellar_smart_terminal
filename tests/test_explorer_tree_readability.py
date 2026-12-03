@@ -144,6 +144,42 @@ class TestJunkFilter(_Base):
         self.assertFalse(p._proxy._hide_dot)
 
 
+class TestFileListLayout(_Base):
+    def test_folders_stay_first_and_rows_fit_the_display_font(self):
+        from PyQt6.QtWidgets import QStyleOptionViewItem
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtCore import Qt
+        root = Path(self._tmp.name)
+        for name in ('apples', 'pears'):
+            (root / name).mkdir()
+        for name in ('catalog.py', '.settings.json', '索引.md'):
+            (root / name).write_text('sample')
+        p = self._panel()
+        p.set_show_hidden(True)
+        p.resize(350, 400)
+        p.show()
+        p.set_root_path(str(root))
+        tree = p.tree_view
+        for desc in (False, True):
+            p.set_sort('name', desc)
+            for _ in range(100):
+                self.app.processEvents()
+                if tree.model().rowCount(tree.rootIndex()) == 5:
+                    break
+                QTest.qWait(10)
+            rows = [tree.model().index(i, 0, tree.rootIndex()) for i in range(5)]
+            names = [row.data(Qt.ItemDataRole.DisplayRole) for row in rows]
+            self.assertEqual(names[:2], sorted(['apples', 'pears'], reverse=desc))
+            self.assertEqual(set(names[2:]), {'catalog.py', '.settings.json', '索引.md'})
+            for row in rows:
+                option = QStyleOptionViewItem()
+                option.initFrom(tree)
+                tree.itemDelegate().initStyleOption(option, row)
+                height = tree.visualRect(row).height()
+                self.assertGreaterEqual(height, option.fontMetrics.height())
+                self.assertLessEqual(height, option.fontMetrics.height() + 8)
+
+
 class TestIndentGuides(_Base):
     """参考线的几何：每个祖先层一条，等距递增。
 

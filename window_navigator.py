@@ -429,7 +429,18 @@ class WindowNavigatorPanel(QWidget):
         # 标题行右侧：整组搬家把手——抓住它一次拖动列表里的全部窗口（换显示器用）
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
+        if self._embedded:
+            self.fold_button = QPushButton()
+            self.fold_button.setCheckable(True)
+            self.fold_button.setFixedWidth(26)
+            title_row.addWidget(self.fold_button)
         title_row.addWidget(self.title_label)
+        if self._embedded:
+            self.window_menu_button = QPushButton('▾')
+            self.window_menu_button.setFixedWidth(26)
+            self.window_menu_button.setToolTip(t("window.navigator_list_title"))
+            self.window_menu_button.clicked.connect(self._show_folded_windows)
+            title_row.addWidget(self.window_menu_button)
         title_row.addStretch()
         self.title_label.setMinimumWidth(1)
         self.group_move_grip = GroupMoveGrip(self._group_move_windows)
@@ -437,6 +448,13 @@ class WindowNavigatorPanel(QWidget):
         self.group_move_grip.moved.connect(self._force_refresh)
         title_row.addWidget(self.group_move_grip)
         layout.addLayout(title_row)
+
+        if self._embedded:
+            self.navigator_body = QWidget()
+            layout.addWidget(self.navigator_body)
+            layout = QVBoxLayout(self.navigator_body)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(6)
 
         # 搜索框
         self.search_input = QLineEdit()
@@ -541,12 +559,44 @@ class WindowNavigatorPanel(QWidget):
         self.drag_hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.drag_hint_label.setVisible(False)
         layout.addWidget(self.drag_hint_label)
+        if self._embedded:
+            folded = bool(app_config.read_config().get('navigator_folded', False))
+            self.fold_button.setChecked(folded)
+            self._display_fold(folded)
+            self.fold_button.toggled.connect(self._toggle_fold)
+
+    def _show_folded_windows(self):
+        menu = QMenu(self)
+        for i in range(self.window_list.count()):
+            item = self.window_list.item(i)
+            window = self._resolve_window(item)
+            if window is not None:
+                action = menu.addAction(item.text())
+                action.triggered.connect(lambda checked=False, w=window: self._switch_to_window(w))
+        button = self.window_menu_button
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        if not sip.isdeleted(menu):
+            menu.deleteLater()
+
+    def _display_fold(self, folded):
+        self.navigator_body.setVisible(not folded)
+        self.window_menu_button.setVisible(folded)
+        self.fold_button.setText('▸' if folded else '▾')
+        self.fold_button.setToolTip(t('window.fold_list'))
+
+    def _toggle_fold(self, folded):
+        self._display_fold(folded)
+        app_config.update_config({'navigator_folded': folded})
+
 
     def apply_language(self):
         """更新导航文字，保留窗口列表、搜索和勾选状态。"""
         if not self._embedded:
             self.setWindowTitle(t("window.navigator_title"))
         self.title_label.setText(t("window.navigator_list_title"))
+        if self._embedded:
+            self.fold_button.setToolTip(t("window.fold_list"))
+            self.window_menu_button.setToolTip(t("window.navigator_list_title"))
         self.group_move_grip.setToolTip(t("window.group_move_tooltip"))
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
         self.settings_btn.setToolTip(t("window.settings_tooltip"))

@@ -2211,10 +2211,9 @@ class TabSplitMixin:
             self.editor_area.show()
         else:
             # 从 explorer_splitter 中取出
-            self.editor_area.setParent(None)
-            self.editor_area.show()
             # 插入到 main_splitter 的 index 1（left_panel 和 tab_widget 之间）
             self.main_splitter.insertWidget(1, self.editor_area)
+            self.editor_area.show()
 
         self.main_splitter.setSizes(self._resolve_main_splitter_sizes_with_editor())
 
@@ -2228,10 +2227,9 @@ class TabSplitMixin:
             self.editor_area.show()
         else:
             # 从 main_splitter 中取出
-            self.editor_area.setParent(None)
-            self.editor_area.show()
             # 放回 explorer_splitter
             self.explorer_splitter.addWidget(self.editor_area)
+            self.editor_area.show()
 
         self.explorer_splitter.setSizes(self._resolve_explorer_splitter_sizes_with_editor())
 
@@ -2340,9 +2338,8 @@ class TabSplitMixin:
         if self.remote_splitter.indexOf(self.editor_area) >= 0:
             self.editor_area.show()
         else:
-            self.editor_area.setParent(None)
-            self.editor_area.show()
             self.remote_splitter.addWidget(self.editor_area)
+            self.editor_area.show()
 
         self.remote_splitter.setSizes(self._resolve_remote_splitter_sizes_with_editor())
         # 恢复 main_splitter 正常比例（编辑器不在 main_splitter 里）

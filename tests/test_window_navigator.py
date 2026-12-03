@@ -59,6 +59,23 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             host.close()
             host.deleteLater()
 
+    def test_fold_embedded_list_releases_sidebar_height(self):
+        from unittest.mock import patch
+        from window_navigator import WindowNavigatorPanel
+        panel = WindowNavigatorPanel(embedded=True)
+        self.addCleanup(panel.deleteLater)
+        panel.show()
+        with patch('app_config.update_config'):
+            panel.fold_button.setChecked(False)
+            expanded = panel.sizeHint().height()
+            panel.fold_button.click()
+            self.app.processEvents()
+            self.assertTrue(panel.navigator_body.isHidden())
+            self.assertTrue(panel.window_menu_button.isVisible())
+            self.assertLess(panel.sizeHint().height(), expanded)
+            panel.fold_button.click()
+            self.assertTrue(panel.window_list.isVisible())
+
     def test_navigator_options_stay_on_one_row_across_sidebar_sizes(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest

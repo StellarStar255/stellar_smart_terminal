@@ -3,6 +3,7 @@ Explorer 文件浏览器面板
 提供类似 Cursor/VS Code 的文件浏览器功能
 """
 import os
+from fnmatch import fnmatchcase
 import posixpath
 import sys
 import re
@@ -36,7 +37,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QFileSystemModel, QDrag, QDesktopServices, QCursor,
     QShortcut, QKeySequence, QColor, QBrush,
-    QIcon, QPixmap, QPainter, QPen,
+    QPainter, QPainterPath, QPen, QFont,
 )
 from PyQt6.QtCore import QUrl
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
@@ -52,6 +53,24 @@ class _LocalDropTreeView(explorer_common.NewFolderShortcutMixin, QTreeView):
     def __init__(self, panel):
         super().__init__()
         self._panel = panel
+        # A compact two-part snake, drawn at device resolution in the gutter.
+        head = QPainterPath()
+        head.moveTo(-2.5, -4)
+        head.quadTo(-2.5, -5.5, 0, -5.5)
+        head.quadTo(3, -5.5, 3, -4)
+        head.lineTo(3, -1.5)
+        head.quadTo(3, -0.4, 1.6, -0.4)
+        head.lineTo(-1.4, -0.4)
+        head.quadTo(-3.6, -0.4, -3.6, 1.5)
+        head.lineTo(-3.6, 2.3)
+        head.quadTo(-6, 2.3, -6, 0)
+        head.quadTo(-6, -2.7, -4.3, -2.7)
+        head.lineTo(0, -2.7)
+        head.lineTo(0, -3.3)
+        head.lineTo(-2.5, -3.3)
+        head.closeSubpath()
+        head.addEllipse(-1.8, -4.8, 1, 1)
+        self._python_mark = head
         self._indent_guide_color = None   # 由 _update_style 按主题设定
         self.setAcceptDrops(True)
         self.setDragEnabled(True)
@@ -78,6 +97,57 @@ class _LocalDropTreeView(explorer_common.NewFolderShortcutMixin, QTreeView):
         """设置缩进参考线颜色（主题切换时重设；None = 不画）。"""
         self._indent_guide_color = color
         self.viewport().update()
+
+    # Each family has a shape as well as a color. Both palettes use the same
+    # shapes so file types stay recognizable after a theme change.
+    _file_marks = {
+        'json': ('{}', '#dcc274', '#775400'), 'jsonc': ('{}', '#dcc274', '#775400'),
+        'sh': ('$', '#9bc895', '#386b35'), 'zsh': ('$', '#9bc895', '#386b35'),
+        'md': ('M↓', '#96b9ee', '#3b6095'),
+        'html': ('<>', '#dda183', '#904a25'), 'xml': ('<>', '#dda183', '#904a25'),
+        'js': ('JS', '#dcc274', '#775400'), 'ts': ('TS', '#78bce2', '#166389'),
+        'csv': ('▦', '#9bc895', '#386b35'), 'gitignore': ('⑂', '#b9abb9', '#675b68'),
+    }
+
+    def drawBranches(self, painter, rect, index):
+        model = self._panel.model
+        source = self.model().mapToSource(index)
+        width = self.indentation()
+        slot = rect.adjusted(rect.width() - width, 0, 0, 0)
+        cx, cy = slot.center().x(), slot.center().y()
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if model.isDir(source):
+            cx += 2  # Align the chevron tip with the edge of the file icons.
+            painter.setPen(QPen(self._panel._mark_color, 1.4))
+            if self.isExpanded(index):
+                painter.drawLine(cx - 4, cy - 2, cx, cy + 2)
+                painter.drawLine(cx, cy + 2, cx + 4, cy - 2)
+            else:
+                painter.drawLine(cx - 2, cy - 4, cx + 2, cy)
+                painter.drawLine(cx + 2, cy, cx - 2, cy + 4)
+        else:
+            suffix = model.fileName(source).rsplit('.', 1)[-1].lower()
+            mark = self._file_marks.get(suffix)
+            if suffix in ('py', 'pyi'):
+                painter.translate(cx, cy)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor('#66aeca' if self._panel._dark_tree else '#28718d'))
+                for _ in range(2):
+                    painter.drawPath(self._python_mark)
+                    painter.rotate(180)
+            elif mark:
+                font = QFont(self.font())
+                font.setBold(False)
+                font.setPixelSize(11)
+                painter.setFont(font)
+                painter.setPen(QColor(mark[1] if self._panel._dark_tree else mark[2]))
+                painter.drawText(slot, Qt.AlignmentFlag.AlignCenter, mark[0])
+            else:
+                painter.setPen(QPen(self._panel._mark_color, 1.4))
+                for offset, length in ((-3, 8), (0, 8), (3, 5)):
+                    painter.drawLine(cx - 4, cy + offset, cx - 4 + length, cy + offset)
+        painter.restore()
 
     def drawRow(self, painter, option, index):   # noqa: N802 — Qt 回调
         """在每层缩进处画一条竖线。
@@ -309,12 +379,13 @@ class _RenameNameOnlyDelegate(QStyledItemDelegate):
         super().setEditorData(editor, index)
         if not isinstance(editor, QLineEdit) or not index.isValid():
             return
-        is_dir = False
         model = index.model()
-        if isinstance(model, QFileSystemModel):
-            is_dir = model.isDir(index)
+        source = index
+        if isinstance(model, QSortFilterProxyModel):
+            source = model.mapToSource(index)
+            model = model.sourceModel()
         text = editor.text()
-        if is_dir or not text:
+        if not text or (isinstance(model, QFileSystemModel) and model.isDir(source)):
             return
         stem, ext = os.path.splitext(text)
         if not ext or not stem:
@@ -358,60 +429,16 @@ class _FastIconProvider(QFileIconProvider):
 
 
 class FilteredFileSystemModel(QFileSystemModel):
-    """文件系统模型：隐藏文件/文件夹（以点开头）以浅灰色显示"""
+    """The view paints a compact file-type or disclosure mark in its branch gutter."""
 
-    # 隐藏条目的前景色（浅灰，半透明感）
-    HIDDEN_COLOR = QColor("#888888")
-    # 隐藏条目图标的不透明度
-    HIDDEN_ICON_OPACITY = 0.45
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._dim_icon_cache = {}  # 原图标 cacheKey -> 变淡后的 QIcon
+    hidden_color = QColor("#adb0bc")
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        # 只有这两个角色才需要判断「是否隐藏文件」，避免在热路径（DisplayRole）
-        # 上对每个单元格都调用一次 fileName()。
-        if role == Qt.ItemDataRole.ForegroundRole or role == Qt.ItemDataRole.DecorationRole:
-            if index.isValid() and self.fileName(index).startswith('.'):
-                if role == Qt.ItemDataRole.ForegroundRole:
-                    return QBrush(self.HIDDEN_COLOR)
-                icon = super().data(index, role)
-                if isinstance(icon, QIcon):
-                    return self._dimmed_icon(icon)
+        if role == Qt.ItemDataRole.DecorationRole and index.column() == 0:
+            return None
+        if role == Qt.ItemDataRole.ForegroundRole and self.fileName(index).startswith('.'):
+            return QBrush(self.hidden_color)
         return super().data(index, role)
-
-    def _dimmed_icon(self, icon: QIcon) -> QIcon:
-        """返回降低不透明度后的图标（带缓存）。
-
-        关键点：要为「所有可用尺寸」分别生成变淡后的位图，并保留每个位图的
-        devicePixelRatio。否则在 Retina 屏上图标会被当成更小/更模糊的一档来
-        渲染，看起来就比普通文件的图标小一圈。
-        """
-        key = icon.cacheKey()
-        cached = self._dim_icon_cache.get(key)
-        if cached is not None:
-            return cached
-
-        result = QIcon()
-        for size in (icon.availableSizes() or [QSize(16, 16)]):
-            src = icon.pixmap(size)
-            if src.isNull():
-                continue
-            dimmed = QPixmap(src.size())
-            dimmed.setDevicePixelRatio(src.devicePixelRatio())
-            dimmed.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(dimmed)
-            painter.setOpacity(self.HIDDEN_ICON_OPACITY)
-            painter.drawPixmap(0, 0, src)
-            painter.end()
-            result.addPixmap(dimmed)
-
-        if result.isNull():
-            return icon
-
-        self._dim_icon_cache[key] = result
-        return result
 
 
 # 面包屑控件已挪到 explorer_common（本地/远程面板共用）；这里再导出，
@@ -446,6 +473,7 @@ class _DotFileProxy(QSortFilterProxyModel):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.project_filters = ()
         self._hide_dot = False
         self._hide_junk = True
 
@@ -459,10 +487,21 @@ class _DotFileProxy(QSortFilterProxyModel):
             self._hide_junk = bool(hide)
             self.invalidateFilter()
 
+    def lessThan(self, left, right):
+        model = self.sourceModel()
+        left_dir, right_dir = model.isDir(left), model.isDir(right)
+        if left_dir != right_dir:
+            return left_dir
+        # QFileSystemModel already sorted siblings using the user's key/order.
+        return left.row() < right.row()
+
     def filterAcceptsRow(self, source_row, source_parent):
         model = self.sourceModel()
         idx = model.index(source_row, 0, source_parent)
         name = model.fileName(idx)
+        if any(fnmatchcase(name, pat) for pat in self.project_filters):
+            if model.filePath(idx).startswith(model.rootPath().rstrip('/') + '/'):
+                return False
         if self._hide_junk and self.is_junk(name):
             return False
         if self._hide_dot and name.startswith('.'):
@@ -581,6 +620,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
     # 信号
     file_double_clicked = pyqtSignal(str)  # 文件双击信号
     # 请求在内置编辑器中打开文件；第二个参数是跳转行号（0 = 不跳转）
+    file_preview_requested = pyqtSignal(str, int)
     file_edit_requested = pyqtSignal(str, int)
     save_file_requested = pyqtSignal()  # 请求保存当前编辑的文件
     save_file_as_requested = pyqtSignal()  # 请求另存为当前编辑的文件
@@ -648,13 +688,16 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._current_path = os.path.expanduser("~")
         self._editing_file = None  # 当前正在编辑的文件路径
         # 是否显示隐藏文件（以点开头），从配置读取，默认显示
-        self._show_hidden = self._load_show_hidden()
-        self._hide_junk = bool(app_config.read_config().get(
+        cfg = app_config.read_config()
+        self._show_hidden = bool(cfg.get(self.CONFIG_KEY_SHOW_HIDDEN, True))
+        self.single_preview = bool(cfg.get('explorer_single_preview', True))
+        self.project_filters = self._load_project_filters(cfg, self._current_path)
+        self._hide_junk = bool(cfg.get(
             self.CONFIG_KEY_HIDE_JUNK, True))
-        self._dblclick_enter = bool(app_config.read_config().get(
+        self._dblclick_enter = bool(cfg.get(
             self.CONFIG_KEY_DBLCLICK_ENTER, False))
         # 排序方式（默认按名称升序），从配置读取
-        self._sort_key, self._sort_desc = self._load_sort()
+        self._sort_key, self._sort_desc = self._load_sort(cfg)
 
         # 文件搜索状态：generation 用于丢弃过期的后台结果
         self._search_gen = 0
@@ -689,18 +732,13 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     # ---- 隐藏文件显示开关（持久化到共享配置） ----
 
-    def _load_show_hidden(self) -> bool:
-        cfg = app_config.read_config()
-        return bool(cfg.get(self.CONFIG_KEY_SHOW_HIDDEN, True))
-
     def _save_show_hidden(self):
         app_config.update_config({self.CONFIG_KEY_SHOW_HIDDEN: self._show_hidden},
                                  description='explorer')
 
     # ---- 排序方式（持久化到共享配置） ----
 
-    def _load_sort(self) -> tuple:
-        cfg = app_config.read_config()
+    def _load_sort(self, cfg) -> tuple:
         key = cfg.get(self.CONFIG_KEY_SORT_KEY, 'name')
         if key not in self._SORT_COLUMN:
             key = 'name'
@@ -720,6 +758,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         order = (Qt.SortOrder.DescendingOrder if self._sort_desc
                  else Qt.SortOrder.AscendingOrder)
         self.model.sort(col, order)
+        self._proxy.sort(0)
 
     def get_sort(self) -> tuple:
         """返回 (sort_key, descending)，供设置菜单勾选当前项。"""
@@ -743,6 +782,44 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if self._show_hidden:
             f |= QDir.Filter.Hidden
         return f
+
+    @staticmethod
+    def _load_project_filters(cfg, root):
+        defaults = ['.pytest_cache', '.ruff_cache', '.mypy_cache',
+                    '.smart_terminal_config.lock', '.smart_terminal_crash.log']
+        projects = cfg.get('explorer_project_filters', {})
+        folder = Path(os.path.realpath(root))
+        if isinstance(projects, dict):
+            for ancestor in (folder, *folder.parents):
+                values = projects.get(str(ancestor))
+                if isinstance(values, list):
+                    return tuple(p for p in values if isinstance(p, str))
+        return tuple(defaults)
+
+    def set_project_filters(self, values):
+        patterns = tuple(dict.fromkeys(p.strip() for p in values if p.strip()))
+        root = os.path.realpath(self._current_path)
+        def save(cfg):
+            projects = cfg.get('explorer_project_filters')
+            if not isinstance(projects, dict):
+                projects = cfg['explorer_project_filters'] = {}
+            projects[root] = list(patterns)
+        app_config.update_config_with(save, description='explorer-project-filters')
+        self.project_filters = self._proxy.project_filters = patterns
+        self._proxy.invalidateFilter()
+        self._on_search_text_changed(self.search_edit.text())
+
+    def set_single_preview(self, enabled):
+        self.single_preview = enabled
+        app_config.update_config({'explorer_single_preview': enabled})
+
+    def _preview_clicked(self, index):
+        if not self.single_preview or QApplication.keyboardModifiers() != Qt.KeyboardModifier.NoModifier:
+            return
+        path = self._proxy.filePath(index)
+        if os.path.isfile(path) and self._editor_can_display(path):
+            self.file_preview_requested.emit(path, 0)
+            self.tree_view.setFocus(Qt.FocusReason.MouseFocusReason)
 
     def is_showing_hidden(self) -> bool:
         return self._show_hidden
@@ -961,6 +1038,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.search_results.setVisible(False)
         self.search_results.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.search_results.customContextMenuRequested.connect(self._show_search_result_menu)
+        self.search_results.itemClicked.connect(self._preview_search_result)
         self.search_results.itemDoubleClicked.connect(self._open_search_result)
 
         # 文件系统模型。**必须挂在面板下面**（parent=self）：QFileSystemModel 有一条
@@ -988,6 +1066,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._proxy = _DotFileProxy(self)
         self._proxy.setSourceModel(self.model)
         self._proxy.set_hide_dot_files(not self._show_hidden)
+        self._proxy.project_filters = self.project_filters
         self._proxy.set_hide_junk(self._hide_junk)
 
         # 树形视图（自定义子类，支持把 file:// URL 拖入并复制）
@@ -1020,8 +1099,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 双击时子项尚未装载、Qt 那次不生效所以能展开，之后子项已在，
         # 每次双击都是「收起再展开」，表现为文件夹弹开后再也合不上。
         self.tree_view.setExpandsOnDoubleClick(False)
-        # 12px：比默认窄，配合参考线仍然分得清层级，深层不至于挤出屏幕
-        self.tree_view.setIndentation(12)
+        # Leave room for the disclosure arrow or file mark at each depth.
+        self.tree_view.setIndentation(16)
+        self.tree_view.setTextElideMode(Qt.TextElideMode.ElideMiddle)
 
         # 允许拖拽
         self.tree_view.setDragEnabled(True)
@@ -1039,6 +1119,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def _connect_signals(self):
         """连接信号"""
+        self.tree_view.clicked.connect(self._preview_clicked)
         self.tree_view.doubleClicked.connect(self._on_double_click)
         self.tree_view.customContextMenuRequested.connect(self._show_context_menu)
 
@@ -1088,6 +1169,12 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         border = self.theme.get('border', '#3d3d5c')
         accent = self.theme.get('accent', '#667eea')
 
+        self._dark_tree = QColor(bg_dark).lightness() < 128
+        ink, muted = QColor(text), QColor(text_dim)
+        self._mark_color = QColor.fromRgbF(
+            (ink.redF() + muted.redF()) / 2, (ink.greenF() + muted.greenF()) / 2,
+            (ink.blueF() + muted.blueF()) / 2)
+        self.model.hidden_color = self._mark_color
         self.breadcrumb.set_colors(text, text_dim)
         if getattr(self, 'home_btn', None) is not None:
             self.home_btn.setIcon(_make_git_tool_icon('home', text, 14))
@@ -1109,13 +1196,15 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         self.tree_view.setStyleSheet(f"""
             QTreeView {{
+                padding-left: 15px;
                 background-color: {bg_dark};
                 color: {text};
+                font-weight: normal;
                 border: none;
                 outline: none;
             }}
             QTreeView::item {{
-                padding: 4px 8px;
+                padding: 1px 0 2px;
                 border: none;
             }}
             QTreeView::item:hover {{
@@ -1135,28 +1224,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 min-height: 18px;
                 selection-background-color: {accent};
                 selection-color: white;
-            }}
-            QTreeView::branch {{
-                background-color: {bg_dark};
-            }}
-            QTreeView::branch:has-siblings:!adjoins-item {{
-                border-image: none;
-            }}
-            QTreeView::branch:has-siblings:adjoins-item {{
-                border-image: none;
-            }}
-            QTreeView::branch:!has-children:!has-siblings:adjoins-item {{
-                border-image: none;
-            }}
-            QTreeView::branch:has-children:!has-siblings:closed,
-            QTreeView::branch:closed:has-children:has-siblings {{
-                border-image: none;
-                image: url(none);
-            }}
-            QTreeView::branch:open:has-children:!has-siblings,
-            QTreeView::branch:open:has-children:has-siblings {{
-                border-image: none;
-                image: url(none);
             }}
             QScrollBar:vertical {{
                 background-color: {bg_dark};
@@ -1403,6 +1470,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 # 路径未变，无需重新加载
                 return
             self._current_path = path
+            self.project_filters = self._load_project_filters(app_config.read_config(), path)
+            self._proxy.project_filters = self.project_filters
+            self._proxy.invalidateFilter()
             self._sync_up_button()
             self._sync_path_edit()
             self.model.setRootPath(path)
@@ -1454,6 +1524,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         old_model = self.model
         self.model = FilteredFileSystemModel(self)
+        self.model.hidden_color = self._mark_color
         self.model.setIconProvider(self._icon_provider)
         self.model._icon_provider_keepalive = self._icon_provider
         self.model.setFilter(self._build_filter())
@@ -1567,6 +1638,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         t_thread = threading.Thread(target=target, args=args, daemon=True)
         t_thread.start()
 
+    def _excluded_name(self, name):
+        return any(fnmatchcase(name, pattern) for pattern in self.project_filters)
+
     def _run_search(self, gen: int, root: str, tokens: list, show_hidden: bool):
         """后台线程：os.walk 递归匹配，命中/已扫描达到上限即停。"""
         results = []
@@ -1583,6 +1657,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                                 else [d for d in dirnames if not d.startswith('.')])
                 # 但递归时再剔除重型/缓存目录（.git/.m2/target/node_modules…），
                 # 避免在 Maven/Node 仓库里把扫描预算耗尽却找不到东西。
+                visible_dirs = [d for d in visible_dirs if not self._excluded_name(d)]
+                filenames = [f for f in filenames if not self._excluded_name(f)]
                 dirnames[:] = [d for d in visible_dirs
                                if d not in self._SEARCH_SKIP_DIRS]
                 # 分别遍历目录/文件，避免 `name in dirnames` 的 O(n²) 成员判断
@@ -1658,6 +1734,11 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             cmd += ['--hidden', '--no-ignore']
             for d in self._SEARCH_SKIP_DIRS:
                 cmd += ['-g', f'!{d}']
+        for excluded in self.project_filters:
+            # Only push down patterns with identical fnmatch and rg syntax.
+            # Braces, character classes and backslashes differ between engines.
+            if re.fullmatch(r'[\w. *?-]+', excluded):
+                cmd += ['-g', '!' + excluded]
         cmd += ['--', pattern, root]
         try:
             proc = subprocess.Popen(
@@ -1674,6 +1755,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     return True  # 查询已变化，丢弃本轮（不再回退）
                 parsed = self._parse_rg_line(line, root)
                 if parsed is None:
+                    continue
+                if any(self._excluded_name(part) for part in Path(parsed[2]).parts):
                     continue
                 results.append(parsed)
                 if len(results) >= self._SEARCH_MAX_RESULTS:
@@ -1730,11 +1813,11 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 if not show_hidden:
                     dirnames[:] = [d for d in dirnames if not d.startswith('.')]
                 # 始终跳过 .git / .m2 / node_modules 等大型目录，避免纯 Python 扫描卡死
-                dirnames[:] = [d for d in dirnames if d not in self._SEARCH_SKIP_DIRS]
+                dirnames[:] = [d for d in dirnames if d not in self._SEARCH_SKIP_DIRS and not self._excluded_name(d)]
                 for name in filenames:
                     if not show_hidden and name.startswith('.'):
                         continue
-                    if os.path.splitext(name)[1].lower() in self._CONTENT_SKIP_EXT:
+                    if self._excluded_name(name) or os.path.splitext(name)[1].lower() in self._CONTENT_SKIP_EXT:
                         continue
                     # 读取文件数兜底：极端情况下（巨量纯文本）也能在有限时间内收尾
                     files_scanned += 1
@@ -1833,6 +1916,14 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.search_edit.clear()
         self.tree_view.setFocus()
         self._new_folder(target)
+
+    def _preview_search_result(self, item):
+        if not self.single_preview or QApplication.keyboardModifiers() != Qt.KeyboardModifier.NoModifier:
+            return
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if data and not data[1] and self._editor_can_display(data[0]):
+            self.file_preview_requested.emit(data[0], data[2] or 0)
+            self.search_results.setFocus(Qt.FocusReason.MouseFocusReason)
 
     def _open_search_result(self, item: QListWidgetItem):
         """双击搜索结果：文件 → 打开；文件夹 → 退出搜索并在树里定位展开。"""
