@@ -311,6 +311,32 @@ def test_switching_file_panels_keeps_navigator_rows_and_side_by_side_editor(wind
         rehome.assert_not_called()
 
 
+def test_collapsed_editor_survives_panel_changes_and_reopens_in_visible_splitter(windows, tmp_path):
+    app, (w, _) = windows
+    w._explorer_split_horizontal = w._remote_split_horizontal = False
+    if not w.explorer_panel_visible:
+        w._toggle_explorer_panel()
+    source = tmp_path / 'example.txt'
+    source.write_text('example')
+    w._window_cwd = str(tmp_path)
+    w._open_file_in_editor(str(source))
+    assert w._editor_placed_and_visible(w.explorer_splitter)
+    w._toggle_editor_collapsed()
+    for action, target in ((w._toggle_git_panel, w.main_splitter),
+                           (w._switch_remote_view, w.remote_splitter),
+                           (w._toggle_explorer_panel, w.explorer_splitter),
+                           (w._toggle_explorer_panel, w.main_splitter)):
+        action()
+        app.processEvents()
+        assert not w.editor_area.isVisible()
+        w._toggle_editor_collapsed()
+        assert w._editor_placed_and_visible(target)
+        assert w.editor_area.active_pane.get_current_file() == str(source)
+        w._toggle_editor_collapsed()
+    w._open_file_in_editor(str(source))
+    assert w._editor_placed_and_visible(w.main_splitter)
+
+
 def test_shortcut_from_floating_search_returns_to_last_terminal(windows):
     app, (w, other) = windows
     MainWindow._set_navigator_dock_mode('float')

@@ -104,7 +104,7 @@ class TestLazyPanels(unittest.TestCase):
         self.assertEqual(win.terminal.term_font.pointSize(), 18)
         win._toggle_explorer_panel()
         tree = win.explorer_panel.tree_view
-        self.assertEqual(tree.font().pixelSize(), 16)
+        self.assertEqual(tree.font().pixelSize(), win.explorer_toggle_btn.font().pixelSize())
 
     def test_toggle_git_builds_panel_and_sets_repo(self):
         win = self._new_window()

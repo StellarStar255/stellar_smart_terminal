@@ -136,6 +136,31 @@ class TestJunkFilter(_Base):
         wait_until(lambda: ".DS_Store" in visible_names())
         self.assertIn(".DS_Store", visible_names(), "关掉开关就该看得见")
 
+    def test_filtered_ancestor_keeps_open_directory_as_view_root(self):
+        from PyQt6.QtTest import QTest
+
+        panel = self._panel()
+        base = Path(self._tmp.name)
+        for ancestor in ('.workspace', '__pycache__'):
+            nested = base / ancestor / 'project'
+            nested.mkdir(parents=True)
+            (nested / 'notes.md').touch()
+            (nested / '.hidden').touch()
+            panel.set_root_path(str(base))
+            panel.set_show_hidden(False)
+            panel.set_root_path(str(nested))
+            tree = panel.tree_view
+            self.assertTrue(tree.rootIndex().isValid())
+            self.assertSamePath(tree.model().filePath(tree.rootIndex()), nested)
+            for _ in range(200):
+                if tree.model().rowCount(tree.rootIndex()):
+                    break
+                QTest.qWait(10)
+            self.assertEqual([tree.model().index(i, 0, tree.rootIndex()).data()
+                              for i in range(tree.model().rowCount(tree.rootIndex()))], ['notes.md'])
+            panel.set_root_path(str(base))
+            self.assertFalse(panel._proxy.mapFromSource(panel.model.index(str(nested.parent))).isValid())
+
     def test_junk_hidden_independently_of_hidden_files(self):
         """两个开关互不影响：显示隐藏文件时 .DS_Store 仍该被挡掉。"""
         p = self._panel()
