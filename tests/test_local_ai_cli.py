@@ -356,6 +356,7 @@ def test_gemini_catalog_reply_after_switch_keeps_other_provider(app, monkeypatch
         assert d.cli_model_combo.findData('gemini-test-model') == -1
         d.source_combo.setCurrentIndex(d.source_combo.findData('gemini'))
         assert d.cli_model_combo.findData('gemini-test-model') > 0
+        assert d.cli_model_combo.findData('auto') > 0
     finally:
         ready.set()
         d.deleteLater()
@@ -370,3 +371,54 @@ def test_gemini_discovery_filters_unusable_entries(monkeypatch, output, expected
     monkeypatch.setattr(local_ai_cli, 'executable', lambda provider: 'example-cli')
     monkeypatch.setattr(subprocess, 'run', lambda args, **kw: subprocess.CompletedProcess(args, 0, output))
     assert local_ai_cli.model_choices('gemini') == expected
+
+
+@pytest.mark.parametrize('edit', ['model', 'timeout', 'profile'])
+def test_cli_connection_result_belongs_to_tested_settings(app, monkeypatch, edit):
+    import threading
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from i18n import t
+
+    started = threading.Event()
+    release = threading.Event()
+    monkeypatch.setattr(local_ai_cli, 'executable', lambda cli: cli)
+    def generate(provider, prompt, cancelled, **kwargs):
+        started.set()
+        release.wait(2)
+        return 'OK'
+    monkeypatch.setattr(local_ai_cli, 'generate', generate)
+    d = LLMConfigDialog([{'name': 'First', 'cli': 'claude'}, {'name': 'Other', 'cli': 'claude'}])
+    try:
+        d.test_cli_btn.click()
+        assert started.wait(1)
+        pending = d._cli_test_cancel
+        if edit == 'timeout':
+            d.timeout_edit.selectAll()
+            QTest.keyClicks(d.timeout_edit, '45')
+        elif edit == 'model':
+            QTest.keyClick(d.cli_model_combo, Qt.Key.Key_Down)
+        else:
+            d.config_list.setCurrentRow(1)
+        assert pending.is_set()
+        release.set()
+        d._cli_test_finished.emit(pending, t('llm.cli_verified', name='claude'))
+        app.processEvents()
+        assert d.cli_status.text() == t('llm.cli_ready', name='claude')
+        assert d.test_cli_btn.isEnabled()
+    finally:
+        release.set()
+        d.reject()
+        d.deleteLater()
+
+
+def test_old_unsupported_effort_uses_displayed_default(app, monkeypatch):
+    monkeypatch.setattr(local_ai_cli, 'model_choices', lambda cli: [])
+    d = LLMConfigDialog([{'name': 'Example', 'cli': 'gemini',
+                          'cli_options': {'gemini': {'model': 'sample', 'effort': 'high'}}}])
+    try:
+        assert not d.cli_effort.isVisibleTo(d)
+        assert local_ai_cli.model_args('gemini', d.get_configs()[0]['cli_options']) == ['--model', 'sample']
+    finally:
+        d.reject()
+        d.deleteLater()

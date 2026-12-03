@@ -919,6 +919,7 @@ class LLMConfigDialog(QDialog):
         self.timeout_edit = QLineEdit()
         self.timeout_edit.setPlaceholderText("30")
         self.timeout_edit.textChanged.connect(self._on_field_changed)
+        self.timeout_edit.textEdited.connect(self._cli_connection_edited)
         self.max_tokens_edit = QLineEdit()
         self.max_tokens_edit.setPlaceholderText("4096")
         self.max_tokens_edit.textChanged.connect(self._on_field_changed)
@@ -1048,7 +1049,7 @@ class LLMConfigDialog(QDialog):
                 def discover():
                     choices = local_ai_cli.model_choices(cli)
                     try:
-                        self._models_loaded.emit(cli, choices or ['auto'])
+                        self._models_loaded.emit(cli, list(dict.fromkeys(['auto', *choices])))
                     except RuntimeError:
                         pass  # Dialog already closed.
                 threading.Thread(target=discover, daemon=True).start()
@@ -1504,10 +1505,15 @@ class LLMConfigDialog(QDialog):
     def _sanitize_cli_options(options):
         if not isinstance(options, dict):
             return {}
-        return {
-            cli: {k: v for k, v in settings.items() if k in ('model', 'effort') and isinstance(v, str)}
-            for cli, settings in options.items() if cli in local_ai_cli.PROVIDERS and isinstance(settings, dict)
-        }
+        clean = {}
+        for cli, settings in options.items():
+            if cli not in local_ai_cli.PROVIDERS or not isinstance(settings, dict):
+                continue
+            values = {k: v for k, v in settings.items() if k in ('model', 'effort') and isinstance(v, str)}
+            if 'effort' in values and values['effort'] not in local_ai_cli.EFFORTS.get(cli, ()):
+                values['effort'] = ''
+            clean[cli] = values
+        return clean
 
     def _sanitize_config(self, raw):
         """将任意 dict 规范化为合法的配置（基于默认模板，做类型转换）"""
