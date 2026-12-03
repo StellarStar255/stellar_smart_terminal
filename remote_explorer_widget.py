@@ -2320,7 +2320,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QListWidget::item:selected, QTreeWidget::item:selected {{
                 background-color: {selection_bg}; color: white;
             }}
-            QListWidget::item:hover, QTreeWidget::item:hover {{
+            QListWidget::item:hover:!selected, QTreeWidget::item:hover:!selected {{
                 background-color: {bg_hover};
             }}
             /* 原地重命名编辑框：显式配色和边距，避免文本被裁切 */

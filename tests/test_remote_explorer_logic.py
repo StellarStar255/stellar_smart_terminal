@@ -60,6 +60,41 @@ class _Base(unittest.TestCase):
         return panel
 
 
+class TestRemoteSelection(_Base):
+    def test_hover_preserves_selected_row_background(self):
+        from PyQt6.QtCore import QRect
+        from PyQt6.QtGui import QImage, QPainter
+        from PyQt6.QtWidgets import QStyle, QStyleOptionViewItem, QTreeWidgetItem
+        from themes import THEMES
+
+        panel = self._panel()
+        panel._hosts_list.clear()
+        panel._hosts_list.addItem('Sample host')
+        panel._tree.addTopLevelItem(QTreeWidgetItem(['Sample file']))
+        state = QStyle.StateFlag
+        for name in ('石墨灰', '午夜黑', '浅色'):
+            theme = THEMES[name]
+            panel.apply_theme(theme)
+            for view in (panel._hosts_list, panel._tree):
+                view.ensurePolished()
+                option = QStyleOptionViewItem()
+                option.initFrom(view)
+                option.widget = view
+                option.rect = QRect(0, 0, 160, 28)
+                index = view.model().index(0, 0)
+                for selected in (False, True):
+                    with self.subTest(theme=name, view=type(view).__name__, selected=selected):
+                        option.state = state.State_Enabled | state.State_Active | state.State_MouseOver
+                        if selected:
+                            option.state |= state.State_Selected
+                        image = QImage(option.rect.size(), QImage.Format.Format_RGB32)
+                        image.fill(0)
+                        with QPainter(image) as painter:
+                            view.itemDelegate().paint(painter, option, index)
+                        expected = theme.get('file_list_selection', theme['accent']) if selected else theme['bg_hover']
+                        self.assertEqual(image.pixelColor(150, 14).name(), expected)
+
+
 class TestTransferRateTracker(_Base):
     """时间用假时钟推进，速率/ETA 可精确断言。"""
 

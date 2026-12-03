@@ -87,7 +87,8 @@ def test_minimized_window_is_restored_before_focus(windows):
     b.showMinimized()
     app.processEvents()
     a.nav_panel._switch_to_window(b)
-    app.processEvents()
+    # macOS delivers activation after the Dock restoration animation.
+    assert QTest.qWaitForWindowActive(b)
     assert not b.isMinimized()
     assert_keyboard_reaches(b.terminal)
 

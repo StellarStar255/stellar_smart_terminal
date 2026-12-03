@@ -170,6 +170,40 @@ class TestJunkFilter(_Base):
 
 
 class TestFileListLayout(_Base):
+    def test_file_marks_scale_with_font_and_fit_the_gutter(self):
+        from PyQt6.QtCore import QRect, Qt
+        from PyQt6.QtGui import QFont, QImage, QPainter
+
+        panel = self._panel()
+        root = Path(self._tmp.name)
+        names = ('setup.sh', 'sample.py', 'README.md', 'sample.json', 'notes.txt')
+        for name in names:
+            (root / name).touch()
+        panel.set_root_path(str(root))
+        tree = panel.tree_view
+        previous = {}
+        for size in (11, 16, 24, 32):
+            font = QFont(tree.font())
+            font.setPixelSize(size)
+            tree.setFont(font)
+            self.app.processEvents()
+            slot = QRect(0, 0, tree.indentation(), tree.fontMetrics().height() + 8)
+            for name in names:
+                with self.subTest(size=size, name=name):
+                    index = tree.model().mapFromSource(panel.model.index(str(root / name)))
+                    self.assertTrue(index.isValid())
+                    image = QImage(slot.size(), QImage.Format.Format_ARGB32_Premultiplied)
+                    image.fill(Qt.GlobalColor.transparent)
+                    with QPainter(image) as painter:
+                        tree.drawBranches(painter, slot, index)
+                    ink = [(x, y) for x in range(image.width()) for y in range(image.height())
+                           if image.pixelColor(x, y).alpha() > 32]
+                    self.assertTrue(ink)
+                    self.assertTrue(all(0 < x < slot.right() and 0 < y < slot.bottom() for x, y in ink))
+                    height = max(y for x, y in ink) - min(y for x, y in ink) + 1
+                    self.assertGreater(height, previous.get(name, 0))
+                    previous[name] = height
+
     def test_folders_stay_first_and_rows_fit_the_display_font(self):
         from PyQt6.QtWidgets import QStyleOptionViewItem
         from PyQt6.QtTest import QTest

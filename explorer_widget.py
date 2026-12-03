@@ -37,7 +37,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QFileSystemModel, QDrag, QDesktopServices, QCursor,
     QShortcut, QKeySequence, QColor, QBrush,
-    QPainter, QPainterPath, QPen, QFont,
+    QPainter, QPainterPath, QPen, QFont, QTransform,
 )
 from PyQt6.QtCore import QUrl
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
@@ -53,6 +53,8 @@ class _LocalDropTreeView(explorer_common.NewFolderShortcutMixin, QTreeView):
     def __init__(self, panel):
         super().__init__()
         self._panel = panel
+        self._glyph_paths = {}
+        self._update_mark_geometry()
         # A compact two-part snake, drawn at device resolution in the gutter.
         head = QPainterPath()
         head.moveTo(-2.5, -4)
@@ -109,6 +111,30 @@ class _LocalDropTreeView(explorer_common.NewFolderShortcutMixin, QTreeView):
         'csv': ('▦', '#9bc895', '#386b35'), 'gitignore': ('⑂', '#b9abb9', '#675b68'),
     }
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._update_mark_geometry()
+
+    def _update_mark_geometry(self):
+        self._glyph_paths.clear()
+        self.setIndentation(max(16, self.fontMetrics().height() + 4))
+
+    def _glyph_path(self, symbol):
+        """Fit the visible glyph, including two-character marks, in a 14-unit square."""
+        if symbol not in self._glyph_paths:
+            font = QFont(self.font())
+            font.setPixelSize(32)
+            font.setWeight(QFont.Weight.Medium)
+            path = QPainterPath()
+            path.setFillRule(Qt.FillRule.WindingFill)
+            path.addText(0, 0, font, symbol)
+            bounds = path.boundingRect()
+            scale = 14 / max(1, bounds.width(), bounds.height())
+            centered = path.translated(-bounds.center())
+            self._glyph_paths[symbol] = QTransform.fromScale(scale, scale).map(centered)
+        return self._glyph_paths[symbol]
+
     def drawBranches(self, painter, rect, index):
         model = self._panel.model
         source = self.model().mapToSource(index)
@@ -129,24 +155,24 @@ class _LocalDropTreeView(explorer_common.NewFolderShortcutMixin, QTreeView):
         else:
             suffix = model.fileName(source).rsplit('.', 1)[-1].lower()
             mark = self._file_marks.get(suffix)
+            painter.translate(slot.x() + slot.width() / 2, slot.y() + slot.height() / 2)
+            scale = min(slot.width() - 4, slot.height() - 4) / 16
+            painter.scale(scale, scale)
             if suffix in ('py', 'pyi'):
-                painter.translate(cx, cy)
+                painter.scale(14 / 12, 14 / 12)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor('#66aeca' if self._panel._dark_tree else '#28718d'))
                 for _ in range(2):
                     painter.drawPath(self._python_mark)
                     painter.rotate(180)
             elif mark:
-                font = QFont(self.font())
-                font.setBold(False)
-                font.setPixelSize(11)
-                painter.setFont(font)
-                painter.setPen(QColor(mark[1] if self._panel._dark_tree else mark[2]))
-                painter.drawText(slot, Qt.AlignmentFlag.AlignCenter, mark[0])
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(mark[1] if self._panel._dark_tree else mark[2]))
+                painter.drawPath(self._glyph_path(mark[0]))
             else:
                 painter.setPen(QPen(self._panel._mark_color, 1.4))
-                for offset, length in ((-3, 8), (0, 8), (3, 5)):
-                    painter.drawLine(cx - 4, cy + offset, cx - 4 + length, cy + offset)
+                for offset, length in ((-4, 11), (0, 11), (4, 7)):
+                    painter.drawLine(-5, offset, -5 + length, offset)
         painter.restore()
 
     def drawRow(self, painter, option, index):   # noqa: N802 — Qt 回调
@@ -1117,8 +1143,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 双击时子项尚未装载、Qt 那次不生效所以能展开，之后子项已在，
         # 每次双击都是「收起再展开」，表现为文件夹弹开后再也合不上。
         self.tree_view.setExpandsOnDoubleClick(False)
-        # Leave room for the disclosure arrow or file mark at each depth.
-        self.tree_view.setIndentation(16)
         self.tree_view.setTextElideMode(Qt.TextElideMode.ElideMiddle)
 
         # 允许拖拽
