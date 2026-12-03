@@ -472,7 +472,7 @@ TRANSLATIONS = {
     "theme.琥珀": {"zh": "琥珀", "en": "Amber", "fr": "Ambre"},
     "theme.暖橙": {"zh": "暖橙", "en": "Warm Orange", "fr": "Orange chaud"},
     "theme.午夜黑": {"zh": "午夜黑", "en": "Midnight Black", "fr": "Noir de minuit"},
-    "theme.VS Code 深色": {"zh": "VS Code 深色", "en": "VS Code Dark", "fr": "VS Code sombre"},
+    "theme.石墨灰": {"zh": "石墨灰", "en": "Graphite", "fr": "Graphite"},
     "theme.浅色": {"zh": "浅色", "en": "Light", "fr": "Clair"},
     "theme.粉红": {"zh": "粉红", "en": "Pink", "fr": "Rose"},
     "theme.switched": {"zh": "已切换到 {name} 主题", "en": "Switched to {name} theme", "fr": "Thème {name} activé"},

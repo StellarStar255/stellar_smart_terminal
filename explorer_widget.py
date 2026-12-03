@@ -1085,7 +1085,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         # 树形视图（自定义子类，支持把 file:// URL 拖入并复制）
         self.tree_view = _LocalDropTreeView(self)
-        self.tree_view.setObjectName("explorerFileTree")
         self.tree_view.setUniformRowHeights(True)
         self.tree_view.setModel(self._proxy)
         self.tree_view.setRootIndex(self._proxy.mapFromSource(self.model.index(self._current_path)))
@@ -1218,8 +1217,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QTreeView {{
                 padding-left: 15px;
                 background-color: {bg_dark};
-                color: {self.theme.get('explorer_text', text)};
-                font-weight: normal;
+                color: {text};
                 border: none;
                 outline: none;
             }}

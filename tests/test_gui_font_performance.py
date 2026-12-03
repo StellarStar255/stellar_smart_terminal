@@ -6,6 +6,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 from PyQt6.QtCore import QEvent, QObject
+from PyQt6.QtGui import QPalette
 from PyQt6.QtWidgets import QApplication, QPushButton
 from main_window import MainWindow
 
@@ -73,19 +74,22 @@ def test_gui_change_keeps_app_style_and_content_untouched(windows):
 
 def test_file_lists_follow_gui_font_across_content_zoom(windows):
     app, (win, _) = windows
-    trees = (win._ensure_explorer_panel().tree_view, win._ensure_remote_panel()._tree)
+    remote = win._ensure_remote_panel()
+    trees = (win._ensure_explorer_panel().tree_view, remote._tree, remote._hosts_list)
     for tree in trees:
         tree.ensurePolished()
     baseline = [tree.font() for tree in trees]
-    for size in (11, 16, 11):
+    for size, theme in ((11, '午夜黑'), (16, '石墨灰'), (11, '浅色')):
         select(win, size)
-        win._apply_theme(next(name for name in win.THEMES if name != win.current_theme))
+        win.theme_combo.setCurrentIndex(win.theme_combo.findData(theme))
         with patch.object(win, '_apply_gui_font', wraps=win._apply_gui_font) as gui:
             win._global_zoom_in()
             app.processEvents()
             gui.assert_not_called()
-        assert trees[0].font().pixelSize() == win.explorer_toggle_btn.font().pixelSize()
-        assert trees[1].font().pixelSize() == size
+        for tree in trees:
+            assert tree.font().pixelSize() == size
+            assert tree.font().weight() == remote._hosts_list.font().weight()
+            assert tree.palette().color(QPalette.ColorRole.Text) == remote._hosts_list.palette().color(QPalette.ColorRole.Text)
     select(win, 0)
     win._global_zoom_out()
     app.processEvents()

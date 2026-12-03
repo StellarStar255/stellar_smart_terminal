@@ -40,6 +40,21 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
             self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             self.app.processEvents()
 
+    def test_saved_graphite_theme_restores_under_its_new_name(self):
+        from unittest.mock import patch
+        from i18n import t
+
+        with patch('app_config.read_config', return_value={'theme': 'VS Code 深色'}):
+            wins = self._make_windows(1)
+        try:
+            window = wins[0]
+            self.assertEqual(window.current_theme, '石墨灰')
+            self.assertEqual(window.theme_combo.currentData(), '石墨灰')
+            self.assertEqual(window.theme_combo.currentText(), t('theme.石墨灰'))
+            self.assertEqual(window.theme_combo.findData('VS Code 深色'), -1)
+        finally:
+            self._teardown(wins)
+
     def test_theme_combo_change_updates_other_windows(self):
         wins = self._make_windows(2)
         try:

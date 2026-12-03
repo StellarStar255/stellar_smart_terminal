@@ -120,6 +120,8 @@ class ConfigMixin:
                 self.last_working_dir = config.get('last_working_dir', None)
                 # 加载主题设置
                 saved_theme = config.get('theme', '午夜黑')
+                if saved_theme == 'VS Code 深色':
+                    saved_theme = '石墨灰'
                 if saved_theme in self.THEMES:
                     self.current_theme = saved_theme
                 # 加载图标蒙版设置
