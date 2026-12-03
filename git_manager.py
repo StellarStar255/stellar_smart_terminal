@@ -353,6 +353,10 @@ class GitManager(QObject):
         """
         self._stop_watching()
 
+        if os.name == 'nt':
+            # Qt's Windows directory handles prevent moving an open worktree.
+            # Git actions signal changes directly; the timer picks up external edits.
+            return
         self._watcher = QFileSystemWatcher(self)
         self._watcher.fileChanged.connect(self._on_file_changed)
         self._watcher.directoryChanged.connect(self._on_dir_changed)
@@ -440,8 +444,10 @@ class GitManager(QObject):
         if stdin is None:
             stdin = subprocess.DEVNULL
         proxy_settings.apply_env(env, self._proxy)
-        # Text pipes translate CR and CRLF. Preserve the names from Git's -z output.
-        raw_names = len(args) > 1 and args[0] in ('status', 'diff') and args[1] == '-z'
+        # Text pipes translate line endings on Windows. Keep patch input and
+        # NUL-delimited filenames byte-for-byte intact.
+        binary = args[0] == 'apply' or (
+            len(args) > 1 and args[0] in ('status', 'diff') and args[1] == '-z')
         proc = subprocess.Popen(
             # core.quotepath=false：默认 true 时非 ASCII 文件名（中文等）在
             # status/diff/log 输出里会变成 "\345\256\211..." 八进制转义，
@@ -451,12 +457,12 @@ class GitManager(QObject):
             stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=not raw_names,
+            text=not binary,
             # git 的输出（diff 内容、路径等）是 UTF-8；Windows 中文系统的默认
             # locale 编码是 cp936/GBK，不显式指定会在 diff 含中文时抛
             # UnicodeDecodeError（表现为生成提交信息拿不到 diff、查看 diff 报错）
-            encoding=None if raw_names else 'utf-8',
-            errors=None if raw_names else 'replace',
+            encoding=None if binary else 'utf-8',
+            errors=None if binary else 'replace',
             env=env,
             start_new_session=True,
             creationflags=SUBPROCESS_FLAGS,
@@ -533,6 +539,8 @@ class GitManager(QObject):
 
     def _communicate_diff(self, proc, timeout):
         """Drain both pipes while retaining only a bounded prefix of each stream."""
+        # A CR immediately before the patch line delimiter can be file content.
+        proc.stdout.reconfigure(newline='\n')
         output = [None, None]
         errors = []
         limits = (MAX_DIFF_CHARS + 1, 128 * 1024 + 1)
@@ -599,7 +607,8 @@ class GitManager(QObject):
                 if bounded_output:
                     stdout, stderr = self._communicate_diff(proc, timeout)
                 else:
-                    stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
+                    payload = input_text.encode('utf-8') if args[0] == 'apply' and input_text is not None else input_text
+                    stdout, stderr = proc.communicate(input=payload, timeout=timeout)
             except subprocess.TimeoutExpired:
                 self._kill_proc(proc)
                 try:

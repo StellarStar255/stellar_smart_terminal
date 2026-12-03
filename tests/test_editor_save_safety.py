@@ -50,6 +50,8 @@ class _Base(unittest.TestCase):
             except Exception:
                 pass
         self._areas = []
+        from PyQt6.QtCore import QEvent
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
     def _area_with_file(self, content="original\n"):

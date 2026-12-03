@@ -269,6 +269,29 @@ def test_late_hunk_result_cannot_replace_diff_of_sibling(window, tmp_path, monke
     assert git(first, 'diff', '--cached', '--name-only') == 'notes.txt'
     assert git(second, 'diff', '--cached', '--name-only') == ''
 
+
+def test_stage_and_unstage_hunk_preserve_crlf_and_unicode_separator(window, tmp_path):
+    repo = tmp_path.resolve()
+    init_repo(repo)
+    (repo / '.gitattributes').write_bytes(b'notes.txt -text\n')
+    path = repo / 'notes.txt'
+    original = 'first\u2028line\r\nkeep\r\n'.encode()
+    edited = 'changed\u2028line\r\nkeep\r\n'.encode()
+    path.write_bytes(original)
+    git(repo, 'add', '.gitattributes', 'notes.txt')
+    git(repo, 'commit', '-m', 'Keep original line endings')
+    path.write_bytes(edited)
+    window._open_git_repository(str(repo))
+    view = window.git_diff_view
+    for staged, expected in ((False, edited), (True, original)):
+        window.git_panel.changes_widget.view_diff.emit(path.name, staged)
+        until(lambda: view._hunk_patches and view._ctx_staged == staged)
+        view._apply_hunk(0)
+        until(lambda: not view._hunk_workers)
+        assert subprocess.check_output(['git', 'show', ':notes.txt'], cwd=repo) == expected
+        assert path.read_bytes() == edited
+
+
 def test_single_root_title_becomes_a_picker_after_refresh(window, tmp_path):
     parent = tmp_path.resolve() / 'shelf'
     init_repo(parent)

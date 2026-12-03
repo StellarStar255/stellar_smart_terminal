@@ -1588,7 +1588,8 @@ class GitDiffView(QWidget):
         """
         header, hunks, cur = [], [], None
         seen_diff = 0
-        for line in diff_content.splitlines():
+        # Only LF separates patch lines. Preserve CR and Unicode separators in file content.
+        for line in diff_content.removesuffix('\n').split('\n'):
             if line.startswith('diff --git'):
                 seen_diff += 1
                 if seen_diff > 1:
