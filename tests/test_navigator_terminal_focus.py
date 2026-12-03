@@ -7,10 +7,10 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
-from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMenu
 from main_window import MainWindow
 from window_navigator import WindowNavigatorPanel
 
@@ -104,6 +104,39 @@ def test_floating_navigator_hands_focus_to_terminal(windows):
     finally:
         nav.close()
         nav.deleteLater()
+
+
+def test_folded_header_switches_windows_without_expanding(windows):
+    app, (host, target) = windows
+    MainWindow._set_navigator_dock_mode('embed')
+    if not host.explorer_panel_visible:
+        host._toggle_explorer_panel()
+    MainWindow._set_embed_enabled_all(True)
+    host.activateWindow()
+    nav = host.nav_panel
+    with patch('app_config.update_config'):
+        nav.fold_button.setChecked(False)
+        QTest.mouseClick(nav.fold_button, Qt.MouseButton.LeftButton)
+    app.processEvents()
+    assert nav.window_menu_button.isVisible()
+    nav._force_refresh()
+    listing = nav.window_list
+    target_row = next(i for i in range(listing.count()) if nav._resolve_window(listing.item(i)) is target)
+
+    open_menu = QMenu.exec
+    def choose_target(menu, pos):
+        action = menu.actions()[target_row]
+        def click_row():
+            QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
+            menu.close()
+        QTimer.singleShot(60, click_row)
+        return open_menu(menu, pos)
+
+    with patch.object(QMenu, 'exec', choose_target):
+        QTest.mouseClick(nav.window_menu_button, Qt.MouseButton.LeftButton)
+    app.processEvents()
+    assert not nav.navigator_body.isVisible()
+    assert_keyboard_reaches(target.terminal)
 
 
 def test_rapid_switch_ignores_outdated_focus_callback(windows):
@@ -200,7 +233,7 @@ def test_shortcut_preserves_open_explorer_and_plain_escape(windows, enabled):
         press_nav_key(w.terminal)
         assert w.nav_panel.window_list.isVisible() == expected
         assert w.nav_panel.fold_button.isChecked() != expected
-        assert w.nav_panel.title_label.isVisible()
+        assert w.nav_panel.fold_button.isVisible()
         assert w.window_nav_checkbox.isChecked()
         assert w.explorer_panel_container.isVisible()
         assert other.nav_panel.fold_button.isChecked()

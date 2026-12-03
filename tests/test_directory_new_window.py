@@ -299,8 +299,11 @@ class DirectoryNewWindowTest(unittest.TestCase):
                                      t("palette.placeholder"))
                     self.assertIn(t("toolbar.start"),
                                   [command.title for command in window.command_palette._commands])
-                    self.assertEqual(window.nav_panel.title_label.text(),
-                                     t("window.navigator_list_title"))
+                    fold = window.nav_panel.fold_button
+                    self.assertEqual(fold.accessibleName(), t(
+                        "window.show_window_list" if fold.isChecked() else "window.hide_window_list"))
+                    self.assertEqual(window.nav_panel.window_menu_button.accessibleName(),
+                                     t("window.switch_window"))
                     self.assertEqual(window.nav_panel.search_input.placeholderText(),
                                      t("window.search_placeholder"))
                 self.assertEqual(floating_nav.windowTitle(), t("window.navigator_title"))

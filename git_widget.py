@@ -104,12 +104,20 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
                        QPointF(ex + (tx * ca - ty * sa) * bl,
                                ey + (tx * sa + ty * ca) * bl))
 
-    elif kind == 'caret_down':
-        # 向下的箭头（下拉指示），简洁清晰
+    elif kind in ('caret_down', 'caret_right'):
+        if kind == 'caret_right':
+            p.translate(cx, cy)
+            p.rotate(-90)
+            p.translate(-cx, -cy)
         w = s * 0.22
         h = s * 0.12
         p.drawLine(QPointF(cx - w, cy - h), QPointF(cx, cy + h))
         p.drawLine(QPointF(cx, cy + h), QPointF(cx + w, cy - h))
+
+    elif kind == 'windows':
+        # Exposed edges of the rear window, with a complete window in front.
+        p.drawPolyline(QPointF(s * .12, s * .62), QPointF(s * .12, s * .18), QPointF(s * .66, s * .18))
+        p.drawRoundedRect(QRectF(s * .32, s * .36, s * .54, s * .45), s * .05, s * .05)
 
     elif kind == 'list':
         # 三条横线：列表 / 返回主机列表

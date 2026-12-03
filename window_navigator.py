@@ -18,7 +18,7 @@ from PyQt6.QtGui import QBrush, QColor, QCursor, QIcon, QPainter, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
-    QStyleOptionViewItem, QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget,
+    QStyleOptionViewItem, QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
 import app_config
@@ -427,24 +427,32 @@ class WindowNavigatorPanel(QWidget):
         layout.setSpacing(6)
 
         # 标题
-        self.title_label = QLabel(t("window.navigator_list_title"))
         # 标题行右侧：整组搬家把手——抓住它一次拖动列表里的全部窗口（换显示器用）
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
         if self._embedded:
-            self.fold_button = QPushButton()
+            self._header_row = title_row
+            title_row.setSpacing(4)
+            self.fold_button = QToolButton()
+            self.fold_button.setObjectName("navigatorDisclosure")
             self.fold_button.setCheckable(True)
-            self.fold_button.setFixedWidth(26)
+            self.fold_button.setMinimumWidth(1)
             title_row.addWidget(self.fold_button)
-        title_row.addWidget(self.title_label)
-        if self._embedded:
-            self.window_menu_button = QPushButton('▾')
-            self.window_menu_button.setFixedWidth(26)
-            self.window_menu_button.setToolTip(t("window.navigator_list_title"))
+            title_row.addStretch()
+            self.window_menu_button = QToolButton()
+            self.window_menu_button.setObjectName("navigatorSwitcher")
+            self.window_menu_button.setMinimumWidth(1)
             self.window_menu_button.clicked.connect(self._show_folded_windows)
             title_row.addWidget(self.window_menu_button)
-        title_row.addStretch()
-        self.title_label.setMinimumWidth(1)
+            self._header_buttons = (self.fold_button, self.window_menu_button)
+            for button in self._header_buttons:
+                button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                button.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.title_label = QLabel(t("window.navigator_list_title"))
+            self.title_label.setMinimumWidth(1)
+            title_row.addWidget(self.title_label)
+            title_row.addStretch()
         self.group_move_grip = GroupMoveGrip(self._group_move_windows)
         self.group_move_grip.setToolTip(t("window.group_move_tooltip"))
         self.group_move_grip.moved.connect(self._force_refresh)
@@ -583,8 +591,56 @@ class WindowNavigatorPanel(QWidget):
     def _display_fold(self, folded):
         self.navigator_body.setVisible(not folded)
         self.window_menu_button.setVisible(folded)
-        self.fold_button.setText('▸' if folded else '▾')
-        self.fold_button.setToolTip(t('window.fold_list'))
+        self._refresh_header_actions()
+
+    def _refresh_header_actions(self):
+        folded = self.fold_button.isChecked()
+        verb = "show" if folded else "hide"
+        full = (t(f"window.{verb}_window_list"), t("window.switch_window"))
+        short = (t(f"window.{verb}_list_short"), t("window.switch_short"))
+        style = Qt.ToolButtonStyle
+        self._header_variants = (
+            (full, style.ToolButtonTextBesideIcon),
+            ((short[0], full[1]), style.ToolButtonTextBesideIcon),
+            ((short[0], full[1]), style.ToolButtonTextOnly),
+            (short, style.ToolButtonTextOnly), (short, style.ToolButtonIconOnly),
+        )
+        icons = ("caret_right" if folded else "caret_down", "windows")
+        icon_px = self._sf(16)
+        for button, name, kind in zip(self._header_buttons, full, icons):
+            button.setToolTip(name)
+            button.setAccessibleName(name)
+            button.setIcon(_make_git_tool_icon(kind, self._theme['text'], icon_px))
+            button.setIconSize(QSize(icon_px, icon_px))
+        # Measure translated labels at the current GUI font size once per change.
+        self._header_widths = []
+        for labels, button_style in self._header_variants[:-1]:
+            width = 0
+            for button, label in zip(self._header_buttons, labels):
+                button.setToolButtonStyle(button_style)
+                button.setText(label)
+                button.ensurePolished()
+                if button is self.fold_button or folded:
+                    width += button.sizeHint().width()
+            self._header_widths.append(width)
+        self._header_mode = None
+        self._fit_header_actions()
+
+    def _fit_header_actions(self):
+        if not hasattr(self, '_header_widths'):
+            return
+        margins = self.layout().contentsMargins()
+        available = (self.width() - margins.left() - margins.right() - self.group_move_grip.width()
+                     - self._header_row.spacing() * (3 if self.fold_button.isChecked() else 2))
+        mode = next((i for i, width in enumerate(self._header_widths) if width <= available),
+                    len(self._header_widths))
+        if mode == self._header_mode:
+            return
+        self._header_mode = mode
+        labels, button_style = self._header_variants[mode]
+        for button, label in zip(self._header_buttons, labels):
+            button.setText(label)
+            button.setToolButtonStyle(button_style)
 
     def _toggle_fold(self, folded):
         self._display_fold(folded)
@@ -595,10 +651,10 @@ class WindowNavigatorPanel(QWidget):
         """更新导航文字，保留窗口列表、搜索和勾选状态。"""
         if not self._embedded:
             self.setWindowTitle(t("window.navigator_title"))
-        self.title_label.setText(t("window.navigator_list_title"))
         if self._embedded:
-            self.fold_button.setToolTip(t("window.fold_list"))
-            self.window_menu_button.setToolTip(t("window.navigator_list_title"))
+            self._refresh_header_actions()
+        else:
+            self.title_label.setText(t("window.navigator_list_title"))
         self.group_move_grip.setToolTip(t("window.group_move_tooltip"))
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
@@ -642,6 +698,7 @@ class WindowNavigatorPanel(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._fit_header_actions()
         self._fit_option_labels()
 
     def _group_move_windows(self):
@@ -1081,10 +1138,32 @@ class WindowNavigatorPanel(QWidget):
                 background-color: {th['accent']};
                 color: #ffffff;
             }}
+            QToolButton#navigatorDisclosure, QToolButton#navigatorSwitcher {{
+                background: transparent;
+                border: 1px solid transparent;
+                border-radius: 5px;
+                padding: 3px 2px;
+                color: {th['text']};
+                font-size: {self._sf(12)}px;
+            }}
+            QToolButton#navigatorDisclosure {{ font-weight: bold; }}
+            QToolButton#navigatorSwitcher {{
+                background: {th['bg_medium']};
+                border-color: {th['border']};
+            }}
+            QToolButton#navigatorDisclosure:hover, QToolButton#navigatorSwitcher:hover {{
+                background: {th['bg_hover']};
+            }}
+            QToolButton#navigatorDisclosure:focus, QToolButton#navigatorSwitcher:focus {{
+                border-color: {th['accent']};
+            }}
         """)
 
-        self.title_label.setStyleSheet(
-            f"color: {th['accent']}; font-weight: bold; font-size: {self._sf(13)}px;")
+        if self._embedded:
+            self._refresh_header_actions()
+        else:
+            self.title_label.setStyleSheet(
+                f"color: {th['accent']}; font-weight: bold; font-size: {self._sf(13)}px;")
         self.group_move_grip.set_colors(th['text_dim'], th['accent'])
         self.window_list.indicator_color = QColor(th['accent'])
         self.window_list.output_color = QColor('#486581' if th.get('is_light_theme') else '#a6b9d2')

@@ -76,6 +76,39 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             panel.fold_button.click()
             self.assertTrue(panel.window_list.isVisible())
 
+    def test_folded_header_labels_fit_the_sidebar(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from i18n import get_language, set_language, SUPPORTED_LANGUAGES, t
+        from window_navigator import WindowNavigatorPanel
+
+        self.addCleanup(set_language, get_language())
+        panel = WindowNavigatorPanel(embedded=True)
+        self.addCleanup(panel.deleteLater)
+        with patch('app_config.update_config'):
+            panel.fold_button.setChecked(True)
+        panel.show()
+        for language in SUPPORTED_LANGUAGES:
+            set_language(language)
+            panel.apply_language()
+            for width, scale in ((296, 14 / 12), (200, 2), (640, 1)):
+                with self.subTest(language=language, width=width, scale=scale):
+                    panel.apply_gui_font_scale(scale)
+                    panel.setFixedWidth(width)
+                    self.app.processEvents()
+                    for button, key in ((panel.fold_button, "window.show_window_list"),
+                                        (panel.window_menu_button, "window.switch_window")):
+                        self.assertEqual(button.accessibleName(), t(key))
+                        self.assertEqual(button.toolTip(), t(key))
+                        self.assertEqual(button.visibleRegion().boundingRect(), button.rect())
+                        self.assertGreaterEqual(button.width(), button.sizeHint().width())
+                        if width >= 296:
+                            self.assertNotEqual(button.toolButtonStyle(), Qt.ToolButtonStyle.ToolButtonIconOnly)
+                        if width == 640:
+                            self.assertEqual(button.text(), t(key))
+                    self.assertLess(panel.fold_button.geometry().right(), panel.window_menu_button.x())
+                    self.assertLess(panel.window_menu_button.geometry().right(), panel.group_move_grip.x())
+
     def test_navigator_options_stay_on_one_row_across_sidebar_sizes(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest
