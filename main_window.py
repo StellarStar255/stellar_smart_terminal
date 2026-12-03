@@ -1843,6 +1843,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self.addAction(action)
             self.shortcut_actions[action_id] = action
 
+        QApplication.instance().focusChanged.connect(self._sync_browser_zoom_shortcuts)
         self._folder_shortcut_action = QAction(self)
         self._folder_shortcut_action.setAutoRepeat(False)
         self._folder_shortcut_action.setVisible(False)
@@ -1866,6 +1867,31 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         debug_action.setShortcut("Ctrl+Shift+D")
         debug_action.triggered.connect(self._debug_special_chars)
         self.addAction(debug_action)
+
+    def _sync_browser_zoom_shortcuts(self, old, current):
+        """The shifted plus key normally splits. In a file browser it enlarges the list."""
+        if isinstance(current, QMenu):
+            return
+        zoom = self.shortcut_actions['zoom_in']
+        split = self.shortcut_actions['split_h']
+        zoom_key = self._effective_shortcut('zoom_in', 'Ctrl+=')
+        split_key = self._effective_shortcut('split_h', 'Ctrl+Shift++')
+        zoom_keys = [QKeySequence(zoom_key)] if zoom_key else []
+        if self._file_browser_has_focus(current) and zoom_key == 'Ctrl+=':
+            # Qt can report the same physical plus as shifted or unshifted.
+            # Leave both spellings alone if the user assigned that key elsewhere.
+            plus_keys = ('Ctrl++', 'Ctrl+Shift++')
+            reserved = any(seq in (*plus_keys, 'Ctrl+Shift+=')
+                           for action_id, seq in (self._custom_shortcuts or {}).items()
+                           if action_id != 'zoom_in')
+            if not reserved:
+                if split_key == 'Ctrl+Shift++':
+                    split_key = ''
+                zoom_keys.extend(QKeySequence(key) for key in plus_keys)
+        if split.shortcut() != QKeySequence(split_key):
+            split.setShortcut(QKeySequence(split_key))
+        if zoom.shortcuts() != zoom_keys:
+            zoom.setShortcuts(zoom_keys)
 
     def _focused_file_tree(self, widget):
         from explorer_common import NewFolderShortcutMixin
@@ -2015,6 +2041,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 action.setShortcut(QKeySequence(seq) if seq else QKeySequence())
         self._custom_shortcuts = overrides
         self._on_folder_shortcut_focus_changed(None, QApplication.focusWidget())
+        self._sync_browser_zoom_shortcuts(None, QApplication.focusWidget())
         self._shortcuts_modified = True
         self._save_config()
         self.statusbar.showMessage(t("shortcuts.saved"), 3000)
@@ -2248,11 +2275,39 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _content_point_size(self):
         return max(8, min(32, 12 + self._global_zoom_delta))
 
+    def _file_browser_has_focus(self, widget):
+        if widget is None or widget.window() is not self:
+            return False
+        return any(panel is not None and (widget is panel or panel.isAncestorOf(widget))
+                   for panel in (getattr(self, 'explorer_panel', None),
+                                 getattr(self, 'remote_panel', None)))
+
+    def _apply_file_browser_font(self, panel):
+        from explorer_common import style_file_list
+        for view in panel.file_lists:
+            style_file_list(view, font_size=self._file_browser_font_size)
+
+    def _change_focused_zoom(self, step):
+        if not self._file_browser_has_focus(self.focusWidget()):
+            self._change_content_zoom(step)
+            return
+        size = max(8, min(36, self._file_browser_font_size + step))
+        if size == self._file_browser_font_size:
+            return
+        for window in QApplication.topLevelWidgets():
+            if isinstance(window, MainWindow):
+                window._file_browser_font_size = size
+                for panel in (getattr(window, 'explorer_panel', None), getattr(window, 'remote_panel', None)):
+                    if panel is not None:
+                        window._apply_file_browser_font(panel)
+        if not app_config.update_config({'file_browser_font_size': size}, description='file-browser-font'):
+            self.statusbar.showMessage(t('status.config_save_failed'), 5000)
+
     def _global_zoom_in(self):
-        self._change_content_zoom(1)
+        self._change_focused_zoom(1)
 
     def _global_zoom_out(self):
-        self._change_content_zoom(-1)
+        self._change_focused_zoom(-1)
 
     def _change_content_zoom(self, step):
         # 从实际显示字号起步，旧版本保存的越界偏移也能一键反向缩放。
@@ -2284,8 +2339,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _apply_global_zoom(self):
         """应用字体设置：缩放偏移（Cmd+±）只动内容区（终端/编辑器），
-        界面（工具栏/标签/按钮/文件树/Git 面板）字体只由 GUI Font 下拉框控制——
-        二者解耦，互不影响（用户明确要求分开）。"""
+        界面（工具栏/标签/按钮/Git 面板）字体只由 GUI Font 下拉框控制——
+        文件浏览列表使用独立的跨窗口字号。"""
         target_size = self._content_point_size
         # 1. 所有终端 (默认12pt, 范围8-32) — 始终跟随全局缩放。
         #    apply_font_size：字号立即生效，O(历史) 的网格 reflow 走 150ms
@@ -2359,6 +2414,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         nav = getattr(self, 'nav_panel', None)
         root = self if root is None else root
         for widget in (root, *root.findChildren(QWidget)):
+            if hasattr(widget, '_file_list_font_size'):
+                continue  # Explorer and Remote lists own their font independently.
             if nav is not None and (widget is nav or nav.isAncestorOf(widget)):
                 continue
             wid = id(widget)

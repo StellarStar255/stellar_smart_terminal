@@ -19,6 +19,7 @@ PORTABLE_KEYS = (
     'icon_tint',
     'language',
     'gui_font_size',
+    'file_browser_font_size',
     'global_zoom_delta',
     'window_opacity',
     # 键位与工具栏布局
@@ -127,6 +128,8 @@ def validate_settings(settings):
         elif key == 'language':
             _require(isinstance(value, str) and value in SUPPORTED_LANGUAGES,
                      key, 'zh, en or fr')
+        elif key == 'file_browser_font_size':
+            _require(_number(value, 8, 36, integer=True), key, 'integer in [8, 36]')
         elif key == 'gui_font_size':
             _require(type(value) is int and (value == 0 or 8 <= value <= 32),
                      key, '0 (auto) or integer in [8, 32]')

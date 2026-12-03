@@ -2227,6 +2227,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         # 搜索结果列表（扁平展示命中项；默认隐藏，搜索时替换 _tree）
         self._search_results = explorer_common.ExplorerSearchResults()
+        self.file_lists = (self._hosts_list, self._tree, self._search_results)
         self._search_results.folder_requested.connect(self._new_folder_from_result)
         self._search_results.setUniformItemSizes(True)
         self._search_results.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -2335,8 +2336,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 selection-color: white;
             }}
         """
-        self._hosts_list.setStyleSheet(list_tree_css)
-        self._tree.setStyleSheet(list_tree_css)
+        explorer_common.style_file_list(self._hosts_list, theme_css=list_tree_css)
+        explorer_common.style_file_list(self._tree, theme_css=list_tree_css)
         self._path_edit.setStyleSheet(f"""
             QLineEdit {{
                 background-color: {bg_medium}; color: {text};
@@ -2355,7 +2356,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QLineEdit:focus {{ border: 1px solid {accent}; }}
         """)
 
-        self._search_results.setStyleSheet(f"""
+        explorer_common.style_file_list(self._search_results, theme_css=f"""
             QListWidget {{
                 background-color: {bg_dark}; color: {text};
                 border: none; outline: none;

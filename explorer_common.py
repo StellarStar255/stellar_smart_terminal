@@ -26,6 +26,20 @@ import app_config
 logger = get_logger(__name__)
 
 
+def style_file_list(view, *, theme_css=None, font_size=None):
+    """Update just this list when its theme or shared browser font changes."""
+    if theme_css is not None:
+        view._file_list_theme_css = theme_css
+    if font_size is not None:
+        view._file_list_font_size = font_size
+    size = getattr(view, '_file_list_font_size', None)
+    css = view._file_list_theme_css
+    if size is not None:
+        css += f"\nQAbstractItemView {{ font-size: {size}px; }}"
+    if css != view.styleSheet():
+        view.setStyleSheet(css)
+
+
 class NewFolderShortcutMixin:
     """Give the focused file tree priority over the window's New Window action."""
 

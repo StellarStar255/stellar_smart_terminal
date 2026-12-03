@@ -72,33 +72,94 @@ def test_gui_change_keeps_app_style_and_content_untouched(windows):
     unrelated.deleteLater()
 
 
-def test_file_lists_follow_gui_font_across_content_zoom(windows):
-    app, (win, _) = windows
+def file_lists(win):
+    local = win._ensure_explorer_panel()
     remote = win._ensure_remote_panel()
-    explorer = win._ensure_explorer_panel()
-    local_lists = (explorer.tree_view, explorer.search_results)
-    buttons = (win.explorer_toggle_btn, win.git_toggle_btn, win.remote_toggle_btn)
-    trees = (*local_lists, remote._tree, remote._hosts_list)
-    for tree in trees:
-        tree.ensurePolished()
-    baseline = [tree.font() for tree in trees]
-    for size, theme in ((11, '午夜黑'), (16, '石墨灰'), (32, '浅色'), (11, '浅色'), (0, '石墨灰')):
-        select(win, size)
+    return (local.tree_view, local.search_results, remote._hosts_list, remote._tree, remote._search_results)
+
+
+def test_file_lists_keep_their_size_across_gui_font_theme_and_content_zoom(windows):
+    app, (win, _) = windows
+    lists = file_lists(win)
+    size = win._file_browser_font_size
+    for gui_size, theme in ((11, '午夜黑'), (16, '石墨灰'), (32, '浅色'), (0, '石墨灰')):
+        select(win, gui_size)
         win.theme_combo.setCurrentIndex(win.theme_combo.findData(theme))
-        with patch.object(win, '_apply_gui_font', wraps=win._apply_gui_font) as gui:
-            win._global_zoom_in()
+        win._change_content_zoom(1)
+        app.processEvents()
+        for listing in lists:
+            listing.ensurePolished()
+            assert listing.font().pixelSize() == size
+            assert listing.palette().color(QPalette.ColorRole.Text) == lists[2].palette().color(QPalette.ColorRole.Text)
+
+
+@pytest.mark.parametrize('dock_mode', ['embed', 'float'])
+def test_clicked_browser_zoom_is_shared_and_persistent(windows, tmp_path, dock_mode):
+    import app_config
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    app, (win, other) = windows
+    with patch.object(MainWindow, '_navigator_dock_mode', dock_mode):
+        (tmp_path / 'sample.sh').write_text('echo hello\n')
+        if not win.explorer_panel_visible:
+            win._toggle_explorer_panel()
+        local = win.explorer_panel
+        local.set_root_path(str(tmp_path))
+        local.single_preview = True
+        QTest.qWait(350)
+        win.raise_()
+        win.activateWindow()
+        QApplication.setActiveWindow(win)
+        assert QTest.qWaitForWindowActive(win)
+        index = local._proxy.mapFromSource(local.model.index(str(tmp_path / 'sample.sh')))
+        tree = local.tree_view
+        tree.scrollTo(index)
+        app.processEvents()
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualRect(index).center())
+        assert app.focusWidget() is tree
+        assert win._editor_has_any_file()
+        assert not hasattr(other, 'remote_panel')
+        initial = win._file_browser_font_size
+        terminal_size = win.terminal.term_font.pointSize()
+        button_size = win.explorer_toggle_btn.font().pixelSize()
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        QTest.keyClick(tree, Qt.Key.Key_Minus, ctrl)
+        app.processEvents()
+        assert app_config.read_config()['file_browser_font_size'] == initial - 1
+        for listing in (*file_lists(other), *file_lists(win)):
+            listing.ensurePolished()
+            assert listing.font().pixelSize() == initial - 1
+        assert win.terminal.term_font.pointSize() == terminal_size
+        assert win.editor_area.active_pane.editor.font().pointSize() == terminal_size
+        assert win.explorer_toggle_btn.font().pixelSize() == button_size
+
+        other._toggle_remote_panel(focus_view=True)
+        other.raise_()
+        other.activateWindow()
+        QApplication.setActiveWindow(other)
+        assert QTest.qWaitForWindowActive(other)
+        hosts = other.remote_panel._hosts_list
+        hosts.setFocus()
+        for key, mods, expected in ((Qt.Key.Key_Equal, ctrl, initial),
+                                    (Qt.Key.Key_Plus, ctrl | Qt.KeyboardModifier.ShiftModifier, initial + 1)):
+            QTest.keyClick(hosts, key, mods)
             app.processEvents()
-            gui.assert_not_called()
-        assert len({widget.font().pixelSize() for widget in (*local_lists, *buttons)}) == 1
-        if size:
-            assert remote._tree.font().pixelSize() == remote._hosts_list.font().pixelSize() == size
-        for tree in trees:
-            assert tree.font().weight() == remote._hosts_list.font().weight()
-            assert tree.palette().color(QPalette.ColorRole.Text) == remote._hosts_list.palette().color(QPalette.ColorRole.Text)
-    select(win, 0)
-    win._global_zoom_out()
-    app.processEvents()
-    assert [tree.font() for tree in trees] == baseline
+            assert hosts.font().pixelSize() == tree.font().pixelSize() == expected
+        assert len(other.tab_terminals[0]) == 1
+        other.terminal.setFocus()
+        QTest.keyClick(other.terminal, Qt.Key.Key_Minus, ctrl)
+        app.processEvents()
+        assert hosts.font().pixelSize() == initial + 1
+        fresh = MainWindow()
+        try:
+            assert fresh._file_browser_font_size == initial + 1
+            assert fresh._ensure_explorer_panel().tree_view.font().pixelSize() == initial + 1
+        finally:
+            fresh._force_closing = True
+            fresh.close()
+            fresh.deleteLater()
+
 
 
 def test_embed_sync_and_auto_restore_without_compounding(windows):

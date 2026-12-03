@@ -40,6 +40,7 @@ class ConfigMixin:
         self._presets_modified = False  # 预设是否在本窗口中被修改（防止多窗口覆盖）
         self._llm_configs_modified = False  # LLM API 配置是否在本窗口中被修改
         self._shortcuts_modified = False  # 快捷键覆盖是否在本窗口中被修改
+        self._file_browser_font_size = 13
         self.last_preset_index = 0  # 默认选中第一个
         self.image_prefix_enabled = False  # 图片路径是否加@前缀
         self.image_save_local = True  # 图片是否保存到工作目录（默认开启，方便Gemini访问）
@@ -138,6 +139,9 @@ class ConfigMixin:
                 self._global_zoom_delta = config.get('global_zoom_delta', 0)
                 # 加载 GUI 字体大小
                 self._gui_font_size = config.get('gui_font_size', 0)
+                # Preserve the previous Explorer size when upgrading an existing setup.
+                self._file_browser_font_size = config.get(
+                    'file_browser_font_size', round(13 * (self._gui_font_size or 12) / 12))
                 # 加载固定第二排工具栏设置
                 self._pin_toolbar_row2 = config.get('pin_toolbar_row2', True)
                 # 加载窗口透明度
@@ -407,6 +411,8 @@ class ConfigMixin:
         git_proxies）原样保留下来。
         """
         if True:  # 与旧 try 块保持同缩进层级，减小 diff
+            # Only the browser zoom action overwrites an existing shared preference.
+            existing_config.setdefault('file_browser_font_size', self._file_browser_font_size)
             # 获取当前选中的预设索引
             current_index = self.preset_combo.currentIndex() if hasattr(self, 'preset_combo') else 0
             image_prefix = self.image_prefix_checkbox.isChecked() if hasattr(self, 'image_prefix_checkbox') else False

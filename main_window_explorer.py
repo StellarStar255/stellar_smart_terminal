@@ -251,6 +251,7 @@ class ExplorerPanelMixin:
         current_theme = self.THEMES.get(self.current_theme, self.THEMES["午夜黑"])
         panel = ExplorerPanel(theme=current_theme)
         self.explorer_panel = panel
+        self._apply_file_browser_font(panel)
         self.explorer_splitter.insertWidget(0, panel)
         if not (hasattr(self, 'editor_area') and self.editor_area.isVisible()):
             self.explorer_splitter.setSizes([400, 0])

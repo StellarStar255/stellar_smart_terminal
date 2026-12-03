@@ -359,8 +359,6 @@ class ThemeMixin:
                 border: none;
                 padding: 8px 15px;
                 border-radius: 4px;
-            }}
-            QToolBar QPushButton, QTreeView#explorerFileTree, QListWidget#explorerSearchResults {{
                 font-size: 13px;
             }}
             QToolBar QPushButton:hover {{

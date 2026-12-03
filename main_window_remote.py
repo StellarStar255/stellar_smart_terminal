@@ -154,6 +154,7 @@ class RemotePanelMixin:
         current_theme = self.THEMES.get(self.current_theme, self.THEMES["午夜黑"])
         panel = RemoteExplorerPanel(theme=current_theme)
         self.remote_panel = panel
+        self._apply_file_browser_font(panel)
         self.remote_splitter.insertWidget(0, panel)
         if not (hasattr(self, 'editor_area') and self.editor_area.isVisible()):
             self.remote_splitter.setSizes([400, 0])

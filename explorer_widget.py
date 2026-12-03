@@ -1113,6 +1113,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 树形视图（自定义子类，支持把 file:// URL 拖入并复制）
         self.tree_view = _LocalDropTreeView(self)
         self.tree_view.setObjectName("explorerFileTree")
+        self.file_lists = (self.tree_view, self.search_results)
         self.tree_view.setUniformRowHeights(True)
         self.tree_view.setModel(self._proxy)
         self.tree_view.setRootIndex(self._proxy.mapFromSource(self.model.index(self._current_path)))
@@ -1239,7 +1240,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             }}
         """)
 
-        self.tree_view.setStyleSheet(f"""
+        explorer_common.style_file_list(self.tree_view, theme_css=f"""
             QTreeView {{
                 padding-left: 15px;
                 background-color: {bg_dark};
@@ -1336,7 +1337,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         """)
 
         # 搜索结果列表
-        self.search_results.setStyleSheet(f"""
+        explorer_common.style_file_list(self.search_results, theme_css=f"""
             QListWidget {{
                 background-color: {bg_dark};
                 color: {text};

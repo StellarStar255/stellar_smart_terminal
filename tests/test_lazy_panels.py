@@ -94,17 +94,17 @@ class TestLazyPanels(unittest.TestCase):
         win._toggle_explorer_panel()
         self.assertIs(win.explorer_panel, panel)
 
-    def test_explorer_panel_inherits_current_gui_font(self):
-        """首次展开文件树时也要继承当前 GUI Font。"""
+    def test_explorer_panel_restores_file_browser_font(self):
+        """首次展开文件树时使用独立保存的字号。"""
         import app_config
-        app_config.update_config({'gui_font_size': 16, 'global_zoom_delta': 6},
+        app_config.update_config({'gui_font_size': 16, 'file_browser_font_size': 19, 'global_zoom_delta': 6},
                                  description='test-restored-fonts')
         win = self._new_window()
         self.assertEqual(win.gui_font_spin.currentData(), 16)
         self.assertEqual(win.terminal.term_font.pointSize(), 18)
         win._toggle_explorer_panel()
         tree = win.explorer_panel.tree_view
-        self.assertEqual(tree.font().pixelSize(), win.explorer_toggle_btn.font().pixelSize())
+        self.assertEqual(tree.font().pixelSize(), 19)
 
     def test_toggle_git_builds_panel_and_sets_repo(self):
         win = self._new_window()
