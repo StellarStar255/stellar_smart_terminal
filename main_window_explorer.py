@@ -366,10 +366,6 @@ class ExplorerPanelMixin:
         self.explorer_panel_visible = not self.explorer_panel_visible
         self.explorer_toggle_btn.setChecked(self.explorer_panel_visible)
 
-        # 暂停所有相关容器的绘制，避免中间态闪烁
-        self.main_splitter.setUpdatesEnabled(False)
-        self.left_panel_container.setUpdatesEnabled(False)
-
         if self.explorer_panel_visible:
             # 隐藏 Git 面板
             self.git_panel_visible = False
@@ -427,8 +423,5 @@ class ExplorerPanelMixin:
 
         # 内嵌导航条只与文件面板同时出现：随每次开关同步
         self._sync_embedded_nav()
-        # 先恢复绘制让 UI 立即呈现，终端 resize 延迟到下一事件循环
-        self.left_panel_container.setUpdatesEnabled(True)
-        self.main_splitter.setUpdatesEnabled(True)
         self._reconcile_spring_after_layout_change()
         QTimer.singleShot(0, self._flush_terminal_resizes)

@@ -236,8 +236,6 @@ class GitPanelMixin:
         self.git_panel_visible = not self.git_panel_visible
         self.git_toggle_btn.setChecked(self.git_panel_visible)
 
-        self.main_splitter.setUpdatesEnabled(False)
-
         if self.git_panel_visible:
             # 有打开的文件时不收起编辑器——切左侧面板不该牵连中间编辑区，
             # 大面积布局跳变会打断视觉注意力（与 Remote 面板的恢复逻辑对齐）：
@@ -282,6 +280,5 @@ class GitPanelMixin:
 
         self._sync_embedded_nav()
         self._update_splitter_sizes()
-        self.main_splitter.setUpdatesEnabled(True)
         self._reconcile_spring_after_layout_change()
         QTimer.singleShot(0, self._flush_terminal_resizes)

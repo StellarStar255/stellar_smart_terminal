@@ -176,8 +176,8 @@ class TestFileListLayout(_Base):
                 option.initFrom(tree)
                 tree.itemDelegate().initStyleOption(option, row)
                 height = tree.visualRect(row).height()
-                self.assertGreaterEqual(height, option.fontMetrics.height())
-                self.assertLessEqual(height, option.fontMetrics.height() + 8)
+                self.assertGreaterEqual(height, option.fontMetrics.height() + 8)
+                self.assertLessEqual(height, option.fontMetrics.height() + 14)
 
 
 class TestIndentGuides(_Base):

@@ -84,7 +84,8 @@ def test_file_lists_follow_gui_font_across_content_zoom(windows):
             win._global_zoom_in()
             app.processEvents()
             gui.assert_not_called()
-        assert [tree.font().pixelSize() for tree in trees] == [size, size]
+        assert trees[0].font().pixelSize() == win.explorer_toggle_btn.font().pixelSize()
+        assert trees[1].font().pixelSize() == size
     select(win, 0)
     win._global_zoom_out()
     app.processEvents()

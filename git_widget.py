@@ -2746,6 +2746,10 @@ class GitPanel(QWidget):
         self._refresh_pending = False   # 进行中又被请求 → 跑完后补一次（合并）
         self._status_refresh_running = False  # 后台轻量状态刷新是否进行中
         self._log_page_running = False  # graph 翻页加载是否进行中
+        # A full repository refresh in the same sidebar switch includes status.
+        self._show_status_timer = QTimer(self)
+        self._show_status_timer.setSingleShot(True)
+        self._show_status_timer.timeout.connect(self._refresh_status)
         self._status_stale = False      # 隐藏期间跳过了刷新 → 重新可见时补一次
         self._last_error_message = None  # 上次弹过的错误文案，去重连珠弹窗（如目录被删后每次轮询都报同一错）
 
@@ -3096,6 +3100,7 @@ class GitPanel(QWidget):
         """
         if self._background or self._shutting_down or self._git_manager._repo_path is None:
             return
+        self._show_status_timer.stop()
         if self._refresh_running:
             self._refresh_pending = True
             return
@@ -3183,12 +3188,13 @@ class GitPanel(QWidget):
         # 万一漏掉某次变动，复显时也能立刻对齐到最新状态。
         self._git_manager.resume_polling()
         self._status_stale = False
-        self._refresh_status()
+        self._show_status_timer.start(0)
 
     def hideEvent(self, event):
         super().hideEvent(event)
         # 面板不可见：停掉 5 秒备份轮询，省掉空转（隐藏期间 _refresh_status 本就早退，
         # 不会 spawn git；文件监视器仍在，复显时 showEvent 补刷）。
+        self._show_status_timer.stop()
         self._git_manager.pause_polling()
 
     def _update_merge_banner(self, unstaged: list, merging: bool = None):

@@ -283,6 +283,34 @@ def test_shortcut_preserves_open_explorer_and_plain_escape(windows, enabled):
     assert w.nav_panel.window_list.isVisible()
 
 
+def test_switching_file_panels_keeps_navigator_rows_and_side_by_side_editor(windows, tmp_path):
+    app, (w, _) = windows
+    MainWindow._set_navigator_dock_mode('embed')
+    MainWindow._set_embed_enabled_all(True)
+    if not w.explorer_panel_visible:
+        w._toggle_explorer_panel()
+    w.nav_panel.fold_button.setChecked(False)
+    path = tmp_path / 'sample.txt'
+    path.write_text('sample')
+    w._window_cwd = str(tmp_path)
+    w._explorer_split_horizontal = w._remote_split_horizontal = True
+    w._open_file_in_editor(str(path))
+    prepare_shortcut(w)
+    row = w.nav_panel.window_list.currentItem()
+    assert row is not None
+    with patch.object(w, '_home_editor_hidden', wraps=w._home_editor_hidden) as rehome:
+        for key, panel in ((Qt.Key.Key_2, w.git_panel_container),
+                           (Qt.Key.Key_3, w.remote_panel_container),
+                           (Qt.Key.Key_1, w.explorer_panel_container)):
+            w.terminal.setFocus()
+            QTest.keyClick(w.terminal, key, Qt.KeyboardModifier.ControlModifier)
+            app.processEvents()
+            assert panel.isVisible()
+            assert w.nav_panel.window_list.currentItem() is row
+            assert w._editor_placed_and_visible(w.main_splitter)
+        rehome.assert_not_called()
+
+
 def test_shortcut_from_floating_search_returns_to_last_terminal(windows):
     app, (w, other) = windows
     MainWindow._set_navigator_dock_mode('float')

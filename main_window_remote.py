@@ -190,8 +190,6 @@ class RemotePanelMixin:
         if hasattr(self, 'remote_toggle_btn'):
             self.remote_toggle_btn.setChecked(self.remote_panel_visible)
 
-        self.main_splitter.setUpdatesEnabled(False)
-
         if self.remote_panel_visible:
             # 隐藏 Explorer / Git
             if self.explorer_panel_visible:
@@ -204,9 +202,6 @@ class RemotePanelMixin:
                 self.git_panel_container.hide()
                 self._hide_git_diff()  # 切到 Remote 时若在看 diff，回到终端
 
-            # 先把编辑器收回默认家（避免它停在 explorer/main_splitter 里）
-            self._home_editor_hidden()
-
             self._ensure_remote_panel()
             self.remote_panel_container.show()
             self.left_panel_container.show()
@@ -214,9 +209,12 @@ class RemotePanelMixin:
             # 若之前有打开的文件，按 Side-by-Side 偏好恢复编辑器位置（与 Explorer 一致）
             if hasattr(self, 'editor_area') and self._editor_has_any_file():
                 if self._remote_split_horizontal:
-                    self._place_editor_in_main_splitter()
+                    if not self._editor_placed_and_visible(self.main_splitter):
+                        self._place_editor_in_main_splitter()
                 else:
                     self._place_editor_in_remote_splitter()
+            else:
+                self._home_editor_hidden()
         else:
             # 有打开文件（含远程文件）时编辑器不消失——在 hide 容器前判断,
             # 内嵌在 remote_splitter 里的迁到 main_splitter 继续显示
@@ -238,7 +236,6 @@ class RemotePanelMixin:
 
         self._sync_embedded_nav()
         self._update_splitter_sizes()
-        self.main_splitter.setUpdatesEnabled(True)
         self._reconcile_spring_after_layout_change()
         QTimer.singleShot(0, self._flush_terminal_resizes)
 

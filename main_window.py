@@ -5954,6 +5954,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.left_panel_layout.setAlignment(
             Qt.AlignmentFlag.AlignTop if self._nav_sidebar_preview else Qt.AlignmentFlag(0))
         self.nav_panel_visible = show
+        # WindowNavigatorPanel.showEvent refreshes on entry. Switching between
+        # visible file panels keeps the same navigator and its existing rows.
         self.nav_panel_container.setVisible(show)
         if hasattr(self, 'nav_resize_handle'):
             self.nav_resize_handle.setVisible(
@@ -5961,11 +5963,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 「联动高度」开关只在分隔条存在（导航条内嵌显示）时才有意义
         if hasattr(self, 'sidebar_sync_row'):
             self.sidebar_sync_row.setVisible(show and file_panel_open)
-        if show:
-            try:
-                self.nav_panel._force_refresh()
-            except Exception:
-                logger.debug("_sync_embedded_nav: suppressed exception", exc_info=True)
 
     @staticmethod
     def _set_embed_enabled_all(enabled: bool):
