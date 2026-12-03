@@ -437,11 +437,7 @@ from explorer_common import _CrumbLabel, _BreadcrumbBar  # noqa: F401,E402
 from git_widget import _make_git_tool_icon  # noqa: E402  —— 与远程面板同款矢量线条图标
 
 class _DotFileProxy(QSortFilterProxyModel):
-    """在 Windows 上过滤以 '.' 开头的隐藏文件/文件夹。
-
-    QDir.Filter.Hidden 只识别 Windows 隐藏属性，不识别 Unix 风格的
-    dot-prefix 约定。此代理补充了 dot-prefix 过滤。
-    """
+    """Filter hidden files and project exclusions within the displayed directory."""
 
     # 系统/工具产生的垃圾条目：跟"隐藏文件"是两回事 —— 用户开着"显示隐藏
     # 文件"是为了看 .gitignore、.env 这类真内容，不是为了看每个目录里的
@@ -492,7 +488,8 @@ class _DotFileProxy(QSortFilterProxyModel):
         if any(fnmatchcase(name, pat) for pat in self.project_filters):
             if model.filePath(idx).startswith(model.rootPath().rstrip('/') + '/'):
                 return False
-        if (self._hide_junk and self.is_junk(name)) or (self._hide_dot and name.startswith('.')):
+        hidden = self._hide_dot and (name.startswith('.') or model.fileInfo(idx).isHidden())
+        if hidden or (self._hide_junk and self.is_junk(name)):
             # Qt needs a proxy index for every ancestor of the displayed root.
             # Filtering one out sends the tree back to the top-level drive list.
             path = os.path.normcase(model.filePath(idx))
@@ -801,12 +798,10 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._apply_sort()
         self._save_sort()
 
-    def _build_filter(self) -> "QDir.Filter":
-        f = (QDir.Filter.AllDirs | QDir.Filter.Files
-             | QDir.Filter.NoDotAndDotDot)
-        if self._show_hidden:
-            f |= QDir.Filter.Hidden
-        return f
+    @staticmethod
+    def _build_filter() -> "QDir.Filter":
+        # The proxy controls hidden rows; the source must retain root ancestors.
+        return QDir.Filter.AllDirs | QDir.Filter.Files | QDir.Filter.NoDotAndDotDot | QDir.Filter.Hidden
 
     @staticmethod
     def _load_project_filters(cfg, root):
@@ -969,8 +964,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if show == self._show_hidden:
             return
         self._show_hidden = show
-        if hasattr(self, 'model'):
-            self.model.setFilter(self._build_filter())
         if hasattr(self, '_proxy'):
             self._proxy.set_hide_dot_files(not show)
         self._save_show_hidden()
@@ -1076,13 +1069,14 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # The directory worker is stopped when its parent model is destroyed.
         self.model = FilteredFileSystemModel(self)
         self.model.setRootPath("")
-        # 是否显示以点开头的隐藏文件/文件夹由 _show_hidden 决定（始终排除 . 和 ..）
+        # Keep hidden ancestors in the source model when navigating directly to them.
         self.model.setFilter(self._build_filter())
         # 允许通过模型对文件/文件夹原地重命名
         self.model.setReadOnly(False)
         self.model.fileRenamed.connect(self._on_model_file_renamed)
+        self.model.directoryLoaded.connect(self._restore_tree_root_after_load)
 
-        # 代理模型：在 Windows 上补充过滤 dot-prefix 隐藏文件/文件夹
+        # The view filters both native hidden attributes and dot-prefixed names.
         self._proxy = _DotFileProxy(self)
         self._proxy.setSourceModel(self.model)
         self._proxy.set_hide_dot_files(not self._show_hidden)
@@ -1488,6 +1482,16 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # QFileSystemModel 监听文件系统变化，会自动刷新；保底再 refresh 一次
         self.refresh()
 
+    def _restore_tree_root_after_load(self, _path):
+        # A queued listing of the parent can remove a newly created directory's
+        # temporary index before its own listing arrives. Rebind the view once
+        # the directory worker supplies its final index.
+        if self.tree_view.rootIndex().isValid() or not self.model.rootPath():
+            return
+        root = self._proxy.mapFromSource(self.model.index(self._current_path))
+        if root.isValid():
+            self.tree_view.setRootIndex(root)
+
     def set_root_path(self, path: str):
         """设置根目录（路径未变时跳过，避免重复扫描目录）"""
         if path and os.path.isdir(path):
@@ -1552,6 +1556,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.model.setReadOnly(False)
         self.model.setRootPath("")
         self.model.fileRenamed.connect(self._on_model_file_renamed)
+        self.model.directoryLoaded.connect(self._restore_tree_root_after_load)
         waiting_dirs = {os.path.normcase(os.path.normpath(current))}
         if old_value:
             # The directory workers populate the new model asynchronously.
