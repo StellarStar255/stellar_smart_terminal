@@ -44,6 +44,23 @@ _LOCK_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.6)
 MAX_DIFF_CHARS = 2_000_000
 
 
+# Git hooks and shell tools can export these for their own repository.
+# Authentication, transport settings and author identity still come from the caller.
+_REPOSITORY_ENV = frozenset({
+    'GIT_DIR', 'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_COMMON_DIR',
+    'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_QUARANTINE_PATH', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE', 'GIT_NAMESPACE',
+    'GIT_PREFIX', 'GIT_REPLACE_REF_BASE',
+})
+
+
+def _git_environment():
+    env = os.environ.copy()
+    for key in _REPOSITORY_ENV:
+        env.pop(key, None)
+    return env
+
+
 def worktree_git_dir(directory: str) -> Optional[str]:
     """Return the metadata directory for this worktree root, including gitfiles."""
     marker = os.path.join(directory, '.git')
@@ -56,7 +73,23 @@ def worktree_git_dir(directory: str) -> Optional[str]:
             marker = os.path.normpath(os.path.join(directory, os.fsdecode(target)))
         except OSError:
             return None
-    return marker if os.path.isfile(os.path.join(marker, 'HEAD')) else None
+    if not os.path.isfile(os.path.join(marker, 'HEAD')):
+        return None
+    # Linked worktrees keep HEAD locally and share objects and refs via commondir.
+    common = marker
+    commondir = os.path.join(marker, 'commondir')
+    if os.path.isfile(commondir):
+        try:
+            with open(commondir, 'rb') as stream:
+                target = stream.readline(8192).rstrip(b'\r\n')
+            if not target or b'\0' in target:
+                return None
+            common = os.path.join(marker, os.fsdecode(target))
+        except OSError:
+            return None
+    if os.path.isdir(os.path.join(common, 'objects')) and os.path.isdir(os.path.join(common, 'refs')):
+        return marker
+    return None
 
 
 def enclosing_worktree(path: str):
@@ -292,7 +325,7 @@ class GitManager(QObject):
         # when the user explicitly picked one (e.g. if its marker disappeared).
         try:
             result = subprocess.run(
-                ['git', 'rev-parse', '--show-toplevel'], cwd=repo_root,
+                ['git', 'rev-parse', '--show-toplevel'], cwd=repo_root, env=_git_environment(),
                 capture_output=True, text=True, timeout=5, encoding='utf-8',
                 errors='replace', creationflags=SUBPROCESS_FLAGS,
             )
@@ -386,7 +419,7 @@ class GitManager(QObject):
         Args:
             stdin: 传给 Popen 的 stdin（如 subprocess.PIPE，用于喂 patch 等输入）
         """
-        env = dict(os.environ)
+        env = _git_environment()
         cwd = repo_path if repo_path is not None else self._repo_path
         if cwd:
             # A removed nested .git must never redirect an operation to its parent.

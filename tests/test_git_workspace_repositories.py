@@ -416,3 +416,90 @@ def test_close_window_with_work_in_two_repositories(window, tmp_path):
     assert all(proc.poll() is not None for proc in processes)
     assert not window._pending_git_panels
     assert not window.git_panel._active_workers
+
+
+@pytest.mark.parametrize('setting', [
+    'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
+])
+def test_git_panel_uses_selected_repository_with_inherited_git_environment(app, tmp_path, monkeypatch, setting):
+    first, second = tmp_path.resolve() / 'blue', tmp_path.resolve() / 'green'
+    for root in (first, second):
+        init_repo(root)
+    (second / 'notes.txt').write_text('green revised\n')
+    inherited = {
+        'GIT_DIR': first / '.git',
+        'GIT_WORK_TREE': first,
+        'GIT_INDEX_FILE': first / '.git' / 'index',
+        'GIT_COMMON_DIR': first / '.git',
+        'GIT_OBJECT_DIRECTORY': first / '.git' / 'objects',
+    }
+    manager = GitManager()
+    try:
+        with monkeypatch.context() as context:
+            context.setenv(setting, str(inherited[setting]))
+            assert manager.set_repository(str(second), exact=True)
+            assert manager.stage_file('notes.txt')
+    finally:
+        manager._stop_watching()
+    assert git(second, 'diff', '--cached', '--name-only') == 'notes.txt'
+    assert git(second, 'show', ':notes.txt') == 'green revised'
+    assert git(first, 'status', '--porcelain') == ''
+
+
+def test_incomplete_git_directory_is_not_a_selectable_worktree(window, tmp_path):
+    workspace = tmp_path.resolve()
+    real = workspace / 'maps'
+    init_repo(real)
+    partial = workspace / 'archive'
+    metadata = partial / '.git'
+    metadata.mkdir(parents=True)
+    (metadata / 'HEAD').write_text('ref: refs/heads/main\n')
+    window.working_dir_combo.setCurrentText(str(workspace))
+    window._apply_working_dir()
+    completed = []
+    picker = window._git_picker
+    picker.scan_finished.connect(lambda *args: completed.append(True))
+    window._toggle_git_panel()
+    until(lambda: completed)
+    assert picker.findData(str(partial)) == -1
+    assert picker.active_root == str(real)
+    assert window.git_panel.git_manager._repo_path == str(real)
+
+
+def test_two_windows_stage_and_commit_in_independent_repositories_with_same_name(window, app, tmp_path):
+    from main_window import MainWindow
+    base = tmp_path.resolve()
+    left, right = base / 'left' / 'atlas', base / 'right' / 'atlas'
+    for root in (left, right):
+        init_repo(root)
+        (root / 'notes.txt').write_text(root.parent.name + ' draft\n')
+    other = MainWindow()
+    try:
+        other.show()
+        for win, root in ((window, left), (other, right)):
+            win.working_dir_combo.setCurrentText(str(base))
+            win._apply_working_dir()
+            win._open_git_repository(str(root))
+            until(lambda: win._git_picker.count() == 2)
+            win.git_panel.commit_widget.set_message(root.parent.name)
+            assert win._git_picker.currentData() == str(root)
+        window.git_panel.changes_widget.stage_all_btn.click()
+        until(lambda: git(left, 'diff', '--cached', '--name-only') == 'notes.txt')
+        assert git(right, 'diff', '--cached', '--name-only') == ''
+        assert other.git_panel.commit_widget.message_input.toPlainText() == 'right'
+        other.git_panel.changes_widget.stage_all_btn.click()
+        until(lambda: git(right, 'diff', '--cached', '--name-only') == 'notes.txt')
+        assert window._git_picker.currentData() == str(left)
+        assert window.git_panel.commit_widget.message_input.toPlainText() == 'left'
+        window.git_panel.commit_widget.commit_btn.click()
+        other.git_panel.commit_widget.commit_btn.click()
+        until(lambda: not window.git_panel._commit_running and not other.git_panel._commit_running)
+        for root in (left, right):
+            assert git(root, 'log', '-1', '--format=%s') == root.parent.name
+            assert git(root, 'show', 'HEAD:notes.txt') == root.parent.name + ' draft'
+            assert git(root, 'status', '--porcelain') == ''
+    finally:
+        other._force_closing = True
+        app.sendEvent(other, QCloseEvent())
+        other.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
