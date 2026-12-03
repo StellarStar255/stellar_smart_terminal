@@ -492,10 +492,12 @@ class _DotFileProxy(QSortFilterProxyModel):
         if any(fnmatchcase(name, pat) for pat in self.project_filters):
             if model.filePath(idx).startswith(model.rootPath().rstrip('/') + '/'):
                 return False
-        if self._hide_junk and self.is_junk(name):
-            return False
-        if self._hide_dot and name.startswith('.'):
-            return False
+        if (self._hide_junk and self.is_junk(name)) or (self._hide_dot and name.startswith('.')):
+            # Qt needs a proxy index for every ancestor of the displayed root.
+            # Filtering one out sends the tree back to the top-level drive list.
+            path = os.path.normcase(model.filePath(idx))
+            root = os.path.normcase(model.rootPath())
+            return root == path or root.startswith(path + os.sep)
         return True
 
     # --- 便捷方法：透明代理到 QFileSystemModel，自动做 index 映射 ---
@@ -1497,10 +1499,10 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             self._current_path = path
             self.project_filters = self._load_project_filters(app_config.read_config(), path)
             self._proxy.project_filters = self.project_filters
-            self._proxy.invalidateFilter()
             self._sync_up_button()
             self._sync_path_edit()
             self.model.setRootPath(path)
+            self._proxy.invalidateFilter()
             self.tree_view.setRootIndex(self._proxy.mapFromSource(self.model.index(path)))
             # 切换了根 → 重置自动刷新基线
             self._auto_refresh_fingerprints.clear()

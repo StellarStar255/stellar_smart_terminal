@@ -207,12 +207,8 @@ class RemotePanelMixin:
             self.left_panel_container.show()
 
             # 若之前有打开的文件，按 Side-by-Side 偏好恢复编辑器位置（与 Explorer 一致）
-            if hasattr(self, 'editor_area') and self._editor_has_any_file():
-                if self._remote_split_horizontal:
-                    if not self._editor_placed_and_visible(self.main_splitter):
-                        self._place_editor_in_main_splitter()
-                else:
-                    self._place_editor_in_remote_splitter()
+            if not self.editor_area.isHidden() and self._editor_has_any_file():
+                self._show_editor_in_current_layout()
             else:
                 self._home_editor_hidden()
         else:
@@ -1032,18 +1028,7 @@ class RemotePanelMixin:
         except Exception:
             logger.debug("_open_remote_file_in_editor: suppressed exception", exc_info=True)
 
-        # 按 Side-by-Side 开关放置编辑器，行为与本地 Explorer 一致：
-        # 勾选=左右分屏（编辑器进 main_splitter，紧邻 Remote 树）；
-        # 不勾=上下分屏（编辑器进 remote_splitter，落在 Remote 树下方，
-        # 中间有可拖拽的分隔条调整两者高度）。
-        # 编辑器若已显示在正确的 splitter 里，打开新文件不再重新放置，
-        # 避免扰动其它编辑窗格 / 分屏的尺寸。
-        target = self.main_splitter if self._remote_split_horizontal else self.remote_splitter
-        if not self._editor_placed_and_visible(target):
-            if self._remote_split_horizontal:
-                self._place_editor_in_main_splitter()
-            else:
-                self._place_editor_in_remote_splitter()
+        self._show_editor_in_current_layout()
 
         # 弹簧模式下打开远程文件：自动把编辑器展宽（与本地 Explorer 一致）
         if self._spring_applicable():

@@ -342,12 +342,10 @@ def test_recovery_is_loaded_before_remote_editor_reads_cache(sync_setup):
     area = EditorArea(theme={})
     class Host(RemotePanelMixin):
         editor_area = area
-        _remote_split_horizontal = False
-        remote_splitter = object()
         def _ensure_remote_panel(self):
             return SimpleNamespace(file_sync=sync)
-        def _editor_placed_and_visible(self, target):
-            return True
+        def _show_editor_in_current_layout(self):
+            pass
         def _spring_applicable(self):
             return False
     try:

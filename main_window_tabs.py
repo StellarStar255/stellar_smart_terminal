@@ -2236,6 +2236,17 @@ class TabSplitMixin:
         # 恢复 main_splitter 正常比例
         self._update_splitter_sizes()
 
+    def _show_editor_in_current_layout(self):
+        """Reveal the editor in the visible sidebar or beside the terminal."""
+        if self.explorer_panel_visible and not self._explorer_split_horizontal:
+            if not self._editor_placed_and_visible(self.explorer_splitter):
+                self._place_editor_in_explorer_splitter()
+        elif self.remote_panel_visible and not self._remote_split_horizontal:
+            if not self._editor_placed_and_visible(self.remote_splitter):
+                self._place_editor_in_remote_splitter()
+        elif not self._editor_placed_and_visible(self.main_splitter):
+            self._place_editor_in_main_splitter()
+
     def _toggle_editor_collapsed(self):
         """收起 / 展开已打开的文件区（Ctrl+E，可在「键盘快捷键」里改）。
 
@@ -2251,19 +2262,10 @@ class TabSplitMixin:
 
         if self.editor_area.isVisible():
             # 收起：隐藏并把空间还给资源管理器/终端（保留文件，不清除编辑标记）
-            self.editor_area.hide()
-            if self.explorer_splitter.indexOf(self.editor_area) < 0:
-                self.editor_area.setParent(None)
-                self.explorer_splitter.addWidget(self.editor_area)
-                self.editor_area.hide()
-            self.explorer_splitter.setSizes([400, 0])
+            self._home_editor_hidden()
             self._update_splitter_sizes()
         else:
-            # 展开：按当前分屏方向重新放置并显示
-            if self._explorer_split_horizontal:
-                self._place_editor_in_main_splitter()
-            else:
-                self._place_editor_in_explorer_splitter()
+            self._show_editor_in_current_layout()
             # 先弹宽编辑器，再移焦点。顺序很重要：_apply_spring 会先把
             # _spring_current_side 置为 'editor'，这样紧接着 setFocus 触发的
             # focusChanged → _on_focus_changed_for_spring 会因「目标侧已是 editor」

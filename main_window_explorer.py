@@ -386,13 +386,9 @@ class ExplorerPanelMixin:
             self.explorer_panel.set_root_path(self._window_cwd)
 
             # 恢复文件编辑器（如果之前有打开的文件）
-            if hasattr(self, 'editor_area') and self._editor_has_any_file():
-                if self._explorer_split_horizontal:
-                    self._place_editor_in_main_splitter()
-                else:
-                    self._place_editor_in_explorer_splitter()
-            else:
-                self._update_splitter_sizes()
+            if not self.editor_area.isHidden() and self._editor_has_any_file():
+                self._show_editor_in_current_layout()
+            self._update_splitter_sizes()
         else:
             # 有打开文件时编辑器不消失：关面板只影响左侧栏，不清掉用户正在看的
             # 文件（减少认知负担）。必须在 hide 容器前判断可见性——编辑器若内嵌在

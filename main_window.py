@@ -3619,16 +3619,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if hasattr(self, 'explorer_panel'):
             self.explorer_panel.set_editing_file(file_path)
 
-        # 编辑器若已显示在正确的 splitter 里，打开新文件不再重新放置，
-        # 避免扰动其它编辑窗格 / 分屏的尺寸。
-        target = self.main_splitter if self._explorer_split_horizontal else self.explorer_splitter
-        if not self._editor_placed_and_visible(target):
-            if self._explorer_split_horizontal:
-                # 左右分屏：编辑器放到 main_splitter 中（左面板和终端之间）
-                self._place_editor_in_main_splitter()
-            else:
-                # 上下分屏：编辑器在 explorer_splitter 中（默认行为）
-                self._place_editor_in_explorer_splitter()
+        self._show_editor_in_current_layout()
 
         # 弹簧模式下打开文件：自动把编辑器展宽（用户刚要看这个文件）
         if self._spring_applicable():
