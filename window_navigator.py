@@ -381,6 +381,23 @@ class NoHighlightDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+def _configure_passive_panel(widget):
+    """Let a floating Cocoa tool receive clicks while another app stays active."""
+    if QApplication.platformName() != 'cocoa':
+        return
+    try:
+        import objc
+        from AppKit import NSWindowStyleMaskNonactivatingPanel
+        panel = objc.objc_object(c_void_p=int(widget.winId())).window()
+        panel.setStyleMask_(panel.styleMask() | NSWindowStyleMaskNonactivatingPanel)
+        # Qt creates the NSPanel before we can supply its style. AppKit sets
+        # the WindowServer activation tag at construction, not on style changes.
+        if panel.respondsToSelector_(b'_setPreventsActivation:'):
+            panel._setPreventsActivation_(True)
+    except (ImportError, AttributeError, RuntimeError):
+        logger.debug("Native navigator click behavior unavailable", exc_info=True)
+
+
 class _NavigatorEdgeTab(QWidget):
     """A narrow, non-activating hover target on the floating panel's screen."""
 
@@ -396,6 +413,7 @@ class _NavigatorEdgeTab(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
+        _configure_passive_panel(self)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(t("window.navigator_title"))
         self.setToolTip(self.accessibleName())
@@ -849,6 +867,7 @@ class WindowNavigatorPanel(QWidget):
             super().__init__(parent, Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
             self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
+            _configure_passive_panel(self)
             self._toggle_action = None
             self.setWindowTitle(t("window.navigator_title"))
             self.setMinimumSize(200, 150)
@@ -1205,8 +1224,8 @@ class WindowNavigatorPanel(QWidget):
                 self._edge_tab.guard_title_drag()
             self._edge_tab.arm()
 
-    def show_floating(self):
-        self._edge_tab.wait_for_visit = self._edge_tab.auto_hide
+    def show_floating(self, *, wait_for_visit=True):
+        self._edge_tab.wait_for_visit = wait_for_visit and self._edge_tab.auto_hide
         self.show()
         self.raise_()
 

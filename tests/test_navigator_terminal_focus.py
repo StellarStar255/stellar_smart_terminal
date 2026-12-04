@@ -398,6 +398,31 @@ def test_startup_restores_float_and_quit_preserves_explicit_choice(windows, monk
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+def test_startup_stows_restored_edge_without_first_mouse_visit(windows, monkeypatch):
+    _, (w, _) = windows
+    area = w.screen().availableGeometry()
+    config = {'navigator_geometry': [area.right() - 319, area.center().y() - 100, 320, 200],
+              'navigator_edge_auto_hide': True}
+    monkeypatch.setattr(MainWindow, '_navigator_dock_mode', 'float')
+    monkeypatch.setattr(MainWindow, '_global_window_navigator', None)
+    w._saved_navigator_enabled = True
+    with patch('app_config.read_config', return_value=config), patch('app_config.update_config'), patch(
+            'window_navigator.QCursor.pos', return_value=area.topLeft()):
+        w._restore_navigator_on_startup()
+        nav = MainWindow._global_window_navigator
+        try:
+            for _ in range(40):
+                if nav._edge_tab.isVisible():
+                    break
+                QTest.qWait(50)
+            assert nav._edge_tab.isVisible()
+            assert nav._edge_tab.docked_edge == 'right'
+            assert not nav.isVisible()
+            assert w.window_nav_checkbox.isChecked()
+        finally:
+            nav.close()
+
+
 def test_shortcut_from_floating_search_returns_to_last_terminal(windows):
     app, (w, other) = windows
     MainWindow._set_navigator_dock_mode('float')
