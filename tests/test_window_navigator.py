@@ -374,8 +374,13 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 axis = QPoint(0, 1) if inward.x() else QPoint(1, 0)
                 first = handle.topLeft()
                 last = handle.bottomRight()
-                for point, matches in ((first - axis * 7, False), (first - axis * 6, True),
-                                       (last + axis * 6, True), (last + axis * 7, False)):
+                if inward.x():
+                    last += axis * handle.height()
+                else:
+                    first -= axis * handle.width()
+                    last += axis * handle.width()
+                for point, matches in ((first - axis, False), (first, True),
+                                       (last, True), (last + axis, False)):
                     self.assertEqual(tab.in_hover_target(point, tab.docked_edge), matches)
                 edge_point = handle.center()
                 if inward.x():
@@ -460,7 +465,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             with patch('window_navigator.QCursor.pos', return_value=area.center()):
                 tab.stow(panel.screen(), 'right', panel.frameGeometry())
             handle = tab.geometry()
-            boundary = QPoint(handle.right() - 20, handle.bottom() + 6)
+            boundary = QPoint(handle.right() - 20, handle.bottom() + handle.height())
             with patch('window_navigator.QCursor.pos', return_value=boundary + QPoint(0, 1)):
                 tab.check_edge_hover()
                 self.assertFalse(panel.isVisible())
@@ -666,7 +671,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertFalse(panel.frameGeometry().contains(below))
             with patch('window_navigator.QCursor.pos', return_value=below):
                 tab.check_edge_hover()
-            self.assertFalse(panel.isVisible())
+            self.assertTrue(panel.isVisible())
             panel.close()
 
     def test_corner_drop_places_handle_under_release_after_clamping_frame(self):

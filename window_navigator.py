@@ -613,15 +613,13 @@ class _NavigatorEdgeTab(QWidget):
     def in_hover_target(self, pos, edge, allow_overshoot=False):
         handle = self.geometry()
         margin = self.HOVER_MARGIN
-        target = handle.adjusted(-margin, -margin, margin, margin)
-        if edge == 'left':
-            target.setLeft(handle.left())
-        elif edge == 'right':
-            target.setRight(handle.right())
-        elif edge == 'bottom':
-            target.setBottom(handle.bottom())
-        elif not allow_overshoot:
-            target.setTop(handle.top())
+        if edge in ('left', 'right'):
+            target = handle.adjusted(-margin if edge == 'right' else 0, 0,
+                                     margin if edge == 'left' else 0, handle.height())
+        else:
+            top_margin = margin if edge == 'bottom' or allow_overshoot else 0
+            target = handle.adjusted(-handle.width(), -top_margin, handle.width(),
+                                     margin if edge == 'top' else 0)
         return target.contains(pos)
 
     def _hover_reveal(self):
