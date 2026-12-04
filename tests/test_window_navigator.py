@@ -782,7 +782,37 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertTrue(panel.isVisible())
             panel.close()
 
-    def test_corner_drop_centers_horizontal_edges_and_preserves_side_drop_height(self):
+    def test_horizontal_edge_guide_and_handle_follow_off_center_frame(self):
+        from unittest.mock import patch
+        from window_navigator import WindowNavigatorPanel
+
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        with patch('app_config.update_config'):
+            panel.show()
+            tab = panel._edge_tab
+            area = panel.screen().availableGeometry()
+            for edge in ('top', 'bottom'):
+                for fraction in (1, 3):
+                    frame = panel.frameGeometry()
+                    frame.moveLeft(area.left() + (area.width() - frame.width()) * fraction // 4)
+                    if edge == 'top':
+                        frame.moveTop(area.top())
+                    else:
+                        frame.moveBottom(area.bottom())
+                    panel.move(frame.topLeft())
+                    tab._set_drop_target(edge)
+                    guide = tab._edge_guide.geometry()
+                    self.assertEqual((guide.left(), guide.width()), (frame.left(), frame.width()))
+                    with patch.object(tab, 'mouse_buttons_down', return_value=0), patch(
+                            'window_navigator.QCursor.pos', return_value=frame.topLeft()):
+                        self.assertTrue(tab.stow_dropped_panel())
+                    self.assertLessEqual(abs(tab.geometry().center().x() - frame.center().x()), 1)
+                    tab.reveal()
+                    self.assertEqual(panel.frameGeometry().left(), frame.left())
+            panel.close()
+
+    def test_corner_drop_centers_handle_on_panel_and_preserves_side_drop_height(self):
         from unittest.mock import patch
         from window_navigator import WindowNavigatorPanel
 
@@ -801,7 +831,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                         tab.stow(panel.screen(), edge, frame, dropped=True)
                     self.assertTrue(area.contains(tab.geometry()))
                     if edge in ('top', 'bottom'):
-                        self.assertLessEqual(abs(tab.geometry().center().x() - area.center().x()), 1)
+                        expected_left = area.left() if edge == 'top' else area.right() - frame.width() + 1
+                        self.assertEqual(panel.pos().x(), expected_left)
+                        self.assertLessEqual(abs(tab.geometry().center().x() - panel.frameGeometry().center().x()), 1)
                     else:
                         self.assertTrue(tab.geometry().contains(release))
                     docked = tab.geometry()
@@ -811,11 +843,11 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.assertEqual(tab.geometry(), docked)
                     tab.reveal()
                     if edge in ('top', 'bottom'):
-                        self.assertLessEqual(abs(panel.frameGeometry().center().x() - area.center().x()), 1)
+                        self.assertLessEqual(abs(panel.frameGeometry().center().x() - tab.geometry().center().x()), 1)
                         panel.resize(panel.width() + 29, panel.height())
                         tab.stow(panel.screen(), edge, panel.frameGeometry())
                         tab.reveal()
-                        self.assertLessEqual(abs(panel.frameGeometry().center().x() - area.center().x()), 1)
+                        self.assertLessEqual(abs(panel.frameGeometry().center().x() - tab.geometry().center().x()), 1)
             panel.close()
 
     def test_title_drag_restores_drop_geometry_and_original_resize_limits(self):

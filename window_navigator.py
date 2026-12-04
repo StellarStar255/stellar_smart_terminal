@@ -601,6 +601,12 @@ class _NavigatorEdgeTab(QWidget):
         self._released = False
         self._drag_settled.start(60)
 
+    @staticmethod
+    def _horizontal_panel_span(frame, area):
+        width = min(frame.width(), area.width())
+        left = max(area.left(), min(frame.left(), area.right() - width + 1))
+        return left, width
+
     def _set_drop_target(self, edge):
         if edge is None:
             self._drag_dock = None
@@ -611,8 +617,9 @@ class _NavigatorEdgeTab(QWidget):
         area = screen.availableGeometry()
         strip = frame.intersected(area)
         if edge in ('top', 'bottom'):
-            strip.setWidth(min(frame.width(), area.width()))
-            strip.moveLeft(area.left() + (area.width() - strip.width()) // 2)
+            x, width = self._horizontal_panel_span(frame, area)
+            strip.setWidth(width)
+            strip.moveLeft(x)
             strip.setHeight(5)
             if edge == 'top':
                 strip.moveTop(area.top())
@@ -805,9 +812,9 @@ class _NavigatorEdgeTab(QWidget):
         if frame is None:
             frame = self.panel.frameGeometry()
         if self.docked_edge in ('top', 'bottom'):
-            length = min(self.LENGTH, area.width())
-            x = area.left() + max(0, (area.width() - frame.width()) // 2)
-            strip_x = area.left() + (area.width() - length) // 2
+            x, width = self._horizontal_panel_span(frame, area)
+            length = min(self.LENGTH, width)
+            strip_x = x + (width - length) // 2
             if self.docked_edge == 'bottom':
                 y = max(area.top(), area.bottom() - frame.height() + 1)
                 strip_y = area.bottom() - self.THICKNESS + 1
