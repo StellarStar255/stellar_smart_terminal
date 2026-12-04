@@ -273,6 +273,57 @@ class TestEntriesFingerprint(_Base):
                             P._entries_fingerprint([_make_entry("a", is_dir=True)]))
 
 
+class TestRemoteTreePoll(_Base):
+    def test_type_changes_and_insertions_update_nested_rows_in_order(self):
+        from remote_explorer_widget import _ROLE_ENTRY, _ROLE_LOADED
+        from ssh_session import RemoteEntry
+
+        panel = self._panel()
+        panel._current_path = '/x'
+        panel._apply_top_level([_make_entry('shelf', True)])
+        shelf = panel._tree.topLevelItem(0)
+        shelf.setData(0, _ROLE_LOADED, True)
+        shelf.setExpanded(True)
+
+        def child(name, directory=False):
+            return RemoteEntry(name, '/x/shelf/' + name, directory)
+
+        previous = [child('guide.md'), child('notes.json')]
+        panel._apply_children(shelf, 0, previous)
+        kept = shelf.child(0)
+        panel._tree.setCurrentItem(kept)
+        for directory in (True, False):
+            entries = [child('notes.json', directory), child('appendix.py'), previous[0]]
+            panel._auto_refresh_apply('/x/shelf', entries)
+            rows = [shelf.child(i) for i in range(shelf.childCount())]
+            self.assertEqual([item.text(0) for item in rows],
+                             [entry.name for entry in panel._sorted_entries(entries)])
+            changed = panel._find_item_by_path('/x/shelf/notes.json')
+            self.assertEqual(changed.data(0, _ROLE_ENTRY).is_dir, directory)
+            self.assertEqual(changed.childCount(), int(directory))
+            self.assertIs(panel._tree.currentItem(), kept)
+            self.assertTrue(shelf.isExpanded())
+
+    def test_late_poll_cannot_replace_another_host_or_a_newer_root_listing(self):
+        for switch_host in (True, False):
+            with self.subTest(switch_host=switch_host):
+                panel = self._panel()
+                panel._current_path = '/x'
+                previous = panel._session = mock.Mock()
+                pending = previous.submit.return_value = Future()
+                panel._submit_auto_refresh(previous, '/x')
+                if switch_host:
+                    panel._session = mock.Mock()
+                else:
+                    panel._top_level_gen += 1
+                panel._apply_top_level([_make_entry('current.md')])
+                panel._auto_refresh_pending = 1
+                pending.set_result([_make_entry('obsolete.py')])
+                self.app.processEvents()
+                self.assertEqual(panel._tree.topLevelItem(0).text(0), 'current.md')
+                self.assertEqual(panel._auto_refresh_pending, 1)
+
+
 class TestCreateFromContextMenu(_Base):
     def test_default_app_opens_only_successful_downloads_in_isolated_paths(self):
         from PyQt6.QtGui import QDesktopServices

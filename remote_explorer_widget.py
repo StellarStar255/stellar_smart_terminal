@@ -1893,7 +1893,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     _download_progress = pyqtSignal(str, 'qint64', 'qint64', object)  # remote_path, bytes_done, bytes_total
     _stat_resolved = pyqtSignal(object, str)          # (entry, requested_path)
     _file_change_finished = pyqtSignal(object, object, object, object)  # session, callback, result, error
-    _auto_refresh_result = pyqtSignal(str, object)    # (path, entries or None on error)
+    _auto_refresh_result = pyqtSignal(object, int, str, object)  # session, root generation, path, entries
     _search_result_signal = pyqtSignal(int, list, bool, bool)  # gen, items, truncated, searching
     _search_fallback_signal = pyqtSignal(int, object)
     # 剪贴板预下载（worker → UI）：进度变化 / 全部完成。必须用信号跨线程，
@@ -3623,6 +3623,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # _apply_top_level 一次性换掉。
         self._top_level_gen += 1
         gen = self._top_level_gen
+        self._auto_refresh_pending = 0
         # path 已变 → 更新 ★/☆ 指示
         self._update_bookmark_btn_state()
         sess = self._session
@@ -4021,6 +4022,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def _submit_auto_refresh(self, sess: SSHSession, path: str):
         # use_cache=False —— 强制从服务器拉，否则 30s TTL 内永远拿到旧的
+        gen = self._top_level_gen
         fut = sess.submit(sess.listdir, path, False)
 
         def on_done(f):
@@ -4029,11 +4031,12 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             except Exception:
                 entries = None
             # 通过信号回 UI 线程
-            self._auto_refresh_result.emit(path, entries)
+            if not sip.isdeleted(self):
+                self._auto_refresh_result.emit(sess, gen, path, entries)
 
         fut.add_done_callback(on_done)
 
-    def _on_auto_refresh_result(self, path: str, entries):
+    def _on_auto_refresh_result(self, sess, gen, path: str, entries):
         """worker 线程 listdir 完成后回到 UI 线程：指纹对比 + 增量更新。
 
         基线由 _apply_top_level / _apply_children 在 populate 时建立，所以
@@ -4041,6 +4044,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         那样把"manual populate 之后但首次 poll 之前出现的新文件"白白吃掉。
         """
         try:
+            if sess is not self._session or gen != self._top_level_gen:
+                return
             self._auto_refresh_pending = max(0, self._auto_refresh_pending - 1)
             if entries is None:
                 # 网络错误或目录不存在了：清掉指纹，下次会重新建基线
@@ -4059,52 +4064,27 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return
 
     def _auto_refresh_apply(self, path: str, entries: list):
-        """增量更新一个目录的子项：删消失的、加新出现的，不动已存在的"""
-        # 让新增项按当前排序顺序彼此相邻插入（整体顺序在下次手动刷新时归位）
-        entries = self._sorted_entries(entries)
-        # 找到父节点
+        """Reconcile changed rows without rebuilding unaffected selections and subtrees."""
         if path == self._current_path:
-            parent_item = None
-            existing = [self._tree.topLevelItem(i)
-                        for i in range(self._tree.topLevelItemCount())]
+            parent = self._tree.invisibleRootItem()
         else:
-            parent_item = self._find_item_by_path(path)
-            if parent_item is None:
+            parent = self._find_item_by_path(path)
+            if parent is None or not parent.data(0, _ROLE_LOADED):
                 return
-            if not parent_item.data(0, _ROLE_LOADED):
-                return  # 父还是占位状态，避免越权填充
-            existing = [parent_item.child(i)
-                        for i in range(parent_item.childCount())]
 
-        existing_by_name: dict[str, QTreeWidgetItem] = {}
-        for it in existing:
-            e: RemoteEntry = it.data(0, _ROLE_ENTRY)
-            if e is not None:
-                existing_by_name[e.name] = it
-
-        new_names = {e.name for e in entries}
-
-        # 删掉已不存在的（保留当前选中项的展开状态等都不受影响）
-        for name in list(existing_by_name):
-            if name in new_names:
-                continue
-            it = existing_by_name.pop(name)
-            if parent_item is None:
-                idx = self._tree.indexOfTopLevelItem(it)
-                if idx >= 0:
-                    self._tree.takeTopLevelItem(idx)
+        wanted = {entry.name: entry.is_dir for entry in entries}
+        kept = set()
+        for row in reversed(range(parent.childCount())):
+            item = parent.child(row)
+            entry = item.data(0, _ROLE_ENTRY)
+            if entry is None or wanted.get(entry.name) != entry.is_dir:
+                parent.takeChild(row)
             else:
-                parent_item.removeChild(it)
+                kept.add(entry.name)
 
-        # 把新增的按字典序插进去（保持 listdir 顺序即可）
-        for e in entries:
-            if e.name in existing_by_name:
-                continue
-            child = self._make_item(e)
-            if parent_item is None:
-                self._tree.addTopLevelItem(child)
-            else:
-                parent_item.addChild(child)
+        for row, entry in enumerate(self._sorted_entries(entries)):
+            if entry.name not in kept:
+                parent.insertChild(row, self._make_item(entry))
 
     def _find_item_by_path(self, path: str) -> Optional[QTreeWidgetItem]:
         """在树里 DFS 找 entry.path == path 的 QTreeWidgetItem"""
@@ -4264,7 +4244,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         """展开目录的 listdir 失败：占位项显示错误文案；
         还原未加载态，收起再展开即可重试。"""
         try:
-            if sip.isdeleted(parent_item):
+            if sip.isdeleted(parent_item) or parent_item.treeWidget() is not self._tree:
                 return
             if gen != (parent_item.data(0, _ROLE_REQ_GEN) or 0):
                 return  # 过期响应：其间已发起过新请求，由新请求负责收尾
@@ -4283,7 +4263,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 其间被刷新/重新请求过，这份结果已过期，直接丢弃。
         entries = self._sorted_entries(self._visible_entries(entries))
         try:
-            if sip.isdeleted(parent_item):
+            if sip.isdeleted(parent_item) or parent_item.treeWidget() is not self._tree:
                 return
             if gen != (parent_item.data(0, _ROLE_REQ_GEN) or 0):
                 return
