@@ -37,13 +37,13 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QFileSystemModel, QDrag, QDesktopServices, QCursor,
     QShortcut, QKeySequence, QColor, QBrush,
-    QPainter, QPainterPath, QPen, QFont, QTransform,
 )
 from PyQt6.QtCore import QUrl
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
 
 
-class _LocalDropTreeView(explorer_common.DelayedRenameMixin, explorer_common.NewFolderShortcutMixin, QTreeView):
+class _LocalDropTreeView(explorer_common.DelayedRenameMixin, explorer_common.NewFolderShortcutMixin,
+                         explorer_common.FileTreeMarksMixin, QTreeView):
     """支持把 file:// URL 拖入并复制到落点目录的本地文件树
 
     与 QFileSystemModel 默认的"移动"语义不同：这里所有外部 URL 都做 **复制**，
@@ -53,27 +53,7 @@ class _LocalDropTreeView(explorer_common.DelayedRenameMixin, explorer_common.New
     def __init__(self, panel):
         super().__init__()
         self._panel = panel
-        self._glyph_paths = {}
-        self._update_mark_geometry()
-        # A compact two-part snake, drawn at device resolution in the gutter.
-        head = QPainterPath()
-        head.moveTo(-2.5, -4)
-        head.quadTo(-2.5, -5.5, 0, -5.5)
-        head.quadTo(3, -5.5, 3, -4)
-        head.lineTo(3, -1.5)
-        head.quadTo(3, -0.4, 1.6, -0.4)
-        head.lineTo(-1.4, -0.4)
-        head.quadTo(-3.6, -0.4, -3.6, 1.5)
-        head.lineTo(-3.6, 2.3)
-        head.quadTo(-6, 2.3, -6, 0)
-        head.quadTo(-6, -2.7, -4.3, -2.7)
-        head.lineTo(0, -2.7)
-        head.lineTo(0, -3.3)
-        head.lineTo(-2.5, -3.3)
-        head.closeSubpath()
-        head.addEllipse(-1.8, -4.8, 1, 1)
-        self._python_mark = head
-        self._indent_guide_color = None   # 由 _update_style 按主题设定
+        self._init_file_marks()
         self.setAcceptDrops(True)
         self.setDragEnabled(True)
         self.setAutoExpandDelay(700)
@@ -95,123 +75,10 @@ class _LocalDropTreeView(explorer_common.DelayedRenameMixin, explorer_common.New
             target = path if os.path.isdir(path) else os.path.dirname(path)
         self._panel._new_folder(target)
 
-    def set_indent_guide_color(self, color):
-        """设置缩进参考线颜色（主题切换时重设；None = 不画）。"""
-        self._indent_guide_color = color
-        self.viewport().update()
-
-    # Each family has a shape as well as a color. Both palettes use the same
-    # shapes so file types stay recognizable after a theme change.
-    _file_marks = {
-        'json': ('{}', '#dcc274', '#775400'), 'jsonc': ('{}', '#dcc274', '#775400'),
-        'sh': ('$', '#9bc895', '#386b35'), 'zsh': ('$', '#9bc895', '#386b35'),
-        'md': ('M↓', '#96b9ee', '#3b6095'),
-        'html': ('<>', '#dda183', '#904a25'), 'xml': ('<>', '#dda183', '#904a25'),
-        'js': ('JS', '#dcc274', '#775400'), 'ts': ('TS', '#78bce2', '#166389'),
-        'csv': ('▦', '#9bc895', '#386b35'), 'gitignore': ('⑂', '#b9abb9', '#675b68'),
-    }
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.FontChange:
-            self._update_mark_geometry()
-
-    def _update_mark_geometry(self):
-        self._glyph_paths.clear()
-        self.setIndentation(max(16, self.fontMetrics().height() + 4))
-
-    def _glyph_path(self, symbol):
-        """Fit the visible glyph, including two-character marks, in a 14-unit square."""
-        if symbol not in self._glyph_paths:
-            font = QFont(self.font())
-            font.setPixelSize(32)
-            font.setWeight(QFont.Weight.Medium)
-            path = QPainterPath()
-            path.setFillRule(Qt.FillRule.WindingFill)
-            path.addText(0, 0, font, symbol)
-            bounds = path.boundingRect()
-            scale = 14 / max(1, bounds.width(), bounds.height())
-            centered = path.translated(-bounds.center())
-            self._glyph_paths[symbol] = QTransform.fromScale(scale, scale).map(centered)
-        return self._glyph_paths[symbol]
-
-    def drawBranches(self, painter, rect, index):
+    def _file_mark_entry(self, index):
         model = self._panel.model
         source = self.model().mapToSource(index)
-        width = self.indentation()
-        slot = rect.adjusted(rect.width() - width, 0, 0, 0)
-        cx, cy = slot.center().x(), slot.center().y()
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if model.isDir(source):
-            cx += 2  # Align the chevron tip with the edge of the file icons.
-            painter.setPen(QPen(self._panel._mark_color, 1.4))
-            if self.isExpanded(index):
-                painter.drawLine(cx - 4, cy - 2, cx, cy + 2)
-                painter.drawLine(cx, cy + 2, cx + 4, cy - 2)
-            else:
-                painter.drawLine(cx - 2, cy - 4, cx + 2, cy)
-                painter.drawLine(cx + 2, cy, cx - 2, cy + 4)
-        else:
-            suffix = model.fileName(source).rsplit('.', 1)[-1].lower()
-            mark = self._file_marks.get(suffix)
-            painter.translate(slot.x() + slot.width() / 2, slot.y() + slot.height() / 2)
-            scale = min(slot.width() - 4, slot.height() - 4) / 16
-            painter.scale(scale, scale)
-            if suffix in ('py', 'pyi'):
-                painter.scale(14 / 12, 14 / 12)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor('#66aeca' if self._panel._dark_tree else '#28718d'))
-                for _ in range(2):
-                    painter.drawPath(self._python_mark)
-                    painter.rotate(180)
-            elif mark:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(mark[1] if self._panel._dark_tree else mark[2]))
-                painter.drawPath(self._glyph_path(mark[0]))
-            else:
-                painter.setPen(QPen(self._panel._mark_color, 1.4))
-                for offset, length in ((-4, 11), (0, 11), (4, 7)):
-                    painter.drawLine(-5, offset, -5 + length, offset)
-        painter.restore()
-
-    def drawRow(self, painter, option, index):   # noqa: N802 — Qt 回调
-        """在每层缩进处画一条竖线。
-
-        深层目录光靠缩进量很难看出"这几个文件是同一层"，一眼望去就是一片
-        阶梯。参考线是 VS Code / IDEA 同款解法，成本只有一次画线。
-        """
-        super().drawRow(painter, option, index)
-        color = getattr(self, "_indent_guide_color", None)
-        if color is None:
-            return
-        xs = self.indent_guide_xs(index, option.rect.left())
-        if not xs:
-            return
-        rect = option.rect
-        painter.save()
-        pen = QPen(color)
-        pen.setWidth(1)
-        painter.setPen(pen)
-        for x in xs:
-            painter.drawLine(x, rect.top(), x, rect.bottom())
-        painter.restore()
-
-    def indent_guide_xs(self, index, left: int = 0) -> list:
-        """这一行要在哪些 x 上画参考线（每个祖先层一条）。
-
-        抽成纯计算是为了可测：直接测 drawRow 就得给 QTreeView.drawRow 打
-        类级 monkeypatch，那会污染 sip 的方法表，后面任何用到嵌套事件循环
-        的用例都会莫名 abort（实测踩过）。
-        """
-        depth = 0
-        parent = index.parent()
-        root = self.rootIndex()
-        while parent.isValid() and parent != root:
-            depth += 1
-            parent = parent.parent()
-        indent = self.indentation()
-        return [left + indent * level + indent // 2 for level in range(depth)]
+        return model.fileName(source), model.isDir(source)
 
     def startDrag(self, supported_actions):
         indexes = self.selectionModel().selectedRows()
@@ -1210,12 +1077,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         accent = self.theme.get('accent', '#667eea')
         selection_bg = self.theme.get('file_list_selection', accent)
 
-        self._dark_tree = QColor(bg_dark).lightness() < 128
-        ink, muted = QColor(text), QColor(text_dim)
-        self._mark_color = QColor.fromRgbF(
-            (ink.redF() + muted.redF()) / 2, (ink.greenF() + muted.greenF()) / 2,
-            (ink.blueF() + muted.blueF()) / 2)
-        self.model.hidden_color = self._mark_color
+        self.tree_view.set_mark_colors(bg_dark, text, text_dim, border)
+        self.model.hidden_color = self.tree_view.mark_color
         self.breadcrumb.set_colors(text, text_dim)
         navigation_style = f"""
             QToolButton {{
@@ -1232,11 +1095,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             f"QLineEdit {{ background: transparent; border: none;"
             f" color: {text_dim}; padding: 0 2px; font-size: 11px; }}"
             f"QLineEdit:focus {{ color: {text}; }}")
-
-        # 缩进参考线：取边框色再压淡 —— 要能看出层级，又不能抢文件名的注意力
-        guide = QColor(border)
-        guide.setAlpha(140)
-        self.tree_view.set_indent_guide_color(guide)
 
         self.setStyleSheet(f"""
             QWidget {{
@@ -1581,7 +1439,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         old_model = self.model
         self.model = FilteredFileSystemModel(self)
-        self.model.hidden_color = self._mark_color
+        self.model.hidden_color = self.tree_view.mark_color
         self.model.setFilter(self._build_filter())
         self.model.setReadOnly(False)
         self.model.setRootPath("")

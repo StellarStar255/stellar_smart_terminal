@@ -204,6 +204,66 @@ class TestFileListLayout(_Base):
                     self.assertGreater(height, previous.get(name, 0))
                     previous[name] = height
 
+    def test_remote_and_local_rows_render_the_same_marks_at_shared_zoom(self):
+        from PyQt6.QtCore import QRect, Qt
+        from PyQt6.QtGui import QImage, QPainter
+        from PyQt6.QtWidgets import QStyleOptionViewItem
+        from explorer_common import style_file_list
+        from remote_explorer_widget import RemoteExplorerPanel
+        from ssh_session import RemoteEntry
+
+        local = self._panel()
+        remote = RemoteExplorerPanel()
+        self.addCleanup(remote.deleteLater)
+        root = Path(self._tmp.name)
+        names = ('chapters', 'index.py', 'catalog.json', '.gitignore', 'notes.txt')
+        for name in names:
+            folder = name == 'chapters'
+            if folder:
+                (root / name).mkdir()
+            else:
+                (root / name).touch()
+            entry = RemoteEntry(name, '/catalog/' + name, folder)
+            remote._tree.addTopLevelItem(remote._make_item(entry))
+        local.set_root_path(str(root))
+        local.set_show_hidden(True)
+        remote._stack.setCurrentWidget(remote._tree_page)
+        for panel in (local, remote):
+            panel.resize(400, 450)
+            panel.show()
+        for background in ('#212121', '#fafafa'):
+            for panel in (local, remote):
+                panel.apply_theme({'bg_dark': background})
+            for size in (13, 24):
+                for tree in (local.tree_view, remote._tree):
+                    style_file_list(tree, font_size=size)
+                self.app.processEvents()
+                for row, name in enumerate(names):
+                    with self.subTest(name=name, size=size, background=background):
+                        item = remote._tree.topLevelItem(row)
+                        self.assertEqual(item.text(0), name)
+                        indexes = (local._proxy.mapFromSource(local.model.index(str(root / name))),
+                                   remote._tree.indexFromItem(item))
+                        images = []
+                        heights = []
+                        for tree, index in zip((local.tree_view, remote._tree), indexes):
+                            self.assertTrue(index.isValid())
+                            self.assertEqual(tree.font().pixelSize(), size)
+                            heights.append(tree.visualRect(index).height())
+                            rect = QRect(0, 0, tree.indentation(), heights[-1])
+                            image = QImage(rect.size(), QImage.Format.Format_ARGB32_Premultiplied)
+                            image.fill(Qt.GlobalColor.transparent)
+                            with QPainter(image) as painter:
+                                tree.drawBranches(painter, rect, index)
+                            images.append(image)
+                        self.assertEqual(heights[0], heights[1])
+                        self.assertEqual(images[0], images[1])
+                        if name.startswith('.'):
+                            option = QStyleOptionViewItem()
+                            remote._tree.itemDelegate().initStyleOption(option, indexes[1])
+                            self.assertEqual(option.palette.color(option.palette.ColorRole.Text),
+                                             local.model.hidden_color)
+
     def test_folders_stay_first_and_rows_fit_the_display_font(self):
         from PyQt6.QtWidgets import QStyleOptionViewItem
         from PyQt6.QtTest import QTest

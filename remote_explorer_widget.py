@@ -1533,7 +1533,8 @@ class _HostListWidget(explorer_common.DelayedRenameMixin, QListWidget):
             self.editItem(item)
 
 
-class _RemoteTreeWidget(explorer_common.DelayedRenameMixin, explorer_common.NewFolderShortcutMixin, QTreeWidget):
+class _RemoteTreeWidget(explorer_common.DelayedRenameMixin, explorer_common.NewFolderShortcutMixin,
+                        explorer_common.FileTreeMarksMixin, QTreeWidget):
     """支持文件拖入（上传）/ 拖出（下载到临时文件后给外部 URL）的远程文件树。
     并支持**内部**拖拽（同一棵远程树里把文件/目录移动到另一个文件夹）。
 
@@ -1546,6 +1547,7 @@ class _RemoteTreeWidget(explorer_common.DelayedRenameMixin, explorer_common.NewF
     def __init__(self, panel):
         super().__init__()
         self._panel = panel
+        self._init_file_marks()
         self.setAcceptDrops(True)
         self.setDragEnabled(True)
         self.setDropIndicatorShown(True)
@@ -1562,6 +1564,10 @@ class _RemoteTreeWidget(explorer_common.DelayedRenameMixin, explorer_common.NewF
         self._rename_timer = QTimer(self)
         self._rename_timer.setSingleShot(True)
         self._rename_timer.timeout.connect(self._fire_pending_rename)
+
+    def _file_mark_entry(self, index):
+        entry = index.data(_ROLE_ENTRY)
+        return (entry.name, entry.is_dir) if entry is not None else None
 
     # ----- 原地重命名键鼠交互 -----
 
@@ -1802,31 +1808,17 @@ class _RemoteTreeWidget(explorer_common.DelayedRenameMixin, explorer_common.NewF
 
 
 class _RemoteItemDelegate(QStyledItemDelegate):
-    """原地重命名时只把 entry.name 喂给编辑框，避免用户看到/编辑到 emoji 前缀；
-    提交时绕过 model 直接走 SFTP rename，由 panel 在成功后刷新条目文本。"""
-
-    # 隐藏条目（含 emoji 图标 + 文字）整体降到此透明度，和本地 Explorer 的
-    # 隐藏图标透明度保持一致
-    HIDDEN_OPACITY = 0.45
+    """Use the remote entry name for inline editing and submit renames over SFTP."""
 
     def __init__(self, panel, parent=None):
         super().__init__(parent)
         self._panel = panel
 
-    def paint(self, painter, option, index):
-        # 隐藏文件/文件夹（名字以点开头）整行变淡：emoji 是彩色字形，
-        # 无法用前景色染淡，只能靠降低绘制透明度让图标和文字一起变浅。
-        item = self._panel._tree.itemFromIndex(index) if index.isValid() else None
-        entry: Optional[RemoteEntry] = (
-            item.data(0, _ROLE_ENTRY) if item is not None else None
-        )
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        entry = index.data(_ROLE_ENTRY)
         if entry is not None and entry.name.startswith('.'):
-            painter.save()
-            painter.setOpacity(self.HIDDEN_OPACITY)
-            super().paint(painter, option, index)
-            painter.restore()
-            return
-        super().paint(painter, option, index)
+            option.palette.setColor(option.palette.ColorRole.Text, self._panel._tree.mark_color)
 
     def setEditorData(self, editor, index):
         item = self._panel._tree.itemFromIndex(index) if index.isValid() else None
@@ -1864,7 +1856,6 @@ class _RemoteItemDelegate(QStyledItemDelegate):
         if entry is None or not isinstance(editor, QLineEdit):
             super().setModelData(editor, model, index)
             return
-        # 不直接写回 model（防止把不带 emoji 的纯名字盖到显示文本上）；
         # 让 panel 异步走 SFTP rename，成功后会刷新父目录把条目重建出来。
         new_name = editor.text().strip()
         self._panel._do_inline_rename(entry, item, new_name)
@@ -2153,14 +2144,14 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 四个统一风格的矢量线条图标按钮（图标在 _apply_theme 里按主题色绘制）
         self._up_btn = QPushButton()
         self._up_btn.setFixedSize(26, 26)
-        self._up_btn.setIconSize(QSize(16, 16))
+        self._up_btn.setIconSize(QSize(17, 17))
         self._up_btn.setToolTip(t("remote.up"))
         self._up_btn.clicked.connect(self._on_up)
         pb_layout.addWidget(self._up_btn)
 
         self._home_btn = QPushButton()
         self._home_btn.setFixedSize(26, 26)
-        self._home_btn.setIconSize(QSize(16, 16))
+        self._home_btn.setIconSize(QSize(17, 17))
         self._home_btn.setToolTip(t("remote.go_home"))
         self._home_btn.clicked.connect(self._on_home)
         pb_layout.addWidget(self._home_btn)
@@ -2221,7 +2212,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._tree.customContextMenuRequested.connect(self._on_context_menu)
         self._tree.itemExpanded.connect(self._on_item_expanded)
         self._tree.itemDoubleClicked.connect(self._on_item_double_clicked)
-        # 原地重命名的编辑器代理（去掉 emoji 前缀，由 panel 异步走 SFTP rename）
+        # 原地重命名由 panel 异步走 SFTP rename。
         self._tree.setItemDelegate(_RemoteItemDelegate(self, self._tree))
         tp_layout.addWidget(self._tree, 1)
 
@@ -2305,8 +2296,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QPushButton:hover {{ background-color: {bg_hover}; }}
             QPushButton:pressed {{ background-color: {border}; }}
         """)
-        self._up_btn.setIcon(_make_git_tool_icon('up', text))
-        self._home_btn.setIcon(_make_git_tool_icon('home', text))
+        self._up_btn.setIcon(_make_git_tool_icon('up', text, self._up_btn.iconSize().width()))
+        self._home_btn.setIcon(_make_git_tool_icon('home', text, self._home_btn.iconSize().width()))
         self._refresh_btn.setIcon(_make_git_tool_icon('refresh', text))
         self._settings_btn.setIcon(_make_git_tool_icon('gear', text))
         self._update_bookmark_btn_state()  # 按当前收藏状态画 ★/☆
@@ -2337,7 +2328,11 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             }}
         """
         explorer_common.style_file_list(self._hosts_list, theme_css=list_tree_css)
-        explorer_common.style_file_list(self._tree, theme_css=list_tree_css)
+        self._tree.set_mark_colors(bg_dark, text, text_dim, border)
+        explorer_common.style_file_list(self._tree, theme_css=list_tree_css + """
+            QTreeWidget { padding-left: 15px; }
+            QTreeWidget::item { padding: 4px 0; }
+        """)
         self._path_edit.setStyleSheet(f"""
             QLineEdit {{
                 background-color: {bg_medium}; color: {text};
@@ -3908,15 +3903,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     @classmethod
     def _make_item(cls, e: RemoteEntry) -> QTreeWidgetItem:
-        """根据一个远端条目构建树节点（含图标、占位子项）。
-
-        三处建项逻辑（顶层 / 展开子项 / 自动刷新新增）共用此方法，避免样式漏改。
-        隐藏文件（以点开头）的"变淡"由 _RemoteItemDelegate.paint 统一处理 ——
-        因为图标是彩色 emoji，setForeground 只能改文字颜色、改不动 emoji，
-        所以整行用降低透明度的方式让图标和文字一起变淡。
-        """
-        icon = "📁 " if e.is_dir else "📄 "
-        item = QTreeWidgetItem([icon + e.name])
+        """Build a remote row and defer fetching directory children until expansion."""
+        item = QTreeWidgetItem([e.name])
         item.setData(0, _ROLE_ENTRY, e)
         item.setData(0, _ROLE_LOADED, False)
         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
