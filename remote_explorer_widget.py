@@ -1533,6 +1533,14 @@ class _HostListWidget(explorer_common.DelayedRenameMixin, QListWidget):
             self.editItem(item)
 
 
+class _RemoteFileItem(QTreeWidgetItem):
+    # Qt's native sort keeps persistent indexes, selections and expanded children.
+    sort_rank = 0
+
+    def __lt__(self, other):
+        return self.sort_rank < getattr(other, 'sort_rank', 0)
+
+
 class _RemoteTreeWidget(explorer_common.DelayedRenameMixin, explorer_common.NewFolderShortcutMixin,
                         explorer_common.FileTreeMarksMixin, QTreeWidget):
     """支持文件拖入（上传）/ 拖出（下载到临时文件后给外部 URL）的远程文件树。
@@ -1893,7 +1901,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     _download_progress = pyqtSignal(str, 'qint64', 'qint64', object)  # remote_path, bytes_done, bytes_total
     _stat_resolved = pyqtSignal(object, str)          # (entry, requested_path)
     _file_change_finished = pyqtSignal(object, object, object, object)  # session, callback, result, error
-    _auto_refresh_result = pyqtSignal(object, int, str, object)  # session, root generation, path, entries
+    _auto_refresh_result = pyqtSignal(object, int, str, object, object)  # session, root generation, path, subtree, entries
     _search_result_signal = pyqtSignal(int, list, bool, bool)  # gen, items, truncated, searching
     _search_fallback_signal = pyqtSignal(int, object)
     # 剪贴板预下载（worker → UI）：进度变化 / 全部完成。必须用信号跨线程，
@@ -3905,7 +3913,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     @classmethod
     def _make_item(cls, e: RemoteEntry) -> QTreeWidgetItem:
         """Build a remote row and defer fetching directory children until expansion."""
-        item = QTreeWidgetItem([e.name])
+        item = _RemoteFileItem([e.name])
         item.setData(0, _ROLE_ENTRY, e)
         item.setData(0, _ROLE_LOADED, False)
         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
@@ -3928,7 +3936,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             # 把这次 populate 的内容立即记成自动刷新的基线 —— 否则下一次 poll
             # 会把 "manual populate 之后服务器又写了新文件" 错过去
             self._auto_refresh_fingerprints[self._current_path] = (
-                self._entries_fingerprint(entries)
+                self._entries_fingerprint(entries, self._sort_key)
             )
         except RuntimeError:
             return
@@ -4023,6 +4031,11 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     def _submit_auto_refresh(self, sess: SSHSession, path: str):
         # use_cache=False —— 强制从服务器拉，否则 30s TTL 内永远拿到旧的
         gen = self._top_level_gen
+        subtree = None
+        if path != self._current_path:
+            item = self._find_item_by_path(path)
+            if item is not None:
+                subtree = (item, item.data(0, _ROLE_REQ_GEN))
         fut = sess.submit(sess.listdir, path, False)
 
         def on_done(f):
@@ -4032,11 +4045,11 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 entries = None
             # 通过信号回 UI 线程
             if not sip.isdeleted(self):
-                self._auto_refresh_result.emit(sess, gen, path, entries)
+                self._auto_refresh_result.emit(sess, gen, path, subtree, entries)
 
         fut.add_done_callback(on_done)
 
-    def _on_auto_refresh_result(self, sess, gen, path: str, entries):
+    def _on_auto_refresh_result(self, sess, gen, path: str, subtree, entries):
         """worker 线程 listdir 完成后回到 UI 线程：指纹对比 + 增量更新。
 
         基线由 _apply_top_level / _apply_children 在 populate 时建立，所以
@@ -4047,13 +4060,18 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if sess is not self._session or gen != self._top_level_gen:
                 return
             self._auto_refresh_pending = max(0, self._auto_refresh_pending - 1)
+            if subtree is not None:
+                item, generation = subtree
+                if (sip.isdeleted(item) or item.treeWidget() is not self._tree
+                        or generation != item.data(0, _ROLE_REQ_GEN)):
+                    return
             if entries is None:
                 # 网络错误或目录不存在了：清掉指纹，下次会重新建基线
                 self._auto_refresh_fingerprints.pop(path, None)
                 return
             # 与建项/基线保持一致：隐藏开关关闭时先滤掉点开头的条目
             entries = self._visible_entries(entries)
-            fp = self._entries_fingerprint(entries)
+            fp = self._entries_fingerprint(entries, self._sort_key)
             old_fp = self._auto_refresh_fingerprints.get(path)
             self._auto_refresh_fingerprints[path] = fp
             if fp == old_fp:
@@ -4073,18 +4091,28 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 return
 
         wanted = {entry.name: entry.is_dir for entry in entries}
-        kept = set()
+        kept = {}
         for row in reversed(range(parent.childCount())):
             item = parent.child(row)
             entry = item.data(0, _ROLE_ENTRY)
             if entry is None or wanted.get(entry.name) != entry.is_dir:
                 parent.takeChild(row)
             else:
-                kept.add(entry.name)
+                kept[entry.name] = item
 
+        reorder = False
         for row, entry in enumerate(self._sorted_entries(entries)):
-            if entry.name not in kept:
-                parent.insertChild(row, self._make_item(entry))
+            item = kept.get(entry.name)
+            if item is None:
+                item = self._make_item(entry)
+                parent.insertChild(row, item)
+            elif item.data(0, _ROLE_ENTRY) != entry:
+                item.setData(0, _ROLE_ENTRY, entry)
+            item.sort_rank = row
+            if parent.child(row) is not item:
+                reorder = True
+        if reorder:
+            parent.sortChildren(0, Qt.SortOrder.AscendingOrder)
 
     def _find_item_by_path(self, path: str) -> Optional[QTreeWidgetItem]:
         """在树里 DFS 找 entry.path == path 的 QTreeWidgetItem"""
@@ -4278,7 +4306,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             parent_entry: RemoteEntry = parent_item.data(0, _ROLE_ENTRY)
             if parent_entry is not None:
                 self._auto_refresh_fingerprints[parent_entry.path] = (
-                    self._entries_fingerprint(entries)
+                    self._entries_fingerprint(entries, self._sort_key)
                 )
         except RuntimeError:
             return
@@ -4291,7 +4319,11 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._maybe_start_pending_edit()
 
     @staticmethod
-    def _entries_fingerprint(entries) -> frozenset:
+    def _entries_fingerprint(entries, sort_key='name') -> frozenset:
+        if sort_key == 'size':
+            return frozenset((e.name, e.is_dir, e.size) for e in entries)
+        if sort_key == 'modified':
+            return frozenset((e.name, e.is_dir, e.mtime) for e in entries)
         return frozenset((e.name, bool(e.is_dir)) for e in entries)
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, _col: int):

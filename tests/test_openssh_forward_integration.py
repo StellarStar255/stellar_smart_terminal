@@ -400,6 +400,16 @@ def file_sessions(local_ssh, qt_app):
         qt_app.processEvents()
 
 
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_remote_list_preserves_mtime_for_sorting(file_sessions, tmp_path, backend):
+    path = tmp_path / 'catalog notes.md'
+    path.touch()
+    for stamp in (1700000001, 1700000050):
+        os.utime(path, (stamp, stamp))
+        entries = file_sessions[backend].listdir(str(tmp_path), use_cache=False)
+        assert [(entry.name, entry.mtime) for entry in entries] == [(path.name, stamp)]
+
+
 @pytest.mark.parametrize('directory', [False, True])
 def test_concurrent_create_preserves_existing_entries(file_sessions, tmp_path, directory):
     base = "new ' entry"

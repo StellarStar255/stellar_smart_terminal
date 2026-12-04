@@ -1266,7 +1266,7 @@ class ControlMasterSession(QObject):
         out = self._run(
             f"cd -- {_qpath(path)} && pwd -P && "
             f"{{ LC_ALL=C ls -lA --time-style=+%s . 2>/dev/null "
-            f"|| LC_ALL=C ls -lA . ; }}", timeout=90)
+            f"|| LC_ALL=C ls -lAD '%s' . 2>/dev/null || LC_ALL=C ls -lA . ; }}", timeout=90)
         nl = out.find("\n")
         abs_path = (out if nl < 0 else out[:nl]).strip() or path
         entries = parse_ls_output("" if nl < 0 else out[nl + 1:], abs_path)

@@ -274,6 +274,34 @@ class TestEntriesFingerprint(_Base):
 
 
 class TestRemoteTreePoll(_Base):
+    def test_changed_sort_values_reorder_existing_rows_without_losing_focus(self):
+        from remote_explorer_widget import _ROLE_ENTRY
+        for key in ('size', 'modified'):
+            for reverse in (False, True):
+                with self.subTest(key=key, descending=reverse):
+                    panel = self._panel()
+                    panel._current_path = '/x'
+                    panel._sort_key, panel._sort_desc = key, reverse
+                    panel._apply_top_level([_make_entry('folder', True), _make_entry('a', size=1, mtime=1),
+                                            _make_entry('b', size=2, mtime=2)])
+                    folder = panel._find_item_by_path('/x/folder')
+                    folder.setExpanded(True)
+                    current = panel._find_item_by_path('/x/a')
+                    panel._tree.setCurrentItem(current)
+                    updated = [_make_entry('a', size=3, mtime=3), _make_entry('b', size=2, mtime=2),
+                               _make_entry('folder', True)]
+                    session = panel._session = mock.Mock()
+                    future = session.submit.return_value = Future()
+                    panel._submit_auto_refresh(session, '/x')
+                    future.set_result(updated)
+                    self.app.processEvents()
+                    names = [panel._tree.topLevelItem(i).text(0) for i in range(3)]
+                    self.assertEqual(names, [entry.name for entry in panel._sorted_entries(updated)])
+                    self.assertIs(panel._tree.currentItem(), current)
+                    self.assertTrue(current.isSelected())
+                    self.assertTrue(folder.isExpanded())
+                    self.assertEqual(current.data(0, _ROLE_ENTRY), updated[0])
+
     def test_type_changes_and_insertions_update_nested_rows_in_order(self):
         from remote_explorer_widget import _ROLE_ENTRY, _ROLE_LOADED
         from ssh_session import RemoteEntry
@@ -303,6 +331,30 @@ class TestRemoteTreePoll(_Base):
             self.assertEqual(changed.childCount(), int(directory))
             self.assertIs(panel._tree.currentItem(), kept)
             self.assertTrue(shelf.isExpanded())
+
+    def test_late_subdirectory_poll_cannot_undo_manual_refresh(self):
+        from remote_explorer_widget import _ROLE_LOADED
+        from ssh_session import RemoteEntry
+
+        for manual_first in (True, False):
+            with self.subTest(manual_first=manual_first):
+                panel = self._panel()
+                panel._current_path = '/x'
+                panel._apply_top_level([_make_entry('shelf', True)])
+                parent = panel._tree.topLevelItem(0)
+                parent.setData(0, _ROLE_LOADED, True)
+                session = panel._session = mock.Mock()
+                poll, manual = Future(), Future()
+                session.submit.side_effect = [poll, manual]
+                panel._auto_refresh_pending = 1
+                panel._submit_auto_refresh(session, '/x/shelf')
+                panel._reload_subtree(parent, '/x/shelf')
+                responses = [(manual, 'current.md'), (poll, 'stale.py')]
+                for future, name in responses if manual_first else reversed(responses):
+                    future.set_result([RemoteEntry(name, '/x/shelf/' + name, False)])
+                self.app.processEvents()
+                self.assertEqual(parent.child(0).text(0), 'current.md')
+                self.assertEqual(panel._auto_refresh_pending, 0)
 
     def test_late_poll_cannot_replace_another_host_or_a_newer_root_listing(self):
         for switch_host in (True, False):
