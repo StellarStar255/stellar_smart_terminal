@@ -592,7 +592,7 @@ class _NavigatorEdgeTab(QWidget):
         self.docked_edge = None
         self.revealed_anchor = None
         self.timer = QTimer(self)
-        self.timer.setInterval(450)
+        self.timer.setInterval(32)  # Fallback for native title bars and inactive tool windows.
         self.timer.timeout.connect(self.check_pointer)
         self.hover_timer = QTimer(self)
         self.hover_timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -1463,6 +1463,12 @@ class WindowNavigatorPanel(QWidget):
         super().enterEvent(event)
         if self._edge_tab:
             self._edge_tab.wait_for_visit = False
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        tab = self._edge_tab
+        if tab and tab.docked_screen is None and tab.timer.isActive():
+            tab.check_pointer()
 
     def navigator_visible(self):
         return self.isVisible() or (self._edge_tab is not None and self._edge_tab.docked_screen is not None)

@@ -337,6 +337,10 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
                 tab.check_pointer()
             self.assertTrue(tab.isVisible())
+            # Synthetic resize events do not move the desktop pointer on Cocoa.
+            pointer = patch('window_navigator.QCursor.pos', side_effect=lambda: panel.frameGeometry().center())
+            pointer.start()
+            self.addCleanup(pointer.stop)
             tab.reveal()
             self.app.processEvents()
             border = panel._resize_border
@@ -366,7 +370,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
     def test_explicit_show_waits_for_first_visit_and_edge_handle_accepts_clicks(self):
         from unittest.mock import patch
-        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtCore import QEvent, QPoint, Qt
         from PyQt6.QtTest import QTest
         from i18n import t
         from window_navigator import WindowNavigatorPanel
@@ -385,7 +389,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             with patch('window_navigator.QCursor.pos', return_value=panel.geometry().center()):
                 tab.check_pointer()
             with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
-                tab.check_pointer()
+                self.app.sendEvent(panel, QEvent(QEvent.Type.Leave))
             self.assertTrue(tab.isVisible())
             self.assertEqual(tab.accessibleName(), t('window.navigator_title'))
             QTest.mouseClick(tab, Qt.MouseButton.LeftButton)
@@ -577,7 +581,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         tab = panel._edge_tab
         screen = panel.screen()
         work = screen.availableGeometry().adjusted(40, 0, 0, -40)
-        with patch.object(QScreen, 'availableGeometry', return_value=work), patch(
+        with patch.object(tab, '_another_navigator_is_frontmost', return_value=False), patch.object(
+                QScreen, 'availableGeometry', return_value=work), patch(
                 'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
             for edge in ('left', 'right', 'top', 'bottom'):
                 panel.show()
