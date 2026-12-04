@@ -589,19 +589,23 @@ class _NavigatorEdgeTab(QWidget):
     def check_edge_hover(self):
         pos = QCursor.pos()
         previous, self._last_pointer = self._last_pointer, pos
-        if self._stow_pointer is not None and (pos - self._stow_pointer).manhattanLength() >= 4:
-            self._stow_pointer = None
         screen = self.docked_screen
         if screen is None or not screen.geometry().contains(pos):
+            self._stow_pointer = None
             return
         active = QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
         # Allow overshooting the top handle into the menu bar. The Dock can
         # occupy any of the other three edges and must keep its own hover area.
         crossed_from_work = active and self.docked_edge == 'top' and screen.availableGeometry().contains(previous)
-        if self.in_hover_target(pos, self.docked_edge, crossed_from_work):
-            # In the background, only respond if the handle itself is exposed.
-            if active or QApplication.widgetAt(self.geometry().center()) is self:
-                self._hover_reveal()
+        if not self.in_hover_target(pos, self.docked_edge, crossed_from_work):
+            # Even a one-point exit makes the next approach a new visit.
+            self._stow_pointer = None
+            return
+        if self._stow_pointer is not None and (pos - self._stow_pointer).manhattanLength() >= 4:
+            self._stow_pointer = None
+        # In the background, only respond if the handle itself is exposed.
+        if active or QApplication.widgetAt(self.geometry().center()) is self:
+            self._hover_reveal()
 
     def in_hover_target(self, pos, edge, allow_overshoot=False):
         strip = self.geometry()

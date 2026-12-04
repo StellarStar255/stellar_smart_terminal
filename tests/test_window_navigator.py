@@ -454,6 +454,19 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             with patch('window_navigator.QCursor.pos', return_value=boundary):
                 tab.check_edge_hover()
                 self.assertTrue(panel.isVisible())
+            # Drop inside the hover zone, then cross its boundary by just one point.
+            inside = QPoint(area.right() - 39, panel.frameGeometry().center().y())
+            outside = inside - QPoint(1, 0)
+            with patch('window_navigator.QCursor.pos', return_value=inside) as cursor:
+                tab.stow(panel.screen(), 'right', panel.frameGeometry(), dropped=True)
+                tab.check_edge_hover()
+                self.assertFalse(panel.isVisible())
+                cursor.return_value = outside
+                tab.check_edge_hover()
+                self.assertFalse(panel.isVisible())
+                cursor.return_value = inside
+                tab.check_edge_hover()
+                self.assertTrue(panel.isVisible())
             panel.close()
 
     def test_handle_leaves_reserved_dock_area_available(self):
