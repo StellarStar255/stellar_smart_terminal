@@ -12,7 +12,7 @@ from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu
 from main_window import MainWindow
-from window_navigator import WindowNavigatorPanel
+from window_navigator import NAV_ATTENTION_ROLE, NAV_OUTPUT_ROLE, WindowNavigatorPanel
 
 _APP = None
 
@@ -162,10 +162,62 @@ def test_folded_header_switches_windows_without_expanding(windows, theme):
     app.processEvents()
     assert len(hover_samples) == 2
     for active, hovered, previous in hover_samples:
-        assert active and hovered == nav._theme['accent'].lower()
+        assert active and hovered == nav._theme['bg_hover'].lower()
         assert previous != hovered
     assert not nav.navigator_body.isVisible()
     assert_keyboard_reaches(target.terminal)
+
+
+@pytest.mark.parametrize('theme', ['午夜黑', '浅色'])
+def test_folded_menu_uses_live_window_colors_and_markers(windows, theme):
+    app, (host, target) = windows
+    host._apply_theme(theme)
+    nav = host.nav_panel
+    nav._force_refresh()
+    nav.select_window(host)
+    listing = nav.window_list
+    items = {item.data(Qt.ItemDataRole.UserRole): item for item in
+             (listing.item(i) for i in range(listing.count()))}
+
+    def inspect_menu(menu, pos):
+        menu.popup(pos)
+        app.processEvents()
+        actions = {a.data(): a for a in menu.actions()}
+        rect = menu.actionGeometry(actions[id(target)])
+        def rendered_row():
+            return menu.grab(rect).toImage()
+        def marker():
+            image = rendered_row()
+            scale = image.devicePixelRatio()
+            return image.pixelColor(int((rect.width() - 15) * scale),
+                                    int((rect.center().y() - rect.top()) * scale))
+        try:
+            item = items[id(target)]
+            image = rendered_row()
+            assert any(image.pixelColor(x, y) == item.foreground().color()
+                       for x in range(image.width() // 2) for y in range(image.height()))
+            items[id(host)].setData(NAV_OUTPUT_ROLE, True)
+            app.processEvents()
+            assert not menu._pulse_timer.isActive()
+            item.setData(NAV_OUTPUT_ROLE, True)
+            samples = []
+            for _ in range(8):
+                samples.append(marker().rgb())
+                QTest.qWait(90)
+            assert menu._pulse_timer.isActive()
+            assert len(set(samples)) > 1
+            item.setData(NAV_ATTENTION_ROLE, True)
+            assert marker().name() == '#2ecc71'
+            assert not menu._pulse_timer.isActive()
+            item.setData(NAV_ATTENTION_ROLE, False)
+            marker()
+            assert menu._pulse_timer.isActive()
+        finally:
+            menu.close()
+        assert not menu._pulse_timer.isActive()
+
+    with patch.object(QMenu, 'exec', inspect_menu):
+        nav._show_folded_windows()
 
 
 def test_rapid_switch_ignores_outdated_focus_callback(windows):

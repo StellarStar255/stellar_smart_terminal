@@ -372,17 +372,78 @@ class NoHighlightDelegate(QStyledItemDelegate):
         super().paint(painter, opt, index)
         painter.restore()
 
-        color = QColor('#2ecc71')
-        if not attention:
-            color = QColor(view.output_color)
-            color.setAlphaF(_output_pulse_alpha(index.data(_NAV_PULSE_ROLE),
-                                               time.monotonic() - _PULSE_EPOCH))
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(color)
-        painter.drawEllipse(center, 4, 4)
-        painter.restore()
+        _paint_window_marker(painter, center, index, view)
+
+
+def _paint_window_marker(painter, center, item, listing):
+    color = QColor('#2ecc71')
+    if not item.data(NAV_ATTENTION_ROLE):
+        color = QColor(listing.output_color)
+        color.setAlphaF(_output_pulse_alpha(item.data(_NAV_PULSE_ROLE),
+                                            time.monotonic() - _PULSE_EPOCH))
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(color)
+    painter.drawEllipse(center, 4, 4)
+    painter.restore()
+
+
+class _WindowSwitchMenu(QMenu):
+    """Keep native menu interaction while drawing the navigator's live row colors and dots."""
+
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.listing = panel.window_list
+        self.setStyleSheet(menu_qss(panel._theme) + f"""
+            QMenu::item, QMenu::item:selected {{ color: transparent; }}
+            QMenu::item:selected {{ background-color: {panel._theme["bg_hover"]}; }}
+        """)
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(self.listing._pulse_timer.interval())
+        self._pulse_region = QRegion()
+        self._pulse_timer.timeout.connect(self._paint_next_pulse)
+        self.aboutToHide.connect(self._pulse_timer.stop)
+        model = self.listing.model()
+        for signal in (model.dataChanged, model.rowsInserted, model.rowsRemoved, model.modelReset):
+            signal.connect(self._refresh_rows)
+
+    def _paint_next_pulse(self):
+        self.update(self._pulse_region)
+
+    def _refresh_rows(self, *args):
+        if self.isVisible():
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        items = {item.data(Qt.ItemDataRole.UserRole): item for item in
+                 (self.listing.item(row) for row in range(self.listing.count()))}
+        painter = QPainter(self)
+        region = QRegion()
+        for action in self.actions():
+            rect = self.actionGeometry(action)
+            item = items.get(action.data())
+            if item is None or not self.rect().intersects(rect):
+                continue
+            output = _shows_output_marker(item, self.listing.viewed_window_id)
+            center = QPoint(rect.right() - 14, rect.center().y())
+            if output:
+                region |= QRegion(QRect(center.x() - 5, center.y() - 5, 11, 11))
+            if not event.region().intersects(rect):
+                continue
+            label = rect.adjusted(12, 0, -24, 0)
+            painter.setPen(item.foreground().color())
+            title = painter.fontMetrics().elidedText(item.text(), Qt.TextElideMode.ElideRight, label.width())
+            painter.drawText(label, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
+            if output or item.data(NAV_ATTENTION_ROLE):
+                _paint_window_marker(painter, center, item, self.listing)
+        painter.end()
+        self._pulse_region = region
+        if not region.isEmpty() and not self._pulse_timer.isActive():
+            self._pulse_timer.start()
+        elif region.isEmpty():
+            self._pulse_timer.stop()
 
 
 def navigator_process_marker(pid):
@@ -1220,14 +1281,18 @@ class WindowNavigatorPanel(QWidget):
             self.fold_button.toggled.connect(self._toggle_fold)
 
     def _show_folded_windows(self):
-        menu = QMenu(self)
-        menu.setStyleSheet(menu_qss(self._theme))
+        menu = _WindowSwitchMenu(self)
         for i in range(self.window_list.count()):
             item = self.window_list.item(i)
-            window = self._resolve_window(item)
-            if window is not None:
-                action = menu.addAction(item.text())
-                action.triggered.connect(lambda checked=False, w=window: self._switch_to_window(w))
+            if self._resolve_window(item) is not None:
+                action = menu.addAction(item.text().replace('&', '&&'))
+                action.setData(item.data(Qt.ItemDataRole.UserRole))
+        def switch(action):
+            ref = self._window_refs.get(action.data())
+            window = ref() if ref is not None else None
+            if window is not None and not sip.isdeleted(window):
+                self._switch_to_window(window)
+        menu.triggered.connect(switch)
         button = self.window_menu_button
         menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
         if not sip.isdeleted(menu):
