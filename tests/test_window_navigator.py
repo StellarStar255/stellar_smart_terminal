@@ -627,6 +627,11 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             panel.close()
 
     def test_title_drag_restores_drop_geometry_and_original_resize_limits(self):
+        for auto_hide in (False, True):
+            with self.subTest(auto_hide=auto_hide):
+                self._check_title_drag(auto_hide)
+
+    def _check_title_drag(self, auto_hide):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
         from window_navigator import WindowNavigatorPanel
@@ -636,7 +641,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         panel.show()
         panel.setGeometry(20, 80, 280, 320)
         tab = panel._edge_tab
-        tab.auto_hide = False
+        tab.auto_hide = auto_hide
         buttons = Mock(return_value=1)
         native = Mock()
         native.contentMinSize.return_value = (200, 150)
@@ -653,7 +658,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         press.window.return_value = native
         press.clickCount.return_value = 1
         with patch.dict('sys.modules', objc=bridge, AppKit=appkit), patch.object(tab, '_native_mouse_buttons', buttons):
-            tab.sync_title_press_monitor()
+            tab.start_title_press_monitor()
             _, on_press = appkit.NSEvent.addLocalMonitorForEventsMatchingMask_handler_.call_args.args
             native.inLiveResize.return_value = True
             tab.guard_title_drag()
@@ -670,7 +675,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertIs(on_press(press), press)
             native.setStyleMask_.assert_not_called()
             native.standardWindowButton_.return_value = None
-            self.assertIs(on_press(press), press)
+            with patch.object(tab, 'edge', return_value='right'):
+                self.assertIs(on_press(press), press)
+                self.assertIsNone(tab._drag_dock)
             native.setStyleMask_.assert_called_once_with(7)
             native.setContentMinSize_.assert_called_once_with(content_size)
             native.setContentMaxSize_.assert_called_once_with(content_size)

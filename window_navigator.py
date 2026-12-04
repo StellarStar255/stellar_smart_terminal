@@ -441,10 +441,7 @@ class _NavigatorEdgeTab(QWidget):
             self._remove_title_monitor()
             self._remove_title_monitor = None
 
-    def sync_title_press_monitor(self):
-        if self.auto_hide or not self.panel.isVisible():
-            self.stop_title_press_monitor()
-            return
+    def start_title_press_monitor(self):
         if self._native_mouse_buttons is None or self._remove_title_monitor is not None:
             return
         import objc
@@ -455,8 +452,7 @@ class _NavigatorEdgeTab(QWidget):
 
         def on_press(event):
             tab = tab_ref()
-            if (tab is None or sip.isdeleted(tab) or tab.auto_hide
-                    or sip.isdeleted(tab.panel) or not tab.panel.isVisible()):
+            if tab is None or sip.isdeleted(tab) or sip.isdeleted(tab.panel) or not tab.panel.isVisible():
                 return event
             window = event.window()
             if window is None or window != objc.objc_object(c_void_p=int(tab.panel.winId())).window():
@@ -476,7 +472,7 @@ class _NavigatorEdgeTab(QWidget):
                     return event
             # Window managers can decide to tile on mouse-down, before Qt's first move.
             # Opt out for this gesture while leaving the native title bar draggable.
-            tab.guard_title_drag()
+            tab.guard_title_drag(moved=False)
             if tab._drag_sizes is not None:
                 tab._drag_resize_flag = NSWindowStyleMaskResizable
                 window.setStyleMask_(window.styleMask() & ~NSWindowStyleMaskResizable)
@@ -485,7 +481,7 @@ class _NavigatorEdgeTab(QWidget):
         monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(NSEventMaskLeftMouseDown, on_press)
         self._remove_title_monitor = lambda: NSEvent.removeMonitor_(monitor)
 
-    def guard_title_drag(self):
+    def guard_title_drag(self, *, moved=True):
         # macOS window managers may tile the panel on drop, after the last
         # user move. Keep the dragged size until that placement has settled.
         if self._native_mouse_buttons is None:
@@ -500,7 +496,8 @@ class _NavigatorEdgeTab(QWidget):
             window.setContentMinSize_(size)
             window.setContentMaxSize_(size)
         self._drag_geometry = self.panel.geometry()
-        edge = self.edge()
+        # Only a move can arm a drop. Clicking a docked title bar should leave it open.
+        edge = self.edge() if moved else None
         self._drag_dock = (self.panel.screen(), edge, self.panel.frameGeometry()) if edge else None
         self._released = False
         self._drag_settled.start(60)
@@ -1232,7 +1229,6 @@ class WindowNavigatorPanel(QWidget):
         if not enabled:
             tab.revealed_anchor = None
             tab.reveal()
-        tab.sync_title_press_monitor()
         tab.arm()
         app_config.update_config({'navigator_edge_auto_hide': enabled}, description='navigator-edge-hide')
 
@@ -2325,7 +2321,7 @@ class WindowNavigatorPanel(QWidget):
         # Hovering the edge repeatedly should preserve the list's scroll position.
         self._refresh_window_list()
         if self._edge_tab:
-            self._edge_tab.sync_title_press_monitor()
+            self._edge_tab.start_title_press_monitor()
             self._edge_tab.arm()
 
     def hideEvent(self, event):
