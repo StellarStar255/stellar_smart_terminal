@@ -32,7 +32,7 @@ def main():
         fixture = Path(__file__).resolve().parents[1] / 'tests/fixtures/transcript_mouse_viewer.py'
         shutil.copyfile(fixture, data / 'viewer.py')
         config = {
-            'onboarding_shown': True, 'workspace_restore_enabled': False,
+            'onboarding_shown': True, 'workspace_restore_enabled': False, 'navigator_enabled': False,
             'last_preset_index': 0,
             'presets': [{'name': 'Drag test', 'commands': ['/usr/bin/python3 -u viewer.py wheel.json --delay-down-frame']}],
         }
@@ -43,7 +43,8 @@ def main():
         try:
             wait_for(process, report.exists, 'Test session did not start')
             rows = json.loads(report.read_text())['rows']
-            wid = output('xdotool', 'search', '--onlyvisible', '--pid', str(process.pid)).splitlines()[-1]
+            wid, = output('xdotool', 'search', '--onlyvisible', '--all', '--pid', str(process.pid),
+                          '--name', 'Smart Terminal$').splitlines()
             output('xdotool', 'windowmove', wid, '100', '100', 'windowfocus', wid)
             geometry = dict(line.split('=', 1) for line in
                             output('xdotool', 'getwindowgeometry', '--shell', wid).splitlines())

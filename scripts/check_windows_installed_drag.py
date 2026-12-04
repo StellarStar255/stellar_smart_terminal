@@ -24,7 +24,7 @@ def main(executable):
             "while not pathlib.Path('ready').exists(): time.sleep(.05)\n"
             "runpy.run_path('viewer.py', run_name='__main__')\n")
         config = {
-            "onboarding_shown": True, "workspace_restore_enabled": False,
+            "onboarding_shown": True, "workspace_restore_enabled": False, "navigator_enabled": False,
             "last_preset_index": 0,
             "presets": [{"name": "Clipboard test", "commands": ["python -u start_viewer.py wheel.json --delay-down-frame"]}],
         }
@@ -34,7 +34,7 @@ def main(executable):
                                    env=dict(os.environ, STELLAR_DATA_DIR=directory, QT_QPA_PLATFORM="windows"))
         try:
             app = Application(backend="win32").connect(process=process.pid)
-            window = app.window(class_name_re="Qt.*QWindowIcon", visible_only=True)
+            window = app.window(class_name_re="Qt.*QWindowIcon", title_re=".*Smart Terminal$", visible_only=True)
             window.wait("visible", timeout=45)
             window.move_window(x=8, y=8, width=900, height=580)
             window.set_focus()
