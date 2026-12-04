@@ -13,8 +13,8 @@ import time
 import weakref
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QRect, QSize, QTimer, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QCursor, QIcon, QPainter, QRegion
+from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QRect, QRectF, QSize, QTimer, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QCursor, QIcon, QPainter, QPen, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
@@ -384,20 +384,27 @@ class NoHighlightDelegate(QStyledItemDelegate):
 class _NavigatorEdgeTab(QWidget):
     """A narrow, non-activating hover target on the floating panel's screen."""
 
+    LENGTH = 72
+    THICKNESS = 30
+    HOVER_DEPTH = 48
+
     def __init__(self, panel):
         # A native tool owned by a hidden window can disappear with its owner.
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(t("window.navigator_title"))
+        self.setToolTip(self.accessibleName())
         panel.destroyed.connect(self.deleteLater)
         self.panel = panel
         self._drag_sizes = None
         self._drag_dock = None
         self._stow_pointer = None
+        self._hover_span = range(0)
         self._native_mouse_buttons = None
         if QApplication.platformName() == 'cocoa':
             try:
@@ -477,7 +484,7 @@ class _NavigatorEdgeTab(QWidget):
             return False
         screen, edge, frame = self._drag_dock
         self._drag_dock = None
-        self.stow(screen, edge, frame)
+        self.stow(screen, edge, frame, dropped=True)
         return True
 
     def mouse_buttons_down(self):
@@ -503,28 +510,24 @@ class _NavigatorEdgeTab(QWidget):
         screen = self.docked_screen
         if screen is None or not screen.geometry().contains(pos):
             return
-        strip = self.geometry()
-        if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
-            if strip.contains(pos) and QApplication.widgetAt(pos) is self:
-                self._hover_reveal()
-            return
+        active = QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
         # Catch an approach near the thin tab. Leave the bottom Dock to macOS
         # when the pointer passes the handle and lands on a Dock item.
-        crossed_from_work = self.docked_edge != 'bottom' and screen.availableGeometry().contains(previous)
+        crossed_from_work = active and self.docked_edge != 'bottom' and screen.availableGeometry().contains(previous)
         if self.in_hover_target(pos, self.docked_edge, crossed_from_work):
-            self._hover_reveal()
+            # In the background, only respond if the handle itself is exposed.
+            if active or QApplication.widgetAt(self.geometry().center()) is self:
+                self._hover_reveal()
 
     def in_hover_target(self, pos, edge, allow_overshoot=False):
         strip = self.geometry()
         if edge in ('top', 'bottom'):
-            aligned = strip.left() <= pos.x() <= strip.right()
+            along = pos.x()
             inward = pos.y() - strip.top() if edge == 'top' else strip.bottom() - pos.y()
-            thickness = strip.height()
         else:
-            aligned = strip.top() <= pos.y() <= strip.bottom()
+            along = pos.y()
             inward = pos.x() - strip.left() if edge == 'left' else strip.right() - pos.x()
-            thickness = strip.width()
-        return aligned and inward < thickness + 12 and (inward >= 0 or allow_overshoot)
+        return along in self._hover_span and inward < self.HOVER_DEPTH and (inward >= 0 or allow_overshoot)
 
     def _hover_reveal(self):
         # Showing a handle under the stationary release point sends an enter event.
@@ -585,8 +588,17 @@ class _NavigatorEdgeTab(QWidget):
             return
         self.stow(screen, edge, panel.frameGeometry())
 
-    def stow(self, screen, edge, frame):
+    def stow(self, screen, edge, frame, *, dropped=False):
         self._stow_pointer = QCursor.pos()
+        horizontal = edge in ('top', 'bottom')
+        span = frame.width() if horizontal else frame.height()
+        if dropped:
+            # Keep the small handle within reach of the title-bar release point.
+            offset = self._stow_pointer - frame.topLeft()
+            along = offset.x() if horizontal else offset.y()
+            self._tab_offset = along if 0 <= along < span else span // 2
+        elif self.revealed_anchor != (screen, edge):
+            self._tab_offset = span // 2
         self.docked_screen = screen
         self.docked_edge = edge
         self.docked_screen.availableGeometryChanged.connect(self.place_on_edge)
@@ -603,21 +615,27 @@ class _NavigatorEdgeTab(QWidget):
             frame = self.panel.frameGeometry()
         x = max(area.left(), min(frame.x(), area.right() - frame.width() + 1))
         y = max(area.top(), min(frame.y(), area.bottom() - frame.height() + 1))
-        thickness = self.tab_thickness()
-        if self.docked_edge in ('top', 'bottom'):
+        horizontal = self.docked_edge in ('top', 'bottom')
+        span = min(frame.width(), area.width()) if horizontal else min(frame.height(), area.height())
+        start = x if horizontal else y
+        # Poll the whole panel edge without placing an invisible window over other controls.
+        self._hover_span = range(start, start + span)
+        length = min(self.LENGTH, span)
+        offset = max(0, min(self._tab_offset - length // 2, span - length))
+        if horizontal:
             if self.docked_edge == 'bottom':
                 y = max(area.top(), area.bottom() - frame.height() + 1)
-                strip_y = area.bottom() - thickness + 1
+                strip_y = area.bottom() - self.THICKNESS + 1
             else:
                 y = strip_y = area.top()
-            strip = QRect(x, strip_y, min(frame.width(), area.width()), thickness)
+            strip = QRect(x + offset, strip_y, length, self.THICKNESS)
         else:
             if self.docked_edge == 'right':
                 x = max(area.left(), area.right() - frame.width() + 1)
-                strip_x = area.right() - thickness + 1
+                strip_x = area.right() - self.THICKNESS + 1
             else:
                 x = strip_x = area.left()
-            strip = QRect(strip_x, y, thickness, min(frame.height(), area.height()))
+            strip = QRect(strip_x, y + offset, self.THICKNESS, length)
         self._reveal_position = QPoint(x, y)
         self.panel.move(self._reveal_position)
         self.setGeometry(strip)
@@ -670,26 +688,34 @@ class _NavigatorEdgeTab(QWidget):
                 self.revealed_anchor = anchor
                 self.arm()
 
-    def tab_thickness(self):
-        return max(20, self.fontMetrics().height() + 4)
-
     def paintEvent(self, event):
         painter = QPainter(self)
-        rect = self.rect()
-        if self.docked_edge == 'left':
-            painter.translate(0, self.height())
-            painter.rotate(-90)
-        elif self.docked_edge == 'right':
-            painter.translate(self.width(), 0)
-            painter.rotate(90)
-        if self.docked_edge in ('left', 'right'):
-            rect = QRect(0, 0, self.height(), self.width())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         theme = self.panel._theme
-        painter.fillRect(rect, QColor(theme['bg_medium']))
-        bottom = self.docked_edge == 'bottom'
-        painter.fillRect(0, 0 if bottom else rect.height() - 2, rect.width(), 2, QColor(theme['accent']))
-        painter.setPen(QColor(theme['text']))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, t("window.navigator_title") + ("  ▴" if bottom else "  ▾"))
+        surface = QColor(theme['bg_medium'])
+        edge = self.docked_edge
+        # Extend the attached corners past the screen edge, rounding only the exposed end.
+        body = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        radius = 9
+        body.adjust(-radius if edge == 'left' else 0, -radius if edge == 'top' else 0,
+                    radius if edge == 'right' else 0, radius if edge == 'bottom' else 0)
+        painter.setBrush(surface)
+        painter.setPen(QPen(QColor(theme['border']), 1))
+        painter.drawRoundedRect(body, radius, radius)
+
+        painter.translate(self.width() / 2, self.height() / 2)
+        painter.save()
+        painter.rotate({'right': 0, 'bottom': 90, 'left': 180, 'top': 270}.get(edge, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme['accent']))
+        painter.drawRoundedRect(QRectF(self.THICKNESS / 2 - 4, -8, 2.5, 16), 1.25, 1.25)
+        painter.restore()
+
+        # The overlapping windows stay upright on all four edges.
+        painter.setPen(QPen(QColor(theme['text_dim']), 1.4))
+        painter.drawRoundedRect(QRectF(-7, -6, 11, 8), 1.7, 1.7)
+        painter.setPen(QPen(QColor(theme['text']), 1.4))
+        painter.drawRoundedRect(QRectF(-4, -2, 11, 8), 1.7, 1.7)
 
     def screen_removed(self, screen):
         if self._drag_dock and self._drag_dock[0] is screen:
@@ -1039,6 +1065,7 @@ class WindowNavigatorPanel(QWidget):
         if not self._embedded:
             self.setWindowTitle(t("window.navigator_title"))
             self._edge_tab.setAccessibleName(t("window.navigator_title"))
+            self._edge_tab.setToolTip(self._edge_tab.accessibleName())
             self._edge_tab.update()
         if self._embedded:
             self._refresh_header_actions()

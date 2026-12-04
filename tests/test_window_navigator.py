@@ -295,7 +295,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertFalse(panel.isVisible())
                 self.assertTrue(tab.isVisible())
                 self.assertFalse(tab.timer.isActive())
-                self.assertEqual(tab.height() if edge in ('top', 'bottom') else tab.width(), tab.tab_thickness())
+                self.assertEqual(tab.height() if edge in ('top', 'bottom') else tab.width(), tab.THICKNESS)
+                self.assertEqual(tab.width() if edge in ('top', 'bottom') else tab.height(), 72)
                 self.assertEqual(getattr(tab.geometry(), edge)(), getattr(area, edge)())
                 tab.reveal()
                 self.assertTrue(panel.isVisible())
@@ -371,8 +372,15 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
                     tab.check_pointer()
                 self.assertTrue(tab.hover_timer.isActive())
-                for distance, should_reveal in ((tab.tab_thickness() + 20, False), (tab.tab_thickness() // 2 + 6, True)):
-                    point = tab.geometry().center() + inward * distance
+                # Approach the far end of the expanded window's edge, well outside the icon.
+                frame = panel.frameGeometry()
+                edge_point = frame.bottomRight() - QPoint(5, 5)
+                if inward.x():
+                    edge_point.setX(frame.left() if inward.x() > 0 else frame.right())
+                else:
+                    edge_point.setY(frame.top() if inward.y() > 0 else frame.bottom())
+                for distance, should_reveal in ((48, False), (47, True)):
+                    point = edge_point + inward * distance
                     self.assertFalse(tab.geometry().contains(point))
                     with patch('window_navigator.QCursor.pos', return_value=point):
                         with patch('window_navigator.QApplication.activePopupWidget', return_value=panel):
@@ -386,7 +394,14 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             with patch('window_navigator.QApplication.applicationState',
                        return_value=Qt.ApplicationState.ApplicationInactive):
                 tab._sync_hover_timer()
-            self.assertTrue(tab.hover_timer.isActive())
+                self.assertTrue(tab.hover_timer.isActive())
+                with patch('window_navigator.QCursor.pos', return_value=point):
+                    with patch('window_navigator.QApplication.widgetAt', return_value=None):
+                        tab.check_edge_hover()
+                        self.assertFalse(panel.isVisible())
+                    with patch('window_navigator.QApplication.widgetAt', return_value=tab):
+                        tab.check_edge_hover()
+                        self.assertTrue(panel.isVisible())
             panel.hide()
             tab._sync_hover_timer()
             self.assertFalse(tab.hover_timer.isActive())
@@ -450,7 +465,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 with patch('window_navigator.QCursor.pos', return_value=panel.frameGeometry().center()):
                     tab.check_pointer()
                 self.assertTrue(panel.isVisible())
-                near_handle = tab.geometry().topRight() + QPoint(6, 80)
+                near_handle = QPoint(tab.geometry().right() + 6, tab.geometry().center().y())
                 with patch('window_navigator.QCursor.pos', return_value=near_handle):
                     tab.check_pointer()
                 self.assertTrue(panel.isVisible())  # The hover target stays open after the inset.
@@ -502,7 +517,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             area = panel.screen().availableGeometry()
             panel.move(area.right() - panel.width() // 2, area.top() + 60)
             tab._drag_dock = (panel.screen(), tab.edge(), panel.frameGeometry())
-            release = QPoint(area.right(), panel.frameGeometry().center().y())
+            release = QPoint(area.right(), panel.frameGeometry().top() + 10)
             moves_while_visible = []
             move = panel.move
 
@@ -515,6 +530,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 QApplication.sendEvent(panel, QEvent(QEvent.Type.NonClientAreaMouseButtonRelease))
                 self.assertEqual(moves_while_visible, [False])
                 self.assertEqual(tab.docked_edge, 'right')
+                self.assertTrue(tab.geometry().contains(release))
                 tab._hover_reveal()  # Enter caused by showing the tab under the mouse.
                 tab.check_edge_hover()
                 self.assertFalse(panel.isVisible())
