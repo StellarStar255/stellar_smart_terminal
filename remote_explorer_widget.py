@@ -19,6 +19,7 @@ import shutil
 import tempfile
 import threading
 import time
+import uuid
 import weakref
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -67,6 +68,7 @@ logger = get_logger(__name__)
 # 永不清理——Linux 上 /tmp 是共享目录，下载的密钥/配置会以 umask 权限长期留盘。
 _REMOTE_CACHE_ROOT: Optional[str] = None
 _REMOTE_CACHE_LOCK = threading.Lock()
+_REMOTE_COPY_MIME = "application/x-stellar-remote-copy"
 
 
 def _remote_cache_root() -> str:
@@ -84,6 +86,11 @@ def _remote_cache_dir(host_alias: str, *parts: str) -> str:
     d = os.path.join(_remote_cache_root(), safe_alias, *parts)
     os.makedirs(d, mode=0o700, exist_ok=True)
     return d
+
+
+def _editor_cache_path(host_alias: str, remote_path: str, name: str) -> str:
+    local_dir = _remote_cache_dir(host_alias, *remote_path.strip("/").split("/")[:-1])
+    return explorer_common.local_download_path(local_dir, name)
 
 
 # 子项的 UserRole 数据键
@@ -1910,8 +1917,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     _search_fallback_signal = pyqtSignal(int, object)
     # 剪贴板预下载（worker → UI）：进度变化 / 全部完成。必须用信号跨线程，
     # 不能用 QTimer.singleShot —— 后者在无事件循环的 worker 线程里不会触发。
-    _clipboard_stage_tick = pyqtSignal()
-    _clipboard_stage_finalize = pyqtSignal()
+    _clipboard_stage_tick = pyqtSignal(str, object, str)
+    _clipboard_stage_finalize = pyqtSignal(str, object, str, object, str)
 
     # 远程递归搜索上限：命中数 / 已扫描目录数 / 最大深度。
     # 两条搜索路径使用相同范围；达到范围或时间上限时明确提示未扫描完整。
@@ -4935,186 +4942,95 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         else:
             entries = selected_entries
 
-        payload: list[tuple] = []
-        seen = set()
-        for e in entries:
-            if e.path in seen:
-                continue
-            seen.add(e.path)
-            payload.append(("remote", host_alias, e.path, sess))
-        if not payload:
+        entries = list({entry.path: entry for entry in entries}.values())
+        if not entries:
             return
-
-        # 1) 内部剪贴板：含 session 信息，用于跨面板/同应用粘贴
-        explorer_clipboard.set_items(payload, push_local_paths=None)
-
-        # 2) 系统剪贴板：立即给一个文本快照，免得用户立刻 Cmd+V 啥也没拿到
-        cb = QApplication.clipboard()
-        text_snapshot = "\n".join(it[2] for it in payload)
-        cb.setText(text_snapshot)
-
-        # 3) 后台把选中项预下载到稳定的临时路径，结束后把剪贴板替换为
-        #    file:// URL（这是 Finder / Slack / 大多数 macOS 应用接受的格式）。
-        #    文件和目录都纳入：文件直接下载，目录递归下载。
-        ready_paths: list[str] = []
-        pending: list[tuple] = []
-        for e in entries:
-            local_path = self._temp_local_path_for(host_alias, e.path, e.name)
-            # 文件且本地缓存大小一致 → 秒级就绪，直接进 URLs；
-            # 目录无法校验完整性，一律当 pending 重新拉。
-            if (not e.is_dir and e.size and os.path.isfile(local_path)
-                    and os.path.getsize(local_path) == e.size):
-                ready_paths.append(local_path)
-            else:
-                pending.append((host_alias, e, local_path))
-        if not pending and not ready_paths:
-            return
-
-        if ready_paths and not pending:
-            self._push_files_to_system_clipboard(ready_paths, text_snapshot)
-            return
-
-        self._begin_clipboard_staging(payload, text_snapshot, ready_paths, pending)
-
-    # ---------- 系统剪贴板预下载（让 Cmd+V 在 Finder 等地方拿到真实文件）----------
-
-    def _temp_local_path_for(self, host_alias: str, remote_path: str, name: str) -> str:
-        """与 _open_remote_file 共用的稳定 temp 路径：同一文件再被复制不会重复下载。"""
-        local_dir = _remote_cache_dir(
-            host_alias, *remote_path.strip("/").split("/")[:-1])
-        return os.path.join(local_dir, name)
-
-    def _begin_clipboard_staging(self, payload: list, text_snapshot: str,
-                                   ready_paths: list, pending: list):
-        """后台拉取 pending 里所有文件，全部完成后把系统剪贴板替换为 file:// URL。
-        过程中在 subtitle 显示 "Preparing N/M files…"。"""
-        sess = self._session
-        if sess is None:
-            return
-        # staging 状态挂在 self 上，供信号槽（UI 线程）读取。一次只跑一个 staging，
-        # 新的复制会直接覆盖；剪贴板正确性由 _push 里的文字快照比对兜底。
-        self._stage_total = len(pending)
-        self._stage_has_dir = any(e.is_dir for _, e, _ in pending)
-        self._stage_done = 0       # 顶层项完成数（触发 finalize）
-        self._stage_files = 0      # 已下载文件数（含目录内）——给用户细粒度进度
-        self._stage_completed: list[str] = list(ready_paths)
-        self._stage_text = text_snapshot
-        self._stage_ui_pending = False
-        # 标记：这次 staging 的剪贴板文字快照。完成时只在剪贴板仍是该文字时才覆盖
-        # （否则说明用户已经 Cmd+C 复制了别的东西，不应该越权改剪贴板）。
-        self._clipboard_staging_snapshot = text_snapshot
-
-        self._on_clipboard_stage_tick()  # 初始显示（UI 线程直调）
-
-        def tick():
-            # worker 线程：合并刷新——已有一帧在排队时不再重复发，避免灌爆 UI。
-            if not self._stage_ui_pending:
-                self._stage_ui_pending = True
-                self._clipboard_stage_tick.emit()
-
-        def on_file():
-            self._stage_files += 1
-            tick()
-
-        for host_alias, entry, local_path in pending:
-            def make_cb(_lp=local_path, _name=entry.name, _is_dir=entry.is_dir):
-                def cb(f):
-                    try:
-                        f.result()
-                        self._stage_completed.append(_lp)
-                        # 文件项的“+1 文件”在这里记（目录项已在 on_file 里逐个记过）
-                        if not _is_dir:
-                            self._stage_files += 1
-                    except Exception as e:
-                        self._error_signal.emit(f"{_name}: {e}")
-                    self._stage_done += 1
-                    tick()
-                    if self._stage_done >= self._stage_total:
-                        self._clipboard_stage_finalize.emit()
-                return cb
-            try:
-                # 目录递归下载作为单个 worker 任务（内部不再 submit，避免单
-                # worker 串行执行时自我死锁）；文件走单次 download。
-                if entry.is_dir:
-                    fut = sess.submit(self._download_tree_sync, sess,
-                                      entry.path, local_path, on_file)
-                else:
-                    fut = sess.submit(sess.download, entry.path, local_path)
-                fut.add_done_callback(make_cb())
-            except Exception as e:
-                self._error_signal.emit(f"{entry.path}: {e}")
-                self._stage_done += 1
-                if self._stage_done >= self._stage_total:
-                    self._clipboard_stage_finalize.emit()
-
-    def _on_clipboard_stage_tick(self):
-        """UI 线程：刷新预下载进度副标题。"""
-        self._stage_ui_pending = False
-        try:
-            if getattr(self, "_stage_has_dir", False):
-                txt = t("remote.clipboard_preparing_files", done=self._stage_files)
-            else:
-                txt = t("remote.clipboard_preparing",
-                        done=self._stage_done, total=self._stage_total)
-            self._subtitle_label.setText(txt)
-        except RuntimeError:  # Qt 对象已销毁（窗口/面板已关）
-            pass
-
-    def _on_clipboard_stage_finalize(self):
-        """UI 线程：预下载全部完成 → 把 file:// URL 写入系统剪贴板、还原副标题。"""
-        try:
-            if self._stage_completed:
-                self._push_files_to_system_clipboard(self._stage_completed,
-                                                     self._stage_text)
-            if self._session is not None:
-                self._subtitle_label.setText(self._session.host_config.alias)
-        except RuntimeError:  # Qt 对象已销毁（窗口/面板已关）
-            pass
-
-    @staticmethod
-    def _download_tree_sync(sess: SSHSession, remote_path: str, local_path: str,
-                            on_file=None):
-        """在 SSH worker 线程内同步把远端文件 / 目录递归下载到 local_path。
-
-        只能从 sess.submit 的任务里调用（此时已在那个单 worker 线程上）：内部
-        直接调用 sess.stat / listdir / download，**绝不再 sess.submit**——否则会
-        排到同一个串行 worker 后面、把自己永远卡住。供剪贴板预下载用，不弹进度框。
-
-        on_file()：每下完一个文件回调一次（在 worker 线程），供调用方更新进度。
-        软链接目录不递归（避免环），按普通项交给 download 处理。
-        """
-        entry: RemoteEntry = sess.stat(remote_path)
-        if not entry.is_dir:
-            sess.download(remote_path, local_path)
-            if on_file:
-                on_file()
-            return
-        os.makedirs(local_path, exist_ok=True)
-        for child in sess.listdir(remote_path):
-            child_local = os.path.join(local_path, child.name)
-            if child.is_dir and not child.is_link:
-                RemoteExplorerPanel._download_tree_sync(sess, child.path,
-                                                        child_local, on_file)
-            else:
-                sess.download(child.path, child_local)
-                if on_file:
-                    on_file()
-
-    def _push_files_to_system_clipboard(self, local_paths: list, expected_text: str):
-        """把 file:// URL 写到系统剪贴板，前提是剪贴板还是我们当初放的文字。
-        否则说明用户已经复制了别的东西，不能覆盖。"""
-        cb = QApplication.clipboard()
-        try:
-            current = cb.text()
-        except Exception:
-            current = ""
-        if current != expected_text:
-            return  # 用户已经 Cmd+C 了别的内容
+        payload = [("remote", host_alias, entry.path, sess) for entry in entries]
+        text_snapshot = "\n".join(entry.path for entry in entries)
+        token = uuid.uuid4().hex
         mime = QMimeData()
-        mime.setUrls([QUrl.fromLocalFile(p) for p in local_paths])
-        # 同时保留文本，避免有些应用只读文本
-        mime.setText(expected_text)
-        cb.setMimeData(mime)
+        mime.setText(text_snapshot)
+        mime.setData(_REMOTE_COPY_MIME, token.encode("ascii"))
+        QApplication.clipboard().setMimeData(mime)
+        explorer_clipboard.set_items(payload)
+        self._clipboard_stage_token = token
+        self._begin_clipboard_staging(sess, entries, text_snapshot, token)
+
+    def _begin_clipboard_staging(self, sess, entries, text_snapshot, token):
+        has_folder = any(entry.is_dir for entry in entries)
+
+        def progress_text(count):
+            if has_folder:
+                return t("remote.clipboard_preparing_files", done=count)
+            return t("remote.clipboard_preparing", done=count, total=len(entries))
+
+        self._subtitle_label.setText(progress_text(0))
+
+        def prepare():
+            directory = tempfile.mkdtemp(prefix="copy-", dir=_remote_cache_root())
+            completed = []
+            count = 0
+            last_tick = 0.0
+
+            def on_file():
+                nonlocal count, last_tick
+                count += 1
+                now = time.monotonic()
+                if now - last_tick >= 0.1 and not sip.isdeleted(self):
+                    last_tick = now
+                    self._clipboard_stage_tick.emit(token, sess, progress_text(count))
+
+            try:
+                for index, entry in enumerate(entries):
+                    # Separate parents preserve basenames for same-named search results.
+                    parent = os.path.join(directory, str(index))
+                    os.mkdir(parent)
+                    dest = explorer_common.local_download_path(parent, entry.name)
+                    if entry.is_dir:
+                        explorer_common.download_directory_contents(sess, entry.path, dest, on_file=on_file)
+                    else:
+                        sess.download(entry.path, dest)
+                        on_file()
+                    completed.append(dest)
+            except Exception as exc:
+                shutil.rmtree(directory, ignore_errors=True)
+                raise RuntimeError(f"{entry.path}: {str(exc) or type(exc).__name__}") from exc
+            return completed
+
+        def on_done(future):
+            if sip.isdeleted(self):
+                return
+            try:
+                paths = future.result()
+            except Exception as exc:
+                self._clipboard_stage_finalize.emit(token, sess, text_snapshot, [],
+                                                    str(exc) or type(exc).__name__)
+            else:
+                self._clipboard_stage_finalize.emit(token, sess, text_snapshot, paths, "")
+
+        try:
+            sess.submit(prepare).add_done_callback(on_done)
+        except Exception as exc:
+            self._on_clipboard_stage_finalize(token, sess, text_snapshot, [],
+                                              str(exc) or type(exc).__name__)
+
+    def _on_clipboard_stage_tick(self, token, sess, message):
+        if self._clipboard_stage_token == token and self._session is sess:
+            self._subtitle_label.setText(message)
+
+    def _on_clipboard_stage_finalize(self, token, sess, text_snapshot, paths, error):
+        if self._clipboard_stage_token != token:
+            return
+        self._clipboard_stage_token = None
+        if self._session is sess:
+            self._subtitle_label.setText(sess.host_config.alias)
+        current = QApplication.clipboard().mimeData()
+        if current is None or bytes(current.data(_REMOTE_COPY_MIME)) != token.encode("ascii"):
+            return
+        if error:
+            self._error_signal.emit(error)
+            return
+        explorer_clipboard.mirror_file_urls(paths, text_snapshot)
 
     def _clipboard_paste_into(self, target_dir: str):
         """把跨面板剪贴板里的项目粘贴到当前远端 target_dir。
@@ -5457,9 +5373,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         host_alias = sess.host_config.alias
 
         # 下载到 私有缓存根 / host_alias / ...remote_path
-        local_dir = _remote_cache_dir(
-            host_alias, *entry.path.strip("/").split("/")[:-1])
-        local_path = os.path.join(local_dir, entry.name)
+        local_path = _editor_cache_path(host_alias, entry.path, entry.name)
 
         self.file_sync.prepare_async(
             local_path, host_alias, entry.path, sess,
@@ -5871,55 +5785,24 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if not target_dir:
             return
 
-        reserved = set()
-
-        def exists_fn(name):
-            return os.path.normcase(name) in reserved or os.path.lexists(os.path.join(target_dir, name))
-
         self._last_progress_emit_ts = 0.0
         for ent, _item in entries:
             try:
-                name = explorer_clipboard.next_free_name(ent.name, exists_fn)
-                reserved.add(os.path.normcase(name))
-                dst = os.path.join(target_dir, name)
-                if ent.is_dir:
-                    # 目录：递归下载（沿用 paste 走的路径），逐文件报字节进度
-                    fut = sess.submit(self._sftp_download_dir_blocking, sess,
-                                      ent.path, dst, lambda path: self._make_progress_cb(path, sess))
-                else:
-                    fut = sess.submit(sess.download_with_progress, ent.path, dst,
-                                      self._make_progress_cb(ent.path, sess))
+                dst = explorer_common.local_download_path(target_dir, ent.name)
+                fut = sess.submit(explorer_common.download_staged_entry, sess, ent, dst,
+                                  "keep", lambda path: self._make_progress_cb(path, sess))
 
-                def on_done(f, _name=name, _rp=ent.path):
+                def on_done(f, _name=ent.name, _rp=ent.path):
                     try:
                         f.result()
                     except Exception as e:
-                        self._error_signal.emit(f"{_name}: {e}")
+                        self._error_signal.emit(f"{_name}: {str(e) or type(e).__name__}")
                     # 单工作线程串行执行：本条收尾后下一条的进度才会出现，
                     # 不会互相覆盖；最后一条收尾把 subtitle 还原成主机名。
                     self._download_progress.emit(_rp, -1, -1, sess)
                 fut.add_done_callback(on_done)
             except Exception as e:
                 self._error_signal.emit(f"{ent.path}: {e}")
-
-    @staticmethod
-    def _sftp_download_dir_blocking(sess, remote_dir: str, local_dir: str,
-                                    cb_factory=None):
-        """递归下载远端目录到本地（在 SSH worker 线程里跑，阻塞）。
-
-        cb_factory(remote_path) → paramiko 字节级进度回调；每个文件都走
-        download_with_progress（.part + 原子 rename），进度按当前文件展示。"""
-        os.makedirs(local_dir, exist_ok=True)
-        entries = sess.listdir(remote_dir)
-        for e in entries:
-            child_remote = e.path
-            child_local = os.path.join(local_dir, e.name)
-            if e.is_dir:
-                RemoteExplorerPanel._sftp_download_dir_blocking(
-                    sess, child_remote, child_local, cb_factory)
-            else:
-                cb = cb_factory(child_remote) if cb_factory is not None else None
-                sess.download_with_progress(child_remote, child_local, cb)
 
     def _open_terminal_here(self, entry: RemoteEntry):
         self._open_terminal_at_path(entry.path)

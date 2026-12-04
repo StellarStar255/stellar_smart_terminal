@@ -190,8 +190,7 @@ class TestFailedSessionIsReleased(_PanelBase):
 class TestRemoteCacheRootIsPrivate(_PanelBase):
     def test_cache_path_under_private_root(self):
         import remote_explorer_widget as rew
-        panel = self._panel()
-        p = panel._temp_local_path_for('bastion', '/srv/app/config.yaml', 'config.yaml')
+        p = rew._editor_cache_path('bastion', '/srv/app/config.yaml', 'config.yaml')
         shared = os.path.join(tempfile.gettempdir(), 'smart_terminal_remote_bastion')
         self.assertFalse(p.startswith(shared), p)
         root = rew._remote_cache_root()

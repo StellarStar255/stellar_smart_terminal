@@ -6,6 +6,9 @@
 """
 import os
 import posixpath
+import shutil
+import tempfile
+import threading
 import time
 from collections import deque
 from typing import Optional, Tuple
@@ -22,8 +25,77 @@ from i18n import t
 from transfer_progress import TransferProgressDialog
 from app_logging import get_logger
 import app_config
+import explorer_clipboard
 
 logger = get_logger(__name__)
+
+
+_download_publish_lock = threading.Lock()
+
+
+def local_download_path(parent, name):
+    if not name or name in (".", "..") or os.path.basename(name) != name or os.path.splitdrive(name)[0]:
+        raise ValueError(f"Invalid local filename: {name!r}")
+    return os.path.join(parent, name)
+
+
+def download_directory_contents(sess, remote_dir, local_dir, cb_factory=None, on_file=None):
+    """Fill a new private directory from a fresh remote listing, inside the SSH worker."""
+    os.mkdir(local_dir)
+    for entry in sess.listdir(remote_dir, use_cache=False):
+        child = local_download_path(local_dir, entry.name)
+        if os.path.lexists(child):
+            raise FileExistsError(child)
+        if entry.is_dir and not entry.is_link:
+            download_directory_contents(sess, entry.path, child, cb_factory, on_file)
+        else:
+            progress = cb_factory(entry.path) if cb_factory else None
+            sess.download_with_progress(entry.path, child, progress)
+            if on_file:
+                on_file()
+
+
+def download_staged_entry(sess, entry, target, conflict="fail", cb_factory=None):
+    """Download a complete replacement before touching a previous file or directory."""
+    staging = tempfile.mkdtemp(prefix=".stellar-download-", suffix=".tmp",
+                               dir=os.path.dirname(target))
+    incoming = os.path.join(staging, "incoming")
+    previous = os.path.join(staging, "previous")
+    keep_backup = False
+    try:
+        if entry.is_dir:
+            download_directory_contents(sess, entry.path, incoming, cb_factory)
+        elif cb_factory:
+            sess.download_with_progress(entry.path, incoming, cb_factory(entry.path))
+        else:
+            sess.download(entry.path, incoming)
+        with _download_publish_lock:
+            if conflict == "keep":
+                parent, name = os.path.split(target)
+                free = explorer_clipboard.next_free_name(
+                    name, lambda candidate: os.path.lexists(os.path.join(parent, candidate)))
+                target = os.path.join(parent, free)
+            if not os.path.lexists(target):
+                os.rename(incoming, target)
+            elif conflict != "overwrite":
+                raise FileExistsError(target)
+            elif not entry.is_dir and (not os.path.isdir(target) or os.path.islink(target)):
+                os.replace(incoming, target)
+            else:
+                # A directory cannot atomically replace an occupied directory on all platforms.
+                os.rename(target, previous)
+                try:
+                    os.rename(incoming, target)
+                except OSError:
+                    keep_backup = True
+                    os.rename(previous, target)
+                    keep_backup = False
+                    raise
+    finally:
+        if keep_backup:
+            logger.error("Could not restore original download destination from %s", previous)
+        else:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def style_file_list(view, *, theme_css=None, font_size=None):
@@ -848,30 +920,13 @@ class TransferJobHost:
 
 
     def _download_remote_recursive(self, sess, remote_path: str, local_path: str,
-                                   label: Optional[str] = None):
-        """通过 sess 把远程文件 / 目录递归下载到 local_path（阻塞，带进度）。
-
-        label：进度文案；远程面板默认「粘贴到 <目标>」，本地面板传自己的。
-        本地/远程 explorer 共用（以前是两份逐字相同的拷贝）。
-        """
+                                   label: Optional[str] = None, overwrite=False):
+        """Download on the SSH worker while the local or remote panel shows progress."""
         if label is None:
             label = t("remote.pasting_progress", dst=local_path)
         entry = self._await_remote(sess, sess.stat, remote_path, label=label)
-        if not entry.is_dir:
-            fut = sess.submit(sess.download, remote_path, local_path)
-            self._wait_future_with_progress([fut], label, abort_sessions=[sess])
-            return
-        os.makedirs(local_path, exist_ok=True)
-        children = self._await_remote(sess, sess.listdir, remote_path, label=label)
-        for child in children:
-            child_local = os.path.join(local_path, child.name)
-            if child.is_dir and not child.is_link:
-                self._download_remote_recursive(sess, child.path, child_local,
-                                                label=label)
-            else:
-                fut = sess.submit(sess.download, child.path, child_local)
-                self._wait_future_with_progress([fut], label, abort_sessions=[sess])
-
+        self._await_remote(sess, download_staged_entry, sess, entry, local_path,
+                           "overwrite" if overwrite else "fail", label=label)
 
     def _wait_future_with_progress(self, futures: list, label: str,
                                     tolerate_errors: bool = False,
@@ -946,7 +1001,7 @@ class TransferJobHost:
                 try:
                     f.result()
                 except Exception as e:
-                    done["errors"].append(str(e))
+                    done["errors"].append(str(e) or type(e).__name__)
                 done["n"] += 1
                 # 当前文件收尾：live 里的"进行中字节"换成整文件累计，
                 # 先清零再累加（瞬时少算一帧，比多算一帧不会倒退）

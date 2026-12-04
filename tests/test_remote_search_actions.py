@@ -1,5 +1,7 @@
 """Search result file operations use the visible selection and real remote paths."""
 from concurrent.futures import Future
+from pathlib import Path
+import tempfile
 from unittest import mock
 
 from PyQt6.QtCore import QPoint, Qt, QItemSelectionModel
@@ -231,19 +233,96 @@ class TestSearchActions(_Base):
         self.assertEqual(panel._search_edit.text(), 'match')
         self.assertTrue(panel._search_timer.isActive())
 
-    def test_batch_download_reserves_names_before_files_appear(self):
-        import tempfile
-        from pathlib import Path
+    def test_batch_download_preserves_files_appearing_after_submit(self):
         from PyQt6.QtWidgets import QFileDialog
 
         entries = [(RemoteEntry('notes.txt', f'/{folder}/notes.txt', False), None)
                    for folder in ('spring', 'summer')]
+        session = self.panel._session
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(
                 QFileDialog, 'getExistingDirectory', return_value=folder):
-            self.panel._session.submit.side_effect = [Future(), Future()]
+            session.submit.side_effect = [Future(), Future()]
+            session.download_with_progress.side_effect = lambda path, dest, cb: Path(dest).write_text(path)
             self.panel._download_entries_to_local(entries)
-            paths = [Path(call.args[2]) for call in self.panel._session.submit.call_args_list]
-            self.assertEqual(paths, [Path(folder, 'notes.txt'), Path(folder, 'notes (1).txt')])
+            target = Path(folder, 'notes.txt')
+            target.write_text('existing')
+            for call in session.submit.call_args_list:
+                fn, *args = call.args
+                fn(*args)
+            self.assertEqual(target.read_text(), 'existing')
+            self.assertEqual(Path(folder, 'notes (1).txt').read_text(), '/spring/notes.txt')
+            self.assertEqual(Path(folder, 'notes (2).txt').read_text(), '/summer/notes.txt')
+
+    def test_remote_clipboard_snapshots_do_not_reuse_editor_or_previous_copy(self):
+        self.select(0)
+        panel = self.panel
+        entry = self.entries[0]
+        entry.size = 4
+        clipboard = self.app.clipboard()
+        with tempfile.TemporaryDirectory() as folder, mock.patch(
+                'remote_explorer_widget._remote_cache_root', return_value=folder):
+            from remote_explorer_widget import _editor_cache_path
+            editor = Path(_editor_cache_path('test-host', entry.path, entry.name))
+            editor.write_bytes(b'edit')
+            copies = []
+            for data in (b'aaaa', b'bbbb'):
+                future = Future()
+                panel._session.submit.return_value = future
+                panel._session.download.side_effect = lambda path, dst: Path(dst).write_bytes(data)
+                panel._clipboard_copy_selection()
+                self.assertFalse(clipboard.mimeData().hasUrls())
+                prepare, = panel._session.submit.call_args.args
+                future.set_result(prepare())
+                copies.append(Path(clipboard.mimeData().urls()[0].toLocalFile()))
+                self.assertEqual(explorer_clipboard.effective_items()[0][:3],
+                                 ('remote', 'test-host', entry.path))
+            self.assertEqual([path.read_bytes() for path in copies], [b'aaaa', b'bbbb'])
+            self.assertEqual(editor.read_bytes(), b'edit')
+
+    def test_late_clipboard_completion_does_not_replace_newer_copy_of_same_text(self):
+        self.select(0)
+        panel = self.panel
+        first, second = Future(), Future()
+        panel._session.submit.side_effect = [first, second]
+        panel._clipboard_copy_selection()
+        panel._clipboard_copy_selection()
+        first.set_result(['/first'])
+        clipboard = self.app.clipboard()
+        self.assertFalse(clipboard.mimeData().hasUrls())
+        clipboard.setText(self.entries[0].path)
+        second.set_result(['/second'])
+        self.assertFalse(clipboard.mimeData().hasUrls())
+
+    def test_multiselect_clipboard_failure_cleans_up_and_retry_publishes_all(self):
+        self.select(0, 1)
+        panel = self.panel
+        clipboard = self.app.clipboard()
+        def download(path, dst):
+            if path == self.entries[1].path:
+                raise EOFError()
+            Path(dst).write_bytes(b'first')
+        with tempfile.TemporaryDirectory() as folder, mock.patch(
+                'remote_explorer_widget._remote_cache_root', return_value=folder), \
+                mock.patch.object(QMessageBox, 'warning') as warning:
+            panel._session.download.side_effect = download
+            for retry in (False, True):
+                if retry:
+                    panel._session.download.side_effect = lambda path, dst: Path(dst).write_text(path)
+                future = Future()
+                panel._session.submit.return_value = future
+                panel._clipboard_copy_selection()
+                prepare, = panel._session.submit.call_args.args
+                try:
+                    future.set_result(prepare())
+                except Exception as exc:
+                    future.set_exception(exc)
+                if retry:
+                    paths = [Path(url.toLocalFile()) for url in clipboard.mimeData().urls()]
+                    self.assertEqual({p.read_text() for p in paths}, {e.path for e in self.entries})
+                else:
+                    self.assertFalse(clipboard.mimeData().hasUrls())
+                    self.assertEqual(list(Path(folder).iterdir()), [])
+                    self.assertIn('EOFError', warning.call_args.args[-1])
 
     def test_folder_download_and_open_containing_folder(self):
         panel = self.panel

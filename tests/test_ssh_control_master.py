@@ -239,10 +239,10 @@ class TestSessionCommands(unittest.TestCase):
     def test_listdir_asks_for_epoch_timestamps_with_a_fallback(self):
         sess = self._sess()
         sess._run = lambda cmd, timeout=None: (
-            "/data/x\n"
+            "/data/x\0"
             "total 12\n"
             "drwxr-xr-x 2 u g 4096 1712345678 my folder\n"
-            "-rw-r--r-- 1 u g  187 1712345679 attn debug.log\n"
+            "-rw-r--r-- 1 u g  187 1712345679 attn debug.log\n\0./my folder\0./attn debug.log\0\0"
         )
         entries = sess.listdir('/data/x', use_cache=False)
         self.assertEqual([e.name for e in entries], ['my folder', 'attn debug.log'])
@@ -253,9 +253,16 @@ class TestSessionCommands(unittest.TestCase):
     def test_listdir_uses_the_resolved_absolute_path(self):
         """`cd ~ && pwd -P` 出来的绝对路径才是子项 path 的前缀。"""
         sess = self._sess()
-        sess._run = lambda cmd, timeout=None: "/home/me\n-rw-r--r-- 1 u g 5 1 a.txt\n"
+        sess._run = lambda cmd, timeout=None: "/home/me\0-rw-r--r-- 1 u g 5 1 a.txt\n\0./a.txt\0\0"
         entries = sess.listdir('~', use_cache=False)
         self.assertEqual(entries[0].path, '/home/me/a.txt')
+
+    def test_listdir_rejects_an_incomplete_filename_list(self):
+        sess = self._sess()
+        for output in ('', '/data\0', '/data\0metadata\0./item\0'):
+            sess._run = lambda *args, **kwargs: output
+            with self.subTest(output=output), self.assertRaisesRegex(RuntimeError, 'Incomplete'):
+                sess.listdir('/data', use_cache=False)
 
     def test_stat_follows_symlinks(self):
         """-L 不加的话软链的 size 是"目标路径字符数"，进度条分母全错。"""
@@ -284,7 +291,7 @@ class TestSessionCommands(unittest.TestCase):
 
         def _run(cmd, timeout=None):
             calls['n'] += 1
-            return "/d\n-rw-r--r-- 1 u g 1 1 a\n"
+            return "/d\0-rw-r--r-- 1 u g 1 1 a\n\0./a\0\0"
 
         sess._run = _run
         sess.listdir('/d')

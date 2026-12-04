@@ -485,6 +485,32 @@ class TestLocalExplorerPasteWindow(_Base):
                          "统一窗口在时不该再逐条目/逐阶段弹进度框")
         self.assertEqual(self.jobs[0].final_status, ["done"] * 3)
 
+    def test_overwrite_preserves_old_content_after_remote_paste_fails(self):
+        from ssh_session import RemoteEntry
+        panel = self._local_panel()
+        panel._resolve_paste_conflict = lambda *_: ('overwrite', False)
+        for directory in (False, True):
+            with self.subTest(directory=directory), tempfile.TemporaryDirectory() as parent:
+                target = Path(parent, 'atlas')
+                if directory:
+                    target.mkdir()
+                    old = target / 'old'
+                else:
+                    old = target
+                old.write_bytes(b'original')
+                src = _FakeRemoteSession(alias='src')
+                src.stat = lambda path: RemoteEntry('atlas', path, directory)
+                src.listdir = lambda path, use_cache: [RemoteEntry('piece.bin', path + '/piece.bin', False)]
+                def interrupt(path, dest, *args):
+                    Path(dest).write_bytes(b'partial')
+                    self.assertEqual(old.read_bytes(), b'original')
+                    raise EOFError()
+                src.download = src.download_with_progress = interrupt
+                self._paste_local(panel, [('remote', 'src', '/atlas', src)], parent)
+                self.assertEqual(old.read_bytes(), b'original')
+                self.assertEqual(list(Path(parent).iterdir()), [target])
+                self.assertIn('EOFError', self.warnings[-1][0])
+
     def test_failed_download_lands_on_its_own_row(self):
         def stat_hook(path):
             if path.endswith("f1.txt"):

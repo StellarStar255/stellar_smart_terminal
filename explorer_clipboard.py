@@ -98,13 +98,17 @@ def _norm(paths: list[str]) -> list[str]:
     return [os.path.abspath(p) for p in paths]
 
 
-def _push_to_system(paths: list[str]) -> None:
+def mirror_file_urls(paths: list[str], text: Optional[str] = None) -> None:
     """Write paths as file URLs onto the OS clipboard."""
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtCore import QUrl, QMimeData
+    global _last_system_urls
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(p) for p in paths])
+    if text is not None:
+        mime.setText(text)
     QApplication.clipboard().setMimeData(mime)
+    _last_system_urls = _norm(paths)
 
 
 def set_items(items: list[tuple], push_local_paths: Optional[list[str]] = None,
@@ -121,8 +125,7 @@ def set_items(items: list[tuple], push_local_paths: Optional[list[str]] = None,
     _items = list(items or [])
     _cut = bool(cut)
     if push_local_paths is not None:
-        _push_to_system(push_local_paths)
-        _last_system_urls = _norm(push_local_paths)
+        mirror_file_urls(push_local_paths)
     else:
         _last_system_urls = _norm(_system_urls())
 

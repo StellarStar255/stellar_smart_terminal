@@ -5,7 +5,7 @@
 - _looks_like_disconnect 断线文案判定（驱动一键重连提示）
 - _sorted_entries / _visible_entries：目录置顶 + 各排序键 + 隐藏文件过滤
 - _entries_fingerprint：自动刷新的变更指纹
-- _temp_local_path_for：别名净化 + 远端路径映射到稳定 temp 目录
+- _editor_cache_path：别名净化 + 远端路径映射到稳定 temp 目录
 - _upload_local_dir：本地目录递归上传的 os.sep→posix 路径映射（假 session）
 - set_sort：非法排序键回退 name + 持久化
 
@@ -749,9 +749,8 @@ class TestCreateFromContextMenu(_Base):
 class TestTempLocalPath(_Base):
     def test_alias_sanitized_and_remote_dirs_mirrored(self):
         import remote_explorer_widget as rew
-        from remote_explorer_widget import RemoteExplorerPanel
-        path = RemoteExplorerPanel._temp_local_path_for(
-            None, "my host:1", "/var/log/app.log", "app.log")
+        path = rew._editor_cache_path(
+            "my host:1", "/var/log/app.log", "app.log")
         # 根目录是进程级私有 mkdtemp（不再是可预测的 smart_terminal_remote_<alias>）
         expected_tail = os.path.join("my_host_1", "var", "log", "app.log")
         self.assertTrue(path.endswith(expected_tail), path)

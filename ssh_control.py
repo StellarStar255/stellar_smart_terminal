@@ -1264,12 +1264,35 @@ class ControlMasterSession(QObject):
             if cached and (time.time() - cached[0]) < self._cache_ttl:
                 return list(cached[1])
         out = self._run(
-            f"cd -- {_qpath(path)} && pwd -P && "
+            f"cd -P -- {_qpath(path)} && "
+            r"""printf '%s\0' "$PWD" && """
             f"{{ LC_ALL=C ls -lA --time-style=+%s . 2>/dev/null "
-            f"|| LC_ALL=C ls -lAD '%s' . 2>/dev/null || LC_ALL=C ls -lA . ; }}", timeout=90)
-        nl = out.find("\n")
-        abs_path = (out if nl < 0 else out[:nl]).strip() or path
-        entries = parse_ls_output("" if nl < 0 else out[nl + 1:], abs_path)
+            f"|| LC_ALL=C ls -lAD '%s' . 2>/dev/null || LC_ALL=C ls -lA . ; }} && "
+            r"printf '\0' && find . ! -name . -prune -print0 && printf '\0'", timeout=90)
+        # ls provides inexpensive bulk metadata. Only the NUL-delimited listing
+        # can distinguish leading spaces, newlines and arrows in actual filenames.
+        parts = out.split("\0", 2)
+        if len(parts) != 3 or not parts[0].startswith("/"):
+            raise RuntimeError(f"Incomplete directory listing: {path}")
+        abs_path, metadata, names = parts
+        if names != "\0" and not names.endswith("\0\0"):
+            raise RuntimeError(f"Incomplete directory listing: {path}")
+        raw_names = names.split("\0")[:-2]
+        by_name = {}
+        for entry in parse_ls_output(metadata, abs_path):
+            # Two display lines can collapse to the same name; stat either spelling directly.
+            by_name[entry.name] = None if entry.name in by_name else entry
+        entries = []
+        for relative in raw_names:
+            if not relative.startswith("./") or "/" in relative[2:] or not relative[2:]:
+                raise RuntimeError(f"Invalid directory listing: {path}")
+            name = relative[2:]
+            entry = by_name.get(name)
+            if entry is None:
+                entry = self.stat(posixpath.join(abs_path, name))
+                if entry.is_link:
+                    entry.is_dir = False
+            entries.append(entry)
         entries.sort(key=lambda e: (not e.is_dir, e.name.lower()))
         with self._cache_lock:
             self._listdir_cache[path] = (time.time(), entries)

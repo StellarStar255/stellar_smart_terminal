@@ -443,6 +443,114 @@ def test_source_truncated_after_stat_preserves_download(file_sessions, tmp_path,
     assert '9' in str(error.value) and '3' in str(error.value)
     assert target.read_bytes() == b'keep previous'
     assert not list(tmp_path.glob('.stellar-download-*'))
+    monkeypatch.setattr(transport, 'stat', original_stat)
+    source.write_bytes(bytes(range(256)) * 1024)
+    session.download(str(source), str(target))
+    assert target.read_bytes() == source.read_bytes()
+
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_aborting_live_download_preserves_previous_file(file_sessions, tmp_path, backend):
+    source = tmp_path / 'observations.bin'
+    source.write_bytes(bytes(range(256)) * 32768)
+    target = tmp_path / 'previous.bin'
+    target.write_bytes(b'previous')
+    started = threading.Event()
+    resume = threading.Event()
+
+    def on_data(done, total):
+        if not started.is_set():
+            assert 0 < done < total
+            started.set()
+            assert resume.wait(5)
+
+    session = file_sessions[backend]
+    future = session.submit(session.download_with_progress, str(source), str(target), on_data)
+    try:
+        assert started.wait(5)
+        assert target.read_bytes() == b'previous'
+        assert len(list(tmp_path.glob('.stellar-download-*.tmp'))) == 1
+        session.abort()
+    finally:
+        resume.set()
+    with pytest.raises(Exception) as error:
+        future.result(timeout=5)
+    assert not isinstance(error.value, TimeoutError)
+    assert target.read_bytes() == b'previous'
+    assert not list(tmp_path.glob('.stellar-download-*'))
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_directory_download_uses_fresh_listing_and_publishes_once(file_sessions, tmp_path, backend):
+    from explorer_common import download_staged_entry
+    session = file_sessions[backend]
+    source = tmp_path / 'source'
+    nested = source / 'nested'
+    nested.mkdir(parents=True)
+    (nested / 'obsolete').touch()
+    session.listdir(str(nested))
+    (nested / 'obsolete').unlink()
+    (nested / 'map.bin').write_bytes(bytes(range(256)) * 2048)
+    legend = source / '  海图\nlegend.bin'
+    legend.write_text('north')
+    (source / '.empty').touch()
+    target = tmp_path / 'published'
+    target.mkdir()
+    (target / 'old').write_text('original')
+    observed = []
+    def progress(path):
+        def check(done, total):
+            assert list(target.iterdir()) == [target / 'old']
+            observed.append(path)
+        return check
+    download_staged_entry(session, session.stat(str(source)), str(target), 'overwrite', progress)
+    assert {str(nested / 'map.bin'), str(legend)} <= set(observed)
+    assert (target / 'nested/map.bin').read_bytes() == (nested / 'map.bin').read_bytes()
+    assert (target / legend.name).read_text() == 'north'
+    assert (target / '.empty').read_bytes() == b''
+    assert not (target / 'old').exists()
+    assert not (target / 'nested/obsolete').exists()
+    assert not list(tmp_path.glob('.stellar-download-*'))
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_copy_remote_folder_exports_verified_snapshot(file_sessions, tmp_path, qt_app, backend):
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtTest import QTest
+    from remote_explorer_widget import RemoteExplorerPanel
+    import explorer_clipboard
+
+    panel = RemoteExplorerPanel()
+    panel._session = session = file_sessions[backend]
+    source = tmp_path / 'atlas'
+    source.mkdir()
+    entry = session.stat(str(source))
+    clipboard = qt_app.clipboard()
+    snapshots = []
+    try:
+        for payload in (b'blue', b'gold'):
+            (source / 'legend.bin').write_bytes(payload)
+            panel._clipboard_copy_selection(entry)
+            assert not clipboard.mimeData().hasUrls()
+            deadline = time.monotonic() + 8
+            while not clipboard.mimeData().hasUrls() and time.monotonic() < deadline:
+                QTest.qWait(10)
+            urls = clipboard.mimeData().urls()
+            assert len(urls) == 1
+            folder = Path(urls[0].toLocalFile())
+            assert folder.name == source.name
+            assert (folder / 'legend.bin').read_bytes() == payload
+            assert explorer_clipboard.effective_items()[0][2:] == (str(source), session)
+            snapshots.append(folder)
+        assert (snapshots[0] / 'legend.bin').read_bytes() == b'blue'
+    finally:
+        clipboard.clear()
+        explorer_clipboard.clear()
+        panel._session = None
+        panel.close()
+        panel.deleteLater()
+        qt_app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
