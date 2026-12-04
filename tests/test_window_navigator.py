@@ -405,6 +405,13 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     with patch('window_navigator.QApplication.widgetAt', return_value=tab):
                         tab.check_edge_hover()
                         self.assertTrue(panel.isVisible())
+                with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
+                    tab.check_pointer()
+                lower = tab.geometry().bottomRight() - QPoint(3, 2)
+                with patch('window_navigator.QCursor.pos', return_value=lower), patch(
+                        'window_navigator.QApplication.widgetAt', side_effect=lambda pos: tab if pos == lower else None):
+                    tab.check_edge_hover()
+                    self.assertTrue(panel.isVisible())
             panel.hide()
             tab._sync_hover_timer()
             self.assertFalse(tab.hover_timer.isActive())
@@ -648,7 +655,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 tab.stow(panel.screen(), 'right', panel.frameGeometry())
                 tab.check_edge_hover()
                 self.assertTrue(tab.isVisible())
-            with patch('window_navigator.QCursor.pos', return_value=release + QPoint(0, 6)):
+            with patch('window_navigator.QCursor.pos', return_value=release + QPoint(0, 1)):
                 tab.check_edge_hover()
             self.assertTrue(panel.isVisible())
             with patch('window_navigator.QCursor.pos', return_value=release):

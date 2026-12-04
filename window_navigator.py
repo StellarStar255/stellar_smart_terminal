@@ -599,10 +599,15 @@ class _NavigatorEdgeTab(QWidget):
             # Even a one-point exit makes the next approach a new visit.
             self._stow_pointer = None
             return
-        if self._stow_pointer is not None and (pos - self._stow_pointer).manhattanLength() >= 4:
-            self._stow_pointer = None
-        # In the background, only respond if the handle itself is exposed.
-        if active or QApplication.widgetAt(self.geometry().center()) is self:
+        handle = self.geometry()
+        on_button = handle.contains(pos)
+        if self._stow_pointer is not None:
+            distance = (pos - self._stow_pointer).manhattanLength()
+            if distance >= (1 if on_button else 4):
+                self._stow_pointer = None
+        # Check the exposed part under the cursor when the button is partly covered.
+        hit_point = pos if on_button else handle.center()
+        if active or QApplication.widgetAt(hit_point) is self:
             self._hover_reveal()
 
     def in_hover_target(self, pos, edge, allow_overshoot=False):
