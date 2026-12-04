@@ -377,7 +377,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     edge_point.setX(frame.left() if inward.x() > 0 else frame.right())
                 else:
                     edge_point.setY(frame.top() if inward.y() > 0 else frame.bottom())
-                for distance, should_reveal in ((80, False), (79, True)):
+                for distance, should_reveal in ((79, False), (40, False), (39, True)):
                     point = edge_point + inward * distance
                     self.assertFalse(tab.geometry().contains(point))
                     with patch('window_navigator.QCursor.pos', return_value=point):
@@ -611,7 +611,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             with patch('window_navigator.QCursor.pos', return_value=release):
                 tab.stow(panel.screen(), 'right', panel.frameGeometry())
             # Approach below the icon, beyond the end of the original panel.
-            below = QPoint(area.right() - 65, tab.geometry().bottom() + 64)
+            below = QPoint(area.right() - 35, tab.geometry().bottom() + 64)
             self.assertTrue(area.contains(below))
             self.assertFalse(panel.frameGeometry().contains(below))
             with patch('window_navigator.QCursor.pos', return_value=below):
@@ -797,6 +797,27 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         QTimer.singleShot(0, panel.deleteLater)
         panel._show_settings_menu()
         self.assertTrue(sip.isdeleted(panel))
+
+    def test_refresh_after_last_window_disappears_clears_navigator(self):
+        from unittest.mock import patch
+        from main_window import MainWindow
+
+        host = MainWindow()
+        self.addCleanup(host.deleteLater)
+        self.addCleanup(host.close)
+        panel = host.nav_panel
+        with patch.object(MainWindow, '_iter_navigators', return_value=[panel]), \
+                patch.object(panel, '_visible_main_windows',
+                             side_effect=lambda app: [host] if host.isVisible() else []):
+            for refresh in (lambda: panel._apply_compact_mode(not panel._compact_mode),
+                            lambda: MainWindow._broadcast_navigator_refresh(invalidate_cache=True)):
+                host.show()
+                panel._force_refresh()
+                self.assertEqual(panel.window_list.count(), 1)
+                host.hide()
+                refresh()
+                self.assertEqual(panel.window_list.count(), 0)
+                self.assertEqual(panel._window_refs, {})
 
     def test_title_change_refreshes_without_polling(self):
         """标题变化经 windowTitleChanged 信号即时刷新列表（不等 30 秒兜底轮询）；

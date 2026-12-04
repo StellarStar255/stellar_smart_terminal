@@ -6201,8 +6201,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         for nav in MainWindow._iter_navigators():
             try:
                 if invalidate_cache:
-                    nav._last_window_info = []
-                nav._refresh_window_list()
+                    nav._force_refresh()
+                else:
+                    nav._refresh_window_list()
             except Exception:
                 logger.debug("_broadcast_navigator_refresh: suppressed exception", exc_info=True)
 

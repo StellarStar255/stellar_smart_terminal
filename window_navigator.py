@@ -386,7 +386,7 @@ class _NavigatorEdgeTab(QWidget):
 
     LENGTH = 72
     THICKNESS = 30
-    HOVER_DEPTH = 80
+    HOVER_DEPTH = 40
     HOVER_END_MARGIN = 96
 
     def __init__(self, panel):
@@ -1560,8 +1560,8 @@ class WindowNavigatorPanel(QWidget):
 
     def _force_refresh(self):
         """强制刷新窗口列表"""
-        self._last_window_info = []
-        self._cached_windows = []
+        # An empty list is a valid snapshot when the last window disappears.
+        self._last_window_info = None
         self._refresh_window_list()
 
     def set_embedded_list_height(self, h):
@@ -1813,7 +1813,7 @@ class WindowNavigatorPanel(QWidget):
                     9999 if stable_map else order_map.get(id(w), 9999)))
         except Exception:
             # 排序过程中有窗口被删除，重置缓存并下次再刷
-            self._last_window_info = []
+            self._last_window_info = None
             return
 
         # 检查是否有变化（标题/颜色/所在屏幕——窗口跨屏挪动也要重建，
@@ -1822,7 +1822,7 @@ class WindowNavigatorPanel(QWidget):
             current_info = _window_list_info(windows)
         except Exception:
             # 窗口在遍历过程中被删除，重新刷新
-            self._last_window_info = []
+            self._last_window_info = None
             return
         if current_info == self._last_window_info:
             return  # 没有变化，跳过更新
