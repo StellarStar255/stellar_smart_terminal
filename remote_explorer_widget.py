@@ -1834,6 +1834,10 @@ class _RemoteItemDelegate(QStyledItemDelegate):
             item.data(0, _ROLE_ENTRY) if item is not None else None
         )
         if entry is not None and isinstance(editor, QLineEdit):
+            # Qt calls setEditorData again when a poll updates metadata on this row.
+            if editor.property('remoteRenamePath') == entry.path:
+                return
+            editor.setProperty('remoteRenamePath', entry.path)
             editor.setText(entry.name)
             # 默认只选中"基名"部分，避免误改扩展名；目录或无扩展名时全选
             if entry.is_dir:
@@ -2008,6 +2012,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._auto_refresh_timer.timeout.connect(self._auto_refresh_tick)
         self._auto_refresh_pending: int = 0  # 本轮还在 in-flight 的 listdir 个数
         # 顶层 listdir 的代次：慢结果后到时用它作废，别盖掉新目录的内容
+        self._displayed_root = None
+        self._root_listing_pending = False
         self._top_level_gen: int = 0
         self._auto_refresh_fingerprints: dict[str, frozenset] = {}
         # 主连接空闲看门狗（只对设了保持时长的 MFA 会话生效）：每分钟看一眼，
@@ -3556,6 +3562,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._restore_path = None
         self._last_connected_host = None
         self._top_level_gen += 1
+        self._displayed_root = None
+        self._root_listing_pending = False
         self._cancel_pending_prompts()
         if sess is not None:
             if not forget and hasattr(sess, 'verified_password'):
@@ -3589,11 +3597,13 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def _on_root_loaded(self, sess, gen, entries):
         if sess is self._session and gen == self._top_level_gen:
+            self._root_listing_pending = False
             self._top_level_ready.emit(entries)
 
     def _on_root_failed(self, sess, gen, error, restoring):
         if sess is not self._session or gen != self._top_level_gen:
             return
+        self._root_listing_pending = False
         if restoring and isinstance(error, (FileNotFoundError, NotADirectoryError)):
             home = sess.home()
             if self._current_path != home:
@@ -3631,6 +3641,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # _apply_top_level 一次性换掉。
         self._top_level_gen += 1
         gen = self._top_level_gen
+        self._root_listing_pending = True
         self._auto_refresh_pending = 0
         # path 已变 → 更新 ★/☆ 指示
         self._update_bookmark_btn_state()
@@ -3933,6 +3944,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 items.append(self._make_item(e))
             if items:
                 self._tree.addTopLevelItems(items)
+            self._displayed_root = self._current_path
             # 把这次 populate 的内容立即记成自动刷新的基线 —— 否则下一次 poll
             # 会把 "manual populate 之后服务器又写了新文件" 错过去
             self._auto_refresh_fingerprints[self._current_path] = (
@@ -3984,7 +3996,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return
         if not self.isVisible():
             return  # 看不见的 panel 不浪费带宽
-        if self._auto_refresh_pending > 0:
+        if self._root_listing_pending or self._auto_refresh_pending > 0:
             return  # 上一轮还没回来，跳过这次
         if self._active_transfer_job() is not None:
             # 正在传一批文件：worker 线程被占满，poll 出来的 listdir 只会排
@@ -4001,6 +4013,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     def _collect_auto_refresh_paths(self) -> list[str]:
         """根 + 所有已展开且已加载的子目录的路径，去重，cap 在 8 个以内"""
         out: list[str] = [self._current_path]
+        if self._displayed_root != self._current_path:
+            return out
 
         def walk(item: QTreeWidgetItem):
             if not item.isExpanded():
@@ -4008,6 +4022,9 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if not item.data(0, _ROLE_LOADED):
                 return  # 占位状态 → 真展开时才会拉 listdir
             entry: RemoteEntry = item.data(0, _ROLE_ENTRY)
+            if item.childCount() and item.child(0).data(0, _ROLE_ENTRY) is None:
+                # Let the explicit directory listing replace its loading placeholder first.
+                return
             if entry is not None and entry.is_dir:
                 out.append(entry.path)
                 for i in range(item.childCount()):
@@ -4068,6 +4085,9 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if entries is None:
                 # 网络错误或目录不存在了：清掉指纹，下次会重新建基线
                 self._auto_refresh_fingerprints.pop(path, None)
+                return
+            if path == self._current_path and path != self._displayed_root:
+                self._apply_top_level(entries)
                 return
             # 与建项/基线保持一致：隐藏开关关闭时先滤掉点开头的条目
             entries = self._visible_entries(entries)

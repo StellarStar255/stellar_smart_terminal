@@ -274,6 +274,77 @@ class TestEntriesFingerprint(_Base):
 
 
 class TestRemoteTreePoll(_Base):
+    def test_metadata_refresh_preserves_text_being_renamed(self):
+        from PyQt6.QtWidgets import QLineEdit
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        panel = self._panel()
+        panel._stack.setCurrentWidget(panel._tree_page)
+        panel.show()
+        panel._sort_key, panel._sort_desc = 'size', False
+        panel._current_path = '/x'
+        panel._apply_top_level([_make_entry('a.md', size=1), _make_entry('b.md', size=2)])
+        item = panel._tree.topLevelItem(0)
+        panel._tree.setCurrentItem(item)
+        panel._tree.editItem(item)
+        self.app.processEvents()
+        editor = panel._tree.findChild(QLineEdit)
+        QTest.keyClicks(editor, 'draft')
+        panel._auto_refresh_apply('/x', [_make_entry('a.md', size=3), _make_entry('b.md', size=2)])
+        self.app.processEvents()
+        self.assertEqual(editor.text(), 'draft.md')
+        with mock.patch.object(panel, '_do_inline_rename') as rename:
+            QTest.keyClick(editor, Qt.Key.Key_Return)
+            self.app.processEvents()
+            self.assertEqual(rename.call_args.args, (_make_entry('a.md', size=3), item, 'draft.md'))
+
+    def test_tick_waits_for_root_and_expanded_directory_listings(self):
+        from ssh_session import RemoteEntry
+        panel = self._panel()
+        panel.show()
+        session = panel._session = mock.Mock()
+        root, children = Future(), Future()
+        session.submit.side_effect = [root, children]
+        panel._current_path = '/x'
+        panel._populate_tree_root()
+        with mock.patch.object(panel, '_submit_auto_refresh') as poll:
+            panel._auto_refresh_tick()
+            poll.assert_not_called()
+            root.set_result([_make_entry('shelf', True)])
+            panel._tree.topLevelItem(0).setExpanded(True)
+            self.assertEqual(panel._collect_auto_refresh_paths(), ['/x'])
+            children.set_result([RemoteEntry('page.md', '/x/shelf/page.md', False)])
+            self.assertEqual(panel._collect_auto_refresh_paths(), ['/x', '/x/shelf'])
+            panel._auto_refresh_tick()
+            self.assertEqual(poll.call_args_list, [mock.call(session, '/x'), mock.call(session, '/x/shelf')])
+
+    def test_poll_recovers_failed_navigation_without_reusing_old_children(self):
+        from remote_explorer_widget import _ROLE_LOADED
+        from ssh_session import RemoteEntry
+
+        panel = self._panel()
+        panel.show()
+        panel._current_path = '/old'
+        panel._apply_top_level([RemoteEntry('books', '/old/books', True)])
+        old = panel._tree.topLevelItem(0)
+        old.setData(0, _ROLE_LOADED, True)
+        panel._apply_children(old, 0, [RemoteEntry('old.md', '/old/books/old.md', False)])
+        old.setExpanded(True)
+
+        session = panel._session = mock.Mock()
+        listing, retry = Future(), Future()
+        session.submit.side_effect = [listing, retry]
+        panel._current_path = '/new'
+        panel._populate_tree_root()
+        with mock.patch.object(panel, '_toast_error'):
+            listing.set_exception(OSError('temporarily unavailable'))
+        self.assertEqual(panel._collect_auto_refresh_paths(), ['/new'])
+        panel._auto_refresh_tick()
+        retry.set_result([RemoteEntry('books', '/new/books', True)])
+        self.app.processEvents()
+        self.assertIsNone(panel._find_item_by_path('/old/books/old.md'))
+        self.assertFalse(panel._find_item_by_path('/new/books').data(0, _ROLE_LOADED))
+
     def test_changed_sort_values_reorder_existing_rows_without_losing_focus(self):
         from remote_explorer_widget import _ROLE_ENTRY
         for key in ('size', 'modified'):
