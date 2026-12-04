@@ -565,7 +565,7 @@ class _NavigatorEdgeTab(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(t("window.navigator_title"))
         self.setToolTip(self.accessibleName())
-        panel.destroyed.connect(self.deleteLater)
+        panel.destroyed.connect(self._dispose)
         self.panel = panel
         self._drag_sizes = None
         self._drag_resize_flag = 0
@@ -606,10 +606,18 @@ class _NavigatorEdgeTab(QWidget):
                 from AppKit import NSEvent, NSWorkspace
                 self._workspace = NSWorkspace.sharedWorkspace()
                 self._native_mouse_buttons = NSEvent.pressedMouseButtons
-                panel.destroyed.connect(self.stop_title_press_monitor)
                 app.aboutToQuit.connect(self.stop_title_press_monitor)
             except ImportError:
                 pass
+
+    def _dispose(self):
+        # This top-level handle outlives the panel until its deferred delete.
+        self.timer.stop()
+        self.hover_timer.stop()
+        self._drag_settled.stop()
+        self.stop_title_press_monitor()
+        self.dismiss()
+        self.deleteLater()
 
     def stop_title_press_monitor(self):
         if self._remove_title_monitor is not None:

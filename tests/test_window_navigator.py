@@ -1040,6 +1040,17 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 self.app.processEvents()
 
+    def test_destroying_panel_stops_independent_edge_handle_timers(self):
+        from PyQt6 import sip
+        from window_navigator import WindowNavigatorPanel
+
+        panel = WindowNavigatorPanel()
+        tab = panel._edge_tab
+        for timer in (tab.timer, tab.hover_timer, tab._drag_settled):
+            timer.start(50)
+        sip.delete(panel)
+        self.assertFalse(any(t.isActive() for t in (tab.timer, tab.hover_timer, tab._drag_settled)))
+
     def test_disposing_navigator_while_settings_menu_is_open(self):
         from PyQt6 import sip
         from PyQt6.QtCore import QTimer
