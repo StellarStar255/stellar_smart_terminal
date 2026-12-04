@@ -379,7 +379,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     edge_point.setX(frame.left() if inward.x() > 0 else frame.right())
                 else:
                     edge_point.setY(frame.top() if inward.y() > 0 else frame.bottom())
-                for distance, should_reveal in ((48, False), (47, True)):
+                for distance, should_reveal in ((80, False), (79, True)):
                     point = edge_point + inward * distance
                     self.assertFalse(tab.geometry().contains(point))
                     with patch('window_navigator.QCursor.pos', return_value=point):
@@ -517,7 +517,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             area = panel.screen().availableGeometry()
             panel.move(area.right() - panel.width() // 2, area.top() + 60)
             tab._drag_dock = (panel.screen(), tab.edge(), panel.frameGeometry())
-            release = QPoint(area.right(), panel.frameGeometry().top() + 10)
+            release = QPoint(area.right(), panel.frameGeometry().bottom() - 10)
             moves_while_visible = []
             move = panel.move
 
@@ -545,6 +545,15 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 tab.check_edge_hover()
                 self.assertTrue(tab.isVisible())
             with patch('window_navigator.QCursor.pos', return_value=release + QPoint(0, 6)):
+                tab.check_edge_hover()
+            self.assertTrue(panel.isVisible())
+            with patch('window_navigator.QCursor.pos', return_value=release):
+                tab.stow(panel.screen(), 'right', panel.frameGeometry())
+            # Approach below the icon, beyond the end of the original panel.
+            below = QPoint(area.right() - 65, tab.geometry().bottom() + 64)
+            self.assertTrue(area.contains(below))
+            self.assertFalse(panel.frameGeometry().contains(below))
+            with patch('window_navigator.QCursor.pos', return_value=below):
                 tab.check_edge_hover()
             self.assertTrue(panel.isVisible())
             panel.close()

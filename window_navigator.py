@@ -386,7 +386,8 @@ class _NavigatorEdgeTab(QWidget):
 
     LENGTH = 72
     THICKNESS = 30
-    HOVER_DEPTH = 48
+    HOVER_DEPTH = 80
+    HOVER_END_MARGIN = 96
 
     def __init__(self, panel):
         # A native tool owned by a hidden window can disappear with its owner.
@@ -424,7 +425,7 @@ class _NavigatorEdgeTab(QWidget):
         self.timer.setInterval(450)
         self.timer.timeout.connect(self.check_pointer)
         self.hover_timer = QTimer(self)
-        self.hover_timer.setInterval(32)
+        self.hover_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.hover_timer.timeout.connect(self.check_edge_hover)
         self._last_pointer = QPoint()
         app = QApplication.instance()
@@ -497,7 +498,7 @@ class _NavigatorEdgeTab(QWidget):
         if self.docked_screen is not None and self.isVisible():
             self._last_pointer = QCursor.pos()
             active = QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
-            self.hover_timer.setInterval(32 if active else 100)
+            self.hover_timer.setInterval(16 if active else 32)
             self.hover_timer.start()
         else:
             self.hover_timer.stop()
@@ -619,9 +620,14 @@ class _NavigatorEdgeTab(QWidget):
         span = min(frame.width(), area.width()) if horizontal else min(frame.height(), area.height())
         start = x if horizontal else y
         # Poll the whole panel edge without placing an invisible window over other controls.
-        self._hover_span = range(start, start + span)
         length = min(self.LENGTH, span)
         offset = max(0, min(self._tab_offset - length // 2, span - length))
+        # A drop near the end of the panel should still be easy to approach
+        # from either end of the visible handle.
+        limits = (area.left(), area.right()) if horizontal else (area.top(), area.bottom())
+        hover_start = min(start, start + offset - self.HOVER_END_MARGIN)
+        hover_end = max(start + span, start + offset + length + self.HOVER_END_MARGIN)
+        self._hover_span = range(max(limits[0], hover_start), min(limits[1] + 1, hover_end))
         if horizontal:
             if self.docked_edge == 'bottom':
                 y = max(area.top(), area.bottom() - frame.height() + 1)
@@ -657,10 +663,11 @@ class _NavigatorEdgeTab(QWidget):
         if QApplication.platformName() == 'cocoa':
             try:
                 import objc
-                from AppKit import (NSWindowCollectionBehaviorAuxiliary,
+                from AppKit import (NSWindowAnimationBehaviorNone, NSWindowCollectionBehaviorAuxiliary,
                                     NSWindowCollectionBehaviorCanJoinAllApplications,
                                     NSWindowCollectionBehaviorPrimary)
                 native = objc.objc_object(c_void_p=int(widget.winId())).window()
+                native.setAnimationBehavior_(NSWindowAnimationBehaviorNone)
                 # Keep the edge handle and its panel in the visible Stage Manager set.
                 behavior = native.collectionBehavior()
                 if not behavior & NSWindowCollectionBehaviorCanJoinAllApplications:

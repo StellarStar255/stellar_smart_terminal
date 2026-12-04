@@ -236,7 +236,8 @@ def test_pulse_stops_when_only_edge_of_active_row_is_visible(panels):
     _APP.processEvents()
     rect = listing.visualItemRect(row(nav, active))
     listing.verticalScrollBar().setValue(listing.verticalScrollBar().value() + rect.bottom() - 1)
-    _APP.processEvents()
+    # scrollContentsBy updates the pulse synchronously. A later focus event
+    # can scroll the selected row back into view and replace this geometry.
     rect = listing.visualItemRect(row(nav, active))
     assert rect.intersects(listing.viewport().rect()) and rect.center().y() + 5 < 0
     assert not listing._pulse_timer.isActive()
