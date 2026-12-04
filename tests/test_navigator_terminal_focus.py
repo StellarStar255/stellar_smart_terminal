@@ -359,6 +359,42 @@ def test_shortcut_temporarily_reveals_closed_sidebar(windows, enabled):
         assert_keyboard_reaches(w.terminal)
 
 
+def test_local_preview_preserves_shared_fold_preference(windows):
+    import app_config
+    _, (host, other) = windows
+    MainWindow._set_navigator_dock_mode('embed')
+    if not other.explorer_panel_visible:
+        other._toggle_explorer_panel()
+    if host.explorer_panel_visible:
+        host._toggle_explorer_panel()
+    elif host.git_panel_visible:
+        host._toggle_git_panel()
+    elif host.remote_panel_visible:
+        host._toggle_remote_panel()
+    MainWindow._set_embed_enabled_all(True)
+    other.nav_panel.fold_button.setChecked(True)
+    prepare_shortcut(host)
+    press_nav_key(host.terminal)
+    assert host.nav_panel.window_list.isVisible()
+    assert other.nav_panel.navigator_body.isHidden()
+    assert app_config.read_config()['navigator_folded']
+    press_nav_key(host.terminal)
+    assert host.nav_panel.fold_button.isChecked()
+    press_nav_key(host.terminal)
+    host._toggle_explorer_panel()
+    assert host.nav_panel.navigator_body.isHidden()
+    assert host.nav_panel.window_menu_button.isVisible()
+
+    # A shared change made during a preview takes precedence when it ends.
+    host._toggle_explorer_panel()
+    press_nav_key(host.terminal)
+    other.nav_panel.fold_button.click()
+    press_nav_key(host.terminal)
+    host._toggle_explorer_panel()
+    assert host.nav_panel.window_list.isVisible()
+    assert not app_config.read_config()['navigator_folded']
+
+
 @pytest.mark.parametrize('enabled', [False, True])
 def test_shortcut_preserves_open_explorer_and_plain_escape(windows, enabled):
     app, (w, other) = windows

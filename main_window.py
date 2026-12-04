@@ -1061,6 +1061,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.nav_panel_container.hide()
         self.nav_panel_visible = False
         self._nav_sidebar_preview = False
+        self._nav_preview_unfolded = False
         self.nav_embed_enabled = False  # 内嵌导航条是否启用（勾选框控制，per-window）
 
         # Explorer 面板容器
@@ -6024,8 +6025,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         from_floating = floating is not None and QApplication.activeWindow() is floating
         from_embedded = focus is self.nav_panel or (focus is not None and self.nav_panel.isAncestorOf(focus))
         if embedded and not self._file_sidebar_open():
-            if not self._nav_sidebar_preview:
-                self.nav_panel.fold_button.setChecked(False)
             self._toggle_nav_sidebar_preview()
         elif embedded:
             # Toggle the same list as the arrow in the sidebar header.
@@ -6050,6 +6049,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         splitter = self.main_splitter
         sizes = splitter.sizes()
         self._nav_sidebar_preview = not self._nav_sidebar_preview
+        if self._nav_sidebar_preview and self.nav_panel.fold_button.isChecked():
+            self._nav_preview_unfolded = True
+            self.nav_panel.set_folded(False)
         self._sync_embedded_nav()
         splitter.refresh()
         if self._nav_sidebar_preview:
@@ -6074,6 +6076,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         embedded = MainWindow._navigator_dock_mode == 'embed'
         if file_panel_open or not embedded:
             self._nav_sidebar_preview = False
+        if self._nav_preview_unfolded and not self._nav_sidebar_preview:
+            self.nav_panel.set_folded(True)
+            self._nav_preview_unfolded = False
         show = embedded and (self._nav_sidebar_preview or (self.nav_embed_enabled and file_panel_open))
         self.left_panel_container.setVisible(file_panel_open or show)
         self.left_panel_layout.setAlignment(
@@ -6092,6 +6097,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _set_navigator_folded_all(self, folded: bool):
         for window in QApplication.topLevelWidgets():
             if isinstance(window, MainWindow) and hasattr(window, 'nav_panel'):
+                window._nav_preview_unfolded = False
                 if window is not self:
                     window.nav_panel.set_folded(folded)
                 window._sync_embedded_nav()
