@@ -611,6 +611,8 @@ class _NavigatorEdgeTab(QWidget):
         area = screen.availableGeometry()
         strip = frame.intersected(area)
         if edge in ('top', 'bottom'):
+            strip.setWidth(min(frame.width(), area.width()))
+            strip.moveLeft(area.left() + (area.width() - strip.width()) // 2)
             strip.setHeight(5)
             if edge == 'top':
                 strip.moveTop(area.top())
@@ -777,8 +779,8 @@ class _NavigatorEdgeTab(QWidget):
 
     def stow(self, screen, edge, frame, *, dropped=False):
         self._stow_pointer = QCursor.pos()
-        if not dropped and self.revealed_anchor != (screen, edge):
-            self._tab_offset = (frame.width() if edge in ('top', 'bottom') else frame.height()) // 2
+        if edge in ('left', 'right') and not dropped and self.revealed_anchor != (screen, edge):
+            self._tab_offset = frame.height() // 2
         self.docked_screen = screen
         self.docked_edge = edge
         self.docked_screen.availableGeometryChanged.connect(self.place_on_edge)
@@ -797,25 +799,23 @@ class _NavigatorEdgeTab(QWidget):
     def place_on_edge(self, area, frame=None, *, drop_position=None):
         if frame is None:
             frame = self.panel.frameGeometry()
-        x = max(area.left(), min(frame.x(), area.right() - frame.width() + 1))
-        y = max(area.top(), min(frame.y(), area.bottom() - frame.height() + 1))
-        horizontal = self.docked_edge in ('top', 'bottom')
-        span = min(frame.width(), area.width()) if horizontal else min(frame.height(), area.height())
-        start = x if horizontal else y
-        if drop_position is not None:
-            # A corner drop can shift the panel along the edge as it is brought on screen.
-            along = drop_position.x() if horizontal else drop_position.y()
-            self._tab_offset = max(0, min(along - start, span - 1))
-        length = min(self.LENGTH, span)
-        offset = max(0, min(self._tab_offset - length // 2, span - length))
-        if horizontal:
+        if self.docked_edge in ('top', 'bottom'):
+            length = min(self.LENGTH, area.width())
+            x = area.left() + max(0, (area.width() - frame.width()) // 2)
+            strip_x = area.left() + (area.width() - length) // 2
             if self.docked_edge == 'bottom':
                 y = max(area.top(), area.bottom() - frame.height() + 1)
                 strip_y = area.bottom() - self.THICKNESS + 1
             else:
                 y = strip_y = area.top()
-            strip = QRect(x + offset, strip_y, length, self.THICKNESS)
+            strip = QRect(strip_x, strip_y, length, self.THICKNESS)
         else:
+            y = max(area.top(), min(frame.y(), area.bottom() - frame.height() + 1))
+            span = min(frame.height(), area.height())
+            if drop_position is not None:
+                self._tab_offset = max(0, min(drop_position.y() - y, span - 1))
+            length = min(self.LENGTH, span)
+            offset = max(0, min(self._tab_offset - length // 2, span - length))
             if self.docked_edge == 'right':
                 x = max(area.left(), area.right() - frame.width() + 1)
                 strip_x = area.right() - self.THICKNESS + 1

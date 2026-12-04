@@ -748,7 +748,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertTrue(panel.isVisible())
             panel.close()
 
-    def test_corner_drop_places_handle_under_release_after_clamping_frame(self):
+    def test_corner_drop_centers_horizontal_edges_and_preserves_side_drop_height(self):
         from unittest.mock import patch
         from window_navigator import WindowNavigatorPanel
 
@@ -766,11 +766,22 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     with patch('window_navigator.QCursor.pos', return_value=release):
                         tab.stow(panel.screen(), edge, frame, dropped=True)
                     self.assertTrue(area.contains(tab.geometry()))
-                    self.assertTrue(tab.geometry().contains(release), (tab.geometry(), release))
+                    if edge in ('top', 'bottom'):
+                        self.assertLessEqual(abs(tab.geometry().center().x() - area.center().x()), 1)
+                    else:
+                        self.assertTrue(tab.geometry().contains(release))
+                    docked = tab.geometry()
                     # Moving the pointer away must not move the handle on a work-area update.
                     with patch('window_navigator.QCursor.pos', return_value=area.center()):
                         tab.place_on_edge(area)
-                    self.assertTrue(tab.geometry().contains(release))
+                    self.assertEqual(tab.geometry(), docked)
+                    tab.reveal()
+                    if edge in ('top', 'bottom'):
+                        self.assertLessEqual(abs(panel.frameGeometry().center().x() - area.center().x()), 1)
+                        panel.resize(panel.width() + 29, panel.height())
+                        tab.stow(panel.screen(), edge, panel.frameGeometry())
+                        tab.reveal()
+                        self.assertLessEqual(abs(panel.frameGeometry().center().x() - area.center().x()), 1)
             panel.close()
 
     def test_title_drag_restores_drop_geometry_and_original_resize_limits(self):
