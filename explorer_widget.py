@@ -2133,7 +2133,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 if os.path.getsize(file_path) > _MAX_TEXT_FILE_BYTES:
                     return False
             except OSError:
-                pass
+                pass  # Let the normal open path report a missing or unreadable file.
         return explorer_common.editor_can_display(file_path)
 
     def _on_double_click(self, index: QModelIndex):

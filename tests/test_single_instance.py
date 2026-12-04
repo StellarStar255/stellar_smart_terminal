@@ -45,6 +45,11 @@ from PyQt6.QtNetwork import QLocalSocket
 import app as app_mod
 
 primary = app_mod.SmartTerminalApplication([])
+if sys.platform == "darwin":
+    from window_navigator import navigator_process_marker
+    marker = navigator_process_marker(os.getpid())
+    assert marker.attach(marker.AccessMode.ReadOnly), "instance invisible before opening a navigator"
+    marker.detach()
 received = []
 # 事件驱动：收到即退，消除固定定时在慢机（Windows CI 命名管道）上的竞态
 def _on_dir(p):

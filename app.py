@@ -439,6 +439,13 @@ class SmartTerminalApplication(QApplication):
         self._file_open_window = None   # 主窗口就绪后由 main() 注入
         self._pending_open_dirs = []    # 窗口就绪前收到的事件先排队
         self._local_server = None
+        if sys.platform == 'darwin':
+            # Source instances share Python's bundle ID. Publish our identity
+            # even when this instance has never opened a floating navigator.
+            from window_navigator import navigator_process_marker
+            self._navigator_process_marker = navigator_process_marker(os.getpid())
+            if not self._navigator_process_marker.create(1):
+                self._navigator_process_marker.attach()
 
     # ---------- 单实例 IPC ----------
 

@@ -381,6 +381,11 @@ class NoHighlightDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+def navigator_process_marker(pid):
+    from PyQt6.QtCore import QSharedMemory
+    return QSharedMemory(f'stellar-nav-{pid}')
+
+
 def _configure_passive_panel(widget):
     """Let a floating Cocoa tool receive clicks while another app stays active."""
     if QApplication.platformName() != 'cocoa':
@@ -534,13 +539,6 @@ class _NavigatorEdgeTab(QWidget):
         if QApplication.platformName() == 'cocoa':
             try:
                 from AppKit import NSEvent, NSWorkspace
-                from PyQt6.QtCore import QSharedMemory
-                # Source builds share Python's bundle identifier. Identify our
-                # processes explicitly, including builds from different checkouts.
-                if not hasattr(app, '_navigator_process_marker'):
-                    marker = QSharedMemory(f'stellar-nav-{os.getpid()}', app)
-                    if marker.create(1):
-                        app._navigator_process_marker = marker
                 self._workspace = NSWorkspace.sharedWorkspace()
                 self._native_mouse_buttons = NSEvent.pressedMouseButtons
                 panel.destroyed.connect(self.stop_title_press_monitor)
@@ -705,13 +703,12 @@ class _NavigatorEdgeTab(QWidget):
         now = time.monotonic()
         foreign = pid and pid != os.getpid()
         if pid != self._front_pid or (foreign and not self._front_is_peer and now >= self._peer_retry_at):
-            from PyQt6.QtCore import QSharedMemory
             self._front_pid = pid
             self._front_is_peer = False
             if foreign:
                 self._peer_retry_at = now + 2
-                marker = QSharedMemory(f'stellar-nav-{pid}')
-                self._front_is_peer = marker.attach(QSharedMemory.AccessMode.ReadOnly)
+                marker = navigator_process_marker(pid)
+                self._front_is_peer = marker.attach(marker.AccessMode.ReadOnly)
                 if self._front_is_peer:
                     marker.detach()
         return self._front_is_peer

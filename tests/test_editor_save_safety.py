@@ -762,9 +762,11 @@ class TestEditorSizeLimits(_Base):
         baseline = pane._disk_content_hash
         Path(path).write_bytes(b'x' * 32)
         with unittest.mock.patch('file_editor._MAX_TEXT_FILE_BYTES', 16):
-            with unittest.mock.patch('file_editor.QMessageBox.warning') as warning:
+            with unittest.mock.patch('file_editor.QToolTip.showText') as hint, unittest.mock.patch(
+                    'file_editor.QMessageBox.warning') as warning:
                 pane._handle_external_change()
-                warning.assert_called_once()
+                hint.assert_called_once()
+                warning.assert_not_called()
         self.assertEqual(pane.editor.toPlainText(), 'original')
         self.assertEqual(pane._disk_content_hash, baseline)
 
@@ -775,9 +777,11 @@ class TestEditorSizeLimits(_Base):
         Path(other).write_bytes(b'x' * 32)
         with unittest.mock.patch('file_editor._MAX_TEXT_FILE_BYTES', 16):
             with unittest.mock.patch('file_editor.os.path.getsize', return_value=8):
-                with unittest.mock.patch('file_editor.QMessageBox.warning') as warning:
+                with unittest.mock.patch('file_editor.QToolTip.showText') as hint, unittest.mock.patch(
+                        'file_editor.QMessageBox.warning') as warning:
                     self.assertFalse(pane.open_file(other))
-                    warning.assert_called_once()
+                    hint.assert_called_once()
+                    warning.assert_not_called()
         self.assertEqual(pane.editor.toPlainText(), 'original')
         self.assertEqual(pane._current_file, path)
 
