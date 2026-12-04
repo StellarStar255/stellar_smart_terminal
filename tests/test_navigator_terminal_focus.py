@@ -302,8 +302,9 @@ def prepare_shortcut(window):
         action.setShortcut(QKeySequence('Ctrl+4'))
     assert action.shortcut() == QKeySequence('Ctrl+4')
     QApplication.processEvents()
+    window.raise_()
     window.activateWindow()
-    QApplication.setActiveWindow(window)
+    assert QTest.qWaitForWindowActive(window)
     window.terminal.setFocus()
     QApplication.processEvents()
     assert QApplication.focusWidget() is window.terminal

@@ -1019,6 +1019,11 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     if normal.isMaximized() and minimized.isMaximized() and not minimized.isMinimized():
                         break
                 self.assertTrue(normal.isMaximized())
+                if self.app.platformName() == "cocoa":
+                    # Qt can briefly report maximized while the Dock still owns the window.
+                    native = minimized._native_ns_window()
+                    self.assertFalse(native.isMiniaturized())
+                    self.assertTrue(native.isZoomed())
                 self.assertTrue(minimized.isMaximized())
                 self.assertFalse(minimized.isMinimized())
                 self.assertTrue(fullscreen.isFullScreen())

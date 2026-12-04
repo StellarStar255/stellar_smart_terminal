@@ -1573,6 +1573,21 @@ class WindowNavigatorPanel(QWidget):
         batch = object()
         app._navigator_maximize_batch = batch
 
+        def maximize_after_restore(window, deadline):
+            if app._navigator_maximize_batch is not batch:
+                return
+            if (not sip.isdeleted(window) and window.isVisible() and not window.isFullScreen()
+                    and not getattr(window, '_closing_in_progress', False)
+                    and not getattr(window, '_force_closing', False)):
+                native = window._native_ns_window()
+                if native is not None and native.isMiniaturized():
+                    if time.monotonic() < deadline:
+                        QTimer.singleShot(32, lambda: maximize_after_restore(window, deadline))
+                        return
+                elif not window.isMinimized():
+                    _maximize_for_batch(window)
+            QTimer.singleShot(32, maximize_next)
+
         def maximize_next():
             if app._navigator_maximize_batch is not batch:
                 return
@@ -1585,6 +1600,13 @@ class WindowNavigatorPanel(QWidget):
                 cancel_pending_placement(window)
                 if window.isMaximized() and not window.isMinimized():
                     continue
+                if QApplication.platformName() == 'cocoa' and window.isMinimized():
+                    # Cocoa completes Dock restoration after Qt clears WindowMinimized.
+                    # Zooming during that transition can be undone by the native resize.
+                    window.showNormal()
+                    deadline = time.monotonic() + 3
+                    QTimer.singleShot(32, lambda: maximize_after_restore(window, deadline))
+                    return
                 _maximize_for_batch(window)
                 # Give Qt time to dispatch input, layout and paint between windows.
                 QTimer.singleShot(32, maximize_next)
