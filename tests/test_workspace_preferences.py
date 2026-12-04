@@ -164,6 +164,8 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(b._quick_command_search, {})
 
     def test_sort_order_and_options_survive_new_panel_and_window_ids(self):
+        from i18n import t
+
         nav = WindowNavigatorPanel()
         self.navs.append(nav)
         nav._force_refresh()
@@ -172,8 +174,24 @@ class TestWorkspacePreferences(unittest.TestCase):
         nav.window_list.insertItem(0, item)
         nav._on_rows_moved()
         self.app.processEvents()
-        nav.compact_checkbox.setChecked(False)
-        nav.quick_close_checkbox.setChecked(True)
+
+        def check_options(panel, expected, toggle=False):
+            def choose(menu, _pos):
+                actions = {action.text(): action for action in menu.actions()}
+                for key, checked in zip(('window.compact_display', 'window.quick_close'), expected):
+                    action = actions[t(key)]
+                    self.assertTrue(action.isCheckable())
+                    self.assertEqual(action.isChecked(), checked)
+                    if toggle:
+                        action.trigger()
+
+            with patch.object(QMenu, 'exec', choose):
+                panel.settings_btn.click()
+
+        check_options(nav, (True, False), toggle=True)
+        for window in self.windows:
+            check_options(window.nav_panel, (False, True))
+
         expected = list(nav._persisted_order)
         self.assertEqual(len(expected), 2)
         self.assertEqual(app_config.read_config()['navigator_manual_order'], expected)
@@ -185,8 +203,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.navs.append(restored)
         restored._force_refresh()
         self.assertEqual(restored._sort_mode, 'manual')
-        self.assertFalse(restored.compact_checkbox.isChecked())
-        self.assertTrue(restored.quick_close_checkbox.isChecked())
+        check_options(restored, (False, True))
         actual = [restored._resolve_window(restored.window_list.item(i))._workspace_id
                   for i in range(restored.window_list.count())]
         self.assertEqual(actual, expected)

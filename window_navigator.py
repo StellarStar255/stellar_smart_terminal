@@ -668,15 +668,8 @@ class _NavigatorEdgeTab(QWidget):
 
     def stow(self, screen, edge, frame, *, dropped=False):
         self._stow_pointer = QCursor.pos()
-        horizontal = edge in ('top', 'bottom')
-        span = frame.width() if horizontal else frame.height()
-        if dropped:
-            # Keep the small handle within reach of the title-bar release point.
-            offset = self._stow_pointer - frame.topLeft()
-            along = offset.x() if horizontal else offset.y()
-            self._tab_offset = along if 0 <= along < span else span // 2
-        elif self.revealed_anchor != (screen, edge):
-            self._tab_offset = span // 2
+        if not dropped and self.revealed_anchor != (screen, edge):
+            self._tab_offset = (frame.width() if edge in ('top', 'bottom') else frame.height()) // 2
         self.docked_screen = screen
         self.docked_edge = edge
         self.docked_screen.availableGeometryChanged.connect(self.place_on_edge)
@@ -684,7 +677,7 @@ class _NavigatorEdgeTab(QWidget):
         # Align the expanded panel only after it is off screen. Otherwise
         # an overshooting drop shows a second, snapped frame before the tab.
         QWidget.setVisible(self.panel, False)
-        self.place_on_edge(screen.availableGeometry(), frame)
+        self.place_on_edge(screen.availableGeometry(), frame, drop_position=self._stow_pointer if dropped else None)
         # Only suppress a stationary pointer if stowing put it inside the
         # target. From outside, even a one-point move into the target is a visit.
         if not self.in_hover_target(self._stow_pointer, edge):
@@ -692,7 +685,7 @@ class _NavigatorEdgeTab(QWidget):
         self._show_at_edge(self)
         self._sync_hover_timer()
 
-    def place_on_edge(self, area, frame=None):
+    def place_on_edge(self, area, frame=None, *, drop_position=None):
         if frame is None:
             frame = self.panel.frameGeometry()
         x = max(area.left(), min(frame.x(), area.right() - frame.width() + 1))
@@ -700,6 +693,10 @@ class _NavigatorEdgeTab(QWidget):
         horizontal = self.docked_edge in ('top', 'bottom')
         span = min(frame.width(), area.width()) if horizontal else min(frame.height(), area.height())
         start = x if horizontal else y
+        if drop_position is not None:
+            # A corner drop can shift the panel along the edge as it is brought on screen.
+            along = drop_position.x() if horizontal else drop_position.y()
+            self._tab_offset = max(0, min(along - start, span - 1))
         # Poll the whole panel edge without placing an invisible window over other controls.
         length = min(self.LENGTH, span)
         offset = max(0, min(self._tab_offset - length // 2, span - length))
@@ -1002,31 +999,15 @@ class WindowNavigatorPanel(QWidget):
         self.window_list.customContextMenuRequested.connect(self._show_window_context_menu)
         layout.addWidget(self.window_list)
 
-        self._options_row = compact_row = QHBoxLayout()
-        compact_row.setSpacing(4)
-
-        self.compact_checkbox = QCheckBox(t("window.compact_display"))
-        self.compact_checkbox.setChecked(True)  # 默认开启简洁显示
-        self.compact_checkbox.stateChanged.connect(self._toggle_compact_mode)
-
-        # Quick Close 勾选框：勾选后右键"强制关闭"不再弹确认窗
-        self.quick_close_checkbox = QCheckBox(t("window.quick_close"))
-        self.quick_close_checkbox.setChecked(self._quick_close)
-        self.quick_close_checkbox.stateChanged.connect(self._on_quick_close_changed)
-
-        # 「嵌入到侧栏」勾选框：勾选=内嵌到各窗口左侧栏；取消=独立浮动窗口。自动记住。
+        self._options_row = QHBoxLayout()
+        self._options_row.setSpacing(4)
         self.embed_checkbox = QCheckBox(t("window.embed_checkbox"))
-        self.embed_checkbox.blockSignals(True)
         self.embed_checkbox.setChecked(self._embedded)
-        self.embed_checkbox.blockSignals(False)
         self.embed_checkbox.stateChanged.connect(self._on_embed_checkbox_changed)
-
-        self._option_boxes = (self.compact_checkbox, self.quick_close_checkbox, self.embed_checkbox)
-        for box in self._option_boxes:
-            box.setMinimumWidth(1)  # Allow the splitter to shrink before switching labels.
-            box.setIconSize(QSize(14, 14))
-            compact_row.addWidget(box)
-        compact_row.addStretch()
+        self.embed_checkbox.setMinimumWidth(1)
+        self.embed_checkbox.setIconSize(QSize(14, 14))
+        self._options_row.addWidget(self.embed_checkbox)
+        self._options_row.addStretch()
 
         # 列表字体大小：固定值（此前的可调下拉已移除）。仍读取历史持久化值，
         # 让老用户外观不突变；_apply_list_font_size() 据此渲染。
@@ -1044,9 +1025,9 @@ class WindowNavigatorPanel(QWidget):
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
         self.settings_btn.setFixedSize(28, 24)
         self.settings_btn.clicked.connect(self._show_settings_menu)
-        compact_row.addWidget(self.settings_btn)
+        self._options_row.addWidget(self.settings_btn)
 
-        layout.addLayout(compact_row)
+        layout.addLayout(self._options_row)
 
         # 拖拽提示标签（默认隐藏）
         self.drag_hint_label = QLabel(t("window.drag_hint"))
@@ -1163,47 +1144,37 @@ class WindowNavigatorPanel(QWidget):
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
         self.drag_hint_label.setText(t("window.drag_hint"))
-        self._measure_option_labels()
+        self._measure_embed_label()
 
-    def _measure_option_labels(self):
-        full = tuple(t(key) for key in ("window.compact_display", "window.quick_close", "window.embed_checkbox"))
-        short = tuple(t(key) for key in ("window.short_compact", "window.short_close", "window.short_embed"))
-        self._option_labels = (full, short, ("", "", ""))
-        self._option_widths = []
-        tips = tuple(t(key) for key in ("window.compact_tooltip", "window.quick_close_tooltip",
-                                        "window.embed_checkbox_tooltip"))
-        for box, name, tip in zip(self._option_boxes, full, tips):
-            box.setToolTip(f"{name}\n{tip}")
-            box.setAccessibleName(name)
-            box.setIcon(QIcon())
-            box.ensurePolished()
-        for labels in (full, short):
-            width = 0
-            for box, label in zip(self._option_boxes, labels):
-                box.setText(label)
-                width += box.sizeHint().width()
-            self._option_widths.append(width)
-        self._option_mode = None
-        self._fit_option_labels()
+    def _measure_embed_label(self):
+        box = self.embed_checkbox
+        full = t("window.embed_checkbox")
+        box.setAccessibleName(full)
+        box.setToolTip(f"{full}\n{t('window.embed_checkbox_tooltip')}")
+        box.setIcon(QIcon())
+        box.ensurePolished()
+        self._embed_labels = []
+        for label in (full, t("window.short_embed")):
+            box.setText(label)
+            self._embed_labels.append((label, box.sizeHint().width()))
+        self._fit_embed_label()
 
-    def _fit_option_labels(self):
-        if not hasattr(self, '_option_widths'):
+    def _fit_embed_label(self):
+        if not hasattr(self, '_embed_labels'):
             return
         margins = self.layout().contentsMargins()
         available = (self.width() - margins.left() - margins.right()
-                     - self.settings_btn.width() - 4 * self._options_row.spacing())
-        mode = next((i for i, width in enumerate(self._option_widths) if width <= available), 2)
-        if mode == self._option_mode:
-            return
-        self._option_mode = mode
-        for box, label, icon in zip(self._option_boxes, self._option_labels[mode], self._option_icons):
+                     - self.settings_btn.width() - 2 * self._options_row.spacing())
+        label = next((label for label, width in self._embed_labels if width <= available), "")
+        box = self.embed_checkbox
+        if box.text() != label:
             box.setText(label)
-            box.setIcon(QIcon() if label else icon)
+            box.setIcon(QIcon() if label else self._embed_icon)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._fit_header_actions()
-        self._fit_option_labels()
+        self._fit_embed_label()
         if self._edge_tab:
             self._edge_tab.arm()
 
@@ -1375,8 +1346,18 @@ class WindowNavigatorPanel(QWidget):
             act.setCheckable(True)
             act.setChecked(self._sort_mode == mode)
             act.triggered.connect(lambda _checked=False, m=mode: self._set_sort_mode(m))
+        menu.addSeparator()
+        menu.setToolTipsVisible(True)
+        for label, tip, checked, toggle in (
+            ("window.compact_display", "window.compact_tooltip", self._compact_mode, self._toggle_compact_mode),
+            ("window.quick_close", "window.quick_close_tooltip", self._quick_close, self._on_quick_close_changed),
+        ):
+            action = menu.addAction(t(label))
+            action.setCheckable(True)
+            action.setChecked(checked)
+            action.setToolTip(t(tip))
+            action.triggered.connect(toggle)
         if self._edge_tab is not None:
-            menu.addSeparator()
             auto_hide = menu.addAction(t("window.edge_auto_hide"))
             auto_hide.setCheckable(True)
             auto_hide.setChecked(self._edge_tab.auto_hide)
@@ -1483,11 +1464,9 @@ class WindowNavigatorPanel(QWidget):
         self._persisted_order = stable + [key for key in self._persisted_order
                                           if key not in stable]
 
-    def _toggle_compact_mode(self, state):
+    def _toggle_compact_mode(self, compact: bool):
         """切换简洁显示模式（所有窗口的导航面板共用此设置）"""
-        compact = (state == Qt.CheckState.Checked.value)
-        self._compact_mode = compact
-        self._force_refresh()
+        self._apply_compact_mode(compact)
         self._save_navigator_config()
         # 广播到其它导航面板（浮动 + 各窗口内嵌），保持全局一致
         for nav in main_window.MainWindow._iter_navigators():
@@ -1499,13 +1478,10 @@ class WindowNavigatorPanel(QWidget):
                 logger.debug("_toggle_compact_mode: suppressed exception", exc_info=True)
 
     def _apply_compact_mode(self, compact: bool):
-        """同步外部设置的简洁显示状态：更新复选框、内部标志并刷新列表。"""
-        if self._compact_mode == compact and self.compact_checkbox.isChecked() == compact:
+        """同步外部设置的简洁显示状态：更新内部标志并刷新列表。"""
+        if self._compact_mode == compact:
             return
         self._compact_mode = compact
-        self.compact_checkbox.blockSignals(True)
-        self.compact_checkbox.setChecked(compact)
-        self.compact_checkbox.blockSignals(False)
         self._force_refresh()
 
     def _sf(self, px: int) -> int:
@@ -1775,14 +1751,12 @@ class WindowNavigatorPanel(QWidget):
                 background-color: {th['accent']};
             }}
         """
-        for cb in (self.compact_checkbox, self.quick_close_checkbox, self.embed_checkbox):
-            cb.setStyleSheet(nav_checkbox_style)
+        self.embed_checkbox.setStyleSheet(nav_checkbox_style)
 
         # 齿轮图标颜色：深色主题用固定浅灰，浅色主题跟随次要文字色
         icon_color = th['text_dim'] if th.get('is_light_theme') else '#c8c8d8'
-        self._option_icons = tuple(_make_git_tool_icon(kind, icon_color, 14)
-                                   for kind in ("list", "close", "sidebar"))
-        self._measure_option_labels()
+        self._embed_icon = _make_git_tool_icon("sidebar", icon_color, 14)
+        self._measure_embed_label()
         self.settings_btn.setIcon(_make_git_tool_icon('gear', icon_color, 16))
         self.settings_btn.setStyleSheet(f"""
             QPushButton {{
@@ -2205,31 +2179,12 @@ class WindowNavigatorPanel(QWidget):
             nav._folder_aliases = updated
             nav._force_refresh()
 
-    def _on_quick_close_changed(self, state):
-        """Quick Close 勾选状态变化：更新内部标志、保存配置并广播到所有导航面板。
-
-        与 Compact 一样是全窗口公用的设置：内嵌模式下每个窗口各有一个导航面板，
-        必须广播，否则只有当前窗口的勾选会变。
-        """
-        self._quick_close = self.quick_close_checkbox.isChecked()
+    def _on_quick_close_changed(self, enabled: bool):
+        """保存 Quick Close，并让已打开的导航面板使用同一设置。"""
+        self._quick_close = enabled
         self._save_navigator_config()
-        # 广播到其它导航面板（浮动 + 各窗口内嵌），保持全局一致
         for nav in main_window.MainWindow._iter_navigators():
-            if nav is self:
-                continue
-            try:
-                nav._apply_quick_close(self._quick_close)
-            except Exception:
-                logger.debug("_on_quick_close_changed: suppressed exception", exc_info=True)
-
-    def _apply_quick_close(self, quick_close: bool):
-        """同步外部设置的 Quick Close 状态：更新复选框与内部标志。"""
-        if self._quick_close == quick_close and self.quick_close_checkbox.isChecked() == quick_close:
-            return
-        self._quick_close = quick_close
-        self.quick_close_checkbox.blockSignals(True)
-        self.quick_close_checkbox.setChecked(quick_close)
-        self.quick_close_checkbox.blockSignals(False)
+            nav._quick_close = enabled
 
     def _force_close_window(self, window, title):
         """对一个窗口执行强制关闭（自动保存）。
@@ -2403,17 +2358,8 @@ class WindowNavigatorPanel(QWidget):
                     self._font_size = font_size
                     self._apply_list_font_size()
                 # 恢复 Quick Close 偏好
-                quick_close = bool(config.get('navigator_quick_close', False))
-                self._quick_close = quick_close
-                self.quick_close_checkbox.blockSignals(True)
-                self.quick_close_checkbox.setChecked(quick_close)
-                self.quick_close_checkbox.blockSignals(False)
-                # 恢复简洁显示偏好（所有窗口共用，默认开启）
-                compact = bool(config.get('navigator_compact', True))
-                self._compact_mode = compact
-                self.compact_checkbox.blockSignals(True)
-                self.compact_checkbox.setChecked(compact)
-                self.compact_checkbox.blockSignals(False)
+                self._quick_close = bool(config.get('navigator_quick_close', False))
+                self._compact_mode = bool(config.get('navigator_compact', True))
                 # 恢复窗口位置和大小（仅浮动模式）
                 geo = config.get('navigator_geometry')
                 if not self._embedded and geo and len(geo) == 4:

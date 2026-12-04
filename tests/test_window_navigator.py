@@ -110,8 +110,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.assertLess(panel.window_menu_button.geometry().right(), panel.group_move_grip.x())
 
     def test_navigator_options_stay_on_one_row_across_sidebar_sizes(self):
-        from PyQt6.QtCore import Qt
-        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QCheckBox
         from i18n import get_language, set_language, SUPPORTED_LANGUAGES, t
         from window_navigator import WindowNavigatorPanel
 
@@ -120,8 +119,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         self.addCleanup(panel.deleteLater)
         panel.drag_hint_label.show()
         panel.show()
-        boxes = (panel.compact_checkbox, panel.quick_close_checkbox, panel.embed_checkbox)
-        controls = (*boxes, panel.settings_btn)
+        self.assertEqual(panel.findChildren(QCheckBox), [panel.embed_checkbox])
+        controls = (panel.embed_checkbox, panel.settings_btn)
         for language in SUPPORTED_LANGUAGES:
             set_language(language)
             panel.apply_language()
@@ -139,19 +138,13 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                                                      - controls[0].geometry().center().y()), 1)
                         for left, right in zip(controls, controls[1:]):
                             self.assertLess(left.geometry().right(), right.x())
-                        for box in boxes:
-                            self.assertGreaterEqual(box.width(), box.sizeHint().width())
-                            self.assertTrue(box.text() or not box.icon().isNull())
+                        box = panel.embed_checkbox
+                        self.assertGreaterEqual(box.width(), box.sizeHint().width())
+                        self.assertTrue(box.text() or not box.icon().isNull())
                         self.assertTrue(panel.embed_checkbox.isChecked())
                         self.assertEqual(panel.embed_checkbox.accessibleName(), t("window.embed_checkbox"))
                         if width == 800:
                             self.assertEqual(panel.embed_checkbox.text(), t("window.embed_checkbox"))
-                        if width == 200:
-                            before = panel.quick_close_checkbox.isChecked()
-                            QTest.mouseClick(panel.quick_close_checkbox, Qt.MouseButton.LeftButton)
-                            self.assertNotEqual(panel.quick_close_checkbox.isChecked(), before)
-                            QTest.keyClick(panel.quick_close_checkbox, Qt.Key.Key_Space)
-                            self.assertEqual(panel.quick_close_checkbox.isChecked(), before)
 
     def test_short_embedded_panel_preserves_requested_list_height(self):
         from window_navigator import WindowNavigatorPanel
@@ -167,8 +160,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(panel.embedded_list_height(), 240)
             self.assertEqual(panel.window_list.height() == 240, height == 600)
-            self.assertLess(panel.window_list.geometry().bottom(), panel.compact_checkbox.y())
-            self.assertLess(panel.compact_checkbox.geometry().bottom(), panel.drag_hint_label.y())
+            self.assertLess(panel.window_list.geometry().bottom(), panel.embed_checkbox.y())
+            self.assertLess(panel.embed_checkbox.geometry().bottom(), panel.drag_hint_label.y())
 
     def test_navigator_lists_visible_main_windows(self):
         import main_window
@@ -624,6 +617,31 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             with patch('window_navigator.QCursor.pos', return_value=below):
                 tab.check_edge_hover()
             self.assertTrue(panel.isVisible())
+            panel.close()
+
+    def test_corner_drop_places_handle_under_release_after_clamping_frame(self):
+        from unittest.mock import patch
+        from window_navigator import WindowNavigatorPanel
+
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        tab = panel._edge_tab
+        with patch('app_config.update_config'):
+            for edge in ('bottom', 'right', 'top', 'left'):
+                with self.subTest(edge=edge):
+                    panel.show()
+                    area = panel.screen().availableGeometry()
+                    release = area.bottomRight() if edge in ('bottom', 'right') else area.topLeft()
+                    frame = panel.frameGeometry()
+                    frame.moveCenter(release)
+                    with patch('window_navigator.QCursor.pos', return_value=release):
+                        tab.stow(panel.screen(), edge, frame, dropped=True)
+                    self.assertTrue(area.contains(tab.geometry()))
+                    self.assertTrue(tab.geometry().contains(release), (tab.geometry(), release))
+                    # Moving the pointer away must not move the handle on a work-area update.
+                    with patch('window_navigator.QCursor.pos', return_value=area.center()):
+                        tab.place_on_edge(area)
+                    self.assertTrue(tab.geometry().contains(release))
             panel.close()
 
     def test_title_drag_restores_drop_geometry_and_original_resize_limits(self):
