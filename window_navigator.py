@@ -568,13 +568,13 @@ class _NavigatorEdgeTab(QWidget):
         # After an overshoot, keep the panel open while the pointer travels
         # back from the system edge into its title bar.
         screen = panel.screen()
+        area = screen.availableGeometry()
         if screen.geometry().contains(pos):
-            area = screen.availableGeometry()
             if edge == 'top':
                 pos.setY(max(pos.y(), area.top()))
-            else:
-                frame = frame.intersected(area)
-        if frame.contains(pos) or (self.revealed_anchor and self.in_hover_target(pos, edge)):
+            frame = frame.intersected(area)
+        # The Dock can grow over the former handle while the panel is open.
+        if frame.contains(pos) or (self.revealed_anchor and area.contains(pos) and self.in_hover_target(pos, edge)):
             self.wait_for_visit = False
             return
         if (self.wait_for_visit or self._drag_sizes is not None or self.mouse_buttons_down()

@@ -481,6 +481,24 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     with patch('window_navigator.QCursor.pos', return_value=dock_point):
                         tab.check_pointer()
                     self.assertTrue(tab.isVisible())
+                    former_handle = tab.geometry().center()
+                    tab.reveal()
+                    # The Dock grows while the panel is expanded and covers
+                    # the spot where the old handle was visible.
+                    smaller_work = work.adjusted(*insets)
+                    self.assertFalse(smaller_work.contains(former_handle))
+                    with patch.object(QScreen, 'availableGeometry', return_value=smaller_work), patch(
+                            'window_navigator.QCursor.pos', return_value=former_handle):
+                        tab.check_pointer()
+                        self.assertTrue(tab.isVisible())
+                        self.assertEqual(getattr(tab.geometry(), edge)(), getattr(smaller_work, edge)())
+                        tab.check_edge_hover()
+                        self.assertFalse(panel.isVisible())
+                    panel.screen().availableGeometryChanged.emit(work)
+                    self.assertEqual(getattr(tab.geometry(), edge)(), getattr(work, edge)())
+                    with patch('window_navigator.QCursor.pos', return_value=tab.geometry().center()):
+                        tab.check_edge_hover()
+                    self.assertTrue(panel.isVisible())
             panel.close()
 
     def test_stage_manager_inset_preserves_left_edge_until_dragged_away(self):
