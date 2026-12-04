@@ -398,13 +398,24 @@ def test_startup_restores_float_and_quit_preserves_explicit_choice(windows, monk
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
-def test_startup_stows_restored_edge_without_first_mouse_visit(windows, monkeypatch):
+@pytest.mark.parametrize('edge', ['left', 'right'])
+def test_startup_stows_restored_edge_without_first_mouse_visit(windows, monkeypatch, edge):
     _, (w, _) = windows
     area = w.screen().availableGeometry()
-    config = {'navigator_geometry': [area.right() - 319, area.center().y() - 100, 320, 200],
+    x = area.left() if edge == 'left' else area.right() - 319
+    config = {'navigator_geometry': [x, area.center().y() - 100, 320, 200],
               'navigator_edge_auto_hide': True}
     monkeypatch.setattr(MainWindow, '_navigator_dock_mode', 'float')
     monkeypatch.setattr(MainWindow, '_global_window_navigator', None)
+    if edge == 'left':
+        raise_panel = WindowNavigatorPanel.raise_
+
+        def raise_with_inset(panel):
+            raise_panel(panel)
+            # Stage Manager may shift a tool window when it is ordered in.
+            panel.move(area.left() + 120, panel.y())
+
+        monkeypatch.setattr(WindowNavigatorPanel, 'raise_', raise_with_inset)
     w._saved_navigator_enabled = True
     with patch('app_config.read_config', return_value=config), patch('app_config.update_config'), patch(
             'window_navigator.QCursor.pos', return_value=area.topLeft()):
@@ -416,7 +427,7 @@ def test_startup_stows_restored_edge_without_first_mouse_visit(windows, monkeypa
                     break
                 QTest.qWait(50)
             assert nav._edge_tab.isVisible()
-            assert nav._edge_tab.docked_edge == 'right'
+            assert nav._edge_tab.docked_edge == edge
             assert not nav.isVisible()
             assert w.window_nav_checkbox.isChecked()
         finally:
