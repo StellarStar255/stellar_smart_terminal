@@ -319,6 +319,51 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertIs(config['navigator_edge_auto_hide'], False)
             panel.close()
 
+    def test_revealed_panel_accepts_side_and_corner_resize(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtGui import QWindow
+        from PyQt6.QtTest import QTest
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
+                'app_config.update_config'):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            area = panel.screen().availableGeometry()
+            panel.move(area.topLeft() + QPoint(0, 60))
+            tab = panel._edge_tab
+            with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
+                tab.check_pointer()
+            self.assertTrue(tab.isVisible())
+            tab.reveal()
+            self.app.processEvents()
+            border = panel._resize_border
+            for x, y in ((1, 0), (0, 1), (1, 1)):
+                before = panel.size()
+                point = QPoint(panel.width() - 5 if x else panel.width() // 2,
+                               panel.height() - 5 if y else panel.height() // 2)
+                self.assertIs(panel.childAt(point), border)
+                delta = QPoint(24 * x, 18 * y)
+                with patch.object(QWindow, 'startSystemResize', return_value=False):
+                    QTest.mousePress(border, Qt.MouseButton.LeftButton, pos=point)
+                    QTest.mouseMove(border, point + delta)
+                    QTest.mouseRelease(border, Qt.MouseButton.LeftButton, pos=point + delta)
+                self.assertEqual(panel.width(), before.width() + delta.x())
+                self.assertEqual(panel.height(), before.height() + delta.y())
+                self.assertTrue(panel.isVisible())
+            frame = panel.frameGeometry()
+            with patch('window_navigator.QCursor.pos', return_value=QPoint(frame.right() + 4, frame.center().y())):
+                tab.check_pointer()
+            self.assertTrue(panel.isVisible())
+            with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
+                tab.check_pointer()
+            self.assertTrue(tab.isVisible())
+            tab.reveal()
+            self.assertEqual(panel.frameGeometry().size(), frame.size())
+            panel.close()
+
     def test_explicit_show_waits_for_first_visit_and_edge_handle_accepts_clicks(self):
         from unittest.mock import patch
         from PyQt6.QtCore import QPoint, Qt

@@ -398,6 +398,84 @@ def _configure_passive_panel(widget):
         logger.debug("Native navigator click behavior unavailable", exc_info=True)
 
 
+_RESIZE_MARGIN = 8  # Client-side resize target and clearance around the native frame.
+
+
+class _NavigatorResizeBorder(QWidget):
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.panel = panel
+        self._resize_drag = None
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+
+    def fit_panel(self):
+        rect = self.panel.rect()
+        self.setGeometry(rect)
+        inner = rect.adjusted(_RESIZE_MARGIN, _RESIZE_MARGIN, -_RESIZE_MARGIN, -_RESIZE_MARGIN)
+        self.setMask(QRegion(rect).subtracted(QRegion(inner)))
+
+    def _resize_edges(self, pos):
+        edges = Qt.Edge(0)
+        if self.panel.isMaximized() or self.panel.isFullScreen() or not self.rect().contains(pos):
+            return edges
+        if pos.x() < _RESIZE_MARGIN:
+            edges |= Qt.Edge.LeftEdge
+        elif pos.x() >= self.width() - _RESIZE_MARGIN:
+            edges |= Qt.Edge.RightEdge
+        if pos.y() < _RESIZE_MARGIN:
+            edges |= Qt.Edge.TopEdge
+        elif pos.y() >= self.height() - _RESIZE_MARGIN:
+            edges |= Qt.Edge.BottomEdge
+        return edges
+
+    def mousePressEvent(self, event):
+        edges = self._resize_edges(event.position().toPoint())
+        if edges and event.button() == Qt.MouseButton.LeftButton:
+            self.panel._edge_tab.finish_title_drag()
+            if not self.panel.windowHandle().startSystemResize(edges):
+                self._resize_drag = edges, event.globalPosition().toPoint(), self.panel.geometry()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._resize_drag and event.buttons() & Qt.MouseButton.LeftButton:
+            edges, origin, initial = self._resize_drag
+            delta = event.globalPosition().toPoint() - origin
+            rect = QRect(initial)
+            minimum = self.panel.minimumSize().expandedTo(self.panel.minimumSizeHint())
+            if edges & Qt.Edge.LeftEdge:
+                rect.setLeft(min(initial.left() + delta.x(), initial.right() - minimum.width() + 1))
+            if edges & Qt.Edge.RightEdge:
+                rect.setWidth(max(minimum.width(), initial.width() + delta.x()))
+            if edges & Qt.Edge.TopEdge:
+                rect.setTop(min(initial.top() + delta.y(), initial.bottom() - minimum.height() + 1))
+            if edges & Qt.Edge.BottomEdge:
+                rect.setHeight(max(minimum.height(), initial.height() + delta.y()))
+            self.panel.setGeometry(rect)
+            event.accept()
+            return
+        self._resize_drag = None
+        edges = self._resize_edges(event.position().toPoint())
+        if edges in (Qt.Edge.TopEdge | Qt.Edge.LeftEdge, Qt.Edge.BottomEdge | Qt.Edge.RightEdge):
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        elif edges in (Qt.Edge.TopEdge | Qt.Edge.RightEdge, Qt.Edge.BottomEdge | Qt.Edge.LeftEdge):
+            self.setCursor(Qt.CursorShape.SizeBDiagCursor)
+        elif edges & (Qt.Edge.LeftEdge | Qt.Edge.RightEdge):
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+        elif edges:
+            self.setCursor(Qt.CursorShape.SizeVerCursor)
+        else:
+            self.unsetCursor()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._resize_drag = None
+        super().mouseReleaseEvent(event)
+
+
 class _NavigatorEdgeTab(QWidget):
     """A narrow, non-activating hover target on the floating panel's screen."""
 
@@ -687,7 +765,8 @@ class _NavigatorEdgeTab(QWidget):
                 pos.setY(max(pos.y(), area.top()))
             frame = frame.intersected(area)
         # The Dock can grow over the former handle while the panel is open.
-        if frame.contains(pos) or (self.revealed_anchor and area.contains(pos) and self.in_hover_target(pos, edge)):
+        resize_area = frame.adjusted(-_RESIZE_MARGIN, -_RESIZE_MARGIN, _RESIZE_MARGIN, _RESIZE_MARGIN)
+        if resize_area.contains(pos) or (self.revealed_anchor and area.contains(pos) and self.in_hover_target(pos, edge)):
             self.wait_for_visit = False
             return
         if (self.wait_for_visit or self._drag_sizes is not None or self.mouse_buttons_down()
@@ -894,6 +973,7 @@ class WindowNavigatorPanel(QWidget):
 
         self._theme = dict(_FALLBACK_THEME)
         self._setup_ui()
+        self._resize_border = None if embedded else _NavigatorResizeBorder(self)
         viewed = pin_to if pin_to is not None else QApplication.activeWindow()
         if isinstance(viewed, main_window.MainWindow):
             self.window_list.viewed_window_id = id(viewed)
@@ -1200,6 +1280,8 @@ class WindowNavigatorPanel(QWidget):
         super().resizeEvent(event)
         self._fit_header_actions()
         self._fit_embed_label()
+        if self._resize_border:
+            self._resize_border.fit_panel()
         if self._edge_tab:
             self._edge_tab.arm()
 
