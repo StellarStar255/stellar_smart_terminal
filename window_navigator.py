@@ -816,7 +816,8 @@ class _NavigatorEdgeTab(QWidget):
 
     def enterEvent(self, event):
         super().enterEvent(event)
-        self._hover_reveal()
+        # A queued enter can arrive after the pointer has already left the edge.
+        self.check_edge_hover()
 
     def mousePressEvent(self, event):
         self.reveal()

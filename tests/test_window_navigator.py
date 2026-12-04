@@ -405,6 +405,29 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertFalse(tab.hover_timer.isActive())
             self.assertFalse(panel.navigator_visible())
 
+    def test_delayed_handle_enter_respects_current_pointer_position(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, QPointF, Qt
+        from PyQt6.QtGui import QEnterEvent
+        from window_navigator import WindowNavigatorPanel
+
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.show()
+        tab = panel._edge_tab
+        work = panel.screen().availableGeometry()
+        with patch('window_navigator.QApplication.applicationState',
+                   return_value=Qt.ApplicationState.ApplicationActive), patch(
+                       'window_navigator.QCursor.pos', return_value=work.center()) as cursor:
+            tab.stow(panel.screen(), 'left', panel.frameGeometry())
+            handle = tab.geometry().center()
+            local = QPointF(tab.mapFromGlobal(handle))
+            for current, should_open in ((QPoint(work.left() + 40, handle.y()), False), (handle, True)):
+                self.app.postEvent(tab, QEnterEvent(local, local, QPointF(handle)))
+                cursor.return_value = current
+                self.app.sendPostedEvents(tab, QEnterEvent.Type.Enter)
+                self.assertEqual(panel.isVisible(), should_open)
+
     def test_one_point_return_after_leaving_right_edge_reveals_panel(self):
         from unittest.mock import patch
         from PyQt6.QtCore import QPoint, Qt
@@ -576,7 +599,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             panel.show()
             tab = panel._edge_tab
             area = panel.screen().availableGeometry()
-            panel.move(area.right() - panel.width() // 2, area.top() + 60)
+            # Leave room below the panel to approach the handle on small logical screens.
+            panel.resize(panel.width(), min(panel.height(), area.height() // 2))
+            panel.move(area.right() - panel.width() // 2, area.top() + 10)
             tab._drag_dock = (panel.screen(), tab.edge(), panel.frameGeometry())
             release = QPoint(area.right(), panel.frameGeometry().bottom() - 10)
             moves_while_visible = []
