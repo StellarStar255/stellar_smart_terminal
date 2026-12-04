@@ -395,6 +395,17 @@ class _NavigatorEdgeTab(QWidget):
         self.setAccessibleName(t("window.navigator_title"))
         panel.destroyed.connect(self.deleteLater)
         self.panel = panel
+        self._drag_sizes = None
+        self._native_mouse_buttons = None
+        if QApplication.platformName() == 'cocoa':
+            try:
+                from AppKit import NSEvent
+                self._native_mouse_buttons = NSEvent.pressedMouseButtons
+            except ImportError:
+                pass
+        self._drag_settled = QTimer(self)
+        self._drag_settled.setSingleShot(True)
+        self._drag_settled.timeout.connect(self._check_drag_release)
         self.auto_hide = False
         self.wait_for_visit = False
         self.docked_screen = None
@@ -409,6 +420,55 @@ class _NavigatorEdgeTab(QWidget):
         app = QApplication.instance()
         app.screenRemoved.connect(self.screen_removed)
         app.applicationStateChanged.connect(self._sync_hover_timer)
+
+    def guard_title_drag(self):
+        # macOS window managers may tile the panel on drop, after the last
+        # user move. Keep the dragged size until that placement has settled.
+        if self._native_mouse_buttons is None:
+            return
+        if self._drag_sizes is None:
+            import objc
+            window = objc.objc_object(c_void_p=int(self.panel.winId())).window()
+            if window.inLiveResize() or self.panel.isMaximized() or self.panel.isFullScreen():
+                return
+            self._drag_sizes = window, window.contentMinSize(), window.contentMaxSize()
+            size = window.contentRectForFrameRect_(window.frame()).size
+            window.setContentMinSize_(size)
+            window.setContentMaxSize_(size)
+        self._drag_geometry = self.panel.geometry()
+        self._released = False
+        self._drag_settled.start(60)
+
+    def _check_drag_release(self):
+        if self._native_mouse_buttons() & 1:
+            self._drag_settled.start(60)
+        elif not self._released:
+            # Give a pending tile request time to arrive even after a long hold.
+            self._released = True
+            self._drag_settled.start(180)
+        else:
+            self.finish_title_drag()
+
+    def finish_title_drag(self):
+        if self._drag_sizes is None:
+            return
+        window, minimum, maximum = self._drag_sizes
+        self._drag_sizes = None
+        self._drag_settled.stop()
+        window.setContentMinSize_(minimum)
+        window.setContentMaxSize_(maximum)
+        if self.panel.isVisible() and not (self.panel.isFullScreen() or self.panel.isMinimized()):
+            if self.panel.isMaximized():
+                self.panel.showNormal()
+            if self.panel.geometry() != self._drag_geometry:
+                self.panel.setGeometry(self._drag_geometry)
+            self.arm()
+
+    def mouse_buttons_down(self):
+        # A title-bar release over the macOS menu bar may never reach Qt.
+        if self._native_mouse_buttons:
+            return self._native_mouse_buttons()
+        return QApplication.mouseButtons()
 
     def _sync_hover_timer(self):
         if self.docked_screen is not None and self.isVisible():
@@ -449,7 +509,7 @@ class _NavigatorEdgeTab(QWidget):
             self._hover_reveal()
 
     def _hover_reveal(self):
-        if not (QApplication.mouseButtons() or QApplication.activePopupWidget() or QApplication.activeModalWidget()):
+        if not (self.mouse_buttons_down() or QApplication.activePopupWidget() or QApplication.activeModalWidget()):
             self.reveal()
 
     def edge(self):
@@ -490,7 +550,7 @@ class _NavigatorEdgeTab(QWidget):
         if frame.contains(pos):
             self.wait_for_visit = False
             return
-        if (self.wait_for_visit or QApplication.mouseButtons()
+        if (self.wait_for_visit or self._drag_sizes is not None or self.mouse_buttons_down()
                 or QApplication.activePopupWidget() or QApplication.activeModalWidget()
                 or panel.window_list.is_dragging()):
             return
@@ -558,7 +618,11 @@ class _NavigatorEdgeTab(QWidget):
 
     def reveal(self):
         if self.docked_screen is not None:
+            position = self.panel.pos()
             self._show_at_edge(self.panel)
+            # Stage Manager can inset a newly ordered-in window from the left edge.
+            if self.panel.pos() != position:
+                self.panel.move(position)
 
     def tab_thickness(self):
         return max(20, self.fontMetrics().height() + 4)
@@ -982,6 +1046,7 @@ class WindowNavigatorPanel(QWidget):
             # A title-bar drag can finish without ever entering the client area.
             if event.spontaneous() and QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
                 self._edge_tab.wait_for_visit = False
+                self._edge_tab.guard_title_drag()
             self._edge_tab.arm()
 
     def show_floating(self):
@@ -2106,6 +2171,7 @@ class WindowNavigatorPanel(QWidget):
         """隐藏时保存设置"""
         if self._edge_tab:
             self._edge_tab.timer.stop()
+            self._edge_tab.finish_title_drag()
         if not self._edge_tab or self._edge_tab.docked_screen is None:
             self._save_navigator_config()
         super().hideEvent(event)

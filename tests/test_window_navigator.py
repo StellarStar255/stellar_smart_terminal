@@ -408,10 +408,50 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 with patch.object(QMoveEvent, 'spontaneous', return_value=True), patch(
                         'window_navigator.QApplication.mouseButtons', return_value=Qt.MouseButton.LeftButton):
                     panel.move(right_x, area.top() + 80)
+                panel._edge_tab.finish_title_drag()
                 panel._edge_tab.check_pointer()
                 self.assertEqual(panel._edge_tab.docked_edge, 'right')
                 self.assertTrue(panel._edge_tab.isVisible())
             panel.close()
+
+    def test_title_drag_restores_drop_geometry_and_original_resize_limits(self):
+        from unittest.mock import Mock, patch
+        from window_navigator import WindowNavigatorPanel
+
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.show()
+        panel.setGeometry(20, 80, 280, 320)
+        tab = panel._edge_tab
+        buttons = Mock(return_value=1)
+        native = Mock()
+        native.contentMinSize.return_value = (200, 150)
+        native.contentMaxSize.return_value = (1000, 800)
+        native.contentRectForFrameRect_.return_value.size = (280, 320)
+        bridge = Mock()
+        bridge.objc_object.return_value.window.return_value = native
+        with patch.dict('sys.modules', objc=bridge), patch.object(tab, '_native_mouse_buttons', buttons):
+            # An intentional resize using the border should go straight through.
+            native.inLiveResize.return_value = True
+            tab.guard_title_drag()
+            native.setContentMaxSize_.assert_not_called()
+            native.inLiveResize.return_value = False
+            tab.guard_title_drag()
+            native.setContentMinSize_.assert_called_once_with((280, 320))
+            native.setContentMaxSize_.assert_called_once_with((280, 320))
+            panel.move(40, 65)
+            tab.guard_title_drag()
+            drop = panel.geometry()
+            tab._check_drag_release()
+            self.assertTrue(tab._drag_settled.isActive())
+            buttons.return_value = 0
+            tab._check_drag_release()
+            panel.setGeometry(0, 0, 500, 500)  # Late placement from a window manager.
+            tab._check_drag_release()
+            self.assertEqual(panel.geometry(), drop)
+            native.setContentMinSize_.assert_called_with((200, 150))
+            native.setContentMaxSize_.assert_called_with((1000, 800))
+            self.assertFalse(tab._drag_settled.isActive())
 
     def test_maximize_menu_ignores_filter_and_only_targets_open_main_windows(self):
         from unittest.mock import patch
