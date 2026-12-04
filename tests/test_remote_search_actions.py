@@ -286,12 +286,66 @@ class TestSearchActions(_Base):
         panel._session.submit.side_effect = [first, second]
         panel._clipboard_copy_selection()
         panel._clipboard_copy_selection()
-        first.set_result(['/first'])
-        clipboard = self.app.clipboard()
-        self.assertFalse(clipboard.mimeData().hasUrls())
-        clipboard.setText(self.entries[0].path)
-        second.set_result(['/second'])
-        self.assertFalse(clipboard.mimeData().hasUrls())
+        from PyQt6.QtCore import QThreadPool
+        with tempfile.TemporaryDirectory() as folder:
+            older, newer = Path(folder, 'older'), Path(folder, 'newer')
+            older.mkdir()
+            newer.mkdir()
+            first.set_result((str(older), []))
+            clipboard = self.app.clipboard()
+            self.assertFalse(clipboard.mimeData().hasUrls())
+            clipboard.setText(self.entries[0].path)
+            second.set_result((str(newer), []))
+            self.assertFalse(clipboard.mimeData().hasUrls())
+            self.assertTrue(QThreadPool.globalInstance().waitForDone(3000))
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_destroyed_panel_reclaims_a_queued_clipboard_result(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from PyQt6 import sip
+        from PyQt6.QtCore import QThreadPool
+        from remote_explorer_widget import RemoteExplorerPanel
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch(
+                'remote_explorer_widget._remote_cache_root', return_value=folder), ThreadPoolExecutor(1) as worker:
+            panel = RemoteExplorerPanel()
+            job = Future()
+            panel._session = session = mock.Mock()
+            session.host_config.alias = 'test-host'
+            session.submit.return_value = job
+            session.download.side_effect = lambda path, dst: Path(dst).write_text(path)
+            try:
+                panel._clipboard_copy_selection(self.entries[0])
+                prepare, = session.submit.call_args.args
+
+                def finish():
+                    job.set_result(prepare())
+
+                worker.submit(finish).result(timeout=3)
+                self.assertTrue(list(Path(folder).glob('copy-*')))
+            finally:
+                sip.delete(panel)  # completion is queued, but the receiver no longer exists
+            self.app.processEvents()
+            self.assertTrue(QThreadPool.globalInstance().waitForDone(3000))
+            self.assertFalse(list(Path(folder).glob('copy-*')))
+            self.assertFalse(self.app.clipboard().mimeData().hasUrls())
+
+    def test_disconnected_panel_ignores_late_clipboard_and_batch_errors(self):
+        from PyQt6.QtWidgets import QFileDialog
+        self.select(0)
+        panel = self.panel
+        copy_job, batch_job = Future(), Future()
+        panel._session.submit.side_effect = [copy_job, batch_job]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+                QFileDialog, 'getExistingDirectory', return_value=folder), mock.patch.object(
+                QMessageBox, 'warning') as warning:
+            panel._clipboard_copy_selection()
+            panel._download_entries_to_local([(self.entries[0], None)])
+            panel.close()
+            copy_job.set_exception(EOFError())
+            batch_job.set_exception(EOFError())
+            self.assertFalse(self.app.clipboard().mimeData().hasUrls())
+            warning.assert_not_called()
 
     def test_multiselect_clipboard_failure_cleans_up_and_retry_publishes_all(self):
         self.select(0, 1)

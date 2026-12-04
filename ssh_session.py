@@ -712,7 +712,8 @@ def bastion_boot_line(remote_cd_path: Optional[str] = None) -> str:
 # ---------- SFTP entry ----------
 
 @contextmanager
-def verified_download_writer(local_path, remote_path, expected):
+def verified_download_writer(local_path, remote_path, initial, restat):
+    expected = initial.st_size
     if expected is None or expected < 0:
         raise RuntimeError(t('remote.download_size_unknown', name=remote_path))
     with atomic_writer(local_path, binary=True, prefix='.stellar-download-') as stream:
@@ -721,6 +722,10 @@ def verified_download_writer(local_path, remote_path, expected):
         if received != expected:
             raise RuntimeError(t('remote.download_size_mismatch', name=remote_path,
                                  expected=expected, received=received))
+        latest = restat()
+        if (latest.st_size != expected or
+                getattr(latest, 'st_mtime', None) != getattr(initial, 'st_mtime', None)):
+            raise RuntimeError(t('remote.download_source_changed', name=remote_path))
 
 
 @dataclass
@@ -2411,7 +2416,7 @@ class SSHSession(QObject):
         """
         sftp = self._require()
         attr = sftp.stat(remote_path)
-        with verified_download_writer(local_path, remote_path, attr.st_size) as stream:
+        with verified_download_writer(local_path, remote_path, attr, lambda: sftp.stat(remote_path)) as stream:
             sftp.getfo(remote_path, stream, callback=progress_cb)
         return attr
 

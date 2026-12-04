@@ -1453,9 +1453,13 @@ exit "$status"'''
 
     def download_with_progress(self, remote_path: str, local_path: str,
                                progress_cb=None):
-        st = self.stat(remote_path)
-        total = st.size or 0
-        with verified_download_writer(local_path, remote_path, st.size) as fh:
+        def remote_attributes():
+            entry = self.stat(remote_path)
+            return SimpleNamespace(st_size=entry.size, st_mtime=entry.mtime)
+
+        initial = remote_attributes()
+        total = initial.st_size
+        with verified_download_writer(local_path, remote_path, initial, remote_attributes) as fh:
             with self._lock:
                 proc = self._spawn(f"cat -- {_qpath(remote_path)}")
                 done = 0
@@ -1476,7 +1480,7 @@ exit "$status"'''
                                                or f"下载失败 (exit {proc.returncode})")
                 finally:
                     self._reap(proc)
-        return SimpleNamespace(st_size=st.size, st_mtime=st.mtime)
+        return initial
 
     def upload(self, local_path: str, remote_path: str):
         self.upload_with_progress(local_path, remote_path, None)

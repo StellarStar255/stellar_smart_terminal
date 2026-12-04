@@ -22,7 +22,7 @@ import time
 import uuid
 import weakref
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from functools import partial
 from typing import Optional
 
@@ -34,7 +34,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView, QDialog, QComboBox, QCheckBox, QDialogButtonBox,
 )
 from PyQt6.QtCore import (Qt, pyqtSignal, QTimer, QMimeData, QUrl, QSize, QEvent,
-                          QRectF, QItemSelectionModel)
+                          QRectF, QItemSelectionModel, QThreadPool)
 from PyQt6.QtGui import (QAction, QActionGroup, QCursor, QDrag, QShortcut,
                          QKeySequence, QDesktopServices, QIcon, QPainter,
                          QPen, QPixmap, QColor)
@@ -78,6 +78,26 @@ def _remote_cache_root() -> str:
             _REMOTE_CACHE_ROOT = tempfile.mkdtemp(prefix="stellar-remote-")
             atexit.register(shutil.rmtree, _REMOTE_CACHE_ROOT, ignore_errors=True)
         return _REMOTE_CACHE_ROOT
+
+
+class _ClipboardSnapshot:
+    """Own a download until Finder receives its URLs or the request is discarded."""
+
+    def __init__(self, directory, paths):
+        self.paths = paths
+        # A queued Qt signal can disappear along with its receiving window.
+        # Reclaim unused trees off the GUI thread even if the slot never runs.
+        self.discard = weakref.finalize(self, self._queue_cleanup, directory)
+        self.discard.atexit = False  # the private cache root already has exit cleanup
+
+    @staticmethod
+    def _queue_cleanup(directory):
+        if not QApplication.closingDown():
+            QThreadPool.globalInstance().start(partial(shutil.rmtree, directory, ignore_errors=True))
+
+    def publish(self, text):
+        explorer_clipboard.mirror_file_urls(self.paths, text)
+        self.discard.detach()  # Finder may still be reading after another copy
 
 
 def _remote_cache_dir(host_alias: str, *parts: str) -> str:
@@ -4966,14 +4986,20 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         self._subtitle_label.setText(progress_text(0))
 
+        def check_active():
+            if sip.isdeleted(self) or self._session is not sess or self._clipboard_stage_token != token:
+                raise CancelledError()
+
         def prepare():
+            check_active()
             directory = tempfile.mkdtemp(prefix="copy-", dir=_remote_cache_root())
-            completed = []
+            paths = []
             count = 0
             last_tick = 0.0
 
             def on_file():
                 nonlocal count, last_tick
+                check_active()
                 count += 1
                 now = time.monotonic()
                 if now - last_tick >= 0.1 and not sip.isdeleted(self):
@@ -4983,6 +5009,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             try:
                 for index, entry in enumerate(entries):
                     # Separate parents preserve basenames for same-named search results.
+                    check_active()
                     parent = os.path.join(directory, str(index))
                     os.mkdir(parent)
                     dest = explorer_common.local_download_path(parent, entry.name)
@@ -4991,46 +5018,47 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     else:
                         sess.download(entry.path, dest)
                         on_file()
-                    completed.append(dest)
+                    paths.append(dest)
             except Exception as exc:
                 shutil.rmtree(directory, ignore_errors=True)
                 raise RuntimeError(f"{entry.path}: {str(exc) or type(exc).__name__}") from exc
-            return completed
+            return directory, paths
 
         def on_done(future):
-            if sip.isdeleted(self):
-                return
+            snapshot = None
+            error = ""
             try:
-                paths = future.result()
+                snapshot = _ClipboardSnapshot(*future.result())
             except Exception as exc:
-                self._clipboard_stage_finalize.emit(token, sess, text_snapshot, [],
-                                                    str(exc) or type(exc).__name__)
-            else:
-                self._clipboard_stage_finalize.emit(token, sess, text_snapshot, paths, "")
+                error = str(exc) or type(exc).__name__
+            if not sip.isdeleted(self):
+                self._clipboard_stage_finalize.emit(token, sess, text_snapshot, snapshot, error)
+            elif snapshot is not None:
+                snapshot.discard()
 
         try:
             sess.submit(prepare).add_done_callback(on_done)
         except Exception as exc:
-            self._on_clipboard_stage_finalize(token, sess, text_snapshot, [],
+            self._on_clipboard_stage_finalize(token, sess, text_snapshot, None,
                                               str(exc) or type(exc).__name__)
 
     def _on_clipboard_stage_tick(self, token, sess, message):
         if self._clipboard_stage_token == token and self._session is sess:
             self._subtitle_label.setText(message)
 
-    def _on_clipboard_stage_finalize(self, token, sess, text_snapshot, paths, error):
-        if self._clipboard_stage_token != token:
-            return
-        self._clipboard_stage_token = None
-        if self._session is sess:
+    def _on_clipboard_stage_finalize(self, token, sess, text_snapshot, snapshot, error):
+        if self._clipboard_stage_token == token and self._session is sess:
+            self._clipboard_stage_token = None
             self._subtitle_label.setText(sess.host_config.alias)
-        current = QApplication.clipboard().mimeData()
-        if current is None or bytes(current.data(_REMOTE_COPY_MIME)) != token.encode("ascii"):
-            return
-        if error:
-            self._error_signal.emit(error)
-            return
-        explorer_clipboard.mirror_file_urls(paths, text_snapshot)
+            current = QApplication.clipboard().mimeData()
+            if current is not None and bytes(current.data(_REMOTE_COPY_MIME)) == token.encode("ascii"):
+                if error:
+                    self._error_signal.emit(error)
+                else:
+                    snapshot.publish(text_snapshot)
+                return
+        if snapshot is not None:
+            snapshot.discard()
 
     def _clipboard_paste_into(self, target_dir: str):
         """把跨面板剪贴板里的项目粘贴到当前远端 target_dir。
@@ -5793,13 +5821,14 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                                   "keep", lambda path: self._make_progress_cb(path, sess))
 
                 def on_done(f, _name=ent.name, _rp=ent.path):
+                    if sip.isdeleted(self):
+                        return
+                    error = ""
                     try:
                         f.result()
-                    except Exception as e:
-                        self._error_signal.emit(f"{_name}: {str(e) or type(e).__name__}")
-                    # 单工作线程串行执行：本条收尾后下一条的进度才会出现，
-                    # 不会互相覆盖；最后一条收尾把 subtitle 还原成主机名。
-                    self._download_progress.emit(_rp, -1, -1, sess)
+                    except Exception as exc:
+                        error = f"{_name}: {str(exc) or type(exc).__name__}"
+                    self._local_download_finished.emit(sess, _rp, "", error)
                 fut.add_done_callback(on_done)
             except Exception as e:
                 self._error_signal.emit(f"{ent.path}: {e}")

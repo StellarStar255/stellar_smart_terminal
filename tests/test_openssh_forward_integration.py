@@ -451,6 +451,34 @@ def test_source_truncated_after_stat_preserves_download(file_sessions, tmp_path,
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_same_size_remote_replacement_during_download(file_sessions, tmp_path, backend):
+    from i18n import t
+    session = file_sessions[backend]
+    source = tmp_path / 'tiles.bin'
+    size = 2 * 1024 * 1024
+    source.write_bytes(b'A' * size)
+    os.utime(source, (1700000000, 1700000000))
+    replacement = tmp_path / 'replacement'
+    replacement.write_bytes(b'B' * size)
+    os.utime(replacement, (1700000020, 1700000020))
+    target = tmp_path / 'saved.bin'
+    target.write_bytes(b'previous')
+
+    def replace_after_first_chunk(done, total):
+        if replacement.exists():
+            assert 0 < done < total
+            replacement.replace(source)
+
+    with pytest.raises(RuntimeError) as failed:
+        session.download_with_progress(str(source), str(target), replace_after_first_chunk)
+    assert str(failed.value) == t('remote.download_source_changed', name=str(source))
+    assert target.read_bytes() == b'previous'
+    assert not list(tmp_path.glob('.stellar-download-*'))
+    session.download(str(source), str(target))
+    assert target.read_bytes() == b'B' * size
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
 def test_aborting_live_download_preserves_previous_file(file_sessions, tmp_path, backend):
     source = tmp_path / 'observations.bin'
     source.write_bytes(bytes(range(256)) * 32768)

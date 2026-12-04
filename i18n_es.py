@@ -36,6 +36,8 @@ TRANSLATIONS = {
     "history.recording_started": "Se ha empezado a grabar el terminal seleccionado.",
     "history.recording_saved": "La grabación se detuvo y se guardó en «Historial».",
 
+    "remote.download_restore_failed": "No se pudo restaurar {target}. El original se conserva en {backup}. Error: {error}",
+    "remote.download_source_changed": "El archivo remoto {name} cambió durante la descarga. Vuelve a intentarlo.",
     "remote.download_size_unknown": "No se pudo verificar el tamaño remoto de {name}.",
     "remote.download_size_mismatch": "Error al descargar {name}. Se esperaban {expected} bytes y se recibieron {received}. Vuelve a intentarlo.",
     "remote.transfer_cancelled": "Se canceló la transferencia remota.",

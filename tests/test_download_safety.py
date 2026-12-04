@@ -84,3 +84,37 @@ def test_sftp_rejects_wrong_length_after_clean_eof(tmp_path, existing, expected,
         assert not list(tmp_path.glob('*.tmp'))
     finally:
         session._executor.shutdown()
+
+
+@pytest.mark.parametrize('restore_fails', [False, True])
+def test_failed_directory_publication_retains_the_previous_contents(tmp_path, monkeypatch, restore_fails):
+    import os
+    import explorer_common
+    from ssh_session import RemoteEntry
+
+    target = tmp_path / 'atlas'
+    target.mkdir()
+    (target / 'legend.txt').write_text('previous')
+    sess = SimpleNamespace(listdir=lambda *args, **kwargs: [])
+    entry = RemoteEntry('atlas', '/atlas', True)
+    rename = os.rename
+
+    def fail_commit(source, dest):
+        if Path(source).name == 'incoming':
+            raise PermissionError('destination locked')
+        if restore_fails and Path(source).name == 'previous':
+            raise PermissionError('restore denied')
+        rename(source, dest)
+
+    monkeypatch.setattr(explorer_common.os, 'rename', fail_commit)
+    if restore_fails:
+        with pytest.raises(RuntimeError) as failure:
+            explorer_common.download_staged_entry(sess, entry, str(target), 'overwrite')
+        backup, = tmp_path.glob('.stellar-download-*.tmp/previous')
+        assert str(backup) in str(failure.value)
+        assert (backup / 'legend.txt').read_text() == 'previous'
+    else:
+        with pytest.raises(PermissionError, match='destination locked'):
+            explorer_common.download_staged_entry(sess, entry, str(target), 'overwrite')
+        assert (target / 'legend.txt').read_text() == 'previous'
+        assert list(tmp_path.iterdir()) == [target]

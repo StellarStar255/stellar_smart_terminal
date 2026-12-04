@@ -88,7 +88,13 @@ def download_staged_entry(sess, entry, target, conflict="fail", cb_factory=None)
                     os.rename(incoming, target)
                 except OSError:
                     keep_backup = True
-                    os.rename(previous, target)
+                    try:
+                        if os.path.lexists(target):
+                            raise FileExistsError(target)
+                        os.rename(previous, target)
+                    except OSError as exc:
+                        raise RuntimeError(t("remote.download_restore_failed", target=target,
+                                             backup=previous, error=str(exc))) from exc
                     keep_backup = False
                     raise
     finally:

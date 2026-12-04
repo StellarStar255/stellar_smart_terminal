@@ -36,6 +36,8 @@ TRANSLATIONS = {
     "history.recording_started": "選択したターミナルの記録を開始しました。",
     "history.recording_saved": "記録を停止し、「履歴」に保存しました。",
 
+    "remote.download_restore_failed": "{target} を復元できませんでした。元のデータは {backup} に保存されています。エラー: {error}",
+    "remote.download_source_changed": "ダウンロード中にリモートファイル {name} が変更されました。再度ダウンロードしてください。",
     "remote.download_size_unknown": "{name} のリモートサイズを確認できません。",
     "remote.download_size_mismatch": "{name} のダウンロードに失敗しました。予定は {expected} バイト、受信は {received} バイトです。再度ダウンロードしてください。",
     "remote.transfer_cancelled": "リモート転送をキャンセルしました。",
