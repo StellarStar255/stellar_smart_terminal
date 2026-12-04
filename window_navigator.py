@@ -594,8 +594,11 @@ class _NavigatorEdgeTab(QWidget):
         active = QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
         # Allow overshooting the top handle into the menu bar. The Dock can
         # occupy any of the other three edges and must keep its own hover area.
-        crossed_from_work = active and self.docked_edge == 'top' and screen.availableGeometry().contains(previous)
-        if not self.in_hover_target(pos, self.docked_edge, crossed_from_work):
+        work = screen.availableGeometry()
+        crossed_from_work = (active and self.docked_edge == 'top' and work.contains(previous)
+                             and pos.y() < work.top() and work.left() <= pos.x() <= work.right())
+        if ((not work.contains(pos) and not crossed_from_work)
+                or not self.in_hover_target(pos, self.docked_edge, crossed_from_work)):
             # Even a one-point exit makes the next approach a new visit.
             self._stow_pointer = None
             return

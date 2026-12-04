@@ -486,6 +486,35 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertTrue(panel.isVisible())
             panel.close()
 
+    def test_corner_hover_extensions_stop_at_the_work_area(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtGui import QScreen
+        from window_navigator import WindowNavigatorPanel
+
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        tab = panel._edge_tab
+        screen = panel.screen()
+        work = screen.availableGeometry().adjusted(40, 0, 0, -40)
+        with patch.object(QScreen, 'availableGeometry', return_value=work), patch(
+                'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
+            for edge in ('left', 'right', 'top', 'bottom'):
+                panel.show()
+                corner = work.bottomRight() if edge == 'right' else work.bottomLeft()
+                if edge == 'top':
+                    corner = work.topLeft()
+                frame = panel.frameGeometry()
+                frame.moveCenter(corner)
+                with patch('window_navigator.QCursor.pos', return_value=corner) as cursor:
+                    tab.stow(screen, edge, frame, dropped=True)
+                    cursor.return_value = corner + (QPoint(0, 8) if edge in ('left', 'right') else QPoint(-8, 0))
+                    tab.check_edge_hover()
+                    self.assertTrue(tab.isVisible(), edge)
+                    cursor.return_value = tab.geometry().center()
+                    tab.check_edge_hover()
+                    self.assertTrue(panel.isVisible(), edge)
+
     def test_handle_leaves_reserved_dock_area_available(self):
         from unittest.mock import patch
         from PyQt6.QtCore import Qt
