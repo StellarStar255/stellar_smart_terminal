@@ -509,6 +509,10 @@ class _NavigatorEdgeTab(QWidget):
         self._edge_guide.setStyleSheet("background-color: #378bff; border: 0;")
         self._stow_pointer = None
         self._native_mouse_buttons = None
+        self._workspace = None
+        self._front_pid = None
+        self._front_is_peer = False
+        self._peer_retry_at = 0.0
         self._drag_settled = QTimer(self)
         self._drag_settled.setSingleShot(True)
         self._drag_settled.timeout.connect(self._check_drag_release)
@@ -529,7 +533,15 @@ class _NavigatorEdgeTab(QWidget):
         app.applicationStateChanged.connect(self._sync_hover_timer)
         if QApplication.platformName() == 'cocoa':
             try:
-                from AppKit import NSEvent
+                from AppKit import NSEvent, NSWorkspace
+                from PyQt6.QtCore import QSharedMemory
+                # Source builds share Python's bundle identifier. Identify our
+                # processes explicitly, including builds from different checkouts.
+                if not hasattr(app, '_navigator_process_marker'):
+                    marker = QSharedMemory(f'stellar-nav-{os.getpid()}', app)
+                    if marker.create(1):
+                        app._navigator_process_marker = marker
+                self._workspace = NSWorkspace.sharedWorkspace()
                 self._native_mouse_buttons = NSEvent.pressedMouseButtons
                 panel.destroyed.connect(self.stop_title_press_monitor)
                 app.aboutToQuit.connect(self.stop_title_press_monitor)
@@ -685,8 +697,27 @@ class _NavigatorEdgeTab(QWidget):
             return self._native_mouse_buttons()
         return QApplication.mouseButtons()
 
+    def _another_navigator_is_frontmost(self):
+        if self._workspace is None:
+            return False
+        front = self._workspace.frontmostApplication()
+        pid = front.processIdentifier() if front else None
+        now = time.monotonic()
+        foreign = pid and pid != os.getpid()
+        if pid != self._front_pid or (foreign and not self._front_is_peer and now >= self._peer_retry_at):
+            from PyQt6.QtCore import QSharedMemory
+            self._front_pid = pid
+            self._front_is_peer = False
+            if foreign:
+                self._peer_retry_at = now + 2
+                marker = QSharedMemory(f'stellar-nav-{pid}')
+                self._front_is_peer = marker.attach(QSharedMemory.AccessMode.ReadOnly)
+                if self._front_is_peer:
+                    marker.detach()
+        return self._front_is_peer
+
     def _sync_hover_timer(self):
-        if self.docked_screen is not None and self.isVisible():
+        if self.docked_screen is not None:
             self._last_pointer = QCursor.pos()
             active = QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
             self.hover_timer.setInterval(16 if active else 32)
@@ -695,6 +726,15 @@ class _NavigatorEdgeTab(QWidget):
             self.hover_timer.stop()
 
     def check_edge_hover(self):
+        if self.docked_screen is None:
+            return
+        if self._another_navigator_is_frontmost():
+            self.hide()
+            self.hover_timer.setInterval(250)
+            return
+        if not self.isVisible():
+            self._show_at_edge(self)
+            self._sync_hover_timer()
         pos = QCursor.pos()
         previous, self._last_pointer = self._last_pointer, pos
         screen = self.docked_screen
@@ -719,6 +759,18 @@ class _NavigatorEdgeTab(QWidget):
             if distance >= (1 if on_button else 4):
                 self._stow_pointer = None
         # Check the exposed part under the cursor when the button is partly covered.
+        if self._workspace is not None and not active:
+            # Qt's widgetAt only knows this process. When a third app is in
+            # front, several inactive instances may have handles under one point.
+            if not on_button:
+                return
+            import objc
+            from AppKit import NSEvent, NSWindow
+            top = NSWindow.windowNumberAtPoint_belowWindowWithWindowNumber_(NSEvent.mouseLocation(), 0)
+            native = objc.objc_object(c_void_p=int(self.winId())).window()
+            if top == native.windowNumber():
+                self._hover_reveal()
+            return
         hit_point = pos if on_button else handle.center()
         if active or QApplication.widgetAt(hit_point) is self:
             self._hover_reveal()
@@ -769,6 +821,11 @@ class _NavigatorEdgeTab(QWidget):
         if not edge:
             self.timer.stop()
             return
+        if (self._another_navigator_is_frontmost() and not self.mouse_buttons_down()
+                and not QApplication.activePopupWidget() and not QApplication.activeModalWidget()
+                and not panel.window_list.is_dragging() and self._drag_sizes is None):
+            self.stow(panel.screen(), edge, panel.frameGeometry())
+            return
         frame, pos = panel.frameGeometry(), QCursor.pos()
         # After an overshoot, keep the panel open while the pointer travels
         # back from the system edge into its title bar.
@@ -805,7 +862,8 @@ class _NavigatorEdgeTab(QWidget):
         # target. From outside, even a one-point move into the target is a visit.
         if not self.in_hover_target(self._stow_pointer, edge):
             self._stow_pointer = None
-        self._show_at_edge(self)
+        if not self._another_navigator_is_frontmost():
+            self._show_at_edge(self)
         self._sync_hover_timer()
 
     def place_on_edge(self, area, frame=None, *, drop_position=None):

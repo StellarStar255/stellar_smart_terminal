@@ -467,6 +467,38 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertFalse(tab.hover_timer.isActive())
             self.assertFalse(panel.navigator_visible())
 
+    def test_background_instance_yields_docked_navigator_and_recovers_handle(self):
+        from unittest.mock import patch
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.update_config'), patch('app_config.read_config', return_value={}):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            tab = panel._edge_tab
+            screen = panel.screen()
+            with patch.object(tab, '_another_navigator_is_frontmost', return_value=False) as peer:
+                tab.stow(screen, 'top', panel.frameGeometry())
+                handle = tab.geometry()
+                tab.reveal()
+                peer.return_value = True
+                with patch('window_navigator.QCursor.pos', return_value=handle.center()):
+                    tab.check_pointer()
+                    tab.check_edge_hover()
+                self.assertFalse(panel.isVisible())
+                self.assertFalse(tab.isVisible())
+                self.assertTrue(tab.hover_timer.isActive())
+                self.assertTrue(panel.navigator_visible())
+                peer.return_value = False
+                with patch('window_navigator.QCursor.pos', return_value=screen.availableGeometry().bottomRight()):
+                    tab.check_edge_hover()
+                self.assertTrue(tab.isVisible())
+                self.assertEqual(tab.geometry(), handle)
+                panel.hide()
+                tab.check_edge_hover()
+                self.assertFalse(tab.isVisible())
+                self.assertFalse(tab.hover_timer.isActive())
+
     def test_delayed_handle_enter_respects_current_pointer_position(self):
         from unittest.mock import patch
         from PyQt6.QtCore import QPoint, QPointF, Qt
