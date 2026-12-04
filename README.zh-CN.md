@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.115 更新说明](docs/releases/v1.35.115.md) — 远程文件树与本地文件树采用相同的字号和图标。开启自动隐藏后也能拖动边框调整导航窗大小，拖离屏幕边缘即可保持展开。
+[v1.35.116 更新说明](docs/releases/v1.35.116.md) — 鼠标移开后，贴边导航窗立即收起。收起侧边栏窗口列表时，「切换窗口」菜单也会显示窗口原色和活动指示点。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
