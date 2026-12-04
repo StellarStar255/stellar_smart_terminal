@@ -324,7 +324,7 @@ class ToolbarMixin:
             enabled = host_class(self)._current_embed_enabled()
             self.nav_embed_enabled = enabled
             self.window_nav_checkbox.setChecked(enabled)
-        elif host_class(self)._global_window_navigator is not None and host_class(self)._global_window_navigator.isVisible():
+        elif self._navigator_is_enabled():
             self.window_nav_checkbox.setChecked(True)
         self.window_nav_checkbox.stateChanged.connect(self._on_window_nav_changed)
 

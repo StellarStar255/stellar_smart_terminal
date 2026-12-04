@@ -275,6 +275,8 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": {"zh": "按名称排序，点击切换为手动排序", "en": "Sort by name, click to sort manually", "fr": "Tri par nom ; cliquez pour trier manuellement"},
     "window.sort_tooltip_manual": {"zh": "手动排序，点击切换为时间排序", "en": "Manual sort, click to sort by time", "fr": "Tri manuel ; cliquez pour trier par date"},
     "window.sort_toggle_tooltip": {"zh": "点击切换排序方式", "en": "Click to change sort mode", "fr": "Cliquez pour changer le mode de tri"},
+    "window.show_floating": {"zh": "显示悬浮窗口导航", "en": "Show Floating Window Navigator", "fr": "Afficher le navigateur de fenêtres flottant"},
+    "window.edge_auto_hide": {"zh": "自动贴边隐藏", "en": "Auto-hide at Screen Edge", "fr": "Masquer automatiquement au bord de l’écran"},
     "window.maximize_all": {"zh": "最大化所有窗口", "en": "Maximize All Windows", "fr": "Agrandir toutes les fenêtres"},
     "window.refresh": {"zh": "刷新", "en": "Refresh", "fr": "Actualiser"},
     "window.folder_alias": {"zh": "设置文件夹别名…", "en": "Set Folder Alias…", "fr": "Définir l’alias du dossier…"},

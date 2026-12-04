@@ -36,6 +36,7 @@ PORTABLE_KEYS = (
     'editor_word_wrap',
     'ai_completion_enabled',
     'navigator_enabled',
+    'navigator_edge_auto_hide',
     'image_prefix_enabled',
     'image_save_local',
     'auto_update_check',
@@ -51,7 +52,7 @@ PORTABLE_KEYS = (
 _BOOL_KEYS = {
     'icon_tint', 'parse_on_reader_thread', 'mouse_click_forward_enabled',
     'spring_mode_enabled', 'explorer_split_horizontal', 'remote_split_horizontal',
-    'editor_word_wrap', 'ai_completion_enabled', 'navigator_enabled',
+    'editor_word_wrap', 'ai_completion_enabled', 'navigator_enabled', 'navigator_edge_auto_hide',
     'image_prefix_enabled', 'image_save_local', 'auto_update_check',
     'workspace_restore_enabled', 'output_alert_enabled',
 }

@@ -196,7 +196,7 @@ class ConfigMixin:
                                host_class(self).DEFAULT_ALERT_PATTERNS),
                     config.get('output_alert_enabled', True))
                 # 加载导航面板停靠方式（'float' / 'embed'，全局记忆）
-                _dock_mode = config.get('navigator_dock_mode', 'embed')
+                _dock_mode = config.get('navigator_dock_mode', 'float')
                 if _dock_mode in ('float', 'embed'):
                     host_class(self)._navigator_dock_mode = _dock_mode
                 # 加载用户自定义快捷键覆盖
@@ -484,7 +484,6 @@ class ConfigMixin:
                 'explorer_panel_visible': getattr(self, 'explorer_panel_visible', False),
                 'git_panel_visible': getattr(self, 'git_panel_visible', False),
                 'log_panel_visible': getattr(self, 'log_panel_visible', False),
-                'navigator_enabled': self._navigator_is_enabled(),  # 记忆 Window Navigator 开关状态
 
                 'explorer_main_splitter_sizes': getattr(self, '_saved_explorer_main_sizes', None),
                 'explorer_internal_splitter_sizes': getattr(self, '_saved_explorer_internal_sizes', None),

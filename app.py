@@ -665,6 +665,8 @@ def main():
     if not MainWindow.restore_windows_after_update(window) and not cli_working_dir:
         MainWindow.restore_workspace_on_start(window)
 
+    QTimer.singleShot(0, window._restore_navigator_on_startup)
+
     if not cli_working_dir:
         QTimer.singleShot(0, window._start_empty_terminal_shell)
 

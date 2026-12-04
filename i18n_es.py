@@ -263,6 +263,8 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": "Orden por nombre. Pulse para ordenar manualmente",
     "window.sort_tooltip_manual": "Orden manual. Pulse para ordenar por hora",
     "window.sort_toggle_tooltip": "Pulse para cambiar el orden",
+    "window.show_floating": "Mostrar el navegador de ventanas flotante",
+    "window.edge_auto_hide": "Ocultar automáticamente en el borde de la pantalla",
     "window.maximize_all": "Maximizar todas las ventanas",
     "window.refresh": "Actualizar",
     "window.folder_alias": "Asignar alias a la carpeta…",

@@ -263,6 +263,8 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": "名前順。クリックで手動順に変更",
     "window.sort_tooltip_manual": "手動順。クリックで時刻順に変更",
     "window.sort_toggle_tooltip": "クリックで並べ替え方法を変更",
+    "window.show_floating": "フローティングウィンドウナビゲーターを表示",
+    "window.edge_auto_hide": "画面の端で自動的に隠す",
     "window.maximize_all": "すべてのウィンドウを最大化",
     "window.refresh": "更新",
     "window.folder_alias": "フォルダーの別名を設定…",

@@ -187,9 +187,10 @@ def test_embed_sync_and_auto_restore_without_compounding(windows):
         assert 'QWidget { font-size:' not in b.styleSheet()
 
 
-def test_background_appearance_uses_latest_theme_and_font(windows):
+def test_background_appearance_uses_latest_theme_and_font(windows, monkeypatch):
     app, (src, background) = windows
     closing = MainWindow()
+    monkeypatch.setattr(MainWindow, '_navigator_dock_mode', 'embed')
     closing.show()
     src.activateWindow()
     app.processEvents()
@@ -214,10 +215,11 @@ def test_background_appearance_uses_latest_theme_and_font(windows):
         assert not MainWindow._pending_appearance
 
 
-def test_reopened_dropdown_keeps_background_restyling_paused(windows):
+def test_reopened_dropdown_keeps_background_restyling_paused(windows, monkeypatch):
     from PyQt6.QtCore import Qt
 
     app, (src, background) = windows
+    monkeypatch.setattr(MainWindow, '_navigator_dock_mode', 'embed')
     src.activateWindow()
     QApplication.setActiveWindow(src)
     app.processEvents()

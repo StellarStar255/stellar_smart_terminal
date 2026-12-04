@@ -243,6 +243,176 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 self.app.processEvents()
 
+    def test_floating_edge_tab_reveals_and_preserves_panel_settings(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint
+        from PyQt6.QtWidgets import QMenu
+        from i18n import t
+        from window_navigator import WindowNavigatorPanel
+
+        config = {}
+        with patch('app_config.read_config', return_value=config), patch(
+                'app_config.update_config', side_effect=lambda values, **_: config.update(values)):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            embedded = WindowNavigatorPanel(embedded=True)
+            self.addCleanup(embedded.deleteLater)
+            tab = panel._edge_tab
+
+            def select_option(menu, *_):
+                matches = [a for a in menu.actions() if a.text() == t("window.edge_auto_hide")]
+                if menu.parent() is embedded:
+                    self.assertEqual(matches, [])
+                    return
+                action, = matches
+                self.assertTrue(action.isCheckable())
+                self.assertFalse(action.isChecked())
+                action.trigger()
+
+            with patch.object(QMenu, 'exec', select_option):
+                embedded.settings_btn.click()
+                panel.settings_btn.click()
+            self.assertIs(config['navigator_edge_auto_hide'], True)
+            panel.show()
+            self.app.processEvents()
+            area = panel.screen().availableGeometry()
+            outside = area.bottomRight()
+            right_x = area.width() - panel.frameGeometry().width()
+            for offset, edge in ((QPoint(80, 0), 'top'), (QPoint(0, 90), 'left'),
+                                 (QPoint(right_x - 8, 90), 'right'), (QPoint(right_x + 8, 90), 'right')):
+                panel.move(area.topLeft() + offset)
+                self.app.processEvents()
+                self.assertEqual(tab.edge(), edge)
+                size = panel.size()
+                with patch('window_navigator.QCursor.pos', return_value=outside):
+                    with patch('window_navigator.QApplication.activePopupWidget', return_value=panel):
+                        tab.check_pointer()
+                        self.assertTrue(panel.isVisible())
+                    tab.check_pointer()
+                self.assertTrue(panel.navigator_visible())
+                self.assertFalse(panel.isVisible())
+                self.assertTrue(tab.isVisible())
+                self.assertFalse(tab.timer.isActive())
+                self.assertEqual(tab.height() if edge == 'top' else tab.width(), tab.tab_thickness())
+                if edge == 'right':
+                    self.assertEqual(tab.geometry().right(), area.right())
+                tab.reveal()
+                self.assertTrue(panel.isVisible())
+                self.assertFalse(tab.isVisible())
+                self.assertEqual(panel.size(), size)
+                if edge == 'right':
+                    self.assertEqual(panel.frameGeometry().right(), area.right())
+            panel.move(area.topLeft() + QPoint(50, 60))
+            self.app.processEvents()
+            self.assertFalse(tab.timer.isActive())
+            panel.move(area.topLeft() + QPoint(0, 100))
+            with patch('window_navigator.QCursor.pos', return_value=outside):
+                tab.check_pointer()
+            panel.hide()
+            self.assertFalse(panel.navigator_visible())
+            self.assertFalse(tab.isVisible())
+            restored = WindowNavigatorPanel()
+            self.addCleanup(restored.deleteLater)
+            self.assertTrue(restored._edge_tab.auto_hide)
+            panel.show()
+            panel._set_edge_auto_hide(False)
+            self.assertFalse(tab.timer.isActive())
+            self.assertIs(config['navigator_edge_auto_hide'], False)
+            panel.close()
+
+    def test_explicit_show_waits_for_first_visit_and_edge_handle_accepts_clicks(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        from i18n import t
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
+                'app_config.update_config'):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show_floating()
+            area = panel.screen().availableGeometry()
+            panel.move(area.topLeft() + QPoint(85, 0))
+            tab = panel._edge_tab
+            with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
+                tab.check_pointer()
+                self.assertTrue(panel.isVisible())
+            with patch('window_navigator.QCursor.pos', return_value=panel.geometry().center()):
+                tab.check_pointer()
+            with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
+                tab.check_pointer()
+            self.assertTrue(tab.isVisible())
+            self.assertEqual(tab.accessibleName(), t('window.navigator_title'))
+            QTest.mouseClick(tab, Qt.MouseButton.LeftButton)
+            self.assertTrue(panel.isVisible())
+            self.assertFalse(tab.isVisible())
+            panel.close()
+
+    def test_stowed_tab_detects_nearby_pointer_without_enter_event(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
+                'app_config.update_config'), patch('window_navigator.QApplication.applicationState',
+                                                   return_value=Qt.ApplicationState.ApplicationActive):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            self.app.processEvents()
+            area = panel.screen().availableGeometry()
+            tab = panel._edge_tab
+            right_x = area.width() - panel.frameGeometry().width()
+            for offset, inward in ((QPoint(80, 0), QPoint(0, 1)), (QPoint(0, 90), QPoint(1, 0)),
+                                   (QPoint(right_x, 90), QPoint(-1, 0))):
+                panel.move(area.topLeft() + offset)
+                with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
+                    tab.check_pointer()
+                self.assertTrue(tab.hover_timer.isActive())
+                for distance, should_reveal in ((tab.tab_thickness() + 20, False), (tab.tab_thickness() // 2 + 6, True)):
+                    point = tab.geometry().center() + inward * distance
+                    self.assertFalse(tab.geometry().contains(point))
+                    with patch('window_navigator.QCursor.pos', return_value=point):
+                        with patch('window_navigator.QApplication.activePopupWidget', return_value=panel):
+                            tab.check_edge_hover()
+                            self.assertFalse(panel.isVisible())
+                        tab.check_edge_hover()
+                    self.assertEqual(panel.isVisible(), should_reveal)
+                self.assertFalse(tab.hover_timer.isActive())
+            with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
+                tab.check_pointer()
+            with patch('window_navigator.QApplication.applicationState',
+                       return_value=Qt.ApplicationState.ApplicationInactive):
+                tab._sync_hover_timer()
+            self.assertTrue(tab.hover_timer.isActive())
+            panel.hide()
+            tab._sync_hover_timer()
+            self.assertFalse(tab.hover_timer.isActive())
+            self.assertFalse(panel.navigator_visible())
+
+    def test_first_title_bar_drag_counts_as_a_visit_for_auto_hide(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QMoveEvent
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
+                'app_config.update_config'):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show_floating()
+            area = panel.screen().availableGeometry()
+            with patch('window_navigator.QCursor.pos', return_value=area.bottomLeft()):
+                right_x = area.right() - panel.frameGeometry().width() + 1
+                with patch.object(QMoveEvent, 'spontaneous', return_value=True), patch(
+                        'window_navigator.QApplication.mouseButtons', return_value=Qt.MouseButton.LeftButton):
+                    panel.move(right_x, area.top() + 80)
+                panel._edge_tab.check_pointer()
+                self.assertEqual(panel._edge_tab.docked_edge, 'right')
+                self.assertTrue(panel._edge_tab.isVisible())
+            panel.close()
+
     def test_maximize_menu_ignores_filter_and_only_targets_open_main_windows(self):
         from unittest.mock import patch
         from PyQt6.QtCore import QEvent
@@ -283,7 +453,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertFalse(normal.isMaximized())
                 for _ in range(300):
                     QTest.qWait(10)
-                    if normal.isMaximized() and not minimized.isMinimized():
+                    if normal.isMaximized() and minimized.isMaximized() and not minimized.isMinimized():
                         break
                 self.assertTrue(normal.isMaximized())
                 self.assertTrue(minimized.isMaximized())

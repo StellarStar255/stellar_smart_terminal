@@ -366,6 +366,38 @@ def test_collapsed_editor_survives_panel_changes_and_reopens_in_visible_splitter
     assert w._editor_placed_and_visible(w.main_splitter)
 
 
+def test_startup_restores_float_and_quit_preserves_explicit_choice(windows, monkeypatch):
+    from i18n import t
+
+    app, (w, other) = windows
+    monkeypatch.setattr(MainWindow, '_navigator_dock_mode', 'float')
+    monkeypatch.setattr(MainWindow, '_global_window_navigator', None)
+    with patch.object(MainWindow, '_persist_navigator_enabled') as persist:
+        w._saved_navigator_enabled = False
+        w._restore_navigator_on_startup()
+        assert MainWindow._global_window_navigator is None
+        w._saved_navigator_enabled = True
+        w._restore_navigator_on_startup()
+        panel = MainWindow._global_window_navigator
+        assert panel.isVisible() and other.window_nav_checkbox.isChecked()
+        persist.assert_not_called()
+
+        panel.close()
+        assert not w.window_nav_checkbox.isChecked()
+        persist.assert_called_once_with(False)
+        action, = [a for a in w._view_menu.actions() if a.text() == t('window.show_floating')]
+        action.trigger()
+        assert MainWindow._global_window_navigator.isVisible()
+        persist.assert_called_with(True)
+
+        persist.reset_mock()
+        with patch.object(QApplication, 'topLevelWidgets', return_value=[w]), patch.object(QTimer, 'singleShot'):
+            w._quit_if_last_main_window()
+        assert MainWindow._global_window_navigator is None
+        persist.assert_not_called()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 def test_shortcut_from_floating_search_returns_to_last_terminal(windows):
     app, (w, other) = windows
     MainWindow._set_navigator_dock_mode('float')

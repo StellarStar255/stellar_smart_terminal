@@ -228,8 +228,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     # 全局共享的窗口导航面板
     _global_window_navigator = None
-    # 导航面板停靠方式：'embed'=嵌入每个窗口左侧栏（默认）；'float'=独立浮动窗口
-    _navigator_dock_mode = 'embed'
+    # 导航面板停靠方式：'embed'=嵌入每个窗口左侧栏；'float'=独立浮动窗口（默认）
+    _navigator_dock_mode = 'float'
 
     # 左侧栏宽度（按屏幕分桶，进程级共享）：同一块屏幕上的窗口共用同一宽度，
     # 在一个窗口里拖动调宽，同屏的其它窗口也用这个宽度，减轻窗口间切换的
@@ -505,16 +505,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 self._toggle_git_panel()
             if self._saved_log_panel_visible:
                 self._toggle_log_panel()
-            # 恢复 Window Navigator 开关状态：勾选复选框即触发 _on_window_nav_changed，
-            # 按浮动/内嵌模式打开对应导航。延迟到事件循环就绪后再开，避免浮动面板
-            # 在主窗口几何尚未稳定时定位异常。
-            if self._saved_navigator_enabled and hasattr(self, 'window_nav_checkbox'):
-                def _restore_nav():
-                    if sip.isdeleted(self) or not hasattr(self, 'window_nav_checkbox'):
-                        return
-                    if not self.window_nav_checkbox.isChecked():
-                        self.window_nav_checkbox.setChecked(True)
-                QTimer.singleShot(0, _restore_nav)
 
         # macOS 原生窗口标志（已在 __init__ 开头初始化）
 
@@ -5882,6 +5872,15 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 terminal.image_save_local = self.image_save_local
         self._save_config()
 
+    def _restore_navigator_on_startup(self):
+        if not self._saved_navigator_enabled:
+            return
+        if MainWindow._navigator_dock_mode == 'embed':
+            MainWindow._set_embed_enabled_all(True)
+        else:
+            self._open_floating_navigator()
+            MainWindow._sync_nav_checkbox_state(True)
+
     def _on_window_nav_changed(self, state):
         """窗口快速导航选项变化（区分浮动 / 内嵌两种停靠方式）"""
         checked = (state == Qt.CheckState.Checked.value)
@@ -5889,26 +5888,17 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             # 内嵌模式：勾选 = 启用左侧栏顶部的导航条；它只与 Explorer/Git/Remote 一起出现，
             # 不会单独占满左侧栏。该开关在所有窗口间联动（与浮动模式一致）。
             MainWindow._set_embed_enabled_all(checked)
-            self._save_config()  # 记忆开关状态，下次启动恢复
+            MainWindow._persist_navigator_enabled(checked)
             return
         # 浮动模式（原行为）
         if checked:
-            if MainWindow._global_window_navigator is None:
-                MainWindow._global_window_navigator = WindowNavigatorPanel()
-                MainWindow._global_window_navigator.panel_closed.connect(MainWindow._on_navigator_closed_global)
-                # 面板是延迟创建的，补上当前主题（否则保持默认深色样式）
-                _t = self.THEMES.get(self.current_theme)
-                if _t:
-                    MainWindow._global_window_navigator.apply_theme(_t)
-            MainWindow._global_window_navigator.select_window(self)
-            MainWindow._global_window_navigator.show()
-            MainWindow._global_window_navigator.raise_()
+            self._open_floating_navigator()
             MainWindow._sync_nav_checkbox_state(True)
         else:
             if MainWindow._global_window_navigator is not None:
                 MainWindow._global_window_navigator.hide()
             MainWindow._sync_nav_checkbox_state(False)
-        self._save_config()  # 记忆开关状态，下次启动恢复
+        MainWindow._persist_navigator_enabled(checked)
 
     def _on_nav_resize_drag(self, delta):
         """拖拽导航面板底部手柄：按鼠标位移调整列表高度（上限留出下方面板空间）。"""
@@ -5938,7 +5928,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 MainWindow._nav_height_by_screen[self._screen_key()] = h
                 self._nav_height_broadcast_pending = h
                 self._broadcast_nav_list_height()
-        self._save_config()  # 记忆开关状态，下次启动恢复
+        self._save_config()
 
     @staticmethod
     def _set_sidebar_sync_checkboxes(enabled: bool):
@@ -5984,6 +5974,32 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _file_sidebar_open(self):
         return self.explorer_panel_visible or self.git_panel_visible or self.remote_panel_visible
 
+    @staticmethod
+    def _floating_navigator_destroyed():
+        nav = MainWindow._global_window_navigator
+        if nav is not None and sip.isdeleted(nav):
+            MainWindow._global_window_navigator = None
+
+    def _open_floating_navigator(self):
+        nav = MainWindow._global_window_navigator
+        if nav is None or sip.isdeleted(nav):
+            nav = WindowNavigatorPanel()
+            nav.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            MainWindow._global_window_navigator = nav
+            nav.panel_closed.connect(MainWindow._on_navigator_closed_global)
+            nav.destroyed.connect(MainWindow._floating_navigator_destroyed)
+            nav.apply_theme(self.THEMES.get(self.current_theme))
+        nav.select_window(self)
+        nav.show_floating()
+
+    def _show_floating_navigator(self):
+        if MainWindow._navigator_dock_mode != 'float':
+            MainWindow._set_navigator_dock_mode('float')
+        if not self.window_nav_checkbox.isChecked():
+            self.window_nav_checkbox.setChecked(True)
+        else:
+            self._open_floating_navigator()
+
     def _toggle_window_navigator(self):
         """切换当前可见的导航；侧栏关闭时只临时展开本窗口。"""
         embedded = MainWindow._navigator_dock_mode == 'embed'
@@ -6000,6 +6016,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             fold = self.nav_panel.navigator_body.isVisible()
             self.window_nav_checkbox.setChecked(True)
             self.nav_panel.fold_button.setChecked(fold)
+        elif floating is not None and floating.navigator_visible() and not floating.isVisible():
+            floating.show_floating()
         else:
             self.window_nav_checkbox.toggle()
 
@@ -6090,7 +6108,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if MainWindow._navigator_dock_mode == 'embed':
             return MainWindow._current_embed_enabled()
         nav = MainWindow._global_window_navigator
-        return nav is not None and not sip.isdeleted(nav) and nav.isVisible()
+        return nav is not None and not sip.isdeleted(nav) and nav.navigator_visible()
 
     @staticmethod
     def _set_navigator_dock_mode(mode: str):
@@ -6103,7 +6121,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 if isinstance(w, MainWindow) and not sip.isdeleted(w)]
         if mode == 'embed':
             g = MainWindow._global_window_navigator
-            floating_on = (g is not None and not sip.isdeleted(g) and g.isVisible())
+            floating_on = (g is not None and not sip.isdeleted(g) and g.navigator_visible())
             # 浮动模式允许不同字号；恢复内嵌时沿用活动终端（或导航中高亮的窗口）。
             if len({w._gui_font_size for w in wins}) > 1:
                 active = app.activeWindow()
@@ -6131,19 +6149,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             any_on = MainWindow._current_embed_enabled() or any(w._nav_sidebar_preview for w in wins)
             MainWindow._set_embed_enabled_all(False)
             if any_on:
-                if MainWindow._global_window_navigator is None:
-                    MainWindow._global_window_navigator = WindowNavigatorPanel()
-                    MainWindow._global_window_navigator.panel_closed.connect(MainWindow._on_navigator_closed_global)
-                    # 面板是延迟创建的，补上当前主题（否则保持默认深色样式）
-                    if wins:
-                        _t = wins[0].THEMES.get(wins[0].current_theme)
-                        if _t:
-                            MainWindow._global_window_navigator.apply_theme(_t)
-                        active = app.activeWindow()
-                        MainWindow._global_window_navigator.select_window(
-                            active if active in wins else wins[0])
-                MainWindow._global_window_navigator.show()
-                MainWindow._global_window_navigator.raise_()
+                active = app.activeWindow()
+                (active if active in wins else wins[0])._open_floating_navigator()
                 MainWindow._sync_nav_checkbox_state(True)
         # 回写所有存活导航面板的 Embed 勾选框：内嵌面板在隐藏期间不会销毁，
         # 用户在它上面取消勾选留下的状态会一直残留，重新切回内嵌时必须同步回来
@@ -6204,7 +6211,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """浮动导航面板被关闭时的全局回调"""
         MainWindow._global_window_navigator = None
         # 仅浮动模式下需要同步取消勾选（内嵌模式 checkbox 由各窗口自己管理）
-        if MainWindow._navigator_dock_mode != 'embed':
+        if MainWindow._navigator_dock_mode != 'embed' and not MainWindow._batch_closing:
             MainWindow._sync_nav_checkbox_state(False)
             # 用关闭按钮关掉时 _sync 用了 blockSignals，不会触发 _save_config，
             # 这里直接落盘记忆"关闭"状态，避免下次启动又自动打开。
@@ -6654,8 +6661,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             nav = MainWindow._global_window_navigator
             if nav is not None and not sip.isdeleted(nav):
                 try:
-                    nav._save_navigator_config()
+                    nav.panel_closed.disconnect(MainWindow._on_navigator_closed_global)
+                    MainWindow._global_window_navigator = None
                     nav.close()
+                    nav.deleteLater()
                 except Exception:
                     logger.debug("_quit_if_last_main_window: suppressed exception", exc_info=True)
             # 推迟一拍退出，避免在 closeEvent / native 事件链内同步退出
