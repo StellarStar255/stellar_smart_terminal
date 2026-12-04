@@ -1983,10 +1983,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         try:
             from AppKit import NSEvent, NSEventMaskKeyDown
             try:
-                from AppKit import NSEventModifierFlagCommand, NSEventModifierFlagShift
+                from AppKit import (NSEventModifierFlagCommand, NSEventModifierFlagShift,
+                                    NSEventModifierFlagOption, NSEventModifierFlagControl)
             except ImportError:  # 旧版 pyobjc 常量名
                 from AppKit import NSCommandKeyMask as NSEventModifierFlagCommand
                 from AppKit import NSShiftKeyMask as NSEventModifierFlagShift
+                from AppKit import NSAlternateKeyMask as NSEventModifierFlagOption
+                from AppKit import NSControlKeyMask as NSEventModifierFlagControl
         except Exception as e:
             logger.warning(f"[backtick] 监听器导入失败: {e}")
             return
@@ -1996,6 +1999,16 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 # keyCode 50 = kVK_ANSI_Grave（` 键的物理位置，与键盘布局无关）
                 if event.keyCode() == 50:
                     flags = int(event.modifierFlags())
+                    if (flags & NSEventModifierFlagOption and not flags & (
+                            NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagControl)):
+                        focus = QApplication.focusWidget()
+                        window = QApplication.activeWindow()
+                        if (isinstance(focus, TerminalWidget) and isinstance(window, cls)
+                                and focus.window() is window and QApplication.activePopupWidget() is None
+                                and window.tab_widget.count() > 1):
+                            if not event.isARepeat():
+                                window._next_tab()
+                            return None
                     if flags & int(NSEventModifierFlagCommand):
                         # Cmd+` 切到上一个、Cmd+Shift+` 切到下一个（与系统原生方向一致）
                         direction = 1 if (flags & int(NSEventModifierFlagShift)) else -1
@@ -2076,6 +2089,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             (nat("Ctrl+F"), t("shortcuts.sc.term_open_search")),
             (nat("Esc"), t("shortcuts.sc.term_close_search")),
         ]
+
+        if sys.platform == "darwin":
+            terminal_rows.append((nat("Alt+`"), t("shortcuts.act.next_tab")))
 
         # 编辑器键位（file_editor.py）
         editor_rows = [
