@@ -250,7 +250,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         from i18n import t
         from window_navigator import WindowNavigatorPanel
 
-        config = {}
+        config = {'navigator_compact': True}  # Existing preferences from before edge hiding.
         with patch('app_config.read_config', return_value=config), patch(
                 'app_config.update_config', side_effect=lambda values, **_: config.update(values)):
             panel = WindowNavigatorPanel()
@@ -266,11 +266,16 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     return
                 action, = matches
                 self.assertTrue(action.isCheckable())
-                self.assertFalse(action.isChecked())
+                self.assertEqual(action.isChecked(), config.get('navigator_edge_auto_hide', True))
                 action.trigger()
 
             with patch.object(QMenu, 'exec', select_option):
                 embedded.settings_btn.click()
+                panel.settings_btn.click()
+                self.assertIs(config['navigator_edge_auto_hide'], False)
+                reopened = WindowNavigatorPanel()
+                self.addCleanup(reopened.deleteLater)
+                self.assertFalse(reopened._edge_tab.auto_hide)
                 panel.settings_btn.click()
             self.assertIs(config['navigator_edge_auto_hide'], True)
             panel.show()
@@ -622,6 +627,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             panel.close()
 
     def test_title_drag_restores_drop_geometry_and_original_resize_limits(self):
+        from types import SimpleNamespace
         from unittest.mock import Mock, patch
         from window_navigator import WindowNavigatorPanel
 
@@ -630,22 +636,44 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         panel.show()
         panel.setGeometry(20, 80, 280, 320)
         tab = panel._edge_tab
+        tab.auto_hide = False
         buttons = Mock(return_value=1)
         native = Mock()
         native.contentMinSize.return_value = (200, 150)
         native.contentMaxSize.return_value = (1000, 800)
-        native.contentRectForFrameRect_.return_value.size = (280, 320)
+        content_size = SimpleNamespace(width=280, height=320)
+        native.contentRectForFrameRect_.return_value.size = content_size
+        native.frame.return_value.size = SimpleNamespace(width=280, height=340)
+        native.styleMask.return_value = 15
+        native.standardWindowButton_.return_value = None
         bridge = Mock()
         bridge.objc_object.return_value.window.return_value = native
-        with patch.dict('sys.modules', objc=bridge), patch.object(tab, '_native_mouse_buttons', buttons):
-            # An intentional resize using the border should go straight through.
+        appkit = Mock(NSWindowStyleMaskResizable=8)
+        press = Mock()
+        press.window.return_value = native
+        press.clickCount.return_value = 1
+        with patch.dict('sys.modules', objc=bridge, AppKit=appkit), patch.object(tab, '_native_mouse_buttons', buttons):
+            tab.sync_title_press_monitor()
+            _, on_press = appkit.NSEvent.addLocalMonitorForEventsMatchingMask_handler_.call_args.args
             native.inLiveResize.return_value = True
             tab.guard_title_drag()
             native.setContentMaxSize_.assert_not_called()
             native.inLiveResize.return_value = False
-            tab.guard_title_drag()
-            native.setContentMinSize_.assert_called_once_with((280, 320))
-            native.setContentMaxSize_.assert_called_once_with((280, 320))
+            for x, y in ((100, 200), (0, 330), (100, 339)):
+                press.locationInWindow.return_value = SimpleNamespace(x=x, y=y)
+                self.assertIs(on_press(press), press)
+            press.locationInWindow.return_value = SimpleNamespace(x=130, y=330)
+            press.clickCount.return_value = 2
+            self.assertIs(on_press(press), press)
+            press.clickCount.return_value = 1
+            native.standardWindowButton_.return_value = Mock()  # A title-bar control handled the hit.
+            self.assertIs(on_press(press), press)
+            native.setStyleMask_.assert_not_called()
+            native.standardWindowButton_.return_value = None
+            self.assertIs(on_press(press), press)
+            native.setStyleMask_.assert_called_once_with(7)
+            native.setContentMinSize_.assert_called_once_with(content_size)
+            native.setContentMaxSize_.assert_called_once_with(content_size)
             panel.move(40, 65)
             tab.guard_title_drag()
             drop = panel.geometry()
@@ -654,11 +682,15 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             buttons.return_value = 0
             tab._check_drag_release()
             panel.setGeometry(0, 0, 500, 500)  # Late placement from a window manager.
+            native.styleMask.return_value = 7
             tab._check_drag_release()
+            native.setStyleMask_.assert_called_with(15)
             self.assertEqual(panel.geometry(), drop)
             native.setContentMinSize_.assert_called_with((200, 150))
             native.setContentMaxSize_.assert_called_with((1000, 800))
             self.assertFalse(tab._drag_settled.isActive())
+            panel.hide()
+            appkit.NSEvent.removeMonitor_.assert_called_once()
 
     def test_maximize_menu_ignores_filter_and_only_targets_open_main_windows(self):
         from unittest.mock import patch

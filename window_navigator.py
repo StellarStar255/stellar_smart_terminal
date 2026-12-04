@@ -403,20 +403,16 @@ class _NavigatorEdgeTab(QWidget):
         panel.destroyed.connect(self.deleteLater)
         self.panel = panel
         self._drag_sizes = None
+        self._drag_resize_flag = 0
+        self._remove_title_monitor = None
         self._drag_dock = None
         self._stow_pointer = None
         self._hover_span = range(0)
         self._native_mouse_buttons = None
-        if QApplication.platformName() == 'cocoa':
-            try:
-                from AppKit import NSEvent
-                self._native_mouse_buttons = NSEvent.pressedMouseButtons
-            except ImportError:
-                pass
         self._drag_settled = QTimer(self)
         self._drag_settled.setSingleShot(True)
         self._drag_settled.timeout.connect(self._check_drag_release)
-        self.auto_hide = False
+        self.auto_hide = True
         self.wait_for_visit = False
         self.docked_screen = None
         self.docked_edge = None
@@ -431,6 +427,63 @@ class _NavigatorEdgeTab(QWidget):
         app = QApplication.instance()
         app.screenRemoved.connect(self.screen_removed)
         app.applicationStateChanged.connect(self._sync_hover_timer)
+        if QApplication.platformName() == 'cocoa':
+            try:
+                from AppKit import NSEvent
+                self._native_mouse_buttons = NSEvent.pressedMouseButtons
+                panel.destroyed.connect(self.stop_title_press_monitor)
+                app.aboutToQuit.connect(self.stop_title_press_monitor)
+            except ImportError:
+                pass
+
+    def stop_title_press_monitor(self):
+        if self._remove_title_monitor is not None:
+            self._remove_title_monitor()
+            self._remove_title_monitor = None
+
+    def sync_title_press_monitor(self):
+        if self.auto_hide or not self.panel.isVisible():
+            self.stop_title_press_monitor()
+            return
+        if self._native_mouse_buttons is None or self._remove_title_monitor is not None:
+            return
+        import objc
+        from AppKit import (NSEvent, NSEventMaskLeftMouseDown, NSWindowCloseButton,
+                            NSWindowMiniaturizeButton, NSWindowStyleMaskResizable, NSWindowZoomButton)
+
+        tab_ref = weakref.ref(self)
+
+        def on_press(event):
+            tab = tab_ref()
+            if (tab is None or sip.isdeleted(tab) or tab.auto_hide
+                    or sip.isdeleted(tab.panel) or not tab.panel.isVisible()):
+                return event
+            window = event.window()
+            if window is None or window != objc.objc_object(c_void_p=int(tab.panel.winId())).window():
+                return event
+            # A second press is a new gesture, even during the previous drop's settle time.
+            tab.finish_title_drag()
+            point = event.locationInWindow()
+            frame = window.frame()
+            content_height = window.contentRectForFrameRect_(frame).size.height
+            in_title = (content_height <= point.y < frame.size.height - 3
+                        and 3 <= point.x < frame.size.width - 3)
+            if not in_title or event.clickCount() != 1 or not window.styleMask() & NSWindowStyleMaskResizable:
+                return event
+            for kind in (NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton):
+                button = window.standardWindowButton_(kind)
+                if button and button.hitTest_(button.superview().convertPoint_fromView_(point, None)):
+                    return event
+            # Window managers can decide to tile on mouse-down, before Qt's first move.
+            # Opt out for this gesture while leaving the native title bar draggable.
+            tab.guard_title_drag()
+            if tab._drag_sizes is not None:
+                tab._drag_resize_flag = NSWindowStyleMaskResizable
+                window.setStyleMask_(window.styleMask() & ~NSWindowStyleMaskResizable)
+            return event
+
+        monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(NSEventMaskLeftMouseDown, on_press)
+        self._remove_title_monitor = lambda: NSEvent.removeMonitor_(monitor)
 
     def guard_title_drag(self):
         # macOS window managers may tile the panel on drop, after the last
@@ -471,6 +524,9 @@ class _NavigatorEdgeTab(QWidget):
         window, minimum, maximum = self._drag_sizes
         self._drag_sizes = None
         self._drag_settled.stop()
+        if self._drag_resize_flag:
+            window.setStyleMask_(window.styleMask() | self._drag_resize_flag)
+            self._drag_resize_flag = 0
         window.setContentMinSize_(minimum)
         window.setContentMaxSize_(maximum)
         if self.panel.isVisible() and not (self.panel.isFullScreen() or self.panel.isMinimized()):
@@ -1176,6 +1232,7 @@ class WindowNavigatorPanel(QWidget):
         if not enabled:
             tab.revealed_anchor = None
             tab.reveal()
+        tab.sync_title_press_monitor()
         tab.arm()
         app_config.update_config({'navigator_edge_auto_hide': enabled}, description='navigator-edge-hide')
 
@@ -2268,11 +2325,13 @@ class WindowNavigatorPanel(QWidget):
         # Hovering the edge repeatedly should preserve the list's scroll position.
         self._refresh_window_list()
         if self._edge_tab:
+            self._edge_tab.sync_title_press_monitor()
             self._edge_tab.arm()
 
     def hideEvent(self, event):
         """隐藏时保存设置"""
         if self._edge_tab:
+            self._edge_tab.stop_title_press_monitor()
             self._edge_tab.timer.stop()
             self._edge_tab.finish_title_drag()
         if not self._edge_tab or self._edge_tab.docked_screen is None:
@@ -2302,7 +2361,7 @@ class WindowNavigatorPanel(QWidget):
             config = app_config.read_config()
             if config:
                 if self._edge_tab:
-                    self._edge_tab.auto_hide = config.get('navigator_edge_auto_hide') is True
+                    self._edge_tab.auto_hide = config.get('navigator_edge_auto_hide', True) is True
                 aliases = config.get('navigator_folder_aliases', {})
                 if isinstance(aliases, dict):
                     self._folder_aliases = aliases
