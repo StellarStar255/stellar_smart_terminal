@@ -512,9 +512,9 @@ class _NavigatorEdgeTab(QWidget):
         if screen is None or not screen.geometry().contains(pos):
             return
         active = QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
-        # Catch an approach near the thin tab. Leave the bottom Dock to macOS
-        # when the pointer passes the handle and lands on a Dock item.
-        crossed_from_work = active and self.docked_edge != 'bottom' and screen.availableGeometry().contains(previous)
+        # Allow overshooting the top handle into the menu bar. The Dock can
+        # occupy any of the other three edges and must keep its own hover area.
+        crossed_from_work = active and self.docked_edge == 'top' and screen.availableGeometry().contains(previous)
         if self.in_hover_target(pos, self.docked_edge, crossed_from_work):
             # In the background, only respond if the handle itself is exposed.
             if active or QApplication.widgetAt(self.geometry().center()) is self:
@@ -569,17 +569,11 @@ class _NavigatorEdgeTab(QWidget):
         # back from the system edge into its title bar.
         screen = panel.screen()
         if screen.geometry().contains(pos):
-            # Project an overshoot in the menu bar or Dock back to the work area.
-            # A Stage Manager gap inside the work area is outside the panel.
             area = screen.availableGeometry()
             if edge == 'top':
                 pos.setY(max(pos.y(), area.top()))
-            elif edge == 'bottom':
-                frame = frame.intersected(area)
-            elif edge == 'right':
-                pos.setX(min(pos.x(), area.right()))
             else:
-                pos.setX(max(pos.x(), area.left()))
+                frame = frame.intersected(area)
         if frame.contains(pos) or (self.revealed_anchor and self.in_hover_target(pos, edge)):
             self.wait_for_visit = False
             return
