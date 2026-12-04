@@ -370,14 +370,19 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
                     tab.check_pointer()
                 self.assertTrue(tab.hover_timer.isActive())
-                # Approach the far end of the expanded window's edge, well outside the icon.
-                frame = panel.frameGeometry()
-                edge_point = frame.bottomRight() - QPoint(5, 5)
+                handle = tab.geometry()
+                axis = QPoint(0, 1) if inward.x() else QPoint(1, 0)
+                first = handle.topLeft()
+                last = handle.bottomRight()
+                for point, matches in ((first - axis * 7, False), (first - axis * 6, True),
+                                       (last + axis * 6, True), (last + axis * 7, False)):
+                    self.assertEqual(tab.in_hover_target(point, tab.docked_edge), matches)
+                edge_point = handle.center()
                 if inward.x():
-                    edge_point.setX(frame.left() if inward.x() > 0 else frame.right())
+                    edge_point.setX(handle.left() if inward.x() > 0 else handle.right())
                 else:
-                    edge_point.setY(frame.top() if inward.y() > 0 else frame.bottom())
-                for distance, should_reveal in ((79, False), (40, False), (39, True)):
+                    edge_point.setY(handle.top() if inward.y() > 0 else handle.bottom())
+                for distance, should_reveal in ((40, False), (36, False), (35, True)):
                     point = edge_point + inward * distance
                     self.assertFalse(tab.geometry().contains(point))
                     with patch('window_navigator.QCursor.pos', return_value=point):
@@ -444,18 +449,18 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             frame.moveRight(area.right())
             frame.moveTop(area.top() + 30)
             panel.move(frame.topLeft())
-            boundary = panel.frameGeometry().bottomRight() - QPoint(20, 0)
             tab = panel._edge_tab
+            with patch('window_navigator.QCursor.pos', return_value=area.center()):
+                tab.stow(panel.screen(), 'right', panel.frameGeometry())
+            handle = tab.geometry()
+            boundary = QPoint(handle.right() - 20, handle.bottom() + 6)
             with patch('window_navigator.QCursor.pos', return_value=boundary + QPoint(0, 1)):
-                tab.check_pointer()
-                self.assertTrue(tab.isVisible())
                 tab.check_edge_hover()
                 self.assertFalse(panel.isVisible())
             with patch('window_navigator.QCursor.pos', return_value=boundary):
                 tab.check_edge_hover()
                 self.assertTrue(panel.isVisible())
-            # Drop inside the hover zone, then cross its boundary by just one point.
-            inside = QPoint(area.right() - 39, panel.frameGeometry().center().y())
+            inside = QPoint(handle.left() - 6, handle.center().y())
             outside = inside - QPoint(1, 0)
             with patch('window_navigator.QCursor.pos', return_value=inside) as cursor:
                 tab.stow(panel.screen(), 'right', panel.frameGeometry(), dropped=True)
@@ -654,7 +659,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertFalse(panel.frameGeometry().contains(below))
             with patch('window_navigator.QCursor.pos', return_value=below):
                 tab.check_edge_hover()
-            self.assertTrue(panel.isVisible())
+            self.assertFalse(panel.isVisible())
             panel.close()
 
     def test_corner_drop_places_handle_under_release_after_clamping_frame(self):

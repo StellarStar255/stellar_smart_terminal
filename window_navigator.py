@@ -386,8 +386,7 @@ class _NavigatorEdgeTab(QWidget):
 
     LENGTH = 72
     THICKNESS = 30
-    HOVER_DEPTH = 40
-    HOVER_END_MARGIN = 96
+    HOVER_MARGIN = 6
 
     def __init__(self, panel):
         # A native tool owned by a hidden window can disappear with its owner.
@@ -413,7 +412,6 @@ class _NavigatorEdgeTab(QWidget):
         self._edge_guide.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self._edge_guide.setStyleSheet("background-color: #378bff; border: 0;")
         self._stow_pointer = None
-        self._hover_span = range(0)
         self._native_mouse_buttons = None
         self._drag_settled = QTimer(self)
         self._drag_settled.setSingleShot(True)
@@ -608,14 +606,18 @@ class _NavigatorEdgeTab(QWidget):
             self._hover_reveal()
 
     def in_hover_target(self, pos, edge, allow_overshoot=False):
-        strip = self.geometry()
-        if edge in ('top', 'bottom'):
-            along = pos.x()
-            inward = pos.y() - strip.top() if edge == 'top' else strip.bottom() - pos.y()
-        else:
-            along = pos.y()
-            inward = pos.x() - strip.left() if edge == 'left' else strip.right() - pos.x()
-        return along in self._hover_span and inward < self.HOVER_DEPTH and (inward >= 0 or allow_overshoot)
+        handle = self.geometry()
+        margin = self.HOVER_MARGIN
+        target = handle.adjusted(-margin, -margin, margin, margin)
+        if edge == 'left':
+            target.setLeft(handle.left())
+        elif edge == 'right':
+            target.setRight(handle.right())
+        elif edge == 'bottom':
+            target.setBottom(handle.bottom())
+        elif not allow_overshoot:
+            target.setTop(handle.top())
+        return target.contains(pos)
 
     def _hover_reveal(self):
         # Showing a handle under the stationary release point sends an enter event.
@@ -701,15 +703,8 @@ class _NavigatorEdgeTab(QWidget):
             # A corner drop can shift the panel along the edge as it is brought on screen.
             along = drop_position.x() if horizontal else drop_position.y()
             self._tab_offset = max(0, min(along - start, span - 1))
-        # Poll the whole panel edge without placing an invisible window over other controls.
         length = min(self.LENGTH, span)
         offset = max(0, min(self._tab_offset - length // 2, span - length))
-        # A drop near the end of the panel should still be easy to approach
-        # from either end of the visible handle.
-        limits = (area.left(), area.right()) if horizontal else (area.top(), area.bottom())
-        hover_start = min(start, start + offset - self.HOVER_END_MARGIN)
-        hover_end = max(start + span, start + offset + length + self.HOVER_END_MARGIN)
-        self._hover_span = range(max(limits[0], hover_start), min(limits[1] + 1, hover_end))
         if horizontal:
             if self.docked_edge == 'bottom':
                 y = max(area.top(), area.bottom() - frame.height() + 1)
