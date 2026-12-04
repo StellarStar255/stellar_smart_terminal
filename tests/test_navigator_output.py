@@ -232,6 +232,8 @@ def test_pulse_stops_when_only_edge_of_active_row_is_visible(panels):
     active = next(w for w in (first, second) if row(nav, w) is listing.item(0))
     nav.select_window(second if active is first else first)
     active.terminal._process_output_text('working')
+    # Let Qt scroll to the selection before positioning the partially visible row.
+    _APP.processEvents()
     rect = listing.visualItemRect(row(nav, active))
     listing.verticalScrollBar().setValue(listing.verticalScrollBar().value() + rect.bottom() - 1)
     _APP.processEvents()

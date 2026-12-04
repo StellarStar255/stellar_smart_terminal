@@ -410,6 +410,7 @@ class _NavigatorEdgeTab(QWidget):
         self.wait_for_visit = False
         self.docked_screen = None
         self.docked_edge = None
+        self.revealed_anchor = None
         self.timer = QTimer(self)
         self.timer.setInterval(450)
         self.timer.timeout.connect(self.check_pointer)
@@ -490,23 +491,23 @@ class _NavigatorEdgeTab(QWidget):
             if strip.contains(pos) and QApplication.widgetAt(pos) is self:
                 self._hover_reveal()
             return
-        work = screen.availableGeometry()
-        # Keep the painted tab thin. Also catch a fast approach that lands
-        # beyond the tab in the menu bar or Dock between two pointer samples.
-        if self.docked_edge == 'top':
+        # Catch an approach near the thin tab. Leave the bottom Dock to macOS
+        # when the pointer passes the handle and lands on a Dock item.
+        crossed_from_work = self.docked_edge != 'bottom' and screen.availableGeometry().contains(previous)
+        if self.in_hover_target(pos, self.docked_edge, crossed_from_work):
+            self._hover_reveal()
+
+    def in_hover_target(self, pos, edge, allow_overshoot=False):
+        strip = self.geometry()
+        if edge in ('top', 'bottom'):
             aligned = strip.left() <= pos.x() <= strip.right()
-            near = strip.top() <= pos.y() <= strip.bottom() + 12
-            crossed = pos.y() < strip.top() and work.contains(previous)
+            inward = pos.y() - strip.top() if edge == 'top' else strip.bottom() - pos.y()
+            thickness = strip.height()
         else:
             aligned = strip.top() <= pos.y() <= strip.bottom()
-            if self.docked_edge == 'right':
-                near = strip.left() - 12 <= pos.x() <= strip.right()
-                crossed = pos.x() > strip.right() and work.contains(previous)
-            else:
-                near = strip.left() <= pos.x() <= strip.right() + 12
-                crossed = pos.x() < strip.left() and work.contains(previous)
-        if aligned and (near or crossed):
-            self._hover_reveal()
+            inward = pos.x() - strip.left() if edge == 'left' else strip.right() - pos.x()
+            thickness = strip.width()
+        return aligned and inward < thickness + 12 and (inward >= 0 or allow_overshoot)
 
     def _hover_reveal(self):
         if not (self.mouse_buttons_down() or QApplication.activePopupWidget() or QApplication.activeModalWidget()):
@@ -517,11 +518,13 @@ class _NavigatorEdgeTab(QWidget):
         if (not self.auto_hide or not screen or not self.panel.isVisible()
                 or self.panel.isMinimized() or self.panel.isMaximized() or self.panel.isFullScreen()):
             return None
+        if self.revealed_anchor and self.revealed_anchor[0] is screen:
+            return self.revealed_anchor[1]
         frame, area = self.panel.frameGeometry(), screen.availableGeometry()
         if not frame.intersects(area):
             return None
         distances = {'top': frame.top() - area.top(), 'left': frame.left() - area.left(),
-                     'right': area.right() - frame.right()}
+                     'right': area.right() - frame.right(), 'bottom': area.bottom() - frame.bottom()}
         edge = min(distances, key=distances.get)
         return edge if distances[edge] <= 10 else None
 
@@ -540,14 +543,20 @@ class _NavigatorEdgeTab(QWidget):
         frame, pos = panel.frameGeometry(), QCursor.pos()
         # After an overshoot, keep the panel open while the pointer travels
         # back from the system edge into its title bar.
-        if panel.screen().geometry().contains(pos):
+        screen = panel.screen()
+        if screen.geometry().contains(pos):
+            # Project an overshoot in the menu bar or Dock back to the work area.
+            # A Stage Manager gap inside the work area is outside the panel.
+            area = screen.availableGeometry()
             if edge == 'top':
-                pos.setY(max(pos.y(), frame.top()))
+                pos.setY(max(pos.y(), area.top()))
+            elif edge == 'bottom':
+                frame = frame.intersected(area)
             elif edge == 'right':
-                pos.setX(min(pos.x(), frame.right()))
+                pos.setX(min(pos.x(), area.right()))
             else:
-                pos.setX(max(pos.x(), frame.left()))
-        if frame.contains(pos):
+                pos.setX(max(pos.x(), area.left()))
+        if frame.contains(pos) or (self.revealed_anchor and self.in_hover_target(pos, edge)):
             self.wait_for_visit = False
             return
         if (self.wait_for_visit or self._drag_sizes is not None or self.mouse_buttons_down()
@@ -569,11 +578,15 @@ class _NavigatorEdgeTab(QWidget):
         frame = self.panel.frameGeometry()
         x = max(area.left(), min(frame.x(), area.right() - frame.width() + 1))
         y = max(area.top(), min(frame.y(), area.bottom() - frame.height() + 1))
-        if self.docked_edge == 'top':
-            y = area.top()
-            strip = QRect(x, y, min(frame.width(), area.width()), self.tab_thickness())
+        thickness = self.tab_thickness()
+        if self.docked_edge in ('top', 'bottom'):
+            if self.docked_edge == 'bottom':
+                y = max(area.top(), area.bottom() - frame.height() + 1)
+                strip_y = area.bottom() - thickness + 1
+            else:
+                y = strip_y = area.top()
+            strip = QRect(x, strip_y, min(frame.width(), area.width()), thickness)
         else:
-            thickness = self.tab_thickness()
             if self.docked_edge == 'right':
                 x = max(area.left(), area.right() - frame.width() + 1)
                 strip_x = area.right() - thickness + 1
@@ -584,6 +597,7 @@ class _NavigatorEdgeTab(QWidget):
         self.setGeometry(strip)
 
     def dismiss(self):
+        self.revealed_anchor = None
         self.hover_timer.stop()
         if self.docked_screen is not None:
             self.docked_screen.availableGeometryChanged.disconnect(self.place_on_edge)
@@ -622,7 +636,10 @@ class _NavigatorEdgeTab(QWidget):
             self._show_at_edge(self.panel)
             # Stage Manager can inset a newly ordered-in window from the left edge.
             if self.panel.pos() != position:
+                anchor = self.revealed_anchor
                 self.panel.move(position)
+                self.revealed_anchor = anchor
+                self.arm()
 
     def tab_thickness(self):
         return max(20, self.fontMetrics().height() + 4)
@@ -640,9 +657,10 @@ class _NavigatorEdgeTab(QWidget):
             rect = QRect(0, 0, self.height(), self.width())
         theme = self.panel._theme
         painter.fillRect(rect, QColor(theme['bg_medium']))
-        painter.fillRect(0, rect.height() - 2, rect.width(), 2, QColor(theme['accent']))
+        bottom = self.docked_edge == 'bottom'
+        painter.fillRect(0, 0 if bottom else rect.height() - 2, rect.width(), 2, QColor(theme['accent']))
         painter.setPen(QColor(theme['text']))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, t("window.navigator_title") + "  ▾")
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, t("window.navigator_title") + ("  ▴" if bottom else "  ▾"))
 
     def screen_removed(self, screen):
         if screen is self.docked_screen:
@@ -650,6 +668,9 @@ class _NavigatorEdgeTab(QWidget):
             if replacement:
                 self.place_on_edge(replacement.availableGeometry())
             self.reveal()
+        if self.revealed_anchor and self.revealed_anchor[0] is screen:
+            self.revealed_anchor = None
+            self.arm()
 
     def enterEvent(self, event):
         super().enterEvent(event)
@@ -1044,7 +1065,10 @@ class WindowNavigatorPanel(QWidget):
         super().moveEvent(event)
         if self._edge_tab:
             # A title-bar drag can finish without ever entering the client area.
-            if event.spontaneous() and QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+            dragging = event.spontaneous() and QApplication.mouseButtons() & Qt.MouseButton.LeftButton
+            if dragging or not event.spontaneous():
+                self._edge_tab.revealed_anchor = None
+            if dragging:
                 self._edge_tab.wait_for_visit = False
                 self._edge_tab.guard_title_drag()
             self._edge_tab.arm()
@@ -1064,14 +1088,21 @@ class WindowNavigatorPanel(QWidget):
 
     def setVisible(self, visible):
         tab = getattr(self, '_edge_tab', None)
-        if tab is not None:
+        anchor = None
+        if tab is not None and (not visible or tab.docked_screen is not None):
+            if visible and tab.auto_hide and tab.docked_screen is not None:
+                anchor = (tab.docked_screen, tab.docked_edge)
             tab.dismiss()
         super().setVisible(visible)
+        if anchor:
+            tab.revealed_anchor = anchor
+            tab.arm()
 
     def _set_edge_auto_hide(self, enabled):
         tab = self._edge_tab
         tab.auto_hide = enabled
         if not enabled:
+            tab.revealed_anchor = None
             tab.reveal()
         tab.arm()
         app_config.update_config({'navigator_edge_auto_hide': enabled}, description='navigator-edge-hide')

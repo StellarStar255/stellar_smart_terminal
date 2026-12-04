@@ -278,8 +278,10 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             area = panel.screen().availableGeometry()
             outside = area.bottomRight()
             right_x = area.width() - panel.frameGeometry().width()
+            bottom_y = area.height() - panel.frameGeometry().height()
             for offset, edge in ((QPoint(80, 0), 'top'), (QPoint(0, 90), 'left'),
-                                 (QPoint(right_x - 8, 90), 'right'), (QPoint(right_x + 8, 90), 'right')):
+                                 (QPoint(right_x - 8, 90), 'right'), (QPoint(right_x + 8, 90), 'right'),
+                                 (QPoint(80, bottom_y - 8), 'bottom'), (QPoint(80, bottom_y + 8), 'bottom')):
                 panel.move(area.topLeft() + offset)
                 self.app.processEvents()
                 self.assertEqual(tab.edge(), edge)
@@ -293,15 +295,13 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertFalse(panel.isVisible())
                 self.assertTrue(tab.isVisible())
                 self.assertFalse(tab.timer.isActive())
-                self.assertEqual(tab.height() if edge == 'top' else tab.width(), tab.tab_thickness())
-                if edge == 'right':
-                    self.assertEqual(tab.geometry().right(), area.right())
+                self.assertEqual(tab.height() if edge in ('top', 'bottom') else tab.width(), tab.tab_thickness())
+                self.assertEqual(getattr(tab.geometry(), edge)(), getattr(area, edge)())
                 tab.reveal()
                 self.assertTrue(panel.isVisible())
                 self.assertFalse(tab.isVisible())
                 self.assertEqual(panel.size(), size)
-                if edge == 'right':
-                    self.assertEqual(panel.frameGeometry().right(), area.right())
+                self.assertEqual(getattr(panel.frameGeometry(), edge)(), getattr(area, edge)())
             panel.move(area.topLeft() + QPoint(50, 60))
             self.app.processEvents()
             self.assertFalse(tab.timer.isActive())
@@ -364,8 +364,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             area = panel.screen().availableGeometry()
             tab = panel._edge_tab
             right_x = area.width() - panel.frameGeometry().width()
+            bottom_y = area.height() - panel.frameGeometry().height()
             for offset, inward in ((QPoint(80, 0), QPoint(0, 1)), (QPoint(0, 90), QPoint(1, 0)),
-                                   (QPoint(right_x, 90), QPoint(-1, 0))):
+                                   (QPoint(right_x, 90), QPoint(-1, 0)), (QPoint(80, bottom_y), QPoint(0, -1))):
                 panel.move(area.topLeft() + offset)
                 with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
                     tab.check_pointer()
@@ -390,6 +391,77 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             tab._sync_hover_timer()
             self.assertFalse(tab.hover_timer.isActive())
             self.assertFalse(panel.navigator_visible())
+
+    def test_bottom_handle_leaves_reserved_dock_area_available(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtGui import QScreen
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
+                'app_config.update_config'), patch('window_navigator.QApplication.applicationState',
+                                                   return_value=Qt.ApplicationState.ApplicationActive):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            work = panel.screen().availableGeometry().adjusted(0, 0, 0, -60)
+            with patch.object(QScreen, 'availableGeometry', return_value=work):
+                panel.move(work.left() + 50, work.bottom() - panel.frameGeometry().height() + 1)
+                tab = panel._edge_tab
+                dock_point = QPoint(panel.frameGeometry().center().x(), work.bottom() + 25)
+                with patch('window_navigator.QCursor.pos', return_value=dock_point):
+                    tab.check_pointer()
+                    tab._last_pointer = panel.frameGeometry().center()
+                    tab.check_edge_hover()
+                self.assertTrue(tab.isVisible())
+                self.assertEqual(tab.geometry().bottom(), work.bottom())
+                with patch('window_navigator.QCursor.pos', return_value=tab.geometry().center()):
+                    tab.check_edge_hover()
+                self.assertTrue(panel.isVisible())
+                with patch('window_navigator.QCursor.pos', return_value=dock_point):
+                    tab.check_pointer()
+                self.assertTrue(tab.isVisible())
+            panel.close()
+
+    def test_stage_manager_inset_preserves_left_edge_until_dragged_away(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtGui import QMoveEvent
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
+                'app_config.update_config'):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            area = panel.screen().availableGeometry()
+            start = area.topLeft() + QPoint(0, 60)
+            panel.move(start)
+            tab = panel._edge_tab
+            with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
+                tab.check_pointer()
+            for _ in range(2):
+                self.assertTrue(tab.isVisible())
+                self.assertEqual(tab.geometry().left(), area.left())
+                tab.reveal()
+                with patch.object(QMoveEvent, 'spontaneous', return_value=True):
+                    panel.move(start + QPoint(180, 0))  # Asynchronous window manager move.
+                self.assertTrue(tab.timer.isActive())
+                with patch('window_navigator.QCursor.pos', return_value=panel.frameGeometry().center()):
+                    tab.check_pointer()
+                self.assertTrue(panel.isVisible())
+                near_handle = tab.geometry().topRight() + QPoint(6, 80)
+                with patch('window_navigator.QCursor.pos', return_value=near_handle):
+                    tab.check_pointer()
+                self.assertTrue(panel.isVisible())  # The hover target stays open after the inset.
+                with patch('window_navigator.QCursor.pos', return_value=start + QPoint(90, 80)):
+                    tab.check_pointer()  # Pointer in the gap between the handle and the inset panel.
+            tab.reveal()
+            with patch.object(QMoveEvent, 'spontaneous', return_value=True), patch(
+                    'window_navigator.QApplication.mouseButtons', return_value=Qt.MouseButton.LeftButton):
+                panel.move(start + QPoint(210, 20))
+            self.assertIsNone(tab.edge())
+            panel.close()
 
     def test_first_title_bar_drag_counts_as_a_visit_for_auto_hide(self):
         from unittest.mock import patch
