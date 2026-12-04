@@ -406,6 +406,12 @@ class _NavigatorEdgeTab(QWidget):
         self._drag_resize_flag = 0
         self._remove_title_monitor = None
         self._drag_dock = None
+        self._edge_guide = QWidget(panel, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                                   | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus
+                                   | Qt.WindowType.WindowTransparentForInput | Qt.WindowType.NoDropShadowWindowHint)
+        self._edge_guide.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self._edge_guide.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+        self._edge_guide.setStyleSheet("background-color: #378bff; border: 0;")
         self._stow_pointer = None
         self._hover_span = range(0)
         self._native_mouse_buttons = None
@@ -497,10 +503,34 @@ class _NavigatorEdgeTab(QWidget):
             window.setContentMaxSize_(size)
         self._drag_geometry = self.panel.geometry()
         # Only a move can arm a drop. Clicking a docked title bar should leave it open.
-        edge = self.edge() if moved else None
-        self._drag_dock = (self.panel.screen(), edge, self.panel.frameGeometry()) if edge else None
+        self._set_drop_target(self.edge() if moved else None)
         self._released = False
         self._drag_settled.start(60)
+
+    def _set_drop_target(self, edge):
+        if edge is None:
+            self._drag_dock = None
+            self._edge_guide.hide()
+            return
+        screen, frame = self.panel.screen(), self.panel.frameGeometry()
+        self._drag_dock = (screen, edge, frame)
+        area = screen.availableGeometry()
+        strip = frame.intersected(area)
+        if edge in ('top', 'bottom'):
+            strip.setHeight(5)
+            if edge == 'top':
+                strip.moveTop(area.top())
+            else:
+                strip.moveBottom(area.bottom())
+        else:
+            strip.setWidth(5)
+            if edge == 'left':
+                strip.moveLeft(area.left())
+            else:
+                strip.moveRight(area.right())
+        self._edge_guide.setGeometry(strip)
+        if not self._edge_guide.isVisible():
+            self._edge_guide.show()
 
     def _check_drag_release(self):
         if self._native_mouse_buttons() & 1:
@@ -515,7 +545,7 @@ class _NavigatorEdgeTab(QWidget):
             self.finish_title_drag()
 
     def finish_title_drag(self):
-        self._drag_dock = None
+        self._set_drop_target(None)
         if self._drag_sizes is None:
             return
         window, minimum, maximum = self._drag_sizes
@@ -537,7 +567,7 @@ class _NavigatorEdgeTab(QWidget):
         if not self._drag_dock or not self.auto_hide or self.mouse_buttons_down() or not self.panel.isVisible():
             return False
         screen, edge, frame = self._drag_dock
-        self._drag_dock = None
+        self._set_drop_target(None)
         self.stow(screen, edge, frame, dropped=True)
         return True
 
@@ -777,7 +807,7 @@ class _NavigatorEdgeTab(QWidget):
 
     def screen_removed(self, screen):
         if self._drag_dock and self._drag_dock[0] is screen:
-            self._drag_dock = None
+            self._set_drop_target(None)
         if screen is self.docked_screen:
             replacement = next((s for s in QApplication.screens() if s is not screen), None)
             if replacement:
@@ -1227,6 +1257,7 @@ class WindowNavigatorPanel(QWidget):
         tab = self._edge_tab
         tab.auto_hide = enabled
         if not enabled:
+            tab._set_drop_target(None)
             tab.revealed_anchor = None
             tab.reveal()
         tab.arm()
