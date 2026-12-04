@@ -10,7 +10,7 @@ A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.110 release notes](docs/releases/v1.35.110.md) — Toggle the window list with ⌘4 on macOS, zoom Explorer and Remote together, and use the new Graphite editor colors. Theme and GUI font changes prioritize the active window.
+[v1.35.111 release notes](docs/releases/v1.35.111.md) — Park the floating Window Navigator at any screen edge and hover near its handle to open the window list.
 
 <img src="assets/smart_terminal.png" width="300" />
 

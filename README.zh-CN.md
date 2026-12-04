@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.110 更新说明](docs/releases/v1.35.110.md) — macOS 上按 ⌘4 收起或展开窗口列表。Explorer 与 Remote 可一起调字号，石墨灰新增代码配色，多窗口更换主题和 GUI 字号时优先更新当前窗口。
+[v1.35.111 更新说明](docs/releases/v1.35.111.md) — 悬浮导航窗支持四边自动隐藏，鼠标靠近边缘把手即可展开窗口列表。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
