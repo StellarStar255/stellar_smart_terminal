@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.112 更新说明](docs/releases/v1.35.112.md) — 悬浮导航窗支持四边自动隐藏，鼠标靠近边缘把手即可展开窗口列表。
+[v1.35.113 更新说明](docs/releases/v1.35.113.md) — 悬浮导航默认开启自动贴边隐藏。拖动时蓝条提示停靠位置，收窄的感应区减少误触。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
