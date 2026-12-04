@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPlainTextEdit, QPlainTextDocumentLayout,
     QPushButton, QLabel, QFrame, QMessageBox,
     QSplitter, QLineEdit, QTextEdit, QTextBrowser, QStackedWidget, QScrollArea,
-    QSizePolicy, QMenu, QFileDialog, QTabBar, QApplication,
+    QSizePolicy, QMenu, QFileDialog, QTabBar, QApplication, QMainWindow, QToolTip,
 )
 from PyQt6.QtCore import (
     Qt, pyqtSignal, QRect, QSize, QFileSystemWatcher, QTimer, QEvent, QUrl,
@@ -2386,6 +2386,14 @@ class FileEditorWidget(QWidget):
         if not keep:
             old.deleteLater()
 
+    def _notify_file_too_large(self, size):
+        message = t('editor.file_too_large_msg', size=f'{size / 1024 / 1024:.1f}').replace('\n', ' ')
+        window = self.window()
+        if isinstance(window, QMainWindow):
+            window.statusBar().showMessage(message, 5000)
+        else:
+            QToolTip.showText(QCursor.pos(), message, self)
+
     def open_file(self, file_path: str) -> bool:
         """打开文件"""
         if file_path == self._current_file:
@@ -2420,8 +2428,7 @@ class FileEditorWidget(QWidget):
                     raise _EditorFileTooLargeError(file_size)
                 raw = _read_editor_bytes(file_path)
             except _EditorFileTooLargeError as e:
-                QMessageBox.warning(self, t('editor.file_too_large_title'),
-                                    t('editor.file_too_large_msg', size=f'{e.size / 1024 / 1024:.1f}'))
+                self._notify_file_too_large(e.size)
                 return False
             except Exception as e:
                 QMessageBox.warning(self, t("editor.error"), t("editor.read_error", error=e))
@@ -4479,8 +4486,7 @@ class FileEditorWidget(QWidget):
         try:
             raw = _read_editor_bytes(path)
         except _EditorFileTooLargeError as e:
-            QMessageBox.warning(self, t('editor.file_too_large_title'),
-                                t('editor.file_too_large_msg', size=f'{e.size / 1024 / 1024:.1f}'))
+            self._notify_file_too_large(e.size)
             self._known_mtime = new_mtime
             return
         except Exception as e:

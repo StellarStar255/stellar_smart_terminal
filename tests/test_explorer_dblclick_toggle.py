@@ -224,6 +224,39 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
         self.assertEqual(editor.selectedText(), target.stem)
         QTest.keyClick(editor, Qt.Key.Key_Escape)
 
+    def test_large_html_skips_preview_and_opens_with_system_on_activation(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtWidgets import QListWidgetItem
+        from file_editor import _MAX_TEXT_FILE_BYTES
+
+        path = Path(self.tmp) / 'garden-catalog.HTML'
+        with path.open('wb') as stream:
+            stream.write(b'<html>' + b' ' * 8192)
+            stream.truncate(_MAX_TEXT_FILE_BYTES)
+        panel = self.panel
+        self.assertTrue(panel._editor_can_display(str(path)))
+        with path.open('ab') as stream:
+            stream.write(b' ')
+        panel.single_preview = True
+        index = panel._proxy.mapFromSource(panel.model.index(str(path)))
+        self.assertTrue(index.isValid())
+        item = QListWidgetItem()
+        item.setData(Qt.ItemDataRole.UserRole, (str(path), False, 3))
+        requests = []
+        panel.file_preview_requested.connect(lambda *args: requests.append(args))
+        panel.file_edit_requested.connect(lambda *args: requests.append(args))
+        with patch('explorer_widget.QDesktopServices.openUrl', return_value=True) as launch:
+            panel._preview_clicked(index)
+            panel._preview_search_result(item)
+            launch.assert_not_called()
+            for activate, target in ((panel._on_double_click, index), (panel._open_search_result, item)):
+                activate(target)
+                launch.assert_called_once_with(QUrl.fromLocalFile(str(path)))
+                launch.reset_mock()
+        self.assertEqual(requests, [])
+
     def test_file_mouse_preview_pin_and_project_filters(self):
         from pathlib import Path
         from file_editor import FileEditorWidget

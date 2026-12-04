@@ -2126,7 +2126,14 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._editing_file = None
 
     def _editor_can_display(self, file_path: str) -> bool:
-        """内置编辑器能否有效展示该文件——委托共享判定（与远程 explorer 同源）。"""
+        """Local HTML reports beyond the text limit open with their system handler."""
+        if Path(file_path).suffix.lower() in ('.htm', '.html'):
+            from file_editor import _MAX_TEXT_FILE_BYTES
+            try:
+                if os.path.getsize(file_path) > _MAX_TEXT_FILE_BYTES:
+                    return False
+            except OSError:
+                pass
         return explorer_common.editor_can_display(file_path)
 
     def _on_double_click(self, index: QModelIndex):
