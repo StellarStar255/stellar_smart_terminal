@@ -63,13 +63,14 @@ class TestDebounce(_Base):
         self.assertEqual(self.editor.textCursor().selectionStart(), 5)
 
     def test_typing_in_document_updates_count_without_selecting_a_match(self):
-        from PyQt6.QtTest import QTest
+        from PyQt6.QtTest import QSignalSpy
         self.editor.setPlainText('pear pear')
         self.bar.open_search()
         self.bar.input.setText('pear')
         self.editor.insertPlainText('pear ')
         position = self.editor.textCursor().position()
-        QTest.qWait(self.bar._debounce.interval() + 80)
+        timeout = QSignalSpy(self.bar._debounce.timeout)
+        self.assertTrue(timeout.wait(2000), "Search debounce timer did not fire")
         self.assertEqual(len(self.bar._matches), 3)
         self.assertFalse(self.editor.textCursor().hasSelection())
         self.assertEqual(self.editor.textCursor().position(), position)
