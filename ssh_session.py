@@ -25,7 +25,7 @@ import time
 import uuid
 import zlib
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -710,6 +710,18 @@ def bastion_boot_line(remote_cd_path: Optional[str] = None) -> str:
 
 
 # ---------- SFTP entry ----------
+
+@contextmanager
+def verified_download_writer(local_path, remote_path, expected):
+    if expected is None or expected < 0:
+        raise RuntimeError(t('remote.download_size_unknown', name=remote_path))
+    with atomic_writer(local_path, binary=True, prefix='.stellar-download-') as stream:
+        yield stream
+        received = stream.tell()
+        if received != expected:
+            raise RuntimeError(t('remote.download_size_mismatch', name=remote_path,
+                                 expected=expected, received=received))
+
 
 @dataclass
 class RemoteEntry:
@@ -2399,7 +2411,7 @@ class SSHSession(QObject):
         """
         sftp = self._require()
         attr = sftp.stat(remote_path)
-        with atomic_writer(local_path, binary=True, prefix='.stellar-download-') as stream:
+        with verified_download_writer(local_path, remote_path, attr.st_size) as stream:
             sftp.getfo(remote_path, stream, callback=progress_cb)
         return attr
 

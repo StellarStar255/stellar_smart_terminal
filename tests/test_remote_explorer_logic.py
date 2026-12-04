@@ -474,7 +474,8 @@ class TestCreateFromContextMenu(_Base):
             self.assertEqual(len(set(paths)), 3)
             self.assertTrue(all(path.name == entry.name for path in paths))
             launch.assert_not_called()
-            futures[2].set_exception(OSError("transfer failed"))
+            futures[2].set_exception(EOFError())
+            self.assertIn("EOFError", warning.call_args.args[-1])
             launch.assert_not_called()
             for index in (1, 0):
                 paths[index].write_text(str(index))

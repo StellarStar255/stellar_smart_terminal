@@ -36,6 +36,8 @@ TRANSLATIONS = {
     "history.recording_started": "選択したターミナルの記録を開始しました。",
     "history.recording_saved": "記録を停止し、「履歴」に保存しました。",
 
+    "remote.download_size_unknown": "{name} のリモートサイズを確認できません。",
+    "remote.download_size_mismatch": "{name} のダウンロードに失敗しました。予定は {expected} バイト、受信は {received} バイトです。再度ダウンロードしてください。",
     "remote.transfer_cancelled": "リモート転送をキャンセルしました。",
     "remote.transfer_timeout": "{seconds} 秒間データ転送が進まなかったため、リモート転送を停止しました。",
     "remote.sync_snapshot_corrupt": "未送信のスナップショットの整合性を確認できませんでした。元のファイルとスナップショットは保持されています。ローカルの内容を確認して再度保存してください。",

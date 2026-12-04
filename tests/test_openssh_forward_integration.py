@@ -401,6 +401,51 @@ def file_sessions(local_ssh, qt_app):
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_binary_download_publishes_only_after_complete(file_sessions, tmp_path, backend):
+    from zipfile import ZipFile
+    source = tmp_path / 'sample atlas.zip'
+    target = tmp_path / 'download.zip'
+    with ZipFile(source, 'w') as archive:
+        archive.writestr('tiles.bin', bytes(range(256)) * 16384)
+    observed = []
+    def progress(done, total):
+        assert not target.exists()
+        observed.append((done, total))
+    session = file_sessions[backend]
+    session.download_with_progress(str(source), str(target), progress)
+    assert observed[-1] == (source.stat().st_size, source.stat().st_size)
+    assert target.read_bytes() == source.read_bytes()
+    with ZipFile(target) as archive:
+        assert archive.testzip() is None
+    source.write_bytes(b'')
+    session.download(str(source), str(target))
+    assert target.read_bytes() == b''
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_source_truncated_after_stat_preserves_download(file_sessions, tmp_path, backend, monkeypatch):
+    source = tmp_path / 'tide readings.bin'
+    source.write_bytes(b'123456789')
+    target = tmp_path / 'saved.bin'
+    target.write_bytes(b'keep previous')
+    session = file_sessions[backend]
+    transport = session if backend else session._sftp
+    original_stat = transport.stat
+
+    def truncate_after_stat(remote):
+        metadata = original_stat(remote)
+        source.write_bytes(b'123')
+        return metadata
+
+    monkeypatch.setattr(transport, 'stat', truncate_after_stat)
+    with pytest.raises(RuntimeError) as error:
+        session.download(str(source), str(target))
+    assert '9' in str(error.value) and '3' in str(error.value)
+    assert target.read_bytes() == b'keep previous'
+    assert not list(tmp_path.glob('.stellar-download-*'))
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
 def test_remote_list_preserves_mtime_for_sorting(file_sessions, tmp_path, backend):
     path = tmp_path / 'catalog notes.md'
     path.touch()

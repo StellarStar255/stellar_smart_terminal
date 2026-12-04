@@ -36,6 +36,8 @@ TRANSLATIONS = {
     "history.recording_started": "Se ha empezado a grabar el terminal seleccionado.",
     "history.recording_saved": "La grabación se detuvo y se guardó en «Historial».",
 
+    "remote.download_size_unknown": "No se pudo verificar el tamaño remoto de {name}.",
+    "remote.download_size_mismatch": "Error al descargar {name}. Se esperaban {expected} bytes y se recibieron {received}. Vuelve a intentarlo.",
     "remote.transfer_cancelled": "Se canceló la transferencia remota.",
     "remote.transfer_timeout": "La transferencia remota se detuvo tras {seconds} segundos sin progreso.",
     "remote.sync_snapshot_corrupt": "Falló la comprobación de integridad de una copia pendiente. Se conservan el archivo original y la copia. Revise el contenido local y vuelva a guardarlo.",

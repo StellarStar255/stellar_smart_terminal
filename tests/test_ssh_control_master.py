@@ -199,6 +199,7 @@ class TestSessionCommands(unittest.TestCase):
 
     def test_base_args_never_allow_interaction_or_new_masters(self):
         args = self._sess()._base_args()
+        self.assertIn('-T', args)  # File payloads must never pass through a PTY.
         self.assertIn('BatchMode=yes', args)      # 后台线程没人能回答提示
         self.assertIn('ControlMaster=no', args)   # 自己建的连接过不了 MFA
         self.assertIn(f'ControlPath={ssh_control.control_path_for(_host())}', args)
@@ -414,9 +415,13 @@ class TestTransfers(unittest.TestCase):
             self.sess.download('/f', str(local))
         self.assertEqual(local.read_bytes(), b'original')
         self.assertEqual(part.read_bytes(), b'unrelated')
-        self._arm(_FakeProc(out=b'complete'), [])
+        self._arm(_FakeProc(out=b'partial', rc=0), [])
+        with self.assertRaises(RuntimeError):
+            self.sess.download('/f', str(local))
+        self.assertEqual(local.read_bytes(), b'original')
+        self._arm(_FakeProc(out=b'complete!!'), [])
         self.sess.download('/f', str(local))
-        self.assertEqual(local.read_bytes(), b'complete')
+        self.assertEqual(local.read_bytes(), b'complete!!')
         self.assertEqual(part.read_bytes(), b'unrelated')
         self.assertEqual(sorted(p.name for p in Path(self.tmp).iterdir()), ['f.bin', 'f.bin.part'])
 

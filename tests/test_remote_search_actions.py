@@ -231,6 +231,20 @@ class TestSearchActions(_Base):
         self.assertEqual(panel._search_edit.text(), 'match')
         self.assertTrue(panel._search_timer.isActive())
 
+    def test_batch_download_reserves_names_before_files_appear(self):
+        import tempfile
+        from pathlib import Path
+        from PyQt6.QtWidgets import QFileDialog
+
+        entries = [(RemoteEntry('notes.txt', f'/{folder}/notes.txt', False), None)
+                   for folder in ('spring', 'summer')]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+                QFileDialog, 'getExistingDirectory', return_value=folder):
+            self.panel._session.submit.side_effect = [Future(), Future()]
+            self.panel._download_entries_to_local(entries)
+            paths = [Path(call.args[2]) for call in self.panel._session.submit.call_args_list]
+            self.assertEqual(paths, [Path(folder, 'notes.txt'), Path(folder, 'notes (1).txt')])
+
     def test_folder_download_and_open_containing_folder(self):
         panel = self.panel
         with mock.patch.object(panel, '_navigate_to_path') as navigate:

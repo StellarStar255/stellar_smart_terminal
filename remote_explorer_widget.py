@@ -5827,7 +5827,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             save_path, _ = QFileDialog.getSaveFileName(self, t("remote.download"), entry.name)
             if not save_path:
                 return
-        # download_with_progress：内部先写 <目标>.part、完成后原子 rename ——
+        # download_with_progress：先写同目录临时文件，大小校验通过后原子替换 ——
         # 中途失败/断线不会留下半成品覆盖用户文件；顺带拿到字节级进度。
         size_hint = entry.size or 0
         self._subtitle_label.setText(
@@ -5849,7 +5849,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             try:
                 f.result()
             except Exception as exc:
-                self._local_download_finished.emit(sess, entry.path, "", str(exc))
+                detail = str(exc) or f"{entry.name}: {type(exc).__name__}"
+                self._local_download_finished.emit(sess, entry.path, "", detail)
             else:
                 self._local_download_finished.emit(sess, entry.path, save_path if open_after else "", "")
         fut.add_done_callback(on_done)
@@ -5870,13 +5871,16 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if not target_dir:
             return
 
-        def exists_fn(name: str, _target=target_dir) -> bool:
-            return os.path.exists(os.path.join(_target, name))
+        reserved = set()
+
+        def exists_fn(name):
+            return os.path.normcase(name) in reserved or os.path.lexists(os.path.join(target_dir, name))
 
         self._last_progress_emit_ts = 0.0
         for ent, _item in entries:
             try:
                 name = explorer_clipboard.next_free_name(ent.name, exists_fn)
+                reserved.add(os.path.normcase(name))
                 dst = os.path.join(target_dir, name)
                 if ent.is_dir:
                     # 目录：递归下载（沿用 paste 走的路径），逐文件报字节进度

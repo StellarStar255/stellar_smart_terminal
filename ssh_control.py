@@ -46,7 +46,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 from app_logging import get_logger
 from i18n import t
-from ssh_session import (HostConfig, RemoteEntry,
+from ssh_session import (HostConfig, RemoteEntry, verified_download_writer,
                          _CountingReader, _worth_compressing, _write_upload_tar)
 
 logger = get_logger(__name__)
@@ -1143,7 +1143,7 @@ class ControlMasterSession(QObject):
         if not ctl:
             raise RuntimeError("ControlPath 建不出来（临时目录路径太长）")
         return [
-            "ssh",
+            "ssh", "-T",
             # 绝不弹交互提示：后台线程没人能回答，弹了就是永久挂起
             "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=accept-new",
@@ -1285,7 +1285,8 @@ class ControlMasterSession(QObject):
             f"if [ -d {q} ]; then k=dir; "
             f"elif [ -e {q} ]; then k=file; else k=none; fi; "
             f"if [ -L {q} ]; then echo \"$k link\"; else echo \"$k\"; fi; "
-            f"LC_ALL=C ls -ldnL --time-style=+%s -- {q} 2>/dev/null || true")
+            f"LC_ALL=C ls -ldnL --time-style=+%s -- {q} 2>/dev/null || "
+            f"LC_ALL=C ls -ldnL -D '%s' -- {q} 2>/dev/null || LC_ALL=C ls -ldnL -- {q} || true")
         lines = out.split("\n")
         head = (lines[0] or "").split()
         kind = head[0] if head else ""
@@ -1295,6 +1296,8 @@ class ControlMasterSession(QObject):
         parent = self._parent(path)
         name = posixpath.basename(path.rstrip("/")) or path
         parsed = parse_ls_output("\n".join(lines[1:]), parent)
+        if kind == "file" and not parsed:
+            raise RuntimeError(t("remote.download_size_unknown", name=path))
         size = parsed[0].size if parsed else 0
         mtime = parsed[0].mtime if parsed else 0.0
         return RemoteEntry(name=name, path=path, is_dir=(kind == "dir"),
@@ -1429,7 +1432,7 @@ exit "$status"'''
                                progress_cb=None):
         st = self.stat(remote_path)
         total = st.size or 0
-        with atomic_writer(local_path, binary=True, prefix='.stellar-download-') as fh:
+        with verified_download_writer(local_path, remote_path, st.size) as fh:
             with self._lock:
                 proc = self._spawn(f"cat -- {_qpath(remote_path)}")
                 done = 0

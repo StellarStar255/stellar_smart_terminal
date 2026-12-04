@@ -46,7 +46,7 @@ def test_sftp_local_publication_failure_preserves_original(tmp_path):
     local = tmp_path / 'file'
     local.write_bytes(b'original')
     session = SSHSession(HostConfig(alias='test', hostname='test'))
-    session._sftp = SimpleNamespace(stat=lambda p: None,
+    session._sftp = SimpleNamespace(stat=lambda p: SimpleNamespace(st_size=3),
                                    getfo=lambda p, f, callback=None: f.write(b'new'))
     try:
         with patch('file_persistence.os.replace', side_effect=PermissionError('denied')):
@@ -54,5 +54,33 @@ def test_sftp_local_publication_failure_preserves_original(tmp_path):
                 session.download('/file', str(local))
         assert local.read_bytes() == b'original'
         assert list(tmp_path.iterdir()) == [local]
+    finally:
+        session._executor.shutdown()
+
+@pytest.mark.parametrize('existing', [True, False])
+@pytest.mark.parametrize('expected, payload', [(100, b'short'), (0, b'extra'), (8, b'')])
+def test_sftp_rejects_wrong_length_after_clean_eof(tmp_path, existing, expected, payload):
+    target = tmp_path / 'atlas.bin'
+    if existing:
+        target.write_bytes(b'previous')
+
+    def receive(remote, stream, callback=None):
+        stream.write(payload)
+        assert target.exists() == existing
+        if existing:
+            assert target.read_bytes() == b'previous'
+        assert len(list(tmp_path.glob('.stellar-download-*.tmp'))) == 1
+        return len(payload)
+
+    session = SSHSession(HostConfig(alias='test', hostname='test'))
+    session._sftp = SimpleNamespace(stat=lambda _: SimpleNamespace(st_size=expected), getfo=receive)
+    try:
+        with pytest.raises(RuntimeError) as failed:
+            session.download('/atlas.bin', str(target))
+        assert str(expected) in str(failed.value) and str(len(payload)) in str(failed.value)
+        assert target.exists() == existing
+        if existing:
+            assert target.read_bytes() == b'previous'
+        assert not list(tmp_path.glob('*.tmp'))
     finally:
         session._executor.shutdown()
