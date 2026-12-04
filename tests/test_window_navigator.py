@@ -647,7 +647,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertTrue(tab.isVisible())
                 self.assertEqual(tab.geometry().left(), area.left())
                 tab.reveal()
-                with patch.object(QMoveEvent, 'spontaneous', return_value=True):
+                with patch.object(QMoveEvent, 'spontaneous', return_value=True), patch(
+                        'window_navigator.QApplication.platformName', return_value='cocoa'):
                     panel.move(start + QPoint(180, 0))  # Asynchronous window manager move.
                 self.assertTrue(tab.timer.isActive())
                 with patch('window_navigator.QCursor.pos', return_value=panel.frameGeometry().center()):
@@ -664,6 +665,39 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     'window_navigator.QApplication.mouseButtons', return_value=Qt.MouseButton.LeftButton):
                 panel.move(start + QPoint(210, 20))
             self.assertIsNone(tab.edge())
+            panel.close()
+
+    def test_compositor_move_without_mouse_buttons_detaches_revealed_panel(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QMoveEvent
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
+                'app_config.update_config'):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            tab = panel._edge_tab
+            screen = panel.screen()
+            area = screen.availableGeometry()
+            with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
+                for edge in ('top', 'right', 'bottom', 'left'):
+                    tab.stow(screen, edge, panel.frameGeometry())
+                    tab.reveal()
+                    tab._set_drop_target(edge)
+                    frame = panel.frameGeometry()
+                    frame.moveCenter(area.center())
+                    with patch.object(QMoveEvent, 'spontaneous', return_value=True), patch(
+                            'window_navigator.QApplication.platformName', return_value='xcb'), patch.object(
+                            tab, '_native_mouse_buttons', None), patch(
+                            'window_navigator.QApplication.mouseButtons', return_value=Qt.MouseButton.NoButton):
+                        panel.move(frame.topLeft())
+                    tab.check_pointer()
+                    self.assertTrue(panel.isVisible(), edge)
+                    self.assertEqual(panel.pos(), frame.topLeft())
+                    self.assertFalse(tab.timer.isActive())
+                    self.assertIsNone(tab._drag_dock)
             panel.close()
 
     def test_first_title_bar_drag_counts_as_a_visit_for_auto_hide(self):

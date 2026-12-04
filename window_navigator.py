@@ -662,9 +662,14 @@ class _NavigatorEdgeTab(QWidget):
     def stow_dropped_panel(self):
         if not self._drag_dock or not self.auto_hide or self.mouse_buttons_down() or not self.panel.isVisible():
             return False
-        screen, edge, frame = self._drag_dock
+        screen, edge, _ = self._drag_dock
         self._set_drop_target(None)
-        self.stow(screen, edge, frame, dropped=True)
+        if self.panel.screen() is not screen or self.edge(use_anchor=False) != edge:
+            # The window manager may deliver the last move after the button-up.
+            if self._drag_sizes and self.panel.geometry().size() == self._drag_geometry.size():
+                self._drag_geometry = self.panel.geometry()
+            return False
+        self.stow(screen, edge, self.panel.frameGeometry(), dropped=True)
         return True
 
     def mouse_buttons_down(self):
@@ -730,12 +735,12 @@ class _NavigatorEdgeTab(QWidget):
         if not (self.mouse_buttons_down() or QApplication.activePopupWidget() or QApplication.activeModalWidget()):
             self.reveal()
 
-    def edge(self):
+    def edge(self, *, use_anchor=True):
         screen = self.panel.screen()
         if (not self.auto_hide or not screen or not self.panel.isVisible()
                 or self.panel.isMinimized() or self.panel.isMaximized() or self.panel.isFullScreen()):
             return None
-        if self.revealed_anchor and self.revealed_anchor[0] is screen:
+        if use_anchor and self.revealed_anchor and self.revealed_anchor[0] is screen:
             return self.revealed_anchor[1]
         frame, area = self.panel.frameGeometry(), screen.availableGeometry()
         if not frame.intersects(area):
@@ -1296,11 +1301,16 @@ class WindowNavigatorPanel(QWidget):
         super().moveEvent(event)
         if self._edge_tab:
             # A title-bar drag can finish without ever entering the client area.
-            dragging = event.spontaneous() and QApplication.mouseButtons() & Qt.MouseButton.LeftButton
-            if event.spontaneous() and self._edge_tab.stow_dropped_panel():
+            tab = self._edge_tab
+            dragging = event.spontaneous() and (
+                QApplication.mouseButtons() & Qt.MouseButton.LeftButton
+                or (tab._native_mouse_buttons and tab._native_mouse_buttons() & 1))
+            # Linux window managers can own the whole title-bar gesture. Qt may
+            # receive only the final move, with no mouse button reported.
+            if dragging or not event.spontaneous() or QApplication.platformName() != 'cocoa' or tab._drag_sizes:
+                tab.revealed_anchor = None
+            if event.spontaneous() and tab.stow_dropped_panel():
                 return
-            if dragging or not event.spontaneous():
-                self._edge_tab.revealed_anchor = None
             if dragging:
                 self._edge_tab.wait_for_visit = False
                 self._edge_tab.guard_title_drag()
