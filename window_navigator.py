@@ -602,6 +602,10 @@ class _NavigatorEdgeTab(QWidget):
         # an overshooting drop shows a second, snapped frame before the tab.
         QWidget.setVisible(self.panel, False)
         self.place_on_edge(screen.availableGeometry(), frame)
+        # Only suppress a stationary pointer if stowing put it inside the
+        # target. From outside, even a one-point move into the target is a visit.
+        if not self.in_hover_target(self._stow_pointer, edge):
+            self._stow_pointer = None
         self._show_at_edge(self)
         self._sync_hover_timer()
 

@@ -407,6 +407,34 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertFalse(tab.hover_timer.isActive())
             self.assertFalse(panel.navigator_visible())
 
+    def test_one_point_return_after_leaving_right_edge_reveals_panel(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
+                'app_config.update_config'), patch('window_navigator.QApplication.applicationState',
+                                                   return_value=Qt.ApplicationState.ApplicationActive):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            area = panel.screen().availableGeometry()
+            frame = panel.frameGeometry()
+            frame.moveRight(area.right())
+            frame.moveTop(area.top() + 30)
+            panel.move(frame.topLeft())
+            boundary = panel.frameGeometry().bottomRight() - QPoint(20, 0)
+            tab = panel._edge_tab
+            with patch('window_navigator.QCursor.pos', return_value=boundary + QPoint(0, 1)):
+                tab.check_pointer()
+                self.assertTrue(tab.isVisible())
+                tab.check_edge_hover()
+                self.assertFalse(panel.isVisible())
+            with patch('window_navigator.QCursor.pos', return_value=boundary):
+                tab.check_edge_hover()
+                self.assertTrue(panel.isVisible())
+            panel.close()
+
     def test_handle_leaves_reserved_dock_area_available(self):
         from unittest.mock import patch
         from PyQt6.QtCore import Qt
