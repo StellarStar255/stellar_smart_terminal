@@ -444,7 +444,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertFalse(tab.hover_timer.isActive())
             with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
                 tab.check_pointer()
-            with patch('window_navigator.QApplication.applicationState',
+            # Exercise Qt's widgetAt fallback independently of the host platform.
+            with patch.object(tab, '_workspace', None), patch('window_navigator.QApplication.applicationState',
                        return_value=Qt.ApplicationState.ApplicationInactive):
                 tab._sync_hover_timer()
                 self.assertTrue(tab.hover_timer.isActive())
@@ -482,7 +483,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 handle = tab.geometry()
                 tab.reveal()
                 peer.return_value = True
-                with patch('window_navigator.QCursor.pos', return_value=handle.center()):
+                with patch('window_navigator.QCursor.pos', return_value=screen.availableGeometry().bottomRight()):
                     tab.check_pointer()
                     tab.check_edge_hover()
                 self.assertFalse(panel.isVisible())
@@ -490,7 +491,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertTrue(tab.hover_timer.isActive())
                 self.assertTrue(panel.navigator_visible())
                 peer.return_value = False
-                with patch('window_navigator.QCursor.pos', return_value=screen.availableGeometry().bottomRight()):
+                with patch('window_navigator.QCursor.pos', return_value=handle.center()), patch(
+                        'window_navigator.QApplication.widgetAt', return_value=tab):
+                    tab.check_edge_hover()
                     tab.check_edge_hover()
                 self.assertTrue(tab.isVisible())
                 self.assertEqual(tab.geometry(), handle)
@@ -913,6 +916,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         press = Mock()
         press.window.return_value = native
         press.clickCount.return_value = 1
+        # A real Cocoa panel installs its monitor when shown, before the mock.
+        tab.stop_title_press_monitor()
         with patch.dict('sys.modules', objc=bridge, AppKit=appkit), patch.object(tab, '_native_mouse_buttons', buttons):
             tab.start_title_press_monitor()
             _, on_press = appkit.NSEvent.addLocalMonitorForEventsMatchingMask_handler_.call_args.args

@@ -68,6 +68,10 @@ def _maximize_for_batch(window):
                         finally:
                             if not native.isVisible():
                                 native.orderBack_(None)
+                    # Stage Manager can resize the window when it is ordered
+                    # back in, clearing the zoom that succeeded while hidden.
+                    if not window.isMaximized():
+                        window.showMaximized()
                     return
         except Exception:
             logger.debug("Native batch maximize unavailable", exc_info=True)
@@ -730,6 +734,8 @@ class _NavigatorEdgeTab(QWidget):
             self.hover_timer.setInterval(250)
             return
         if not self.isVisible():
+            # Restoring a handle under a stationary cursor is not a fresh visit.
+            self._stow_pointer = QCursor.pos()
             self._show_at_edge(self)
             self._sync_hover_timer()
         pos = QCursor.pos()
