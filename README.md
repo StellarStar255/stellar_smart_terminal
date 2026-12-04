@@ -10,7 +10,7 @@ A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.114 release notes](docs/releases/v1.35.114.md) — The floating navigator hides again after restart. On macOS, you can preview and search terminal windows while your current app stays in front.
+[v1.35.115 release notes](docs/releases/v1.35.115.md) — Remote Explorer now uses the same fonts and icons as Explorer. You can resize the floating navigator with auto-hide enabled and drag it away from an edge to keep it open.
 
 <img src="assets/smart_terminal.png" width="300" />
 

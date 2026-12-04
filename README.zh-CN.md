@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.114 更新说明](docs/releases/v1.35.114.md) — 重启后，已贴边的导航窗会自动收起。在 macOS 上可以留在当前应用中查看和搜索终端，点选条目才切换窗口。
+[v1.35.115 更新说明](docs/releases/v1.35.115.md) — 远程文件树与本地文件树采用相同的字号和图标。开启自动隐藏后也能拖动边框调整导航窗大小，拖离屏幕边缘即可保持展开。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
