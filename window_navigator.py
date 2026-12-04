@@ -396,6 +396,8 @@ class _NavigatorEdgeTab(QWidget):
         panel.destroyed.connect(self.deleteLater)
         self.panel = panel
         self._drag_sizes = None
+        self._drag_dock = None
+        self._stow_pointer = None
         self._native_mouse_buttons = None
         if QApplication.platformName() == 'cocoa':
             try:
@@ -437,12 +439,16 @@ class _NavigatorEdgeTab(QWidget):
             window.setContentMinSize_(size)
             window.setContentMaxSize_(size)
         self._drag_geometry = self.panel.geometry()
+        edge = self.edge()
+        self._drag_dock = (self.panel.screen(), edge, self.panel.frameGeometry()) if edge else None
         self._released = False
         self._drag_settled.start(60)
 
     def _check_drag_release(self):
         if self._native_mouse_buttons() & 1:
             self._drag_settled.start(60)
+        elif self.stow_dropped_panel():
+            return
         elif not self._released:
             # Give a pending tile request time to arrive even after a long hold.
             self._released = True
@@ -451,6 +457,7 @@ class _NavigatorEdgeTab(QWidget):
             self.finish_title_drag()
 
     def finish_title_drag(self):
+        self._drag_dock = None
         if self._drag_sizes is None:
             return
         window, minimum, maximum = self._drag_sizes
@@ -464,6 +471,14 @@ class _NavigatorEdgeTab(QWidget):
             if self.panel.geometry() != self._drag_geometry:
                 self.panel.setGeometry(self._drag_geometry)
             self.arm()
+
+    def stow_dropped_panel(self):
+        if not self._drag_dock or not self.auto_hide or self.mouse_buttons_down() or not self.panel.isVisible():
+            return False
+        screen, edge, frame = self._drag_dock
+        self._drag_dock = None
+        self.stow(screen, edge, frame)
+        return True
 
     def mouse_buttons_down(self):
         # A title-bar release over the macOS menu bar may never reach Qt.
@@ -483,6 +498,8 @@ class _NavigatorEdgeTab(QWidget):
     def check_edge_hover(self):
         pos = QCursor.pos()
         previous, self._last_pointer = self._last_pointer, pos
+        if self._stow_pointer is not None and (pos - self._stow_pointer).manhattanLength() >= 4:
+            self._stow_pointer = None
         screen = self.docked_screen
         if screen is None or not screen.geometry().contains(pos):
             return
@@ -510,6 +527,9 @@ class _NavigatorEdgeTab(QWidget):
         return aligned and inward < thickness + 12 and (inward >= 0 or allow_overshoot)
 
     def _hover_reveal(self):
+        # Showing a handle under the stationary release point sends an enter event.
+        if self._stow_pointer is not None and (QCursor.pos() - self._stow_pointer).manhattanLength() < 4:
+            return
         if not (self.mouse_buttons_down() or QApplication.activePopupWidget() or QApplication.activeModalWidget()):
             self.reveal()
 
@@ -563,19 +583,24 @@ class _NavigatorEdgeTab(QWidget):
                 or QApplication.activePopupWidget() or QApplication.activeModalWidget()
                 or panel.window_list.is_dragging()):
             return
-        self.docked_screen = panel.screen()
+        self.stow(screen, edge, panel.frameGeometry())
+
+    def stow(self, screen, edge, frame):
+        self._stow_pointer = QCursor.pos()
+        self.docked_screen = screen
         self.docked_edge = edge
         self.docked_screen.availableGeometryChanged.connect(self.place_on_edge)
-        self.place_on_edge(self.docked_screen.availableGeometry())
         self.timer.stop()
-        # Keep the expanded geometry. Moving a titled window off-screen is
-        # constrained by Cocoa and can cover a neighbouring display.
-        QWidget.setVisible(panel, False)
+        # Align the expanded panel only after it is off screen. Otherwise
+        # an overshooting drop shows a second, snapped frame before the tab.
+        QWidget.setVisible(self.panel, False)
+        self.place_on_edge(screen.availableGeometry(), frame)
         self._show_at_edge(self)
         self._sync_hover_timer()
 
-    def place_on_edge(self, area):
-        frame = self.panel.frameGeometry()
+    def place_on_edge(self, area, frame=None):
+        if frame is None:
+            frame = self.panel.frameGeometry()
         x = max(area.left(), min(frame.x(), area.right() - frame.width() + 1))
         y = max(area.top(), min(frame.y(), area.bottom() - frame.height() + 1))
         thickness = self.tab_thickness()
@@ -593,11 +618,13 @@ class _NavigatorEdgeTab(QWidget):
             else:
                 x = strip_x = area.left()
             strip = QRect(strip_x, y, thickness, min(frame.height(), area.height()))
-        self.panel.move(x, y)
+        self._reveal_position = QPoint(x, y)
+        self.panel.move(self._reveal_position)
         self.setGeometry(strip)
 
     def dismiss(self):
         self.revealed_anchor = None
+        self._stow_pointer = None
         self.hover_timer.stop()
         if self.docked_screen is not None:
             self.docked_screen.availableGeometryChanged.disconnect(self.place_on_edge)
@@ -632,7 +659,9 @@ class _NavigatorEdgeTab(QWidget):
 
     def reveal(self):
         if self.docked_screen is not None:
-            position = self.panel.pos()
+            position = self._reveal_position
+            if self.panel.pos() != position:
+                self.panel.move(position)
             self._show_at_edge(self.panel)
             # Stage Manager can inset a newly ordered-in window from the left edge.
             if self.panel.pos() != position:
@@ -663,6 +692,8 @@ class _NavigatorEdgeTab(QWidget):
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, t("window.navigator_title") + ("  ▴" if bottom else "  ▾"))
 
     def screen_removed(self, screen):
+        if self._drag_dock and self._drag_dock[0] is screen:
+            self._drag_dock = None
         if screen is self.docked_screen:
             replacement = next((s for s in QApplication.screens() if s is not screen), None)
             if replacement:
@@ -1061,11 +1092,20 @@ class WindowNavigatorPanel(QWidget):
         if self._edge_tab:
             self._edge_tab.arm()
 
+    def event(self, event):
+        if event.type() == QEvent.Type.NonClientAreaMouseButtonRelease:
+            tab = getattr(self, '_edge_tab', None)
+            if tab:
+                tab.stow_dropped_panel()
+        return super().event(event)
+
     def moveEvent(self, event):
         super().moveEvent(event)
         if self._edge_tab:
             # A title-bar drag can finish without ever entering the client area.
             dragging = event.spontaneous() and QApplication.mouseButtons() & Qt.MouseButton.LeftButton
+            if event.spontaneous() and self._edge_tab.stow_dropped_panel():
+                return
             if dragging or not event.spontaneous():
                 self._edge_tab.revealed_anchor = None
             if dragging:

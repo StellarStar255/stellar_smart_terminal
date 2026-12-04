@@ -486,6 +486,53 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertTrue(panel._edge_tab.isVisible())
             panel.close()
 
+    def test_edge_drop_hides_before_alignment_and_waits_for_new_hover(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QEvent, QPoint, Qt
+        from PyQt6.QtWidgets import QApplication
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
+                'app_config.update_config'), patch.object(QApplication, 'applicationState',
+                                                         return_value=Qt.ApplicationState.ApplicationActive):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            tab = panel._edge_tab
+            area = panel.screen().availableGeometry()
+            panel.move(area.right() - panel.width() // 2, area.top() + 60)
+            tab._drag_dock = (panel.screen(), tab.edge(), panel.frameGeometry())
+            release = QPoint(area.right(), panel.frameGeometry().center().y())
+            moves_while_visible = []
+            move = panel.move
+
+            def record_move(*args):
+                moves_while_visible.append(panel.isVisible())
+                move(*args)
+
+            with patch.object(tab, 'mouse_buttons_down', return_value=0), patch.object(
+                    panel, 'move', side_effect=record_move), patch('window_navigator.QCursor.pos', return_value=release):
+                QApplication.sendEvent(panel, QEvent(QEvent.Type.NonClientAreaMouseButtonRelease))
+                self.assertEqual(moves_while_visible, [False])
+                self.assertEqual(tab.docked_edge, 'right')
+                tab._hover_reveal()  # Enter caused by showing the tab under the mouse.
+                tab.check_edge_hover()
+                self.assertFalse(panel.isVisible())
+            with patch('window_navigator.QCursor.pos', return_value=area.center()):
+                tab.check_edge_hover()
+            with patch('window_navigator.QCursor.pos', return_value=release):
+                tab.check_edge_hover()
+            self.assertTrue(panel.isVisible())
+            self.assertEqual(panel.frameGeometry().right(), area.right())
+            with patch('window_navigator.QCursor.pos', return_value=release):
+                tab.stow(panel.screen(), 'right', panel.frameGeometry())
+                tab.check_edge_hover()
+                self.assertTrue(tab.isVisible())
+            with patch('window_navigator.QCursor.pos', return_value=release + QPoint(0, 6)):
+                tab.check_edge_hover()
+            self.assertTrue(panel.isVisible())
+            panel.close()
+
     def test_title_drag_restores_drop_geometry_and_original_resize_limits(self):
         from unittest.mock import Mock, patch
         from window_navigator import WindowNavigatorPanel
