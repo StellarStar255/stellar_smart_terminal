@@ -1057,7 +1057,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._on_nav_resize_drag, self._save_config)
         self.left_panel_layout.addWidget(self.nav_resize_handle)
         self.nav_resize_handle.hide()
-        self.nav_panel.fold_button.toggled.connect(lambda _: self._sync_embedded_nav())
+        self.nav_panel.fold_button.toggled.connect(self._set_navigator_folded_all)
         self.nav_panel_container.hide()
         self.nav_panel_visible = False
         self._nav_sidebar_preview = False
@@ -6088,6 +6088,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 「联动高度」开关只在分隔条存在（导航条内嵌显示）时才有意义
         if hasattr(self, 'sidebar_sync_row'):
             self.sidebar_sync_row.setVisible(show and file_panel_open)
+
+    def _set_navigator_folded_all(self, folded: bool):
+        for window in QApplication.topLevelWidgets():
+            if isinstance(window, MainWindow) and hasattr(window, 'nav_panel'):
+                if window is not self:
+                    window.nav_panel.set_folded(folded)
+                window._sync_embedded_nav()
 
     @staticmethod
     def _set_embed_enabled_all(enabled: bool):

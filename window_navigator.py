@@ -13,7 +13,7 @@ import time
 import weakref
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QRect, QRectF, QSize, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QCursor, QIcon, QPainter, QPen, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
@@ -1284,8 +1284,7 @@ class WindowNavigatorPanel(QWidget):
         layout.addWidget(self.drag_hint_label)
         if self._embedded:
             folded = bool(app_config.read_config().get('navigator_folded', False))
-            self.fold_button.setChecked(folded)
-            self._display_fold(folded)
+            self.set_folded(folded)
             self.fold_button.toggled.connect(self._toggle_fold)
 
     def _show_folded_windows(self):
@@ -1378,6 +1377,11 @@ class WindowNavigatorPanel(QWidget):
     def _toggle_fold(self, folded):
         self._display_fold(folded)
         app_config.update_config({'navigator_folded': folded})
+
+    def set_folded(self, folded):
+        with QSignalBlocker(self.fold_button):
+            self.fold_button.setChecked(folded)
+        self._display_fold(folded)
 
 
     def apply_language(self):

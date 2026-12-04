@@ -107,6 +107,32 @@ def test_floating_navigator_hands_focus_to_terminal(windows):
         nav.deleteLater()
 
 
+def test_fold_state_shared_by_existing_and_new_windows(windows):
+    app, wins = windows
+    first, second = wins
+    MainWindow._set_navigator_dock_mode('embed')
+    for window in wins:
+        if not window.explorer_panel_visible:
+            window._toggle_explorer_panel()
+    MainWindow._set_embed_enabled_all(True)
+    first.nav_panel.fold_button.setChecked(False)
+    first.nav_panel.fold_button.click()
+    third = MainWindow()
+    wins.append(third)
+    third.show()
+    app.processEvents()
+    for window in wins:
+        assert window.nav_panel.fold_button.isChecked()
+        assert window.nav_panel.navigator_body.isHidden()
+        assert window.nav_resize_handle.isHidden()
+    second._toggle_window_navigator()
+    for window in wins:
+        assert not window.nav_panel.fold_button.isChecked()
+        assert not window.nav_panel.navigator_body.isHidden()
+    assert first.nav_resize_handle.isVisible()
+    assert second.nav_resize_handle.isVisible()
+
+
 @pytest.mark.parametrize('theme', ['午夜黑', '浅色'])
 def test_folded_header_switches_windows_without_expanding(windows, theme):
     app, (host, target) = windows
@@ -350,7 +376,7 @@ def test_shortcut_preserves_open_explorer_and_plain_escape(windows, enabled):
         assert w.nav_panel.fold_button.isVisible()
         assert w.window_nav_checkbox.isChecked()
         assert w.explorer_panel_container.isVisible()
-        assert other.nav_panel.fold_button.isChecked()
+        assert other.nav_panel.fold_button.isChecked() != expected
         w._view_menu.aboutToShow.emit()
         assert w.shortcut_actions['toggle_navigator'].isChecked() == expected
         assert_keyboard_reaches(w.terminal)
