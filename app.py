@@ -487,15 +487,28 @@ class SmartTerminalApplication(QApplication):
         conn = self._local_server.nextPendingConnection()
         if conn is None:
             return
-        if not conn.waitForReadyRead(1000):
+        # A launcher can connect before its request arrives. Keep the primary
+        # event loop responsive while the socket waits for its terminating LF.
+        deadline = QTimer(conn)
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(conn.abort)
+        conn.disconnected.connect(conn.deleteLater)
+
+        def read_request():
+            if not conn.canReadLine():
+                return
+            deadline.stop()
+            conn.readyRead.disconnect(read_request)
+            data = bytes(conn.readAll()).decode("utf-8", "ignore").strip()
             conn.disconnectFromServer()
-            return
-        data = bytes(conn.readAll()).decode("utf-8", "ignore").strip()
-        conn.disconnectFromServer()
-        if data and os.path.isdir(data):
-            self._open_dir(data)
-        else:
-            self._focus_existing_window()
+            if data and os.path.isdir(data):
+                self._open_dir(data)
+            else:
+                self._focus_existing_window()
+
+        conn.readyRead.connect(read_request)
+        deadline.start(1000)
+        read_request()
 
     def _focus_existing_window(self):
         for widget in self.topLevelWidgets():

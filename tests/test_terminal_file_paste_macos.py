@@ -160,3 +160,22 @@ def test_real_raster_image_still_saves_and_pastes_with_space_in_project_path(pas
     assert paths[0].startswith(str(project / '.images'))
     saved = QImage(paths[0])
     assert not saved.isNull() and saved.size() == image.size()
+
+def test_native_text_reader_preserves_plain_text_and_ignores_rtf():
+    from terminal_input import _MacPasteboard
+    name = 'StellarTextTest-' + uuid.uuid4().hex
+    board = '$.NSPasteboard.pasteboardWithName(' + json.dumps(name) + ')'
+    def run_js(statement):
+        subprocess.run(['osascript', '-l', 'JavaScript', '-e',
+                        "ObjC.import('AppKit'); var pb=" + board + '; ' + statement],
+                       check=True, capture_output=True, timeout=10)
+    value = '  文本\n\n'
+    try:
+        with patch.object(_MacPasteboard, '_TEXT_SCRIPT',
+                          _MacPasteboard._TEXT_SCRIPT.replace('$.NSPasteboard.generalPasteboard', board)):
+            run_js('pb.clearContents; pb.setStringForType(' + json.dumps(value) + ', $.NSPasteboardTypeString);')
+            assert _MacPasteboard.text() == value
+            run_js('pb.clearContents; pb.setStringForType("rich", "public.rtf");')
+            assert _MacPasteboard.text() == ''
+    finally:
+        run_js('pb.releaseGlobally;')

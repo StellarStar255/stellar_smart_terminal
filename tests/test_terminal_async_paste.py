@@ -93,7 +93,7 @@ def test_late_probe_does_not_paste_into_changed_context(terminal, change):
             start = time.monotonic()
             widget.cleanup()
             assert time.monotonic() - start < .2
-        pump_until(lambda: widget._native_paste_process is None)
+        pump_until(lambda: widget._native_paste_process is None and not widget._native_paste_queue)
     assert not written
     clipboard.text.assert_not_called()
     assert not os.path.exists(path)
@@ -136,7 +136,7 @@ def test_paste_then_enter_submits_pasted_command_and_records_correct_history(ter
         widget._paste_from_clipboard_macos(SimpleNamespace(text=lambda: 'echo hello'))
         press(widget, Qt.Key.Key_Return, '\r')
         assert not written
-        pump_until(lambda: widget._native_paste_process is None)
+        pump_until(lambda: widget._native_paste_process is None and not widget._native_paste_queue)
     assert written == [b'echo hello', b'\r']
     assert recorded == ['echo hello']
     assert widget.input_buffer == ''
@@ -166,7 +166,7 @@ def test_ime_commit_waits_for_paste_but_device_queries_reply_immediately(termina
         widget.inputMethodEvent(event)
         widget._on_output(b'\x1b[6n')
         assert written == [b'\x1b[1;1R']
-        pump_until(lambda: widget._native_paste_process is None)
+        pump_until(lambda: widget._native_paste_process is None and not widget._native_paste_queue)
     assert written == [b'\x1b[1;1R', b'prefix', '中文'.encode()]
     assert widget.input_buffer == 'prefix中文'
 
@@ -181,7 +181,7 @@ def test_ctrl_c_cancels_pending_paste_and_buffered_enter(terminal):
                 else Qt.KeyboardModifier.ControlModifier)
         press(widget, Qt.Key.Key_C, '\x03', ctrl)
         assert written == [b'\x03']
-        pump_until(lambda: widget._native_paste_process is None)
+        pump_until(lambda: widget._native_paste_process is None and not widget._native_paste_queue)
     assert written == [b'\x03']
     clipboard.text.assert_not_called()
 
@@ -204,7 +204,7 @@ def test_obsolete_paste_cannot_leave_an_orphaned_enter_or_queued_paste(terminal,
         else:
             widget._backend.stop = lambda: None
             widget.stop_process()
-        pump_until(lambda: widget._native_paste_process is None)
+        pump_until(lambda: widget._native_paste_process is None and not widget._native_paste_queue)
     assert written == []
     clipboard.text.assert_not_called()
 
@@ -216,7 +216,7 @@ def test_preset_command_waits_for_pending_paste(terminal):
         widget._paste_from_clipboard_macos(SimpleNamespace(text=lambda: 'prefix '))
         widget._execute_commands(['next'])
         assert not written
-        pump_until(lambda: widget._native_paste_process is None)
+        pump_until(lambda: widget._native_paste_process is None and not widget._native_paste_queue)
     assert written == [b'prefix ', b'next\r']
 
 
@@ -238,7 +238,7 @@ def test_queued_quick_command_does_not_restart_exited_process(terminal):
         widget._paste_from_clipboard_macos(SimpleNamespace(text=lambda: ''))
         widget._execute_commands(['next'])
         widget._backend.is_running = False
-        pump_until(lambda: widget._native_paste_process is None)
+        pump_until(lambda: widget._native_paste_process is None and not widget._native_paste_queue)
         start.assert_not_called()
     assert not written
 
@@ -289,7 +289,7 @@ def test_session_preset_stops_after_deferred_writer_rejection(terminal):
             widget._paste_from_clipboard_macos(SimpleNamespace(text=lambda: 'prefix '))
             callbacks.pop(0)()
             assert attempts == [b'first\r']
-            pump_until(lambda: widget._native_paste_process is None)
+            pump_until(lambda: widget._native_paste_process is None and not widget._native_paste_queue)
         assert callbacks == []
     assert attempts == [b'first\r', b'prefix ', b'rejected\r']
     assert written == [b'first\r', b'prefix ']
@@ -351,7 +351,7 @@ def test_startup_preset_queued_behind_paste_stays_in_its_session(terminal, repla
         widget._start_and_execute(['preset'])
         if replace_session:
             widget._backend = SimpleNamespace(is_running=True, write=lambda data: written.append(data) or True)
-        pump_until(lambda: widget._native_paste_process is None)
+        pump_until(lambda: widget._native_paste_process is None and not widget._native_paste_queue)
     assert written == ([] if replace_session else [b'prefix ', b'preset\r'])
 
 
@@ -405,3 +405,38 @@ def test_native_image_disk_write_runs_off_gui_and_keeps_enter_order(terminal, tm
             queued_clipboard.text.assert_not_called()
     finally:
         release.set()
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS native clipboard')
+@pytest.mark.parametrize('outcome', ['text', 'timeout', 'changed'])
+def test_slow_universal_clipboard_keeps_gui_responsive_and_orders_enter(terminal, outcome):
+    widget, written = terminal
+    entered, release = threading.Event(), threading.Event()
+    widget._backend.is_running = True
+    def read_text():
+        assert threading.current_thread() is not threading.main_thread()
+        entered.set()
+        if not release.wait(2):
+            raise TimeoutError()
+        if outcome == 'timeout':
+            raise TimeoutError()
+        return '  例子  '
+
+    # The cached plain-text path skips the media probe on repeated paste.
+    widget._clipboard_probe_token = 7
+    widget._clipboard_probe_stale = False
+    widget._clipboard_probe_none = True
+    ticks = []
+    try:
+        with patch('terminal_input._MacPasteboard.text', side_effect=read_text):
+            widget._paste_from_clipboard()
+            press(widget, Qt.Key.Key_Return, '\r')
+            QTimer.singleShot(0, lambda: ticks.append(True))
+            pump_until(lambda: ticks and entered.is_set())
+            assert written == []
+            if outcome == 'changed':
+                widget._on_clipboard_data_changed()
+            release.set()
+            pump_until(lambda: not widget._native_paste_queue)
+    finally:
+        release.set()
+    assert written == (['  例子  '.encode(), b'\r'] if outcome == 'text' else [])

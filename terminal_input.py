@@ -20,6 +20,7 @@ import shlex
 import json
 import uuid
 import time
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +34,30 @@ logger = get_logger(__name__)
 
 
 _CLIPBOARD_PASTE_ACTION = object()
+
+
+class _MacPasteboard:
+    _TEXT_SCRIPT = """
+ObjC.import('AppKit');
+var text = $.NSPasteboard.generalPasteboard.stringForType($.NSPasteboardTypeString);
+JSON.stringify(ObjC.unwrap(text) || '');
+"""
+
+    @classmethod
+    def text(cls):
+        # A remote provider may take tens of seconds. Ask for plain text only,
+        # and preserve whitespace, including trailing newlines, via JSON.
+        import subprocess
+        try:
+            result = subprocess.run(
+                ['/usr/bin/osascript', '-l', 'JavaScript', '-e', cls._TEXT_SCRIPT],
+                capture_output=True, timeout=30, check=True)
+        except FileNotFoundError:
+            result = subprocess.run(
+                ['/usr/bin/pbpaste', '-Prefer', 'txt'], capture_output=True,
+                env=dict(os.environ, LC_ALL='en_US.UTF-8'), timeout=30, check=True)
+            return result.stdout.decode('utf-8')
+        return json.loads(result.stdout)
 
 
 @dataclass(eq=False)
@@ -713,17 +738,32 @@ class TerminalInputMixin:
         macOS 上 clipboard.mimeData() 在剪贴板含有 TIFF 图片数据时
         会在 Qt C++ 层面触发 segfault，Python 的 try/except 无法捕获。
         因此在 macOS 上完全避免调用 mimeData()，
-        改用 clipboard.text()（安全）+ osascript 原生命令处理图片/文件。
+        文本和图片/文件均通过后台原生读取。
         """
         if self.is_starting():
             self._ensure_clipboard_watch()
             token = self._clipboard_change_token() if sys.platform == "darwin" else None
             generation = getattr(self, "_clipboard_generation", 0)
-            text = QApplication.clipboard().text()
+            if sys.platform == 'darwin':
+                def read_startup_text():
+                    if not self._clipboard_request_is_current(token, generation):
+                        raise ValueError('Clipboard changed before startup paste')
+                    value = _MacPasteboard.text()
+                    if not self._clipboard_request_is_current(token, generation):
+                        raise ValueError('Clipboard changed during startup paste')
+                    return value
+
+                snapshot = self._get_clipboard_executor().submit(read_startup_text)
+            else:
+                text = QApplication.clipboard().text()
 
             def paste_at_start():
                 if self._clipboard_request_is_current(token, generation):
+                    if sys.platform == 'darwin':
+                        snapshot.cancel()
                     self._paste_from_clipboard()
+                elif sys.platform == 'darwin':
+                    self._queue_text_snapshot(snapshot, None)
                 elif text:
                     self._paste_text_value(text)
 
@@ -733,14 +773,11 @@ class TerminalInputMixin:
             return
 
         try:
-            clipboard = QApplication.clipboard()
-
             if sys.platform == 'darwin':
-                # macOS: 先安全获取文本，图片/文件通过原生 API 处理
-                self._paste_from_clipboard_macos(clipboard)
+                self._paste_from_clipboard_macos(_MacPasteboard)
             else:
                 # 其他平台：使用 Qt API（通常不会 segfault）
-                self._paste_from_clipboard_qt(clipboard)
+                self._paste_from_clipboard_qt(QApplication.clipboard())
         except Exception:
             logger.debug("_paste_from_clipboard: suppressed exception", exc_info=True)
 
@@ -802,11 +839,10 @@ class TerminalInputMixin:
         重要顺序：先通过原生 JXA 检查图片/文件（public.file-url / public.tiff /
         public.png）。若剪贴板中存在图片或文件 URL，则由原生分支保存图片并插入
         生成的路径。只有当剪贴板里既没有图片也没有文件 URL 时，才回落到
-        clipboard.text() 作为普通文本粘贴。
+        后台读取纯文本。
 
         原因：从 Finder 复制图片文件（或某些应用复制图片）时，剪贴板会同时包含
-        file-url / 图片数据以及一份文本表示（文件路径字符串）。如果先读取
-        clipboard.text()，就会把那段文本路径原样粘入终端，从而绕过图片保存与
+        file-url / 图片数据以及一份文本表示（文件路径字符串）。如果先读取文本，就会把那段文本路径原样粘入终端，从而绕过图片保存与
         正常的图片粘贴流程。
         """
         if context is None:
@@ -825,21 +861,41 @@ class TerminalInputMixin:
 
         def finished(handled):
             if not handled and not self._cleaned_up and self._backend is backend:
-                self._paste_clipboard_text(clipboard)
+                self._queue_macos_text(clipboard, context)
 
         if self._paste_clipboard_data_macos_native(on_finished=finished, context=context):
             return
 
-        context.captured = True
-        self._paste_clipboard_text(clipboard)
+        self._queue_macos_text(clipboard, context)
 
-    def _paste_clipboard_text(self, clipboard):
+    def _queue_macos_text(self, clipboard, context):
+        context.captured = False
+        future = self._get_clipboard_executor().submit(clipboard.text)
+        self._queue_text_snapshot(future, context)
 
-        # 剪贴板中没有图片/文件，按普通文本处理
-        # clipboard.text() 在此分支是安全的（无图片数据，不会触发 TIFF segfault）
-        text = clipboard.text()
-        if text:
-            self._paste_text_value(text)
+    def _queue_text_snapshot(self, future, context):
+        def deliver():
+            try:
+                text = future.result()
+            except Exception:
+                logger.warning('Could not retrieve clipboard text')
+                self._cancel_clipboard_probes()
+                return
+            if context is not None:
+                context.captured = True
+            if text:
+                self._paste_text_value(text)
+
+        token = context.token if context is not None else None
+        self._insert_paste_request((future, None, token, self._backend, deliver, context))
+
+        def ready(_future):
+            try:
+                self._clipboard_text_ready.emit()
+            except RuntimeError:
+                pass  # The terminal closed before the helper returned.
+
+        future.add_done_callback(ready)
 
     def _paste_text_value(self, text):
         if self._defer_native_paste_input(lambda: self._paste_text_value(text)):
@@ -984,16 +1040,16 @@ class TerminalInputMixin:
         candidates.append(Path(tempfile.gettempdir()) / "smart_terminal_images")
         return candidates
 
-    _image_save_executor = None
+    _clipboard_executor = None
 
     @classmethod
-    def _get_image_save_executor(cls):
+    def _get_clipboard_executor(cls):
         with cls._reflow_executor_lock:
-            if cls._image_save_executor is None:
+            if cls._clipboard_executor is None:
                 from concurrent.futures import ThreadPoolExecutor
-                cls._image_save_executor = ThreadPoolExecutor(
-                    max_workers=2, thread_name_prefix='paste-image')
-            return cls._image_save_executor
+                cls._clipboard_executor = ThreadPoolExecutor(
+                    max_workers=2, thread_name_prefix='clipboard')
+            return cls._clipboard_executor
 
     def _queue_image_save(self, source=None, image=None):
         request = _ImageSaveRequest(source, image, self._image_save_candidates(), self._backend,
@@ -1002,7 +1058,7 @@ class TerminalInputMixin:
         self._insert_paste_request((request, None, None, self._backend,
                                     lambda: self._complete_image_save(request), None))
         try:
-            request.future = self._get_image_save_executor().submit(_save_paste_image, request)
+            request.future = self._get_clipboard_executor().submit(_save_paste_image, request)
         except Exception:
             logger.exception('Could not queue clipboard image save')
             _remove_paste_file(source)
@@ -1044,7 +1100,7 @@ class TerminalInputMixin:
             request.cancelled = True
             if path:
                 try:
-                    self._get_image_save_executor().submit(_remove_paste_file, path)
+                    self._get_clipboard_executor().submit(_remove_paste_file, path)
                 except RuntimeError:
                     logger.warning('Image cleanup executor is already closed')
             self._start_next_clipboard_probe()
@@ -1312,6 +1368,17 @@ if (paths.length > 0) {{
             script, path, token, backend, callback, generation = queue[0]
             valid = (not self._cleaned_up and self._backend is backend
                      and self._clipboard_request_is_current(token, generation))
+            if isinstance(script, Future):
+                if valid and not script.done():
+                    return
+                if valid:
+                    script = None
+                else:
+                    script.cancel()
+                    if isinstance(generation, _ClipboardPasteContext):
+                        generation.cancelled = True
+                    queue.popleft()
+                    continue
             if isinstance(script, (_RemotePasteRequest, _ImageSaveRequest)):
                 is_image = isinstance(script, _ImageSaveRequest)
                 current = (self._image_save_is_current(script) if is_image
@@ -1423,7 +1490,9 @@ if (paths.length > 0) {{
         if process is not None:
             process.kill()
         queue = getattr(self, '_native_paste_queue', ())
-        for _, path, _, _, _, _ in queue:
+        for queued, path, _, _, _, _ in queue:
+            if isinstance(queued, Future):
+                queued.cancel()
             self._remove_clipboard_temp(path)
         if queue:
             queue.clear()

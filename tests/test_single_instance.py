@@ -107,5 +107,40 @@ class TestIpcRoundtrip(unittest.TestCase):
                       msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
 
 
+def test_idle_client_does_not_block_fragmented_request(tmp_path):
+    env = dict(os.environ, STELLAR_DATA_DIR=str(tmp_path))
+    program = r"""
+from pathlib import Path
+from PyQt6.QtCore import QTimer
+from PyQt6.QtNetwork import QLocalSocket
+import app
+primary = app.SmartTerminalApplication([])
+assert primary.start_single_instance_server()
+name = app._single_instance_server_name()
+idle, sender = QLocalSocket(), QLocalSocket()
+target = str(Path.cwd())
+received = []
+def opened(path):
+    received.append((path, idle.state()))
+    primary.quit()
+primary._open_dir = opened
+primary._focus_existing_window = lambda: received.append('unexpected focus')
+def start_sender():
+    sender.connectToServer(name)
+def send_fragments():
+    data = target.encode()
+    sender.write(data[:2])
+    QTimer.singleShot(30, lambda: sender.write(data[2:] + b'\n'))
+idle.connected.connect(lambda: QTimer.singleShot(30, start_sender))
+sender.connected.connect(send_fragments)
+idle.connectToServer(name)
+QTimer.singleShot(5000, primary.quit)
+primary.exec()
+assert received == [(target, QLocalSocket.LocalSocketState.ConnectedState)], received
+"""
+    subprocess.run([sys.executable, '-c', program], cwd=REPO,
+                   env=env, check=True, timeout=15)
+
+
 if __name__ == "__main__":
     unittest.main()

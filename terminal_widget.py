@@ -394,6 +394,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     remote_upload_done = pyqtSignal(str, str)
     _remote_paste_finished = pyqtSignal(object, str)
     _image_save_finished = pyqtSignal(object, object)
+    _clipboard_text_ready = pyqtSignal()
     raw_output_received = pyqtSignal(str)  # 原始输出信号（用于 OpenAI API 服务器）
     close_tab_requested = pyqtSignal()  # 请求关闭当前标签页 (Cmd+W)
     new_tab_requested = pyqtSignal()  # 请求新建标签页 (Cmd+T)
@@ -827,6 +828,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self.remote_upload_done.connect(self._on_remote_upload_done)
         self._remote_paste_finished.connect(self._on_remote_paste_finished)
         self._image_save_finished.connect(self._on_image_save_finished)
+        self._clipboard_text_ready.connect(self._start_next_clipboard_probe, Qt.ConnectionType.QueuedConnection)
 
         # API 服务器输出监听（只有启用时才发射 raw_output_received 信号）
         self._api_output_enabled = False

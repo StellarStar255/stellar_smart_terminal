@@ -112,9 +112,15 @@ class TestCloseLastTab(_WindowCase):
             QApplication.sendEvent(term, ime)
             # Snapshot clipboard text without touching the user's system clipboard.
             term._ensure_clipboard_watch()
-            with mock.patch.object(QApplication, "clipboard") as clipboard:
+            from concurrent.futures import ThreadPoolExecutor
+            with (ThreadPoolExecutor(max_workers=1) as reads,
+                  mock.patch.object(term, "_get_clipboard_executor", return_value=reads),
+                  mock.patch("terminal_input._MacPasteboard.text", return_value="-paste"),
+                  mock.patch.object(QApplication, "clipboard") as clipboard):
                 clipboard.return_value.text.return_value = "-paste"
                 term._paste_from_clipboard()
+                # Simulate a new copy after the original text has been captured.
+                reads.shutdown(wait=True)
                 term._on_clipboard_data_changed()
             win.tab_widget.setCurrentIndex(0)
             self._wait_for_start_result(term)
