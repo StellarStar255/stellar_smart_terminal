@@ -448,10 +448,12 @@ class _WindowSwitchButton(QToolButton):
             self.panel._show_folded_windows(from_hover=True)
 
     def _dot_rect(self):
-        return QRect(self.width() - 18, (self.height() - 11) // 2, 11, 11)
+        radius = _MARKER_RADIUS
+        return QRectF(self.width() - 13 - radius, self.height() / 2 - radius,
+                      2 * radius, 2 * radius)
 
     def _update_dot(self):
-        self.update(self._dot_rect())
+        self.update(self._dot_rect().toAlignedRect())
 
     def sync_marker(self):
         marker = None

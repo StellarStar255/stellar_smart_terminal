@@ -258,6 +258,26 @@ def test_folded_switcher_summarizes_other_windows_only(panels):
         _APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+def test_folded_switcher_dot_is_vertically_centered(panels):
+    source, host, _, nav = panels
+    nav.select_window(host)
+    nav.set_folded(True)
+    button = nav.window_menu_button
+    with patch('main_window.play_notify_sound'):
+        source._request_nav_attention(source.terminal)
+
+    green = QColor('#2ecc71')
+    for height in (27, 28, 30):
+        button.setFixedHeight(height)
+        image = button.grab().toImage()
+        x = next(x for x in range(image.width() - 1, -1, -1)
+                 if image.pixelColor(x, image.height() // 2) == green)
+        rows = [y for y in range(image.height()) if image.pixelColor(x, y) == green]
+        top, bottom = rows[0], image.height() - 1 - rows[-1]
+        # Fractional scaling can round the backing image height up by half a pixel.
+        assert abs(top - bottom) <= (0 if image.devicePixelRatio().is_integer() else 1)
+
+
 def test_attention_changes_preserve_rows_scroll_and_other_window_pulse(panels):
     first, second, nav, embedded = panels
     listing = nav.window_list
