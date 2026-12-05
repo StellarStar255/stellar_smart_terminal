@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout, QMenu, QSizePolicy, QListWidget, QListWidgetItem,
 )
 
-from file_persistence import _replace_file, publish_new_entry
+from file_persistence import _replace_file, publish_new_entry, rename_new_entry
 from i18n import t
 from transfer_progress import TransferProgressDialog
 from app_logging import get_logger
@@ -127,23 +127,19 @@ def download_staged_entry(sess, entry, target, conflict="fail", cb_factory=None,
                 conflict = "keep"
             if conflict == "keep":
                 return _publish_download_copy(incoming, target, entry.is_dir)
-            if not os.path.lexists(target):
-                os.rename(incoming, target)
-            elif conflict != "overwrite":
-                raise FileExistsError(target)
+            if conflict != "overwrite" or not os.path.lexists(target):
+                publish_new_entry(incoming, target, directory=entry.is_dir)
             elif not entry.is_dir and (not os.path.isdir(target) or os.path.islink(target)):
                 os.replace(incoming, target)
             else:
                 # A directory cannot atomically replace an occupied directory on all platforms.
                 os.rename(target, previous)
                 try:
-                    os.rename(incoming, target)
+                    rename_new_entry(incoming, target)
                 except OSError:
                     keep_backup = True
                     try:
-                        if os.path.lexists(target):
-                            raise FileExistsError(target)
-                        os.rename(previous, target)
+                        rename_new_entry(previous, target)
                     except OSError as exc:
                         raise RuntimeError(t("remote.download_restore_failed", target=target,
                                              backup=previous, error=str(exc))) from exc
@@ -979,13 +975,12 @@ class TransferJobHost:
 
 
     def _download_remote_recursive(self, sess, remote_path: str, local_path: str,
-                                   label: Optional[str] = None, overwrite=False):
+                                   label: Optional[str] = None, conflict="fail"):
         """Download on the SSH worker while the local or remote panel shows progress."""
         if label is None:
             label = t("remote.pasting_progress", dst=local_path)
         entry = self._await_remote(sess, sess.stat, remote_path, label=label)
-        self._await_remote(sess, download_staged_entry, sess, entry, local_path,
-                           "overwrite" if overwrite else "fail", label=label)
+        self._await_remote(sess, download_staged_entry, sess, entry, local_path, conflict, label=label)
 
     def _wait_future_with_progress(self, futures: list, label: str,
                                     tolerate_errors: bool = False,

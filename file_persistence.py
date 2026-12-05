@@ -41,17 +41,21 @@ def publish_new_entry(source, target, *, directory=False):
     Source and target share a filesystem. The caller owns the staging directory
     and removes it after publication, including the source link when applicable.
     """
-    if os.name == 'nt':
-        os.rename(source, target)  # Windows rename refuses an existing destination.
-        return
-    if not directory:
+    if not directory and os.name != 'nt':
         try:
             os.link(source, target)
             return
         except OSError as exc:
             if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.ENOSYS, errno.EOPNOTSUPP):
                 raise
-    # Some filesystems allow exclusive rename even when hard links are unavailable.
+    rename_new_entry(source, target)
+
+
+def rename_new_entry(source, target):
+    """Move an entry to a vacant name, preferring native exclusive rename."""
+    if os.name == 'nt':
+        os.rename(source, target)  # Windows rename refuses an existing destination.
+        return
     import ctypes
     libc = ctypes.CDLL(None, use_errno=True)
     src, dst = os.fsencode(source), os.fsencode(target)

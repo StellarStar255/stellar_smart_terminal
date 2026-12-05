@@ -57,6 +57,30 @@ def test_sftp_local_publication_failure_preserves_original(tmp_path):
     finally:
         session._executor.shutdown()
 
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_unconfirmed_download_refuses_competing_destination(tmp_path, monkeypatch, directory):
+    import explorer_common
+    from ssh_session import RemoteEntry
+
+    target = tmp_path / "cloud"
+    entry = RemoteEntry("cloud", "/cloud", directory)
+    session = SimpleNamespace(download=lambda remote, local: Path(local).write_bytes(b"remote"),
+                              listdir=lambda *args, **kwargs: [])
+    # The last existence check saw an empty slot, then another writer claimed it.
+    if directory:
+        target.mkdir()
+    else:
+        target.write_bytes(b"concurrent")
+    lexists = explorer_common.os.path.lexists
+    monkeypatch.setattr(explorer_common.os.path, "lexists",
+                        lambda path: False if Path(path) == target else lexists(path))
+    with pytest.raises(FileExistsError):
+        explorer_common.download_staged_entry(session, entry, str(target))
+    assert list(tmp_path.iterdir()) == [target]
+    if not directory:
+        assert target.read_bytes() == b"concurrent"
+
 @pytest.mark.parametrize('existing', [True, False])
 @pytest.mark.parametrize('expected, payload', [(100, b'short'), (0, b'extra'), (8, b'')])
 def test_sftp_rejects_wrong_length_after_clean_eof(tmp_path, existing, expected, payload):
@@ -88,7 +112,6 @@ def test_sftp_rejects_wrong_length_after_clean_eof(tmp_path, existing, expected,
 
 @pytest.mark.parametrize('restore_fails', [False, True])
 def test_failed_directory_publication_retains_the_previous_contents(tmp_path, monkeypatch, restore_fails):
-    import os
     import explorer_common
     from ssh_session import RemoteEntry
 
@@ -97,7 +120,7 @@ def test_failed_directory_publication_retains_the_previous_contents(tmp_path, mo
     (target / 'legend.txt').write_text('previous')
     sess = SimpleNamespace(listdir=lambda *args, **kwargs: [])
     entry = RemoteEntry('atlas', '/atlas', True)
-    rename = os.rename
+    rename = explorer_common.rename_new_entry
 
     def fail_commit(source, dest):
         if Path(source).name == 'incoming':
@@ -106,7 +129,7 @@ def test_failed_directory_publication_retains_the_previous_contents(tmp_path, mo
             raise PermissionError('restore denied')
         rename(source, dest)
 
-    monkeypatch.setattr(explorer_common.os, 'rename', fail_commit)
+    monkeypatch.setattr(explorer_common, 'rename_new_entry', fail_commit)
     if restore_fails:
         with pytest.raises(RuntimeError) as failure:
             explorer_common.download_staged_entry(sess, entry, str(target), 'overwrite')
@@ -118,6 +141,34 @@ def test_failed_directory_publication_retains_the_previous_contents(tmp_path, mo
             explorer_common.download_staged_entry(sess, entry, str(target), 'overwrite')
         assert (target / 'legend.txt').read_text() == 'previous'
         assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("arrival", ["incoming", "previous"])
+def test_directory_replacement_preserves_concurrent_writer_and_backup(tmp_path, monkeypatch, arrival):
+    import explorer_common
+    from ssh_session import RemoteEntry
+
+    target = tmp_path / "charts"
+    target.mkdir()
+    (target / "old.txt").write_bytes(b"original")
+    session = SimpleNamespace(listdir=lambda *args, **kwargs: [])
+    rename = explorer_common.rename_new_entry
+
+    def competing_directory(source, dest):
+        if Path(source).name == arrival:
+            target.mkdir()
+        elif Path(source).name == "incoming":
+            raise PermissionError("transfer cannot be published")
+        rename(source, dest)
+
+    monkeypatch.setattr(explorer_common, "rename_new_entry", competing_directory)
+    entry = RemoteEntry("charts", "/charts", True)
+    with pytest.raises(RuntimeError) as failed:
+        explorer_common.download_staged_entry(session, entry, str(target), "overwrite")
+    assert target.is_dir() and not list(target.iterdir())
+    backup, = tmp_path.glob(".stellar-download-*.tmp/previous")
+    assert str(backup) in str(failed.value)
+    assert (backup / "old.txt").read_bytes() == b"original"
 
 
 @pytest.mark.parametrize('directory', [False, True])

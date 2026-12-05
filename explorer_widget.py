@@ -2798,7 +2798,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     name = posixpath.basename(remote_path.rstrip("/")) or host_alias
                     dst = explorer_common.local_download_path(target_dir, name)
                     # 远端 → 本地，永远算 "跨文件夹"（不同存储）
-                    overwrite = False
+                    conflict = "fail"
                     if os.path.lexists(dst):
                         decision = self._resolve_paste_conflict(name, sticky_decision)
                         if decision is None:
@@ -2810,13 +2810,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                         if action == "skip":
                             self._skip_job_row(job, row)
                             continue
-                        if action == "overwrite":
-                            overwrite = True
-                        else:  # keep
-                            name = explorer_clipboard.next_free_name(name, local_name_exists)
-                            dst = os.path.join(target_dir, name)
+                        conflict = action
                     self._download_remote_recursive(
-                        session, remote_path, dst, label=t("explorer.pasting"), overwrite=overwrite)
+                        session, remote_path, dst, label=t("explorer.pasting"), conflict=conflict)
                     self._finish_job_row(job, row)
                 else:
                     errors.append(f"Unknown clipboard item: {it!r}")

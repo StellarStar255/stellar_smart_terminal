@@ -158,6 +158,32 @@ class TestDropCopy(_Base):
 
 
 class TestClipboardPaste(_Base):
+    def test_remote_keep_both_picks_name_after_download(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from pathlib import Path
+        from types import SimpleNamespace
+        from ssh_session import RemoteEntry
+
+        folder = Path(self.target)
+        entry = RemoteEntry("map.txt", "/map.txt", False)
+        (folder / entry.name).write_bytes(b"original")
+
+        def download(remote, local):
+            (folder / "map (1).txt").write_bytes(b"concurrent")
+            Path(local).write_bytes(b"incoming")
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            session = SimpleNamespace(is_connected=lambda: True, stat=lambda path: entry,
+                                      submit=worker.submit, download=download)
+            explorer_clipboard.set_items([("remote", "test", entry.path, session)])
+            with mock.patch.object(self.panel, "_resolve_paste_conflict", return_value=("keep", False)), \
+                    mock.patch.object(QMessageBox, "warning") as warning:
+                self.panel._clipboard_paste_into(self.target)
+            warning.assert_not_called()
+        self.assertEqual((folder / entry.name).read_bytes(), b"original")
+        self.assertEqual((folder / "map (1).txt").read_bytes(), b"concurrent")
+        self.assertEqual((folder / "map (2).txt").read_bytes(), b"incoming")
+
     def test_size_scan_off_gui_thread(self):
         explorer_clipboard.set_items([("local", self.src)])
         patcher, seen = self._spy(explorer_widget, 'local_entry_size')
