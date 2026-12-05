@@ -14,7 +14,7 @@ import weakref
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QCursor, QIcon, QPainter, QPen, QRegion
+from PyQt6.QtGui import QAction, QBrush, QColor, QCursor, QIcon, QPainter, QPen, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
@@ -471,9 +471,38 @@ class _WindowSwitchMenu(QMenu):
         self._pulse_region = QRegion()
         self._pulse_timer.timeout.connect(self._paint_next_pulse)
         self.aboutToHide.connect(self._pulse_timer.stop)
-        model = self.listing.model()
-        for signal in (model.dataChanged, model.rowsInserted, model.rowsRemoved, model.modelReset):
-            signal.connect(self._refresh_rows)
+        self.listing.model().dataChanged.connect(self._refresh_rows)
+        panel.window_list_rebuilt.connect(self._sync_actions)
+        self._sync_actions()
+
+    def _sync_actions(self):
+        active = self.activeAction()
+        previous = {action.data(): action for action in self.actions()}
+        ordered = []
+        for row in range(self.listing.count()):
+            item = self.listing.item(row)
+            if self.parent()._resolve_window(item) is None:
+                continue
+            wid = item.data(Qt.ItemDataRole.UserRole)
+            action = previous.pop(wid, None)
+            if action is None:
+                action = QAction(self)
+                action.setData(wid)
+            action.setText(item.text().replace('&', '&&'))
+            ordered.append(action)
+
+        for stale in previous.values():
+            self.removeAction(stale)
+            stale.deleteLater()
+        for index, action in enumerate(ordered):
+            current = self.actions()
+            if index == len(current):
+                self.addAction(action)
+            elif action is not current[index]:
+                self.insertAction(current[index], action)
+        if active in ordered and self.activeAction() is not active:
+            self.setActiveAction(active)
+        self.update()
 
     def _paint_next_pulse(self):
         self.update(self._pulse_region)
@@ -1138,6 +1167,7 @@ class _NavigatorEdgeTab(QWidget):
 class WindowNavigatorPanel(QWidget):
     """窗口快速导航面板 - 永远在最前的小窗口"""
 
+    window_list_rebuilt = pyqtSignal()
     window_switch_requested = pyqtSignal(object)  # 请求切换到某个窗口
     panel_closed = pyqtSignal()  # 面板关闭信号
 
@@ -1214,7 +1244,7 @@ class WindowNavigatorPanel(QWidget):
         # _broadcast_navigator_refresh 主动推；标题变化/异常销毁由每个窗口的
         # windowTitleChanged/destroyed 信号即时触发（_refresh_window_list 里挂钩）。
         # 轮询只留低频兜底，接住不经上述任何路径的漏网变化（如窗口被隐藏）。
-        self._hooked_window_ids = set()
+        self._hooked_windows = weakref.WeakSet()
         self._refresh_timer = QTimer(self)
         self._refresh_timer.timeout.connect(self._check_and_refresh)
         self._refresh_timer.start(30000)
@@ -1359,11 +1389,6 @@ class WindowNavigatorPanel(QWidget):
 
     def _show_folded_windows(self):
         menu = _WindowSwitchMenu(self)
-        for i in range(self.window_list.count()):
-            item = self.window_list.item(i)
-            if self._resolve_window(item) is not None:
-                action = menu.addAction(item.text().replace('&', '&&'))
-                action.setData(item.data(Qt.ItemDataRole.UserRole))
         def switch(action):
             ref = self._window_refs.get(action.data())
             window = ref() if ref is not None else None
@@ -1987,12 +2012,8 @@ class WindowNavigatorPanel(QWidget):
         if current_info != self._last_window_info:
             self._refresh_window_list()
 
-    def _on_hooked_window_destroyed(self, obj=None):
-        """被挂钩的窗口销毁：把 id 从已挂钩集合摘除（防 id 复用导致新窗口漏挂），
-        并让出到下一轮事件循环再刷新 —— destroyed 回调时对象半死，
-        立刻遍历窗口列表有段错误风险。"""
-        if obj is not None:
-            self._hooked_window_ids.discard(id(obj))
+    def _on_hooked_window_destroyed(self):
+        """Wait for Qt to finish destroying the window before rebuilding the list."""
         QTimer.singleShot(
             0, lambda: None if sip.isdeleted(self) else self._check_and_refresh())
 
@@ -2152,15 +2173,14 @@ class WindowNavigatorPanel(QWidget):
         # 给新出现的窗口挂标题/销毁信号（每窗口只挂一次），把变化即时推过来；
         # 接收方是本面板，面板销毁时 Qt 自动断开这些连接
         for w in windows:
-            wid = id(w)
-            if wid in self._hooked_window_ids:
+            if w in self._hooked_windows:
                 continue
             try:
                 w.navigator_output_changed.connect(self._update_status_row)
                 w.navigator_attention_changed.connect(self._update_status_row)
                 w.windowTitleChanged.connect(self._check_and_refresh)
                 w.destroyed.connect(self._on_hooked_window_destroyed)
-                self._hooked_window_ids.add(wid)
+                self._hooked_windows.add(w)
             except Exception:
                 logger.debug("_refresh_window_list: suppressed exception", exc_info=True)
 
@@ -2273,6 +2293,7 @@ class WindowNavigatorPanel(QWidget):
         self._filter_window_list(self.search_input.text())
         if self._embedded:
             self.window_menu_button.sync_marker()
+            self.window_list_rebuilt.emit()
 
     def _update_status_row(self):
         window = self.sender()

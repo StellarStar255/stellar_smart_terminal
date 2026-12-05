@@ -12,7 +12,7 @@ from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu
 from main_window import MainWindow
-from window_navigator import NAV_ATTENTION_ROLE, NAV_OUTPUT_ROLE, WindowNavigatorPanel
+from window_navigator import WindowNavigatorPanel
 
 _APP = None
 
@@ -194,6 +194,75 @@ def test_folded_header_switches_windows_without_expanding(windows, theme):
     assert_keyboard_reaches(target.terminal)
 
 
+def test_open_switcher_tracks_screen_changes_and_window_closure(windows, monkeypatch):
+    app, (host, peer) = windows
+    nav = host.nav_panel
+    peer_screen = ['other']
+    monkeypatch.setattr(host, '_screen_key', lambda: 'home')
+    monkeypatch.setattr(peer, '_screen_key', lambda: peer_screen[0])
+    MainWindow._set_navigator_dock_mode('embed')
+    MainWindow._set_embed_enabled_all(True)
+    if not host.explorer_panel_visible:
+        host._toggle_explorer_panel()
+    nav.set_folded(True)
+    nav._force_refresh()
+    button = nav.window_menu_button
+    extra = MainWindow()
+    monkeypatch.setattr(extra, '_screen_key', lambda: 'home')
+    extra.show()
+    app.processEvents()
+
+    def inspect(menu, pos):
+        menu.popup(pos)
+        app.processEvents()
+        def listed():
+            return [a.data() for a in menu.actions()]
+        try:
+            assert id(extra) in listed() and id(peer) not in listed()
+            with patch('main_window.play_notify_sound'):
+                peer._request_nav_attention(peer.terminal)
+            assert button._marker is None
+            active = next(a for a in menu.actions() if a.data() == id(host))
+            menu.setActiveAction(active)
+            peer_screen[0] = 'home'
+            MainWindow._broadcast_navigator_refresh()
+            app.processEvents()
+            assert button._marker == (True, None)
+            assert id(peer) in listed()
+            assert all(menu.rect().contains(menu.actionGeometry(a)) for a in menu.actions())
+            assert menu.activeAction() is active
+            nav._compact_mode = False
+            peer.setWindowTitle('A & B')
+            nav._set_sort_mode('name')
+            app.processEvents()
+            assert listed() == [nav.window_list.item(i).data(Qt.ItemDataRole.UserRole)
+                                for i in range(nav.window_list.count())]
+            peer_action = next(a for a in menu.actions() if a.data() == id(peer))
+            assert 'A && B' in peer_action.text()
+            assert menu.activeAction() is active
+            peer_screen[0] = 'other'
+            MainWindow._broadcast_navigator_refresh()
+            extra._force_closing = True
+            extra.close()
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            app.processEvents()
+            assert listed() == [id(host)]
+            assert button._marker is None
+            assert not button._pulse_timer.isActive()
+        finally:
+            menu.close()
+    try:
+        with patch.object(QMenu, 'exec', inspect):
+            nav._show_folded_windows()
+    finally:
+        from PyQt6 import sip
+        if not sip.isdeleted(extra):
+            extra._force_closing = True
+            extra.close()
+            extra.deleteLater()
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 @pytest.mark.parametrize('theme', ['午夜黑', '浅色'])
 def test_folded_menu_uses_live_window_colors_and_markers(windows, theme):
     app, (host, target) = windows
@@ -201,9 +270,6 @@ def test_folded_menu_uses_live_window_colors_and_markers(windows, theme):
     nav = host.nav_panel
     nav._force_refresh()
     nav.select_window(host)
-    listing = nav.window_list
-    items = {item.data(Qt.ItemDataRole.UserRole): item for item in
-             (listing.item(i) for i in range(listing.count()))}
 
     def inspect_menu(menu, pos):
         menu.popup(pos)
@@ -218,24 +284,27 @@ def test_folded_menu_uses_live_window_colors_and_markers(windows, theme):
             return image.pixelColor(int((rect.width() - 15) * scale),
                                     int((rect.center().y() - rect.top()) * scale))
         try:
-            item = items[id(target)]
             image = rendered_row()
-            assert any(image.pixelColor(x, y) == item.foreground().color()
+            listing = nav.window_list
+            target_color = next(listing.item(i).foreground().color() for i in range(listing.count())
+                                if nav._resolve_window(listing.item(i)) is target)
+            assert any(image.pixelColor(x, y) == target_color
                        for x in range(image.width() // 2) for y in range(image.height()))
-            items[id(host)].setData(NAV_OUTPUT_ROLE, True)
+            host.terminal._process_output_text("local output")
             app.processEvents()
             assert not menu._pulse_timer.isActive()
-            item.setData(NAV_OUTPUT_ROLE, True)
+            target.terminal._process_output_text("remote output")
             samples = []
             for _ in range(8):
                 samples.append(marker().rgb())
                 QTest.qWait(90)
             assert menu._pulse_timer.isActive()
             assert len(set(samples)) > 1
-            item.setData(NAV_ATTENTION_ROLE, True)
+            with patch("main_window.play_notify_sound"):
+                target._request_nav_attention(target.terminal)
             assert marker().name() == '#2ecc71'
             assert not menu._pulse_timer.isActive()
-            item.setData(NAV_ATTENTION_ROLE, False)
+            target._clear_nav_attention()
             marker()
             assert menu._pulse_timer.isActive()
         finally:

@@ -1099,10 +1099,10 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             nav = WindowNavigatorPanel()
             nav._compact_mode = False   # 显示原始标题，便于断言（默认提取文件夹名）
             nav._refresh_window_list()
-            hooked = len(nav._hooked_window_ids)
+            hooked = len(nav._hooked_windows)
             self.assertGreaterEqual(hooked, 1)
             nav._refresh_window_list()   # 再刷一次不应重复挂钩
-            self.assertEqual(len(nav._hooked_window_ids), hooked)
+            self.assertEqual(len(nav._hooked_windows), hooked)
 
             w.setWindowTitle('NAV_EVT_AFTER')
             self.app.processEvents()
