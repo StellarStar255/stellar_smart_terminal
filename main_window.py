@@ -1575,6 +1575,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """添加目录到历史记录（按使用频率排序）"""
         # 用户显式选用的路径 → 解除拉黑；readded 标记让保存时把磁盘黑名单
         # 里的这条也一并清除（否则并集时会被磁盘版本重新拉黑）
+        self._dir_history_pending_removals.discard(dir_path)
         self._dir_history_removed.discard(dir_path)
         self._dir_history_readded.add(dir_path)
         # 增加使用次数
@@ -1582,8 +1583,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 确保在列表中
         if dir_path not in self.working_dir_history:
             self.working_dir_history.append(dir_path)
-        # 按频率倒序排列
-        self.working_dir_history.sort(key=lambda p: self._working_dir_freq.get(p, 0), reverse=True)
+        if not self._dir_order_manual:
+            self.working_dir_history.sort(key=lambda p: self._working_dir_freq.get(p, 0), reverse=True)
         # 更新下拉框
         self._populate_working_dirs()
         self._save_config()
@@ -2535,33 +2536,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         try:
             config = app_config.read_config()
             if config:
-                saved_history = config.get('working_dir_history', [])
-                saved_freq = config.get('working_dir_freq', {})
-                # 同步其它窗口的显式删除：黑名单与磁盘取并集，剔除本窗口
-                # 显式选回的路径，合并结果里不得出现黑名单路径
-                disk_removed = set(config.get('working_dir_removed', []) or [])
-                self._dir_history_removed = (
-                    (self._dir_history_removed | disk_removed)
-                    - self._dir_history_readded)
-                # 合并：以文件中的数据为基础，同时保留本窗口新增但尚未保存的条目
-                merged_history = [p for p in saved_history
-                                  if p not in self._dir_history_removed]
-                merged_freq = dict(saved_freq)
-                for p in self.working_dir_history:
-                    if p in self._dir_history_removed:
-                        continue
-                    if p not in merged_freq:
-                        merged_freq[p] = self._working_dir_freq.get(p, 1)
-                    if p not in merged_history:
-                        merged_history.append(p)
-                # 为没有频率记录的路径补默认值
-                for p in merged_history:
-                    if p not in merged_freq:
-                        merged_freq[p] = 1
-                # 按频率倒序排列
-                merged_history.sort(key=lambda p: merged_freq.get(p, 0), reverse=True)
-                self.working_dir_history = merged_history
-                self._working_dir_freq = merged_freq
+                self._merge_dir_history(config)
         except Exception:
             logger.debug("_reload_dir_history_from_config: suppressed exception", exc_info=True)
 
@@ -2872,23 +2847,26 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _manage_quick_launch_dirs(self):
         """打开快速启动路径管理对话框"""
-        dialog = DirectoryHistoryDialog(self.working_dir_history, self, theme=self.THEMES.get(self.current_theme, self.THEMES["午夜黑"]))
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            new_dirs = dialog.get_directories()
-            # 记录被显式删除的路径：进持久黑名单，保存时从磁盘并集中剔除，
-            # 启动时也不再被 cwd 自动加入复活（如 Linux 桌面启动 cwd=$HOME）
-            removed = set(self.working_dir_history) - set(new_dirs)
-            if removed:
-                self._dir_history_removed |= removed
-                self._dir_history_readded -= removed
-            # 更新目录历史
-            self.working_dir_history = new_dirs
-            # 同步更新下拉框
-            self._populate_working_dirs()
-            # 保存到配置文件
-            self._save_config()
-
-
+        original = self.working_dir_history.copy()
+        dialog = DirectoryHistoryDialog(original, self, theme=self.THEMES.get(self.current_theme, self.THEMES["午夜黑"]))
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        new_dirs = dialog.get_directories()
+        if new_dirs == original:
+            return
+        added = set(new_dirs) - set(original)
+        removed = set(original) - set(new_dirs)
+        self._dir_history_pending_removals.difference_update(added)
+        self._dir_history_pending_removals.update(removed)
+        self._dir_history_readded.difference_update(removed)
+        self._dir_history_readded.update(added)
+        # Deleting alone preserves the user's existing frequency or manual ordering.
+        if new_dirs != [path for path in original if path not in removed]:
+            self._dir_order_edited = True
+            self._dir_order_manual = True
+        self.working_dir_history = new_dirs
+        self._save_config()
+        self._populate_working_dirs()
 
     def _init_window_state(self):
         """MainWindow 本体（非 mixin）的关窗/联动标志，唯一默认值"""
@@ -5807,54 +5785,25 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         return self._make_styled_message_box(icon, title, text, buttons).exec()
 
 
-    def _merge_dir_history_for_save(self):
-        """写配置前，把磁盘上的目录历史并入本窗口，避免多窗口互相覆盖。
+    def _merge_dir_history(self, config):
+        """Merge pending local edits with the shared history on refresh or inside the save lock."""
+        disk_paths = config.get('working_dir_history', [])
+        disk_freq = config.get('working_dir_freq', {})
+        disk_removed = set(config.get('working_dir_removed', []) or [])
+        self._dir_history_removed = (disk_removed | self._dir_history_pending_removals) - self._dir_history_readded
 
-        背景：所有窗口共享同一份配置文件，而 _save_config 会把整份配置（含
-        working_dir_history）原样写回。若直接用本窗口内存里的历史覆盖磁盘，
-        其它窗口新增的路径就会被冲掉 —— 表现为"只有最后退出的窗口的路径被
-        保存"。这里在写入前先与磁盘做并集，确保任意窗口新增的路径都不丢。
-
-        删除处理：用户显式删除的路径记在持久黑名单 self._dir_history_removed
-        （落盘为 working_dir_removed），并集时主动剔除，否则会被磁盘版本或
-        启动时的 cwd 自动加入复活。黑名单与磁盘版本取并集（让删除跨窗口
-        生效），再减去本窗口显式选回的路径（_dir_history_readded）。
-        """
-        try:
-            cfg = app_config.read_config()
-            saved_history = cfg.get('working_dir_history', []) or []
-            saved_freq = cfg.get('working_dir_freq', {}) or {}
-
-            mem_removed = self._dir_history_removed
-            disk_removed = set(cfg.get('working_dir_removed', []) or [])
-            readded = self._dir_history_readded
-            removals = (mem_removed | disk_removed) - readded
-            self._dir_history_removed = removals
-            mem_history = self.working_dir_history if hasattr(self, 'working_dir_history') else []
-            mem_freq = self._working_dir_freq
-
-            merged_freq = {}
-            merged_history = []
-            seen = set()
-            # 并集：磁盘在前（保留其它窗口已落盘的路径），再补本窗口内存中的新路径
-            for p in list(saved_history) + list(mem_history):
-                if p in removals:
-                    continue
-                if p not in seen:
-                    seen.add(p)
-                    merged_history.append(p)
-                # 频率取磁盘与内存中的较大值，避免跨窗口计数被重置
-                merged_freq[p] = max(saved_freq.get(p, 0), mem_freq.get(p, 0), 1)
-
-            merged_history.sort(key=lambda p: merged_freq.get(p, 0), reverse=True)
-            self.working_dir_history = merged_history
-            self._working_dir_freq = merged_freq
-        except Exception:
-            # 合并失败不应阻断保存：保持内存中的历史原样写出
-            logger.debug("_merge_dir_history_for_save: suppressed exception", exc_info=True)
-
-
-
+        if self._dir_order_edited:
+            paths = self.working_dir_history + disk_paths
+        else:
+            paths = disk_paths + self.working_dir_history
+            self._dir_order_manual = config.get('working_dir_manual_order') is True
+        merged = [path for path in dict.fromkeys(paths) if path not in self._dir_history_removed]
+        freq = {path: max(disk_freq.get(path, 0), self._working_dir_freq.get(path, 0), 1)
+                for path in merged}
+        if not self._dir_order_manual:
+            merged.sort(key=freq.__getitem__, reverse=True)
+        self.working_dir_history = merged
+        self._working_dir_freq = freq
 
     # 兼容旧约定：名字叫 completion / 补全 等的配置也当作补全配置
     _COMPLETION_CONFIG_NAMES = {'completion', '补全', 'autocomplete', 'complete', 'copilot'}

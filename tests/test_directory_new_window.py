@@ -53,6 +53,70 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
+    def test_managed_paths_survive_filter_save_restart_and_stale_window(self):
+        import app_config
+        from dialogs import DirectoryHistoryDialog
+        from PyQt6.QtWidgets import QFileDialog, QDialog, QMessageBox
+
+        paths = [str(Path(self.tmp.name, d)) for d in ('north/maps', 'notes', 'south/maps')]
+        first, middle, last = paths
+        app_config.update_config({
+            'working_dir_history': paths, 'working_dir_freq': dict(zip(paths, (9, 5, 1))),
+            'working_dir_removed': [os.getcwd()],
+        })
+        self.win._reload_dir_history_from_config()
+        stale = self.MW()
+        self.win.detached_windows.append(stale)
+
+        def reorder(dialog):
+            dialog.search_input.setText('MAPS')
+            dialog.down_btn.click()
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(DirectoryHistoryDialog, 'exec', reorder):
+            self.win._manage_quick_launch_dirs()
+        expected = [last, middle, first]
+        stale._save_config()
+        self.assertEqual(app_config.read_config()['working_dir_history'], expected)
+        reopened = self.MW()
+        self.win.detached_windows.append(reopened)
+        self.assertEqual(reopened.working_dir_history, expected)
+
+        def remove(dialog):
+            dialog.search_input.setText('south maps')
+            dialog.delete_btn.click()
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            with patch.object(DirectoryHistoryDialog, 'exec', remove):
+                reopened._manage_quick_launch_dirs()
+        self.assertEqual(app_config.read_config()['working_dir_history'], [middle, first])
+        # Another window observes the deletion before the user explicitly restores it.
+        stale._reload_dir_history_from_config()
+
+        def restore(dialog):
+            dialog.search_input.setText('no match')
+            dialog.add_btn.click()
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(DirectoryHistoryDialog, 'exec', restore):
+            with patch.object(QFileDialog, 'getExistingDirectory', return_value=last):
+                reopened._manage_quick_launch_dirs()
+        stale._save_config()
+        stale._reload_dir_history_from_config()
+        self.assertEqual(stale.working_dir_history, expected)
+        self.assertNotIn(last, app_config.read_config()['working_dir_removed'])
+
+        def cancel(dialog):
+            dialog.search_input.setText('maps')
+            dialog.down_btn.click()
+            return QDialog.DialogCode.Rejected
+
+        with patch.object(DirectoryHistoryDialog, 'exec', cancel):
+            stale._manage_quick_launch_dirs()
+        self.assertEqual(stale.working_dir_history, expected)
+        self.assertEqual(app_config.read_config()['working_dir_history'], expected)
+
     def test_new_window_uses_path_and_preset_and_persists_recent_directory(self):
         import app_config
         target = Path(self.tmp.name) / 'project with spaces'

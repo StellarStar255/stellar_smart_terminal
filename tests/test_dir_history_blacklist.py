@@ -10,7 +10,7 @@
 自动加入与多窗口保存合并都跳过黑名单；用户显式选回则解除拉黑。
 
 不实例化 MainWindow（太重、CI 上有析构残留崩溃史），用假对象借调
-_load_config / _merge_dir_history_for_save 这两个纯数据方法。
+_load_config / _merge_dir_history 这两个纯数据方法。
 """
 import json
 import os
@@ -65,7 +65,7 @@ class TestDirHistoryBlacklist(unittest.TestCase):
             _init_explorer_state = MW._init_explorer_state
             _init_remote_state = MW._init_remote_state
             _load_config = MW._load_config
-            _merge_dir_history_for_save = MW._merge_dir_history_for_save
+            _merge_dir_history = MW._merge_dir_history
             _add_to_dir_history = MW._add_to_dir_history
 
             def _populate_working_dirs(self):
@@ -76,6 +76,7 @@ class TestDirHistoryBlacklist(unittest.TestCase):
 
         fake = _Fake()
         # _load_config 读盘时用各 mixin 的默认值兜底，先按真实顺序初始化状态
+        fake._init_config_state()
         fake._init_explorer_state()
         fake._init_remote_state()
         # 指向临时配置：避免 _load_config 里的旧配置迁移逻辑碰真实 home 目录
@@ -131,9 +132,9 @@ class TestDirHistoryBlacklist(unittest.TestCase):
         w = self._make_fake()
         w.working_dir_history = ['/some/project']
         w._working_dir_freq = {'/some/project': 1}
-        w._dir_history_removed = {'/home/zy'}
+        w._dir_history_pending_removals = {'/home/zy'}
         w._dir_history_readded = set()
-        w._merge_dir_history_for_save()
+        w._merge_dir_history(app_config.read_config())
         self.assertNotIn('/home/zy', w.working_dir_history)
         self.assertIn('/some/project', w.working_dir_history)
         self.assertIn('/home/zy', w._dir_history_removed)
@@ -149,7 +150,7 @@ class TestDirHistoryBlacklist(unittest.TestCase):
         w._working_dir_freq = {'/home/zy': 9, '/some/project': 1}
         w._dir_history_removed = set()
         w._dir_history_readded = set()
-        w._merge_dir_history_for_save()
+        w._merge_dir_history(app_config.read_config())
         self.assertNotIn('/home/zy', w.working_dir_history)
         self.assertIn('/home/zy', w._dir_history_removed)
 
@@ -162,7 +163,7 @@ class TestDirHistoryBlacklist(unittest.TestCase):
         w._load_config()
         w._add_to_dir_history('/home/zy')  # 用户通过 Browse/下拉显式选回
         self.assertIn('/home/zy', w.working_dir_history)
-        w._merge_dir_history_for_save()
+        w._merge_dir_history(app_config.read_config())
         self.assertIn('/home/zy', w.working_dir_history)
         self.assertNotIn('/home/zy', w._dir_history_removed)
 

@@ -48,6 +48,9 @@ class ConfigMixin:
         # htop）。默认关闭，避免在 Claude Code 里误点选项。滚轮上报不受此开关影响。
         self._mouse_click_forward_enabled = False
         self.working_dir_history = []  # 工作目录历史
+        self._dir_order_manual = False
+        self._dir_order_edited = False
+        self._dir_history_pending_removals = set()
         self._working_dir_freq = {}  # 工作目录使用频率 {path: count}
         self._dir_history_removed = set()  # 用户显式删除的路径黑名单（随配置持久化，防止启动 cwd 自动加入/多窗口合并把它复活）
         self._dir_history_readded = set()  # 拉黑后又被用户显式选回的路径（保存时据此解除拉黑）
@@ -104,6 +107,7 @@ class ConfigMixin:
                 self.image_save_local = config.get('image_save_local', True)
                 self._mouse_click_forward_enabled = config.get('mouse_click_forward_enabled', self._mouse_click_forward_enabled)
                 self.used_label_names = config.get('used_label_names', [])
+                self._dir_order_manual = config.get('working_dir_manual_order') is True
                 self.working_dir_history = config.get('working_dir_history', [])
                 self._working_dir_freq = config.get('working_dir_freq', {})
                 # 用户显式删除的路径黑名单：过滤掉被其它窗口写回的黑名单路径
@@ -116,8 +120,6 @@ class ConfigMixin:
                 for p in self.working_dir_history:
                     if p not in self._working_dir_freq:
                         self._working_dir_freq[p] = 1
-                # 按频率倒序排列
-                self.working_dir_history.sort(key=lambda p: self._working_dir_freq.get(p, 0), reverse=True)
                 self.last_working_dir = config.get('last_working_dir', None)
                 # 加载主题设置
                 saved_theme = config.get('theme', '午夜黑')
@@ -274,6 +276,7 @@ class ConfigMixin:
                 p for p in self.working_dir_history if p not in stale_roots]
             # 记入持久黑名单：下次保存与磁盘并集时把根目录从共享配置剔除
             self._dir_history_removed |= stale_roots
+            self._dir_history_pending_removals.update(stale_roots)
         # 用户显式删除过的路径同理不自动加回——Linux 从桌面/启动器启动时
         # cwd 是 $HOME（如 /home/zy），不挡这一步删掉的家目录每次启动都会复活。
         current_dir = os.getcwd()
@@ -282,8 +285,8 @@ class ConfigMixin:
                 self.working_dir_history.append(current_dir)
             if current_dir not in self._working_dir_freq:
                 self._working_dir_freq[current_dir] = 1
-        # 按频率倒序排列
-        self.working_dir_history.sort(key=lambda p: self._working_dir_freq.get(p, 0), reverse=True)
+        if not self._dir_order_manual:
+            self.working_dir_history.sort(key=lambda p: self._working_dir_freq.get(p, 0), reverse=True)
 
         # 确保有默认预设
         if not self.presets:
@@ -385,13 +388,14 @@ class ConfigMixin:
         if timer is not None and timer.isActive():
             timer.stop()  # 现在就写，挂起的防抖请求作废
         try:
-            # 先把磁盘上其它窗口新增的目录历史并入本窗口，避免后写覆盖先写
-            self._merge_dir_history_for_save()
             # 读-合-写全程在 app_config 的锁内执行；文件损坏时放弃本次保存
             # （宁可不存，也不能把其它进程维护的字段当"损坏"覆盖掉）
             ok = app_config.update_config_with(
                 self._build_config_for_save, description='main-window')
             if ok:
+                self._dir_history_readded.clear()
+                self._dir_history_pending_removals.clear()
+                self._dir_order_edited = False
                 self._presets_modified = False
                 self._llm_configs_modified = False
             if not ok:
@@ -417,8 +421,7 @@ class ConfigMixin:
             current_index = self.preset_combo.currentIndex() if hasattr(self, 'preset_combo') else 0
             image_prefix = self.image_prefix_checkbox.isChecked() if hasattr(self, 'image_prefix_checkbox') else False
             image_local = self.image_local_checkbox.isChecked() if hasattr(self, 'image_local_checkbox') else True
-            # 限制历史记录数量
-            dir_history = self.working_dir_history if hasattr(self, 'working_dir_history') else []
+            self._merge_dir_history(existing_config)
             # 使用窗口级别的工作目录
             last_cwd = self._window_cwd
 
@@ -451,7 +454,8 @@ class ConfigMixin:
                 'image_prefix_enabled': image_prefix,
                 'image_save_local': image_local,
                 'mouse_click_forward_enabled': self._mouse_click_forward_enabled,
-                'working_dir_history': dir_history,
+                'working_dir_history': self.working_dir_history,
+                'working_dir_manual_order': self._dir_order_manual,
                 'used_label_names': self._merged_label_names(existing_config),
                 'working_dir_freq': self._working_dir_freq,
                 'working_dir_removed': sorted(self._dir_history_removed),

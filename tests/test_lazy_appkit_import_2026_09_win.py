@@ -94,6 +94,7 @@ class TestShowSmoke(unittest.TestCase):
     def test_option_grave_consumed_with_one_or_more_terminal_tabs(self):
         if self.app.platformName() != "cocoa":
             self.skipTest("requires the Cocoa platform plugin")
+        import objc
         from AppKit import NSApp, NSEvent, NSEventTypeKeyDown, NSEventModifierFlagOption
         from PyQt6.QtCore import QEvent, QObject
         from PyQt6.QtTest import QTest
@@ -101,7 +102,7 @@ class TestShowSmoke(unittest.TestCase):
 
         class KeyRecorder(QObject):
             def eventFilter(self, obj, event):
-                if event.type() == QEvent.Type.KeyPress:
+                if event.type() == QEvent.Type.KeyPress and event.nativeVirtualKey() == 50:
                     received.append(event.text())
                     return True
                 return False
@@ -120,10 +121,12 @@ class TestShowSmoke(unittest.TestCase):
             self.assertIs(self.app.focusWidget(), w.terminal)
             self.assertEqual(w.tab_widget.count(), 1)
 
+            window_number = objc.objc_object(c_void_p=int(w.winId())).window().windowNumber()
+
             def press(flags, char, repeat=False):
                 event = NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
                     NSEventTypeKeyDown, (0, 0), flags, time.monotonic(),
-                    NSApp.keyWindow().windowNumber(), None, char, "`", repeat, 50)
+                    window_number, None, char, "`", repeat, 50)
                 NSApp.postEvent_atStart_(event, False)
                 self.app.processEvents()
 
@@ -144,6 +147,14 @@ class TestShowSmoke(unittest.TestCase):
             press(NSEventModifierFlagOption, "·")
             self.assertEqual(w.tab_widget.currentIndex(), 1)
             self.assertEqual(received, [])
+
+            field = w.working_dir_combo
+            field.setFocus()
+            self.assertIs(self.app.focusWidget(), field)
+            field.installEventFilter(recorder)
+            press(NSEventModifierFlagOption, "·")
+            self.assertEqual(w.tab_widget.currentIndex(), 1)
+            self.assertEqual(len(received), 1)
         finally:
             dispose_windows(self.app, [w])
 
