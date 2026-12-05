@@ -14,7 +14,7 @@ import weakref
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QBrush, QColor, QCursor, QIcon, QPainter, QPen, QRegion
+from PyQt6.QtGui import QAction, QBrush, QColor, QCursor, QFont, QIcon, QPainter, QPen, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
@@ -407,28 +407,28 @@ class _WindowSwitchButton(QToolButton):
         self.panel = panel
         self._marker = None
         self._hover_blocked = False
-        self._hover_timer = QTimer(self)
-        self._hover_timer.setSingleShot(True)
-        self._hover_timer.setInterval(150)
-        self._hover_timer.timeout.connect(self._open_on_hover)
+        self.setMouseTracking(True)
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(80)
         self._pulse_timer.timeout.connect(self._update_dot)
 
     def enterEvent(self, event):
         super().enterEvent(event)
-        if self.panel._switch_on_hover and not self._hover_blocked:
-            self._hover_timer.start()
+        self._open_on_hover()
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        # A native menu grab can end without delivering another enter event.
+        self._open_on_hover()
 
     def leaveEvent(self, event):
-        self._hover_timer.stop()
         if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
             self._clear_hover_block()
         super().leaveEvent(event)
 
-    def _menu_closed(self):
-        self._hover_timer.stop()
-        if self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+    def block_hover_under_cursor(self):
+        if (self.panel._switch_on_hover and not self._hover_blocked
+                and self.rect().contains(self.mapFromGlobal(QCursor.pos()))):
             # A menu grabs the mouse. Qt can omit the button's leave event on
             # dismissal, or send it a synthetic enter while the pointer is still.
             self._hover_blocked = True
@@ -445,7 +445,7 @@ class _WindowSwitchButton(QToolButton):
                 and not QApplication.mouseButtons() and QApplication.activePopupWidget() is None
                 and QApplication.activeModalWidget() is None
                 and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
-            self.panel._show_folded_windows()
+            self.panel._show_folded_windows(from_hover=True)
 
     def _dot_rect(self):
         return QRect(self.width() - 14, (self.height() - 11) // 2, 11, 11)
@@ -481,7 +481,6 @@ class _WindowSwitchButton(QToolButton):
 
     def hideEvent(self, event):
         self.window().removeEventFilter(self)
-        self._hover_timer.stop()
         if self.panel._folded_menu is not None:
             self.panel._folded_menu.close()
         self._clear_hover_block()
@@ -492,7 +491,8 @@ class _WindowSwitchButton(QToolButton):
     def eventFilter(self, obj, event):
         kind = event.type()
         if self._hover_blocked and kind in (QEvent.Type.MouseMove, QEvent.Type.Enter):
-            if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            pos = event.globalPosition().toPoint() if hasattr(event, 'globalPosition') else QCursor.pos()
+            if not self.rect().contains(self.mapFromGlobal(pos)):
                 self._clear_hover_block()
         if kind == QEvent.Type.WindowStateChange and obj is self.window():
             self.sync_marker()
@@ -516,7 +516,13 @@ class _WindowSwitchMenu(QMenu):
         self.setStyleSheet(menu_qss(panel._theme) + f"""
             QMenu::item, QMenu::item:selected {{ color: transparent; }}
             QMenu::item:selected {{ background-color: {panel._theme["bg_hover"]}; }}
-            QMenu::item:non-exclusive, QMenu::item:non-exclusive:selected {{ color: {panel._theme["text"]}; }}
+            QMenu::item:non-exclusive {{
+                padding: 2px 10px 2px 8px;
+                color: {panel._theme["text_dim"]};
+            }}
+            QMenu::item:non-exclusive:selected {{ color: {panel._theme["text"]}; }}
+            QMenu::indicator:non-exclusive {{ width: 10px; height: 10px; }}
+            QMenu::separator {{ margin: 2px 8px; }}
         """)
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(self.listing._pulse_timer.interval())
@@ -526,11 +532,45 @@ class _WindowSwitchMenu(QMenu):
         self.listing.model().dataChanged.connect(self._refresh_rows)
         self.addSeparator()
         self.hover_action = self.addAction(t("window.switch_on_hover"))
+        font = QFont(self.font())
+        if font.pixelSize() > 0:
+            font.setPixelSize(max(1, round(font.pixelSize() * 0.82)))
+        else:
+            font.setPointSizeF(font.pointSizeF() * 0.82)
+        self.hover_action.setFont(font)
         self.hover_action.setCheckable(True)
         self.hover_action.setChecked(panel._switch_on_hover)
         self.hover_action.triggered.connect(panel._set_switch_on_hover)
         panel.window_list_rebuilt.connect(self._sync_actions)
         self._sync_actions()
+
+        # Native menus can grab the pointer without forwarding moves beyond the
+        # application. Poll only while a pointer-opened menu is actually visible.
+        self._pointer_timer = QTimer(self)
+        self._pointer_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._pointer_timer.setInterval(16)
+        self._pointer_timer.timeout.connect(self._check_cursor)
+        self.aboutToHide.connect(self._pointer_timer.stop)
+
+    def _check_cursor(self):
+        self._close_if_outside(QCursor.pos())
+
+    def _close_if_outside(self, pos):
+        button = self.parent().window_menu_button
+        if self.rect().contains(self.mapFromGlobal(pos)) or button.rect().contains(button.mapFromGlobal(pos)):
+            return False
+        self.close()
+        return True
+
+    def mouseMoveEvent(self, event):
+        if self._pointer_timer.isActive() and self._close_if_outside(event.globalPosition().toPoint()):
+            return
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        if self._pointer_timer.isActive():
+            self._check_cursor()
 
     def _sync_actions(self):
         active = self.activeAction()
@@ -1449,24 +1489,28 @@ class WindowNavigatorPanel(QWidget):
             self.fold_button.toggled.connect(self._toggle_fold)
 
     def _set_switch_on_hover(self, enabled):
-        app_config.update_config({'navigator_switch_on_hover': enabled})
+        if not app_config.update_config({'navigator_switch_on_hover': enabled},
+                                        description='navigator-switch-on-hover'):
+            if self._folded_menu is not None:
+                self._folded_menu.hover_action.setChecked(self._switch_on_hover)
+            QMessageBox.warning(self, t('msg.save_failed'), t('status.config_save_failed'))
+            return
         for nav in {self, *main_window.MainWindow._iter_navigators()}:
             nav._switch_on_hover = enabled
             if nav._folded_menu is not None:
                 nav._folded_menu.hover_action.setChecked(enabled)
 
-    def _show_folded_windows(self):
+    def _show_folded_windows(self, *, from_hover=False):
         if self._folded_menu is not None:
             return
         button = self.window_menu_button
-        button._hover_timer.stop()
         button._clear_hover_block()
         menu = self._folded_menu = _WindowSwitchMenu(self)
         menu.setNoReplayFor(button)
 
         def closed():
             self._folded_menu = None
-            button._menu_closed()
+            button.block_hover_under_cursor()
             menu.deleteLater()
 
         menu.aboutToHide.connect(closed)
@@ -1478,6 +1522,8 @@ class WindowNavigatorPanel(QWidget):
                 self._switch_to_window(window)
         menu.triggered.connect(switch)
         menu.popup(button.mapToGlobal(QPoint(0, button.height())))
+        if from_hover and menu.isVisible():
+            menu._pointer_timer.start()
 
     def _display_fold(self, folded):
         self.navigator_body.setVisible(not folded)
@@ -2748,6 +2794,11 @@ class WindowNavigatorPanel(QWidget):
                 # 先恢复最小化窗口，再激活和设置其输入目标。
                 if window.isMinimized():
                     window.showNormal()
+                nav = getattr(window, 'nav_panel', None)
+                if nav is not None and nav.window_menu_button.isVisible():
+                    # Raising an overlapping window can issue an enter with a
+                    # stationary pointer. Keep keyboard input in its terminal.
+                    nav.window_menu_button.block_hover_under_cursor()
                 window.raise_()
                 window.activateWindow()
                 self.window_switch_requested.emit(window)

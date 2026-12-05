@@ -222,25 +222,33 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
     try:
         move(host.terminal)
         move(button)
+        QTest.qWait(40)
+        assert nav._folded_menu is not None
         move(host.terminal)
-        QTest.qWait(220)
+        QTest.qWait(40)
         assert nav._folded_menu is None
         move(button)
-        QTest.qWait(220)
+        QTest.qWait(40)
+        assert nav._folded_menu is not None
         menu = nav._folded_menu
         assert menu is not None and menu.isVisible()
         option = menu.actions()[-1]
         assert option.text() == t('window.switch_on_hover')
         assert option.isCheckable() and option.isChecked()
         rect = menu.actionGeometry(option)
+        assert rect.height() < menu.actionGeometry(menu.actions()[0]).height()
+        assert option.font().pointSizeF() < menu.font().pointSizeF()
         checked = menu.grab(rect).toImage()
         option.setChecked(False)
         unchecked = menu.grab(rect).toImage()
         option.setChecked(True)
         assert checked != unchecked
-        text_color = QColor(nav._theme['text'])
-        assert any(checked.pixelColor(x, y) == text_color
-                   for x in range(checked.width() // 3, checked.width()) for y in range(checked.height()))
+        text_color = QColor(nav._theme['text_dim'])
+        # Small antialiased glyphs need not contain an opaque foreground pixel.
+        samples = (checked.pixelColor(x, y) for x in range(checked.width() // 3, checked.width())
+                   for y in range(checked.height()))
+        assert any(max(abs(a - b) for a, b in zip(color.getRgb(), text_color.getRgb())) <= 20
+                   for color in samples)
         QCursor.setPos(menu.mapToGlobal(menu.actionGeometry(option).center()))
         QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(option).center())
         assert nav._folded_menu is None
@@ -280,6 +288,74 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
         QCursor.setPos(original)
 
 
+def test_switcher_handoff_under_stationary_pointer(windows, monkeypatch):
+    app, (host, target) = windows
+    if QApplication.platformName() == 'offscreen':
+        monkeypatch.setattr(QApplication, 'applicationState', lambda: Qt.ApplicationState.ApplicationActive)
+    elif QApplication.platformName() == 'cocoa':
+        from AppKit import NSApplication
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+    MainWindow._set_navigator_dock_mode('embed')
+    MainWindow._set_embed_enabled_all(True)
+    for window in (host, target):
+        if not window.explorer_panel_visible:
+            window._toggle_explorer_panel()
+    QTest.qWait(350)
+    for window in (host, target):
+        window.setGeometry(70, 80, 960, 540)
+        window.nav_panel.set_folded(True)
+        window.nav_panel._force_refresh()
+    host.raise_()
+    host.activateWindow()
+    QApplication.setActiveWindow(host)
+    host.terminal.setFocus()
+    QTest.qWait(100)
+    original = QCursor.pos()
+    try:
+        for widget in (host.terminal, host.nav_panel.window_menu_button):
+            pos = widget.rect().center()
+            QCursor.setPos(widget.mapToGlobal(pos))
+            QTest.mouseMove(widget, pos)
+            QTest.qWait(40)
+        menu = host.nav_panel._folded_menu
+        assert menu is not None
+        menu.setActiveAction(next(a for a in menu.actions() if a.data() == id(target)))
+        QTest.keyClick(menu, Qt.Key.Key_Return)
+        QTest.qWait(100)
+        assert app.activeWindow() is target
+        assert target.nav_panel._folded_menu is None
+        assert_keyboard_reaches(target.active_terminal)
+    finally:
+        QCursor.setPos(original)
+
+
+def test_switcher_preference_write_failure_preserves_all_windows(windows, tmp_path, monkeypatch):
+    import app_config
+    from PyQt6.QtWidgets import QMessageBox
+
+    app, (host, peer) = windows
+    monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))
+    nav = host.nav_panel
+    # A failed write should leave both the configuration and the open menus in sync.
+    assert app_config.update_config({'navigator_switch_on_hover': True, 'unrelated': 42})
+    config = app_config.get_config_path()
+    previous = config.read_bytes()
+    nav._show_folded_windows()
+    menu = nav._folded_menu
+    with patch.object(app_config, 'atomic_write_json', return_value=False), \
+            patch.object(QMessageBox, 'warning') as warning:
+        menu.hover_action.trigger()
+        warning.assert_called_once()
+    assert config.read_bytes() == previous
+    assert nav._switch_on_hover and peer.nav_panel._switch_on_hover
+    assert menu.hover_action.isChecked()
+    menu.hover_action.trigger()
+    assert not nav._switch_on_hover and not peer.nav_panel._switch_on_hover
+    assert app_config.read_config()['navigator_switch_on_hover'] is False
+    assert app_config.read_config()['unrelated'] == 42
+    menu.close()
+
+
 def test_open_switcher_tracks_screen_changes_and_window_closure(windows, monkeypatch):
     app, (host, peer) = windows
     nav = host.nav_panel
@@ -296,7 +372,12 @@ def test_open_switcher_tracks_screen_changes_and_window_closure(windows, monkeyp
     extra = MainWindow()
     monkeypatch.setattr(extra, '_screen_key', lambda: 'home')
     extra.show()
-    app.processEvents()
+    host.raise_()
+    host.activateWindow()
+    QApplication.setActiveWindow(host)
+    QTest.qWait(350)
+    nav.set_folded(True)
+    nav._force_refresh()
 
     def inspect(menu):
         app.processEvents()
