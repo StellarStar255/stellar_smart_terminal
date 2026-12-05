@@ -189,6 +189,87 @@ def test_folded_header_switches_windows_without_expanding(windows, theme):
     assert_keyboard_reaches(target.terminal)
 
 
+@pytest.mark.parametrize('drop', ['down', 'up', 'outside', 'escape', 'footer', 'same', 'left_screen'])
+def test_switcher_drag_reorders_or_cancels(windows, drop, tmp_path, monkeypatch):
+    import app_config
+
+    app, (host, peer) = windows
+    monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))
+    MainWindow._set_navigator_dock_mode('embed')
+    MainWindow._set_embed_enabled_all(True)
+    if not host.explorer_panel_visible:
+        host._toggle_explorer_panel()
+    host.raise_()
+    host.activateWindow()
+    QApplication.setActiveWindow(host)
+    QTest.qWait(350)
+    nav = host.nav_panel
+    nav.set_folded(True)
+    nav._set_sort_mode('time')
+    nav._show_folded_windows(from_hover=True)
+    menu = nav._folded_menu
+    actions = [a for a in menu.actions() if a.data() is not None]
+    original = [a.data() for a in actions]
+    assert len(original) == 2
+    src, dst = (1, 0) if drop == 'up' else (0, 1)
+    if drop == 'left_screen':
+        src = original.index(id(peer))
+        dst = 1 - src
+    start = menu.actionGeometry(actions[src]).center()
+    rect = menu.actionGeometry(actions[dst])
+    end = QPoint(rect.center().x(), rect.top() + 2 if drop == 'up' else rect.bottom() - 2)
+    if drop == 'same':
+        end = start + QPoint(QApplication.startDragDistance() + 2, 0)
+    elif drop == 'footer':
+        end = menu.actionGeometry(menu.hover_action).center()
+
+    original_cursor = QCursor.pos()
+    try:
+        QCursor.setPos(menu.mapToGlobal(start))
+        with patch.object(nav, '_switch_to_window') as switch:
+            QTest.mousePress(menu, Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseMove(menu, end)
+            if drop in ('up', 'down'):
+                y = rect.top() if drop == 'up' else rect.bottom()
+                pixmap = menu.grab()
+                scale = pixmap.devicePixelRatio()
+                assert pixmap.toImage().pixelColor(int(end.x() * scale), int(y * scale)) == nav.window_list.indicator_color
+            if drop == 'escape':
+                QTest.keyClick(menu, Qt.Key.Key_Escape)
+                assert nav._folded_menu is None
+                QTest.mouseRelease(host.terminal, Qt.MouseButton.LeftButton)
+            else:
+                if drop == 'left_screen':
+                    monkeypatch.setattr(peer, '_screen_key', lambda: 'other-screen')
+                    nav._force_refresh()
+                    assert original[src] not in [a.data() for a in menu.actions()]
+                if drop == 'outside':
+                    end = QPoint(menu.width() + 20, end.y())
+                    QCursor.setPos(menu.mapToGlobal(end))
+                    QTest.mouseMove(menu, end)
+                    QTest.qWait(45)
+                    assert menu.isVisible()
+                QTest.mouseRelease(menu, Qt.MouseButton.LeftButton, pos=end)
+            app.processEvents()
+            switch.assert_not_called()
+        if drop in ('up', 'down'):
+            assert [a.data() for a in menu.actions() if a.data() is not None] == original[::-1]
+            assert nav._sort_mode == peer.nav_panel._sort_mode == 'manual'
+            config = app_config.read_config()
+            expected = [nav._window_refs[wid]()._workspace_id for wid in original[::-1]]
+            assert config['navigator_manual_order'][:len(expected)] == expected
+            assert nav._manual_order == peer.nav_panel._manual_order
+        else:
+            assert nav._sort_mode == 'time'
+            assert nav._switch_on_hover
+            if drop == 'outside':
+                assert nav._folded_menu is None
+    finally:
+        if nav._folded_menu is not None:
+            nav._folded_menu.close()
+        QCursor.setPos(original_cursor)
+
+
 def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypatch):
     import app_config
     from i18n import t

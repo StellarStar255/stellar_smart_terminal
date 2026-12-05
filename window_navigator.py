@@ -515,6 +515,9 @@ class _WindowSwitchMenu(QMenu):
     def __init__(self, panel):
         super().__init__(panel)
         self.listing = panel.window_list
+        self._pressed_window = None
+        self._press_pos = QPoint()
+        self._drag_pos = None
         self.setStyleSheet(menu_qss(panel._theme) + f"""
             QMenu::item, QMenu::item:selected {{ color: transparent; }}
             QMenu::item:selected {{ background-color: {panel._theme["bg_hover"]}; }}
@@ -558,16 +561,73 @@ class _WindowSwitchMenu(QMenu):
         self._close_if_outside(QCursor.pos())
 
     def _close_if_outside(self, pos):
+        if self._pressed_window is not None:
+            return False
         button = self.parent().window_menu_button
         if self.rect().contains(self.mapFromGlobal(pos)) or button.rect().contains(button.mapFromGlobal(pos)):
             return False
         self.close()
         return True
 
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_pos = event.position().toPoint()
+            action = self.actionAt(self._press_pos)
+            self._pressed_window = action.data() if action else None
+            self._drag_pos = None
+        super().mousePressEvent(event)
+
+    def _is_drag(self, pos):
+        return (self._drag_pos is not None or
+                (pos - self._press_pos).manhattanLength() >= QApplication.startDragDistance())
+
+    def _drop_target(self, pos):
+        action = self.actionAt(pos)
+        if action is None or action.data() is None:
+            return None
+        rect = self.actionGeometry(action)
+        after = pos.y() > rect.center().y()
+        y = rect.bottom() if after else rect.top()
+        return action.data(), after, QRect(rect.left() + 4, y - 1, rect.width() - 8, 2)
+
     def mouseMoveEvent(self, event):
+        pos = event.position().toPoint()
+        if self._pressed_window is not None and self._is_drag(pos):
+            self._drag_pos = pos
+            self.update()
+            event.accept()
+            return
         if self._pointer_timer.isActive() and self._close_if_outside(event.globalPosition().toPoint()):
             return
         super().mouseMoveEvent(event)
+
+    def _move_window(self, source, target, after):
+        # Resolve both rows at drop time. Windows can leave this screen mid-drag.
+        rows = {self.listing.item(i).data(Qt.ItemDataRole.UserRole): i
+                for i in range(self.listing.count())}
+        if source in rows and target in rows:
+            src, dst = rows[source], rows[target] + int(after)
+            if dst not in (src, src + 1):
+                self.listing.model().moveRow(QModelIndex(), src, QModelIndex(), dst)
+
+    def mouseReleaseEvent(self, event):
+        if self._pressed_window is None or event.button() != Qt.MouseButton.LeftButton:
+            return super().mouseReleaseEvent(event)
+        pos = event.position().toPoint()
+        source = self._pressed_window
+        self._pressed_window = None
+        target = self._drop_target(pos)
+        if not self._is_drag(pos):
+            if target is not None and target[0] == source:
+                return super().mouseReleaseEvent(event)
+        elif target is not None:
+            wid, after, _ = target
+            self._move_window(source, wid, after)
+        self._drag_pos = None
+        self.update()
+        if not self.rect().contains(pos):
+            self.close()
+        event.accept()
 
     def leaveEvent(self, event):
         super().leaveEvent(event)
@@ -633,6 +693,10 @@ class _WindowSwitchMenu(QMenu):
             painter.drawText(label, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
             if output or item.data(NAV_ATTENTION_ROLE):
                 _paint_window_marker(painter, center, item, self.listing)
+        if self._drag_pos is not None:
+            target = self._drop_target(self._drag_pos)
+            if target is not None:
+                painter.fillRect(target[2], self.listing.indicator_color)
         painter.end()
         self._pulse_region = region
         if not region.isEmpty() and not self._pulse_timer.isActive():
