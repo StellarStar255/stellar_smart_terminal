@@ -230,7 +230,23 @@ def test_switcher_drag_reorders_or_cancels(windows, drop, tmp_path, monkeypatch)
             QTest.mousePress(menu, Qt.MouseButton.LeftButton, pos=start)
             QTest.mouseMove(menu, end)
             if drop in ('up', 'down'):
-                y = rect.top() if drop == 'up' else rect.bottom()
+                with patch.object(menu, 'update', wraps=menu.update) as repaint:
+                    for dx in (2, 4, 6):
+                        QTest.mouseMove(menu, end + QPoint(dx, 0))
+                    repaint.assert_not_called()
+                    opposite_y = rect.bottom() - 2 if drop == 'up' else rect.top() + 2
+                    QTest.mouseMove(menu, QPoint(end.x(), opposite_y))
+                    repaint.assert_called_once()
+                    region, = repaint.call_args.args
+                    assert region.contains(QPoint(end.x(), rect.top()))
+                    assert region.contains(QPoint(end.x(), rect.bottom()))
+                    assert not region.contains(rect.center())
+                    # Either side of the boundary between rows is the same drop.
+                    adjacent_y = rect.bottom() + 2 if drop == 'up' else rect.top() - 2
+                    QTest.mouseMove(menu, QPoint(end.x(), adjacent_y))
+                    repaint.assert_called_once()
+                QTest.mouseMove(menu, end)
+                y = rect.top() if drop == 'up' else rect.bottom() + 1
                 pixmap = menu.grab()
                 scale = pixmap.devicePixelRatio()
                 assert pixmap.toImage().pixelColor(int(end.x() * scale), int(y * scale)) == nav.window_list.indicator_color

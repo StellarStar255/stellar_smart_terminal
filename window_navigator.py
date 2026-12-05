@@ -574,7 +574,7 @@ class _WindowSwitchMenu(QMenu):
             self._press_pos = event.position().toPoint()
             action = self.actionAt(self._press_pos)
             self._pressed_window = action.data() if action else None
-            self._drag_pos = None
+            self._set_drag_pos(None)
         super().mousePressEvent(event)
 
     def _is_drag(self, pos):
@@ -587,14 +587,24 @@ class _WindowSwitchMenu(QMenu):
             return None
         rect = self.actionGeometry(action)
         after = pos.y() > rect.center().y()
-        y = rect.bottom() if after else rect.top()
+        y = rect.bottom() + 1 if after else rect.top()
         return action.data(), after, QRect(rect.left() + 4, y - 1, rect.width() - 8, 2)
+
+    def _insertion_line(self, pos):
+        target = self._drop_target(pos) if pos is not None else None
+        return target[2] if target is not None else QRect()
+
+    def _set_drag_pos(self, pos):
+        previous = self._insertion_line(self._drag_pos)
+        self._drag_pos = pos
+        current = self._insertion_line(pos)
+        if current != previous:
+            self.update(QRegion(previous) | QRegion(current))
 
     def mouseMoveEvent(self, event):
         pos = event.position().toPoint()
         if self._pressed_window is not None and self._is_drag(pos):
-            self._drag_pos = pos
-            self.update()
+            self._set_drag_pos(pos)
             event.accept()
             return
         if self._pointer_timer.isActive() and self._close_if_outside(event.globalPosition().toPoint()):
@@ -623,8 +633,7 @@ class _WindowSwitchMenu(QMenu):
         elif target is not None:
             wid, after, _ = target
             self._move_window(source, wid, after)
-        self._drag_pos = None
-        self.update()
+        self._set_drag_pos(None)
         if not self.rect().contains(pos):
             self.close()
         event.accept()
@@ -694,9 +703,7 @@ class _WindowSwitchMenu(QMenu):
             if output or item.data(NAV_ATTENTION_ROLE):
                 _paint_window_marker(painter, center, item, self.listing)
         if self._drag_pos is not None:
-            target = self._drop_target(self._drag_pos)
-            if target is not None:
-                painter.fillRect(target[2], self.listing.indicator_color)
+            painter.fillRect(self._insertion_line(self._drag_pos), self.listing.indicator_color)
         painter.end()
         self._pulse_region = region
         if not region.isEmpty() and not self._pulse_timer.isActive():
