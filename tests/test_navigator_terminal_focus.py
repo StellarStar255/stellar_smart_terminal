@@ -8,7 +8,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer
-from PyQt6.QtGui import QColor, QCursor, QKeySequence
+from PyQt6.QtGui import QCursor, QKeySequence
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 from main_window import MainWindow
@@ -365,12 +365,17 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
         unchecked = menu.grab(rect).toImage()
         option.setChecked(True)
         assert checked != unchecked
-        text_color = QColor(nav._theme['text_dim'])
-        # Small antialiased glyphs need not contain an opaque foreground pixel.
-        samples = (checked.pixelColor(x, y) for x in range(checked.width() // 3, checked.width())
-                   for y in range(checked.height()))
-        assert any(max(abs(a - b) for a, b in zip(color.getRgb(), text_color.getRgb())) <= 20
-                   for color in samples)
+        # Compare the rendered label against explicit reference colors. Text can
+        # occupy just the left edge of a wide menu, and font rasterization varies.
+        style = menu.styleSheet()
+        menu.setActiveAction(None)
+        def render_footer(color):
+            menu.setStyleSheet(style + f"QMenu::item:non-exclusive {{ color: {color}; }}")
+            return menu.grab(menu.actionGeometry(option)).toImage()
+        normal = menu.grab(menu.actionGeometry(option)).toImage()
+        assert render_footer(nav._theme['text_dim']) == normal
+        assert render_footer('transparent') != normal
+        menu.setStyleSheet(style)
         place_cursor(menu.mapToGlobal(menu.actionGeometry(option).center()))
         QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(option).center())
         assert nav._folded_menu is None
