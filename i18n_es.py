@@ -583,6 +583,7 @@ TRANSLATIONS = {
     "explorer.double_click_enter": "Entrar en una carpeta con doble clic (por defecto se expande)",
     "window.show_window_list": "Mostrar lista de ventanas",
     "window.hide_window_list": "Ocultar lista de ventanas",
+    "window.switch_on_hover": "Abrir el menú de ventanas al pasar el cursor",
     "window.switch_window": "Cambiar de ventana…",
     "window.show_list_short": "Mostrar",
     "window.hide_list_short": "Ocultar",

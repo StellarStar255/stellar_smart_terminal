@@ -8,9 +8,9 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer
-from PyQt6.QtGui import QKeySequence
+from PyQt6.QtGui import QColor, QCursor, QKeySequence
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMenu
+from PyQt6.QtWidgets import QApplication
 from main_window import MainWindow
 from window_navigator import WindowNavigatorPanel
 
@@ -156,35 +156,30 @@ def test_folded_header_switches_windows_without_expanding(windows, theme):
 
     host_row = next(i for i in range(listing.count()) if nav._resolve_window(listing.item(i)) is host)
     hover_samples = []
-    open_menu = QMenu.exec
 
-    def choose_target(menu, pos):
-        action = menu.actions()[target_row]
-        def click_row():
-            for row, previous in ((host_row, target_row), (target_row, host_row)):
-                hovered = menu.actions()[row]
-                point = menu.actionGeometry(hovered).center()
-                # Move across the row as a pointer would, including Qt's
-                # initial movement threshold when a menu has just opened.
-                for dx in range(-12, 1, 2):
-                    QTest.mouseMove(menu.windowHandle(), point + QPoint(dx, 0))
-                app.processEvents()
-                pixmap = menu.grab()
-                image = pixmap.toImage()
-                colors = []
-                for index in (row, previous):
-                    rect = menu.actionGeometry(menu.actions()[index])
-                    # Sample the row background inside the trailing padding.
-                    colors.append(image.pixelColor(round((rect.right() - 6) * pixmap.devicePixelRatio()),
-                                                   round(rect.center().y() * pixmap.devicePixelRatio())).name())
-                hover_samples.append((menu.activeAction() is hovered, *colors))
-            QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
-            menu.close()
-        QTimer.singleShot(60, click_row)
-        return open_menu(menu, pos)
-
-    with patch.object(QMenu, 'exec', choose_target):
-        nav.window_menu_button.click()
+    nav.window_menu_button.click()
+    menu = nav._folded_menu
+    QTest.qWait(60)
+    action = menu.actions()[target_row]
+    for row, previous in ((host_row, target_row), (target_row, host_row)):
+        hovered = menu.actions()[row]
+        point = menu.actionGeometry(hovered).center()
+        # Move across the row as a pointer would, including Qt's
+        # initial movement threshold when a menu has just opened.
+        for dx in range(-12, 1, 2):
+            QTest.mouseMove(menu.windowHandle(), point + QPoint(dx, 0))
+        app.processEvents()
+        pixmap = menu.grab()
+        image = pixmap.toImage()
+        colors = []
+        for index in (row, previous):
+            rect = menu.actionGeometry(menu.actions()[index])
+            # Sample the row background inside the trailing padding.
+            colors.append(image.pixelColor(round((rect.right() - 6) * pixmap.devicePixelRatio()),
+                                           round(rect.center().y() * pixmap.devicePixelRatio())).name())
+        hover_samples.append((menu.activeAction() is hovered, *colors))
+    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
+    menu.close()
     app.processEvents()
     assert len(hover_samples) == 2
     for active, hovered, previous in hover_samples:
@@ -192,6 +187,97 @@ def test_folded_header_switches_windows_without_expanding(windows, theme):
         assert previous != hovered
     assert not nav.navigator_body.isVisible()
     assert_keyboard_reaches(target.terminal)
+
+
+def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypatch):
+    import app_config
+    from i18n import t
+
+    app, (host, peer) = windows
+    monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))
+    if QApplication.platformName() == 'offscreen':
+        monkeypatch.setattr(QApplication, 'applicationState', lambda: Qt.ApplicationState.ApplicationActive)
+    MainWindow._set_navigator_dock_mode('embed')
+    MainWindow._set_embed_enabled_all(True)
+    if not host.explorer_panel_visible:
+        host._toggle_explorer_panel()
+    host.raise_()
+    host.activateWindow()
+    QApplication.setActiveWindow(host)
+    if QApplication.platformName() == 'cocoa':
+        from AppKit import NSApplication
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+    QTest.qWait(350)
+    nav = host.nav_panel
+    nav.set_folded(True)
+    button = nav.window_menu_button
+    original = QCursor.pos()
+
+    def move(widget):
+        pos = widget.rect().center()
+        QCursor.setPos(widget.mapToGlobal(pos))
+        QTest.mouseMove(widget, pos)
+        app.processEvents()
+
+    try:
+        move(host.terminal)
+        move(button)
+        move(host.terminal)
+        QTest.qWait(220)
+        assert nav._folded_menu is None
+        move(button)
+        QTest.qWait(220)
+        menu = nav._folded_menu
+        assert menu is not None and menu.isVisible()
+        option = menu.actions()[-1]
+        assert option.text() == t('window.switch_on_hover')
+        assert option.isCheckable() and option.isChecked()
+        rect = menu.actionGeometry(option)
+        checked = menu.grab(rect).toImage()
+        option.setChecked(False)
+        unchecked = menu.grab(rect).toImage()
+        option.setChecked(True)
+        assert checked != unchecked
+        text_color = QColor(nav._theme['text'])
+        assert any(checked.pixelColor(x, y) == text_color
+                   for x in range(checked.width() // 3, checked.width()) for y in range(checked.height()))
+        QCursor.setPos(menu.mapToGlobal(menu.actionGeometry(option).center()))
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(option).center())
+        assert nav._folded_menu is None
+        assert app_config.read_config()['navigator_switch_on_hover'] is False
+        assert not peer.nav_panel._switch_on_hover
+        rebuilt = WindowNavigatorPanel(embedded=True)
+        try:
+            assert not rebuilt._switch_on_hover
+        finally:
+            rebuilt.deleteLater()
+        move(host.terminal)
+        move(button)
+        QTest.qWait(220)
+        assert nav._folded_menu is None
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        menu = nav._folded_menu
+        assert menu.isVisible() and not menu.hover_action.isChecked()
+        QCursor.setPos(menu.mapToGlobal(menu.actionGeometry(menu.hover_action).center()))
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.hover_action).center())
+        assert peer.nav_panel._switch_on_hover
+        move(host.terminal)
+        move(button)
+        QTest.qWait(220)
+        menu = nav._folded_menu
+        assert menu is not None
+        QTest.keyClick(menu, Qt.Key.Key_Escape)
+        QTest.qWait(220)
+        assert nav._folded_menu is None
+        move(host.terminal)
+        QTest.qWait(30)
+        move(button)
+        QTest.qWait(220)
+        assert nav._folded_menu is not None
+    finally:
+        if nav._folded_menu:
+            nav._folded_menu.close()
+        QCursor.setPos(original)
 
 
 def test_open_switcher_tracks_screen_changes_and_window_closure(windows, monkeypatch):
@@ -212,11 +298,11 @@ def test_open_switcher_tracks_screen_changes_and_window_closure(windows, monkeyp
     extra.show()
     app.processEvents()
 
-    def inspect(menu, pos):
-        menu.popup(pos)
+    def inspect(menu):
         app.processEvents()
         def listed():
-            return [a.data() for a in menu.actions()]
+            assert menu.actions()[-1] is menu.hover_action and menu.actions()[-2].isSeparator()
+            return [a.data() for a in menu.actions() if a.data() is not None]
         try:
             assert id(extra) in listed() and id(peer) not in listed()
             with patch('main_window.play_notify_sound'):
@@ -252,8 +338,8 @@ def test_open_switcher_tracks_screen_changes_and_window_closure(windows, monkeyp
         finally:
             menu.close()
     try:
-        with patch.object(QMenu, 'exec', inspect):
-            nav._show_folded_windows()
+        nav._show_folded_windows()
+        inspect(nav._folded_menu)
     finally:
         from PyQt6 import sip
         if not sip.isdeleted(extra):
@@ -271,8 +357,7 @@ def test_folded_menu_uses_live_window_colors_and_markers(windows, theme):
     nav._force_refresh()
     nav.select_window(host)
 
-    def inspect_menu(menu, pos):
-        menu.popup(pos)
+    def inspect_menu(menu):
         app.processEvents()
         actions = {a.data(): a for a in menu.actions()}
         rect = menu.actionGeometry(actions[id(target)])
@@ -311,8 +396,8 @@ def test_folded_menu_uses_live_window_colors_and_markers(windows, theme):
             menu.close()
         assert not menu._pulse_timer.isActive()
 
-    with patch.object(QMenu, 'exec', inspect_menu):
-        nav._show_folded_windows()
+    nav._show_folded_windows()
+    inspect_menu(nav._folded_menu)
 
 
 def test_rapid_switch_ignores_outdated_focus_callback(windows):

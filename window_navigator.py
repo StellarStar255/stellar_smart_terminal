@@ -406,9 +406,46 @@ class _WindowSwitchButton(QToolButton):
         super().__init__(panel)
         self.panel = panel
         self._marker = None
+        self._hover_blocked = False
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(150)
+        self._hover_timer.timeout.connect(self._open_on_hover)
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(80)
         self._pulse_timer.timeout.connect(self._update_dot)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        if self.panel._switch_on_hover and not self._hover_blocked:
+            self._hover_timer.start()
+
+    def leaveEvent(self, event):
+        self._hover_timer.stop()
+        if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            self._clear_hover_block()
+        super().leaveEvent(event)
+
+    def _menu_closed(self):
+        self._hover_timer.stop()
+        if self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            # A menu grabs the mouse. Qt can omit the button's leave event on
+            # dismissal, or send it a synthetic enter while the pointer is still.
+            self._hover_blocked = True
+            QApplication.instance().installEventFilter(self)
+
+    def _clear_hover_block(self):
+        if self._hover_blocked:
+            self._hover_blocked = False
+            QApplication.instance().removeEventFilter(self)
+
+    def _open_on_hover(self):
+        if (self.panel._switch_on_hover and not self._hover_blocked and self.isVisible()
+                and self.rect().contains(self.mapFromGlobal(QCursor.pos()))
+                and not QApplication.mouseButtons() and QApplication.activePopupWidget() is None
+                and QApplication.activeModalWidget() is None
+                and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
+            self.panel._show_folded_windows()
 
     def _dot_rect(self):
         return QRect(self.width() - 14, (self.height() - 11) // 2, 11, 11)
@@ -444,12 +481,20 @@ class _WindowSwitchButton(QToolButton):
 
     def hideEvent(self, event):
         self.window().removeEventFilter(self)
+        self._hover_timer.stop()
+        if self.panel._folded_menu is not None:
+            self.panel._folded_menu.close()
+        self._clear_hover_block()
         self._pulse_timer.stop()
         self._marker = None
         super().hideEvent(event)
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Type.WindowStateChange:
+        kind = event.type()
+        if self._hover_blocked and kind in (QEvent.Type.MouseMove, QEvent.Type.Enter):
+            if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+                self._clear_hover_block()
+        if kind == QEvent.Type.WindowStateChange and obj is self.window():
             self.sync_marker()
         return super().eventFilter(obj, event)
 
@@ -471,6 +516,7 @@ class _WindowSwitchMenu(QMenu):
         self.setStyleSheet(menu_qss(panel._theme) + f"""
             QMenu::item, QMenu::item:selected {{ color: transparent; }}
             QMenu::item:selected {{ background-color: {panel._theme["bg_hover"]}; }}
+            QMenu::item:non-exclusive, QMenu::item:non-exclusive:selected {{ color: {panel._theme["text"]}; }}
         """)
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(self.listing._pulse_timer.interval())
@@ -478,12 +524,17 @@ class _WindowSwitchMenu(QMenu):
         self._pulse_timer.timeout.connect(self._paint_next_pulse)
         self.aboutToHide.connect(self._pulse_timer.stop)
         self.listing.model().dataChanged.connect(self._refresh_rows)
+        self.addSeparator()
+        self.hover_action = self.addAction(t("window.switch_on_hover"))
+        self.hover_action.setCheckable(True)
+        self.hover_action.setChecked(panel._switch_on_hover)
+        self.hover_action.triggered.connect(panel._set_switch_on_hover)
         panel.window_list_rebuilt.connect(self._sync_actions)
         self._sync_actions()
 
     def _sync_actions(self):
         active = self.activeAction()
-        previous = {action.data(): action for action in self.actions()}
+        previous = {a.data(): a for a in self.actions() if a.data() is not None}
         ordered = []
         for row in range(self.listing.count()):
             item = self.listing.item(row)
@@ -506,7 +557,7 @@ class _WindowSwitchMenu(QMenu):
                 self.addAction(action)
             elif action is not current[index]:
                 self.insertAction(current[index], action)
-        if active in ordered and self.activeAction() is not active:
+        if active is not None and active in self.actions() and self.activeAction() is not active:
             self.setActiveAction(active)
         self.update()
 
@@ -1186,6 +1237,8 @@ class WindowNavigatorPanel(QWidget):
         self._edge_tab = None
         self._resize_border = None
         self._embedded = embedded
+        self._folded_menu = None
+        self._switch_on_hover = True
         import weakref as _weakref_pin
         self._pinned_ref = _weakref_pin.ref(pin_to) if pin_to is not None else None
         if embedded:
@@ -1389,22 +1442,42 @@ class WindowNavigatorPanel(QWidget):
         self.drag_hint_label.setVisible(False)
         layout.addWidget(self.drag_hint_label)
         if self._embedded:
-            folded = bool(app_config.read_config().get('navigator_folded', False))
+            config = app_config.read_config()
+            self._switch_on_hover = config.get('navigator_switch_on_hover', True) is True
+            folded = bool(config.get('navigator_folded', False))
             self.set_folded(folded)
             self.fold_button.toggled.connect(self._toggle_fold)
 
+    def _set_switch_on_hover(self, enabled):
+        app_config.update_config({'navigator_switch_on_hover': enabled})
+        for nav in {self, *main_window.MainWindow._iter_navigators()}:
+            nav._switch_on_hover = enabled
+            if nav._folded_menu is not None:
+                nav._folded_menu.hover_action.setChecked(enabled)
+
     def _show_folded_windows(self):
-        menu = _WindowSwitchMenu(self)
+        if self._folded_menu is not None:
+            return
+        button = self.window_menu_button
+        button._hover_timer.stop()
+        button._clear_hover_block()
+        menu = self._folded_menu = _WindowSwitchMenu(self)
+        menu.setNoReplayFor(button)
+
+        def closed():
+            self._folded_menu = None
+            button._menu_closed()
+            menu.deleteLater()
+
+        menu.aboutToHide.connect(closed)
+
         def switch(action):
             ref = self._window_refs.get(action.data())
             window = ref() if ref is not None else None
             if window is not None and not sip.isdeleted(window):
                 self._switch_to_window(window)
         menu.triggered.connect(switch)
-        button = self.window_menu_button
-        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
-        if not sip.isdeleted(menu):
-            menu.deleteLater()
+        menu.popup(button.mapToGlobal(QPoint(0, button.height())))
 
     def _display_fold(self, folded):
         self.navigator_body.setVisible(not folded)

@@ -596,6 +596,7 @@ TRANSLATIONS = {
     "explorer.double_click_enter": {"zh": "双击文件夹进入该目录（默认为展开）", "en": "Double-click a folder to enter it (default: expand)", "fr": "Double-cliquer sur un dossier pour y entrer (par défaut : développer)"},
     "window.show_window_list": {"zh": "展开窗口列表", "en": "Show window list", "fr": "Afficher la liste des fenêtres"},
     "window.hide_window_list": {"zh": "收起窗口列表", "en": "Hide window list", "fr": "Masquer la liste des fenêtres"},
+    "window.switch_on_hover": {"zh": "悬停打开切换菜单", "en": "Open switch menu on hover", "fr": "Ouvrir le menu de bascule au survol"},
     "window.switch_window": {"zh": "切换窗口…", "en": "Switch window…", "fr": "Changer de fenêtre…"},
     "window.show_list_short": {"zh": "展开列表", "en": "Show list", "fr": "Afficher"},
     "window.hide_list_short": {"zh": "收起列表", "en": "Hide list", "fr": "Masquer"},
