@@ -159,6 +159,65 @@ def test_real_output_pulses_then_settles_and_green_takes_priority(panels, tmp_pa
     assert not listing._pulse_timer.isActive()
 
 
+def test_folded_switcher_summarizes_other_windows_only(panels):
+    source, host, _, nav = panels
+    third = MainWindow()
+    third.show()
+    button = nav.window_menu_button
+
+    def pixel():
+        image = button.grab().toImage()
+        center = button._dot_rect().center()
+        scale = image.devicePixelRatio()
+        return image.pixelColor(int(center.x() * scale), int(center.y() * scale))
+
+    try:
+        nav._force_refresh()
+        nav.select_window(host)
+        nav.set_folded(True)
+        _APP.processEvents()
+        idle = pixel()
+        host.terminal._process_output_text('local activity')
+        with patch('main_window.play_notify_sound'):
+            host._request_nav_attention(host.terminal)
+        assert pixel() == idle
+        assert not button._pulse_timer.isActive()
+
+        nav.search_input.setText('no matching windows')
+        source.terminal._process_output_text('background activity')
+        assert button._pulse_timer.isActive()
+        assert not nav.window_list._pulse_timer.isActive()
+        # Sample fixed times so the check doesn't depend on the machine's paint rate.
+        with patch('window_navigator._output_pulse_alpha', return_value=0.45):
+            dim = pixel()
+        with patch('window_navigator._output_pulse_alpha', return_value=1.0):
+            assert pixel() == nav.window_list.output_color
+            assert pixel() != dim
+
+        with patch('main_window.play_notify_sound'):
+            third._request_nav_attention(third.terminal)
+        assert pixel() == QColor('#2ecc71')
+        assert not button._pulse_timer.isActive()
+        third._clear_nav_attention()
+        assert button._pulse_timer.isActive()
+        nav.set_folded(False)
+        assert not button._pulse_timer.isActive()
+        nav.set_folded(True)
+        assert button._pulse_timer.isActive()
+        host.showMinimized()
+        wait_for(lambda: not button._pulse_timer.isActive())
+        host.showNormal()
+        wait_for(button._pulse_timer.isActive)
+        source.terminal.stop_process()
+        assert pixel() == idle
+        assert not button._pulse_timer.isActive()
+    finally:
+        third._force_closing = True
+        third.close()
+        third.deleteLater()
+        _APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 def test_attention_changes_preserve_rows_scroll_and_other_window_pulse(panels):
     first, second, nav, embedded = panels
     listing = nav.window_list

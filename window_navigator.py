@@ -376,17 +376,84 @@ class NoHighlightDelegate(QStyledItemDelegate):
 
 
 def _paint_window_marker(painter, center, item, listing):
+    _paint_status_dot(painter, center, listing, item.data(NAV_ATTENTION_ROLE),
+                      item.data(_NAV_PULSE_ROLE))
+
+
+def _paint_status_dot(painter, center, listing, attention, seed):
     color = QColor('#2ecc71')
-    if not item.data(NAV_ATTENTION_ROLE):
+    if not attention:
         color = QColor(listing.output_color)
-        color.setAlphaF(_output_pulse_alpha(item.data(_NAV_PULSE_ROLE),
-                                            time.monotonic() - _PULSE_EPOCH))
+        color.setAlphaF(_output_pulse_alpha(seed, time.monotonic() - _PULSE_EPOCH))
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(color)
     painter.drawEllipse(center, 4, 4)
     painter.restore()
+
+
+class _WindowSwitchButton(QToolButton):
+    """Summarize the other windows in this embedded switcher while it is visible."""
+
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.panel = panel
+        self._marker = None
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(80)
+        self._pulse_timer.timeout.connect(self._update_dot)
+
+    def _dot_rect(self):
+        return QRect(self.width() - 14, (self.height() - 11) // 2, 11, 11)
+
+    def _update_dot(self):
+        self.update(self._dot_rect())
+
+    def sync_marker(self):
+        marker = None
+        if self.isVisible() and not self.window().isMinimized():
+            listing = self.panel.window_list
+            for row in range(listing.count()):
+                item = listing.item(row)
+                if item.data(Qt.ItemDataRole.UserRole) == listing.viewed_window_id:
+                    continue
+                if item.data(NAV_ATTENTION_ROLE):
+                    marker = (True, None)
+                    break
+                if marker is None and item.data(NAV_OUTPUT_ROLE):
+                    marker = (False, item.data(_NAV_PULSE_ROLE))
+        if marker != self._marker:
+            self._marker = marker
+            self._update_dot()
+        if marker is None or marker[0]:
+            self._pulse_timer.stop()
+        elif not self._pulse_timer.isActive():
+            self._pulse_timer.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.window().installEventFilter(self)
+        self.sync_marker()
+
+    def hideEvent(self, event):
+        self.window().removeEventFilter(self)
+        self._pulse_timer.stop()
+        self._marker = None
+        super().hideEvent(event)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.sync_marker()
+        return super().eventFilter(obj, event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._marker is not None:
+            attention, seed = self._marker
+            painter = QPainter(self)
+            _paint_status_dot(painter, self._dot_rect().center(), self.panel.window_list,
+                              attention, seed)
 
 
 class _WindowSwitchMenu(QMenu):
@@ -1079,6 +1146,9 @@ class WindowNavigatorPanel(QWidget):
         # embedded=False：原来的浮动置顶小窗口。
         # pin_to：高亮钉死在指定窗口上（内嵌面板传宿主窗口）——列表高亮永远标识
         # 「本面板属于哪个窗口」，不跟随全局活动窗口；浮动面板不传，保持跟随。
+        # Creating the Cocoa window handle can deliver move/resize events immediately.
+        self._edge_tab = None
+        self._resize_border = None
         self._embedded = embedded
         import weakref as _weakref_pin
         self._pinned_ref = _weakref_pin.ref(pin_to) if pin_to is not None else None
@@ -1168,7 +1238,7 @@ class WindowNavigatorPanel(QWidget):
             self.fold_button.setMinimumWidth(1)
             title_row.addWidget(self.fold_button)
             title_row.addStretch()
-            self.window_menu_button = QToolButton()
+            self.window_menu_button = _WindowSwitchButton(self)
             self.window_menu_button.setObjectName("navigatorSwitcher")
             self.window_menu_button.setMinimumWidth(1)
             self.window_menu_button.clicked.connect(self._show_folded_windows)
@@ -1987,6 +2057,7 @@ class WindowNavigatorPanel(QWidget):
             }}
             QToolButton#navigatorDisclosure {{ font-weight: bold; }}
             QToolButton#navigatorSwitcher {{
+                padding-right: 16px;
                 background: {th['bg_medium']};
                 border-color: {th['border']};
             }}
@@ -2200,6 +2271,8 @@ class WindowNavigatorPanel(QWidget):
                 self._update_item_colors(current_item)
 
         self._filter_window_list(self.search_input.text())
+        if self._embedded:
+            self.window_menu_button.sync_marker()
 
     def _update_status_row(self):
         window = self.sender()
@@ -2210,6 +2283,8 @@ class WindowNavigatorPanel(QWidget):
                 item.setData(NAV_OUTPUT_ROLE, window.has_nav_output)
                 item.setData(NAV_ATTENTION_ROLE, window._nav_attention)
                 self.window_list.sync_pulse()
+                if self._embedded:
+                    self.window_menu_button.sync_marker()
                 break
 
     # 淡化背景色缓存（类级别缓存）
@@ -2712,6 +2787,8 @@ class WindowNavigatorPanel(QWidget):
         if self.window_list.viewed_window_id != target_id:
             self.window_list.viewed_window_id = target_id
             self.window_list.sync_pulse()
+            if self._embedded:
+                self.window_menu_button.sync_marker()
             self.window_list.viewport().update()
         for i in range(self.window_list.count()):
             item = self.window_list.item(i)
