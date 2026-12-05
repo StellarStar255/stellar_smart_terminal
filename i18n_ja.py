@@ -381,6 +381,7 @@ TRANSLATIONS = {
 
     "dirhistory.title": "クイック起動のパスを管理",
     "dirhistory.hint": "クイック起動用のディレクトリを追加、削除、並べ替えできます。",
+    "dirhistory.search": "フォルダ名またはフルパスで検索…",
     "dirhistory.list_label": "ディレクトリ一覧：",
     "dirhistory.add": "追加…",
     "dirhistory.delete": "削除",

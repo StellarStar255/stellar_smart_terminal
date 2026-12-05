@@ -381,6 +381,7 @@ TRANSLATIONS = {
 
     "dirhistory.title": "Gestionar rutas de inicio rápido",
     "dirhistory.hint": "Añada, quite o reordene los directorios de inicio rápido.",
+    "dirhistory.search": "Buscar por nombre de carpeta o ruta completa…",
     "dirhistory.list_label": "Lista de directorios:",
     "dirhistory.add": "Añadir…",
     "dirhistory.delete": "Eliminar",

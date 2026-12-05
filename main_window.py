@@ -2001,8 +2001,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         focus = QApplication.focusWidget()
                         window = QApplication.activeWindow()
                         if (isinstance(focus, TerminalWidget) and isinstance(window, cls)
-                                and focus.window() is window and QApplication.activePopupWidget() is None
-                                and window.tab_widget.count() > 1):
+                                and focus.window() is window and QApplication.activePopupWidget() is None):
+                            # 单标签时 _next_tab 会直接返回，按键仍需吞掉，避免写入终端。
                             if not event.isARepeat():
                                 window._next_tab()
                             return None

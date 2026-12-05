@@ -1670,12 +1670,19 @@ class DirectoryHistoryDialog(QDialog):
 
         # 左侧：目录列表
         left_layout = QVBoxLayout()
-        left_layout.addWidget(QLabel(t("dirhistory.list_label")))
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText(t("dirhistory.search"))
+        self.search_input.setClearButtonEnabled(True)
+        left_layout.addWidget(self.search_input)
 
         self.dir_list = QListWidget()
         self.dir_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
         self.dir_list.currentRowChanged.connect(self._on_selection_changed)
         left_layout.addWidget(self.dir_list)
+        self.search_input.textChanged.connect(self._filter_directories)
+        self.no_results = QLabel(t("editor.search_no_results"))
+        self.no_results.hide()
+        left_layout.addWidget(self.no_results)
 
         content_layout.addLayout(left_layout, 3)
 
@@ -1694,11 +1701,11 @@ class DirectoryHistoryDialog(QDialog):
         right_layout.addSpacing(20)
 
         self.up_btn = QPushButton(t("dirhistory.move_up"))
-        self.up_btn.clicked.connect(self._move_up)
+        self.up_btn.clicked.connect(lambda: self._move_selected(-1))
         right_layout.addWidget(self.up_btn)
 
         self.down_btn = QPushButton(t("dirhistory.move_down"))
-        self.down_btn.clicked.connect(self._move_down)
+        self.down_btn.clicked.connect(lambda: self._move_selected(1))
         right_layout.addWidget(self.down_btn)
 
         right_layout.addStretch()
@@ -1730,7 +1737,7 @@ class DirectoryHistoryDialog(QDialog):
             QLabel {{
                 color: {c['text_dim']};
             }}
-            QListWidget {{
+            QLineEdit, QListWidget {{
                 background-color: {c['bg_medium']};
                 border: 1px solid {c['border']};
                 border-radius: 4px;
@@ -1787,17 +1794,42 @@ class DirectoryHistoryDialog(QDialog):
         item.setToolTip(dir_path)
         item.setData(Qt.ItemDataRole.UserRole, dir_path)
 
+    def _visible_neighbor(self, row, step):
+        row += step
+        while 0 <= row < self.dir_list.count():
+            if not self.dir_list.isRowHidden(row):
+                return row
+            row += step
+        return -1
+
+    def _filter_directories(self):
+        words = self.search_input.text().casefold().split()
+        for row, path in enumerate(self.directories):
+            text = path.casefold()
+            self.dir_list.setRowHidden(row, not all(word in text for word in words))
+        first = self._visible_neighbor(-1, 1)
+        current = self.dir_list.currentRow()
+        if current < 0 or self.dir_list.isRowHidden(current):
+            self.dir_list.setCurrentRow(first)
+        self.no_results.setVisible(bool(words) and first < 0)
+        self._update_buttons()
+
+    def keyPressEvent(self, event):
+        if self.search_input.hasFocus() and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.dir_list.setFocus()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def _on_selection_changed(self, row):
         self._update_buttons()
 
     def _update_buttons(self):
         row = self.dir_list.currentRow()
-        count = len(self.directories)
-        has_selection = row >= 0
-
-        self.delete_btn.setEnabled(has_selection)
-        self.up_btn.setEnabled(has_selection and row > 0)
-        self.down_btn.setEnabled(has_selection and row < count - 1)
+        selected = row >= 0 and not self.dir_list.isRowHidden(row)
+        self.delete_btn.setEnabled(selected)
+        self.up_btn.setEnabled(selected and self._visible_neighbor(row, -1) >= 0)
+        self.down_btn.setEnabled(selected and self._visible_neighbor(row, 1) >= 0)
 
     def _add_directory(self):
         dir_path = QFileDialog.getExistingDirectory(
@@ -1809,17 +1841,15 @@ class DirectoryHistoryDialog(QDialog):
             # 检查是否已存在
             if dir_path in self.directories:
                 QMessageBox.information(self, t("dirhistory.already_exists_title"), t("dirhistory.already_exists"))
-                # 选中已存在的项
-                for i, d in enumerate(self.directories):
-                    if d == dir_path:
-                        self.dir_list.setCurrentRow(i)
-                        break
-                return
-
-            # 添加到列表开头（就地插入，不重建）
-            self.directories.insert(0, dir_path)
-            self.dir_list.insertItem(0, self._make_dir_item(dir_path))
-            self.dir_list.setCurrentRow(0)
+                row = self.directories.index(dir_path)
+            else:
+                self.directories.insert(0, dir_path)
+                self.dir_list.insertItem(0, self._make_dir_item(dir_path))
+                row = 0
+                self._filter_directories()
+            if self.dir_list.isRowHidden(row):
+                self.search_input.clear()
+            self.dir_list.setCurrentRow(row)
 
     def _delete_directory(self):
         row = self.dir_list.currentRow()
@@ -1833,31 +1863,23 @@ class DirectoryHistoryDialog(QDialog):
             if reply == QMessageBox.StandardButton.Yes:
                 self.directories.pop(row)
                 self.dir_list.takeItem(row)
-                # 选中下一项或上一项
-                if self.directories:
-                    new_row = min(row, len(self.directories) - 1)
-                    self.dir_list.setCurrentRow(new_row)
-                self._update_buttons()
+                neighbor = self._visible_neighbor(row - 1, 1)
+                if neighbor < 0:
+                    neighbor = self._visible_neighbor(row, -1)
+                self.dir_list.setCurrentRow(neighbor)
+                self._filter_directories()
 
-    def _move_up(self):
+    def _move_selected(self, step):
         row = self.dir_list.currentRow()
-        if row > 0:
-            # 交换位置（就地同步两行显示，不重建列表）
-            self.directories[row], self.directories[row - 1] = \
-                self.directories[row - 1], self.directories[row]
+        if row < 0:
+            return
+        target = self._visible_neighbor(row, step)
+        if target >= 0:
+            paths = self.directories
+            paths[row], paths[target] = paths[target], paths[row]
             self._sync_row(row)
-            self._sync_row(row - 1)
-            self.dir_list.setCurrentRow(row - 1)
-
-    def _move_down(self):
-        row = self.dir_list.currentRow()
-        if row < len(self.directories) - 1:
-            # 交换位置（就地同步两行显示，不重建列表）
-            self.directories[row], self.directories[row + 1] = \
-                self.directories[row + 1], self.directories[row]
-            self._sync_row(row)
-            self._sync_row(row + 1)
-            self.dir_list.setCurrentRow(row + 1)
+            self._sync_row(target)
+            self.dir_list.setCurrentRow(target)
 
     def get_directories(self):
         return self.directories

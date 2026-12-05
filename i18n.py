@@ -396,6 +396,7 @@ TRANSLATIONS = {
     # ===== 快速启动路径管理 =====
     "dirhistory.title": {"zh": "管理快速启动路径", "en": "Manage Quick Launch Paths", "fr": "Gérer les chemins de lancement rapide"},
     "dirhistory.hint": {"zh": "管理快速启动的目录列表，可以添加、删除或调整顺序：", "en": "Manage quick launch directories. Add, remove, or reorder:", "fr": "Gérez les dossiers de lancement rapide : ajouter, supprimer ou réordonner."},
+    "dirhistory.search": {"zh": "搜索目录名或完整路径…", "en": "Search by folder name or full path…", "fr": "Rechercher par nom de dossier ou chemin complet…"},
     "dirhistory.list_label": {"zh": "目录列表:", "en": "Directory List:", "fr": "Liste des dossiers :"},
     "dirhistory.add": {"zh": "添加...", "en": "Add...", "fr": "Ajouter…"},
     "dirhistory.delete": {"zh": "删除", "en": "Delete", "fr": "Supprimer"},

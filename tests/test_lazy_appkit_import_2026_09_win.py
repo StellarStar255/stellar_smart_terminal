@@ -90,6 +90,63 @@ class TestShowSmoke(unittest.TestCase):
         finally:
             dispose_windows(self.app, [w])
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS key events")
+    def test_option_grave_consumed_with_one_or_more_terminal_tabs(self):
+        if self.app.platformName() != "cocoa":
+            self.skipTest("requires the Cocoa platform plugin")
+        from AppKit import NSApp, NSEvent, NSEventTypeKeyDown, NSEventModifierFlagOption
+        from PyQt6.QtCore import QEvent, QObject
+        from PyQt6.QtTest import QTest
+        from _qt_quit_reset_2026_09_win import dispose_windows
+
+        class KeyRecorder(QObject):
+            def eventFilter(self, obj, event):
+                if event.type() == QEvent.Type.KeyPress:
+                    received.append(event.text())
+                    return True
+                return False
+
+        received = []
+        recorder = KeyRecorder()
+        w = self.mw.MainWindow()
+        try:
+            w.show()
+            w.raise_()
+            w.activateWindow()
+            w.terminal.setFocus()
+            self.assertTrue(QTest.qWaitForWindowActive(w))
+            w._install_backtick_monitor()
+            w.terminal.installEventFilter(recorder)
+            self.assertIs(self.app.focusWidget(), w.terminal)
+            self.assertEqual(w.tab_widget.count(), 1)
+
+            def press(flags, char, repeat=False):
+                event = NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+                    NSEventTypeKeyDown, (0, 0), flags, time.monotonic(),
+                    NSApp.keyWindow().windowNumber(), None, char, "`", repeat, 50)
+                NSApp.postEvent_atStart_(event, False)
+                self.app.processEvents()
+
+            press(0, "`")
+            self.assertEqual(received, ["`"])
+            received.clear()
+            press(NSEventModifierFlagOption, "·")
+            press(NSEventModifierFlagOption, "·", repeat=True)
+            self.assertEqual(received, [])
+            self.assertEqual(w.tab_widget.currentIndex(), 0)
+
+            w._add_new_tab()
+            w.terminal.installEventFilter(recorder)
+            press(NSEventModifierFlagOption, "·")
+            self.assertEqual(w.tab_widget.currentIndex(), 0)
+            press(NSEventModifierFlagOption, "·", repeat=True)
+            self.assertEqual(w.tab_widget.currentIndex(), 0)
+            press(NSEventModifierFlagOption, "·")
+            self.assertEqual(w.tab_widget.currentIndex(), 1)
+            self.assertEqual(received, [])
+        finally:
+            dispose_windows(self.app, [w])
+
 
 if __name__ == '__main__':
     unittest.main()
