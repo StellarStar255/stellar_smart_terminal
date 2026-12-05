@@ -186,6 +186,37 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(win.working_dir_combo.currentText(), source_cwd)
         self.assertEqual([cwd for cwd, _ in self.started], [str(target)])
 
+    def test_quick_launch_dismisses_on_outside_press_without_consuming_click(self):
+        win = self.win
+        self.app.processEvents()
+        button = win.quick_launch_btn
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        popup = win._ql_popup
+        self.assertTrue(popup.isVisible())
+        QTest.mouseClick(win._ql_search, Qt.MouseButton.LeftButton)
+        QTest.keyClicks(win._ql_search, 'abc')
+        self.assertEqual(win._ql_search.text(), 'abc')
+        self.assertTrue(popup.isVisible())
+
+        # A click in the terminal need not change the active native window.
+        QTest.mouseClick(win.active_terminal, Qt.MouseButton.LeftButton)
+        self.assertFalse(popup.isVisible())
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        self.assertTrue(popup.isVisible())
+        tabs = win.tab_widget.count()
+        with patch('terminal_widget.TerminalWidget.start_process'):
+            QTest.mouseClick(win.new_tab_btn, Qt.MouseButton.LeftButton)
+        self.assertFalse(popup.isVisible())
+        self.assertEqual(win.tab_widget.count(), tabs + 1)
+
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        self.assertFalse(popup.isVisible())
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        self.assertTrue(popup.isVisible())
+        QTest.keyClick(win._ql_search, Qt.Key.Key_Escape)
+        self.assertFalse(popup.isVisible())
+
     def test_quick_launch_popup_retranslates_without_losing_selection(self):
         from i18n import get_language, set_language, t
 

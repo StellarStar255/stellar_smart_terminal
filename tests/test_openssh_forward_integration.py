@@ -423,6 +423,99 @@ def test_binary_download_publishes_only_after_complete(file_sessions, tmp_path, 
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+@pytest.mark.parametrize('change', ['none', 'source', 'destination', 'new-destination'])
+def test_download_menu_waits_for_verified_publication(
+        file_sessions, tmp_path, backend, change, qt_app, monkeypatch):
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QFileDialog, QMenu
+    from i18n import t
+    from remote_explorer_widget import RemoteExplorerPanel
+
+    source = tmp_path / 'chart.bin'
+    source.write_bytes(bytes(range(256)) * 4096)
+    target = tmp_path / 'local chart.bin'
+    if change != 'new-destination':
+        target.write_bytes(b'previous')
+    session = file_sessions[backend]
+    entry = session.stat(str(source))
+    panel = RemoteExplorerPanel()
+    panel._session = session
+    panel._stack.setCurrentWidget(panel._tree_page)
+    item = panel._make_item(entry)
+    panel._tree.addTopLevelItem(item)
+    panel.show()
+    status = panel._download_status
+    release = threading.Event()
+    real_download = session.download_with_progress
+
+    def observed_download(remote, local, progress):
+        def observe(done, total):
+            progress(done, total)
+            if done == total:
+                assert release.wait(10)
+        return real_download(remote, local, observe)
+
+    def choose_download(menu, *_):
+        next(action for action in menu.actions() if action.text() == t('remote.download')).trigger()
+
+    def wait_until(check):
+        deadline = time.monotonic() + 8
+        while not check() and time.monotonic() < deadline:
+            QTest.qWait(10)
+        assert check()
+
+    errors = []
+    monkeypatch.setattr(panel, '_toast_error', errors.append)
+    monkeypatch.setattr(session, 'download_with_progress', observed_download)
+    monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *_: (str(target), ''))
+    monkeypatch.setattr(QMenu, 'exec', choose_download)
+    try:
+        qt_app.processEvents()
+        panel._on_context_menu(panel._tree.visualItemRect(item).center())
+        assert status.isVisible()
+        assert status.label.text() == t('remote.download_waiting', name=source.name)
+        wait_until(lambda: status.label.text() == t('remote.download_verifying', name=source.name))
+        if change == 'new-destination':
+            assert not target.exists()
+        else:
+            assert target.read_bytes() == b'previous'
+        assert status.bar.isVisible()
+        assert not status.folder.isVisible()
+        if change == 'source':
+            # Replace the directory entry while the old file is still open on the server.
+            replacement = tmp_path / 'next revision.bin'
+            replacement.write_bytes(b'new revision')
+            replacement.replace(source)
+        elif change in ('destination', 'new-destination'):
+            target.write_bytes(b'local edit')
+        release.set()
+        wait_until(lambda: status.dismiss.isVisible())
+        assert not status.bar.isVisible()
+        if change == 'source':
+            assert not status.folder.isVisible()
+            assert status.label.text() == t('remote.download_result', saved=0, failed=1)
+            assert len(errors) == 1 and str(source) in errors[0]
+            assert target.read_bytes() == b'previous'
+        else:
+            if change in ('destination', 'new-destination'):
+                assert target.read_bytes() == b'local edit'
+                target = tmp_path / 'local chart (1).bin'
+            assert status.folder.isVisible()
+            assert status.label.text() == t('remote.download_saved', name=target.name)
+            assert status.label.toolTip() == str(target)
+            assert target.read_bytes() == source.read_bytes()
+            assert not errors
+        assert not list(tmp_path.glob('.stellar-download-*'))
+    finally:
+        release.set()
+        panel._session = None
+        panel.close()
+        panel.deleteLater()
+        qt_app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
 def test_source_truncated_after_stat_preserves_download(file_sessions, tmp_path, backend, monkeypatch):
     source = tmp_path / 'tide readings.bin'
     source.write_bytes(b'123456789')
@@ -540,6 +633,39 @@ def test_directory_download_uses_fresh_listing_and_publishes_once(file_sessions,
     assert not (target / 'old').exists()
     assert not (target / 'nested/obsolete').exists()
     assert not list(tmp_path.glob('.stellar-download-*'))
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_interrupted_folder_download_cleans_staging_and_can_retry(file_sessions, tmp_path, backend):
+    from explorer_common import download_staged_entry
+
+    session = file_sessions[backend]
+    source = tmp_path / 'tiles'
+    source.mkdir()
+    for name in ('north.bin', 'south.bin'):
+        (source / name).write_bytes(name.encode() * 4096)
+    target = tmp_path / 'local tiles'
+    target.mkdir()
+    (target / 'original').write_bytes(b'old')
+    entry = session.stat(str(source))
+    seen = set()
+
+    def interrupt_second(path):
+        def progress(done, total):
+            seen.add(path)
+            if len(seen) == 2:
+                raise InterruptedError('stopped during second file')
+        return progress
+
+    with pytest.raises(InterruptedError, match='second file'):
+        download_staged_entry(session, entry, str(target), 'keep', interrupt_second)
+    assert (target / 'original').read_bytes() == b'old'
+    assert not list(tmp_path.glob('.stellar-download-*'))
+    assert not (tmp_path / 'local tiles (1)').exists()
+    saved = Path(download_staged_entry(session, entry, str(target), 'keep'))
+    assert saved.name == 'local tiles (1)'
+    for child in source.iterdir():
+        assert (saved / child.name).read_bytes() == child.read_bytes()
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])

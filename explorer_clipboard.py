@@ -33,7 +33,7 @@ from typing import Callable, Optional
 
 # "foo (3).py" / ".tar.gz" 这种已存在的 "(N)" 后缀检测：避免重复粘贴时
 # 累积成 "foo (1) (1) (1).py"，而是直接从 N+1 继续。
-_SUFFIX_RE = re.compile(r"^(?P<base>.+) \((?P<n>\d+)\)$")
+_SUFFIX_RE = re.compile(r"(?P<base>.+) \((?P<n>\d+)\)", re.DOTALL)
 
 
 def _split_basename(name: str) -> tuple[str, str]:
@@ -45,6 +45,15 @@ def _split_basename(name: str) -> tuple[str, str]:
     if idx <= 0:
         return name, ""
     return name[:idx], name[idx:]
+
+
+def copy_name_parts(basename: str) -> tuple[str, str, int]:
+    """Return the stem, extension and first available sequence number to try."""
+    stem, ext = _split_basename(basename)
+    match = _SUFFIX_RE.fullmatch(stem)
+    if match:
+        return match["base"], ext, int(match["n"]) + 1
+    return stem, ext, 1
 
 
 def next_free_name(basename: str, exists_fn: Callable[[str], bool]) -> str:
@@ -59,10 +68,7 @@ def next_free_name(basename: str, exists_fn: Callable[[str], bool]) -> str:
     """
     if not exists_fn(basename):
         return basename
-    stem, ext = _split_basename(basename)
-    m = _SUFFIX_RE.match(stem)
-    base_stem = m.group("base") if m else stem
-    i = (int(m.group("n")) + 1) if m else 1
+    base_stem, ext, i = copy_name_parts(basename)
     while i < 10_000:
         cand = f"{base_stem} ({i}){ext}"
         if not exists_fn(cand):

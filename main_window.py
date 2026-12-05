@@ -982,10 +982,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 background-color: #5a6fd6;
             }
         """)
-        # 按下时记录时刻（与 macOS 失焦关闭弹窗几乎同刻），松开后据此做「恰好一次」开/关，
-        # 避免弹窗已开时再点 ⚡ 出现「关掉→又重开」的闪烁。
-        self.quick_launch_btn.pressed.connect(
-            lambda: setattr(self, '_ql_press_at', time.monotonic()))
         self.quick_launch_btn.clicked.connect(self._toggle_quick_launch)
         new_tab_layout.addWidget(self.quick_launch_btn)
 
@@ -2569,34 +2565,18 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         except Exception:
             logger.debug("_reload_dir_history_from_config: suppressed exception", exc_info=True)
 
-    def _mark_quick_launch_closed(self, *args):
-        """记录快速启动弹窗关闭时刻（供 ⚡ 的开/关判定使用）。弹窗复用，不销毁。"""
-        self._ql_hidden_at = time.monotonic()
-
     def _ql_hide(self):
-        """隐藏快速启动弹窗（复用，不销毁），并记下关闭时刻。"""
-        self._mark_quick_launch_closed()
+        """Hide the reusable quick-launch window."""
         p = getattr(self, '_ql_popup', None)
         if p is not None and not sip.isdeleted(p) and p.isVisible():
             p.setWindowOpacity(0)
             p.hide()
 
     def _toggle_quick_launch(self):
-        """点击 ⚡：做「恰好一次」的开/关，避免弹窗已开时再点出现关→重开的闪烁。
-
-        - 弹窗此刻仍开着 → 干净地关掉它（不反弹重开）；
-        - 弹窗不可见，但它是被「本次点击」关掉的（macOS 点 ⚡ 会让 Tool 弹窗失焦自关）
-          → 什么都不做，避免立刻又重开；
-        - 否则 → 正常打开。
-        """
+        """Toggle the reusable picker once per launcher click."""
         p = getattr(self, '_ql_popup', None)
         if p is not None and not sip.isdeleted(p) and p.isVisible():
             self._ql_hide()
-            return
-        press_at = getattr(self, '_ql_press_at', 0.0)
-        hidden_at = getattr(self, '_ql_hidden_at', 0.0)
-        if hidden_at >= press_at - 0.05:
-            # 弹窗刚被这次点击关掉 → 不要再重开
             return
         self._show_quick_launch_menu()
 
@@ -2667,15 +2647,30 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         search_input.returnPressed.connect(self._ql_do_launch)
         list_widget.itemClicked.connect(self._ql_on_item_activated)
 
-        # 事件过滤器：失焦关闭 + 键盘上下/Esc
+        # Watch outside presses even when the Tool and its owner share activation.
         mw = self
 
         class _QuickLaunchFilter(QObject):
             def eventFilter(self, obj, event):
-                if event.type() == QEvent.Type.WindowDeactivate and getattr(mw, '_ql_ready', False):
+                kind = event.type()
+                if kind == QEvent.Type.Hide and obj is popup:
+                    QApplication.instance().removeEventFilter(self)
+                elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.NonClientAreaMouseButtonPress) and isinstance(obj, QWidget):
+                    if obj is mw.quick_launch_btn and event.button() == Qt.MouseButton.LeftButton:
+                        return False  # The button toggles the visible popup on release.
+                    # Include transient menus owned by the search field (e.g. Paste).
+                    owner = obj.window()
+                    while owner is not popup and owner.parentWidget() is not None:
+                        owner = owner.parentWidget().window()
+                    if owner is not popup:
+                        mw._ql_hide()
+                elif (kind == QEvent.Type.ApplicationStateChange
+                      and QApplication.applicationState() != Qt.ApplicationState.ApplicationActive):
                     mw._ql_hide()
-                    return True
-                if event.type() == QEvent.Type.KeyPress:
+                elif (kind == QEvent.Type.WindowActivate and isinstance(obj, QMainWindow)
+                      and obj is not mw):
+                    mw._ql_hide()
+                elif kind == QEvent.Type.KeyPress and obj in (popup, search_input):
                     key = event.key()
                     lst = mw._ql_list
                     if key == Qt.Key.Key_Down:
@@ -2694,15 +2689,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 return False
 
         filt = _QuickLaunchFilter(popup)
-        popup.installEventFilter(filt)
-        search_input.installEventFilter(filt)
 
         self._ql_popup = popup
         self._ql_search = search_input
         self._ql_list = list_widget
         self._ql_filter = filt
         self._ql_dirs = []
-        self._ql_ready = False
 
         # 弹层是惰性创建的：若此时 GUI Font 已选了显式字号，上一轮缩放没赶上它，
         # 这里补跑一次，让搜索框的 14px 基准立刻按当前字号缩放（缓存会记下基准，
@@ -2791,7 +2783,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_search.clear()
         self._ql_search.blockSignals(False)
         self._ql_update_list()
-        self._ql_ready = False
+        QApplication.instance().installEventFilter(self._ql_filter)
 
         # 定位到按钮下方（先算尺寸再定位，避免位移闪烁）
         btn_global_pos = self.quick_launch_btn.mapToGlobal(QPoint(0, self.quick_launch_btn.height()))
@@ -2821,7 +2813,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         popup.activateWindow()
         popup.raise_()
         self._ql_search.setFocus(Qt.FocusReason.PopupFocusReason)
-        QTimer.singleShot(100, lambda: setattr(self, '_ql_ready', True))
 
 
     def _quick_launch_with_dir(self, dir_path: str, detach: bool = False,

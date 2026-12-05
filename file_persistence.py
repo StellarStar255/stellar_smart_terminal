@@ -3,8 +3,10 @@
 Publish only complete, flushed files. Failures propagate to the caller; there
 is deliberately no fallback that truncates the existing destination.
 """
+import errno
 import hashlib
 import os
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -31,6 +33,56 @@ def _replace_file(source, target):
                 raise
             time.sleep(0.01 * (2 ** attempt))
 
+
+
+def publish_new_entry(source, target, *, directory=False):
+    """Publish a complete staged file or directory under a new name.
+
+    Source and target share a filesystem. The caller owns the staging directory
+    and removes it after publication, including the source link when applicable.
+    """
+    if os.name == 'nt':
+        os.rename(source, target)  # Windows rename refuses an existing destination.
+        return
+    if not directory:
+        try:
+            os.link(source, target)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.ENOSYS, errno.EOPNOTSUPP):
+                raise
+    # Some filesystems allow exclusive rename even when hard links are unavailable.
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(source), os.fsencode(target)
+    if sys.platform == 'darwin':
+        result = libc.renamex_np(src, dst, 4)  # RENAME_EXCL
+    elif sys.platform.startswith('linux') and hasattr(libc, 'renameat2'):
+        result = libc.renameat2(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        result = -1
+        ctypes.set_errno(errno.ENOSYS)
+    if result == 0:
+        return
+    code = ctypes.get_errno()
+    if code not in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
+        raise OSError(code, os.strerror(code), target)
+
+    # macOS exFAT supports neither operation. Coordinate our processes on the
+    # directory inode and recheck immediately before rename. Other programs
+    # that ignore the advisory lock can still race that final check on such volumes.
+    import fcntl
+    parent = os.open(os.path.dirname(os.path.abspath(target)), os.O_RDONLY)
+    try:
+        fcntl.flock(parent, fcntl.LOCK_EX)
+        try:
+            os.lstat(target)
+        except FileNotFoundError:
+            os.rename(source, target)
+        else:
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), target)
+    finally:
+        os.close(parent)
 
 
 @contextmanager

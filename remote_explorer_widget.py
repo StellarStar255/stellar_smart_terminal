@@ -30,11 +30,11 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QPushButton,
     QListWidget, QListWidgetItem, QTreeWidget, QTreeWidgetItem, QMenu,
     QInputDialog, QMessageBox, QStackedWidget, QFileDialog, QLineEdit,
-    QApplication, QSizePolicy, QProgressDialog, QStyledItemDelegate,
+    QApplication, QSizePolicy, QProgressBar, QProgressDialog, QStyle, QStyledItemDelegate,
     QAbstractItemView, QDialog, QComboBox, QCheckBox, QDialogButtonBox,
 )
 from PyQt6.QtCore import (Qt, pyqtSignal, QTimer, QMimeData, QUrl, QSize, QEvent,
-                          QRectF, QItemSelectionModel, QThreadPool)
+                          QRectF, QItemSelectionModel, QThreadPool, QStandardPaths)
 from PyQt6.QtGui import (QAction, QActionGroup, QCursor, QDrag, QShortcut,
                          QKeySequence, QDesktopServices, QIcon, QPainter,
                          QPen, QPixmap, QColor)
@@ -42,6 +42,7 @@ from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
 
 from i18n import t
 from remote_file_sync import RemoteFileSync
+from transfer_progress import ElidedLabel
 import explorer_clipboard
 import explorer_common
 from explorer_common import _TransferRateTracker, _BYTE_BAR_SCALE  # 共享的测速/刻度
@@ -78,6 +79,149 @@ def _remote_cache_root() -> str:
             _REMOTE_CACHE_ROOT = tempfile.mkdtemp(prefix="stellar-remote-")
             atexit.register(shutil.rmtree, _REMOTE_CACHE_ROOT, ignore_errors=True)
         return _REMOTE_CACHE_ROOT
+
+
+class _DownloadStatus(QFrame):
+    """Show progress for explicit saves without taking focus from the remote tree."""
+
+    progress = pyqtSignal(object, str, 'qint64', 'qint64')
+    completed = pyqtSignal(object, str, str)
+
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.panel = panel
+        self.group = None
+        self.session = None
+        self.pending = self.total = 0
+        self.saved = []
+        self.errors = []
+        self.rate = _TransferRateTracker()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(2)
+        row = QHBoxLayout()
+        self.label = ElidedLabel()
+        row.addWidget(self.label, 1)
+        self.folder = QPushButton()
+        self.folder.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
+        self.folder.setFixedWidth(28)
+        self.folder.clicked.connect(self._open_folder)
+        row.addWidget(self.folder)
+        self.dismiss = QPushButton("×")
+        self.dismiss.setFixedWidth(24)
+        self.dismiss.clicked.connect(self.hide)
+        row.addWidget(self.dismiss)
+        layout.addLayout(row)
+        self.bar = QProgressBar()
+        self.bar.setFixedHeight(5)
+        self.bar.setTextVisible(False)
+        layout.addWidget(self.bar)
+        self.apply_language()
+        self.progress.connect(self._progress, Qt.ConnectionType.QueuedConnection)
+        self.completed.connect(self._completed, Qt.ConnectionType.QueuedConnection)
+        self.hide()
+
+    def apply_language(self):
+        self.folder.setAccessibleName(t("remote.open_containing_folder"))
+        self.folder.setToolTip(t("remote.open_containing_folder"))
+        self.dismiss.setAccessibleName(t("transfer.close"))
+        self.dismiss.setToolTip(t("transfer.close"))
+
+    def reset(self):
+        self.group = self.session = None
+        self.pending = self.total = 0
+        self.saved.clear()
+        self.errors.clear()
+        self.hide()
+
+    def enqueue(self, session, entries):
+        fresh = not self.pending or self.session is not session
+        if fresh:
+            self.reset()
+            self.group = object()
+            self.session = session
+            self.rate.reset()
+        self.total += len(entries)
+        self.pending += len(entries)
+        if fresh:
+            self.stage = t("remote.download_waiting", name=entries[0].name)
+            self.bar.setRange(0, 0)
+        self._show_stage(self.stage)
+        self.folder.hide()
+        self.dismiss.hide()
+        self.bar.show()
+        self.show()
+        return self.group
+
+    def _show_stage(self, text):
+        self.stage = text
+        position = f"{self.total - self.pending + 1}/{self.total} · " if self.total > 1 else ""
+        self.label.setText(position + text)
+
+    def _progress(self, group, path, done, total):
+        if group is not self.group or self.session is not self.panel._session:
+            return
+        self.panel._touch_activity()
+        name = posixpath.basename(path)
+        if done < 0 or total < 0:
+            text = t("remote.downloading_unknown", name=name)
+            self.bar.setRange(0, 0)
+        elif done >= total:
+            text = t("remote.download_verifying", name=name)
+            self.bar.setRange(0, 0)
+        else:
+            self.bar.setRange(0, 1000)
+            self.bar.setValue(int(1000 * done / total))
+            self.rate.update(path, done)
+            text = t("remote.downloading", name=name, done=self.panel._fmt_size(done),
+                     total=self.panel._fmt_size(total))
+            stats = self.panel._transfer_stats_text(self.rate, done, total)
+            if stats:
+                text += f" · {stats}"
+        self._show_stage(text)
+
+    def _completed(self, group, saved_path, error):
+        if group is not self.group or self.session is not self.panel._session:
+            return
+        if error:
+            self.errors.append(error)
+        else:
+            self.saved.append(saved_path)
+        self.panel._touch_activity()
+        self.pending -= 1
+        self.rate.reset()
+        if self.pending:
+            self.bar.setRange(0, 0)
+            self._show_stage(t("transfer.state_pending"))
+            return
+        self.bar.hide()
+        self.dismiss.show()
+        self.folder.setVisible(bool(self.saved))
+        if self.errors:
+            summary = t("remote.download_result", saved=len(self.saved), failed=len(self.errors))
+        elif len(self.saved) == 1:
+            summary = t("remote.download_saved", name=os.path.basename(self.saved[0]))
+        else:
+            summary = t("remote.download_saved_count", count=len(self.saved))
+        self.label.setText(summary)
+        self.label.setToolTip("\n".join(self.saved + self.errors))
+        if self.errors:
+            self.panel._toast_error("\n".join(self.errors))
+
+    def _open_folder(self):
+        folders = list(dict.fromkeys(os.path.dirname(path) for path in self.saved))
+        if not folders:
+            return
+        folder = folders[0]
+        if len(folders) > 1:
+            menu = QMenu(self)
+            for path in folders:
+                menu.addAction(path.replace("&", "&&")).setData(path)
+            action = menu.exec(self.folder.mapToGlobal(self.folder.rect().bottomLeft()))
+            folder = action.data() if action else None
+            menu.deleteLater()
+        if folder and not QDesktopServices.openUrl(QUrl.fromLocalFile(folder)):
+            self.panel._toast_error(t("explorer.open_default_failed", name=folder))
 
 
 class _ClipboardSnapshot:
@@ -2268,6 +2412,9 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._search_results.setVisible(False)
         self._search_results.open_requested.connect(self._open_search_result)
         tp_layout.addWidget(self._search_results, 1)
+        self._download_status = _DownloadStatus(self)
+        tp_layout.addWidget(self._download_status)
+        self._save_directory = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
 
         # Keep the search input's native text clipboard shortcuts independent.
         for view in (self._tree, self._search_results):
@@ -2415,6 +2562,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._apply_theme()
 
     def apply_language(self):
+        self._download_status.apply_language()
         self._title_label.setText(t("remote.title"))
         self._reload_btn.setToolTip(t("remote.refresh_hosts"))
         self._add_btn.setToolTip(t("remote.add_host"))
@@ -3343,6 +3491,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         """空闲看门狗：超过保持时长就断开主连接，提示需要重新 MFA 登录。"""
         if self._session is None or self._mfa_keep_secs <= 0:
             return
+        if self._download_status.session is self._session and self._download_status.pending:
+            return
         idle = time.monotonic() - self._last_activity
         if idle < self._mfa_keep_secs:
             return
@@ -3488,6 +3638,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     def _on_session_connected(self, sess: SSHSession):
         if sess is not self._session:
             return
+        if self._download_status.session is not sess:
+            self._download_status.reset()
         self._connecting_session = None
         self._mfa_reuse_attempt = False
         restore_path, self._restore_path = self._restore_path, None
@@ -3577,6 +3729,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         )
 
     def _disconnect(self, *, forget=True):
+        self._download_status.reset()
         # 取消独立搜索通道及 SFTP 回退链，并停止防抖。
         self._search_gen += 1
         self._search_timer.stop()
@@ -5757,18 +5910,20 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         sess = self._session
         if sess is None:
             return
-        if open_after:
-            # Keep external edits separate from the editor's synchronized cache.
-            try:
-                directory = tempfile.mkdtemp(prefix="open-", dir=_remote_cache_root())
-                save_path = os.path.join(directory, os.path.basename(entry.name))
-            except OSError as exc:
-                self._toast_error(str(exc))
-                return
-        else:
-            save_path, _ = QFileDialog.getSaveFileName(self, t("remote.download"), entry.name)
-            if not save_path:
-                return
+        if not open_after:
+            proposed = os.path.join(self._save_directory, os.path.basename(entry.name))
+            save_path, _ = QFileDialog.getSaveFileName(self, t("remote.download"), proposed)
+            if save_path and self._session is sess:
+                self._save_directory = os.path.dirname(save_path)
+                self._save_remote_entries(sess, [entry], save_path=save_path)
+            return
+        # Keep external edits separate from the editor's synchronized cache.
+        try:
+            directory = tempfile.mkdtemp(prefix="open-", dir=_remote_cache_root())
+            save_path = os.path.join(directory, os.path.basename(entry.name))
+        except OSError as exc:
+            self._toast_error(str(exc))
+            return
         # download_with_progress：先写同目录临时文件，大小校验通过后原子替换 ——
         # 中途失败/断线不会留下半成品覆盖用户文件；顺带拿到字节级进度。
         size_hint = entry.size or 0
@@ -5794,7 +5949,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 detail = str(exc) or f"{entry.name}: {type(exc).__name__}"
                 self._local_download_finished.emit(sess, entry.path, "", detail)
             else:
-                self._local_download_finished.emit(sess, entry.path, save_path if open_after else "", "")
+                self._local_download_finished.emit(sess, entry.path, save_path, "")
         fut.add_done_callback(on_done)
 
     def _download_entries_to_local(self, entries: list[tuple]):
@@ -5808,30 +5963,61 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if sess is None:
             return
         target_dir = QFileDialog.getExistingDirectory(
-            self, t("remote.download_to_folder", count=len(entries))
+            self, t("remote.download_to_folder", count=len(entries)), self._save_directory
         )
-        if not target_dir:
-            return
+        if target_dir and self._session is sess:
+            self._save_directory = target_dir
+            self._save_remote_entries(sess, [entry for entry, _ in entries], folder=target_dir)
 
-        self._last_progress_emit_ts = 0.0
-        for ent, _item in entries:
+    def _save_remote_entries(self, sess, entries, *, folder=None, save_path=None):
+        confirmed_version = None
+        if save_path is not None:
             try:
-                dst = explorer_common.local_download_path(target_dir, ent.name)
-                fut = sess.submit(explorer_common.download_staged_entry, sess, ent, dst,
-                                  "keep", lambda path: self._make_progress_cb(path, sess))
+                confirmed_version = explorer_common.download_destination_version(save_path)
+            except OSError as exc:
+                self._toast_error(str(exc))
+                return
+        status = self._download_status
+        group = status.enqueue(sess, entries)
 
-                def on_done(f, _name=ent.name, _rp=ent.path):
-                    if sip.isdeleted(self):
-                        return
-                    error = ""
-                    try:
-                        f.result()
-                    except Exception as exc:
-                        error = f"{_name}: {str(exc) or type(exc).__name__}"
-                    self._local_download_finished.emit(sess, _rp, "", error)
-                fut.add_done_callback(on_done)
-            except Exception as e:
-                self._error_signal.emit(f"{ent.path}: {e}")
+        def download(entry):
+            if not sip.isdeleted(status):
+                status.progress.emit(group, entry.path, -1, -1)
+            last_emit = 0.0
+
+            def progress_for(path):
+                def progress(done, total):
+                    nonlocal last_emit
+                    now = time.monotonic()
+                    if now - last_emit >= 0.25 or (not entry.is_dir and done == total):
+                        last_emit = now
+                        if not sip.isdeleted(status):
+                            status.progress.emit(group, path, done, total)
+                return progress
+
+            if save_path is not None:
+                return explorer_common.download_staged_entry(
+                    sess, entry, save_path, "save_as", progress_for, confirmed_version=confirmed_version)
+            target = explorer_common.local_download_path(folder, entry.name)
+            return explorer_common.download_staged_entry(sess, entry, target, "keep", progress_for)
+
+        def finished(path, future):
+            if sip.isdeleted(status):
+                return
+            try:
+                saved = future.result()
+            except Exception as exc:
+                status.completed.emit(group, "", f"{path}: {str(exc) or type(exc).__name__}")
+            else:
+                status.completed.emit(group, saved, "")
+
+        for entry in entries:
+            try:
+                future = sess.submit(download, entry)
+            except Exception as exc:
+                status.completed.emit(group, "", f"{entry.path}: {str(exc) or type(exc).__name__}")
+            else:
+                future.add_done_callback(partial(finished, entry.path))
 
     def _open_terminal_here(self, entry: RemoteEntry):
         self._open_terminal_at_path(entry.path)

@@ -118,3 +118,96 @@ def test_failed_directory_publication_retains_the_previous_contents(tmp_path, mo
             explorer_common.download_staged_entry(sess, entry, str(target), 'overwrite')
         assert (target / 'legend.txt').read_text() == 'previous'
         assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize('directory', [False, True])
+def test_keep_both_if_competing_writer_publishes_at_commit(tmp_path, monkeypatch, directory):
+    import explorer_common
+    from ssh_session import RemoteEntry
+
+    entry = RemoteEntry('forecast.csv', '/forecast.csv', directory)
+    target = tmp_path / entry.name
+    sess = SimpleNamespace(download=lambda remote, local: Path(local).write_bytes(b'remote'),
+                           listdir=lambda *args, **kwargs: [])
+    publish = explorer_common.publish_new_entry
+
+    def compete(source, dest, *, directory):
+        if Path(dest) == target:
+            if directory:
+                target.mkdir()
+            else:
+                target.write_bytes(b'local')
+        publish(source, dest, directory=directory)
+
+    monkeypatch.setattr(explorer_common, 'publish_new_entry', compete)
+    saved = explorer_common.download_staged_entry(sess, entry, str(target), 'keep')
+    assert Path(saved) == tmp_path / 'forecast (1).csv'
+    if directory:
+        assert target.is_dir() and Path(saved).is_dir()
+    else:
+        assert target.read_bytes() == b'local'
+        assert Path(saved).read_bytes() == b'remote'
+    assert not list(tmp_path.glob('.stellar-download-*'))
+
+
+@pytest.mark.parametrize("native_rename", [True, False])
+@pytest.mark.parametrize("directory", [False, True])
+def test_volume_without_hard_links_publishes_without_overwrite(tmp_path, monkeypatch, native_rename, directory):
+    import ctypes
+    import errno
+    import os
+    from file_persistence import publish_new_entry
+
+    source = tmp_path / 'incoming'
+    target = tmp_path / 'chart'
+    if directory:
+        source.mkdir()
+        (source / 'payload').write_bytes(b'new')
+        target.mkdir()
+    else:
+        source.write_bytes(b'new')
+        target.write_bytes(b'previous')
+
+    def unsupported(*args):
+        raise OSError(errno.ENOTSUP, 'hard links unavailable')
+
+    monkeypatch.setattr(os, 'link', unsupported)
+    if not native_rename and os.name != 'nt':
+        def unsupported_rename(*args):
+            ctypes.set_errno(errno.ENOTSUP)
+            return -1
+        libc = SimpleNamespace(renamex_np=unsupported_rename, renameat2=unsupported_rename)
+        monkeypatch.setattr(ctypes, 'CDLL', lambda *args, **kwargs: libc)
+    with pytest.raises(FileExistsError):
+        publish_new_entry(source, target, directory=directory)
+    if directory:
+        assert list(target.iterdir()) == []
+    else:
+        assert target.read_bytes() == b'previous'
+    output = tmp_path / 'second chart'
+    publish_new_entry(source, output, directory=directory)
+    assert (output / 'payload' if directory else output).read_bytes() == b'new'
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_keeps_number_and_extension_at_filename_limit(tmp_path, directory):
+    from explorer_common import download_staged_entry
+    from ssh_session import RemoteEntry
+
+    # This ASCII component fits on APFS, NTFS and common Linux filesystems.
+    stem = "s" * 251
+    target = tmp_path / (stem + ".bin")
+    target.write_bytes(b"old")
+    sess = SimpleNamespace(download=lambda remote, local: Path(local).write_bytes(b"new"),
+                           listdir=lambda *args, **kwargs: [])
+    entry = RemoteEntry(target.name, "/map", directory)
+    for n in range(1, 12):
+        saved = Path(download_staged_entry(sess, entry, str(target), "keep"))
+        suffix = f" ({n})"
+        assert saved.name == stem[:-len(suffix)] + suffix + ".bin"
+        if directory:
+            assert saved.is_dir()
+        else:
+            assert saved.read_bytes() == b"new"
+    assert target.read_bytes() == b"old"
+    assert not list(tmp_path.glob(".stellar-download-*"))

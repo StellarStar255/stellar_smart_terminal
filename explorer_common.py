@@ -4,7 +4,9 @@
 视图）数据模型不同，不宜强行合并成基类；但少数与视图无关的纯逻辑此前是
 逐字复制粘贴、且已实际分叉出 bug。把这些收敛到这里单点维护。
 """
+import errno
 import os
+import stat
 import posixpath
 import shutil
 import tempfile
@@ -21,6 +23,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout, QMenu, QSizePolicy, QListWidget, QListWidgetItem,
 )
 
+from file_persistence import _replace_file, publish_new_entry
 from i18n import t
 from transfer_progress import TransferProgressDialog
 from app_logging import get_logger
@@ -55,7 +58,49 @@ def download_directory_contents(sess, remote_dir, local_dir, cb_factory=None, on
                 on_file()
 
 
-def download_staged_entry(sess, entry, target, conflict="fail", cb_factory=None):
+def download_destination_version(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISDIR(info.st_mode):
+        return None  # A file save must never replace a directory.
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _publish_download_copy(incoming, target, directory):
+    parent, name = os.path.split(target)
+    stem, ext, number = explorer_clipboard.copy_name_parts(name)
+    suffix = ""
+    while True:
+        candidate = os.path.join(parent, name)
+        try:
+            if not os.path.lexists(candidate):
+                publish_new_entry(incoming, candidate, directory=directory)
+                return candidate
+        except FileExistsError:
+            pass  # Another writer took this candidate during publication.
+        except OSError as exc:
+            if not suffix or (exc.errno != errno.ENAMETOOLONG and getattr(exc, "winerror", None) != 206):
+                raise
+            # Let the destination filesystem decide how it counts Unicode. A
+            # previously valid name generally needs just a few characters removed.
+            if len(stem) > 1:
+                stem = stem[:-1]
+            elif len(ext) > 1:
+                ext = ext[:-1].rstrip(".")
+            else:
+                raise
+            name = stem + suffix + ext
+            continue
+        suffix = f" ({number})"
+        number += 1
+        name = stem + suffix + ext
+
+
+def download_staged_entry(sess, entry, target, conflict="fail", cb_factory=None, *,
+                          confirmed_version=None):
     """Download a complete replacement before touching a previous file or directory."""
     staging = tempfile.mkdtemp(prefix=".stellar-download-", suffix=".tmp",
                                dir=os.path.dirname(target))
@@ -70,11 +115,13 @@ def download_staged_entry(sess, entry, target, conflict="fail", cb_factory=None)
         else:
             sess.download(entry.path, incoming)
         with _download_publish_lock:
+            if conflict == "save_as":
+                if confirmed_version is not None and download_destination_version(target) == confirmed_version:
+                    _replace_file(incoming, target)
+                    return target
+                conflict = "keep"
             if conflict == "keep":
-                parent, name = os.path.split(target)
-                free = explorer_clipboard.next_free_name(
-                    name, lambda candidate: os.path.lexists(os.path.join(parent, candidate)))
-                target = os.path.join(parent, free)
+                return _publish_download_copy(incoming, target, entry.is_dir)
             if not os.path.lexists(target):
                 os.rename(incoming, target)
             elif conflict != "overwrite":
@@ -97,6 +144,7 @@ def download_staged_entry(sess, entry, target, conflict="fail", cb_factory=None)
                                              backup=previous, error=str(exc))) from exc
                     keep_backup = False
                     raise
+        return target
     finally:
         if keep_backup:
             logger.error("Could not restore original download destination from %s", previous)

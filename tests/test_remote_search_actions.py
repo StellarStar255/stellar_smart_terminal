@@ -241,17 +241,111 @@ class TestSearchActions(_Base):
         session = self.panel._session
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(
                 QFileDialog, 'getExistingDirectory', return_value=folder):
-            session.submit.side_effect = [Future(), Future()]
+            jobs = [Future(), Future()]
+            session.submit.side_effect = jobs
             session.download_with_progress.side_effect = lambda path, dest, cb: Path(dest).write_text(path)
             self.panel._download_entries_to_local(entries)
             target = Path(folder, 'notes.txt')
             target.write_text('existing')
-            for call in session.submit.call_args_list:
+            for call, job in zip(session.submit.call_args_list, jobs):
                 fn, *args = call.args
-                fn(*args)
+                job.set_result(fn(*args))
+            self.app.processEvents()
+            status = self.panel._download_status
+            self.assertEqual(status.label.text(), t("remote.download_saved_count", count=2))
+            self.assertIn(str(Path(folder, "notes (2).txt")), status.label.toolTip())
+            self.assertFalse(status.folder.isHidden())
             self.assertEqual(target.read_text(), 'existing')
             self.assertEqual(Path(folder, 'notes (1).txt').read_text(), '/spring/notes.txt')
             self.assertEqual(Path(folder, 'notes (2).txt').read_text(), '/summer/notes.txt')
+
+    def test_overlapping_saves_show_queue_and_ignore_previous_session(self):
+        from PyQt6.QtWidgets import QFileDialog
+
+        panel = self.panel
+        status = panel._download_status
+        first, second, other_host = Future(), Future(), Future()
+        panel._session.submit.side_effect = [first, second]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+                QFileDialog, 'getSaveFileName', side_effect=[
+                    (str(Path(folder, entry.name)), '') for entry in self.entries
+                ]) as chooser:
+            for entry in self.entries:
+                panel._download_to_local(entry)
+            self.assertEqual(chooser.call_args.args[2], str(Path(folder, self.entries[1].name)))
+            self.assertIn('1/2', status.label.text())
+            old_group = status.group
+            first.set_result(str(Path(folder, self.entries[0].name)))
+            self.app.processEvents()
+            self.assertIn('2/2', status.label.text())
+            panel._disconnect()
+            self.assertTrue(status.isHidden())
+            panel._session = mock.Mock()
+            panel._session.submit.return_value = other_host
+            panel._save_remote_entries(panel._session, [self.entries[0]], folder=folder)
+            new_text = status.label.text()
+            status.progress.emit(old_group, self.entries[1].path, 42, 100)
+            second.set_exception(EOFError())
+            with mock.patch.object(panel, '_toast_error') as error:
+                self.app.processEvents()
+                error.assert_not_called()
+            self.assertEqual(status.label.text(), new_text)
+            self.assertEqual(status.pending, 1)
+
+    def test_idle_timeout_waits_for_download_and_restarts_after_completion(self):
+        panel = self.panel
+        session = panel._session
+        future = Future()
+        session.submit.return_value = future
+        panel._mfa_keep_secs = 60
+        with tempfile.TemporaryDirectory() as folder:
+            panel._save_remote_entries(session, [self.entries[0]], folder=folder)
+            panel._last_activity = -10_000
+            panel._check_idle_timeout()
+            self.assertIs(panel._session, session)
+            future.set_result(str(Path(folder, 'match.txt')))
+            self.app.processEvents()
+            panel._check_idle_timeout()
+            self.assertIs(panel._session, session)
+            panel._last_activity = -10_000
+            panel._check_idle_timeout()
+            session.disconnect.assert_called_once()
+
+    def test_download_selection_cancel_and_partial_failure(self):
+        from PyQt6.QtWidgets import QFileDialog
+
+        self.select(0, 1)
+        panel = self.panel
+        status = panel._download_status
+        with mock.patch.object(QFileDialog, 'getExistingDirectory', return_value=''):
+            self.menu_action(0, t('remote.download'))
+        panel._session.submit.assert_not_called()
+        self.assertTrue(status.isHidden())
+
+        jobs = [Future(), Future()]
+        panel._session.submit.side_effect = jobs
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+                QFileDialog, 'getExistingDirectory', return_value=folder), mock.patch.object(
+                panel, '_toast_error') as error:
+            self.menu_action(0, t('remote.download'))
+            self.assertIn('1/2', status.label.text())
+            self.assertFalse(status.bar.isHidden())
+            self.assertTrue(status.folder.isHidden())
+            jobs[0].set_exception(EOFError())
+            self.app.processEvents()
+            error.assert_not_called()
+            self.assertIn('2/2', status.label.text())
+            saved = str(Path(folder, 'match2.txt'))
+            jobs[1].set_result(saved)
+            self.app.processEvents()
+            self.assertEqual(status.label.text(), t('remote.download_result', saved=1, failed=1))
+            self.assertTrue(status.bar.isHidden())
+            error.assert_called_once_with('/work/nested/match.txt: EOFError')
+            with mock.patch('remote_explorer_widget.QDesktopServices.openUrl', return_value=True) as opened:
+                status.folder.click()
+            self.assertEqual(opened.call_args.args[0].toLocalFile(), folder)
+            status.dismiss.click()
+            self.assertTrue(status.isHidden())
 
     def test_remote_clipboard_snapshots_do_not_reuse_editor_or_previous_copy(self):
         self.select(0)

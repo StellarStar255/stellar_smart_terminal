@@ -38,6 +38,11 @@ TRANSLATIONS = {
 
     "remote.download_restore_failed": "{target} を復元できませんでした。元のデータは {backup} に保存されています。エラー: {error}",
     "remote.download_source_changed": "ダウンロード中にリモートファイル {name} が変更されました。再度ダウンロードしてください。",
+    "remote.download_waiting": "待機中：{name}",
+    "remote.download_verifying": "検証中：{name}",
+    "remote.download_result": "保存 {saved} 件・失敗 {failed} 件",
+    "remote.download_saved": "保存済み：{name}",
+    "remote.download_saved_count": "{count} 件を保存しました",
     "remote.download_size_unknown": "{name} のリモートサイズを確認できません。",
     "remote.download_size_mismatch": "{name} のダウンロードに失敗しました。予定は {expected} バイト、受信は {received} バイトです。再度ダウンロードしてください。",
     "remote.transfer_cancelled": "リモート転送をキャンセルしました。",
