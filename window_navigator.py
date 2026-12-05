@@ -516,6 +516,7 @@ class _WindowSwitchMenu(QMenu):
         super().__init__(panel)
         self.listing = panel.window_list
         self._pressed_window = None
+        self._press_cancelled = False
         self._press_pos = QPoint()
         self._drag_pos = None
         self.setStyleSheet(menu_qss(panel._theme) + f"""
@@ -574,7 +575,14 @@ class _WindowSwitchMenu(QMenu):
             self._press_pos = event.position().toPoint()
             action = self.actionAt(self._press_pos)
             self._pressed_window = action.data() if action else None
+            self._press_cancelled = False
             self._set_drag_pos(None)
+            if self._pressed_window is not None:
+                # Keep the gesture until release. Cocoa's default menu press
+                # can dismiss the popup before it delivers the first drag move.
+                self.setActiveAction(action)
+                event.accept()
+                return
         super().mousePressEvent(event)
 
     def _is_drag(self, pos):
@@ -602,6 +610,9 @@ class _WindowSwitchMenu(QMenu):
             self.update(QRegion(previous) | QRegion(current))
 
     def mouseMoveEvent(self, event):
+        if self._press_cancelled:
+            event.accept()
+            return
         pos = event.position().toPoint()
         if self._pressed_window is not None and self._is_drag(pos):
             self._set_drag_pos(pos)
@@ -626,10 +637,19 @@ class _WindowSwitchMenu(QMenu):
         pos = event.position().toPoint()
         source = self._pressed_window
         self._pressed_window = None
+        if self._press_cancelled:
+            self._press_cancelled = False
+            self.close()
+            event.accept()
+            return
         target = self._drop_target(pos)
         if not self._is_drag(pos):
             if target is not None and target[0] == source:
-                return super().mouseReleaseEvent(event)
+                action = self.actionAt(pos)
+                self.close()
+                action.trigger()
+                event.accept()
+                return
         elif target is not None:
             wid, after, _ = target
             self._move_window(source, wid, after)
@@ -642,6 +662,12 @@ class _WindowSwitchMenu(QMenu):
         super().leaveEvent(event)
         if self._pointer_timer.isActive():
             self._check_cursor()
+
+    def keyPressEvent(self, event):
+        if (self._drag_pos is not None or self._press_cancelled) and event.key() != Qt.Key.Key_Escape:
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _sync_actions(self):
         active = self.activeAction()
@@ -659,6 +685,11 @@ class _WindowSwitchMenu(QMenu):
             action.setText(item.text().replace('&', '&&'))
             ordered.append(action)
 
+        if self._pressed_window in previous:
+            # Keep the popup until release so Cocoa can finish the mouse
+            # gesture, even if the source disappears and then returns.
+            self._press_cancelled = True
+            self._drag_pos = None
         for stale in previous.values():
             self.removeAction(stale)
             stale.deleteLater()

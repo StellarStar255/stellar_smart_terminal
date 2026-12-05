@@ -35,6 +35,17 @@ def windows():
         _APP.processEvents()
 
 
+def place_cursor(point):
+    QCursor.setPos(point)
+    # Cocoa can deliver the synthetic Qt press before a system cursor warp
+    # between displays completes, which QMenu interprets as an outside click.
+    for _ in range(100):
+        if QCursor.pos() == point:
+            return
+        QTest.qWait(5)
+    assert QCursor.pos() == point
+
+
 def click_window(nav, target):
     nav._force_refresh()
     item = next(nav.window_list.item(i) for i in range(nav.window_list.count())
@@ -189,7 +200,7 @@ def test_folded_header_switches_windows_without_expanding(windows, theme):
     assert_keyboard_reaches(target.terminal)
 
 
-@pytest.mark.parametrize('drop', ['down', 'up', 'outside', 'escape', 'footer', 'same', 'left_screen'])
+@pytest.mark.parametrize('drop', ['down', 'up', 'outside', 'reenter', 'escape', 'enter_key', 'footer', 'same', 'left_screen'])
 def test_switcher_drag_reorders_or_cancels(windows, drop, tmp_path, monkeypatch):
     import app_config
 
@@ -206,6 +217,9 @@ def test_switcher_drag_reorders_or_cancels(windows, drop, tmp_path, monkeypatch)
     nav = host.nav_panel
     nav.set_folded(True)
     nav._set_sort_mode('time')
+    original_cursor = QCursor.pos()
+    button = nav.window_menu_button
+    place_cursor(button.mapToGlobal(button.rect().center()))
     nav._show_folded_windows(from_hover=True)
     menu = nav._folded_menu
     actions = [a for a in menu.actions() if a.data() is not None]
@@ -223,9 +237,8 @@ def test_switcher_drag_reorders_or_cancels(windows, drop, tmp_path, monkeypatch)
     elif drop == 'footer':
         end = menu.actionGeometry(menu.hover_action).center()
 
-    original_cursor = QCursor.pos()
     try:
-        QCursor.setPos(menu.mapToGlobal(start))
+        place_cursor(menu.mapToGlobal(start))
         with patch.object(nav, '_switch_to_window') as switch:
             QTest.mousePress(menu, Qt.MouseButton.LeftButton, pos=start)
             QTest.mouseMove(menu, end)
@@ -250,25 +263,37 @@ def test_switcher_drag_reorders_or_cancels(windows, drop, tmp_path, monkeypatch)
                 pixmap = menu.grab()
                 scale = pixmap.devicePixelRatio()
                 assert pixmap.toImage().pixelColor(int(end.x() * scale), int(y * scale)) == nav.window_list.indicator_color
+            if drop == 'enter_key':
+                QTest.keyClick(menu, Qt.Key.Key_Return)
+                assert nav._folded_menu is menu
             if drop == 'escape':
                 QTest.keyClick(menu, Qt.Key.Key_Escape)
                 assert nav._folded_menu is None
                 QTest.mouseRelease(host.terminal, Qt.MouseButton.LeftButton)
             else:
                 if drop == 'left_screen':
-                    monkeypatch.setattr(peer, '_screen_key', lambda: 'other-screen')
+                    with monkeypatch.context() as screen:
+                        screen.setattr(peer, '_screen_key', lambda: 'other-screen')
+                        nav._force_refresh()
+                        assert original[src] not in [a.data() for a in menu.actions()]
+                        assert menu._drag_pos is None
                     nav._force_refresh()
-                    assert original[src] not in [a.data() for a in menu.actions()]
-                if drop == 'outside':
-                    end = QPoint(menu.width() + 20, end.y())
-                    QCursor.setPos(menu.mapToGlobal(end))
-                    QTest.mouseMove(menu, end)
+                    assert original[src] in [a.data() for a in menu.actions()]
+                if drop in ('outside', 'reenter'):
+                    outside = QPoint(menu.width() + 20, end.y())
+                    place_cursor(menu.mapToGlobal(outside))
+                    QTest.mouseMove(menu, outside)
                     QTest.qWait(45)
                     assert menu.isVisible()
+                    if drop == 'outside':
+                        end = outside
+                    else:
+                        place_cursor(menu.mapToGlobal(end))
+                        QTest.mouseMove(menu, end)
                 QTest.mouseRelease(menu, Qt.MouseButton.LeftButton, pos=end)
             app.processEvents()
             switch.assert_not_called()
-        if drop in ('up', 'down'):
+        if drop in ('up', 'down', 'reenter', 'enter_key'):
             assert [a.data() for a in menu.actions() if a.data() is not None] == original[::-1]
             assert nav._sort_mode == peer.nav_panel._sort_mode == 'manual'
             config = app_config.read_config()
@@ -278,7 +303,7 @@ def test_switcher_drag_reorders_or_cancels(windows, drop, tmp_path, monkeypatch)
         else:
             assert nav._sort_mode == 'time'
             assert nav._switch_on_hover
-            if drop == 'outside':
+            if drop in ('outside', 'left_screen'):
                 assert nav._folded_menu is None
     finally:
         if nav._folded_menu is not None:
@@ -312,7 +337,7 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
 
     def move(widget):
         pos = widget.rect().center()
-        QCursor.setPos(widget.mapToGlobal(pos))
+        place_cursor(widget.mapToGlobal(pos))
         QTest.mouseMove(widget, pos)
         app.processEvents()
 
@@ -346,7 +371,7 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
                    for y in range(checked.height()))
         assert any(max(abs(a - b) for a, b in zip(color.getRgb(), text_color.getRgb())) <= 20
                    for color in samples)
-        QCursor.setPos(menu.mapToGlobal(menu.actionGeometry(option).center()))
+        place_cursor(menu.mapToGlobal(menu.actionGeometry(option).center()))
         QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(option).center())
         assert nav._folded_menu is None
         assert app_config.read_config()['navigator_switch_on_hover'] is False
@@ -363,7 +388,7 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
         QTest.mouseClick(button, Qt.MouseButton.LeftButton)
         menu = nav._folded_menu
         assert menu.isVisible() and not menu.hover_action.isChecked()
-        QCursor.setPos(menu.mapToGlobal(menu.actionGeometry(menu.hover_action).center()))
+        place_cursor(menu.mapToGlobal(menu.actionGeometry(menu.hover_action).center()))
         QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.hover_action).center())
         assert peer.nav_panel._switch_on_hover
         move(host.terminal)
@@ -411,7 +436,7 @@ def test_switcher_handoff_under_stationary_pointer(windows, monkeypatch):
     try:
         for widget in (host.terminal, host.nav_panel.window_menu_button):
             pos = widget.rect().center()
-            QCursor.setPos(widget.mapToGlobal(pos))
+            place_cursor(widget.mapToGlobal(pos))
             QTest.mouseMove(widget, pos)
             QTest.qWait(40)
         menu = host.nav_panel._folded_menu
@@ -531,6 +556,10 @@ def test_open_switcher_tracks_screen_changes_and_window_closure(windows, monkeyp
 def test_folded_menu_uses_live_window_colors_and_markers(windows, theme):
     app, (host, target) = windows
     host._apply_theme(theme)
+    host.raise_()
+    host.activateWindow()
+    QApplication.setActiveWindow(host)
+    assert QTest.qWaitForWindowActive(host)
     nav = host.nav_panel
     nav._force_refresh()
     nav.select_window(host)
