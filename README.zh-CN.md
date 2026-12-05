@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.118 更新说明](docs/releases/v1.35.118.md) — 悬停打开切换菜单，即可切换窗口或拖动排序。Remote 下载会先校验传输，完成后才显示最终文件。
+[v1.35.119 更新说明](docs/releases/v1.35.119.md) — 悬停打开切换菜单，即可切换窗口或拖动排序。Remote 下载会先校验传输，完成后才显示最终文件。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 

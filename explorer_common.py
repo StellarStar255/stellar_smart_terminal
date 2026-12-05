@@ -82,7 +82,12 @@ def _publish_download_copy(incoming, target, directory):
         except FileExistsError:
             pass  # Another writer took this candidate during publication.
         except OSError as exc:
-            if not suffix or (exc.errno != errno.ENAMETOOLONG and getattr(exc, "winerror", None) != 206):
+            winerror = getattr(exc, "winerror", None)
+            # Windows may report ERROR_INVALID_NAME instead of ERROR_FILENAME_EXCED_RANGE
+            # for a component over 255 UTF-16 code units. Preserve other invalid-name errors.
+            too_long = (exc.errno == errno.ENAMETOOLONG or winerror == 206 or
+                        (winerror == 123 and len(name.encode("utf-16-le", "surrogatepass")) > 510))
+            if not suffix or not too_long:
                 raise
             # Let the destination filesystem decide how it counts Unicode. A
             # previously valid name generally needs just a few characters removed.

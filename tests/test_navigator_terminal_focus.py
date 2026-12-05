@@ -662,7 +662,8 @@ def test_fold_button_shows_live_shortcut_in_label_and_tooltip(windows):
         w._toggle_explorer_panel()
     MainWindow._set_embed_enabled_all(True)
     panel = w.nav_panel
-    panel.setFixedWidth(306)
+    # Exercise the full shortcut label with room for platform-specific glyph widths.
+    panel.setFixedWidth(800)
     action = w.shortcut_actions['toggle_navigator']
     if sys.platform != 'darwin':
         action.setShortcut(QKeySequence('Ctrl+4'))

@@ -211,3 +211,26 @@ def test_keeps_number_and_extension_at_filename_limit(tmp_path, directory):
             assert saved.read_bytes() == b"new"
     assert target.read_bytes() == b"old"
     assert not list(tmp_path.glob(".stellar-download-*"))
+
+
+@pytest.mark.parametrize('stem, should_shorten', [('x' * 124 + '🌱' * 63, True), ('atlas', False)])
+def test_numbered_copy_only_retries_windows_invalid_name_for_long_components(tmp_path, monkeypatch,
+                                                                              stem, should_shorten):
+    import explorer_common
+
+    # Use a synthetic volume so the test can exercise UTF-16 limits on POSIX too.
+    target = tmp_path / (stem + '.bin')
+    publish_error = OSError('invalid name')
+    publish_error.winerror = 123
+    monkeypatch.setattr(explorer_common.os.path, 'lexists', lambda path: Path(path) == target)
+    def publish(source, dest, *, directory):
+        if not should_shorten or len(Path(dest).name.encode('utf-16-le')) > 510:
+            raise publish_error
+    monkeypatch.setattr(explorer_common, 'publish_new_entry', publish)
+    if should_shorten:
+        saved = explorer_common._publish_download_copy('incoming', str(target), False)
+        assert Path(saved).name == stem[:-2] + ' (1).bin'
+    else:
+        with pytest.raises(OSError) as error:
+            explorer_common._publish_download_copy('incoming', str(target), False)
+        assert error.value is publish_error

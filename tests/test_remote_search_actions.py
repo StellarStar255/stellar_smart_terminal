@@ -343,7 +343,7 @@ class TestSearchActions(_Base):
             error.assert_called_once_with('/work/nested/match.txt: EOFError')
             with mock.patch('remote_explorer_widget.QDesktopServices.openUrl', return_value=True) as opened:
                 status.folder.click()
-            self.assertEqual(opened.call_args.args[0].toLocalFile(), folder)
+            self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), Path(folder))
             status.dismiss.click()
             self.assertTrue(status.isHidden())
 
