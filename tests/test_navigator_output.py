@@ -159,6 +159,40 @@ def test_real_output_pulses_then_settles_and_green_takes_priority(panels, tmp_pa
     assert not listing._pulse_timer.isActive()
 
 
+@pytest.mark.parametrize('attention', [False, True], ids=['output', 'attention'])
+def test_long_title_leaves_clear_space_before_marker(panels, attention):
+    source, _, _, nav = panels
+    listing = nav.window_list
+    nav.set_folded(False)
+    listing.setFixedWidth(185)
+    _APP.processEvents()
+    item = row(nav, source)
+    item.setText('█' * 80)
+    item.setToolTip('Full window name')
+    item.setForeground(QColor('white'))
+    item.setBackground(QColor('black'))
+    item.setData(NAV_OUTPUT_ROLE, True)
+    item.setData(NAV_ATTENTION_ROLE, attention)
+    listing.doItemsLayout()
+    listing.scrollToItem(item)
+    scrollbar = listing.horizontalScrollBar()
+    assert scrollbar.maximum() > 0
+    for scroll in (0, scrollbar.maximum() // 2, scrollbar.maximum()):
+        scrollbar.setValue(scroll)
+        image = listing.viewport().grab().toImage()
+        scale = image.devicePixelRatio()
+        rect = listing.visualItemRect(item)
+        center = QPoint(min(rect.right(), listing.viewport().rect().right()) - 14, rect.center().y())
+        def pixel(x):
+            return image.pixelColor(int(x * scale), int(center.y() * scale))
+        assert pixel(center.x()) != QColor('black')
+        assert any(pixel(x) == QColor('white') for x in range(12, center.x() - 16))
+        assert all(pixel(x) == QColor('black') for x in range(center.x() - 16, center.x() - 4))
+        with patch('window_navigator.QToolTip.showText') as tooltip:
+            listing.itemDelegate().show_clipped_tooltip(listing, item, listing.viewport().mapToGlobal(center))
+            tooltip.assert_called_once()
+
+
 def test_folded_switcher_summarizes_other_windows_only(panels):
     source, host, _, nav = panels
     third = MainWindow()

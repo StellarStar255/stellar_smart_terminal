@@ -38,6 +38,10 @@ NAV_ATTENTION_ROLE = Qt.ItemDataRole.UserRole + 1
 NAV_OUTPUT_ROLE = Qt.ItemDataRole.UserRole + 2
 _NAV_PULSE_ROLE = Qt.ItemDataRole.UserRole + 3
 _PULSE_EPOCH = time.monotonic()
+_MARKER_RADIUS = 4
+_LIST_MARKER_INSET = 14
+# Leave twelve logical pixels between the clipped title and the dot's left edge.
+_LIST_MARKER_TEXT_RESERVE = _LIST_MARKER_INSET + _MARKER_RADIUS + 12
 
 
 def _maximize_for_batch(window):
@@ -170,7 +174,7 @@ class NavListWidget(QListWidget):
                     continue
                 rect = self.visualItemRect(item)
                 if rect.intersects(viewport):
-                    x = min(rect.right(), viewport.right()) - 14
+                    x = min(rect.right(), viewport.right()) - _LIST_MARKER_INSET
                     marker = QRect(x - 5, rect.center().y() - 5, 11, 11)
                     region |= QRegion(marker.intersected(viewport))
         self._pulse_region = region
@@ -337,7 +341,8 @@ class NoHighlightDelegate(QStyledItemDelegate):
             rect.adjust(margin, 0, -margin, 0)
             visible = view.viewport().visibleRegion().boundingRect()
             if index.data(NAV_ATTENTION_ROLE) or _shows_output_marker(index, view.viewed_window_id):
-                visible.setRight(min(visible.right(), opt.rect.right()) - 22)
+                right = min(view.viewport().rect().right(), opt.rect.right())
+                visible.setRight(min(visible.right(), right - _LIST_MARKER_TEXT_RESERVE - 1))
             if (rect.left() < visible.left() or
                     rect.left() + opt.fontMetrics.horizontalAdvance(opt.text) - 1 >
                     min(rect.right(), visible.right())):
@@ -365,10 +370,11 @@ class NoHighlightDelegate(QStyledItemDelegate):
         r = option.rect
         view = option.widget
         right = min(r.right(), view.viewport().rect().right()) if view is not None else r.right()
-        center = QPoint(right - 14, r.center().y())
+        center = QPoint(right - _LIST_MARKER_INSET, r.center().y())
+        text_rect = QRect(r)
+        text_rect.setRight(right - _LIST_MARKER_TEXT_RESERVE - 1)
         painter.save()
-        painter.setClipRect(r.adjusted(0, 0, center.x() - 8 - r.right(), 0),
-                            Qt.ClipOperation.IntersectClip)
+        painter.setClipRect(text_rect, Qt.ClipOperation.IntersectClip)
         super().paint(painter, opt, index)
         painter.restore()
 
@@ -389,7 +395,7 @@ def _paint_status_dot(painter, center, listing, attention, seed):
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(color)
-    painter.drawEllipse(center, 4, 4)
+    painter.drawEllipse(center, _MARKER_RADIUS, _MARKER_RADIUS)
     painter.restore()
 
 
