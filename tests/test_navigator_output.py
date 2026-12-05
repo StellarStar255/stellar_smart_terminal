@@ -231,6 +231,12 @@ def test_folded_switcher_summarizes_other_windows_only(panels):
         with patch('main_window.play_notify_sound'):
             third._request_nav_attention(third.terminal)
         assert pixel() == QColor('#2ecc71')
+        # Measure the painted dot against the button edge independently of _dot_rect().
+        image = button.grab().toImage()
+        y = image.height() // 2
+        last_green = max(x for x in range(image.width()) if image.pixelColor(x, y) == QColor('#2ecc71'))
+        right_gap = (image.width() - 1 - last_green) / image.devicePixelRatio()
+        assert 8 <= right_gap <= 11
         assert not button._pulse_timer.isActive()
         third._clear_nav_attention()
         assert button._pulse_timer.isActive()
