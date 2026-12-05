@@ -448,7 +448,7 @@ class _WindowSwitchButton(QToolButton):
             self.panel._show_folded_windows(from_hover=True)
 
     def _dot_rect(self):
-        return QRect(self.width() - 14, (self.height() - 11) // 2, 11, 11)
+        return QRect(self.width() - 18, (self.height() - 11) // 2, 11, 11)
 
     def _update_dot(self):
         self.update(self._dot_rect())
@@ -2203,7 +2203,7 @@ class WindowNavigatorPanel(QWidget):
             }}
             QToolButton#navigatorDisclosure {{ font-weight: bold; }}
             QToolButton#navigatorSwitcher {{
-                padding-right: 16px;
+                padding-right: 20px;
                 background: {th['bg_medium']};
                 border-color: {th['border']};
             }}
