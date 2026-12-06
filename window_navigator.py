@@ -16,7 +16,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QIcon, QPainter, QPen, QPolygonF, QRegion
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
     QStyleOptionViewItem, QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget, QWIDGETSIZE_MAX,
 )
@@ -143,6 +143,9 @@ class NavListWidget(QListWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.drag_hint_label = QLabel(t("window.drag_hint"), self)
+        self.drag_hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.drag_hint_label.hide()
         self.preferred_height = None
         self._drag_row = None     # 正在拖的行；None = 没在拖
         self._drop_row = None     # 列表内的插入位置（插在该行之前；== count 表示末尾）
@@ -158,6 +161,19 @@ class NavListWidget(QListWidget):
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(80)
         self._pulse_timer.timeout.connect(self._paint_next_pulse)
+
+    def show_drag_hint(self, visible):
+        self.drag_hint_label.setVisible(visible)
+        self._fit_drag_hint()
+
+    def _fit_drag_hint(self):
+        hint = self.drag_hint_label
+        height = 0 if hint.isHidden() else hint.sizeHint().height()
+        if self.viewportMargins().bottom() != height:
+            self.setViewportMargins(0, 0, 0, height)
+        if height:
+            view = self.viewport().geometry()
+            hint.setGeometry(view.left(), view.bottom() + 1, view.width(), height)
 
     def sizeHint(self):
         size = super().sizeHint()
@@ -201,6 +217,7 @@ class NavListWidget(QListWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._fit_drag_hint()
         self.sync_pulse()
 
     def scrollContentsBy(self, dx, dy):
@@ -1607,7 +1624,7 @@ class WindowNavigatorPanel(QWidget):
                 self._sort_mode = nav._sort_mode
                 self._manual_order = list(nav._manual_order)
                 self._persisted_order = list(nav._persisted_order)
-                self.drag_hint_label.setVisible(self._sort_mode == 'manual')
+                self.window_list.show_drag_hint(self._sort_mode == 'manual')
                 break
         except Exception:
             logger.debug("__init__: suppressed exception", exc_info=True)
@@ -1722,7 +1739,7 @@ class WindowNavigatorPanel(QWidget):
         self.window_list.customContextMenuRequested.connect(self._show_window_context_menu)
         layout.addWidget(self.window_list)
 
-        self._options_row = QGridLayout()
+        self._options_row = QHBoxLayout()
         outer_right = self.layout().contentsMargins().right()
         self._options_row.setContentsMargins(0, 0, SIDEBAR_ACTION_RIGHT_MARGIN - outer_right, 0)
         self._options_row.setSpacing(SIDEBAR_ACTION_SPACING)
@@ -1731,14 +1748,13 @@ class WindowNavigatorPanel(QWidget):
         self.embed_checkbox.stateChanged.connect(self._on_embed_checkbox_changed)
         self.embed_checkbox.setMinimumWidth(1)
         self.embed_checkbox.setIconSize(QSize(14, 14))
-        self._options_row.addWidget(self.embed_checkbox, 0, 0)
+        self._options_row.addWidget(self.embed_checkbox)
         self.full_height_checkbox = QCheckBox(t("sidebar.full_height"))
         self.full_height_checkbox.setMinimumWidth(1)
         self.full_height_checkbox.setChecked(app_config.read_config().get('full_height_sidebar', True) is True)
         self.full_height_checkbox.clicked.connect(self._change_sidebar_height)
-        self._options_row.addWidget(self.full_height_checkbox, 0, 1, Qt.AlignmentFlag.AlignLeft)
-        self._stacked_options = False
-        self._options_row.setColumnStretch(1, 1)
+        self._options_row.addWidget(self.full_height_checkbox)
+        self._options_row.addStretch()
 
         # 列表字体大小：固定值（此前的可调下拉已移除）。仍读取历史持久化值，
         # 让老用户外观不突变；_apply_list_font_size() 据此渲染。
@@ -1756,16 +1772,10 @@ class WindowNavigatorPanel(QWidget):
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
         self.settings_btn.setFixedSize(28, 24)
         self.settings_btn.clicked.connect(self._show_settings_menu)
-        self._options_row.addWidget(self.settings_btn, 0, 2)
+        self._options_row.addWidget(self.settings_btn)
 
         layout.addLayout(self._options_row)
 
-        # 拖拽提示标签（默认隐藏）
-        self.drag_hint_label = QLabel(t("window.drag_hint"))
-        self.drag_hint_label.setMinimumWidth(1)
-        self.drag_hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.drag_hint_label.setVisible(False)
-        layout.addWidget(self.drag_hint_label)
         if self._embedded:
             config = app_config.read_config()
             size = config.get('navigator_switch_font_size')
@@ -1970,55 +1980,41 @@ class WindowNavigatorPanel(QWidget):
         self.group_move_grip.setToolTip(t("window.group_move_tooltip"))
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
-        self.drag_hint_label.setText(t("window.drag_hint"))
+        self.window_list.drag_hint_label.setText(t("window.drag_hint"))
+        self.window_list._fit_drag_hint()
         self._measure_option_labels()
 
     def _measure_option_labels(self):
-        height_box = self.full_height_checkbox
-        full_height = t("sidebar.full_height")
-        height_box.setText(full_height)
-        height_box.setAccessibleName(full_height)
-        height_box.setToolTip(full_height)
-        height_box.ensurePolished()
-        self._height_label_width = height_box.sizeHint().width()
-        box = self.embed_checkbox
-        full = t("window.embed_checkbox")
-        box.setAccessibleName(full)
-        box.setToolTip(f"{full}\n{t('window.embed_checkbox_tooltip')}")
-        box.setIcon(QIcon())
-        box.ensurePolished()
-        self._embed_labels = []
-        for label in (full, t("window.short_embed")):
-            box.setText(label)
-            self._embed_labels.append((label, box.sizeHint().width()))
+        embed, height = self.embed_checkbox, self.full_height_checkbox
+        embed_name, height_name = t("window.embed_checkbox"), t("sidebar.full_height")
+        embed.setAccessibleName(embed_name)
+        embed.setToolTip(f"{embed_name}\n{t('window.embed_checkbox_tooltip')}")
+        height.setAccessibleName(height_name)
+        height.setToolTip(height_name)
+        embed.ensurePolished()
+        height.ensurePolished()
+        short_height = t("sidebar.short_full_height")
+        self._option_labels = []
+        for left, right in ((embed_name, height_name), (embed_name, short_height),
+                            (t("window.short_embed"), short_height), ("", short_height), ("", "↕")):
+            embed.setIcon(QIcon() if left else self._embed_icon)
+            embed.setText(left)
+            height.setText(right)
+            self._option_labels.append((left, right, embed.sizeHint().width() + height.sizeHint().width()))
         self._fit_option_labels()
 
     def _fit_option_labels(self):
-        if not hasattr(self, '_embed_labels'):
+        if not getattr(self, '_option_labels', None):
             return
         margins = self.layout().contentsMargins()
-        row_width = self.width() - margins.left() - margins.right() - self._options_row.contentsMargins().right()
-        available = row_width - self.settings_btn.width() - 2 * self._options_row.spacing()
-        stacked = available < self._embed_labels[0][1] + self._height_label_width
-        height_box = self.full_height_checkbox
-        if stacked != self._stacked_options:
-            self._options_row.removeWidget(height_box)
-            if stacked:
-                self._options_row.addWidget(height_box, 1, 0, 1, 3, Qt.AlignmentFlag.AlignLeft)
-            else:
-                self._options_row.addWidget(height_box, 0, 1, Qt.AlignmentFlag.AlignLeft)
-            self._stacked_options = stacked
-        full = height_box.accessibleName()
-        if row_width < self._height_label_width:
-            metrics = height_box.fontMetrics()
-            label_width = row_width - self._height_label_width + metrics.horizontalAdvance(full)
-            full = metrics.elidedText(full, Qt.TextElideMode.ElideRight, max(0, label_width))
-        height_box.setText(full)
-        label = next((label for label, width in self._embed_labels if width <= available), "")
-        box = self.embed_checkbox
-        if box.text() != label:
-            box.setText(label)
-            box.setIcon(QIcon() if label else self._embed_icon)
+        available = (self.width() - margins.left() - margins.right() - self._options_row.contentsMargins().right()
+                     - self.settings_btn.width() - 3 * self._options_row.spacing())
+        left, right, _ = next((labels for labels in self._option_labels if labels[2] <= available),
+                              self._option_labels[-1])
+        if self.embed_checkbox.text() != left:
+            self.embed_checkbox.setText(left)
+            self.embed_checkbox.setIcon(QIcon() if left else self._embed_icon)
+        self.full_height_checkbox.setText(right)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2279,7 +2275,7 @@ class WindowNavigatorPanel(QWidget):
         if mode not in ('time', 'name', 'manual'):
             return
         self._sort_mode = mode
-        self.drag_hint_label.setVisible(mode == 'manual')
+        self.window_list.show_drag_hint(mode == 'manual')
         if mode == 'manual':
             self._save_manual_order()
         # 同步排序模式到所有窗口的导航面板并刷新（_broadcast_sort_state 也会刷新自身）
@@ -2289,7 +2285,7 @@ class WindowNavigatorPanel(QWidget):
         """拖拽排序完成后自动切换到手动模式并保存顺序"""
         if self._sort_mode != 'manual':
             self._sort_mode = 'manual'
-            self.drag_hint_label.setVisible(True)
+            self.window_list.show_drag_hint(True)
         self._save_manual_order()
         # 同步到所有窗口的导航面板（含自身，用于刷新序号前缀）。
         # 延迟到事件循环下一拍执行，避免在 rowsMoved 回调内 clear/重建模型导致重入。
@@ -2305,7 +2301,7 @@ class WindowNavigatorPanel(QWidget):
                     nav._sort_mode = self._sort_mode
                     nav._manual_order = list(self._manual_order)
                     try:
-                        nav.drag_hint_label.setVisible(self._sort_mode == 'manual')
+                        nav.window_list.show_drag_hint(self._sort_mode == 'manual')
                     except Exception:
                         logger.debug("_broadcast_sort_state: suppressed exception", exc_info=True)
                 nav._force_refresh()
@@ -2677,8 +2673,10 @@ class WindowNavigatorPanel(QWidget):
             }}
         """)
 
-        self.drag_hint_label.setStyleSheet(
+        self.window_list.drag_hint_label.setStyleSheet(
             f"color: {th['accent']}; font-size: {self._sf(10)}px; border: none;")
+
+        self.window_list._fit_drag_hint()
 
         # 列表样式依赖主题 + 字号，统一走 _apply_list_font_size
         self._apply_list_font_size()
@@ -3259,7 +3257,7 @@ class WindowNavigatorPanel(QWidget):
                 self._sort_mode = mode if mode in ('time', 'name', 'manual') else 'time'
                 order = config.get('navigator_manual_order', [])
                 self._persisted_order = [key for key in order if isinstance(key, str)] if isinstance(order, list) else []
-                self.drag_hint_label.setVisible(self._sort_mode == 'manual')
+                self.window_list.show_drag_hint(self._sort_mode == 'manual')
                 # 恢复字体大小（下拉控件已移除，仅沿用历史值渲染列表，避免外观突变）
                 font_size = config.get('navigator_font_size', 12)
                 if 8 <= font_size <= 24:

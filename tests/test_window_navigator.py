@@ -117,7 +117,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         self.addCleanup(set_language, get_language())
         panel = WindowNavigatorPanel(embedded=True)
         self.addCleanup(panel.deleteLater)
-        panel.drag_hint_label.show()
+        panel.window_list.show_drag_hint(True)
         panel.show()
         height = panel.full_height_checkbox
         self.assertCountEqual(panel.findChildren(QCheckBox), [panel.embed_checkbox, height])
@@ -134,14 +134,13 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                         for box in controls:
                             self.assertEqual(box.visibleRegion().boundingRect(), box.rect())
                             self.assertGreater(box.y(), panel.window_list.geometry().bottom())
-                            self.assertLess(box.geometry().bottom(), panel.drag_hint_label.y())
-                        self.assertLess(panel.embed_checkbox.geometry().right(), panel.settings_btn.x())
-                        if panel._stacked_options:
-                            self.assertGreater(height.y(), panel.embed_checkbox.geometry().bottom())
-                            self.assertEqual(height.x(), panel.embed_checkbox.x())
-                        else:
-                            self.assertLess(panel.embed_checkbox.geometry().right(), height.x())
-                            self.assertLess(height.geometry().right(), panel.settings_btn.x())
+                            self.assertLessEqual(abs(box.geometry().center().y()
+                                                     - controls[0].geometry().center().y()), 1)
+                        self.assertLess(panel.embed_checkbox.geometry().right(), height.x())
+                        self.assertLess(height.geometry().right(), panel.settings_btn.x())
+                        listing = panel.window_list
+                        self.assertEqual(listing.drag_hint_label.y(), listing.viewport().geometry().bottom() + 1)
+                        self.assertTrue(listing.rect().contains(listing.drag_hint_label.geometry()))
                         self.assertEqual(height.accessibleName(), t("sidebar.full_height"))
                         self.assertGreaterEqual(height.width(), height.sizeHint().width())
                         box = panel.embed_checkbox
@@ -159,7 +158,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         self.addCleanup(panel.deleteLater)
         panel.apply_gui_font_scale(32 / 12)
         panel.set_embedded_list_height(240)
-        panel.drag_hint_label.show()
+        panel.window_list.show_drag_hint(True)
         panel.show()
         for height in (600, 320, 600):
             panel.resize(220, height)
@@ -167,7 +166,19 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertEqual(panel.embedded_list_height(), 240)
             self.assertEqual(panel.window_list.height() == 240, height == 600)
             self.assertLess(panel.window_list.geometry().bottom(), panel.embed_checkbox.y())
-            self.assertLess(panel.embed_checkbox.geometry().bottom(), panel.drag_hint_label.y())
+            listing = panel.window_list
+            hint = listing.drag_hint_label
+            self.assertEqual(hint.y(), listing.viewport().geometry().bottom() + 1)
+            self.assertEqual(hint.height(), hint.sizeHint().height())
+        listing.addItems([str(i) for i in range(50)])
+        listing.scrollToBottom()
+        self.app.processEvents()
+        self.assertTrue(listing.viewport().rect().contains(listing.visualItemRect(listing.item(49)).center()))
+        self.assertEqual(hint.y(), listing.viewport().geometry().bottom() + 1)
+        listing.show_drag_hint(False)
+        self.app.processEvents()
+        self.assertTrue(hint.isHidden())
+        self.assertEqual(listing.viewportMargins().bottom(), 0)
 
     def test_navigator_lists_visible_main_windows(self):
         import main_window

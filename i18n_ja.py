@@ -250,6 +250,7 @@ TRANSLATIONS = {
 
     "window.toolbar_switcher": "折りたたみ時にウィンドウ名を切り替えボタンにする",
     "sidebar.full_height": "サイドバーを全高で表示",
+    "sidebar.short_full_height": "全高",
     "sidebar.sync_heights": "ウィンドウ間で高さを揃える",
     "sidebar.sync_heights_tooltip": "オンにすると、ウィンドウ一覧とファイルパネルの境界をドラッグしたとき、同じディスプレイの全ウィンドウに高さが反映されます。設定は自動保存されます。",
 

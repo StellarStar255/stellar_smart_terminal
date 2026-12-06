@@ -250,6 +250,7 @@ TRANSLATIONS = {
 
     "window.toolbar_switcher": "Usar el título de la ventana como navegador plegado",
     "sidebar.full_height": "Barra lateral de altura completa",
+    "sidebar.short_full_height": "Altura total",
     "sidebar.sync_heights": "Sincronizar alturas entre ventanas",
     "sidebar.sync_heights_tooltip": "Al arrastrar el separador entre la lista de ventanas y el panel de archivos, todas las ventanas de la misma pantalla adoptan esa altura. La preferencia se guarda automáticamente.",
 
