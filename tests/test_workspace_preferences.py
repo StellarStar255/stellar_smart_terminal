@@ -100,13 +100,17 @@ class TestWorkspacePreferences(unittest.TestCase):
         from PyQt6.QtGui import QColor, QEnterEvent, QHelpEvent, QPalette
 
         label = self.windows[0].title_label
-        name = 'Gallery  & Collection <North Wing>\nReading\tRoom — Summer Exhibition'
-        label.set_window_name(name)
-        self.assertIn('…', label.text())
+        label.set_window_name('Art…')
         point = label.rect().center()
         event = QEnterEvent(point.toPointF(), label.mapTo(label.window(), point).toPointF(),
                             label.mapToGlobal(point).toPointF())
         QApplication.sendEvent(label, event)
+        self.assertEqual(label.text().strip(), 'Art…')
+        self.assertFalse(label.toolTip())
+        self.assertFalse(label._name_tip and label._name_tip.isVisible())
+        name = 'Gallery  & Collection <North Wing>\nReading\tRoom — Summer Exhibition'
+        label.set_window_name(name)
+        self.assertIn('…', label.text())
         tip = label._name_tip
         self.assertTrue(tip.isVisible())
         self.assertEqual(tip.toPlainText(), name)
@@ -114,15 +118,17 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(tip.geometry().topLeft(), anchor + QPoint(0, 2))
         self.assertEqual(tip.palette().color(QPalette.ColorRole.WindowText), QColor('white'))
         self.assertEqual(tip.palette().color(QPalette.ColorRole.Window), QColor('black'))
-        label.set_window_name('Updated name')
-        self.assertEqual(tip.toPlainText(), 'Updated name')
+        label.set_window_name('Art')
         QApplication.sendEvent(label, QHelpEvent(QEvent.Type.ToolTip, point, label.mapToGlobal(point)))
-        self.assertTrue(tip.isVisible())
+        self.assertFalse(tip.isVisible())
         label.set_window_name('x' * 1000)
+        self.assertTrue(tip.isVisible())
         self.assertTrue(tip.screen().availableGeometry().contains(tip.geometry()))
         self.assertGreater(tip.document().firstBlock().layout().lineCount(), 1)
         self.assertEqual(tip.verticalScrollBar().maximum(), 0)
         QApplication.sendEvent(label, QEvent(QEvent.Type.Leave))
+        self.assertFalse(tip.isVisible())
+        label.set_window_name(name)
         self.assertFalse(tip.isVisible())
 
     def test_tab_switch_updates_other_navigators_before_polling(self):

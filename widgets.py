@@ -25,6 +25,7 @@ class WindowNameLabel(QLabel):
         super().__init__()
         self._reference_text = reference_text
         self._name_tip = None
+        self._hovering = False
         self.setTextFormat(Qt.TextFormat.PlainText)
         self._refresh_text()
 
@@ -35,14 +36,10 @@ class WindowNameLabel(QLabel):
     def set_window_name(self, name):
         if self.accessibleName() != name:
             self.setAccessibleName(name)
-            tip_name = escape(name.replace("\r\n", "\n"))
-            self.setToolTip(f'<span style="white-space: pre-wrap">{tip_name}</span>')
             self._refresh_text()
-            if self._name_tip is not None and self._name_tip.isVisible():
-                self._show_name_tip()
 
     def _show_name_tip(self):
-        if not self.accessibleName():
+        if not self.toolTip():
             if self._name_tip is not None:
                 self._name_tip.hide()
             return
@@ -80,14 +77,16 @@ class WindowNameLabel(QLabel):
 
     def enterEvent(self, event):
         super().enterEvent(event)
+        self._hovering = True
         self._show_name_tip()
 
     def event(self, event):
         if event.type() == QEvent.Type.ToolTip:
-            # The anchored popup already appeared on entry.
+            # Hover is handled by the label, including when the name fits.
             event.accept()
             return True
         if event.type() in (QEvent.Type.Leave, QEvent.Type.Hide, QEvent.Type.WindowDeactivate):
+            self._hovering = False
             if self._name_tip is not None:
                 self._name_tip.hide()
         return super().event(event)
@@ -105,6 +104,13 @@ class WindowNameLabel(QLabel):
         single_line = " ".join(self.accessibleName().splitlines()).replace("\t", " ")
         name = fm.elidedText(single_line, Qt.TextElideMode.ElideMiddle, max(0, width - 2 * inset))
         self.setText("  " + name)
+        tooltip = ""
+        if name != single_line:
+            tip_name = escape(self.accessibleName().replace("\r\n", "\n"))
+            tooltip = f'<span style="white-space: pre-wrap">{tip_name}</span>'
+        self.setToolTip(tooltip)
+        if self._hovering:
+            self._show_name_tip()
 
 
 class SelectAllLineEdit(QLineEdit):
