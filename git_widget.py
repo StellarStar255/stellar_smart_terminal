@@ -5,6 +5,7 @@ Git 面板 UI 组件
 import math
 from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlsplit, urlunsplit
 
+from PyQt6 import sip
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel,
     QPushButton, QComboBox, QScrollArea, QListWidget,
@@ -197,7 +198,7 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
     return QIcon(pm)
 
 from git_manager import GitManager, GitFile, FileStatus, worktree_git_dir
-from widgets import suppress_popup_flash
+from widgets import SIDEBAR_ACTION_RIGHT_MARGIN, SIDEBAR_ACTION_SPACING, suppress_popup_flash
 from i18n import t, get_language
 import app_config
 from app_logging import get_logger
@@ -2327,7 +2328,8 @@ class GitHeaderWidget(QFrame):
     def _setup_ui(self):
         """设置 UI"""
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setContentsMargins(10, 8, SIDEBAR_ACTION_RIGHT_MARGIN, 8)
+        layout.setSpacing(SIDEBAR_ACTION_SPACING)
 
         # 标题
         self.title_label = ElidedLabel()
@@ -3393,9 +3395,8 @@ class GitPanel(QWidget):
         """)
 
         # 新建分支（从 header 的 + 按钮移到这里，避免误点意外建分支）
-        act_new_branch = QAction(t("git.menu_create_branch"), self)
+        act_new_branch = menu.addAction(t("git.menu_create_branch"))
         act_new_branch.triggered.connect(self._on_create_branch)
-        menu.addAction(act_new_branch)
         menu.addSeparator()
 
         # 所有 proxy 相关项收进一个 "Proxy" 子菜单，保持顶层菜单简洁
@@ -3405,37 +3406,35 @@ class GitPanel(QWidget):
         proxy_menu.setTitle(t("git.menu_proxy") + (f"  ({active})" if active else ""))
 
         # (No proxy) 项
-        act_none = QAction(t("git.proxy_none"), self)
+        act_none = proxy_menu.addAction(t("git.proxy_none"))
         act_none.setCheckable(True)
         act_none.setChecked(active == '')
         act_none.triggered.connect(lambda: self._apply_proxy_choice(''))
-        proxy_menu.addAction(act_none)
 
         # 历史代理
         if history:
             proxy_menu.addSeparator()
             for url in history:
-                act = QAction(url, self)
+                act = proxy_menu.addAction(url)
                 act.setCheckable(True)
                 act.setChecked(url == active)
                 act.triggered.connect(lambda _checked, u=url: self._apply_proxy_choice(u))
-                proxy_menu.addAction(act)
 
         # 添加 / 管理
         proxy_menu.addSeparator()
-        act_add = QAction(t("git.proxy_add_new"), self)
+        act_add = proxy_menu.addAction(t("git.proxy_add_new"))
         act_add.triggered.connect(self._add_new_proxy)
-        proxy_menu.addAction(act_add)
 
         if history:
-            act_manage = QAction(t("git.proxy_manage"), self)
+            act_manage = proxy_menu.addAction(t("git.proxy_manage"))
             act_manage.triggered.connect(self._manage_proxies)
-            proxy_menu.addAction(act_manage)
 
         # 紧贴齿轮按钮下方弹出
         btn = self.header.settings_btn
         pos = btn.mapToGlobal(QPoint(0, btn.height()))
         menu.exec(pos)
+        if not sip.isdeleted(menu):
+            menu.deleteLater()
 
     def _add_new_proxy(self):
         """弹出输入框添加新代理，加入历史并激活。"""
@@ -3546,18 +3545,18 @@ class GitPanel(QWidget):
             }}
         """)
 
-        act_save = QAction(t("git.stash_save_menu"), self)
+        act_save = menu.addAction(t("git.stash_save_menu"))
         act_save.triggered.connect(self._on_stash_save)
-        menu.addAction(act_save)
 
-        act_manage = QAction(t("git.stash_manage_menu"), self)
+        act_manage = menu.addAction(t("git.stash_manage_menu"))
         act_manage.triggered.connect(self._show_stash_dialog)
-        menu.addAction(act_manage)
 
         # 紧贴 Stash 按钮下方弹出（与齿轮菜单一致）
         btn = self.header.stash_btn
         pos = btn.mapToGlobal(QPoint(0, btn.height()))
         menu.exec(pos)
+        if not sip.isdeleted(menu):
+            menu.deleteLater()
 
     def _on_stash_save(self):
         """贮藏当前修改（含未跟踪文件），说明可留空。

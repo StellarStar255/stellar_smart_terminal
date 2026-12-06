@@ -69,7 +69,7 @@ from git_widget import GitDiffView, GitOutputView
 from window_navigator import WindowNavigatorPanel, _WindowSwitchHover
 from main_window_update import UpdateMixin  # 应用内更新流程（从 main_window 拆出）
 from main_window_theme import ThemeMixin  # 主题/配色（从 main_window 拆出）
-from main_window_toolbar import ToolbarMixin  # 工具栏搭建/布局（从 main_window 拆出）
+from main_window_toolbar import ToolbarMixin, ToolbarScrollArea  # 工具栏搭建/布局（从 main_window 拆出）
 from main_window_config import ConfigMixin  # 配置读写（从 main_window 拆出）
 from main_window_explorer import ExplorerPanelMixin  # Explorer 侧面板（从 main_window 拆出）
 from main_window_git import GitPanelMixin  # Git 侧面板（从 main_window 拆出）
@@ -1199,6 +1199,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._toolbar_host = QMainWindow()
         self._toolbar_host.setParent(central_widget, Qt.WindowType.Widget)
         self._toolbar_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._toolbar_scroll = ToolbarScrollArea(self._toolbar_host)
         self._place_toolbar_host()
 
         # 底部信息栏
@@ -3080,9 +3081,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def eventFilter(self, obj, event):
         """事件过滤器 - 监听终端焦点变化"""
         # 侧栏拖宽时只有工具栏内容变窄，主窗口不会收到 resizeEvent。
-        if (event.type() == QEvent.Type.Resize and obj is self._pinned_flow_widget
-                and event.oldSize().width() != event.size().width()):
-            self._update_flow_toolbar_height()
+        if obj is self._pinned_flow_widget and (
+            event.type() == QEvent.Type.LayoutRequest
+            or (event.type() == QEvent.Type.Resize and event.oldSize().width() != event.size().width())
+        ):
+            self._flow_height_timer.start(0)
         elif event.type() == QEvent.Type.FocusIn:
             # 检查是否是终端控件。只认归本窗口所有的终端：过滤器万一有残留
             # （旧窗口未摘除），也不会把别窗口的终端记成自己的活动终端。
@@ -4854,7 +4857,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         alert_rules_act = menu.addAction(t("alert.menu_edit"))
         alert_rules_act.triggered.connect(self._edit_output_alert_rules)
         btn = self.toolbar_settings_btn
-        menu.exec(btn.mapToGlobal(QPoint(0, btn.height())))
+        try:
+            menu.exec(btn.mapToGlobal(QPoint(0, btn.height())))
+        finally:
+            if not sip.isdeleted(menu):
+                menu.deleteLater()
 
 
     # 升级重启的窗口恢复快照有效期。换包脚本最多等 60 秒，正常升级几分钟内

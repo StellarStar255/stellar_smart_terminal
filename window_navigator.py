@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 
 import app_config
 from git_widget import _make_git_tool_icon
+from widgets import SIDEBAR_ACTION_RIGHT_MARGIN, SIDEBAR_ACTION_SPACING
 from i18n import t
 from main_window_theme import menu_qss
 from themes import readable_on_light
@@ -1710,7 +1711,9 @@ class WindowNavigatorPanel(QWidget):
         layout.addWidget(self.window_list)
 
         self._options_row = QHBoxLayout()
-        self._options_row.setSpacing(4)
+        outer_right = self.layout().contentsMargins().right()
+        self._options_row.setContentsMargins(0, 0, SIDEBAR_ACTION_RIGHT_MARGIN - outer_right, 0)
+        self._options_row.setSpacing(SIDEBAR_ACTION_SPACING)
         self.embed_checkbox = QCheckBox(t("window.embed_checkbox"))
         self.embed_checkbox.setChecked(self._embedded)
         self.embed_checkbox.stateChanged.connect(self._on_embed_checkbox_changed)
@@ -1928,6 +1931,7 @@ class WindowNavigatorPanel(QWidget):
             return
         margins = self.layout().contentsMargins()
         available = (self.width() - margins.left() - margins.right()
+                     - self._options_row.contentsMargins().right()
                      - self.settings_btn.width() - 2 * self._options_row.spacing())
         label = next((label for label, width in self._embed_labels if width <= available), "")
         box = self.embed_checkbox

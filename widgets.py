@@ -18,6 +18,10 @@ from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QRegion
 from utils import parse_search_tokens, name_matches_tokens
 
 
+SIDEBAR_ACTION_SPACING = 6
+SIDEBAR_ACTION_RIGHT_MARGIN = 12
+
+
 class WindowNameLabel(QLabel):
     """Show the window name in a fixed slot with its full text just below."""
 

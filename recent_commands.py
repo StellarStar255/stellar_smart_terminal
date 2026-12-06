@@ -40,6 +40,27 @@ def remember_local_command(directory, name, commands):
     update_config_with(update, description='recent local quick command')
 
 
+def forget_local_command(directory, name, commands):
+    """Remove one preset's usage count without editing the local preset."""
+    directory = _directory_key(directory)
+    key = _preset_key(name, commands)
+
+    def update(config):
+        by_directory = config.get('recent_local_commands')
+        if not isinstance(by_directory, dict):
+            return False
+        counts = _usage_counts(by_directory.get(directory))
+        if key not in counts:
+            return False
+        del counts[key]
+        if counts:
+            by_directory[directory] = counts
+        else:
+            del by_directory[directory]
+
+    return update_config_with(update, description='forget frequent local command')
+
+
 def recent_local_presets(directory, presets):
     by_directory = read_config().get('recent_local_commands')
     if not isinstance(by_directory, dict):

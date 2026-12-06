@@ -5,10 +5,10 @@
 _current_embed_enabled 的引用经 host_class(self)。（部分 Qt 控件名只出现在
 QSS 字符串里、非符号，不 import；_make_git_tool_icon 在方法内局部导入。）
 """
-from PyQt6.QtCore import QSize, QTimer, Qt
+from PyQt6.QtCore import QEvent, QSize, QTimer, Qt
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+    QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
     QStyleFactory, QToolBar, QWidget,
 )
 import app_config
@@ -27,6 +27,30 @@ from widgets import (
 from window_host import host_class
 
 
+class ToolbarScrollArea(QScrollArea):
+    """Use the toolbars' natural height and allow scrolling when the workspace needs room."""
+
+    def __init__(self, host):
+        super().__init__()
+        self.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.setWidgetResizable(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setWidget(host)
+
+    def sizeHint(self):
+        return self.widget().sizeHint()
+
+    def minimumSizeHint(self):
+        return QSize(self.widget().minimumSizeHint().width(), super().minimumSizeHint().height())
+
+    def eventFilter(self, watched, event):
+        handled = super().eventFilter(watched, event)
+        if watched is self.widget() and event.type() == QEvent.Type.LayoutRequest:
+            self.updateGeometry()
+        return handled
+
+
 class ToolbarMixin:
 
     def _init_toolbar_state(self):
@@ -36,6 +60,9 @@ class ToolbarMixin:
         self._pinned_flow_widget = None   # QWidget (FlowLayout container)
         self._flow_layout = None          # FlowLayout instance
         self._flow_btn_widgets = {}       # btn_name -> widget (在 flow 中的按钮)
+        self._flow_height_timer = QTimer(self)
+        self._flow_height_timer.setSingleShot(True)
+        self._flow_height_timer.timeout.connect(self._update_flow_toolbar_height)
         self._updating_flow_height = False  # 防止 resizeEvent 重入
         self._core_toolbar_widgets = []    # 核心工具栏控件列表（用于 pin 时移到 flow）
         # 所有工具栏按钮 / 动作的引用，用于显示/隐藏
@@ -62,9 +89,13 @@ class ToolbarMixin:
                 window._preview_toolbar_title_width(width)
 
     def _place_toolbar_host(self):
+        focus = self.focusWidget()
+        restore_focus = focus is not None and self._toolbar_scroll.isAncestorOf(focus)
         layout = self._workspace_layout if self._full_height_sidebar else self.centralWidget().layout()
-        layout.insertWidget(0, self._toolbar_host)
-        self._toolbar_host.show()
+        layout.insertWidget(0, self._toolbar_scroll)
+        self._toolbar_scroll.show()
+        if restore_focus:
+            focus.setFocus(Qt.FocusReason.OtherFocusReason)
         QTimer.singleShot(0, self._update_flow_toolbar_height)
 
     def _add_full_height_sidebar_action(self, menu):

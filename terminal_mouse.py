@@ -31,10 +31,11 @@ from PyQt6.QtGui import (
     QAction, QActionGroup, QColor, QCursor, QPainter, QDesktopServices, QDragEnterEvent, QDropEvent, QKeySequence, QMouseEvent
 )
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QListWidget, QListWidgetItem, QMenu, QPushButton, QStyle, QTabWidget, QWidgetAction,
+    QAbstractItemView, QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QMenu, QPushButton, QStyle, QTabWidget, QToolButton, QWidget, QWidgetAction,
 )
 from command_palette import Command, CommandSearchEdit, matching_commands
-from recent_commands import recent_local_presets
+from recent_commands import forget_local_command, recent_local_presets
 from dialogs import confirm_preset_run
 from i18n import t
 
@@ -72,6 +73,57 @@ class _TerminalContextMenu(QMenu):
         action = self.actionAt(point)
         if action is not None and action.isEnabled() and not action.isSeparator():
             self.setActiveAction(action)
+
+
+class _FrequentCommandRow(QWidget):
+    """A normal menu action with an independent remove button at the trailing edge."""
+
+    def __init__(self, action, label, title, forget):
+        super().__init__()
+        self.action = action
+        self.setMouseTracking(True)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 0, 3, 0)
+        layout.setSpacing(6)
+        text = QLabel(label)
+        text.setTextFormat(Qt.TextFormat.PlainText)
+        text.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        text.setStyleSheet("color: #eaeaea; background: transparent;")
+        self.setToolTip(action.toolTip())
+        layout.addWidget(text, 1)
+        remove = QToolButton()
+        # Keep a release outside the button from falling through to the command.
+        remove.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
+        remove.setText("×")
+        hint = t("ctx.forget_recent_command", name=title)
+        remove.setToolTip(hint)
+        remove.setAccessibleName(hint)
+        remove.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        extent = max(22, self.fontMetrics().height() + 6)
+        remove.setFixedSize(extent, extent)
+        remove.setStyleSheet("""
+            QToolButton { color: #c5c5d3; background: transparent; border: none; border-radius: 3px; }
+            QToolButton:hover, QToolButton:pressed { color: white; background: #555570; }
+        """)
+        remove.clicked.connect(forget)
+        layout.addWidget(remove)
+
+    def mouseReleaseEvent(self, event):
+        menu = self.parentWidget()
+        target = menu.childAt(self.mapTo(menu, event.position().toPoint()))
+        if event.button() == Qt.MouseButton.LeftButton and isinstance(target, QToolButton):
+            # A press on the label followed by a release on × cancels both actions.
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        # QMenu skips the normal selected background for QWidgetAction rows.
+        if self.parentWidget().activeAction() is self.action:
+            painter = QPainter(self)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#667eea"))
+            painter.drawRoundedRect(self.rect(), 3, 3)
 
 
 class _QuickCommandList(QListWidget):
@@ -358,7 +410,10 @@ class TerminalMenuMixin:
         return owner, self, owner._quick_command_target_guard(self) if owner is not None else None
 
     def _populate_recent_commands(self, menu):
-        menu.clear()
+        # Refreshing from a × click must let its button finish processing the release.
+        for action in menu.actions():
+            menu.removeAction(action)
+            action.deleteLater()
         owner, target, current = self._command_menu_target()
         if owner is not None:
             cwd = owner._window_cwd
@@ -366,10 +421,21 @@ class TerminalMenuMixin:
                 entry = owner._quick_command_entry(target, preset, cwd, menu.title(), current)
                 if entry is None:
                     continue
+
+                def forget(checked=False, name=preset.get('name'), commands=preset['commands'].copy()):
+                    if forget_local_command(cwd, name, commands):
+                        self._populate_recent_commands(menu)
+                        menu.adjustSize()
+                    else:
+                        owner.statusbar.showMessage(t("status.config_save_failed"), 5000)
+
+                action = QWidgetAction(menu)
                 label = menu.fontMetrics().elidedText(entry.title, Qt.TextElideMode.ElideMiddle, 440)
-                action = menu.addAction(label.replace("&", "&&"))
+                action.setText(label.replace("&", "&&"))
                 action.setToolTip(entry.search_text)
-                action.triggered.connect(lambda checked=False, cmd=entry: cmd.run())
+                action.triggered.connect(entry.run)
+                action.setDefaultWidget(_FrequentCommandRow(action, label, entry.title, forget))
+                menu.addAction(action)
         if not menu.actions():
             menu.addAction(t("ctx.no_recent_commands")).setEnabled(False)
 

@@ -51,7 +51,7 @@ class TestWorkspacePreferences(unittest.TestCase):
             return widget.mapTo(widget.window(), QPoint())
 
         def verify_column(w, full_height):
-            self.app.processEvents()
+            QTest.qWait(40)  # let the queued toolbar reflow settle
             header = w.dir_toolbar
             side = w.left_panel_container
             self.assertTrue(side.isVisible())
@@ -79,7 +79,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         first.sidebar_splitter.moveSplitter(440, 1)
         verify_column(first, True)
         first._toggle_git_panel()
-        self.app.processEvents()
+        QTest.qWait(40)
         self.assertEqual(origin(first.dir_toolbar).x(), 0)
         self.assertEqual(first.dir_toolbar.width(), first.centralWidget().width())
         first._switch_remote_view()
@@ -96,6 +96,103 @@ class TestWorkspacePreferences(unittest.TestCase):
         action.trigger()
         for window in self.windows:
             verify_column(window, False)
+
+    def test_full_height_sidebar_large_font_keeps_all_toolbar_rows_reachable(self):
+        w = self.windows[0]
+        w._set_full_height_sidebar(True)
+        w._toggle_explorer_panel()
+        w.resize(1000, 700)
+        w.sidebar_splitter.moveSplitter(900, 1)
+        flow = w._pinned_flow_widget
+        scroll = w._toolbar_scroll
+        bar = scroll.verticalScrollBar()
+
+        for size in (11, 16, 32, 11):
+            w.gui_font_spin.setCurrentIndex(w.gui_font_spin.findData(size))
+            QTest.qWait(60)
+            self.assertEqual(flow.height(), w._flow_layout.heightForWidth(flow.width()))
+            self.assertGreaterEqual(w.tab_widget.height(), w.tab_widget.minimumSizeHint().height())
+            if size == 32:
+                self.assertGreater(bar.maximum(), 0)
+                for widget in (w.toolbar_settings_btn, w.dir_toolbar):
+                    scroll.ensureWidgetVisible(widget, 0, 0)
+                    self.app.processEvents()
+                    pos = widget.mapTo(scroll.viewport(), widget.rect().center())
+                    self.assertTrue(scroll.viewport().rect().contains(pos),
+                                    (widget, pos, scroll.viewport().size(), bar.value(), bar.maximum(),
+                                     scroll.widget().size(), flow.size()))
+            else:
+                self.assertEqual(w._toolbar_host.height(), w.dir_toolbar.geometry().bottom() + 1)
+        self.assertEqual(bar.maximum(), 0)
+        self.assertEqual(bar.value(), 0)
+
+    def test_full_height_sidebar_keeps_directory_input_focused(self):
+        w = self.windows[0]
+        w.raise_()
+        w.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(w))
+        field = w.working_dir_combo.lineEdit()
+        field.setFocus()
+        field.setText('example')
+        field.setCursorPosition(3)
+        for enabled in (True, False):
+            w._set_full_height_sidebar(enabled)
+            self.app.processEvents()
+            self.assertIn(self.app.focusWidget(), (field, w.working_dir_combo))
+            self.assertEqual(field.text(), 'example')
+            self.assertEqual(field.cursorPosition(), 3)
+
+    def test_settings_menu_releases_submenus_after_toggling_sidebar(self):
+        from PyQt6 import sip
+        from i18n import t
+
+        w = self.windows[0]
+        opened = []
+
+        def toggle(menu, *_):
+            opened.extend([menu, *menu.findChildren(QMenu)])
+            next(a for a in menu.actions() if a.text() == t('sidebar.full_height')).trigger()
+
+        with patch.object(QMenu, 'exec', toggle):
+            for enabled in (True, False, True, False):
+                w._show_settings_popup_menu()
+                self.assertEqual(w._full_height_sidebar, enabled)
+                self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                self.assertTrue(all(sip.isdeleted(menu) for menu in opened))
+
+    def test_sidebar_action_rows_keep_equal_insets_and_compact_button_gaps(self):
+        from subprocess import run
+
+        folder = Path(self.tmp.name, 'garden')
+        folder.mkdir()
+        run(['git', 'init', '-q', str(folder)], check=True)
+        w = self.windows[0]
+        w.working_dir_combo.setCurrentText(str(folder))
+        w._apply_working_dir()
+        MainWindow._set_navigator_dock_mode('embed')
+        MainWindow._set_embed_enabled_all(True)
+        w.nav_panel.set_folded(False)
+        w._toggle_git_panel()
+        QTest.qWait(80)
+        side = w.left_panel_container
+        header = w.git_panel.header
+        nav = w.nav_panel
+        buttons = (header.branch_combo, header.refresh_btn, header.stash_btn, header.settings_btn)
+
+        def left(widget):
+            return widget.mapTo(side, QPoint()).x()
+
+        for full_height in (False, True):
+            w._set_full_height_sidebar(full_height)
+            for width in (250, 350, 480):
+                w.sidebar_splitter.moveSplitter(width, 1)
+                self.app.processEvents()
+                self.assertTrue(nav.settings_btn.isVisible())
+                self.assertTrue(header.settings_btn.isVisible())
+                for gear in (nav.settings_btn, header.settings_btn):
+                    self.assertEqual(side.width() - left(gear) - gear.width(), 12)
+                for a, b in zip(buttons, buttons[1:]):
+                    self.assertEqual(left(b) - left(a) - a.width(), 6)
 
     def test_toolbar_tracks_navigator_name_without_moving_controls(self):
         from PyQt6.QtGui import QColor, QPalette

@@ -9,10 +9,11 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PyQt6.QtCore import QEvent
-from PyQt6.QtWidgets import QApplication, QMenu
+from PyQt6.QtCore import QEvent, QPoint, Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QMenu, QToolButton
 from main_window import MainWindow
-from recent_commands import recent_local_presets, remember_local_command
+from recent_commands import forget_local_command, recent_local_presets, remember_local_command
 
 
 class RecentLocalCommandTests(unittest.TestCase):
@@ -25,11 +26,17 @@ class RecentLocalCommandTests(unittest.TestCase):
                 "import json, sys; from recent_commands import recent_local_presets; "
                 "print(json.dumps([p['name'] for p in recent_local_presets(sys.argv[1], json.load(sys.stdin))]))"
             )
-            output = subprocess.check_output(
-                [sys.executable, '-c', code, folder], input=json.dumps(presets), text=True,
-                cwd=Path(__file__).resolve().parents[1])
+            def read_fresh():
+                output = subprocess.check_output(
+                    [sys.executable, '-c', code, folder], input=json.dumps(presets), text=True,
+                    cwd=Path(__file__).resolve().parents[1])
+                return json.loads(output)
+
             expected = [22, 5, 21] + [i for i in range(18) if i != 5]
-            self.assertEqual(json.loads(output), [str(i) for i in expected])
+            self.assertEqual(read_fresh(), [str(i) for i in expected])
+            removed = presets[22]
+            self.assertTrue(forget_local_command(folder, removed['name'], removed['commands']))
+            self.assertEqual(read_fresh(), [str(i) for i in [*expected[1:], 18]])
 
     def test_old_history_starts_each_used_preset_at_one(self):
         from app_config import update_config_with
@@ -43,6 +50,99 @@ class RecentLocalCommandTests(unittest.TestCase):
             self.assertEqual(recent_local_presets(folder, [a, b]), [a, b])
             remember_local_command(folder, b['name'], b['commands'])
             self.assertEqual(recent_local_presets(folder, [a, b]), [b, a])
+
+    def test_forget_legacy_count_is_scoped_and_can_be_recorded_again(self):
+        from app_config import update_config
+        from recent_commands import _preset_key
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STELLAR_DATA_DIR=folder):
+            root = Path(folder).resolve()
+            other = str(root / 'other')
+            presets = [{'name': 'Preview', 'commands': [cmd]} for cmd in ('echo lily', 'echo iris')]
+            keys = [_preset_key(p['name'], p['commands']) for p in presets]
+            update_config({'recent_local_commands': {os.path.normcase(str(root)): keys,
+                                                      os.path.normcase(other): keys}})
+            first = presets[0]
+            for _ in range(2):
+                self.assertTrue(forget_local_command(root, first['name'], first['commands']))
+            self.assertEqual(recent_local_presets(root, presets), presets[1:])
+            self.assertEqual(recent_local_presets(other, presets), presets)
+            remember_local_command(root, first['name'], first['commands'])
+            self.assertEqual(recent_local_presets(root, presets), presets)
+
+    def test_popup_cross_removes_only_history_and_body_still_runs(self):
+        from i18n import t
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, STELLAR_DATA_DIR=directory):
+            window = MainWindow()
+            terminal = window.terminal
+            window._window_cwd = directory
+            window._show_recent_local_commands = True
+            presets = [{'name': name, 'commands': ['echo ' + name]}
+                       for name in ('A & B', 'Blue', 'Cedar')]
+            window.local_presets = presets.copy()
+            for p in presets:
+                remember_local_command(directory, p['name'], p['commands'])
+
+            def exercise(parent, pos):
+                parent.popup(pos)
+                action = next(a for a in parent.actions() if a.text() == t('ctx.recent_commands'))
+                parent.setActiveAction(action)
+                QTest.keyClick(parent, Qt.Key.Key_Right)
+                menu = action.menu()
+                self.assertTrue(QTest.qWaitForWindowExposed(menu))
+
+                def click(widget):
+                    QTest.mouseClick(menu.windowHandle(), Qt.MouseButton.LeftButton,
+                                     pos=widget.mapTo(menu, widget.rect().center()))
+                    app.processEvents()
+
+                try:
+                    row = menu.actions()[1].defaultWidget()
+                    button = row.findChild(QToolButton)
+                    cross = button.mapTo(menu, button.rect().center())
+                    label = row.mapTo(menu, row.rect().center())
+                    for press, release in ((cross, label), (label, cross)):
+                        QTest.mousePress(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=press)
+                        QTest.mouseMove(menu.windowHandle(), release)
+                        QTest.mouseRelease(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=release)
+                        self.assertTrue(menu.isVisible())
+                        self.assertEqual(recent_local_presets(directory, presets), presets)
+                        execute.assert_not_called()
+                    with patch('terminal_mouse.forget_local_command', return_value=False):
+                        click(button)
+                        self.assertEqual(len(menu.actions()), 3)
+                        execute.assert_not_called()
+                    for name in ('Blue', 'A & B'):
+                        row = next(a.defaultWidget() for a in menu.actions()
+                                   if a.text().replace('&&', '&') == name)
+                        click(row.findChild(QToolButton))
+                        execute.assert_not_called()
+                        self.assertTrue(menu.isVisible())
+                        self.assertNotIn(name, [a.text().replace('&&', '&') for a in menu.actions()])
+                    self.assertEqual(recent_local_presets(directory, presets), presets[2:])
+                    self.assertEqual(window.local_presets, presets)
+                    click(menu.actions()[0].defaultWidget())
+                    execute.assert_called_once()
+                    self.assertEqual(execute.call_args.args, (presets[2]['commands'],))
+                    self.assertFalse(parent.isVisible())
+                finally:
+                    parent.close()
+
+            try:
+                window.show()
+                window.raise_()
+                window.activateWindow()
+                self.assertTrue(QTest.qWaitForWindowActive(window))
+                with patch.object(QMenu, 'exec', exercise), patch.object(terminal, '_execute_commands') as execute:
+                    terminal._show_terminal_menu(window.screen().availableGeometry().topLeft() + QPoint(48, 48),
+                                                 terminal)
+            finally:
+                window._force_closing = True
+                window.close()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
 
     def test_only_delivered_local_presets_in_current_directory(self):
         app = QApplication.instance() or QApplication([])
