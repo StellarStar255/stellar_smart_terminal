@@ -246,6 +246,34 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(label.accessibleName(), w.windowTitle())
         self.assertEqual(positions(), before)
 
+    def test_font_change_can_replace_a_styled_child(self):
+        from PyQt6 import sip
+        from PyQt6.QtWidgets import QLabel, QWidget
+
+        class Panel(QWidget):
+            replace_on_style_change = False
+
+            def changeEvent(self, event):
+                super().changeEvent(event)
+                if event.type() == QEvent.Type.StyleChange and self.replace_on_style_change:
+                    self.replace_on_style_change = False
+                    sip.delete(self.transient)
+
+        window = self.windows[0]
+        panel = Panel(window)
+        panel.setStyleSheet("font-size: 12px;")
+        panel.transient = QLabel(panel)
+        panel.transient.setStyleSheet("font-size: 10px;")
+        sibling = QLabel(panel)
+        sibling.setStyleSheet("font-size: 14px;")
+        panel.show()
+        self.app.processEvents()
+        panel.replace_on_style_change = True
+        window._scale_gui_font_sizes(18, root=panel)
+        self.assertTrue(sip.isdeleted(panel.transient))
+        self.assertEqual(sibling.styleSheet(), "font-size: 21px;")
+        self.assertNotIn(id(panel.transient), window._original_widget_styles)
+
     def test_drag_toolbar_title_width_syncs_and_persists(self):
         w, peer = self.windows
         handle = w.title_width_handle

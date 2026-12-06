@@ -17,6 +17,10 @@ from recent_commands import forget_local_command, recent_local_presets, remember
 
 
 class RecentLocalCommandTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
     def test_recent_order_and_limit_survive_a_fresh_process(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STELLAR_DATA_DIR=folder):
             presets = [{'name': str(i), 'commands': ['echo ' + str(i)]} for i in range(23)]
@@ -73,7 +77,7 @@ class RecentLocalCommandTests(unittest.TestCase):
     def test_popup_cross_removes_only_history_and_body_still_runs(self):
         from i18n import t
 
-        app = QApplication.instance() or QApplication([])
+        app = self.app
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, STELLAR_DATA_DIR=directory):
             window = MainWindow()
             terminal = window.terminal
@@ -145,7 +149,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                 app.processEvents()
 
     def test_only_delivered_local_presets_in_current_directory(self):
-        app = QApplication.instance() or QApplication([])
+        app = self.app
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, STELLAR_DATA_DIR=directory):
             window = MainWindow()
             try:

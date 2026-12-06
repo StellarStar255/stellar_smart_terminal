@@ -2472,6 +2472,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 16px 被当原始值再乘比例 → 19px，各窗口字号漂移不一致）。
         nav = getattr(self, 'nav_panel', None)
         root = self if root is None else root
+        # A StyleChange can destroy Qt-owned children synchronously. Collect
+        # the styles before repolishing any ancestor in this widget tree.
+        changes = []
         for widget in (root, *root.findChildren(QWidget)):
             if hasattr(widget, '_file_list_font_size'):
                 continue  # Explorer and Remote lists own their font independently.
@@ -2493,15 +2496,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
             new_ss = self._scaled_gui_style(ss, gui_font_size, window=widget is self)
             if new_ss != widget.styleSheet():
+                changes.append((widget, new_ss))
+
+        for widget, new_ss in changes:
+            if not sip.isdeleted(widget):
                 widget.setStyleSheet(new_ss)
 
-        # 清理已删除的 widget
-        dead_ids = []
-        for wid, (widget, _) in self._original_widget_styles.items():
-            try:
-                widget.objectName()  # 测试 widget 是否还存在
-            except RuntimeError:
-                dead_ids.append(wid)
+        dead_ids = [wid for wid, (widget, _) in self._original_widget_styles.items()
+                    if sip.isdeleted(widget)]
         for wid in dead_ids:
             del self._original_widget_styles[wid]
 
