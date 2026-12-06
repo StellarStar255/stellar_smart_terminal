@@ -1099,7 +1099,11 @@ class TestWorkspacePreferences(unittest.TestCase):
         sizes = w.main_splitter.sizes()
         QTest.qWait(350)
         self.assertTrue(w._editor_placed_and_visible(w.remote_splitter))
-        self.assertEqual(w.main_splitter.sizes(), sizes)
+        self.assertIsNone(w._spring_anim)
+        # Qt may redistribute one logical pixel when the stacked layout settles.
+        self.assertEqual(len(w.main_splitter.sizes()), len(sizes))
+        for actual, initial in zip(w.main_splitter.sizes(), sizes):
+            self.assertAlmostEqual(actual, initial, delta=1)
 
     def test_each_window_restores_own_preset_by_name(self):
         a, b = self.windows

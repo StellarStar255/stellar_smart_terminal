@@ -975,7 +975,7 @@ def test_fold_button_shows_live_shortcut_only_in_tooltip(windows, tmp_path, monk
     # Even with room to spare, only the action name belongs on the button.
     panel.setFixedWidth(800)
     action = w.shortcut_actions['toggle_navigator']
-    if sys.platform != 'darwin':
+    if not sys.platform.startswith(('darwin', 'linux')):
         action.setShortcut(QKeySequence('Ctrl+4'))
     for configured in ('Ctrl+4', 'F8', ''):
         if configured != 'Ctrl+4':
@@ -998,7 +998,7 @@ def prepare_shortcut(window):
     action = window.shortcut_actions['toggle_navigator']
     assert action in window._view_menu.actions()
     assert not action.autoRepeat()
-    if sys.platform != 'darwin':
+    if not sys.platform.startswith(('darwin', 'linux')):
         assert action.shortcut().isEmpty()
         action.setShortcut(QKeySequence('Ctrl+4'))
     assert action.shortcut() == QKeySequence('Ctrl+4')

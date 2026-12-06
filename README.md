@@ -10,7 +10,7 @@ A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.128 release notes](docs/releases/v1.35.128.md) — The floating navigator steps aside when another app is active and returns when you switch back. Terminal tab status dots now sit midway between the tab edge and the visible title.
+[v1.35.129 release notes](docs/releases/v1.35.129.md) — Linux users can now press Ctrl+4 to toggle the window navigator. The floating navigator steps aside when another app is active and returns when you switch back. Terminal tab status dots now sit midway between the tab edge and the visible title.
 
 <img src="assets/smart_terminal.png" width="300" />
 
