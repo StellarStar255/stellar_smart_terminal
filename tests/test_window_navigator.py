@@ -99,7 +99,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     for button, key in ((panel.fold_button, "window.show_window_list"),
                                         (panel.window_menu_button, "window.switch_window")):
                         self.assertEqual(button.accessibleName(), t(key))
-                        self.assertEqual(button.toolTip(), t(key))
+                        self.assertEqual(button.toolTip(), t(key) if button is panel.fold_button else '')
                         self.assertEqual(button.visibleRegion().boundingRect(), button.rect())
                         self.assertGreaterEqual(button.width(), button.sizeHint().width())
                         if width >= 296:

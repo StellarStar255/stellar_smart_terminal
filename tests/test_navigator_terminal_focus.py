@@ -314,6 +314,8 @@ def test_switcher_drag_reorders_or_cancels(windows, drop, tmp_path, monkeypatch)
 def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypatch):
     import app_config
     from i18n import t
+    from PyQt6.QtGui import QFontInfo, QHelpEvent
+    from PyQt6.QtWidgets import QToolTip
 
     app, (host, peer) = windows
     monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))
@@ -354,12 +356,15 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
         assert nav._folded_menu is not None
         menu = nav._folded_menu
         assert menu is not None and menu.isVisible()
+        point = button.rect().center()
+        QApplication.sendEvent(button, QHelpEvent(QEvent.Type.ToolTip, point, button.mapToGlobal(point)))
+        assert not QToolTip.isVisible()
         option = menu.actions()[-1]
         assert option.text() == t('window.switch_on_hover')
         assert option.isCheckable() and option.isChecked()
         rect = menu.actionGeometry(option)
         assert rect.height() < menu.actionGeometry(menu.actions()[0]).height()
-        assert option.font().pointSizeF() < menu.font().pointSizeF()
+        assert QFontInfo(option.font()).pixelSize() < QFontInfo(menu.font()).pixelSize()
         checked = menu.grab(rect).toImage()
         option.setChecked(False)
         unchecked = menu.grab(rect).toImage()
@@ -683,7 +688,7 @@ def test_fold_button_shows_live_shortcut_in_label_and_tooltip(windows):
             assert button.toolTip() == (f'{label} ({shortcut})' if shortcut else label)
             assert button.accessibleName() == label
             assert button.accessibleDescription() == shortcut
-            assert panel.window_menu_button.toolTip() == t('window.switch_window')
+            assert not panel.window_menu_button.toolTip()
 
 
 def prepare_shortcut(window):

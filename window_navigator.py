@@ -1661,12 +1661,10 @@ class WindowNavigatorPanel(QWidget):
         icons = ("caret_right" if folded else "caret_down", "windows")
         icon_px = self._sf(16)
         for button, name, kind in zip(self._header_buttons, full, icons):
-            button.setToolTip(name)
             button.setAccessibleName(name)
             button.setIcon(_make_git_tool_icon(kind, self._theme['text'], icon_px))
             button.setIconSize(QSize(icon_px, icon_px))
-        if shortcut:
-            self.fold_button.setToolTip(f"{full[0]} ({shortcut})")
+        self.fold_button.setToolTip(f"{full[0]} ({shortcut})" if shortcut else full[0])
         self.fold_button.setAccessibleDescription(shortcut)
         # Measure translated labels at the current GUI font size once per change.
         self._header_widths = []
