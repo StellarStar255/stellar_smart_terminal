@@ -74,7 +74,7 @@ class TestWorkspacePreferences(unittest.TestCase):
             reference.setStyleSheet(label.styleSheet())
             reference.ensurePolished()
             before = positions()
-            self.assertEqual(label.width(), reference.sizeHint().width())
+            self.assertEqual(label.width(), 2 * reference.sizeHint().width())
             self.assertEqual(label.accessibleName(), 'gallery')
             long_name = 'Gallery & Collection <North Wing> — Summer Exhibition'
             alias(long_name)
@@ -95,6 +95,75 @@ class TestWorkspacePreferences(unittest.TestCase):
         w.setWindowTitle('Temporary gallery window')
         self.assertEqual(label.accessibleName(), w.windowTitle())
         self.assertEqual(positions(), before)
+
+    def test_hover_shows_full_window_name_immediately(self):
+        from PyQt6.QtGui import QEnterEvent, QTextDocument
+        from PyQt6.QtWidgets import QToolTip
+
+        label = self.windows[0].title_label
+        name = 'Gallery  & Collection <North Wing>\nReading\tRoom — Summer Exhibition'
+        label.set_window_name(name)
+        self.assertIn('…', label.text())
+        point = label.rect().center()
+        event = QEnterEvent(point.toPointF(), label.mapTo(label.window(), point).toPointF(),
+                            label.mapToGlobal(point).toPointF())
+        try:
+            QApplication.sendEvent(label, event)
+            self.assertTrue(QToolTip.isVisible())
+            tip = QTextDocument()
+            tip.setHtml(QToolTip.text())
+            self.assertEqual(tip.toPlainText(), name)
+        finally:
+            QToolTip.hideText()
+
+    def test_tab_switch_updates_other_navigators_before_polling(self):
+        w, other = self.windows
+        paths = [Path(self.tmp.name, name) for name in ('ceramics', 'paintings')]
+        for path in paths:
+            path.mkdir()
+        w.working_dir_combo.setCurrentText(str(paths[0]))
+        w._apply_working_dir()
+        first = w.tab_widget.currentIndex()
+        for tab_name in ('Another shell', w.tab_widget.tabText(first)):
+            index = w._add_new_tab(tab_name=tab_name, tab_cwd=str(paths[1]))
+            for target, path in ((first, paths[0]), (index, paths[1])):
+                w.tab_widget.setCurrentIndex(target)
+                self.assertEqual(w.title_label.accessibleName(), path.name)
+                for nav in (w.nav_panel, other.nav_panel):
+                    listing = nav.window_list
+                    row = next(listing.item(i) for i in range(listing.count())
+                               if listing.item(i).data(Qt.ItemDataRole.UserRole) == id(w))
+                    self.assertEqual(row.text().split('. ', 1)[1], path.name)
+            w.tab_widget.setCurrentIndex(first)
+
+    def test_renaming_background_tab_keeps_active_window_title(self):
+        w = self.windows[0]
+        w.nav_panel._toggle_compact_mode(False)
+        inactive = w.tab_widget.currentIndex()
+        active = w._add_new_tab(tab_name='Reading room')
+        original = w.windowTitle()
+        w._apply_tab_name(inactive, 'Map collection')
+        self.assertEqual(w.tab_widget.currentIndex(), active)
+        self.assertEqual(w.windowTitle(), original)
+        self.assertEqual(w.title_label.accessibleName(), original)
+        w.tab_widget.setCurrentIndex(inactive)
+        self.assertEqual(w.windowTitle(), 'Map collection - Smart Terminal')
+        self.assertEqual(w.title_label.accessibleName(), w.windowTitle())
+
+    def test_multiline_window_name_keeps_toolbar_on_one_line(self):
+        w = self.windows[0]
+        w.nav_panel._toggle_compact_mode(False)
+        w.setWindowTitle('ABC')
+        self.app.processEvents()
+        label = w.title_label
+        original = label.sizeHint()
+        for separator in ('\r\n', '\u2028', '\t'):
+            name = 'A' + separator + 'B'
+            w.setWindowTitle(name)
+            self.app.processEvents()
+            self.assertEqual(label.accessibleName(), name)
+            self.assertEqual(label.text().strip(), 'A B')
+            self.assertEqual(label.sizeHint(), original)
 
     def test_side_by_side_defaults_and_independent_opt_out(self):
         import time

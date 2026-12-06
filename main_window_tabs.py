@@ -2045,15 +2045,13 @@ class TabSplitMixin:
             self._sync_terminal_status(terminals[0])
             self._update_stats()
 
-        # 更新窗口标题为当前 tab 名称
-        self._update_window_title_from_tab(index)
-
         # 同步导航面板到当前标签页的工作目录
         tab_cwd = self.tab_cwds.get(index)
         if not tab_cwd and terminals:
             tab_cwd = terminals[0].get_cwd()
         if not tab_cwd:
             tab_cwd = self._window_cwd
+        cwd_changed = False
         if tab_cwd and os.path.isdir(tab_cwd):
             cwd_changed = (tab_cwd != self._window_cwd)
             self._window_cwd = tab_cwd
@@ -2077,6 +2075,8 @@ class TabSplitMixin:
             if cwd_changed:
                 self._refresh_toolbar_window_name()
                 self._load_local_commands()
+        # Title change listeners must see the newly selected tab's directory.
+        self._update_window_title_from_tab(index, cwd_changed=cwd_changed)
         self._update_dir_back_button()
         # 工作区快照：当前标签变化（恢复时要记住停在哪个 tab）
         self._checkpoint_workspace()
@@ -2102,7 +2102,7 @@ class TabSplitMixin:
         if terminal is self.terminal:
             self._on_session_ended()
 
-    def _update_window_title_from_tab(self, index=None):
+    def _update_window_title_from_tab(self, index=None, *, cwd_changed=False):
         """根据当前 tab 更新窗口标题"""
         if index is None:
             index = self.tab_widget.currentIndex()
@@ -2113,8 +2113,10 @@ class TabSplitMixin:
             if f" {stopped_mark}" in tab_name:
                 tab_name = tab_name.replace(f" {stopped_mark}", "")
             new_title = f"{tab_name} - Smart Terminal"
-            if new_title != self.windowTitle():
+            title_changed = new_title != self.windowTitle()
+            if title_changed:
                 self.setWindowTitle(new_title)
+            if title_changed or cwd_changed:
                 # 立即刷新导航面板，让列表项即时跟随当前激活的 tab（本地/远程），
                 # 不必等 5 秒轮询。
                 try:
@@ -2569,7 +2571,8 @@ class TabSplitMixin:
             if page is not None:
                 page._custom_tab_name = None
             self.tab_widget.setTabText(index, t("terminal.default_name", n=index + 1))
-        self._update_window_title_from_tab(index)
+        if index == self.tab_widget.currentIndex():
+            self._update_window_title_from_tab(index)
         self._save_config()
 
     def _switch_dir_to_tab_path(self, index):

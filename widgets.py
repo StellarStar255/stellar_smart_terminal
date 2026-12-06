@@ -10,16 +10,16 @@ import time
 from PyQt6.QtWidgets import (
     QAbstractButton, QApplication, QCheckBox, QComboBox, QCompleter, QLabel, QLineEdit, QProxyStyle,
     QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox,
-    QStylePainter, QTabBar, QTabWidget, QWidget
+    QStylePainter, QTabBar, QTabWidget, QToolTip, QWidget
 )
 from PyQt6.QtCore import Qt, QTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QRegion
+from PyQt6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPalette, QPen, QRegion
 
 from utils import parse_search_tokens, name_matches_tokens
 
 
 class WindowNameLabel(QLabel):
-    """Use the original toolbar title's width, regardless of the window name."""
+    """Reserve twice the original toolbar title's width for the window name."""
 
     def __init__(self, reference_text):
         super().__init__()
@@ -33,9 +33,18 @@ class WindowNameLabel(QLabel):
 
     def set_window_name(self, name):
         if self.accessibleName() != name:
+            refresh_tip = self.underMouse() and QToolTip.isVisible() and QToolTip.text() == self.toolTip()
             self.setAccessibleName(name)
-            self.setToolTip(f"<qt>{escape(name)}</qt>")
+            tip_name = escape(name.replace("\r\n", "\n"))
+            self.setToolTip(f'<span style="white-space: pre-wrap">{tip_name}</span>')
             self._refresh_text()
+            if refresh_tip:
+                QToolTip.showText(QCursor.pos(), self.toolTip(), self, self.rect())
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        if self.accessibleName():
+            QToolTip.showText(event.globalPosition().toPoint(), self.toolTip(), self, self.rect())
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -44,10 +53,11 @@ class WindowNameLabel(QLabel):
 
     def _refresh_text(self):
         fm = self.fontMetrics()
-        width = fm.size(Qt.TextFlag.TextSingleLine, self._reference_text).width()
+        width = 2 * fm.size(Qt.TextFlag.TextSingleLine, self._reference_text).width()
         self.setFixedWidth(width)
         inset = fm.horizontalAdvance("  ")
-        name = fm.elidedText(self.accessibleName(), Qt.TextElideMode.ElideMiddle, max(0, width - 2 * inset))
+        single_line = " ".join(self.accessibleName().splitlines()).replace("\t", " ")
+        name = fm.elidedText(single_line, Qt.TextElideMode.ElideMiddle, max(0, width - 2 * inset))
         self.setText("  " + name)
 
 

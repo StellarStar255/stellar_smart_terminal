@@ -637,6 +637,9 @@ def test_background_codex_composer_animation_after_startup(panels):
     first, _, floating, embedded = panels
     term = first.terminal
     term._update_terminal_size()
+    # The startup toolbar can still be wrapping. Reserve a distinct row above
+    # the prompt so a cursor move never clamps onto the prompt's first line.
+    wait_for(lambda: term.screen.lines >= 8 and not term._resize_pending)
     y = term.screen.lines - 5
     term._process_output_text(f'\x1b[?1049h\x1b[{y};1H› Ask Codex to do anything')
     wait_for(lambda: not first.has_nav_output)
