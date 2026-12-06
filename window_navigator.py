@@ -556,6 +556,7 @@ class _WindowSwitchHover(QTimer):
         self.anchor = QRect(button.mapToGlobal(QPoint()), button.size())
         self.menu_rect = QRect()
         self.font_menu_rect = QRect()
+        self._anchor_pressed = False
         self.panel = panel
         self.menu = None
         self.last_active = app.activeWindow()
@@ -578,10 +579,20 @@ class _WindowSwitchHover(QTimer):
             self.finish()
         elif kind == QEvent.Type.Show and self.menu and obj is self.menu.font_menu:
             self.font_menu_rect = obj.frameGeometry()
-        elif kind == QEvent.Type.MouseButtonPress:
+        elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
             pos = event.globalPosition().toPoint()
+            # The popup grabs clicks on its own button as outside clicks. Keep
+            # this gesture on the button so it cannot dismiss or select a row.
+            if (event.button() == Qt.MouseButton.LeftButton and self.anchor.contains(pos)
+                    and self.menu and not self.menu.contains_menu_point(pos)
+                    and QApplication.activePopupWidget() in (self.menu, self.menu.font_menu)):
+                self._anchor_pressed = True
+                return True
             if not self.menu or not self.menu.contains_menu_point(pos):
                 self.finish()
+        elif kind == QEvent.Type.MouseButtonRelease and self._anchor_pressed and event.button() == Qt.MouseButton.LeftButton:
+            self._anchor_pressed = False
+            return True
         elif kind == QEvent.Type.KeyPress:
             if self.menu and obj is self.menu.font_menu and event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Left):
                 self.font_menu_rect = QRect()

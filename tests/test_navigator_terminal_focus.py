@@ -512,8 +512,10 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
         QCursor.setPos(original)
 
 
-def test_switcher_handoff_under_stationary_pointer(windows, monkeypatch):
+@pytest.mark.parametrize('toolbar', [False, True])
+def test_switcher_handoff_under_stationary_pointer(windows, monkeypatch, tmp_path, toolbar):
     app, (host, target) = windows
+    monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))
     if QApplication.platformName() == 'offscreen':
         monkeypatch.setattr(QApplication, 'applicationState', lambda: Qt.ApplicationState.ApplicationActive)
     elif QApplication.platformName() == 'cocoa':
@@ -529,6 +531,7 @@ def test_switcher_handoff_under_stationary_pointer(windows, monkeypatch):
         window.setGeometry(70, 80, 960, 540)
         window.nav_panel.set_folded(True)
         window.nav_panel._force_refresh()
+    host._set_toolbar_window_switcher(toolbar)
     host.raise_()
     host.activateWindow()
     QApplication.setActiveWindow(host)
@@ -541,6 +544,16 @@ def test_switcher_handoff_under_stationary_pointer(windows, monkeypatch):
             QTest.qWait(40)
         menu = host.nav_panel._folded_menu
         assert menu is not None
+        # The popup has the mouse grab even though the pointer is on its button.
+        anchor = menu.mapFromGlobal(QCursor.pos())
+        assert not menu.rect().contains(anchor)
+        for _ in range(2):
+            QTest.mouseClick(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=anchor)
+            QTest.qWait(40)
+            assert host.nav_panel._folded_menu is menu and menu.isVisible()
+        QTest.mouseDClick(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=anchor)
+        QTest.qWait(40)
+        assert host.nav_panel._folded_menu is menu and menu.isVisible()
         menu.setActiveAction(next(a for a in menu.actions() if a.data() == id(target)))
         QTest.keyClick(menu, Qt.Key.Key_Return)
         QTest.qWait(100)
