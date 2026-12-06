@@ -180,6 +180,34 @@ class TestWorkspacePreferences(unittest.TestCase):
         finally:
             MainWindow._set_navigator_dock_mode('embed')
 
+    def test_pinned_toolbar_paints_at_its_new_width(self):
+        from PyQt6.QtCore import QObject
+
+        w = self.windows[0]
+        self.windows[1].hide()
+        w._toggle_explorer_panel()
+        w.resize(1100, 720)
+        w.raise_()
+        QTest.qWait(150)
+        frames = []
+
+        class Observer(QObject):
+            def eventFilter(self, obj, event):
+                if event.type() == QEvent.Type.Paint:
+                    frames.append((obj.height(), w._flow_layout.heightForWidth(obj.width())))
+                return False
+
+        observer = Observer()
+        w._pinned_flow_widget.installEventFilter(observer)
+        for width in (270, 450):
+            for enabled in (False, True):
+                w._set_full_height_sidebar(enabled)
+                QTest.qWait(60)
+                w.sidebar_splitter.moveSplitter(width, 1)
+                QTest.qWait(60)
+        self.assertTrue(frames)
+        self.assertEqual([(actual, needed) for actual, needed in frames if actual != needed], [])
+
     def test_full_height_sidebar_large_font_keeps_all_toolbar_rows_reachable(self):
         w = self.windows[0]
         w._set_full_height_sidebar(True)
