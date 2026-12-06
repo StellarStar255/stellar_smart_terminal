@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
     QListWidget, QListWidgetItem, QTreeWidget, QTreeWidgetItem, QMenu,
     QInputDialog, QMessageBox, QStackedWidget, QFileDialog, QLineEdit,
     QApplication, QSizePolicy, QProgressBar, QProgressDialog, QStyle, QStyledItemDelegate,
-    QAbstractItemView, QDialog, QComboBox, QCheckBox, QDialogButtonBox,
+    QAbstractItemView, QDialog, QComboBox, QCheckBox, QDialogButtonBox, QStyleOptionViewItem,
 )
 from PyQt6.QtCore import (Qt, pyqtSignal, QTimer, QMimeData, QUrl, QSize, QEvent,
                           QRectF, QItemSelectionModel, QThreadPool, QStandardPaths)
@@ -264,6 +264,7 @@ _ROLE_LOADED = Qt.ItemDataRole.UserRole + 1
 # 刷新/重新请求过，旧结果直接丢弃（防竞态串台）
 _ROLE_REQ_GEN = Qt.ItemDataRole.UserRole + 2
 _ROLE_HOST_BASE_LABEL = Qt.ItemDataRole.UserRole + 3
+_ROLE_FORWARD_BADGE = Qt.ItemDataRole.UserRole + 4
 
 # 传输进度条按字节推进时的刻度（千分比）：总字节已知时用它做 QProgressDialog
 # 的最大值，条子才会随字节平滑推进；否则刻度只能是「完成的任务数」，
@@ -1566,6 +1567,47 @@ class _HostAliasDelegate(QStyledItemDelegate):
         super().__init__(panel)
         self._panel = panel
 
+    def _badge_rect(self, option, badge):
+        view = self._panel._hosts_list
+        rect = option.rect.intersected(view.viewport().rect())
+        badge_option = QStyleOptionViewItem(option)
+        badge_option.text = badge
+        badge_option.features |= QStyleOptionViewItem.ViewItemFeature.HasDisplay
+        width = view.style().sizeFromContents(
+            QStyle.ContentsType.CT_ItemViewItem, badge_option, QSize(), view
+        ).width()
+        rect.setLeft(max(rect.left(), rect.right() - width + 1))
+        return rect
+
+    def paint(self, painter, option, index):
+        badge = index.data(_ROLE_FORWARD_BADGE)
+        if not badge:
+            super().paint(painter, option, index)
+            return
+        row = QStyleOptionViewItem(option)
+        self.initStyleOption(row, index)
+        badge_rect = self._badge_rect(row, badge)
+        style = self._panel._hosts_list.style()
+        row.text = index.data(_ROLE_HOST_BASE_LABEL)
+        label_rect = row.rect
+        label_rect.setRight(badge_rect.left() - 1)
+        row.rect = label_rect
+        row.textElideMode = Qt.TextElideMode.ElideRight
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, row, painter, option.widget)
+        row.rect = badge_rect
+        row.text = badge
+        row.displayAlignment = Qt.AlignmentFlag.AlignCenter
+        row.textElideMode = Qt.TextElideMode.ElideNone
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, row, painter, option.widget)
+
+    def updateEditorGeometry(self, editor, option, index):
+        super().updateEditorGeometry(editor, option, index)
+        badge = index.data(_ROLE_FORWARD_BADGE)
+        if badge:
+            rect = editor.geometry().intersected(self._panel._hosts_list.viewport().rect())
+            rect.setRight(self._badge_rect(option, badge).left() - 1)
+            editor.setGeometry(rect)
+
     def createEditor(self, parent, option, index):
         editor = QLineEdit(parent)
         # 深色主题下必须显式给编辑框配色，否则默认是深底深字，回车后完全看不清。
@@ -1623,6 +1665,12 @@ class _HostListWidget(explorer_common.DelayedRenameMixin, QListWidget):
         self._rename_timer = QTimer(self)
         self._rename_timer.setSingleShot(True)
         self._rename_timer.timeout.connect(self._fire_pending_rename)
+
+    def scrollContentsBy(self, dx, dy):
+        super().scrollContentsBy(dx, dy)
+        if dx:
+            # Qt normally copies the old pixels, including the pinned badges.
+            self.viewport().update()
 
     def dropEvent(self, event):
         super().dropEvent(event)
@@ -2649,7 +2697,9 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     @staticmethod
     def _set_forward_badge(item, specs):
         base = item.data(_ROLE_HOST_BASE_LABEL)
-        item.setText(f"{base}    🔀 {len(specs)}" if specs else base)
+        badge = f"🔀 {len(specs)}" if specs else ""
+        item.setData(_ROLE_FORWARD_BADGE, badge)
+        item.setText(f"{base}    {badge}" if badge else base)
         item.setToolTip(t("remote.fwd_active_tip", n=len(specs)) + "\n"
                         + "\n".join(ssh_control.forward_label(spec) for spec in specs)
                         if specs else "")

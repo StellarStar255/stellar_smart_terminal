@@ -73,6 +73,39 @@ class RemoteForwardBadgeTest(unittest.TestCase):
         self.assertNotIn("🔀", self._texts(panel)["alpha"].text())
         self.assertNotIn("alpha", panel._active_forwards)   # 陈旧登记被清掉
 
+    def test_forward_count_stays_at_visible_edge_during_resize_and_scroll(self):
+        panel = self._panel()
+        panel._hosts = [HostConfig(alias="catalog", hostname="shelf-" * 35 + "archive.invalid",
+                                   user="reader", port=22)]
+        panel._populate_hosts_list()
+        view = panel._hosts_list
+        view.setParent(None)
+        self.addCleanup(view.deleteLater)
+        view.show()
+        item = view.item(0)
+        expected = {}
+        for width in (320, 140, 220):
+            view.resize(width, 80)
+            self.app.processEvents()
+            bar = view.horizontalScrollBar()
+            self.assertGreater(bar.maximum(), 0)
+            for selected in (True, False):
+                item.setSelected(selected)
+                for offset in (0, bar.maximum() // 2, bar.maximum()):
+                    bar.setValue(offset)
+                    for count in (1, 2):
+                        panel._set_forward_badge(item, [_RULE] * count)
+                        self.app.processEvents()
+                        row = view.visualItemRect(item).intersected(view.viewport().rect())
+                        # Grab through the live viewport in logical pixels (also at high DPI).
+                        strip = row.adjusted(row.width() - 30, 2, -2, -2)
+                        pixels = view.viewport().grab(strip).toImage()
+                        key = selected, count
+                        if key in expected:
+                            self.assertEqual(pixels, expected[key], (width, offset, key))
+                        expected[key] = pixels
+                    self.assertNotEqual(expected[selected, 1], expected[selected, 2])
+
     def test_start_and_stop_in_open_dialog_update_other_panel_in_place(self):
         a = self._panel()
         b = self._panel()
