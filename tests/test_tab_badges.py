@@ -140,6 +140,16 @@ class TestTabBadges(unittest.TestCase):
         w = self.w
         bar = w.detachable_tab_bar
         from PyQt6.QtCore import Qt
+        if sys.platform == "win32" and self.app.platformName() == "offscreen":
+            # The offscreen plugin needs an actual font to measure visible glyphs.
+            from PyQt6.QtGui import QFontDatabase
+            font_id = QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / "segoeui.ttf"))
+            self.assertGreaterEqual(font_id, 0)
+            self.addCleanup(QFontDatabase.removeApplicationFont, font_id)
+            self.addCleanup(bar.setFont, bar.font())
+            font = bar.font()
+            font.setFamily(QFontDatabase.applicationFontFamilies(font_id)[0])
+            bar.setFont(font)
         self.addCleanup(bar.setElideMode, bar.elideMode())
         bar.setElideMode(Qt.TextElideMode.ElideRight)
         # Two long captions force Qt to elide and center the actual painted text.
