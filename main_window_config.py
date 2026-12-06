@@ -71,7 +71,7 @@ class ConfigMixin:
         self._saved_log_panel_visible = False  # 日志面板可见性
         self._saved_navigator_enabled = True  # Window Navigator 开关状态（默认开启）
         # 记忆资源管理器/编辑器拖拽过的尺寸，避免每次重新打开都重置
-        self._saved_explorer_main_sizes = None  # main_splitter 4 项尺寸（左右分屏）
+        self._saved_explorer_main_sizes = None  # 左侧栏、编辑器、终端、日志的持久化尺寸
         self._saved_explorer_internal_sizes = None  # explorer_splitter 2 项尺寸（上下分屏）
         # 弹簧模式：编辑器与终端左右并排时，点哪边哪边自动变宽，另一边收窄但不收起（默认开启）
         self._spring_mode_enabled = True
@@ -148,6 +148,7 @@ class ConfigMixin:
                 self._file_browser_font_size = config.get(
                     'file_browser_font_size', round(13 * (self._gui_font_size or 12) / 12))
                 # 加载固定第二排工具栏设置
+                self._full_height_sidebar = config.get('full_height_sidebar') is True
                 self._pin_toolbar_row2 = config.get('pin_toolbar_row2', True)
                 # 加载窗口透明度
                 self._window_opacity = config.get('window_opacity', 100)
@@ -237,6 +238,8 @@ class ConfigMixin:
                 # （启动时窗口还没定屏，写实屏桶会张冠李戴），之后开的窗口沿用
                 # 已有的实时共享值，避免用磁盘旧值覆盖别的窗口刚拖出的新宽度。
                 left_width = config.get('left_panel_width', None)
+                if left_width is None and self._saved_explorer_main_sizes:
+                    left_width = self._saved_explorer_main_sizes[0]
                 if (isinstance(left_width, int) and left_width > 0
                         and None not in host_class(self)._left_width_by_screen):
                     host_class(self)._left_width_by_screen[None] = left_width

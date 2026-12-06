@@ -261,6 +261,7 @@ TRANSLATIONS = {
     "window.settings_btn": {"zh": "⚙ 设置", "en": "⚙ Settings", "fr": "⚙ Paramètres"},
     "window.settings_tooltip": {"zh": "排序方式、刷新等不常用选项", "en": "Sort order, refresh and other infrequent options", "fr": "Ordre de tri, actualisation et autres options occasionnelles"},
     "window.sort_menu_label": {"zh": "排序方式", "en": "Sort by", "fr": "Trier par"},
+    "sidebar.full_height": {"zh": "全高侧边栏", "en": "Full-height sidebar", "fr": "Barre latérale pleine hauteur"},
     "sidebar.sync_heights": {"zh": "各窗口联动高度", "en": "Sync heights across windows", "fr": "Synchroniser les hauteurs entre fenêtres"},
     "sidebar.sync_heights_tooltip": {"zh": "勾选后：拖动侧栏里「窗口列表 / 文件面板」之间的分隔条时，其它窗口的侧栏高度同步跟随，不必逐个窗口重复拖拽。仅同一屏幕上的窗口参与联动（跨显示器不联动）。选择会自动记住。", "en": "When checked, dragging the divider between the window list and the file panel applies the same height to every window, so you don't have to drag it in each window. Only windows on the same display take part (no syncing across monitors). Remembered automatically.", "fr": "Si coché, déplacer la séparation entre la liste des fenêtres et le panneau de fichiers applique la même hauteur à toutes les fenêtres du même écran. Aucun effet entre écrans. Choix mémorisé automatiquement."},
     "window.short_compact": {"zh": "简洁", "en": "Compact", "fr": "Compact"},

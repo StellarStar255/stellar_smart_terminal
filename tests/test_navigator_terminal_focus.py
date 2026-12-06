@@ -1179,7 +1179,7 @@ def test_sidebar_preview_restores_editor_and_log_widths(windows, tmp_path):
     editor.setFocus()
     # Finish the focus-driven editor/terminal spring before the manual resize.
     QTest.qWait(450)
-    w.main_splitter.setSizes([0, 375, 610, 195])
+    w.main_splitter.setSizes([375, 610, 195])
     before = w.main_splitter.sizes()
     press_nav_key(editor)
     assert w.nav_panel.isVisible()

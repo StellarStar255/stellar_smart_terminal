@@ -835,8 +835,8 @@ class TabSplitMixin:
             共享值按屏幕分桶，属性读取自动取新窗口所在屏的值。"""
             try:
                 sw = new_window._saved_left_panel_width
-                if isinstance(sw, int) and sw > 0 and hasattr(new_window, 'main_splitter'):
-                    sizes = new_window.main_splitter.sizes()
+                if isinstance(sw, int) and sw > 0 and hasattr(new_window, 'sidebar_splitter'):
+                    sizes = new_window.sidebar_splitter.sizes()
                     if sizes and sizes[0] > 0 and abs(sizes[0] - sw) > 2:
                         new_window._apply_shared_left_panel_width(sw)
             except Exception:
@@ -2161,45 +2161,28 @@ class TabSplitMixin:
             if len(isizes) == 2 and isizes[0] > 0 and isizes[1] > 0:
                 self._saved_explorer_internal_sizes = list(isizes)
 
-        # 2) main_splitter 处理（左面板宽度始终是 sizes[0]）
-        msizes = self.main_splitter.sizes()
-        left_visible = (
-            getattr(self, 'explorer_panel_visible', False)
-            or getattr(self, 'git_panel_visible', False)
-            or getattr(self, 'remote_panel_visible', False)
-        )
+        left = self.sidebar_splitter.sizes()[0]
+        if left > 0 and self._file_sidebar_open():
+            self._set_left_panel_width(left)
+            sizes = self.main_splitter.sizes()
+            if editor_in_main and self.editor_area.isVisible() and min(sizes[:2]) > 0:
+                # Persist the original [sidebar, editor, terminal, log] format.
+                self._saved_explorer_main_sizes = [left, *sizes]
 
-        if editor_in_main and self.editor_area.isVisible() and len(msizes) == 4:
-            # 4 widget: 左面板 + 编辑器 + 终端 + 日志
-            if msizes[0] > 0 and msizes[1] > 0 and msizes[2] > 0:
-                self._saved_explorer_main_sizes = list(msizes)
-                self._set_left_panel_width(msizes[0])
-        elif (not editor_in_main) and left_visible and len(msizes) >= 3 and msizes[0] > 0:
-            # 3 widget: 左面板 + 终端 + 日志（无编辑器）
-            self._set_left_panel_width(msizes[0])
+    def _size_sidebar(self, width):
+        available = self.sidebar_splitter.width() - self.sidebar_splitter.handleWidth()
+        self.sidebar_splitter.setSizes([width, max(1, available - width)])
+        self._workspace_layout.activate()
 
     def _resolve_main_splitter_sizes_with_editor(self):
-        """计算编辑器在 main_splitter 中时的目标尺寸（优先使用记忆值）
-
-        QSplitter 会按实际宽度对 setSizes 入参做比例归一化，因此各项之和必须
-        等于 splitter 的实际宽度，才能让记忆的绝对像素值被原样还原。
-        """
+        """Restore the editor width within the space available beside the sidebar."""
         log_width = 300 if self.log_panel_visible else 0
-        saved_left = self._saved_left_panel_width
-        saved_left = saved_left if isinstance(saved_left, int) and saved_left > 0 else None
-        total = max(self.main_splitter.width(), 1000)
-
         saved = self._saved_explorer_main_sizes
-        if saved and len(saved) == 4 and saved[0] > 0 and saved[1] > 0 and saved[2] > 0:
-            left = saved_left if saved_left is not None else saved[0]
-            editor = saved[1]
-            terminal = max(100, total - left - editor - log_width)
-            return [left, editor, terminal, log_width]
-        # 默认值：左面板 300（或记忆值）, 编辑器 400, 其余给终端
-        left = saved_left if saved_left is not None else 300
-        editor = 400
-        terminal = max(100, total - left - editor - log_width)
-        return [left, editor, terminal, log_width]
+        editor = saved[1] if saved and len(saved) == 4 and saved[1] > 0 else 400
+        available = self.main_splitter.width()
+        terminal = max(100, available - editor - log_width
+                       - self.main_splitter.handleWidth() * (1 + self.log_panel_visible))
+        return [editor, terminal, log_width]
 
     def _resolve_explorer_splitter_sizes_with_editor(self):
         """计算编辑器在 explorer_splitter 中时的目标尺寸（优先使用记忆值）"""
@@ -2215,8 +2198,8 @@ class TabSplitMixin:
             self.editor_area.show()
         else:
             # 从 explorer_splitter 中取出
-            # 插入到 main_splitter 的 index 1（left_panel 和 tab_widget 之间）
-            self.main_splitter.insertWidget(1, self.editor_area)
+            # 编辑器位于右侧工作区的终端之前。
+            self.main_splitter.insertWidget(0, self.editor_area)
             self.editor_area.show()
 
         self.main_splitter.setSizes(self._resolve_main_splitter_sizes_with_editor())
@@ -2300,6 +2283,11 @@ class TabSplitMixin:
         # 切回上下分屏时弹簧失去意义，重置已展开侧标记
         if not horizontal:
             self._spring_current_side = None
+
+    def _on_workspace_splitter_moved(self, position, index):
+        self._on_splitter_drag_tick()
+        self._capture_explorer_layout()
+        self._update_spring_width_gate()
 
     def _on_splitter_drag_tick(self):
         """splitterMoved 的拖拽流识别：首拍开启终端快速渲染，之后每拍续命静默定时器。
@@ -2393,7 +2381,9 @@ class TabSplitMixin:
             left_width = 0
         log_width = 300 if self.log_panel_visible else 0
 
-        # 检查编辑器是否在 main_splitter 中（左右分屏模式，splitter 有 4 个 widget）
+        self._size_sidebar(left_width)
+
+        # 检查编辑器是否在右侧工作区内左右分屏
         editor_in_main = hasattr(self, 'editor_area') and self.main_splitter.indexOf(self.editor_area) >= 0
         if not editor_in_main and self._spring_anim is not None:
             # Its target sizes still include the editor column from the old layout.
@@ -2411,14 +2401,10 @@ class TabSplitMixin:
             # 自愈，表现为「切回窗口后点编辑框反而更窄」（Ubuntu 点击即激活
             # 尤其常见）。统一在重排后按原侧无动画恢复弹簧比例。
             self._reconcile_spring_after_layout_change()
-        elif left_width > 0 or log_width > 0:
-            # 用 splitter 实际宽度作为总和，让 left_width 被原样保留（参见 _resolve... 的注释）
-            total = max(self.main_splitter.width(), 1000)
-            terminal_width = max(100, total - left_width - log_width)
-            self.main_splitter.setSizes([left_width, terminal_width, log_width])
         else:
-            # 如果都隐藏，让终端占满
-            self.main_splitter.setSizes([0, 1000, 0])
+            terminal_width = max(100, self.main_splitter.width() - log_width
+                                 - (self.main_splitter.handleWidth() if log_width else 0))
+            self.main_splitter.setSizes([terminal_width, log_width])
 
     def open_directory_tab(self, dir_path: str):
         """在本窗口新开一个标签并在指定目录直接起会话。

@@ -166,6 +166,7 @@ class MenusMixin:
         nav.setCheckable(True)
         menu.aboutToShow.connect(lambda a=nav: self._sync_nav_menu_state(a))
         self._own_action(menu, "window.show_floating", self._show_floating_navigator)
+        self._add_full_height_sidebar_action(menu)
         menu.addSeparator()
         self._shortcut_menu_action(menu, "toggle_editor", "shortcuts.act.toggle_editor")
         self._shortcut_menu_action(menu, "toggle_word_wrap", "shortcuts.act.toggle_word_wrap")

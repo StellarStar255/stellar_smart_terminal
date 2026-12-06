@@ -473,7 +473,7 @@ class ThemeMixin:
         self.setStyleSheet(self._scaled_gui_style(window_style, self._gui_font_size, window=True))
 
         # 主分割器样式
-        self.main_splitter.setStyleSheet(f"""
+        self.sidebar_splitter.setStyleSheet(f"""
             QSplitter::handle {{
                 background-color: {t['border']};
             }}

@@ -248,6 +248,7 @@ TRANSLATIONS = {
     "window.settings_tooltip": "並べ替え、更新などのオプション",
     "window.sort_menu_label": "並べ替え",
 
+    "sidebar.full_height": "サイドバーを全高で表示",
     "sidebar.sync_heights": "ウィンドウ間で高さを揃える",
     "sidebar.sync_heights_tooltip": "オンにすると、ウィンドウ一覧とファイルパネルの境界をドラッグしたとき、同じディスプレイの全ウィンドウに高さが反映されます。設定は自動保存されます。",
 

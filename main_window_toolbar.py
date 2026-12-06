@@ -61,6 +61,28 @@ class ToolbarMixin:
                 window._toolbar_title_width = width
                 window._preview_toolbar_title_width(width)
 
+    def _place_toolbar_host(self):
+        layout = self._workspace_layout if self._full_height_sidebar else self.centralWidget().layout()
+        layout.insertWidget(0, self._toolbar_host)
+        self._toolbar_host.show()
+        QTimer.singleShot(0, self._update_flow_toolbar_height)
+
+    def _add_full_height_sidebar_action(self, menu):
+        action = menu.addAction(t("sidebar.full_height"))
+        action.setCheckable(True)
+        action.setChecked(self._full_height_sidebar)
+        menu.aboutToShow.connect(lambda: action.setChecked(self._full_height_sidebar))
+        action.triggered.connect(self._set_full_height_sidebar)
+
+    def _set_full_height_sidebar(self, enabled):
+        if not app_config.update_config({'full_height_sidebar': enabled}, description='full-height sidebar'):
+            self.statusbar.showMessage(t('status.config_save_failed'), 5000)
+            return
+        for window in QApplication.topLevelWidgets():
+            if isinstance(window, host_class(self)) and window._full_height_sidebar != enabled:
+                window._full_height_sidebar = enabled
+                window._place_toolbar_host()
+
     def _setup_toolbar(self):
         """设置工具栏"""
         # 检查布局配置
@@ -70,7 +92,7 @@ class ToolbarMixin:
         self.main_toolbar = QToolBar()
         self.main_toolbar.setMovable(False)
         self.main_toolbar.setFloatable(False)
-        self.addToolBar(self.main_toolbar)
+        self._toolbar_host.addToolBar(self.main_toolbar)
         self.main_toolbar.toggleViewAction().setVisible(False)  # 禁止右键隐藏
         toolbar = self.main_toolbar  # 保持向后兼容
 
@@ -899,13 +921,14 @@ class ToolbarMixin:
         self._flow_layout = FlowLayout(self._pinned_flow_widget, h_spacing=5, v_spacing=5)
         self._flow_layout.setContentsMargins(9, 2, 9, 2)
         self._pinned_flow_toolbar.addWidget(self._pinned_flow_widget)
+        self._pinned_flow_widget.installEventFilter(self)
 
         pinned = is_double_row or self._pin_toolbar_row2
         if pinned:
             self._populate_pinned_flow(effective_group_order)
 
         # flow toolbar 与 main_toolbar 同行（同一时刻只显示其一）
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._pinned_flow_toolbar)
+        self._toolbar_host.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._pinned_flow_toolbar)
         self._pinned_flow_toolbar.setVisible(pinned)
         if pinned:
             self.main_toolbar.setVisible(False)
@@ -922,7 +945,7 @@ class ToolbarMixin:
             self._apply_toolbar_config(self.toolbar_config)
 
         # 工作目录工具栏
-        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)  # 换行
+        self._toolbar_host.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)  # 换行
         self.dir_toolbar = QToolBar()
         self.dir_toolbar.setMovable(False)
         self.dir_toolbar.setFloatable(False)
@@ -934,7 +957,7 @@ class ToolbarMixin:
                 spacing: 6px;
             }
         """)
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.dir_toolbar)
+        self._toolbar_host.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.dir_toolbar)
         self.dir_toolbar.toggleViewAction().setVisible(False)  # 禁止右键隐藏
 
         # 工作目录标签

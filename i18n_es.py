@@ -248,6 +248,7 @@ TRANSLATIONS = {
     "window.settings_tooltip": "Orden, actualización y otras opciones",
     "window.sort_menu_label": "Ordenar por",
 
+    "sidebar.full_height": "Barra lateral de altura completa",
     "sidebar.sync_heights": "Sincronizar alturas entre ventanas",
     "sidebar.sync_heights_tooltip": "Al arrastrar el separador entre la lista de ventanas y el panel de archivos, todas las ventanas de la misma pantalla adoptan esa altura. La preferencia se guarda automáticamente.",
 

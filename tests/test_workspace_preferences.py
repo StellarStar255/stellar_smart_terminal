@@ -44,6 +44,59 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.config_patch.stop()
         self.tmp.cleanup()
 
+    def test_full_height_sidebar_moves_toolbars_and_restores_across_windows(self):
+        from i18n import t
+
+        def origin(widget):
+            return widget.mapTo(widget.window(), QPoint())
+
+        def verify_column(w, full_height):
+            self.app.processEvents()
+            header = w.dir_toolbar
+            side = w.left_panel_container
+            self.assertTrue(side.isVisible())
+            if full_height:
+                self.assertEqual(origin(side).y(), origin(w.centralWidget()).y())
+                self.assertEqual(origin(header).x(), origin(w.tab_widget).x())
+                self.assertGreaterEqual(origin(header).x(), side.width())
+            else:
+                self.assertEqual(origin(header).x(), 0)
+                self.assertEqual(origin(side).y(), origin(w.tab_widget).y())
+            if w._pinned_flow_toolbar.isVisible():
+                flow = w._pinned_flow_widget
+                self.assertEqual(flow.height(), w._flow_layout.heightForWidth(flow.width()))
+
+        first, second = self.windows
+        first._toggle_git_panel()
+        second._toggle_explorer_panel()
+        verify_column(first, False)
+        action = next(a for a in first._view_menu.actions() if a.text() == t('sidebar.full_height'))
+        action.trigger()
+        self.assertTrue(app_config.read_config()['full_height_sidebar'])
+        for window in self.windows:
+            verify_column(window, True)
+
+        first.sidebar_splitter.moveSplitter(440, 1)
+        verify_column(first, True)
+        first._toggle_git_panel()
+        self.app.processEvents()
+        self.assertEqual(origin(first.dir_toolbar).x(), 0)
+        self.assertEqual(first.dir_toolbar.width(), first.centralWidget().width())
+        first._switch_remote_view()
+        verify_column(first, True)
+        first.pin_row2_checkbox.click()
+        verify_column(first, True)
+
+        new_window = MainWindow()
+        self.windows.append(new_window)
+        new_window.show()
+        if not new_window.explorer_panel_visible:
+            new_window._toggle_explorer_panel()
+        verify_column(new_window, True)
+        action.trigger()
+        for window in self.windows:
+            verify_column(window, False)
+
     def test_toolbar_tracks_navigator_name_without_moving_controls(self):
         from PyQt6.QtGui import QColor, QPalette
         from PyQt6.QtWidgets import QInputDialog, QLabel

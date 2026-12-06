@@ -308,6 +308,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._global_zoom_delta = 0  # 全局缩放偏移量（相对于默认字体大小）
         self._gui_font_size = 0  # GUI 字体大小（0 = Auto，跟随系统默认字号）
         self._original_widget_styles = {}  # {id(widget): (weakref, original_stylesheet)}
+        self._full_height_sidebar = False
         self._pin_toolbar_row2 = True  # 是否固定显示第二排工具栏（默认开启）
         self._window_opacity = 100  # 窗口透明度百分比（10-100）
 
@@ -622,8 +623,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 # 挪到别的显示器上的窗口不会被这里拉回其它屏的宽度。
                 try:
                     sw = self._saved_left_panel_width
-                    if isinstance(sw, int) and sw > 0 and hasattr(self, 'main_splitter'):
-                        sizes = self.main_splitter.sizes()
+                    if isinstance(sw, int) and sw > 0 and hasattr(self, 'sidebar_splitter'):
+                        sizes = self.sidebar_splitter.sizes()
                         if sizes and sizes[0] > 0 and abs(sizes[0] - sw) > 2:
                             self._apply_shared_left_panel_width(sw)
                 except Exception:
@@ -861,9 +862,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         layout.setSpacing(0)
 
         # 使用分割器实现可调整的终端和日志面板
+        self.sidebar_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.sidebar_splitter.setHandleWidth(3)
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.main_splitter.setHandleWidth(3)
-        self.main_splitter.setStyleSheet("""
+        self.sidebar_splitter.setStyleSheet("""
             QSplitter::handle {
                 background-color: #3d3d5c;
             }
@@ -1092,11 +1095,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._nav_height_broadcast_timer.setInterval(80)
         self._nav_height_broadcast_timer.timeout.connect(self._broadcast_nav_list_height)
 
-        self.main_splitter.addWidget(self.left_panel_container)
+        self.sidebar_splitter.addWidget(self.left_panel_container)
         # 左侧栏不允许被拖拽折叠到 0：往左拖到极限时停在最小宽度而不是「啪」地消失，
         # 要彻底隐藏请用面板右上角的 × 关闭按钮（更可控，状态也不会错乱）。
         self.left_panel_container.setMinimumWidth(200)
-        self.main_splitter.setCollapsible(0, False)
+        self.sidebar_splitter.setCollapsible(0, False)
         self.left_panel_container.hide()  # 默认隐藏
 
         # 主内容区用堆叠：第 0 页是终端，第 1 页是 Git 的左右并排 diff
@@ -1160,15 +1163,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.main_splitter.addWidget(self.log_panel_container)
 
         # 设置初始比例（Git 面板隐藏，终端占满，日志隐藏）
-        self.main_splitter.setSizes([0, 1000, 0])
+        self.main_splitter.setSizes([1000, 0])
 
         # 记忆用户手动调整后的尺寸（仅记录有意义的状态）；
         # 同时按合计宽度刷新 spring 门控（拖侧栏改变 editor+终端可用宽度时也能联动）
-        self.main_splitter.splitterMoved.connect(
-            lambda *_: (self._on_splitter_drag_tick(),
-                        self._capture_explorer_layout(),
-                        self._update_spring_width_gate())
-        )
+        for splitter in (self.sidebar_splitter, self.main_splitter):
+            splitter.splitterMoved.connect(self._on_workspace_splitter_moved)
 
         # 弹簧模式：监听全局焦点变化，点击编辑器/终端时自动展宽对应一侧
         _app = QApplication.instance()
@@ -1184,9 +1184,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.log_panel_visible = False
         self.log_panel_container.hide()
 
-        # （_setup_toolbar 通过 addToolBar 添加 row2）
+        workspace = QWidget()
+        self._workspace_layout = QVBoxLayout(workspace)
+        self._workspace_layout.setContentsMargins(0, 0, 0, 0)
+        self._workspace_layout.setSpacing(0)
+        self._workspace_layout.addWidget(self.main_splitter, 1)
+        self.sidebar_splitter.addWidget(workspace)
+        self.sidebar_splitter.setCollapsible(1, False)
+        self.sidebar_splitter.setStretchFactor(0, 0)
+        self.sidebar_splitter.setStretchFactor(1, 1)
+        layout.addWidget(self.sidebar_splitter, 1)
 
-        layout.addWidget(self.main_splitter, 1)
+        # Keep QToolBar overflow menus and both pinned rows together when moving the header.
+        self._toolbar_host = QMainWindow()
+        self._toolbar_host.setParent(central_widget, Qt.WindowType.Widget)
+        self._toolbar_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._place_toolbar_host()
 
         # 底部信息栏
         self.info_frame = QFrame()
@@ -3066,8 +3079,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def eventFilter(self, obj, event):
         """事件过滤器 - 监听终端焦点变化"""
-        # 处理终端焦点变化
-        if event.type() == QEvent.Type.FocusIn:
+        # 侧栏拖宽时只有工具栏内容变窄，主窗口不会收到 resizeEvent。
+        if (event.type() == QEvent.Type.Resize and obj is self._pinned_flow_widget
+                and event.oldSize().width() != event.size().width()):
+            self._update_flow_toolbar_height()
+        elif event.type() == QEvent.Type.FocusIn:
             # 检查是否是终端控件。只认归本窗口所有的终端：过滤器万一有残留
             # （旧窗口未摘除），也不会把别窗口的终端记成自己的活动终端。
             if isinstance(obj, TerminalWidget) and self._owns_terminal(obj):
@@ -3630,14 +3646,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _toggle_log_panel(self):
         """切换日志面板显示"""
         self.log_panel_visible = not self.log_panel_visible
-        self.main_splitter.setUpdatesEnabled(False)
+        self.sidebar_splitter.setUpdatesEnabled(False)
         if self.log_panel_visible:
             self.log_panel_container.show()
             self._schedule_log_flush()
         else:
             self.log_panel_container.hide()
         self._update_splitter_sizes()
-        self.main_splitter.setUpdatesEnabled(True)
+        self.sidebar_splitter.setUpdatesEnabled(True)
         QTimer.singleShot(0, self._flush_terminal_resizes)
 
 
@@ -3744,10 +3760,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             or getattr(self, 'git_panel_visible', False)
             or getattr(self, 'remote_panel_visible', False)
         )
-        if not left_visible or not hasattr(self, 'main_splitter'):
+        if not left_visible or not hasattr(self, 'sidebar_splitter'):
             return
         # 宽度已一致时跳过：setSizes 即使数值不变也会走整窗重排，纯浪费
-        sizes = self.main_splitter.sizes()
+        sizes = self.sidebar_splitter.sizes()
         if sizes and sizes[0] > 0 and abs(sizes[0] - width) <= 1:
             return
         # 标记「正在被同步」，使本窗口因 setSizes 触发的 splitterMoved 不再回传
@@ -3765,7 +3781,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         强制广播绕开 _set_left_panel_width 里「宽度无变化则跳过」的判断——启动时各窗口
         宽度往往本就相同，那条判断会使首次广播被跳过，正是「要先拖一下才联动」的根因。
         """
-        if not hasattr(self, 'main_splitter'):
+        if not hasattr(self, 'sidebar_splitter'):
             return
         left_visible = (
             getattr(self, 'explorer_panel_visible', False)
@@ -3784,7 +3800,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 self._applying_shared_left_width = False
         else:
             # 本窗口作为种子：确立本屏共享宽度并强制广播（广播只达同屏窗口）
-            sizes = self.main_splitter.sizes()
+            sizes = self.sidebar_splitter.sizes()
             left_width = sizes[0] if sizes else 0
             if left_width > 0:
                 self._saved_left_panel_width = left_width
@@ -4764,6 +4780,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         menu = QMenu(self)
         toolbar_act = menu.addAction(t("shortcuts.toolbar_menu_item"))
         toolbar_act.triggered.connect(self._show_toolbar_manager)
+        self._add_full_height_sidebar_action(menu)
         shortcuts_act = menu.addAction(t("shortcuts.menu_item"))
         shortcuts_act.triggered.connect(self._show_shortcut_settings)
         cheatsheet_act = menu.addAction(t("shortcuts.cheatsheet_menu_item"))
@@ -6023,15 +6040,17 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._nav_preview_unfolded = True
             self.nav_panel.set_folded(False)
         self._sync_embedded_nav()
-        splitter.refresh()
+        self.sidebar_splitter.refresh()
         if self._nav_sidebar_preview:
+            self._size_sidebar(self._saved_left_panel_width or 300)
             original_sizes = sizes.copy()
-            sizes[0] = self._saved_left_panel_width or 300
             terminal = splitter.indexOf(self._main_content_stack)
-            sizes[terminal] = max(1, sizes[terminal] - sizes[0] - splitter.handleWidth())
+            occupied = self.left_panel_container.width() + self.sidebar_splitter.handleWidth()
+            sizes[terminal] = max(1, sizes[terminal] - occupied)
             splitter.setSizes(sizes)
             self._nav_preview_sizes = original_sizes, splitter.sizes()
         else:
+            self._workspace_layout.activate()
             original_sizes, preview_sizes = self._nav_preview_sizes
             # Restore exact widths only if the user kept the same layout.
             if sizes == preview_sizes:
@@ -6081,10 +6100,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         for w in wins:
             w._nav_sidebar_preview = False
             w.nav_embed_enabled = enabled
-            w.main_splitter.setUpdatesEnabled(False)
+            w.sidebar_splitter.setUpdatesEnabled(False)
             w._sync_embedded_nav()
             w._update_splitter_sizes()
-            w.main_splitter.setUpdatesEnabled(True)
+            w.sidebar_splitter.setUpdatesEnabled(True)
             if hasattr(w, 'window_nav_checkbox'):
                 w.window_nav_checkbox.blockSignals(True)
                 w.window_nav_checkbox.setChecked(enabled)
