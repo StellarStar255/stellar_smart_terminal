@@ -222,8 +222,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     # 全局共享的窗口导航面板
     _global_window_navigator = None
-    # 导航面板停靠方式：'embed'=嵌入每个窗口左侧栏；'float'=独立浮动窗口（默认）
-    _navigator_dock_mode = 'float'
+    # 导航面板默认嵌入每个窗口左侧栏；'float' 切换为独立浮动窗口。
+    _navigator_dock_mode = 'embed'
 
     # 左侧栏宽度（按屏幕分桶，进程级共享）：同一块屏幕上的窗口共用同一宽度，
     # 在一个窗口里拖动调宽，同屏的其它窗口也用这个宽度，减轻窗口间切换的
@@ -308,8 +308,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._global_zoom_delta = 0  # 全局缩放偏移量（相对于默认字体大小）
         self._gui_font_size = 0  # GUI 字体大小（0 = Auto，跟随系统默认字号）
         self._original_widget_styles = {}  # {id(widget): (weakref, original_stylesheet)}
-        self._full_height_sidebar = False
-        self._toolbar_window_switcher = False
+        self._full_height_sidebar = True
+        self._toolbar_window_switcher = True
         self._pin_toolbar_row2 = True  # 是否固定显示第二排工具栏（默认开启）
         self._window_opacity = 100  # 窗口透明度百分比（10-100）
 
@@ -498,6 +498,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 self._toggle_git_panel()
             if self._saved_log_panel_visible:
                 self._toggle_log_panel()
+        self._show_initial_embedded_list()
 
         # macOS 原生窗口标志（已在 __init__ 开头初始化）
 
@@ -5893,7 +5894,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if not self._saved_navigator_enabled:
             return
         if MainWindow._navigator_dock_mode == 'embed':
-            MainWindow._set_embed_enabled_all(True)
+            MainWindow._set_embed_enabled_all(True, show_initial_list=True)
         else:
             self._open_floating_navigator(wait_for_visit=False)
             MainWindow._sync_nav_checkbox_state(True)
@@ -6120,8 +6121,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                     window.nav_panel.set_folded(folded)
                 window._sync_embedded_nav()
 
+    def _show_initial_embedded_list(self):
+        if (self.nav_embed_enabled and not self._file_sidebar_open()
+                and not self.nav_panel.fold_button.isChecked() and not self._nav_sidebar_preview):
+            self._toggle_nav_sidebar_preview()
+
     @staticmethod
-    def _set_embed_enabled_all(enabled: bool):
+    def _set_embed_enabled_all(enabled: bool, *, show_initial_list=False):
         """内嵌模式下把「启用导航条」状态联动到所有窗口（开关、可见性、checkbox 一起更新）。"""
         app = QApplication.instance()
         wins = [w for w in (app.topLevelWidgets() if app else [])
@@ -6132,6 +6138,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             w.sidebar_splitter.setUpdatesEnabled(False)
             w._sync_embedded_nav()
             w._update_splitter_sizes()
+            if show_initial_list:
+                w._show_initial_embedded_list()
             w.sidebar_splitter.setUpdatesEnabled(True)
             if hasattr(w, 'window_nav_checkbox'):
                 w.window_nav_checkbox.blockSignals(True)

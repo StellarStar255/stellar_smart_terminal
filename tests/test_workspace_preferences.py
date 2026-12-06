@@ -44,6 +44,49 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.config_patch.stop()
         self.tmp.cleanup()
 
+    def test_default_navigator_is_embedded_and_expanded_without_file_panels(self):
+        from i18n import t
+
+        self.cfg.unlink(missing_ok=True)
+        w = MainWindow()
+        self.windows.append(w)
+        w.show()
+        w._restore_navigator_on_startup()
+        self.app.processEvents()
+
+        def check_default(win):
+            actions = {a.text(): a for a in win._view_menu.actions()}
+            for key in ('sidebar.full_height', 'window.toolbar_switcher'):
+                self.assertTrue(actions[t(key)].isChecked())
+            self.assertEqual(MainWindow._navigator_dock_mode, 'embed')
+            self.assertTrue(win.window_nav_checkbox.isChecked())
+            self.assertFalse(win._file_sidebar_open())
+            self.assertTrue(win.nav_panel.window_list.isVisible())
+            self.assertGreater(win.sidebar_splitter.sizes()[0], 0)
+
+        check_default(w)
+        second = MainWindow()
+        self.windows.append(second)
+        second.show()
+        self.app.processEvents()
+        check_default(second)
+        w.nav_panel.fold_button.click()
+        self.assertTrue(w.nav_panel.window_menu_button.isVisible())
+        self.assertTrue(w.nav_panel.in_title_slot)
+        self.assertFalse(w.nav_panel.window_list.isVisible())
+
+        app_config.update_config({'full_height_sidebar': False, 'toolbar_window_switcher': False,
+                                  'navigator_enabled': False, 'navigator_dock_mode': 'float'})
+        restored = MainWindow()
+        self.windows.append(restored)
+        restored.show()
+        restored._restore_navigator_on_startup()
+        self.assertEqual(MainWindow._navigator_dock_mode, 'float')
+        self.assertFalse(restored._full_height_sidebar)
+        self.assertFalse(restored._toolbar_window_switcher)
+        self.assertFalse(restored.nav_panel.window_list.isVisible())
+        self.assertTrue(restored.nav_panel.fold_button.isChecked())
+
     def test_full_height_sidebar_moves_toolbars_and_restores_across_windows(self):
         from i18n import t
 
@@ -67,9 +110,11 @@ class TestWorkspacePreferences(unittest.TestCase):
                 self.assertEqual(flow.height(), w._flow_layout.heightForWidth(flow.width()))
 
         first, second = self.windows
+        first._set_full_height_sidebar(False)
         first._toggle_git_panel()
         second._toggle_explorer_panel()
         verify_column(first, False)
+        first._view_menu.aboutToShow.emit()
         action = next(a for a in first._view_menu.actions() if a.text() == t('sidebar.full_height'))
         action.trigger()
         self.assertTrue(app_config.read_config()['full_height_sidebar'])
@@ -255,7 +300,7 @@ class TestWorkspacePreferences(unittest.TestCase):
             next(a for a in menu.actions() if a.text() == t('sidebar.full_height')).trigger()
 
         with patch.object(QMenu, 'exec', toggle):
-            for enabled in (True, False, True, False):
+            for enabled in (False, True, False, True):
                 w._show_settings_popup_menu()
                 self.assertEqual(w._full_height_sidebar, enabled)
                 self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -354,6 +399,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         w, peer = self.windows
         MainWindow._set_navigator_dock_mode('embed')
         MainWindow._set_embed_enabled_all(True)
+        w._set_toolbar_window_switcher(False)
         w._toggle_explorer_panel()
         nav = w.nav_panel
         nav.fold_button.setChecked(True)

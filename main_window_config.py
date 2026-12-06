@@ -101,6 +101,8 @@ class ConfigMixin:
             shutil.copy2(old_config, self.CONFIG_FILE)
         try:
             config = app_config.read_config()
+            dock_mode = config.get('navigator_dock_mode', 'embed')
+            host_class(self)._navigator_dock_mode = 'float' if dock_mode == 'float' else 'embed'
             if config:
                 self._legacy_git_proxy = proxy_settings.saved_url(config.get('git_proxy')) or None
                 self.presets = config.get('presets', [])
@@ -148,8 +150,8 @@ class ConfigMixin:
                 self._file_browser_font_size = config.get(
                     'file_browser_font_size', round(13 * (self._gui_font_size or 12) / 12))
                 # 加载固定第二排工具栏设置
-                self._full_height_sidebar = config.get('full_height_sidebar') is True
-                self._toolbar_window_switcher = config.get('toolbar_window_switcher') is True
+                self._full_height_sidebar = config.get('full_height_sidebar', True) is True
+                self._toolbar_window_switcher = config.get('toolbar_window_switcher', True) is True
                 self._pin_toolbar_row2 = config.get('pin_toolbar_row2', True)
                 # 加载窗口透明度
                 self._window_opacity = config.get('window_opacity', 100)
@@ -204,10 +206,6 @@ class ConfigMixin:
                     config.get('output_alert_patterns',
                                host_class(self).DEFAULT_ALERT_PATTERNS),
                     config.get('output_alert_enabled', True))
-                # 加载导航面板停靠方式（'float' / 'embed'，全局记忆）
-                _dock_mode = config.get('navigator_dock_mode', 'float')
-                if _dock_mode in ('float', 'embed'):
-                    host_class(self)._navigator_dock_mode = _dock_mode
                 # 加载用户自定义快捷键覆盖
                 ks = config.get('keyboard_shortcuts', {})
                 if isinstance(ks, dict):

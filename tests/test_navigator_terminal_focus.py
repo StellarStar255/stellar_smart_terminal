@@ -935,10 +935,12 @@ def press_nav_key(widget):
     QApplication.processEvents()
 
 
-def test_fold_button_shows_live_shortcut_only_in_tooltip(windows):
+def test_fold_button_shows_live_shortcut_only_in_tooltip(windows, tmp_path, monkeypatch):
     from i18n import t
 
     app, (w, _) = windows
+    monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))
+    w._set_toolbar_window_switcher(False)
     MainWindow._set_navigator_dock_mode('embed')
     if not w.explorer_panel_visible:
         w._toggle_explorer_panel()
@@ -997,7 +999,7 @@ def test_shortcut_temporarily_reveals_closed_sidebar(windows, enabled):
     prepare_shortcut(w)
     for expected in (True, False):
         press_nav_key(w.terminal)
-        assert w.nav_panel.isVisible() == expected
+        assert w.nav_panel_container.isVisible() == expected
         assert w.nav_panel.window_list.isVisible() == expected
         assert w.left_panel_container.isVisible() == expected
         assert not w._file_sidebar_open()
@@ -1056,7 +1058,7 @@ def test_shortcut_preserves_open_explorer_and_plain_escape(windows, enabled):
         press_nav_key(w.terminal)
         assert w.nav_panel.window_list.isVisible() == expected
         assert w.nav_panel.fold_button.isChecked() != expected
-        assert w.nav_panel.fold_button.isVisible()
+        assert w.nav_panel.fold_button.isVisible() == (not w.nav_panel.in_title_slot)
         assert w.window_nav_checkbox.isChecked()
         assert w.explorer_panel_container.isVisible()
         assert other.nav_panel.fold_button.isChecked() != expected
