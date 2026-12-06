@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.132 更新说明](docs/releases/v1.35.132.md) — 在 Linux 的 X11 和 Wayland 桌面上，可拖动系统标题栏或“终端窗口列表”标题行来移动悬浮导航窗口。
+[v1.35.133 更新说明](docs/releases/v1.35.133.md) — 新增韩语和阿拉伯语界面。窗口导航贴边收起后，仍能看到后台输出呼吸点和绿色提醒。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
