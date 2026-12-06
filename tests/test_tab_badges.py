@@ -139,15 +139,24 @@ class TestTabBadges(unittest.TestCase):
     def test_status_changes_only_repaint_the_dot(self):
         w = self.w
         bar = w.detachable_tab_bar
+        from PyQt6.QtCore import Qt
+        self.addCleanup(bar.setElideMode, bar.elideMode())
+        bar.setElideMode(Qt.TextElideMode.ElideRight)
+        # Two long captions force Qt to elide and center the actual painted text.
+        for idx in (0, 1):
+            self.addCleanup(w.tab_widget.setTabText, idx, w.tab_widget.tabText(idx))
+            w.tab_widget.setTabText(idx, "   Catalog " + "wide W chapter " * 35)
+        self.app.processEvents()
         rect = bar.tabRect(self.idx)
         baseline = bar.grab(rect).toImage()
         scale = baseline.devicePixelRatio()
-        from PyQt6.QtWidgets import QStyle, QStyleOptionTab
-        option = QStyleOptionTab()
-        bar.initStyleOption(option, self.idx)
-        label = bar.style().subElementRect(QStyle.SubElement.SE_TabBarTabText, option, bar)
-        label_start = label.left() - rect.left()
-        title = baseline.rect().adjusted(round(label_start * scale), 0, 0, 0)
+        # Measure visible ink independently of Qt's allocated label rectangle.
+        middle = range(round(baseline.height() * .35), round(baseline.height() * .80))
+        first_ink = next(x for x in range(round(2 * scale), baseline.width() // 2)
+                         if any(abs(baseline.pixelColor(x, y).lightness()
+                                    - baseline.pixelColor(round(2 * scale), y).lightness()) > 35
+                                for y in middle))
+        title = baseline.rect().adjusted(first_ink, 0, 0, 0)
         self.term.output_active_changed.emit(True)
         grey = bar.grab(rect).toImage()
         self.assertNotEqual(grey, baseline)

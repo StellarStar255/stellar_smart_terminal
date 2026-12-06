@@ -754,13 +754,26 @@ class DetachableTabBar(QTabBar):
                 self.initStyleOption(option, idx)
                 label = self.style().subElementRect(QStyle.SubElement.SE_TabBarTabText, option, self)
                 diameter = 6
-                gap = max(0, (label.left() - tab.left() - diameter) // 2)
-                dot = QRect(tab.left() + gap, tab.center().y(), diameter, diameter)
-                if self.rect().contains(dot):
+                # Qt centers the already-elided caption inside the label rectangle.
+                # The remaining space changes with the last character that fits.
+                metrics = option.fontMetrics
+                caption = metrics.size(Qt.TextFlag.TextShowMnemonic, option.text)
+                leading = max(0, (label.width() - caption.width()) // 2)
+                visible = option.text.lstrip()
+                leading += metrics.horizontalAdvance(option.text[:len(option.text) - len(visible)])
+                # A single ampersand introduces a mnemonic, a doubled one paints &.
+                if visible.startswith("&"):
+                    visible = visible[1:]
+                bearing = metrics.tightBoundingRect(visible[:1]).left() if visible else 0
+                text_start = label.left() + leading + bearing
+                gap = max(0.0, (text_start - tab.left() - diameter) / 2)
+                dot = QRectF(tab.left() + gap, tab.center().y(), diameter, diameter)
+                bounds = dot.toAlignedRect()
+                if self.rect().contains(bounds):
                     painter.setBrush(QColor(badge) if badge else color)
                     painter.drawEllipse(dot)
-                if pulse and self.rect().contains(dot):
-                    region |= QRegion(dot.adjusted(-1, -1, 1, 1))
+                if pulse and self.rect().contains(bounds):
+                    region |= QRegion(bounds.adjusted(-1, -1, 1, 1))
             painter.end()
         self._pulse_region = region
         if region.isEmpty():
