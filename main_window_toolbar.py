@@ -1556,7 +1556,7 @@ class ToolbarMixin:
             if h < 10:
                 h = 36  # 最小高度
             self._pinned_flow_toolbar.setFixedHeight(h)
-            self._pinned_flow_widget.setMinimumHeight(h)
+            self._pinned_flow_widget.setFixedHeight(h)
         finally:
             self._updating_flow_height = False
 
