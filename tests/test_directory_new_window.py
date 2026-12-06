@@ -174,6 +174,8 @@ class DirectoryNewWindowTest(unittest.TestCase):
         target = Path(self.tmp.name) / 'browsed project'
         target.mkdir()
         self.win._toggle_explorer_panel()
+        self.win.sidebar_splitter.moveSplitter(345, 1)
+        width = self.win.sidebar_splitter.sizes()[0]
         with patch.object(QFileDialog, 'getExistingDirectory', return_value=str(target)):
             self.win.browse_btn.click()
         self.assertEqual(self.win._window_cwd, str(target))
@@ -183,6 +185,8 @@ class DirectoryNewWindowTest(unittest.TestCase):
             change.assert_called_once_with(original)
         child = self.win.detached_windows[0]
         self.assertEqual(child._window_cwd, str(target))
+        self.assertEqual(child.sidebar_splitter.sizes()[0], width)
+        self.assertEqual(self.win.sidebar_splitter.sizes()[0], width)
         self.assertEqual(self.started[0][0], str(target))
         self.assertIs(self.win.tab_widget.currentWidget(), source_page)
         self.assertEqual(self.win._window_cwd, original)

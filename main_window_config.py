@@ -89,7 +89,6 @@ class ConfigMixin:
         self._custom_shortcuts = {}           # 用户自定义快捷键覆盖 {action_id: seq}
         self.used_label_names = []            # 用过的 标签/分屏 名称历史（可复用）
         self._notify_sound = 'Submarine'      # 完成提示音（绿点点亮时播放；'' = 静音）
-        self._saved_left_panel_width = None   # 左侧栏宽度（本窗口最近一次记忆值）
 
     def _load_config(self):
         """加载配置（预设命令等）：先重置为默认值，再按文件覆盖"""
@@ -150,7 +149,7 @@ class ConfigMixin:
                 self._file_browser_font_size = config.get(
                     'file_browser_font_size', round(13 * (self._gui_font_size or 12) / 12))
                 # 加载固定第二排工具栏设置
-                self._full_height_sidebar = config.get('full_height_sidebar', True) is True
+                self._full_height_sidebar = config.get('full_height_sidebar', False) is True
                 self._toolbar_window_switcher = config.get('toolbar_window_switcher', True) is True
                 self._pin_toolbar_row2 = config.get('pin_toolbar_row2', True)
                 # 加载窗口透明度

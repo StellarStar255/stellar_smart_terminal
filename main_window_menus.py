@@ -138,7 +138,7 @@ class MenusMixin:
     def _open_new_window(self):
         """新开一个空窗口（与拆出标签的窗口同款：登记跟踪、分配颜色）。"""
         try:
-            win = host_class(self)()
+            win = host_class(self)(sidebar_width_snapshot=self._sidebar_width_snapshot())
             try:
                 win._set_window_color(self._get_available_window_color())
             except Exception:

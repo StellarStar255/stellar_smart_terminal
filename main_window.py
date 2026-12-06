@@ -251,13 +251,34 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _saved_left_panel_width(self):
         """左侧栏记忆宽度：同屏窗口共用一份，见 _left_width_by_screen。"""
         d = MainWindow._left_width_by_screen
-        return d.get(self._screen_key(), d.get(None))
+        screen = self._screen_key()
+        shared = d.get(screen, d.get(None))
+        snapshot = self._inherited_sidebar_width
+        if snapshot:
+            source_screen, shared_at_creation, visible_width = snapshot
+            if source_screen == screen:
+                # A subsequent divider drag takes precedence over the width
+                # that actually fitted in the source window at creation.
+                if shared == shared_at_creation:
+                    return visible_width
+                self._inherited_sidebar_width = None
+        return shared
 
     @_saved_left_panel_width.setter
     def _saved_left_panel_width(self, value):
+        self._inherited_sidebar_width = None
         MainWindow._left_width_by_screen[self._screen_key()] = value
 
-    def __init__(self, initial_tab_data=None, window_title=None):
+    def _sidebar_width_snapshot(self):
+        if self.left_panel_container.isVisible():
+            width = self.sidebar_splitter.sizes()[0]
+            if width > 0:
+                screen = self._screen_key()
+                shared = MainWindow._left_width_by_screen
+                return screen, shared.get(screen, shared.get(None)), width
+        return None
+
+    def __init__(self, initial_tab_data=None, window_title=None, *, sidebar_width_snapshot=None):
         """初始化主窗口
 
         Args:
@@ -268,8 +289,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 - tab_name: tab 名称
                 - cwd: 工作目录（用于拖拽分离的 tab）
             window_title: 自定义窗口标题
+            sidebar_width_snapshot: 来源窗口所在屏幕、当时的共享宽度、可见宽度。
         """
         super().__init__()
+        self._inherited_sidebar_width = sidebar_width_snapshot
         self._quick_command_host_ready.connect(self._apply_quick_command_host)
 
         # macOS: 确保窗口是独立的原生窗口，能被 Mission Control 识别
@@ -308,7 +331,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._global_zoom_delta = 0  # 全局缩放偏移量（相对于默认字体大小）
         self._gui_font_size = 0  # GUI 字体大小（0 = Auto，跟随系统默认字号）
         self._original_widget_styles = {}  # {id(widget): (weakref, original_stylesheet)}
-        self._full_height_sidebar = True
+        self._full_height_sidebar = False
         self._toolbar_window_switcher = True
         self._pin_toolbar_row2 = True  # 是否固定显示第二排工具栏（默认开启）
         self._window_opacity = 100  # 窗口透明度百分比（10-100）
@@ -558,7 +581,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             def _reapply():
                 if sip.isdeleted(self):
                     return
-                if (getattr(self, 'explorer_panel_visible', False)
+                if (self._nav_sidebar_preview or getattr(self, 'explorer_panel_visible', False)
                         or getattr(self, 'git_panel_visible', False)
                         or getattr(self, 'remote_panel_visible', False)
                         or getattr(self, 'log_panel_visible', False)):
@@ -3737,7 +3760,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _set_left_panel_width(self, width):
         """记录左侧栏宽度（进程级共享）并在拖动时实时联动到其它已打开窗口。
 
-        拖动本窗口的左侧栏分隔条会经 splitterMoved → _capture_explorer_layout
+        拖动本窗口的左侧栏分隔条会经 splitterMoved → _on_workspace_splitter_moved
         进到这里：宽度有变化时立刻推给其它展开了侧边栏的窗口，让它们同步变宽，
         减少窗口间切换的认知负担。被其它窗口同步过来时（_applying_shared_left_width）
         不再回传，避免来回触发。
@@ -3776,7 +3799,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _apply_shared_left_panel_width(self, width):
         """收到其它窗口同步过来的左侧栏宽度：仅当本窗口已展开侧边栏时实时重排。"""
         left_visible = (
-            getattr(self, 'explorer_panel_visible', False)
+            getattr(self, '_nav_sidebar_preview', False)
+            or getattr(self, 'explorer_panel_visible', False)
             or getattr(self, 'git_panel_visible', False)
             or getattr(self, 'remote_panel_visible', False)
         )
@@ -3794,17 +3818,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._applying_shared_left_width = False
 
     def _prime_left_panel_sync(self):
-        """启动/显示后主动建立跨窗口左侧栏联动，无需用户先手动拖一次才生效。
-
-        若已存在进程级共享宽度（其它窗口确立的），本窗口直接采用；否则把本窗口当前
-        左面板宽度确立为共享值，并强制广播给其它已展开侧栏的窗口，使各窗口立即对齐。
-        强制广播绕开 _set_left_panel_width 里「宽度无变化则跳过」的判断——启动时各窗口
-        宽度往往本就相同，那条判断会使首次广播被跳过，正是「要先拖一下才联动」的根因。
-        """
+        """在首显布局稳定后恢复本窗口的侧栏宽度，仅在本屏尚无记录时播种。"""
         if not hasattr(self, 'sidebar_splitter'):
             return
         left_visible = (
-            getattr(self, 'explorer_panel_visible', False)
+            getattr(self, '_nav_sidebar_preview', False)
+            or getattr(self, 'explorer_panel_visible', False)
             or getattr(self, 'git_panel_visible', False)
             or getattr(self, 'remote_panel_visible', False)
         )
@@ -3819,12 +3838,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             finally:
                 self._applying_shared_left_width = False
         else:
-            # 本窗口作为种子：确立本屏共享宽度并强制广播（广播只达同屏窗口）
+            # Establish a default for future windows without resizing existing ones.
             sizes = self.sidebar_splitter.sizes()
             left_width = sizes[0] if sizes else 0
             if left_width > 0:
                 self._saved_left_panel_width = left_width
-                self._broadcast_left_panel_width(left_width)
 
 
 

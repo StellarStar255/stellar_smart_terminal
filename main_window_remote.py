@@ -908,7 +908,8 @@ class RemotePanelMixin:
         window_title = (f"{t('remote.terminal_tab_name', host=alias)} "
                         f"- Smart Terminal #{host_class(self)._window_counter}")
         # 不传 initial_tab_data → 新窗口自建一个空白（未启动）tab，待连上后复用它跑 ssh
-        new_window = host_class(self)(window_title=window_title)
+        new_window = host_class(self)(window_title=window_title,
+                                      sidebar_width_snapshot=self._sidebar_width_snapshot())
 
         # 自动配色，方便和其它窗口区分
         try:

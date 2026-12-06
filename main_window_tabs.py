@@ -912,6 +912,7 @@ class TabSplitMixin:
         # 获取标签页标题
         title = self.tab_widget.tabText(index)
 
+        sidebar_width = self._sidebar_width_snapshot()
         taken = self._take_tab_out(index)
         if taken is None:
             return
@@ -933,7 +934,8 @@ class TabSplitMixin:
         host_class(self)._window_counter += 1
         window_title = f"{title} - Smart Terminal #{host_class(self)._window_counter}"
 
-        new_window = host_class(self)(initial_tab_data=initial_tab_data, window_title=window_title)
+        new_window = host_class(self)(initial_tab_data=initial_tab_data, window_title=window_title,
+                                      sidebar_width_snapshot=sidebar_width)
 
         # 自动为新窗口选择一个未使用的颜色，方便区分
         available_color = self._get_available_window_color()
@@ -2163,7 +2165,6 @@ class TabSplitMixin:
 
         left = self.sidebar_splitter.sizes()[0]
         if left > 0 and self._file_sidebar_open():
-            self._set_left_panel_width(left)
             sizes = self.main_splitter.sizes()
             if editor_in_main and self.editor_area.isVisible() and min(sizes[:2]) > 0:
                 # Persist the original [sidebar, editor, terminal, log] format.
@@ -2286,6 +2287,8 @@ class TabSplitMixin:
 
     def _on_workspace_splitter_moved(self, position, index):
         self._on_splitter_drag_tick()
+        if self.sender() is self.sidebar_splitter and not self._applying_shared_left_width:
+            self._set_left_panel_width(self.sidebar_splitter.sizes()[0])
         self._capture_explorer_layout()
         self._update_spring_width_gate()
 

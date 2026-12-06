@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.122 更新说明](docs/releases/v1.35.122.md) — 窗口列表默认在全高侧栏中展开。折叠后的按钮默认与菜单等宽，右键可在保留窗口列表的同时管理指定窗口，取消 Pin 后可悬停展开工具栏，也可从常用本地命令中移除单条记录。
+[v1.35.123 更新说明](docs/releases/v1.35.123.md) — 窗口列表默认在工具栏下方的侧栏中展开，新窗口继承侧栏宽度。折叠后的按钮默认与菜单等宽，右键可在保留窗口列表的同时管理指定窗口，取消 Pin 后可悬停展开工具栏，也可从常用本地命令中移除单条记录。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 

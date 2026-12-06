@@ -1800,7 +1800,7 @@ class WindowNavigatorPanel(QWidget):
         self._options_row.addWidget(self.embed_checkbox)
         self.full_height_checkbox = QCheckBox(t("sidebar.full_height"))
         self.full_height_checkbox.setMinimumWidth(1)
-        self.full_height_checkbox.setChecked(app_config.read_config().get('full_height_sidebar', True) is True)
+        self.full_height_checkbox.setChecked(app_config.read_config().get('full_height_sidebar', False) is True)
         self.full_height_checkbox.clicked.connect(self._change_sidebar_height)
         self._options_row.addWidget(self.full_height_checkbox)
         self._options_row.addStretch()
@@ -2346,7 +2346,7 @@ class WindowNavigatorPanel(QWidget):
             owner._set_full_height_sidebar(enabled)
             self.full_height_checkbox.setChecked(owner._full_height_sidebar)
         else:
-            self.full_height_checkbox.setChecked(app_config.read_config().get('full_height_sidebar', True) is True)
+            self.full_height_checkbox.setChecked(app_config.read_config().get('full_height_sidebar', False) is True)
 
     def _set_sort_mode(self, mode: str):
         """设置排序方式（时间/名称/手动），更新拖拽提示并刷新列表。"""

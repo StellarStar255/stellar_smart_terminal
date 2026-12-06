@@ -72,8 +72,10 @@ class TestWorkspacePreferences(unittest.TestCase):
 
         def check_default(win):
             actions = {a.text(): a for a in win._view_menu.actions()}
-            for key in ('sidebar.full_height', 'window.toolbar_switcher'):
-                self.assertTrue(actions[t(key)].isChecked())
+            self.assertFalse(actions[t('sidebar.full_height')].isChecked())
+            self.assertFalse(win.nav_panel.full_height_checkbox.isChecked())
+            self.assertTrue(actions[t('window.toolbar_switcher')].isChecked())
+            self.assertIs(win._toolbar_scroll.parentWidget(), win.centralWidget())
             self.assertEqual(MainWindow._navigator_dock_mode, 'embed')
             self.assertTrue(win.window_nav_checkbox.isChecked())
             self.assertFalse(win._file_sidebar_open())
@@ -98,14 +100,14 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertTrue(w.nav_panel.in_title_slot)
         self.assertFalse(w.nav_panel.window_list.isVisible())
 
-        app_config.update_config({'full_height_sidebar': False, 'toolbar_window_switcher': False,
+        app_config.update_config({'full_height_sidebar': True, 'toolbar_window_switcher': False,
                                   'navigator_enabled': False, 'navigator_dock_mode': 'float'})
         restored = MainWindow()
         self.windows.append(restored)
         restored.show()
         restored._restore_navigator_on_startup()
         self.assertEqual(MainWindow._navigator_dock_mode, 'float')
-        self.assertFalse(restored._full_height_sidebar)
+        self.assertTrue(restored._full_height_sidebar)
         self.assertFalse(restored._toolbar_window_switcher)
         self.assertFalse(restored.nav_panel.window_list.isVisible())
         self.assertTrue(restored.nav_panel.fold_button.isChecked())
@@ -165,6 +167,34 @@ class TestWorkspacePreferences(unittest.TestCase):
         for window in self.windows:
             verify_column(window, False)
 
+    def test_new_window_inherits_sidebar_without_resizing_its_source(self):
+        w, peer = self.windows
+        MainWindow._set_navigator_dock_mode('embed')
+        MainWindow._set_embed_enabled_all(True, show_initial_list=True)
+        w.resize(1150, 680)
+        w.show()
+        self.app.processEvents()
+        for files_open, requested in ((False, 355), (True, 405)):
+            with self.subTest(files_open=files_open):
+                if files_open:
+                    w._toggle_explorer_panel()
+                w.sidebar_splitter.moveSplitter(requested, 1)
+                QTest.qWait(350)
+                width = w.sidebar_splitter.sizes()[0]
+                self.assertEqual(width, requested)
+                self.assertEqual(w._saved_left_panel_width, width)
+                other = peer.sidebar_splitter.sizes()[0]
+                with patch.object(MainWindow, '_start_empty_terminal_shell'):
+                    child = w._open_new_window()
+                self.windows.append(child)
+                QTest.qWait(450)
+                self.assertTrue(child.nav_panel.window_list.isVisible())
+                self.assertEqual(child.sidebar_splitter.sizes()[0], width)
+                self.assertEqual(w.sidebar_splitter.sizes()[0], width)
+                self.assertEqual(peer.sidebar_splitter.sizes()[0], other)
+                self.assertEqual(w._saved_left_panel_width, width)
+                child.hide()
+
     def test_full_height_checkbox_and_view_menu_share_preference(self):
         from i18n import t
 
@@ -174,7 +204,10 @@ class TestWorkspacePreferences(unittest.TestCase):
         first._toggle_explorer_panel()
         box = first.nav_panel.full_height_checkbox
         action = next(a for a in second._view_menu.actions() if a.text() == t('sidebar.full_height'))
-        self.assertTrue(box.isVisible() and box.isChecked() and action.isChecked())
+        self.assertTrue(box.isVisible())
+        self.assertFalse(box.isChecked() or action.isChecked())
+        action.trigger()
+        self.assertTrue(box.isChecked() and action.isChecked())
         box.click()
         self.assertFalse(second.nav_panel.full_height_checkbox.isChecked())
         self.assertFalse(action.isChecked())
@@ -429,7 +462,7 @@ class TestWorkspacePreferences(unittest.TestCase):
             next(a for a in menu.actions() if a.text() == t('sidebar.full_height')).trigger()
 
         with patch.object(QMenu, 'exec', toggle):
-            for enabled in (False, True, False, True):
+            for enabled in (True, False, True, False):
                 w._show_settings_popup_menu()
                 self.assertEqual(w._full_height_sidebar, enabled)
                 self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
