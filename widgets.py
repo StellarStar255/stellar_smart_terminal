@@ -9,7 +9,7 @@ import time
 
 from PyQt6.QtWidgets import (
     QAbstractButton, QApplication, QCheckBox, QComboBox, QCompleter, QLabel, QLineEdit, QProxyStyle,
-    QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox,
+    QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox, QStyleOptionTab,
     QStylePainter, QTabBar, QTabWidget, QWidget
 )
 from PyQt6.QtCore import Qt, QTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, pyqtSignal
@@ -750,7 +750,12 @@ class DetachableTabBar(QTabBar):
                 if not self.isTabVisible(idx) or not (badge or pulse):
                     continue
                 tab = self.tabRect(idx)
-                dot = QRect(tab.left() + 7, tab.center().y(), 6, 6)
+                option = QStyleOptionTab()
+                self.initStyleOption(option, idx)
+                label = self.style().subElementRect(QStyle.SubElement.SE_TabBarTabText, option, self)
+                diameter = 6
+                gap = max(0, (label.left() - tab.left() - diameter) // 2)
+                dot = QRect(tab.left() + gap, tab.center().y(), diameter, diameter)
                 if self.rect().contains(dot):
                     painter.setBrush(QColor(badge) if badge else color)
                     painter.drawEllipse(dot)

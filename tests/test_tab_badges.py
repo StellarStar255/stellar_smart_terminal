@@ -142,7 +142,12 @@ class TestTabBadges(unittest.TestCase):
         rect = bar.tabRect(self.idx)
         baseline = bar.grab(rect).toImage()
         scale = baseline.devicePixelRatio()
-        title = baseline.rect().adjusted(round(20 * scale), 0, 0, 0)
+        from PyQt6.QtWidgets import QStyle, QStyleOptionTab
+        option = QStyleOptionTab()
+        bar.initStyleOption(option, self.idx)
+        label = bar.style().subElementRect(QStyle.SubElement.SE_TabBarTabText, option, bar)
+        label_start = label.left() - rect.left()
+        title = baseline.rect().adjusted(round(label_start * scale), 0, 0, 0)
         self.term.output_active_changed.emit(True)
         grey = bar.grab(rect).toImage()
         self.assertNotEqual(grey, baseline)
@@ -154,8 +159,11 @@ class TestTabBadges(unittest.TestCase):
             self.assertEqual(frame.copy(title), baseline.copy(title))
             if state:
                 self.assertNotEqual(frame, baseline)
-                center = round(10 * scale), round((rect.height() // 2 + 2) * scale)
-                self.assertEqual(frame.pixelColor(*center).name(), w._tab_badge_color(self.idx))
+                y = round((rect.height() // 2 + 2) * scale)
+                ink = [x for x in range(title.left())
+                       if frame.pixelColor(x, y).name() == w._tab_badge_color(self.idx)]
+                self.assertTrue(ink)
+                self.assertLessEqual(abs(ink[0] - (title.left() - 1 - ink[-1])), scale + 1)
         self.term.output_active_changed.emit(False)
         self.assertEqual(bar.grab(rect).toImage(), baseline)
 
