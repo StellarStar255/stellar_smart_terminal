@@ -184,12 +184,13 @@ def install_sigint_handler(app: QApplication, notify=None, rearm_window: float =
         # 优先走带“保存会话+配置”的强制关闭；任何异常都不能阻断退出
         try:
             from main_window import MainWindow
-            for w in list(app.topLevelWidgets()):
-                if isinstance(w, MainWindow):
-                    try:
-                        w.force_close_with_save()
-                    except Exception:
-                        logger.debug("_graceful_quit: suppressed exception", exc_info=True)
+            with MainWindow._batch_window_exit():
+                for w in app.topLevelWidgets():
+                    if isinstance(w, MainWindow):
+                        try:
+                            w.force_close_with_save()
+                        except Exception:
+                            logger.debug("_graceful_quit: suppressed exception", exc_info=True)
         except Exception:
             logger.debug("_graceful_quit: suppressed exception", exc_info=True)
         # 兜底：无论保存/关闭是否成功，都确保事件循环退出

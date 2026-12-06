@@ -9,6 +9,7 @@ import sys
 import time
 import weakref
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime
 
@@ -137,16 +138,8 @@ class _QuitEventFilter(QObject):
     def eventFilter(self, obj, event):
         if event.type() != QEvent.Type.Quit or not isinstance(obj, QApplication):
             return False
-        # Quit 会同步销毁各窗口，必须在进入级联前一次性保存完整状态。
-        for window in obj.topLevelWidgets():
-            if isinstance(window, self._host) and not sip.isdeleted(window) and window.isVisible():
-                window._write_workspace_snapshot()
-                break
-        self._host._batch_closing = True
-        try:
+        with self._host._batch_window_exit():
             obj.event(event)   # QApplication::event(Quit)：closeAllWindows + 退出判定
-        finally:
-            self._host._batch_closing = False
         return True   # 已替 Qt 处理过，别再送一遍
 
 
@@ -224,6 +217,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     # _QuitEventFilter 置位/复位。只有它为 True 时上面的时间戳才算数——
     # 用户手动一个个关窗口时每个都照常弹确认（以前 2 秒内一律跳过）。
     _batch_closing = False
+    _workspace_restore_pending = False
     _quit_event_filter = None   # 应用级 Quit 探针，只装一次
 
     # 全局共享的窗口导航面板
@@ -4934,8 +4928,24 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._ws_checkpoint_timer = timer
         timer.start()
 
-    def _write_workspace_snapshot(self):
-        if MainWindow._batch_closing:
+    @classmethod
+    @contextmanager
+    def _batch_window_exit(cls):
+        already_closing = cls._batch_closing
+        if not already_closing:
+            try:
+                cls._write_workspace_snapshot()
+            except Exception:
+                logger.exception("Failed to save workspace before quitting")
+        cls._batch_closing = True
+        try:
+            yield
+        finally:
+            cls._batch_closing = already_closing
+
+    @staticmethod
+    def _write_workspace_snapshot():
+        if MainWindow._batch_closing or MainWindow._workspace_restore_pending:
             return
         if any(isinstance(w, MainWindow) and not sip.isdeleted(w)
                and w._closing_in_progress
@@ -4965,6 +4975,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         entries = [e for e in (snap.get('windows') or []) if isinstance(e, dict)]
         if not entries:
             return
+        # Applying the first window can save configuration before the others open.
+        MainWindow._workspace_restore_pending = len(entries) > 1
         try:
             primary._apply_restored_window_state(entries[0])
         except Exception:
@@ -4973,13 +4985,16 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return
 
         def _open_rest():
-            if sip.isdeleted(primary):
-                return
-            for entry in entries[1:]:
-                try:
-                    primary._open_restored_window(entry)
-                except Exception:
-                    logger.exception("failed to reopen workspace window")
+            try:
+                if sip.isdeleted(primary) or primary._force_closing or primary._closing_in_progress:
+                    return
+                for entry in entries[1:]:
+                    try:
+                        primary._open_restored_window(entry)
+                    except Exception:
+                        logger.exception("failed to reopen workspace window")
+            finally:
+                MainWindow._workspace_restore_pending = False
         QTimer.singleShot(300, _open_rest)
 
     @staticmethod

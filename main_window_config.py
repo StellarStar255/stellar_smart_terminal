@@ -529,6 +529,7 @@ class ConfigMixin:
             # （防止退出时快照逐窗缩水，同 _checkpoint_workspace 的约定）。
             if (not self._closing_in_progress
                     and not host_class(self)._batch_closing
+                    and not host_class(self)._workspace_restore_pending
                     and existing_config.get('workspace_restore_enabled', True)):
                 try:
                     entries = host_class(self)._collect_windows_snapshot()
