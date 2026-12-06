@@ -10,7 +10,7 @@ import time
 from PyQt6.QtWidgets import (
     QAbstractButton, QApplication, QCheckBox, QComboBox, QCompleter, QLabel, QLineEdit, QProxyStyle,
     QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox,
-    QStylePainter, QTabBar, QTabWidget, QTextEdit, QWidget
+    QStylePainter, QTabBar, QTabWidget, QWidget
 )
 from PyQt6.QtCore import Qt, QTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QRegion
@@ -38,36 +38,41 @@ class WindowNameLabel(QLabel):
             self.setAccessibleName(name)
             self._refresh_text()
 
+    def _single_line_name(self):
+        return " ".join(self.accessibleName().splitlines()).replace("\t", " ")
+
     def _show_name_tip(self):
         if not self.toolTip():
             if self._name_tip is not None:
                 self._name_tip.hide()
             return
         if self._name_tip is None:
-            tip = QTextEdit(self)
+            tip = QLabel(self)
             tip.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.WindowTransparentForInput
                                | Qt.WindowType.NoDropShadowWindowHint)
             tip.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
             tip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            tip.setReadOnly(True)
+            tip.setTextFormat(Qt.TextFormat.PlainText)
+            tip.setWordWrap(False)
             tip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            tip.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            tip.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            tip.setIndent(0)
+            tip.setMargin(4)
             tip.setStyleSheet("color: white; background: black; font-weight: normal;"
                               " border: 1px solid white; border-radius: 0; padding: 0;")
             tip.ensurePolished()
             self._name_tip = tip
         tip = self._name_tip
-        tip.setPlainText(self.accessibleName())
+        name = self._single_line_name()
+        tip.setText(name)
         top = self.mapToGlobal(QPoint(self.fontMetrics().horizontalAdvance("  "), 0))
         screen = QApplication.screenAt(top) or self.screen()
         bounds = screen.availableGeometry()
-        doc = tip.document()
-        doc.setTextWidth(-1)
-        frame = 2 * tip.frameWidth()
-        width = min(bounds.width(), math.ceil(doc.idealWidth()) + frame)
-        doc.setTextWidth(width - frame)
-        size = QSize(width, math.ceil(doc.size().height()) + frame)
+        size = tip.sizeHint()
+        if size.width() > bounds.width():
+            margins = tip.contentsMargins()
+            room = bounds.width() - margins.left() - margins.right() - 2 * tip.margin()
+            tip.setText(tip.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, max(0, room)))
+            size.setWidth(bounds.width())
         x = max(bounds.left(), min(top.x(), bounds.right() + 1 - size.width()))
         y = top.y() + self.height() + 2
         if y + size.height() > bounds.bottom() + 1:
@@ -101,13 +106,12 @@ class WindowNameLabel(QLabel):
         width = round(1.6 * fm.size(Qt.TextFlag.TextSingleLine, self._reference_text).width())
         self.setFixedWidth(width)
         inset = fm.horizontalAdvance("  ")
-        single_line = " ".join(self.accessibleName().splitlines()).replace("\t", " ")
+        single_line = self._single_line_name()
         name = fm.elidedText(single_line, Qt.TextElideMode.ElideMiddle, max(0, width - 2 * inset))
         self.setText("  " + name)
         tooltip = ""
         if name != single_line:
-            tip_name = escape(self.accessibleName().replace("\r\n", "\n"))
-            tooltip = f'<span style="white-space: pre-wrap">{tip_name}</span>'
+            tooltip = f'<span style="white-space: pre">{escape(single_line)}</span>'
         self.setToolTip(tooltip)
         if self._hovering:
             self._show_name_tip()
