@@ -1486,6 +1486,7 @@ class GitDiffView(QWidget):
         self._file_header = None    # ['diff --git ...', 'index ...', '--- ...', '+++ ...']
         self._hunk_patches = []     # 每个 hunk 的原始文本（含 @@ 行）
         self._hunk_row_map = {}     # 显示行号(block) -> hunk 下标
+        self._empty_diff = False
         self._marker_offsets = {}   # 显示行号(block) -> 行内可点击标记起始列
         # hunk 级 apply + 重取 diff 在后台线程跑；期间忽略再次点击
         self._hunk_busy = False
@@ -1512,6 +1513,7 @@ class GitDiffView(QWidget):
 
         # 两栏并排
         self._split = QSplitter(Qt.Orientation.Horizontal)
+        self._split.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         self.left_edit = self._make_edit()
         self.right_edit = self._make_edit()
         # 统一固定行高（代码字体行距 + 余量，容纳 CJK 回退字体），两栏每行严格等高
@@ -1580,7 +1582,8 @@ class GitDiffView(QWidget):
                     t("git.unstage_hunk") if self._ctx_staged else t("git.stage_hunk")
                 )
         left_rows, right_rows, hunk_rows = self._parse(diff_content or "")
-        if not left_rows and not right_rows:
+        self._empty_diff = not left_rows and not right_rows
+        if self._empty_diff:
             left_rows = [(None, t("git.diff_no_content"), 'ctx')]
             right_rows = [(None, '', 'ctx')]
         if self._marker_label:
@@ -1764,7 +1767,7 @@ class GitDiffView(QWidget):
             # hunk 头行尾追加可点击标记「暂存此块 / 取消暂存此块」
             # （左右两栏 hunk 行文本相同 → 标记起始列一致，offset 共用）
             if kind == 'hunk' and self._marker_label and i in self._hunk_row_map:
-                self._marker_offsets[i] = 6 + len(text or '') + 2
+                self._marker_offsets[i] = cursor.positionInBlock() + 2
                 mark_fmt = QTextCharFormat()
                 mark_fmt.setForeground(QColor('#61afef'))
                 mark_fmt.setFontUnderline(True)
@@ -1860,6 +1863,18 @@ class GitDiffView(QWidget):
 
     def apply_language(self):
         self.back_btn.setText(t("git.diff_back"))
+        if self._empty_diff:
+            self.set_diff(self.title_label.text(), "")
+        elif self._marker_label:
+            self._marker_label = t("git.unstage_hunk" if self._ctx_staged else "git.stage_hunk")
+            for edit in (self.left_edit, self.right_edit):
+                document = edit.document()
+                for row, offset in self._marker_offsets.items():
+                    block = document.findBlockByNumber(row)
+                    cursor = QTextCursor(block)
+                    cursor.setPosition(block.position() + offset)
+                    cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+                    cursor.insertText(self._marker_label)
 
 
 class GitOutputView(QWidget):
@@ -2791,7 +2806,9 @@ class GitPanel(QWidget):
         mb_layout = QHBoxLayout(self.merge_banner)
         mb_layout.setContentsMargins(10, 6, 10, 6)
         mb_layout.setSpacing(8)
-        self.merge_label = QLabel(t("git.merge_in_progress"))
+        self._merge_message_key = "git.merge_in_progress"
+        self._merge_conflict_count = 0
+        self.merge_label = QLabel(t(self._merge_message_key))
         self.merge_label.setWordWrap(True)
         mb_layout.addWidget(self.merge_label, 1)
         self.abort_merge_btn = QPushButton(t("git.merge_abort_btn"))
@@ -3215,19 +3232,13 @@ class GitPanel(QWidget):
         if merging is None:
             merging = self._git_manager.is_merging()
         n_conflicts = sum(1 for f in unstaged if getattr(f, 'is_conflict', False))
-        if merging:
-            if n_conflicts:
-                self.merge_label.setText(t("git.merge_with_conflicts", n=n_conflicts))
-            else:
-                self.merge_label.setText(t("git.merge_in_progress"))
-            self.abort_merge_btn.setVisible(True)
-            self.merge_banner.setVisible(True)
-        elif n_conflicts:
-            self.merge_label.setText(t("git.conflicts_present", n=n_conflicts))
-            self.abort_merge_btn.setVisible(False)
-            self.merge_banner.setVisible(True)
-        else:
-            self.merge_banner.setVisible(False)
+        self._merge_conflict_count = n_conflicts
+        self._merge_message_key = "git.merge_in_progress"
+        if n_conflicts:
+            self._merge_message_key = "git.merge_with_conflicts" if merging else "git.conflicts_present"
+        self.merge_label.setText(t(self._merge_message_key, n=n_conflicts))
+        self.abort_merge_btn.setVisible(merging)
+        self.merge_banner.setVisible(bool(merging or n_conflicts))
 
     def _on_abort_merge(self):
         """中止合并（git merge --abort），二次确认后执行。"""
@@ -4056,7 +4067,7 @@ class GitPanel(QWidget):
         self.graph_widget.apply_language()
         self.commit_widget.apply_language()
         self.no_repo_label.setText(t(self._no_repo_key))
-        # 提示条标签文本由下一次状态刷新按当前语言重算，这里只更新按钮
+        self.merge_label.setText(t(self._merge_message_key, n=self._merge_conflict_count))
         self.abort_merge_btn.setText(t("git.merge_abort_btn"))
 
     def refresh(self):

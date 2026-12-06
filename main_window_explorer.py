@@ -79,10 +79,10 @@ class ExplorerPanelMixin:
         explorer_header_layout.addWidget(self._explorer_settings_btn)
 
         # 刷新按钮
-        refresh_btn = QPushButton("↻")
-        refresh_btn.setFixedSize(24, 24)
-        refresh_btn.setToolTip(t("explorer.refresh_tooltip"))
-        refresh_btn.setStyleSheet("""
+        self._explorer_refresh_btn = QPushButton("↻")
+        self._explorer_refresh_btn.setFixedSize(24, 24)
+        self._explorer_refresh_btn.setToolTip(t("explorer.refresh_tooltip"))
+        self._explorer_refresh_btn.setStyleSheet("""
             QPushButton {
                 background-color: transparent;
                 color: #888;
@@ -93,8 +93,8 @@ class ExplorerPanelMixin:
                 color: #eaeaea;
             }
         """)
-        refresh_btn.clicked.connect(self._refresh_explorer_panel)
-        explorer_header_layout.addWidget(refresh_btn)
+        self._explorer_refresh_btn.clicked.connect(self._refresh_explorer_panel)
+        explorer_header_layout.addWidget(self._explorer_refresh_btn)
 
         # 隐藏按钮
         hide_btn = QPushButton("×")

@@ -5683,6 +5683,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # Explorer 面板标题
         if hasattr(self, '_explorer_title'):
             self._explorer_title.setText(t("explorer.title"))
+            self._on_explorer_favorites_changed()
+            self._explorer_refresh_btn.setToolTip(t("explorer.refresh_tooltip"))
+            self._explorer_settings_btn.setToolTip(t("explorer.settings_tooltip"))
         if hasattr(self, '_remote_split_checkbox'):
             self._remote_split_checkbox.setText(t("explorer.left_right_split"))
             self._remote_split_checkbox.setToolTip(t("explorer.split_tooltip"))
@@ -5694,6 +5697,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if hasattr(self, '_git_title'):
             self._git_title.setText(t("toolbar.git"))
 
+        self.git_diff_view.apply_language()
+        self.git_output_view.apply_language()
+        self._remote_title.setText(t("remote.title"))
         self.nav_panel.apply_language()
         self.sidebar_sync_checkbox.setText(t("sidebar.sync_heights"))
         self.sidebar_sync_checkbox.setToolTip(t("sidebar.sync_heights_tooltip"))
@@ -5713,10 +5719,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if hasattr(self, 'remote_panel'):
             if hasattr(self.remote_panel, 'apply_language'):
                 self.remote_panel.apply_language()
-            try:
-                self._remote_title.setText(t("remote.title"))
-            except Exception:
-                logger.debug("_apply_language: suppressed exception", exc_info=True)
         if hasattr(self, 'editor_area'):
             self.editor_area.apply_language()
         tour = getattr(self, '_onboarding_tour', None)

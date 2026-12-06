@@ -447,6 +447,45 @@ class DirectoryNewWindowTest(unittest.TestCase):
         finally:
             set_language(original_language)
 
+    def test_language_switch_preserves_file_panel_state(self):
+        from types import SimpleNamespace
+        from i18n import t, set_language, get_language
+        self.addCleanup(set_language, get_language())
+        w = self.win
+        explorer = w._ensure_explorer_panel()
+        explorer.search_mode_btn.setChecked(True)
+        git = w._ensure_git_panel()
+        git._update_merge_banner([SimpleNamespace(is_conflict=True)], merging=True)
+        diff = w.git_diff_view
+        diff.set_context(git.git_manager, "sample.txt", False)
+        diff.set_diff("sample.txt", "diff --git a/sample.txt b/sample.txt\n--- a/sample.txt\n"
+                      "+++ b/sample.txt\n@@ -1 +1 @@ 🐈\n-old\n+new\n")
+        path = Path(self.tmp.name, "sample.txt")
+        path.write_text("local text", encoding="utf-8")
+        pane = w.editor_area.active_pane
+        self.assertTrue(pane.open_file(str(path)))
+        pane.editor.insertPlainText("draft ")
+        pane.set_remote_location(str(path), "demo", "/sample.txt")
+        pane.set_remote_sync_state(str(path), "conflict")
+        for language in ("ko", "ar", "ko", "ar", "en"):
+            w.lang_combo.setCurrentIndex(w.lang_combo.findData(language))
+            self.assertEqual(w._remote_title.text(), t("remote.title"))
+            self.assertEqual(w._explorer_refresh_btn.toolTip(), t("explorer.refresh_tooltip"))
+            self.assertEqual(explorer.search_edit.placeholderText(), t("search.placeholder_content"))
+            self.assertTrue(explorer.search_mode_btn.isChecked())
+            self.assertEqual(explorer.path_edit.placeholderText(), t("explorer.path_placeholder"))
+            self.assertEqual(w._ensure_remote_panel()._transfer_chip.text(), t("transfer.reopen"))
+            self.assertEqual(explorer._transfer_chip.toolTip(), t("transfer.reopen_tooltip"))
+            self.assertEqual(git.merge_label.text(), t("git.merge_with_conflicts", n=1))
+            self.assertEqual(diff.back_btn.text(), t("git.diff_back"))
+            self.assertFalse(diff._split.isRightToLeft())
+            for editor in (diff.left_edit, diff.right_edit):
+                self.assertIn(t("git.stage_hunk"), editor.toPlainText())
+            self.assertEqual(pane.sync_retry_btn.text(), t("remote.sync_compare"))
+            self.assertIn(t("remote.editing_remote", host="demo", path="/sample.txt"), pane.file_label.text())
+            self.assertTrue(pane.is_modified())
+            self.assertEqual(pane.editor.toPlainText(), "draft local text")
+
     def test_back_walks_directories_and_updates_explorer_and_terminal(self):
         original = self.win._window_cwd
         self.assertFalse(self.win.dir_back_btn.isEnabled())

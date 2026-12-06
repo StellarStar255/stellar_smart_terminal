@@ -96,6 +96,9 @@ class _DownloadStatus(QFrame):
         self.saved = []
         self.errors = []
         self.rate = _TransferRateTracker()
+        self._stage_key = None
+        self._stage_args = {}
+        self._progress_bytes = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 4, 6, 4)
         layout.setSpacing(2)
@@ -126,12 +129,15 @@ class _DownloadStatus(QFrame):
         self.folder.setToolTip(t("remote.open_containing_folder"))
         self.dismiss.setAccessibleName(t("transfer.close"))
         self.dismiss.setToolTip(t("transfer.close"))
+        self._render_stage()
 
     def reset(self):
         self.group = self.session = None
         self.pending = self.total = 0
         self.saved.clear()
         self.errors.clear()
+        self._stage_key = None
+        self._progress_bytes = None
         self.hide()
 
     def enqueue(self, session, entries):
@@ -144,18 +150,30 @@ class _DownloadStatus(QFrame):
         self.total += len(entries)
         self.pending += len(entries)
         if fresh:
-            self.stage = t("remote.download_waiting", name=entries[0].name)
+            self._set_stage("remote.download_waiting", name=entries[0].name)
             self.bar.setRange(0, 0)
-        self._show_stage(self.stage)
+        else:
+            self._render_stage()
         self.folder.hide()
         self.dismiss.hide()
         self.bar.show()
         self.show()
         return self.group
 
-    def _show_stage(self, text):
-        self.stage = text
-        position = f"{self.total - self.pending + 1}/{self.total} · " if self.total > 1 else ""
+    def _set_stage(self, key, *, progress_bytes=None, **args):
+        self._stage_key, self._stage_args = key, args
+        self._progress_bytes = progress_bytes
+        self._render_stage()
+
+    def _render_stage(self):
+        if self._stage_key is None:
+            return
+        text = t(self._stage_key, **self._stage_args)
+        if self._progress_bytes is not None:
+            stats = self.panel._transfer_stats_text(self.rate, *self._progress_bytes)
+            if stats:
+                text += f" · {stats}"
+        position = f"{self.total - self.pending + 1}/{self.total} · " if self.pending and self.total > 1 else ""
         self.label.setText(position + text)
 
     def _progress(self, group, path, done, total):
@@ -164,21 +182,17 @@ class _DownloadStatus(QFrame):
         self.panel._touch_activity()
         name = posixpath.basename(path)
         if done < 0 or total < 0:
-            text = t("remote.downloading_unknown", name=name)
+            self._set_stage("remote.downloading_unknown", name=name)
             self.bar.setRange(0, 0)
         elif done >= total:
-            text = t("remote.download_verifying", name=name)
+            self._set_stage("remote.download_verifying", name=name)
             self.bar.setRange(0, 0)
         else:
             self.bar.setRange(0, 1000)
             self.bar.setValue(int(1000 * done / total))
             self.rate.update(path, done)
-            text = t("remote.downloading", name=name, done=self.panel._fmt_size(done),
-                     total=self.panel._fmt_size(total))
-            stats = self.panel._transfer_stats_text(self.rate, done, total)
-            if stats:
-                text += f" · {stats}"
-        self._show_stage(text)
+            self._set_stage("remote.downloading", progress_bytes=(done, total), name=name,
+                            done=self.panel._fmt_size(done), total=self.panel._fmt_size(total))
 
     def _completed(self, group, saved_path, error):
         if group is not self.group or self.session is not self.panel._session:
@@ -192,18 +206,17 @@ class _DownloadStatus(QFrame):
         self.rate.reset()
         if self.pending:
             self.bar.setRange(0, 0)
-            self._show_stage(t("transfer.state_pending"))
+            self._set_stage("transfer.state_pending")
             return
         self.bar.hide()
         self.dismiss.show()
         self.folder.setVisible(bool(self.saved))
         if self.errors:
-            summary = t("remote.download_result", saved=len(self.saved), failed=len(self.errors))
+            self._set_stage("remote.download_result", saved=len(self.saved), failed=len(self.errors))
         elif len(self.saved) == 1:
-            summary = t("remote.download_saved", name=os.path.basename(self.saved[0]))
+            self._set_stage("remote.download_saved", name=os.path.basename(self.saved[0]))
         else:
-            summary = t("remote.download_saved_count", count=len(self.saved))
-        self.label.setText(summary)
+            self._set_stage("remote.download_saved_count", count=len(self.saved))
         self.label.setToolTip("\n".join(self.saved + self.errors))
         if self.errors:
             self.panel._toast_error("\n".join(self.errors))
@@ -2612,6 +2625,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def apply_language(self):
         self._download_status.apply_language()
+        self._transfer_chip.setText(t("transfer.reopen"))
+        self._transfer_chip.setToolTip(t("transfer.reopen_tooltip"))
         self._title_label.setText(t("remote.title"))
         self._reload_btn.setToolTip(t("remote.refresh_hosts"))
         self._add_btn.setToolTip(t("remote.add_host"))

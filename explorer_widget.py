@@ -1563,7 +1563,12 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
     def _on_search_mode_toggled(self, checked: bool):
         """切换文件名 / 文件内容搜索：更新按钮与占位文案，并按新模式重搜。"""
         self._search_mode = 'content' if checked else 'name'
-        if checked:
+        self._translate_search_mode()
+        # Preserve the query and rerun only when its search mode changes.
+        self._on_search_text_changed(self.search_edit.text())
+
+    def _translate_search_mode(self):
+        if self._search_mode == 'content':
             self.search_mode_btn.setText("≡")
             self.search_mode_btn.setToolTip(t("search.mode_content"))
             self.search_edit.setPlaceholderText(t("search.placeholder_content"))
@@ -1571,8 +1576,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             self.search_mode_btn.setText("Aa")
             self.search_mode_btn.setToolTip(t("search.mode_filename"))
             self.search_edit.setPlaceholderText(t("search.placeholder"))
-        # 让上一轮后台结果作废；有内容则用新模式重搜，否则退出搜索态
-        self._on_search_text_changed(self.search_edit.text())
 
     def _exit_search(self):
         """退出搜索态：隐藏结果列表，恢复正常文件树。"""
@@ -1990,7 +1993,10 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         右键菜单每次创建时会调用 t() 获取最新翻译，无需在此处理；
         但常驻的搜索框 placeholder 需要在切换语言时更新。
         """
-        self.search_edit.setPlaceholderText(t("search.placeholder"))
+        self._translate_search_mode()
+        self.path_edit.setPlaceholderText(t("explorer.path_placeholder"))
+        self._transfer_chip.setText(t("transfer.reopen"))
+        self._transfer_chip.setToolTip(t("transfer.reopen_tooltip"))
         shortcut = self._go_up_shortcut.key().toString(QKeySequence.SequenceFormat.NativeText)
         self.up_btn.setAccessibleName(t("explorer.go_up"))
         self.up_btn.setToolTip(f'{t("explorer.go_up")} ({shortcut})')

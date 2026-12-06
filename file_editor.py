@@ -2256,8 +2256,7 @@ class FileEditorWidget(QWidget):
                 "editor.html_preview_tooltip"
                 if getattr(self, '_html_preview_supported', False)
                 else "editor.md_preview_tooltip"))
-        if not self._current_file:
-            self.file_label.setText(t("editor.no_file"))
+        self._update_title()
         if hasattr(self, 'search_bar'):
             self.search_bar.apply_language()
 

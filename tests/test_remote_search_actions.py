@@ -259,6 +259,29 @@ class TestSearchActions(_Base):
             self.assertEqual(Path(folder, 'notes (1).txt').read_text(), '/spring/notes.txt')
             self.assertEqual(Path(folder, 'notes (2).txt').read_text(), '/summer/notes.txt')
 
+    def test_download_status_retranslates_without_restarting_transfer(self):
+        from i18n import get_language, set_language
+        self.addCleanup(set_language, get_language())
+        status = self.panel._download_status
+        entry = self.entries[0]
+        group = status.enqueue(self.panel._session, [entry])
+        for language in ('ar', 'ko'):
+            set_language(language)
+            status.apply_language()
+            self.assertEqual(status.label.text(), t('remote.download_waiting', name=entry.name))
+        status._progress(group, entry.path, 2, 10)
+        set_language('ar')
+        status.apply_language()
+        self.assertIn(t('remote.downloading', name=entry.name, done=self.panel._fmt_size(2),
+                        total=self.panel._fmt_size(10)), status.label.text())
+        self.assertEqual(status.bar.value(), 200)
+        status._completed(group, entry.name, '')
+        set_language('ko')
+        status.apply_language()
+        self.assertEqual(status.label.text(), t('remote.download_saved', name=entry.name))
+        self.assertEqual(status.pending, 0)
+        self.assertEqual(status.saved, [entry.name])
+
     def test_overlapping_saves_show_queue_and_ignore_previous_session(self):
         from PyQt6.QtWidgets import QFileDialog
 
