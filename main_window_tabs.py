@@ -2284,6 +2284,8 @@ class TabSplitMixin:
         """切换资源管理器与编辑器的分屏方向"""
         horizontal = (state == Qt.CheckState.Checked.value)
         self._explorer_split_horizontal = horizontal
+        self._split_preference_edits['explorer_split_horizontal'] = horizontal
+        self._save_config()
 
         # 如果编辑器正在显示，立即切换位置
         if hasattr(self, 'editor_area') and self.editor_area.isVisible():
@@ -2360,6 +2362,8 @@ class TabSplitMixin:
         """切换 Remote 树与编辑器的分屏方向"""
         horizontal = (state == Qt.CheckState.Checked.value)
         self._remote_split_horizontal = horizontal
+        self._split_preference_edits['remote_split_horizontal'] = horizontal
+        self._save_config()
 
         # 仅当编辑器正显示且 Remote 面板可见时，立即切换位置
         if (hasattr(self, 'editor_area') and self.editor_area.isVisible()

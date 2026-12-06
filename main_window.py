@@ -481,12 +481,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._apply_global_zoom()
         self._apply_gui_font()
 
-        # 恢复远程面板的左右分屏偏好
-        if hasattr(self, '_remote_split_checkbox') and getattr(self, '_remote_split_horizontal', False):
-            self._remote_split_checkbox.blockSignals(True)
-            self._remote_split_checkbox.setChecked(True)
-            self._remote_split_checkbox.blockSignals(False)
-
         # 恢复窗口几何（仅主窗口，不用于拖拽分离的 tab 窗口）
         if not initial_tab_data:
             geo = self._saved_window_geometry
@@ -1572,7 +1566,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._apply_working_dir()
 
     def _add_to_dir_history(self, dir_path: str):
-        """添加目录到历史记录（按使用频率排序）"""
+        """记录目录的使用频率，保留用户在管理窗口设置的顺序。"""
         # 用户显式选用的路径 → 解除拉黑；readded 标记让保存时把磁盘黑名单
         # 里的这条也一并清除（否则并集时会被磁盘版本重新拉黑）
         self._dir_history_pending_removals.discard(dir_path)
@@ -5789,6 +5783,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """Merge pending local edits with the shared history on refresh or inside the save lock."""
         disk_paths = config.get('working_dir_history', [])
         disk_freq = config.get('working_dir_freq', {})
+        if not isinstance(disk_freq, dict):
+            disk_freq = {}  # Same fallback as loading an older malformed config.
         disk_removed = set(config.get('working_dir_removed', []) or [])
         self._dir_history_removed = (disk_removed | self._dir_history_pending_removals) - self._dir_history_readded
 

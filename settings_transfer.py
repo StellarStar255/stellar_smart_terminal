@@ -70,7 +70,10 @@ def import_settings(path) -> tuple[int, list]:
     patch = {k: v for k, v in settings.items() if k in PORTABLE_KEYS}
     validate_settings(patch)
     if patch:
-        ok = app_config.update_config(patch, description='settings import')
+        values = dict(patch)
+        if 'remote_split_horizontal' in values:
+            values['remote_side_by_side_migrated'] = True
+        ok = app_config.update_config(values, description='settings import')
         if not ok:
             raise OSError("failed to write merged config")
     logger.info("settings imported: %d keys <- %s", len(patch), path)

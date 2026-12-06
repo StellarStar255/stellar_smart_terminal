@@ -44,6 +44,52 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.config_patch.stop()
         self.tmp.cleanup()
 
+    def test_side_by_side_defaults_and_independent_opt_out(self):
+        import time
+        from i18n import t
+
+        # Previous versions routinely saved Remote as unchecked, even on first launch.
+        def legacy_config(cfg):
+            cfg.pop('remote_side_by_side_migrated', None)
+            cfg['remote_split_horizontal'] = False
+
+        app_config.update_config_with(legacy_config)
+        w = MainWindow()
+        self.windows.append(w)
+        w.show()
+        self.app.processEvents()
+        if not w.explorer_panel_visible:
+            w._toggle_explorer_panel()
+        def local_action(menu, pos):
+            action = next(a for a in menu.actions() if a.text() == t('explorer.left_right_split'))
+            self.assertTrue(action.isChecked())
+            action.trigger()
+        local = Path(self.tmp.name, 'gallery.txt')
+        local.write_text('Local catalog', encoding='utf-8')
+        w.explorer_panel.file_edit_requested.emit(str(local), 1)
+        self.assertTrue(w._editor_placed_and_visible(w.main_splitter))
+        with patch.object(QMenu, 'exec', local_action):
+            w._show_explorer_settings_menu()
+        self.assertTrue(w._editor_placed_and_visible(w.explorer_splitter))
+
+        w._switch_remote_view()
+        self.assertTrue(w._remote_split_checkbox.isChecked())
+        cached = Path(self.tmp.name, 'catalog.txt')
+        cached.write_text('Remote catalog', encoding='utf-8')
+        w.remote_panel.file_open_requested.emit('gallery', '/shelf/catalog.txt', str(cached), None)
+        deadline = time.monotonic() + 3
+        while w.editor_area.active_pane.get_current_file() != str(cached) and time.monotonic() < deadline:
+            QTest.qWait(10)
+        self.assertEqual(w.editor_area.active_pane.get_current_file(), str(cached))
+        self.assertTrue(w._editor_placed_and_visible(w.main_splitter))
+        w._remote_split_checkbox.click()
+        self.assertTrue(w._editor_placed_and_visible(w.remote_splitter))
+        self.windows[0]._save_config()
+        reopened = MainWindow()
+        self.windows.append(reopened)
+        self.assertFalse(reopened._remote_split_checkbox.isChecked())
+        self.assertFalse(reopened._explorer_split_horizontal)
+
     def test_each_window_restores_own_preset_by_name(self):
         a, b = self.windows
         a.preset_combo.setCurrentIndex(0)

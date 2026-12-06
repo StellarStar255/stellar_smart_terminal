@@ -48,6 +48,7 @@ class ConfigMixin:
         # htop）。默认关闭，避免在 Claude Code 里误点选项。滚轮上报不受此开关影响。
         self._mouse_click_forward_enabled = False
         self.working_dir_history = []  # 工作目录历史
+        self._split_preference_edits = {}
         self._dir_order_manual = False
         self._dir_order_edited = False
         self._dir_history_pending_removals = set()
@@ -148,9 +149,11 @@ class ConfigMixin:
                 self._pin_toolbar_row2 = config.get('pin_toolbar_row2', True)
                 # 加载窗口透明度
                 self._window_opacity = config.get('window_opacity', 100)
-                # 加载左右分屏偏好（Explorer / Remote 各自记忆；Explorer 默认左右并排）
+                # Explorer 和 Remote 各自记忆，默认左右并排。
                 self._explorer_split_horizontal = config.get('explorer_split_horizontal', self._explorer_split_horizontal)
-                self._remote_split_horizontal = config.get('remote_split_horizontal', self._remote_split_horizontal)
+                # Older versions saved False even when the user never touched Remote's checkbox.
+                if config.get('remote_side_by_side_migrated'):
+                    self._remote_split_horizontal = config.get('remote_split_horizontal', self._remote_split_horizontal)
                 # 加载弹簧模式偏好（默认开启；老配置里显式存过 false 则尊重用户选择）
                 self._spring_mode_enabled = config.get('spring_mode_enabled', self._spring_mode_enabled)
                 # 一次性迁移（2026-07）：左右分屏 + 弹簧改为默认开启，老配置里
@@ -393,6 +396,7 @@ class ConfigMixin:
             ok = app_config.update_config_with(
                 self._build_config_for_save, description='main-window')
             if ok:
+                self._split_preference_edits.clear()
                 self._dir_history_readded.clear()
                 self._dir_history_pending_removals.clear()
                 self._dir_order_edited = False
@@ -469,8 +473,13 @@ class ConfigMixin:
                 'gui_font_size': self._gui_font_size,  # 保存 GUI 字体大小
                 'pin_toolbar_row2': self._pin_toolbar_row2,  # 保存固定第二排工具栏
                 'window_opacity': self._window_opacity,  # 保存窗口透明度
-                'explorer_split_horizontal': self._explorer_split_horizontal,  # 保存左右分屏偏好
-                'remote_split_horizontal': self._remote_split_horizontal,  # Remote 左右分屏偏好
+                'explorer_split_horizontal': existing_config.get('explorer_split_horizontal', self._explorer_split_horizontal),
+                'remote_split_horizontal': (existing_config.get('remote_split_horizontal', self._remote_split_horizontal)
+                                            if existing_config.get('remote_side_by_side_migrated')
+                                            else self._remote_split_horizontal),
+                'remote_side_by_side_migrated': True,
+                'split_spring_default_on_migrated': True,
+                **self._split_preference_edits,
                 'spring_mode_enabled': self._spring_mode_enabled,  # 保存弹簧模式偏好
                 'ai_completion_enabled': self._ai_completion_enabled,  # 保存 AI 行内补全开关
                 'editor_word_wrap': self._editor_word_wrap,  # 保存编辑器自动换行开关

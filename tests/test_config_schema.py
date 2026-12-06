@@ -77,6 +77,7 @@ def test_bad_import_is_all_or_nothing(tmp_path, config_path, settings):
 def test_every_portable_field_roundtrips(tmp_path, config_path):
     settings = {key: True for key in config_schema._BOOL_KEYS}
     settings.update({
+        'remote_split_horizontal': False,
         'presets': [{'name': 'shell', 'commands': ['zsh'], 'future': 1}],
         'llm_configs': [{'name': 'model', 'api_base': 'https://example.invalid',
                          'api_key': 'dummy-secret', 'model': 'test', 'proxy': '',
@@ -96,7 +97,9 @@ def test_every_portable_field_roundtrips(tmp_path, config_path):
     assert settings_transfer.export_settings(export) == len(settings)
     config_path.write_text('{}', encoding='utf-8')
     settings_transfer.import_settings(export)
-    assert json.loads(config_path.read_text()) == settings
+    assert json.loads(config_path.read_text()) == {**settings, 'remote_side_by_side_migrated': True}
+    settings_transfer.export_settings(export)
+    assert json.loads(export.read_text())['settings'] == settings
 
 
 def test_invalid_existing_fields_use_defaults_without_rewriting(config_path):

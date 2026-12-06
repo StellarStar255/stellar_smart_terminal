@@ -69,7 +69,7 @@ class RemotePanelMixin:
 
     def _init_remote_state(self):
         """RemotePanelMixin 的实例状态（唯一默认值）"""
-        self._remote_split_horizontal = False   # 默认上下分屏（可被配置覆盖）
+        self._remote_split_horizontal = True    # 与本地 Explorer 一样默认左右并排
         self._skip_auto_ssh_tab_once = False    # 连上后跳过一次"自动开 SSH tab"
 
     def _setup_remote_panel(self):
@@ -109,6 +109,7 @@ class RemotePanelMixin:
                 border: 1px solid #667eea; border-radius: 2px; background-color: #667eea;
             }
         """)
+        self._remote_split_checkbox.setChecked(self._remote_split_horizontal)
         self._remote_split_checkbox.stateChanged.connect(self._on_remote_split_orientation_changed)
         rh_layout.addWidget(self._remote_split_checkbox)
 
