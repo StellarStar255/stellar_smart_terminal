@@ -1,6 +1,5 @@
 """Clicking a navigator hands keyboard input to the destination's active pane."""
 import os
-import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -975,8 +974,7 @@ def test_fold_button_shows_live_shortcut_only_in_tooltip(windows, tmp_path, monk
     # Even with room to spare, only the action name belongs on the button.
     panel.setFixedWidth(800)
     action = w.shortcut_actions['toggle_navigator']
-    if not sys.platform.startswith(('darwin', 'linux')):
-        action.setShortcut(QKeySequence('Ctrl+4'))
+    assert action.shortcut() == QKeySequence('Ctrl+4')
     for configured in ('Ctrl+4', 'F8', ''):
         if configured != 'Ctrl+4':
             action.setShortcut(QKeySequence(configured))
@@ -998,9 +996,6 @@ def prepare_shortcut(window):
     action = window.shortcut_actions['toggle_navigator']
     assert action in window._view_menu.actions()
     assert not action.autoRepeat()
-    if not sys.platform.startswith(('darwin', 'linux')):
-        assert action.shortcut().isEmpty()
-        action.setShortcut(QKeySequence('Ctrl+4'))
     assert action.shortcut() == QKeySequence('Ctrl+4')
     QApplication.processEvents()
     window.raise_()
