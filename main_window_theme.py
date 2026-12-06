@@ -356,7 +356,7 @@ class ThemeMixin:
                 background-color: {t['bg_dark']};
                 border: none;
                 spacing: 5px;
-                padding: 5px 12px;
+                padding: 4px 8px;
             }}
             QToolBar::separator {{
                 background-color: {t['border']};
@@ -534,8 +534,8 @@ class ThemeMixin:
             QToolBar {{
                 background-color: {t['bg_medium']};
                 border: none;
-                padding: 4px 12px;
-                spacing: 6px;
+                padding: 4px 8px;
+                spacing: 5px;
             }}
             QToolBar::separator {{
                 background-color: {t['border']};

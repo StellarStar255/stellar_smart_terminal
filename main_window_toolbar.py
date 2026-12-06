@@ -6,10 +6,10 @@ _current_embed_enabled 的引用经 host_class(self)。（部分 Qt 控件名只
 QSS 字符串里、非符号，不 import；_make_git_tool_icon 在方法内局部导入。）
 """
 from PyQt6.QtCore import QEvent, QSize, QTimer, Qt
-from PyQt6.QtGui import QKeySequence, QShortcut
+from PyQt6.QtGui import QCursor, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
-    QStyleFactory, QToolBar, QWidget,
+    QStyleFactory, QToolBar, QToolButton, QWidget, QWidgetAction,
 )
 import app_config
 from command_palette import CommandPalette
@@ -51,6 +51,136 @@ class ToolbarScrollArea(QScrollArea):
         return handled
 
 
+class FoldoutToolBar(QToolBar):
+    """Temporarily wrap the real toolbar controls when its overflow arrow is opened."""
+
+    def __init__(self, scroll_area):
+        super().__init__()
+        self._scroll_area = scroll_area
+        self._extension = self.findChild(QToolButton, "qt_toolbar_ext_button")
+        self._extension.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._extension.installEventFilter(self)
+        self._hover = QTimer(self, singleShot=True, interval=160)
+        self._hover.timeout.connect(self._open_under_pointer)
+        self._dismiss = QTimer(self, interval=220)
+        self._dismiss.timeout.connect(self._close_if_outside)
+        self._widget_actions = {}
+        self._expanded_actions = []
+        self._row = None
+        self._fit_timer = QTimer(self, singleShot=True)
+        self._fit_timer.timeout.connect(self._fit_rows)
+        self._escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._escape.setEnabled(False)
+        self._escape.activated.connect(self.collapse)
+
+    def addWidget(self, widget):
+        # Reuse the QWidgetAction that owns this control across Pin transitions.
+        if widget not in self._widget_actions:
+            self._widget_actions[widget] = super().addWidget(widget)
+        else:
+            self.addAction(self._widget_actions[widget])
+        return self._widget_actions[widget]
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if obj is self._row and kind in (QEvent.Type.Show, QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            self._fit_timer.start(0)
+        if obj is self._extension:
+            if kind == QEvent.Type.Enter:
+                self._hover.start()
+            elif kind in (QEvent.Type.Hide, QEvent.Type.Leave):
+                self._hover.stop()
+            elif ((kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton)
+                  or (kind == QEvent.Type.KeyPress and event.key() in
+                      (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Down))):
+                self._expand(keyboard=kind == QEvent.Type.KeyPress)
+                return True
+        return super().eventFilter(obj, event)
+
+    def _open_under_pointer(self):
+        if (self._extension.isVisible() and self._extension.rect().contains(self._extension.mapFromGlobal(QCursor.pos()))
+                and not QApplication.mouseButtons() and QApplication.activePopupWidget() is None
+                and QApplication.activeModalWidget() is None):
+            self._expand()
+
+    def _expand(self, *, keyboard=False):
+        if self._expanded_actions or not self._extension.isVisible():
+            return
+        focus = QApplication.focusWidget()
+        restore_focus = focus is not None and self.isAncestorOf(focus) and focus is not self._extension
+        self._expanded_actions = self.actions()
+        if keyboard:
+            focus = next((w for action in self._expanded_actions if action.isVisible() and not action.isSeparator()
+                          and (w := self.widgetForAction(action)) is not None and w.isHidden()), None)
+        self._row = QWidget(self)
+        layout = FlowLayout(self._row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._row.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        for action in self._expanded_actions:
+            self.removeAction(action)
+            if not action.isVisible():
+                continue
+            if action.isSeparator():
+                widget = _FlowSeparator(self._row, self.palette().mid().color().name())
+            elif isinstance(action, QWidgetAction):
+                widget = action.defaultWidget()
+            else:
+                widget = QToolButton(self._row)
+                widget.setDefaultAction(action)
+            layout.addWidget(widget)
+            widget.show()
+        self._row_action = super().addWidget(self._row)
+        self._row.installEventFilter(self)
+        self._fit_timer.start(0)
+        self._escape.setEnabled(True)
+        self._keyboard_expanded = keyboard
+        self.layout().activate()
+        if keyboard or restore_focus:
+            (focus or self._row).setFocus(Qt.FocusReason.OtherFocusReason)
+        self._dismiss.start()
+
+    def _fit_rows(self):
+        if self._row is not None and self._row.isVisible():
+            height = self._row.layout().heightForWidth(self._row.width())
+            if height != self._row.height() or height != self._row.minimumHeight():
+                self._row.setFixedHeight(height)
+                self.updateGeometry()
+
+    def _close_if_outside(self):
+        focus = QApplication.focusWidget()
+        if self._keyboard_expanded and focus is not None and self.isAncestorOf(focus):
+            return
+        # Keep both rows steady while moving between them or using their scrollbar.
+        area = self._scroll_area
+        if (QApplication.activePopupWidget() is None and QApplication.activeModalWidget() is None
+                and not QApplication.mouseButtons() and not area.rect().contains(area.mapFromGlobal(QCursor.pos()))):
+            self.collapse()
+
+    def collapse(self):
+        self._hover.stop()
+        self._dismiss.stop()
+        if not self._expanded_actions:
+            return
+        self._escape.setEnabled(False)
+        self._fit_timer.stop()
+        focus = QApplication.focusWidget()
+        restore_focus = focus is not None and self._row.isAncestorOf(focus)
+        actions, self._expanded_actions = self._expanded_actions, []
+        self._row = None
+        self.removeAction(self._row_action)
+        for action in actions:
+            self.addAction(action)
+        self._row_action.deleteLater()
+        self.layout().activate()
+        if restore_focus and self.isVisible():
+            (focus if focus.isVisible() else self._extension).setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def hideEvent(self, event):
+        self.collapse()
+        super().hideEvent(event)
+
+
 class ToolbarMixin:
 
     def _init_toolbar_state(self):
@@ -59,7 +189,6 @@ class ToolbarMixin:
         self._pinned_flow_toolbar = None  # QToolBar
         self._pinned_flow_widget = None   # QWidget (FlowLayout container)
         self._flow_layout = None          # FlowLayout instance
-        self._flow_btn_widgets = {}       # btn_name -> widget (在 flow 中的按钮)
         self._flow_height_timer = QTimer(self)
         self._flow_height_timer.setSingleShot(True)
         self._flow_height_timer.timeout.connect(self._update_flow_toolbar_height)
@@ -136,7 +265,7 @@ class ToolbarMixin:
         is_double_row = self._pin_toolbar_row2 or (self.toolbar_config and self.toolbar_config.get("layout") == "double")
 
         # 创建第一行工具栏
-        self.main_toolbar = QToolBar()
+        self.main_toolbar = FoldoutToolBar(self._toolbar_scroll)
         self.main_toolbar.setMovable(False)
         self.main_toolbar.setFloatable(False)
         self._toolbar_host.addToolBar(self.main_toolbar)
@@ -161,6 +290,7 @@ class ToolbarMixin:
         self.color_btn.clicked.connect(self._show_color_picker)
 
         self._title_color_container = QWidget()
+        self._title_color_container.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         _tc_layout = QHBoxLayout(self._title_color_container)
         _tc_layout.setContentsMargins(0, 0, 0, 0)
         _tc_layout.setSpacing(0)
@@ -973,6 +1103,7 @@ class ToolbarMixin:
 
         pinned = is_double_row or self._pin_toolbar_row2
         if pinned:
+            self._detach_main_toolbar_actions()
             self._populate_pinned_flow(effective_group_order)
 
         # flow toolbar 与 main_toolbar 同行（同一时刻只显示其一）
@@ -981,28 +1112,20 @@ class ToolbarMixin:
         if pinned:
             self.main_toolbar.setVisible(False)
 
-        # 为 flow 中的按钮建立 _flow_btn_widgets 映射（全部分组，含跨组移入"预设与控制"的按钮）
-        for group_name in effective_group_order:
-            if group_name in self._group_button_dicts:
-                for btn_name, widget in self._group_button_dicts[group_name].items():
-                    # 核心控件不需要映射（它们不通过 _apply_toolbar_config 控制可见性）
-                    if widget not in self._core_toolbar_widgets:
-                        self._flow_btn_widgets[btn_name] = widget
-
         if self.toolbar_config:
             self._apply_toolbar_config(self.toolbar_config)
 
         # 工作目录工具栏
         self._toolbar_host.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)  # 换行
-        self.dir_toolbar = QToolBar()
+        self.dir_toolbar = FoldoutToolBar(self._toolbar_scroll)
         self.dir_toolbar.setMovable(False)
         self.dir_toolbar.setFloatable(False)
         self.dir_toolbar.setStyleSheet("""
             QToolBar {
                 background-color: #16213e;
                 border: none;
-                padding: 4px 12px;
-                spacing: 6px;
+                padding: 4px 8px;
+                spacing: 5px;
             }
         """)
         self._toolbar_host.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.dir_toolbar)
@@ -1152,16 +1275,22 @@ class ToolbarMixin:
         sc = QShortcut(QKeySequence("Ctrl+K"), self)
         sc.activated.connect(self.command_palette.focus_search)
 
+    def _detach_main_toolbar_actions(self):
+        for action in self.main_toolbar.actions():
+            self.main_toolbar.removeAction(action)
+            # QWidgetAction owns its default widget. Keep its wrapper for reuse
+            # when the controls return from the pinned layout.
+            if action.isSeparator():
+                action.deleteLater()
+
     def _relayout_toolbars(self):
         """运行时重新分配工具栏按钮（固定/取消固定切换）"""
+        self.main_toolbar.collapse()
+        self._detach_main_toolbar_actions()
         effective_group_order = self._get_effective_group_order()
 
         if self._pin_toolbar_row2:
             # === 固定：所有按钮移到 flow layout，隐藏 main_toolbar ===
-
-            # 1. 清空 main_toolbar 的所有 action（防止残留引用）
-            for action in list(self.main_toolbar.actions()):
-                self.main_toolbar.removeAction(action)
 
             # 2. 重置 flow toolbar 高度约束，防止上一次的 setFixedHeight 影响新布局
             self._pinned_flow_toolbar.setMinimumHeight(0)
@@ -1439,17 +1568,17 @@ class ToolbarMixin:
         """应用工具栏配置"""
         if not config:
             return
-        if not self._toolbar_actions:
-            return
+        self.main_toolbar.collapse()
         visible_buttons = config.get("visible_buttons", {})
         # Row1 按钮通过 action 控制可见性
         for btn_name, action in self._toolbar_actions.items():
             if btn_name in visible_buttons:
                 action.setVisible(visible_buttons[btn_name])
         # Flow 中的 row2 按钮直接控制 widget 可见性
-        for btn_name, widget in self._flow_btn_widgets.items():
-            if btn_name in visible_buttons:
-                widget.setVisible(visible_buttons[btn_name])
+        if not self._pinned_flow_toolbar.isHidden():
+            for btn_name, widget in self._toolbar_buttons.items():
+                if btn_name in visible_buttons:
+                    widget.setVisible(visible_buttons[btn_name])
         # 更新 flow toolbar 高度
         if self._pinned_flow_toolbar is not None and self._pinned_flow_toolbar.isVisible():
             QTimer.singleShot(0, self._update_flow_toolbar_height)

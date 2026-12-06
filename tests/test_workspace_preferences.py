@@ -126,6 +126,84 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(bar.maximum(), 0)
         self.assertEqual(bar.value(), 0)
 
+    def test_unpinned_overflow_hover_restores_controls_and_spacing(self):
+        from PyQt6.QtGui import QCursor
+        from PyQt6.QtWidgets import QToolButton
+
+        w = self.windows[0]
+        self.addCleanup(QCursor.setPos, QCursor.pos())
+        w._set_full_height_sidebar(True)
+        w._toggle_explorer_panel()
+        MainWindow._set_navigator_dock_mode('embed')
+        MainWindow._set_embed_enabled_all(True)
+        w.nav_panel.fold_button.setChecked(True)
+        w._set_toolbar_window_switcher(True)
+        w.resize(1050, 700)
+        w.raise_()
+        w.activateWindow()
+
+        def hover(widget):
+            pos = widget.rect().center()
+            QCursor.setPos(widget.mapToGlobal(pos))
+            QTest.mouseMove(widget, pos)
+            QTest.qWait(400)
+
+        bar = w.main_toolbar
+        button = w.nav_panel.window_menu_button
+        original_actions = None
+        for _ in range(3):
+            w.pin_row2_checkbox.setChecked(False)
+            self.app.processEvents()
+            self.assertEqual(button.mapTo(bar, QPoint()).x(), 8)
+            self.assertEqual(w.dir_label.mapTo(w.dir_toolbar, QPoint()).x(), 8)
+            self.assertIs(bar.widgetForAction(bar.actions()[0]), w._title_color_container)
+            self.assertTrue(all(bar.widgetForAction(action) is not None for action in bar.actions()))
+            if original_actions is None:
+                original_actions = bar.actions()
+            self.assertEqual(len(bar.actions()), len(original_actions))
+            previous = w.image_prefix_checkbox.isChecked()
+            self.assertFalse(w.image_prefix_checkbox.isVisible())
+            hover(bar.findChild(QToolButton, "qt_toolbar_ext_button"))
+            self.assertTrue(w.image_prefix_checkbox.isVisible())
+            self.assertTrue(w.toolbar_settings_btn.isVisible())
+            hover(w.image_prefix_checkbox)
+            QTest.mouseClick(w.image_prefix_checkbox, Qt.MouseButton.LeftButton)
+            self.assertNotEqual(w.image_prefix_checkbox.isChecked(), previous)
+            w.theme_combo.showPopup()
+            QTest.qWait(260)
+            self.assertTrue(w.theme_combo.view().isVisible())
+            w.theme_combo.hidePopup()
+            hover(w.terminal)
+            self.assertFalse(w.toolbar_settings_btn.isVisible())
+            self.assertIs(bar.widgetForAction(bar.actions()[0]), w._title_color_container)
+            hover(bar.findChild(QToolButton, "qt_toolbar_ext_button"))
+            QTest.mouseClick(w.pin_row2_checkbox, Qt.MouseButton.LeftButton)
+            self.assertTrue(w._pin_toolbar_row2)
+            self.assertTrue(w._pinned_flow_toolbar.isVisible())
+
+        w.sidebar_splitter.moveSplitter(220, 1)
+        QTest.qWait(150)
+        directory = w.dir_toolbar
+        extension = directory.findChild(QToolButton, "qt_toolbar_ext_button")
+        self.assertTrue(extension.isVisible())
+        actions = directory.actions()
+        self.assertFalse(w.current_dir_label.isVisible())
+        w.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(w))
+        if self.app.platformName() == "offscreen":
+            self.app.setActiveWindow(w)
+        self.assertTrue(w.working_dir_combo.isVisible())
+        w.working_dir_combo.setFocus()
+        self.assertTrue(w.working_dir_combo.hasFocus())
+        hover(extension)
+        self.assertTrue(w.working_dir_combo.lineEdit().hasFocus())
+        self.assertTrue(w.current_dir_label.isVisible())
+        self.assertTrue(w.working_dir_combo.isVisible())
+        hover(w.terminal)
+        self.assertTrue(w.working_dir_combo.lineEdit().hasFocus())
+        self.assertEqual(directory.actions(), actions)
+        self.assertFalse(w.current_dir_label.isVisible())
+
     def test_full_height_sidebar_keeps_directory_input_focused(self):
         w = self.windows[0]
         w.raise_()
