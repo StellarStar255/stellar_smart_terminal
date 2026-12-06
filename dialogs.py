@@ -1672,7 +1672,13 @@ class DirectoryHistoryDialog(QDialog):
         left_layout = QVBoxLayout()
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText(t("dirhistory.search"))
-        self.search_input.setClearButtonEnabled(True)
+        # The animated built-in clear button can outlive this short-lived dialog
+        # while PyQt is delivering deferred animation events on Linux.
+        clear_icon = self.search_input.style().standardIcon(QStyle.StandardPixmap.SP_LineEditClearButton)
+        self.clear_search = self.search_input.addAction(clear_icon, QLineEdit.ActionPosition.TrailingPosition)
+        self.clear_search.setText(t("log.clear"))
+        self.clear_search.setVisible(False)
+        self.clear_search.triggered.connect(self.search_input.clear)
         left_layout.addWidget(self.search_input)
 
         self.dir_list = QListWidget()
@@ -1803,6 +1809,7 @@ class DirectoryHistoryDialog(QDialog):
         return -1
 
     def _filter_directories(self):
+        self.clear_search.setVisible(bool(self.search_input.text()))
         words = self.search_input.text().casefold().split()
         for row, path in enumerate(self.directories):
             text = path.casefold()

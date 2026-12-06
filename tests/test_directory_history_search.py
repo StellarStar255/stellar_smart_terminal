@@ -25,6 +25,10 @@ def test_manage_filtered_paths(monkeypatch):
 
     try:
         search.setFocus()
+        search.setText("notes")
+        assert visible_paths() == [paths[1]] and dialog.clear_search.isVisible()
+        dialog.clear_search.trigger()
+        assert visible_paths() == paths and not dialog.clear_search.isVisible()
         QTest.keyClicks(search, "MAPS arch")
         assert visible_paths() == [paths[0], paths[2]]
         QTest.keyClick(search, Qt.Key.Key_Return)
