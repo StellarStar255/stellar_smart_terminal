@@ -116,8 +116,9 @@ class FoldoutToolBar(QToolBar):
         row_width = self.layout().contentsRect().width()
         self._expanded_actions = self.actions()
         if keyboard:
-            overflow = [widget for action in self._expanded_actions if action.isVisible() and not action.isSeparator()
-                        and (widget := self.widgetForAction(action)) is not None and widget.isHidden()]
+            hidden_actions = {action for action in self._expanded_actions if action.isVisible() and not action.isSeparator()
+                              and (widget := self.widgetForAction(action)) is not None and widget.isHidden()}
+            overflow_controls = []
         self._row = QWidget(self)
         layout = FlowLayout(self._row)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -135,6 +136,8 @@ class FoldoutToolBar(QToolBar):
                 widget.setDefaultAction(action)
             layout.addWidget(widget)
             widget.show()
+            if keyboard and action in hidden_actions:
+                overflow_controls.append(widget)
         # QToolBar otherwise sizes the new row at its minimum width before
         # our deferred resize handler runs, painting an over-tall first frame.
         self._row.setFixedHeight(layout.heightForWidth(row_width))
@@ -147,7 +150,8 @@ class FoldoutToolBar(QToolBar):
         if keyboard:
             # A disabled button or a label cannot hold keyboard focus. For a
             # composite control (e.g. command search), focus its editable child.
-            focus = next((child for widget in overflow for child in (widget, *widget.findChildren(QWidget))
+            focus = next((child for widget in overflow_controls
+                          for child in (widget, *widget.findChildren(QWidget))
                           if child.isVisible() and child.isEnabled()
                           and child.focusPolicy() & Qt.FocusPolicy.TabFocus), self._row)
         if keyboard or restore_focus:

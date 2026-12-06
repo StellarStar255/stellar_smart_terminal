@@ -359,6 +359,32 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(directory.actions(), actions)
         self.assertFalse(w.current_dir_label.isVisible())
 
+    def test_keyboard_overflow_skips_disabled_controls_and_escape_closes_it(self):
+        w, peer = self.windows
+        peer.hide()
+        w.resize(880, 700)
+        w.pin_row2_checkbox.click()
+        w.raise_()
+        w.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(w))
+        bar = w.main_toolbar
+        actions = bar.actions()
+        hidden = [control for action in actions if action.isVisible() and not action.isSeparator()
+                  and (control := bar.widgetForAction(action)) is not None and control.isHidden()]
+        self.assertGreater(len(hidden), 1)
+        hidden[0].setEnabled(False)
+        bar._extension.setFocus()
+        QTest.keyClick(w.windowHandle(), Qt.Key.Key_Down)
+        self.app.processEvents()
+        focus = self.app.focusWidget()
+        self.assertIsNotNone(focus)
+        self.assertTrue(any(control is focus or control.isAncestorOf(focus) for control in hidden[1:]))
+        self.assertTrue(focus.isEnabled())
+        QTest.keyClick(w.windowHandle(), Qt.Key.Key_Escape)
+        self.app.processEvents()
+        self.assertIsNone(bar._row)
+        self.assertEqual(bar.actions(), actions)
+
     def test_full_height_sidebar_keeps_directory_input_focused(self):
         w = self.windows[0]
         w.raise_()
