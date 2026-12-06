@@ -71,7 +71,7 @@ class WindowNameLabel(QLabel):
         if size.width() > bounds.width():
             margins = tip.contentsMargins()
             room = bounds.width() - margins.left() - margins.right() - 2 * tip.margin()
-            tip.setText(tip.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, max(0, room)))
+            tip.setText(tip.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, max(0, room)))
             size.setWidth(bounds.width())
         x = max(bounds.left(), min(top.x(), bounds.right() + 1 - size.width()))
         y = top.y() + self.height() + 2
@@ -107,7 +107,7 @@ class WindowNameLabel(QLabel):
         self.setFixedWidth(width)
         inset = fm.horizontalAdvance("  ")
         single_line = self._single_line_name()
-        name = fm.elidedText(single_line, Qt.TextElideMode.ElideMiddle, max(0, width - 2 * inset))
+        name = fm.elidedText(single_line, Qt.TextElideMode.ElideRight, max(0, width - 2 * inset))
         self.setText("  " + name)
         tooltip = ""
         if name != single_line:
