@@ -505,6 +505,69 @@ def test_switcher_handoff_under_stationary_pointer(windows, monkeypatch):
         QCursor.setPos(original)
 
 
+def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch):
+    app, wins = windows
+    wins.append(MainWindow())
+    wins[-1].show()
+    if app.platformName() == 'cocoa':
+        from AppKit import (NSApplication, NSEvent, NSEventModifierFlagCommand,
+                            NSEventModifierFlagShift, NSEventTypeKeyDown)
+        native_app = NSApplication.sharedApplication()
+        native_app.activateIgnoringOtherApps_(True)
+    else:
+        monkeypatch.setattr(QApplication, 'applicationState', lambda: Qt.ApplicationState.ApplicationActive)
+    MainWindow._set_navigator_dock_mode('embed')
+    MainWindow._set_embed_enabled_all(True)
+    for w in wins:
+        if not w.explorer_panel_visible:
+            w._toggle_explorer_panel()
+        w.setGeometry(70, 80, 960, 540)
+        w.nav_panel.set_folded(True)
+        w.nav_panel._force_refresh()
+    host = wins[0]
+    host.raise_()
+    host.activateWindow()
+    QApplication.setActiveWindow(host)
+    QTest.qWait(350)
+    original = QCursor.pos()
+    try:
+        button = host.nav_panel.window_menu_button
+        for widget in (host.terminal, button):
+            pos = widget.rect().center()
+            place_cursor(widget.mapToGlobal(pos))
+            QTest.mouseMove(widget, pos)
+            QTest.qWait(50)
+        stationary = QCursor.pos()
+        assert host.nav_panel._folded_menu is not None
+        index = 0
+        for direction in (-1, -1, -1, 1, 1, 1):
+            if app.platformName() == 'cocoa':
+                flags = NSEventModifierFlagCommand
+                if direction == 1:
+                    flags |= NSEventModifierFlagShift
+                event = NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+                    NSEventTypeKeyDown, (0, 0), flags, 0, wins[index]._native_ns_window().windowNumber(),
+                    None, "`", "`", False, 50)
+                native_app.postEvent_atStart_(event, False)
+            else:
+                MainWindow._cycle_windows(direction)
+            index = (index + direction) % len(wins)
+            QTest.qWait(100)
+            menu = wins[index].nav_panel._folded_menu
+            assert QCursor.pos() == stationary
+            assert menu is not None and menu.isVisible()
+            assert QApplication.activePopupWidget() is menu
+            assert menu._window_actions.checkedAction().data() == id(wins[index])
+        place_cursor(host.terminal.mapToGlobal(host.terminal.rect().center()))
+        QTest.qWait(60)
+        assert QApplication.activePopupWidget() is None
+    finally:
+        for w in wins:
+            if w.nav_panel._folded_menu is not None:
+                w.nav_panel._folded_menu.close()
+        QCursor.setPos(original)
+
+
 def test_switcher_preference_write_failure_preserves_all_windows(windows, tmp_path, monkeypatch):
     import app_config
     from PyQt6.QtWidgets import QMessageBox

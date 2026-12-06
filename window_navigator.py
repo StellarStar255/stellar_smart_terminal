@@ -447,6 +447,11 @@ class _WindowSwitchButton(QToolButton):
                 and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
             self.panel._show_folded_windows(from_hover=True)
 
+    def resume_hover_after_window_cycle(self):
+        if self.window().isActiveWindow():
+            self._clear_hover_block()
+            self._open_on_hover()
+
     def _dot_rect(self):
         radius = _MARKER_RADIUS
         return QRectF(self.width() - 13 - radius, self.height() / 2 - radius,
@@ -609,6 +614,10 @@ class _WindowSwitchMenu(QMenu):
 
     def _check_cursor(self):
         self._close_if_outside(QCursor.pos())
+
+    def should_follow_window_cycle(self):
+        button = self.parent().window_menu_button
+        return self._pointer_timer.isActive() and button.rect().contains(button.mapFromGlobal(QCursor.pos()))
 
     def apply_window_font(self):
         size = self.parent()._switch_font_size
