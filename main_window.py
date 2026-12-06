@@ -6103,7 +6103,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if in_toolbar != nav.in_title_slot:
             destination = self._title_color_container if in_toolbar else self.nav_panel_container
             destination.layout().insertWidget(0, nav)
-            self.title_label.set_switcher_mode(in_toolbar)
             self.title_label.setVisible(not in_toolbar)
             nav.set_title_slot(self.title_label if in_toolbar else None)
             nav.show()

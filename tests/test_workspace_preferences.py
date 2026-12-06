@@ -714,7 +714,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(label.text().strip(), 'Art…')
         self.assertFalse(label.toolTip())
         self.assertFalse(label._name_tip and label._name_tip.isVisible())
-        name = 'Gallery  & Collection <North Wing>\nReading\tRoom — Summer Exhibition'
+        name = 'Gallery  & <North>\nReading\tRoom'
         label.set_window_name(name)
         self.assertIn('…', label.text())
         tip = label._name_tip

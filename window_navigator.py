@@ -681,6 +681,7 @@ class _WindowSwitchMenu(QMenu):
         super().__init__(panel)
         self.setObjectName("windowSwitchMenu")
         self.listing = panel.window_list
+        self._context_window = None
         self._window_actions = QActionGroup(self)
         self._pressed_window = None
         self._press_cancelled = False
@@ -752,6 +753,11 @@ class _WindowSwitchMenu(QMenu):
         self._sync_actions()
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            action = self.actionAt(event.position().toPoint())
+            self._context_window = action.data() if action else None
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             self._press_pos = event.position().toPoint()
             action = self.actionAt(self._press_pos)
@@ -811,6 +817,20 @@ class _WindowSwitchMenu(QMenu):
                 self.listing.model().moveRow(QModelIndex(), src, QModelIndex(), dst)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            action = self.actionAt(event.position().toPoint())
+            target, self._context_window = self._context_window, None
+            event.accept()
+            if target is not None and action and action.data() == target:
+                panel = self.parent()
+                ref = panel._window_refs.get(target)
+                window = ref() if ref else None
+                if window is not None and not sip.isdeleted(window):
+                    title = action.text().replace('&&', '&')
+                    point = event.globalPosition().toPoint()
+                    self.close()
+                    panel._exec_window_context_menu(window, title, point)
+            return
         if self._pressed_window is None or event.button() != Qt.MouseButton.LeftButton:
             return super().mouseReleaseEvent(event)
         pos = event.position().toPoint()
@@ -1802,6 +1822,7 @@ class WindowNavigatorPanel(QWidget):
             nav._switch_font_size = size
             if nav._folded_menu is not None:
                 nav._folded_menu.apply_window_font()
+            nav._measure_title_switcher()
 
     def _set_switch_on_hover(self, enabled):
         if not app_config.update_config({'navigator_switch_on_hover': enabled},
@@ -1867,6 +1888,8 @@ class WindowNavigatorPanel(QWidget):
             hover.finish()
         if self._folded_menu is not None:
             self._folded_menu.close()
+        if self._toolbar_title is not None and title is None:
+            self._toolbar_title.set_switcher_width(None)
         self._toolbar_title = title
         self.fold_button.setVisible(title is None)
         margin = 8 if title is None else 0
@@ -1877,6 +1900,17 @@ class WindowNavigatorPanel(QWidget):
             self.window_menu_button.setToolTip("")
             self.window_menu_button.setAccessibleDescription("")
         self._refresh_header_actions()
+
+    def _measure_title_switcher(self):
+        if not self.in_title_slot:
+            return
+        # Ask the same styled QMenu that lays out the numbered rows and footer.
+        # Measure before hover so opening the popup does not move its anchor.
+        menu = _WindowSwitchMenu(self)
+        menu.ensurePolished()
+        width = min(menu.sizeHint().width(), self.screen().availableGeometry().width())
+        self._toolbar_title.set_switcher_width(width)
+        menu.deleteLater()
 
     def refresh_title_switcher(self):
         title = self._toolbar_title
@@ -1930,6 +1964,7 @@ class WindowNavigatorPanel(QWidget):
         self.fold_button.setToolTip(f"{full[0]} ({shortcut})" if shortcut else full[0])
         self.fold_button.setAccessibleDescription(shortcut)
         if self.in_title_slot:
+            self._measure_title_switcher()
             self.refresh_title_switcher()
             return
         # Measure translated labels at the current GUI font size once per change.
@@ -2809,6 +2844,7 @@ class WindowNavigatorPanel(QWidget):
         if self._embedded:
             self.window_menu_button.sync_marker()
             self.window_list_rebuilt.emit()
+            self._measure_title_switcher()
 
     def _update_status_row(self):
         window = self.sender()
@@ -2982,6 +3018,9 @@ class WindowNavigatorPanel(QWidget):
         window = self._resolve_window(item)
         if window is None:
             return
+        self._exec_window_context_menu(window, item.text(), self.window_list.viewport().mapToGlobal(pos))
+
+    def _exec_window_context_menu(self, window, displayed_name, global_pos):
         if not hasattr(window, 'force_close_with_save'):
             return  # 非 MainWindow 类型，不支持
 
@@ -3039,8 +3078,7 @@ class WindowNavigatorPanel(QWidget):
         force_close_action = menu.addAction(t("window.force_close"))
         force_close_action.setToolTip(t("window.force_close_tooltip"))
 
-        displayed_name = item.text()
-        chosen = menu.exec(self.window_list.viewport().mapToGlobal(pos))
+        chosen = menu.exec(global_pos)
         if sip.isdeleted(menu):
             return
         menu.deleteLater()

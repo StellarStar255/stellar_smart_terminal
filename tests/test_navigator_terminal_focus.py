@@ -390,7 +390,7 @@ def test_switcher_drag_reorders_or_cancels(windows, drop, tmp_path, monkeypatch)
 def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypatch, theme):
     import app_config
     from i18n import t
-    from PyQt6.QtGui import QFontInfo, QHelpEvent
+    from PyQt6.QtGui import QHelpEvent
     from PyQt6.QtWidgets import QToolTip
 
     app, (host, peer) = windows
@@ -415,7 +415,19 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
     original = QCursor.pos()
 
     def move(widget):
-        move_pointer_to(widget)
+        menu = nav._folded_menu
+        if widget is host.terminal and menu is not None:
+            # The popup can cover the terminal's center on a small screen.
+            # Leave through a visible corner outside the menu and its anchor.
+            area = host.screen().availableGeometry().intersected(
+                host.rect().translated(host.mapToGlobal(QPoint()))).adjusted(4, 4, -4, -4)
+            anchor = button.rect().translated(button.mapToGlobal(QPoint()))
+            point = next(p for p in (area.bottomRight(), area.bottomLeft(), area.topRight(), area.topLeft())
+                         if not menu.contains_menu_point(p) and not anchor.contains(p))
+            place_cursor(point)
+            QTest.mouseMove(host.windowHandle(), host.mapFromGlobal(point))
+        else:
+            move_pointer_to(widget)
         app.processEvents()
 
     def button_fill():
@@ -452,7 +464,12 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
         assert option.isCheckable() and option.isChecked()
         rect = menu.actionGeometry(option)
         assert rect.height() < menu.actionGeometry(menu.actions()[0]).height()
-        assert QFontInfo(option.font()).pixelSize() < QFontInfo(menu.font()).pixelSize()
+        # Compare the configured sizes in their original units. A headless
+        # Windows font engine may report -1 for the resolved pixel size.
+        if menu.font().pixelSize() > 0:
+            assert 0 < option.font().pixelSize() < menu.font().pixelSize()
+        else:
+            assert 0 < option.font().pointSizeF() < menu.font().pointSizeF()
         checked = menu.grab(rect).toImage()
         option.setChecked(False)
         unchecked = menu.grab(rect).toImage()
