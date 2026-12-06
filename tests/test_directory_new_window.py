@@ -390,6 +390,10 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 self.assertEqual(i18n.get_language(), code)
                 self.assertEqual(restored.lang_combo.currentData(), code)
                 self.assertEqual(restored.start_btn.text(), start)
+                self.assertEqual(restored.isRightToLeft(), code == 'ar')
+                self.assertFalse(restored.terminal.isRightToLeft())
+                if code in ('ko', 'ar'):
+                    self.assertNotEqual(QApplication.translate('QPlatformTheme', 'Cancel'), 'Cancel')
 
     def test_language_selection_updates_all_existing_windows_and_navigators(self):
         import app_config

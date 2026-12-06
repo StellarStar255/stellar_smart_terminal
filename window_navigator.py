@@ -1646,8 +1646,14 @@ class _NavigatorEdgeTab(QWidget):
         if screen is self.docked_screen:
             replacement = next((s for s in QApplication.screens() if s is not screen), None)
             if replacement:
+                screen.availableGeometryChanged.disconnect(self.place_on_edge)
+                self.docked_screen = replacement
+                replacement.availableGeometryChanged.connect(self.place_on_edge)
                 self.place_on_edge(replacement.availableGeometry())
-            self.reveal()
+                self.reveal()
+            else:
+                self.dismiss()
+                self.panel.show()
         if self.revealed_anchor and self.revealed_anchor[0] is screen:
             self.revealed_anchor = None
             self.arm()

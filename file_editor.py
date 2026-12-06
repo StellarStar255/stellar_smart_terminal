@@ -4978,6 +4978,7 @@ class EditorArea(QWidget):
 
     def _styled_splitter(self, orientation) -> QSplitter:
         splitter = QSplitter(orientation)
+        splitter.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         splitter.setHandleWidth(2)
         accent = self.theme.get('accent', '#667eea')
         border = self.theme.get('border', '#3d3d5c')

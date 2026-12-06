@@ -7,6 +7,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
+from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QModelIndex, QPoint, Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtTest import QSignalSpy, QTest
@@ -157,6 +158,111 @@ def test_real_output_pulses_then_settles_and_green_takes_priority(panels, tmp_pa
     assert not row(nav, first).data(NAV_ATTENTION_ROLE)
     QTest.qWait(180)
     assert not listing._pulse_timer.isActive()
+
+
+def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_path):
+    worker, viewed, nav, _ = panels
+    tab = nav._edge_tab
+    edge = 'right'
+    nav.select_window(viewed)
+    tab.stow(nav.screen(), edge, nav.frameGeometry())
+    program = ("import time\nwhile True:\n"
+               "    print('working', flush=True)\n    time.sleep(.15)")
+    start_output_process(worker.terminal, program, cwd=str(tmp_path))
+    wait_for(tab._pulse_timer.isActive)
+
+    def pixel(attention):
+        image = tab.grab().toImage()
+        point = (tab._marker_center(attention) * image.devicePixelRatio()).toPoint()
+        return image.pixelColor(point)
+
+    samples = []
+    for _ in range(12):
+        samples.append(pixel(False).blue())
+        QTest.qWait(100)
+    assert max(samples) - min(samples) >= 12
+    assert not nav.window_list._pulse_timer.isActive()
+
+    with patch('main_window.play_notify_sound'):
+        viewed._request_nav_attention(viewed.terminal)
+    for edge in ('top', 'left', 'bottom', 'right') * 3:
+        assert pixel(True) == QColor('#2ecc71')
+        tab.reveal()
+        assert nav.isVisible() and not tab._pulse_timer.isActive()
+        tab.stow(nav.screen(), edge, nav.frameGeometry())
+        assert tab.isVisible() and tab._pulse_timer.isActive()
+
+    nav._sync_floating_visibility(Qt.ApplicationState.ApplicationInactive)
+    assert not tab.isVisible() and not tab._pulse_timer.isActive()
+    viewed._clear_nav_attention()
+    worker.set_window_output_marker_enabled(False)
+    nav._sync_floating_visibility(Qt.ApplicationState.ApplicationActive)
+    assert tab.isVisible() and not tab._pulse_timer.isActive()
+    assert pixel(True) != QColor('#2ecc71')
+    worker.set_window_output_marker_enabled(True)
+    assert tab._pulse_timer.isActive()
+    nav.select_window(worker)
+    assert not tab._pulse_timer.isActive()
+    nav.select_window(viewed)
+    assert tab._pulse_timer.isActive()
+    worker.terminal.stop_process()
+    wait_for(lambda: not tab._pulse_timer.isActive())
+
+
+def test_stowed_tab_updates_when_reporting_window_closes(panels):
+    worker, viewed, nav, _ = panels
+    tab = nav._edge_tab
+    extra = MainWindow()
+    try:
+        extra.show()
+        nav.select_window(viewed)
+        tab.stow(nav.screen(), 'right', nav.frameGeometry())
+        worker.terminal._process_output_text('first worker')
+        extra.terminal._process_output_text('second worker')
+        with patch('main_window.play_notify_sound'):
+            extra._request_nav_attention(extra.terminal)
+        assert tab._has_attention and tab._pulse_timer.isActive()
+        extra._force_closing = True
+        extra.close()
+        wait_for(lambda: not tab._has_attention)
+        assert tab._pulse_timer.isActive()
+        worker.terminal.stop_process()
+        wait_for(lambda: not tab._pulse_timer.isActive())
+    finally:
+        if not sip.isdeleted(extra) and extra.isVisible():
+            extra._force_closing = True
+            extra.close()
+
+
+@pytest.mark.parametrize('has_replacement', [False, True])
+def test_background_stowed_tab_survives_screen_removal(panels, has_replacement):
+    from PyQt6.QtCore import QObject, QRect, pyqtSignal
+
+    worker, _, nav, _ = panels
+    remaining = nav.screen()
+
+    class RemovedScreen(QObject):
+        availableGeometryChanged = pyqtSignal(QRect)
+
+        def availableGeometry(self):
+            return remaining.availableGeometry()
+
+    removed = RemovedScreen()
+    tab = nav._edge_tab
+    tab.stow(removed, 'right', nav.frameGeometry())
+    nav._sync_floating_visibility(Qt.ApplicationState.ApplicationInactive)
+    worker.terminal._process_output_text('output while hidden')
+    screens = [remaining] if has_replacement else []
+    with patch.object(QApplication, 'screens', return_value=screens), patch.object(
+            QApplication, 'applicationState', return_value=Qt.ApplicationState.ApplicationInactive):
+        tab.screen_removed(removed)
+    assert tab.docked_screen is (remaining if has_replacement else None)
+    sip.delete(removed)
+    nav._sync_floating_visibility(Qt.ApplicationState.ApplicationActive)
+    if has_replacement:
+        assert tab.isVisible() and tab._pulse_timer.isActive()
+        tab.reveal()
+    assert nav.isVisible() and not tab._pulse_timer.isActive()
 
 
 @pytest.mark.parametrize('attention', [False, True], ids=['output', 'attention'])

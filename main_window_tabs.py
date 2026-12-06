@@ -91,9 +91,7 @@ class TabSplitMixin:
                 _t.set_pane_handle_visible(len(terminals) > 1)
         else:
             # 创建新的分屏容器
-            splitter = QSplitter(Qt.Orientation.Horizontal)
-            splitter.setHandleWidth(2)
-            splitter.setStyleSheet(self._pane_splitter_qss())
+            splitter = self._styled_splitter(Qt.Orientation.Horizontal)
 
             # 创建第一个终端
             terminal = self._create_terminal()
@@ -218,6 +216,8 @@ class TabSplitMixin:
     def _styled_splitter(self, orientation):
         """创建一个带统一手柄样式的 QSplitter"""
         splitter = QSplitter(orientation)
+        # Pane movement and drop targets use physical screen coordinates.
+        splitter.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         splitter.setHandleWidth(2)
         splitter.setStyleSheet(self._pane_splitter_qss())
         return splitter

@@ -56,7 +56,7 @@ from PyQt6.QtWidgets import (
 import copy
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
 from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QRect, QObject, QSignalBlocker, QThreadPool,
-                          QVariantAnimation, QEasingCurve, QAbstractAnimation, QTextBoundaryFinder, pyqtSignal)
+                          QLibraryInfo, QTranslator, QVariantAnimation, QEasingCurve, QAbstractAnimation, QTextBoundaryFinder, pyqtSignal)
 from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence
 
 from terminal_mouse import TerminalTabWidget
@@ -435,7 +435,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._window_proxy = None  # None preserves legacy per-profile defaults.
         proxy_settings.events().replaced.connect(self._on_proxy_replaced)
         self._load_config()
-        self._apply_language_direction()
+        self._apply_qt_language()
         if MainWindow._navigator_dock_mode == 'embed':
             # 字号修改延迟落盘，新窗口应沿用已同步到现有窗口的值。
             for other in QApplication.topLevelWidgets():
@@ -909,6 +909,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         # 使用自定义可分离的标签栏
         self.detachable_tab_bar = DetachableTabBar(self.tab_widget)
+        # Tab actions and drag targets use physical left/right positions.
+        self.detachable_tab_bar.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         self.tab_widget.setTabBar(self.detachable_tab_bar)
         self.detachable_tab_bar.badge_color = self._tab_badge_color
         self.detachable_tab_bar.output_tabs = self._tabs_with_output
@@ -5478,7 +5480,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if not lang_code:
             return
         set_language(lang_code)
-        self._apply_language_direction()
+        self._apply_qt_language()
         for window in QApplication.topLevelWidgets():
             if isinstance(window, MainWindow) and not window._closing_in_progress:
                 window._apply_language()
@@ -5487,10 +5489,25 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._save_config()
 
     @staticmethod
-    def _apply_language_direction():
-        direction = (Qt.LayoutDirection.RightToLeft if get_language() == "ar"
+    def _apply_qt_language():
+        app = QApplication.instance()
+        language = get_language()
+        if getattr(app, '_qt_ui_language', None) == language:
+            return
+        previous = getattr(app, '_qt_ui_translator', None)
+        if previous is not None:
+            app.removeTranslator(previous)
+        translator = QTranslator()
+        catalog = "qtbase_zh_CN" if language == "zh" else f"qtbase_{language}"
+        if translator.load(catalog, QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+            app.installTranslator(translator)
+            app._qt_ui_translator = translator
+        else:
+            app._qt_ui_translator = None
+        app._qt_ui_language = language
+        direction = (Qt.LayoutDirection.RightToLeft if language == "ar"
                      else Qt.LayoutDirection.LeftToRight)
-        QApplication.setLayoutDirection(direction)
+        app.setLayoutDirection(direction)
 
     def _apply_language(self):
         """更新所有 UI 文本以反映当前语言"""
