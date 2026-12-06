@@ -5,6 +5,7 @@
 本面板，本面板反向调用 MainWindow 的静态方法与类型判断。为打破 import 环，
 这里对 MainWindow 用延迟模块引用（只在方法内访问 main_window.MainWindow）。
 """
+import ctypes
 import math
 import os
 from html import escape
@@ -13,7 +14,7 @@ import time
 import weakref
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QAbstractNativeEventFilter, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QIcon, QPainter, QPen, QPolygonF, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
@@ -1005,6 +1006,66 @@ def _configure_passive_panel(widget):
         logger.debug("Native navigator click behavior unavailable", exc_info=True)
 
 
+class _X11NavigatorFocus(QAbstractNativeEventFilter):
+    """Keep a window-manager focus grab from interrupting a move or resize."""
+
+    def __init__(self, panel):
+        super().__init__()
+        self.grabbed = False
+        self.deferred = False
+        self._settled = QTimer(panel)
+        self._settled.setSingleShot(True)
+        self._settled.timeout.connect(lambda: panel._sync_floating_visibility(QApplication.applicationState()))
+        app = QApplication.instance()
+        app.installNativeEventFilter(self)
+        panel.destroyed.connect(lambda: app.removeNativeEventFilter(self))
+
+    def nativeEventFilter(self, event_type, message):
+        if event_type == b'xcb_generic_event_t':
+            # xcb_focus_in_event_t / xcb_focus_out_event_t share this layout.
+            event = (ctypes.c_ubyte * 9).from_address(int(message))
+            kind = event[0] & 0x7f
+            if kind in (9, 10):  # XCB_FOCUS_IN, XCB_FOCUS_OUT
+                self.grabbed = kind == 10 and event[8] == 1  # NotifyGrab
+                if self.deferred and not self.grabbed:
+                    self.deferred = False
+                    # Recheck after Qt has processed the native focus change.
+                    self._settled.start(0)
+        return False, 0
+
+
+class _NavigatorMoveTitle(QLabel):
+    """Move the floating navigator from its in-panel heading."""
+
+    def __init__(self, title):
+        super().__init__(title)
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
+        self._drag_offset = None
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = None
+            panel = self.window()
+            # Wayland needs the serial of the initiating pointer press.
+            if not panel.windowHandle().startSystemMove() and QApplication.platformName() == 'xcb':
+                self._drag_offset = event.globalPosition().toPoint() - panel.pos()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.window().move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+
 _RESIZE_MARGIN = 8  # Client-side resize target and clearance around the native frame.
 
 
@@ -1578,6 +1639,7 @@ class WindowNavigatorPanel(QWidget):
             self.resize(250, 300)
 
         self._show_on_activate = False
+        self._x11_focus = _X11NavigatorFocus(self) if not embedded and QApplication.platformName() == 'xcb' else None
         self._edge_tab = None if embedded else _NavigatorEdgeTab(self)
         # 排序方式: 'time' (按创建时间) / 'name' (按名称) / 'manual' (手动排序)
         self._sort_mode = 'time'
@@ -1662,10 +1724,14 @@ class WindowNavigatorPanel(QWidget):
                 button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
                 button.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
-            self.title_label = QLabel(t("window.navigator_list_title"))
+            platform = QApplication.platformName()
+            movable = platform == 'xcb' or platform.startswith('wayland')
+            title_type = _NavigatorMoveTitle if movable else QLabel
+            self.title_label = title_type(t("window.navigator_list_title"))
             self.title_label.setMinimumWidth(1)
-            title_row.addWidget(self.title_label)
-            title_row.addStretch()
+            title_row.addWidget(self.title_label, 1 if movable else 0)
+            if not movable:
+                title_row.addStretch()
         self.group_move_grip = GroupMoveGrip(self._group_move_windows)
         self.group_move_grip.setToolTip(t("window.group_move_tooltip"))
         self.group_move_grip.moved.connect(self._force_refresh)
@@ -2079,6 +2145,9 @@ class WindowNavigatorPanel(QWidget):
     def _sync_floating_visibility(self, state):
         tab = self._edge_tab
         if state != Qt.ApplicationState.ApplicationActive:
+            if self._x11_focus and self._x11_focus.grabbed:
+                self._x11_focus.deferred = True
+                return
             if self.isVisible():
                 self._show_on_activate = True
                 QWidget.setVisible(self, False)

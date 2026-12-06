@@ -30,6 +30,67 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         self.assertEqual(window_navigator.WindowNavigatorPanel.__module__,
                          'window_navigator')
 
+    def test_floating_title_moves_only_its_panel(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtGui import QWindow
+        from PyQt6.QtTest import QTest
+        from window_navigator import WindowNavigatorPanel
+
+        for backend, accepted in [('wayland', True), ('wayland', False), ('xcb', True), ('xcb', False)]:
+            with self.subTest(backend=backend, accepted=accepted), patch(
+                    'window_navigator.QApplication.platformName', return_value=backend):
+                panel = WindowNavigatorPanel()
+                self.addCleanup(panel.deleteLater)
+                panel.move(150, 100)
+                panel.show()
+                self.app.processEvents()
+                label = panel.title_label
+                grip = panel.group_move_grip
+                # Press in the blank part of the header, close to the separate group handle.
+                pos = QPoint(label.width() - 4, label.height() // 2)
+                self.assertIs(panel.childAt(label.mapTo(panel, pos)), label)
+                self.assertIs(panel.childAt(grip.geometry().center()), grip)
+                origin = panel.pos()
+                delta = QPoint(36, 24)
+                with patch.object(QWindow, 'startSystemMove', return_value=accepted) as move:
+                    QTest.mouseClick(label, Qt.MouseButton.RightButton, pos=pos)
+                    move.assert_not_called()
+                    QTest.mousePress(label, Qt.MouseButton.LeftButton, pos=pos)
+                    move.assert_called_once()
+                    QTest.mouseMove(label, pos + delta)
+                    QTest.mouseRelease(label, Qt.MouseButton.LeftButton, pos=pos)
+                self.assertEqual(panel.pos(), origin if accepted or backend == 'wayland' else origin + delta)
+                panel.hide()
+
+    def test_x11_focus_grab_keeps_panel_visible_until_focus_settles(self):
+        import ctypes
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from window_navigator import WindowNavigatorPanel
+
+        active = Qt.ApplicationState.ApplicationActive
+        inactive = Qt.ApplicationState.ApplicationInactive
+        with patch('window_navigator.QApplication.platformName', return_value='xcb'), patch(
+                'window_navigator.QApplication.applicationState', return_value=active) as state:
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            event = (ctypes.c_ubyte * 32)()
+            event[0], event[8] = 10, 1  # FocusOut, NotifyGrab
+            panel._x11_focus.nativeEventFilter(b'xcb_generic_event_t', ctypes.addressof(event))
+            state.return_value = inactive
+            panel._sync_floating_visibility(inactive)
+            self.assertTrue(panel.isVisible())
+            event[8] = 0  # Real focus transfer while the window manager owns the grab.
+            panel._x11_focus.nativeEventFilter(b'xcb_generic_event_t', ctypes.addressof(event))
+            self.app.processEvents()
+            self.assertFalse(panel.isVisible())
+            state.return_value = active
+            panel._sync_floating_visibility(active)
+            self.assertTrue(panel.isVisible())
+            panel.hide()
+
     def test_embedded_clip_change_queues_hover_check_without_viewport_resize(self):
         from unittest.mock import patch
         from PyQt6.QtWidgets import QWidget
