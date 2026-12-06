@@ -215,7 +215,6 @@ class ToolbarMixin:
         # 否则会落到主窗口 QToolBar QPushButton 的 13px 默认值、与 Switch 不一致。
         self.manage_preset_btn.setStyleSheet("""
             QPushButton {
-                background-color: #3d3d5c;
                 padding: 8px 12px;
                 font-size: 12px;
             }

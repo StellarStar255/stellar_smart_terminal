@@ -204,6 +204,9 @@ def brand_button_qss(theme: dict, bg: str, hover: str, checked: str = None,
         QPushButton:checked {{
             background-color: {checked};
         }}
+        QPushButton:checked:hover {{
+            background-color: {QColor(checked).lighter(118).name()};
+        }}
         """
     return qss
 
@@ -395,6 +398,9 @@ class ThemeMixin:
             QToolBar QPushButton#logToggleBtn:checked {{
                 background-color: {t['accent']};
                 color: #ffffff;
+            }}
+            QToolBar QPushButton#logToggleBtn:checked:hover {{
+                background-color: {t['accent_hover']};
             }}
             QToolBar QLabel {{
                 color: {t['text_dim']};
@@ -1032,16 +1038,6 @@ class ThemeMixin:
             _combo = getattr(self, _name, None)
             if _combo is not None:
                 _combo.setStyleSheet(_combo_qss)
-
-        # 管理预设按钮（bg_lighter 深浅主题下都是中性的按钮底色）
-        if hasattr(self, 'manage_preset_btn'):
-            self.manage_preset_btn.setStyleSheet(f"""
-                QPushButton {{
-                    background-color: {t['bg_lighter']};
-                    padding: 8px 12px;
-                    font-size: 12px;
-                }}
-            """)
 
         # 工具栏勾选框（Image @prefix / Image to CWD / Window Navigator / Tint）：
         # 指示器的 unchecked/checked 伪类必须整套重设，通用 QCheckBox 规则穿不透

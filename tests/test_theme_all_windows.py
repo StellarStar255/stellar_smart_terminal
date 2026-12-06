@@ -103,6 +103,55 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
         finally:
             self._teardown(wins)
 
+    def test_toolbar_buttons_change_fill_on_hover_and_restore_on_leave(self):
+        from PyQt6.QtGui import QCursor
+        from PyQt6.QtTest import QTest
+
+        wins = self._make_windows(1)
+        window = wins[0]
+        original_cursor = QCursor.pos()
+
+        def move_to(widget):
+            center = widget.rect().center()
+            QCursor.setPos(widget.mapToGlobal(center))
+            QTest.mouseMove(widget, center)
+            for _ in range(40):
+                if widget.underMouse():
+                    break
+                QTest.qWait(10)
+            self.assertTrue(widget.underMouse())
+
+        def fill(button):
+            image = button.grab().toImage()
+            return image.pixelColor(image.width() // 2, round(4 * image.devicePixelRatio())).name()
+
+        try:
+            window.pin_row2_checkbox.setChecked(True)
+            window.raise_()
+            window.activateWindow()
+            if self.app.platformName() == 'cocoa':
+                from AppKit import NSApplication
+                NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+            self.assertTrue(QTest.qWaitForWindowActive(window))
+            for theme in ('暗夜紫', '浅色', '石墨灰'):
+                window._apply_theme(theme)
+                self.app.processEvents()
+                for button in (window.manage_preset_btn, window.explorer_toggle_btn,
+                               window.git_toggle_btn, window.remote_toggle_btn, window.log_toggle_btn):
+                    for checked in ((False, True) if button.isCheckable() else (False,)):
+                        with self.subTest(theme=theme, button=button.text(), checked=checked):
+                            self.assertTrue(button.isVisible())
+                            button.setChecked(checked)
+                            move_to(window.preset_switch_btn)
+                            idle = fill(button)
+                            move_to(button)
+                            self.assertNotEqual(fill(button), idle)
+                            move_to(window.preset_switch_btn)
+                            self.assertEqual(fill(button), idle)
+        finally:
+            QCursor.setPos(original_cursor)
+            self._teardown(wins)
+
 
 if __name__ == '__main__':
     unittest.main()
