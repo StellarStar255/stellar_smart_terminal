@@ -470,63 +470,48 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertFalse(tab.hover_timer.isActive())
             with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
                 tab.check_pointer()
-            # Exercise Qt's widgetAt fallback independently of the host platform.
-            with patch.object(tab, '_workspace', None), patch('window_navigator.QApplication.applicationState',
-                       return_value=Qt.ApplicationState.ApplicationInactive):
-                tab._sync_hover_timer()
-                self.assertTrue(tab.hover_timer.isActive())
-                with patch('window_navigator.QCursor.pos', return_value=point):
-                    with patch('window_navigator.QApplication.widgetAt', return_value=None):
-                        tab.check_edge_hover()
-                        self.assertFalse(panel.isVisible())
-                    with patch('window_navigator.QApplication.widgetAt', return_value=tab):
-                        tab.check_edge_hover()
-                        self.assertTrue(panel.isVisible())
-                with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
-                    tab.check_pointer()
-                lower = tab.geometry().bottomRight() - QPoint(3, 2)
-                with patch('window_navigator.QCursor.pos', return_value=lower), patch(
-                        'window_navigator.QApplication.widgetAt', side_effect=lambda pos: tab if pos == lower else None):
-                    tab.check_edge_hover()
-                    self.assertTrue(panel.isVisible())
             panel.hide()
             tab._sync_hover_timer()
             self.assertFalse(tab.hover_timer.isActive())
             self.assertFalse(panel.navigator_visible())
 
-    def test_background_instance_yields_docked_navigator_and_recovers_handle(self):
+    def test_floating_panel_and_edge_handle_follow_application_activation(self):
         from unittest.mock import patch
+        from PyQt6.QtCore import Qt
         from window_navigator import WindowNavigatorPanel
 
-        with patch('app_config.update_config'), patch('app_config.read_config', return_value={}):
+        active = Qt.ApplicationState.ApplicationActive
+        inactive = Qt.ApplicationState.ApplicationInactive
+        with patch('window_navigator.QApplication.applicationState', return_value=active) as state:
             panel = WindowNavigatorPanel()
             self.addCleanup(panel.deleteLater)
-            panel.show()
             tab = panel._edge_tab
-            screen = panel.screen()
-            with patch.object(tab, '_another_navigator_is_frontmost', return_value=False) as peer:
-                tab.stow(screen, 'top', panel.frameGeometry())
-                handle = tab.geometry()
-                tab.reveal()
-                peer.return_value = True
-                with patch('window_navigator.QCursor.pos', return_value=screen.availableGeometry().bottomRight()):
-                    tab.check_pointer()
+            panel.show_floating()
+            for docked in (False, True):
+                if docked:
+                    tab.stow(panel.screen(), 'right', panel.frameGeometry())
+                surface = tab if docked else panel
+                geometry = surface.geometry()
+                for _ in range(3):
+                    state.return_value = inactive
+                    self.app.applicationStateChanged.emit(inactive)
                     tab.check_edge_hover()
-                self.assertFalse(panel.isVisible())
-                self.assertFalse(tab.isVisible())
-                self.assertTrue(tab.hover_timer.isActive())
-                self.assertTrue(panel.navigator_visible())
-                peer.return_value = False
-                with patch('window_navigator.QCursor.pos', return_value=handle.center()), patch(
-                        'window_navigator.QApplication.widgetAt', return_value=tab):
-                    tab.check_edge_hover()
-                    tab.check_edge_hover()
-                self.assertTrue(tab.isVisible())
-                self.assertEqual(tab.geometry(), handle)
-                panel.hide()
-                tab.check_edge_hover()
-                self.assertFalse(tab.isVisible())
-                self.assertFalse(tab.hover_timer.isActive())
+                    tab.reveal()
+                    self.assertTrue(panel.navigator_visible())
+                    self.assertFalse(panel.isVisible())
+                    self.assertFalse(tab.isVisible())
+                    self.assertFalse(tab.hover_timer.isActive())
+                    state.return_value = active
+                    self.app.applicationStateChanged.emit(active)
+                    self.assertTrue(surface.isVisible())
+                    self.assertEqual(surface.geometry(), geometry)
+                    self.assertEqual(tab.hover_timer.isActive(), docked)
+            state.return_value = inactive
+            self.app.applicationStateChanged.emit(inactive)
+            panel.hide()
+            state.return_value = active
+            self.app.applicationStateChanged.emit(active)
+            self.assertFalse(panel.navigator_visible())
 
     def test_delayed_handle_enter_respects_current_pointer_position(self):
         from unittest.mock import patch
@@ -603,8 +588,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         tab = panel._edge_tab
         screen = panel.screen()
         work = screen.availableGeometry().adjusted(40, 0, 0, -40)
-        with patch.object(tab, '_another_navigator_is_frontmost', return_value=False), patch.object(
-                QScreen, 'availableGeometry', return_value=work), patch(
+        with patch.object(QScreen, 'availableGeometry', return_value=work), patch(
                 'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
             for edge in ('left', 'right', 'top', 'bottom'):
                 panel.show()
@@ -736,7 +720,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         from window_navigator import WindowNavigatorPanel
 
         with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
-                'app_config.update_config'):
+                'app_config.update_config'), patch('window_navigator.QApplication.applicationState',
+                                                   return_value=Qt.ApplicationState.ApplicationActive):
             panel = WindowNavigatorPanel()
             self.addCleanup(panel.deleteLater)
             panel.show()

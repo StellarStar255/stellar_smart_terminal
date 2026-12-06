@@ -985,7 +985,7 @@ def navigator_process_marker(pid):
 
 
 def _configure_passive_panel(widget):
-    """Let a floating Cocoa tool receive clicks while another app stays active."""
+    """Let a floating Cocoa tool receive clicks without taking terminal focus."""
     if QApplication.platformName() != 'cocoa':
         return
     try:
@@ -993,6 +993,7 @@ def _configure_passive_panel(widget):
         from AppKit import NSWindowStyleMaskNonactivatingPanel
         panel = objc.objc_object(c_void_p=int(widget.winId())).window()
         panel.setStyleMask_(panel.styleMask() | NSWindowStyleMaskNonactivatingPanel)
+        panel.setHidesOnDeactivate_(True)
         # Qt creates the NSPanel before we can supply its style. AppKit sets
         # the WindowServer activation tag at construction, not on style changes.
         if panel.respondsToSelector_(b'_setPreventsActivation:'):
@@ -1093,7 +1094,6 @@ class _NavigatorEdgeTab(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
-        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         _configure_passive_panel(self)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(t("window.navigator_title"))
@@ -1112,10 +1112,6 @@ class _NavigatorEdgeTab(QWidget):
         self._edge_guide.setStyleSheet("background-color: #378bff; border: 0;")
         self._stow_pointer = None
         self._native_mouse_buttons = None
-        self._workspace = None
-        self._front_pid = None
-        self._front_is_peer = False
-        self._peer_retry_at = 0.0
         self._drag_settled = QTimer(self)
         self._drag_settled.setSingleShot(True)
         self._drag_settled.timeout.connect(self._check_drag_release)
@@ -1133,11 +1129,10 @@ class _NavigatorEdgeTab(QWidget):
         self._last_pointer = QPoint()
         app = QApplication.instance()
         app.screenRemoved.connect(self.screen_removed)
-        app.applicationStateChanged.connect(self._sync_hover_timer)
+        app.applicationStateChanged.connect(panel._sync_floating_visibility)
         if QApplication.platformName() == 'cocoa':
             try:
-                from AppKit import NSEvent, NSWorkspace
-                self._workspace = NSWorkspace.sharedWorkspace()
+                from AppKit import NSEvent
                 self._native_mouse_buttons = NSEvent.pressedMouseButtons
                 app.aboutToQuit.connect(self.stop_title_press_monitor)
             except ImportError:
@@ -1301,39 +1296,16 @@ class _NavigatorEdgeTab(QWidget):
             return self._native_mouse_buttons()
         return QApplication.mouseButtons()
 
-    def _another_navigator_is_frontmost(self):
-        if self._workspace is None:
-            return False
-        front = self._workspace.frontmostApplication()
-        pid = front.processIdentifier() if front else None
-        now = time.monotonic()
-        foreign = pid and pid != os.getpid()
-        if pid != self._front_pid or (foreign and not self._front_is_peer and now >= self._peer_retry_at):
-            self._front_pid = pid
-            self._front_is_peer = False
-            if foreign:
-                self._peer_retry_at = now + 2
-                marker = navigator_process_marker(pid)
-                self._front_is_peer = marker.attach(marker.AccessMode.ReadOnly)
-                if self._front_is_peer:
-                    marker.detach()
-        return self._front_is_peer
-
     def _sync_hover_timer(self):
-        if self.docked_screen is not None:
+        if self.docked_screen is not None and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
             self._last_pointer = QCursor.pos()
-            active = QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
-            self.hover_timer.setInterval(16 if active else 32)
+            self.hover_timer.setInterval(16)
             self.hover_timer.start()
         else:
             self.hover_timer.stop()
 
     def check_edge_hover(self):
-        if self.docked_screen is None:
-            return
-        if self._another_navigator_is_frontmost():
-            self.hide()
-            self.hover_timer.setInterval(250)
+        if self.docked_screen is None or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
             return
         if not self.isVisible():
             # Restoring a handle under a stationary cursor is not a fresh visit.
@@ -1346,11 +1318,10 @@ class _NavigatorEdgeTab(QWidget):
         if screen is None or not screen.geometry().contains(pos):
             self._stow_pointer = None
             return
-        active = QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
         # Allow overshooting the top handle into the menu bar. The Dock can
         # occupy any of the other three edges and must keep its own hover area.
         work = screen.availableGeometry()
-        crossed_from_work = (active and self.docked_edge == 'top' and work.contains(previous)
+        crossed_from_work = (self.docked_edge == 'top' and work.contains(previous)
                              and pos.y() < work.top() and work.left() <= pos.x() <= work.right())
         if ((not work.contains(pos) and not crossed_from_work)
                 or not self.in_hover_target(pos, self.docked_edge, crossed_from_work)):
@@ -1363,22 +1334,7 @@ class _NavigatorEdgeTab(QWidget):
             distance = (pos - self._stow_pointer).manhattanLength()
             if distance >= (1 if on_button else 4):
                 self._stow_pointer = None
-        # Check the exposed part under the cursor when the button is partly covered.
-        if self._workspace is not None and not active:
-            # Qt's widgetAt only knows this process. When a third app is in
-            # front, several inactive instances may have handles under one point.
-            if not on_button:
-                return
-            import objc
-            from AppKit import NSEvent, NSWindow
-            top = NSWindow.windowNumberAtPoint_belowWindowWithWindowNumber_(NSEvent.mouseLocation(), 0)
-            native = objc.objc_object(c_void_p=int(self.winId())).window()
-            if top == native.windowNumber():
-                self._hover_reveal()
-            return
-        hit_point = pos if on_button else handle.center()
-        if active or QApplication.widgetAt(hit_point) is self:
-            self._hover_reveal()
+        self._hover_reveal()
 
     def in_hover_target(self, pos, edge, allow_overshoot=False):
         handle = self.geometry()
@@ -1426,11 +1382,6 @@ class _NavigatorEdgeTab(QWidget):
         if not edge:
             self.timer.stop()
             return
-        if (self._another_navigator_is_frontmost() and not self.mouse_buttons_down()
-                and not QApplication.activePopupWidget() and not QApplication.activeModalWidget()
-                and not panel.window_list.is_dragging() and self._drag_sizes is None):
-            self.stow(panel.screen(), edge, panel.frameGeometry())
-            return
         frame, pos = panel.frameGeometry(), QCursor.pos()
         # After an overshoot, keep the panel open while the pointer travels
         # back from the system edge into its title bar.
@@ -1467,8 +1418,7 @@ class _NavigatorEdgeTab(QWidget):
         # target. From outside, even a one-point move into the target is a visit.
         if not self.in_hover_target(self._stow_pointer, edge):
             self._stow_pointer = None
-        if not self._another_navigator_is_frontmost():
-            self._show_at_edge(self)
+        self._show_at_edge(self)
         self._sync_hover_timer()
 
     def place_on_edge(self, area, frame=None, *, drop_position=None):
@@ -1513,32 +1463,21 @@ class _NavigatorEdgeTab(QWidget):
 
     @staticmethod
     def _show_at_edge(widget):
-        active = QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
-        native = None
+        if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+            return
         if QApplication.platformName() == 'cocoa':
             try:
                 import objc
-                from AppKit import (NSWindowAnimationBehaviorNone, NSWindowCollectionBehaviorAuxiliary,
-                                    NSWindowCollectionBehaviorCanJoinAllApplications,
-                                    NSWindowCollectionBehaviorPrimary)
+                from AppKit import NSWindowAnimationBehaviorNone
                 native = objc.objc_object(c_void_p=int(widget.winId())).window()
                 native.setAnimationBehavior_(NSWindowAnimationBehaviorNone)
-                # Keep the edge handle and its panel in the visible Stage Manager set.
-                behavior = native.collectionBehavior()
-                if not behavior & NSWindowCollectionBehaviorCanJoinAllApplications:
-                    behavior &= ~(NSWindowCollectionBehaviorAuxiliary | NSWindowCollectionBehaviorPrimary)
-                    native.setCollectionBehavior_(behavior | NSWindowCollectionBehaviorCanJoinAllApplications)
             except (ImportError, AttributeError, RuntimeError):
                 logger.debug("Navigator collection behavior unavailable", exc_info=True)
         widget.show()
-        # An explicit raise on Cocoa also activates a background application.
-        if active or QApplication.platformName() != 'cocoa':
-            widget.raise_()
-        elif native is not None:
-            native.orderFrontRegardless()
+        widget.raise_()
 
     def reveal(self):
-        if self.docked_screen is not None:
+        if self.docked_screen is not None and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
             position = self._reveal_position
             if self.panel.pos() != position:
                 self.panel.move(position)
@@ -1602,7 +1541,7 @@ class _NavigatorEdgeTab(QWidget):
 
 
 class WindowNavigatorPanel(QWidget):
-    """窗口快速导航面板 - 永远在最前的小窗口"""
+    """窗口快速导航面板，可内嵌或悬浮在本应用的终端窗口上。"""
 
     window_list_rebuilt = pyqtSignal()
     window_switch_requested = pyqtSignal(object)  # 请求切换到某个窗口
@@ -1629,13 +1568,13 @@ class WindowNavigatorPanel(QWidget):
         else:
             super().__init__(parent, Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
             _configure_passive_panel(self)
             self._toggle_action = None
             self.setWindowTitle(t("window.navigator_title"))
             self.setMinimumSize(200, 150)
             self.resize(250, 300)
 
+        self._show_on_activate = False
         self._edge_tab = None if embedded else _NavigatorEdgeTab(self)
         # 排序方式: 'time' (按创建时间) / 'name' (按名称) / 'manual' (手动排序)
         self._sort_mode = 'time'
@@ -2129,13 +2068,30 @@ class WindowNavigatorPanel(QWidget):
                 self._edge_tab.guard_title_drag()
             self._edge_tab.arm()
 
+    def _sync_floating_visibility(self, state):
+        tab = self._edge_tab
+        if state != Qt.ApplicationState.ApplicationActive:
+            if self.isVisible():
+                self._show_on_activate = True
+                QWidget.setVisible(self, False)
+            tab.hide()
+            tab.hover_timer.stop()
+        elif self._show_on_activate:
+            self._show_on_activate = False
+            QWidget.setVisible(self, True)
+        elif tab.docked_screen is not None:
+            tab._stow_pointer = QCursor.pos()
+            tab._show_at_edge(tab)
+            tab._sync_hover_timer()
+
     def show_floating(self, *, wait_for_visit=True):
         self._edge_tab.wait_for_visit = wait_for_visit and self._edge_tab.auto_hide
         # Stage Manager may inset a restored tool window while ordering it in.
         position = (self.pos() if not wait_for_visit and self._edge_tab.auto_hide
                     and self.testAttribute(Qt.WidgetAttribute.WA_Moved) else None)
         self.show()
-        self.raise_()
+        if self.isVisible():
+            self.raise_()
         if position is not None and self.pos() != position:
             self.move(position)
 
@@ -2151,7 +2107,7 @@ class WindowNavigatorPanel(QWidget):
             tab.check_pointer()
 
     def navigator_visible(self):
-        return self.isVisible() or (self._edge_tab is not None and self._edge_tab.docked_screen is not None)
+        return self.isVisible() or self._show_on_activate or (self._edge_tab is not None and self._edge_tab.docked_screen is not None)
 
     def setVisible(self, visible):
         tab = getattr(self, '_edge_tab', None)
@@ -2160,6 +2116,10 @@ class WindowNavigatorPanel(QWidget):
             if visible and tab.auto_hide and tab.docked_screen is not None:
                 anchor = (tab.docked_screen, tab.docked_edge)
             tab.dismiss()
+        if tab is not None:
+            self._show_on_activate = bool(visible and QApplication.applicationState() != Qt.ApplicationState.ApplicationActive)
+            if self._show_on_activate:
+                return
         super().setVisible(visible)
         if anchor:
             tab.revealed_anchor = anchor
@@ -3313,7 +3273,7 @@ class WindowNavigatorPanel(QWidget):
             self._edge_tab.stop_title_press_monitor()
             self._edge_tab.timer.stop()
             self._edge_tab.finish_title_drag()
-        if not self._edge_tab or self._edge_tab.docked_screen is None:
+        if not self._show_on_activate and (not self._edge_tab or self._edge_tab.docked_screen is None):
             self._save_navigator_config()
         super().hideEvent(event)
 
@@ -3375,6 +3335,7 @@ class WindowNavigatorPanel(QWidget):
         if self._edge_tab:
             self._edge_tab.dismiss()
         self._save_navigator_config()
+        self._show_on_activate = False
         self._refresh_timer.stop()
         self.panel_closed.emit()
         super().closeEvent(event)
