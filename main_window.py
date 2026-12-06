@@ -3088,11 +3088,16 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """事件过滤器 - 监听终端焦点变化"""
         # 侧栏拖宽时只有工具栏内容变窄，主窗口不会收到 resizeEvent。
         if obj is self._pinned_flow_widget:
-            if event.type() == QEvent.Type.Resize and event.oldSize().width() != event.size().width():
-                # Reflow at the new width before the toolbar's next paint.
+            if event.type() == self._flow_height_event:
+                self._flow_height_update_pending = False
                 self._update_flow_toolbar_height()
-            elif event.type() == QEvent.Type.LayoutRequest:
-                self._flow_height_timer.start(0)
+                return True
+            if (event.type() == QEvent.Type.LayoutRequest or
+                    (event.type() == QEvent.Type.Resize and event.oldSize().width() != event.size().width())):
+                # Run after the scroll area's resize finishes, ahead of the queued repaint.
+                if not self._flow_height_update_pending:
+                    self._flow_height_update_pending = True
+                    QApplication.postEvent(obj, QEvent(self._flow_height_event), Qt.EventPriority.HighEventPriority.value)
         elif event.type() == QEvent.Type.FocusIn:
             # 检查是否是终端控件。只认归本窗口所有的终端：过滤器万一有残留
             # （旧窗口未摘除），也不会把别窗口的终端记成自己的活动终端。

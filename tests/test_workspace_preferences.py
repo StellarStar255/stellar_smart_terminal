@@ -199,12 +199,14 @@ class TestWorkspacePreferences(unittest.TestCase):
 
         observer = Observer()
         w._pinned_flow_widget.installEventFilter(observer)
-        for width in (270, 450):
-            for enabled in (False, True):
-                w._set_full_height_sidebar(enabled)
+        try:
+            for step in range(6):
+                w._set_full_height_sidebar(bool(step % 2))
                 QTest.qWait(60)
-                w.sidebar_splitter.moveSplitter(width, 1)
+                w.sidebar_splitter.moveSplitter((270, 360, 450)[step % 3], 1)
                 QTest.qWait(60)
+        finally:
+            w._pinned_flow_widget.removeEventFilter(observer)
         self.assertTrue(frames)
         self.assertEqual([(actual, needed) for actual, needed in frames if actual != needed], [])
 

@@ -200,15 +200,15 @@ class FoldoutToolBar(QToolBar):
 
 class ToolbarMixin:
 
+    _flow_height_event = QEvent.Type(QEvent.registerEventType())
+
     def _init_toolbar_state(self):
         """ToolbarMixin 的实例状态（唯一默认值；_setup_toolbar 只建控件不再赋默认）"""
         # 固定模式下的流式布局工具栏（单个 QToolBar 内嵌 FlowLayout，自动换行）
         self._pinned_flow_toolbar = None  # QToolBar
         self._pinned_flow_widget = None   # QWidget (FlowLayout container)
         self._flow_layout = None          # FlowLayout instance
-        self._flow_height_timer = QTimer(self)
-        self._flow_height_timer.setSingleShot(True)
-        self._flow_height_timer.timeout.connect(self._update_flow_toolbar_height)
+        self._flow_height_update_pending = False
         self._updating_flow_height = False  # 防止 resizeEvent 重入
         self._core_toolbar_widgets = []    # 核心工具栏控件列表（用于 pin 时移到 flow）
         # 所有工具栏按钮 / 动作的引用，用于显示/隐藏
@@ -1126,6 +1126,7 @@ class ToolbarMixin:
         self._flow_layout.setContentsMargins(9, 2, 9, 2)
         self._pinned_flow_toolbar.addWidget(self._pinned_flow_widget)
         self._pinned_flow_widget.installEventFilter(self)
+        self.sidebar_splitter.splitterMoved.connect(self._update_flow_toolbar_height)
 
         pinned = is_double_row or self._pin_toolbar_row2
         if pinned:
