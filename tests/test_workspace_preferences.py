@@ -724,7 +724,13 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(tip.size(), tip.sizeHint())
         one_line_height = tip.height()
         anchor = label.mapToGlobal(QPoint(label.fontMetrics().horizontalAdvance('  '), label.height()))
-        self.assertEqual(tip.geometry().topLeft(), anchor + QPoint(0, 2))
+        bounds = label.screen().availableGeometry()
+        self.assertEqual(tip.geometry().top(), anchor.y() + 2)
+        if anchor.x() + tip.width() <= bounds.right() + 1:
+            self.assertEqual(tip.geometry().left(), anchor.x())
+        else:
+            self.assertEqual(tip.geometry().right(), bounds.right())
+        self.assertTrue(bounds.contains(tip.geometry()))
         self.assertEqual(tip.palette().color(QPalette.ColorRole.WindowText), QColor('white'))
         self.assertEqual(tip.palette().color(QPalette.ColorRole.Window), QColor('black'))
         label.set_window_name('Art')
