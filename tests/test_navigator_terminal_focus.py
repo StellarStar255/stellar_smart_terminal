@@ -153,6 +153,47 @@ def test_fold_state_shared_by_existing_and_new_windows(windows):
     assert second.nav_resize_handle.isVisible()
 
 
+def test_switch_button_bottom_stripe_tracks_its_own_window(windows):
+    from PyQt6.QtGui import QPalette
+
+    app, (host, peer) = windows
+    MainWindow._set_navigator_dock_mode('embed')
+    MainWindow._set_embed_enabled_all(True)
+    for window, color in ((host, '#ff9900'), (peer, '#80daff')):
+        if not window.explorer_panel_visible:
+            window._toggle_explorer_panel()
+        window.nav_panel.set_folded(True)
+        window._set_window_color(color)
+
+    def check(window):
+        button = window.nav_panel.window_menu_button
+        assert button.isVisible()
+        image = button.grab().toImage()
+        title_color = window.title_label.palette().color(QPalette.ColorRole.WindowText)
+        y = image.height() - round(2 * image.devicePixelRatio())
+        for x in (image.width() // 4, image.width() // 2, 3 * image.width() // 4):
+            assert image.pixelColor(x, y) == title_color
+        return title_color.name()
+
+    for theme in ('石墨灰', '浅色'):
+        host._apply_theme_to_all_windows(theme)
+        for window in (host, peer):
+            window._flush_window_appearance()
+        app.processEvents()
+        assert check(host) != check(peer)
+
+    host._apply_restored_window_state({'color': '#4eb959'}, apply_geometry=False)
+    peer.activateWindow()
+    app.processEvents()
+    assert check(host) == host._themed_window_color()
+    peer.nav_panel.window_menu_button.click()
+    try:
+        assert peer.nav_panel._folded_menu.isVisible()
+        assert check(peer) == peer._themed_window_color()
+    finally:
+        peer.nav_panel._folded_menu.close()
+
+
 @pytest.mark.parametrize('theme', ['午夜黑', '暗夜紫', '浅色'])
 def test_folded_header_switches_windows_without_expanding(windows, theme):
     app, (host, target) = windows

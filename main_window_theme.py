@@ -1204,7 +1204,11 @@ class ThemeMixin:
         若直接写死 13px 会把 _scale_gui_font_sizes 放大过的字号打回原形，
         导致「改过颜色的窗口」和「没改过的窗口」标题字号不一致。
         """
-        base_ss = f"color: {self._themed_window_color()}; font-size: 13px; font-weight: bold;"
+        color = self._themed_window_color()
+        self.nav_panel.window_menu_button.setStyleSheet(
+            f"QToolButton#navigatorSwitcher {{ border-bottom: 3px solid {color}; }}"
+        )
+        base_ss = f"color: {color}; font-size: 13px; font-weight: bold;"
         scale = self._current_gui_font_scale()
         scaled_ss = re.sub(
             r'font-size:\s*(\d+)px',
