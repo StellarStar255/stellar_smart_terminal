@@ -702,7 +702,7 @@ def press_nav_key(widget):
     QApplication.processEvents()
 
 
-def test_fold_button_shows_live_shortcut_in_label_and_tooltip(windows):
+def test_fold_button_shows_live_shortcut_only_in_tooltip(windows):
     from i18n import t
 
     app, (w, _) = windows
@@ -711,7 +711,7 @@ def test_fold_button_shows_live_shortcut_in_label_and_tooltip(windows):
         w._toggle_explorer_panel()
     MainWindow._set_embed_enabled_all(True)
     panel = w.nav_panel
-    # Exercise the full shortcut label with room for platform-specific glyph widths.
+    # Even with room to spare, only the action name belongs on the button.
     panel.setFixedWidth(800)
     action = w.shortcut_actions['toggle_navigator']
     if sys.platform != 'darwin':
@@ -724,10 +724,8 @@ def test_fold_button_shows_live_shortcut_in_label_and_tooltip(windows):
             panel.fold_button.setChecked(folded)
             app.processEvents()
             label = t('window.show_window_list' if folded else 'window.hide_window_list')
-            short_label = t('window.show_list_short' if folded else 'window.hide_list_short')
             button = panel.fold_button
-            suffix = f'  {shortcut}' if shortcut else ''
-            assert button.text() in (label + suffix, short_label + suffix)
+            assert button.text() == label
             assert button.toolButtonStyle() != Qt.ToolButtonStyle.ToolButtonIconOnly
             assert button.toolTip() == (f'{label} ({shortcut})' if shortcut else label)
             assert button.accessibleName() == label

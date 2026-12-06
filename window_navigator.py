@@ -1680,17 +1680,13 @@ class WindowNavigatorPanel(QWidget):
         full = (t(f"window.{verb}_window_list"), t("window.switch_window"))
         short = (t(f"window.{verb}_list_short"), t("window.switch_short"))
         shortcut = self._fold_shortcut_hint
-        # QToolButton treats '&' as a mnemonic in its text.
-        suffix = "  " + shortcut.replace("&", "&&") if shortcut else ""
-        full_fold = full[0] + suffix
-        short_fold = short[0] + suffix
+        short_fold_full_switch = (short[0], full[1])
         style = Qt.ToolButtonStyle
         self._header_variants = (
-            ((full_fold, full[1]), style.ToolButtonTextBesideIcon),
-            ((short_fold, full[1]), style.ToolButtonTextBesideIcon),
-            ((short_fold, short[1]), style.ToolButtonTextBesideIcon),
-            ((short_fold, full[1]), style.ToolButtonTextOnly),
-            ((short_fold, short[1]), style.ToolButtonTextOnly),
+            (full, style.ToolButtonTextBesideIcon),
+            (short_fold_full_switch, style.ToolButtonTextBesideIcon),
+            (short, style.ToolButtonTextBesideIcon),
+            (short_fold_full_switch, style.ToolButtonTextOnly),
             (short, style.ToolButtonTextOnly), (short, style.ToolButtonIconOnly),
         )
         icons = ("caret_right" if folded else "caret_down", "windows")
