@@ -585,6 +585,8 @@ TRANSLATIONS = {
     "window.show_window_list": "ウィンドウ一覧を表示",
     "window.hide_window_list": "ウィンドウ一覧を隠す",
     "window.switch_on_hover": "マウスを重ねて切り替えメニューを開く",
+    "window.switch_font_size": "ウィンドウ名の文字サイズ",
+    "window.switch_font_auto": "画面の文字サイズに合わせる",
     "window.switch_window": "ウィンドウを切り替え…",
     "window.show_list_short": "一覧を表示",
     "window.hide_list_short": "一覧を隠す",

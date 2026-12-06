@@ -598,6 +598,8 @@ TRANSLATIONS = {
     "window.show_window_list": {"zh": "展开窗口列表", "en": "Show window list", "fr": "Afficher la liste des fenêtres"},
     "window.hide_window_list": {"zh": "收起窗口列表", "en": "Hide window list", "fr": "Masquer la liste des fenêtres"},
     "window.switch_on_hover": {"zh": "悬停打开切换菜单", "en": "Open switch menu on hover", "fr": "Ouvrir le menu de bascule au survol"},
+    "window.switch_font_size": {"zh": "窗口名字号", "en": "Window name size", "fr": "Taille des noms de fenêtre"},
+    "window.switch_font_auto": {"zh": "跟随界面", "en": "Use interface size", "fr": "Suivre la taille de l’interface"},
     "window.switch_window": {"zh": "切换窗口…", "en": "Switch window…", "fr": "Changer de fenêtre…"},
     "window.show_list_short": {"zh": "展开列表", "en": "Show list", "fr": "Afficher"},
     "window.hide_list_short": {"zh": "收起列表", "en": "Hide list", "fr": "Masquer"},

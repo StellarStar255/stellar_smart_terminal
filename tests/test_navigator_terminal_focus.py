@@ -532,6 +532,70 @@ def test_switcher_preference_write_failure_preserves_all_windows(windows, tmp_pa
     menu.close()
 
 
+def test_switcher_window_font_changes_live_and_persists(windows, tmp_path, monkeypatch):
+    import app_config
+    from PyQt6.QtWidgets import QMessageBox
+
+    app, (host, peer) = windows
+    monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))
+    MainWindow._set_navigator_dock_mode('embed')
+    MainWindow._set_embed_enabled_all(True)
+    if not host.explorer_panel_visible:
+        host._toggle_explorer_panel()
+    host.raise_()
+    host.activateWindow()
+    QApplication.setActiveWindow(host)
+    QTest.qWait(350)
+    nav = host.nav_panel
+    nav.set_folded(True)
+    nav._force_refresh()
+    original_cursor = QCursor.pos()
+    try:
+        button = nav.window_menu_button
+        place_cursor(button.mapToGlobal(button.rect().center()))
+        nav._show_folded_windows(from_hover=True)
+        menu = nav._folded_menu
+        sizes = menu.font_menu
+        choices = {a.data(): a for a in sizes.actions()}
+        row = menu.actions()[0]
+        base_height = menu.actionGeometry(row).height()
+        footer_height = menu.actionGeometry(menu.hover_action).height()
+        list_font = nav.window_list.font()
+        assert choices[0].isChecked()
+        menu.setActiveAction(sizes.menuAction())
+        QTest.keyClick(menu, Qt.Key.Key_Right)
+        assert sizes.isVisible()
+        point = sizes.actionGeometry(choices[24]).center()
+        place_cursor(sizes.mapToGlobal(point))
+        QTest.mouseMove(sizes, point)
+        QTest.qWait(60)
+        assert nav._folded_menu is menu and sizes.isVisible()
+        QTest.mouseClick(sizes, Qt.MouseButton.LeftButton, pos=point)
+        app.processEvents()
+        assert menu.isVisible() and choices[24].isChecked()
+        assert row.font().pointSize() == peer.nav_panel._switch_font_size == 24
+        assert menu.actionGeometry(row).height() > base_height
+        assert menu.actionGeometry(menu.hover_action).height() == footer_height
+        assert nav.window_list.font() == list_font
+        assert app_config.read_config()['navigator_switch_font_size'] == 24
+        fresh = WindowNavigatorPanel(embedded=True)
+        try:
+            assert fresh._switch_font_size == 24
+        finally:
+            fresh.deleteLater()
+        with patch.object(app_config, 'update_config', return_value=False), patch.object(QMessageBox, 'warning'):
+            choices[10].trigger()
+        assert choices[24].isChecked() and peer.nav_panel._switch_font_size == 24
+        sizes.setActiveAction(choices[0])
+        QTest.keyClick(sizes, Qt.Key.Key_Return)
+        assert choices[0].isChecked() and menu.actionGeometry(row).height() == base_height
+        assert peer.nav_panel._switch_font_size == app_config.read_config()['navigator_switch_font_size'] == 0
+    finally:
+        if nav._folded_menu is not None:
+            nav._folded_menu.close()
+        QCursor.setPos(original_cursor)
+
+
 def test_open_switcher_tracks_screen_changes_and_window_closure(windows, monkeypatch):
     app, (host, peer) = windows
     nav = host.nav_panel
@@ -558,7 +622,8 @@ def test_open_switcher_tracks_screen_changes_and_window_closure(windows, monkeyp
     def inspect(menu):
         app.processEvents()
         def listed():
-            assert menu.actions()[-1] is menu.hover_action and menu.actions()[-2].isSeparator()
+            assert menu.actions()[-3].isSeparator()
+            assert menu.actions()[-2:] == [menu.font_menu.menuAction(), menu.hover_action]
             return [a.data() for a in menu.actions() if a.data() is not None]
         try:
             assert id(extra) in listed() and id(peer) not in listed()

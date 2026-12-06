@@ -585,6 +585,8 @@ TRANSLATIONS = {
     "window.show_window_list": "Mostrar lista de ventanas",
     "window.hide_window_list": "Ocultar lista de ventanas",
     "window.switch_on_hover": "Abrir el menú de ventanas al pasar el cursor",
+    "window.switch_font_size": "Tamaño del nombre de ventana",
+    "window.switch_font_auto": "Usar el tamaño de la interfaz",
     "window.switch_window": "Cambiar de ventana…",
     "window.show_list_short": "Mostrar",
     "window.hide_list_short": "Ocultar",

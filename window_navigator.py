@@ -519,13 +519,34 @@ class _WindowSwitchButton(QToolButton):
             option.state &= ~QStyle.StateFlag.State_MouseOver
 
 
+class _WindowNameSizeMenu(QMenu):
+    """Keep the window rows visible as the user tries different sizes."""
+
+    def mouseReleaseEvent(self, event):
+        action = self.actionAt(event.position().toPoint())
+        if event.button() == Qt.MouseButton.LeftButton and action is not None:
+            action.trigger()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self.activeAction():
+            self.activeAction().trigger()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class _WindowSwitchMenu(QMenu):
     """Keep native menu interaction while drawing the navigator's live row colors and dots."""
 
     _LABEL_INSET = 18  # Leave a shared checkmark column before the text.
+    FONT_SIZES = (10, 11, 12, 13, 14, 16, 18, 20, 24)
 
     def __init__(self, panel):
         super().__init__(panel)
+        self.setObjectName("windowSwitchMenu")
         self.listing = panel.window_list
         self._window_actions = QActionGroup(self)
         self._pressed_window = None
@@ -533,10 +554,13 @@ class _WindowSwitchMenu(QMenu):
         self._press_pos = QPoint()
         self._drag_pos = None
         self.setStyleSheet(menu_qss(panel._theme) + f"""
-            QMenu::item, QMenu::item:selected {{ color: transparent; }}
             QMenu::item:selected {{ background-color: {panel._theme["bg_hover"]}; }}
-            QMenu::item:exclusive {{ padding-left: {self._LABEL_INSET}px; }}
-            QMenu::indicator {{ width: 0px; height: 0px; image: none; border: none; background: transparent; }}
+            QMenu#windowSwitchMenu::item:exclusive {{
+                padding-left: {self._LABEL_INSET}px;
+                color: transparent;
+            }}
+            QMenu#windowSwitchMenu::indicator {{ width: 0px; height: 0px; image: none; border: none; background: transparent; }}
+            QMenu#windowSwitchMenu::item:!exclusive:!non-exclusive,
             QMenu::item:non-exclusive {{
                 padding: 2px 10px 2px {self._LABEL_INSET}px;
                 color: {panel._theme["text_dim"]};
@@ -551,6 +575,16 @@ class _WindowSwitchMenu(QMenu):
         self.aboutToHide.connect(self._pulse_timer.stop)
         self.listing.model().dataChanged.connect(self._refresh_rows)
         self.addSeparator()
+        self.font_menu = _WindowNameSizeMenu(t("window.switch_font_size"), self)
+        self.addMenu(self.font_menu)
+        self.font_menu.setStyleSheet(menu_qss(panel._theme))
+        self.font_choices = QActionGroup(self.font_menu)
+        for size in (0, *self.FONT_SIZES):
+            choice = self.font_menu.addAction(f"{size} pt" if size else t("window.switch_font_auto"))
+            choice.setData(size)
+            choice.setCheckable(True)
+            self.font_choices.addAction(choice)
+        self.font_choices.triggered.connect(lambda action: panel._set_switch_font_size(action.data()))
         self.hover_action = self.addAction(t("window.switch_on_hover"))
         font = QFont(self.font())
         if font.pixelSize() > 0:
@@ -558,11 +592,12 @@ class _WindowSwitchMenu(QMenu):
         else:
             font.setPointSizeF(font.pointSizeF() * 0.82)
         self.hover_action.setFont(font)
+        self.font_menu.menuAction().setFont(font)
         self.hover_action.setCheckable(True)
         self.hover_action.setChecked(panel._switch_on_hover)
         self.hover_action.triggered.connect(panel._set_switch_on_hover)
         panel.window_list_rebuilt.connect(self._sync_actions)
-        self._sync_actions()
+        self.apply_window_font()
 
         # Native menus can grab the pointer without forwarding moves beyond the
         # application. Poll only while a pointer-opened menu is actually visible.
@@ -575,10 +610,21 @@ class _WindowSwitchMenu(QMenu):
     def _check_cursor(self):
         self._close_if_outside(QCursor.pos())
 
+    def apply_window_font(self):
+        size = self.parent()._switch_font_size
+        self._window_font = QFont()
+        if size:
+            self._window_font.setPointSize(size)
+        for action in self.font_choices.actions():
+            action.setChecked(action.data() == size)
+        self._sync_actions()
+
     def _close_if_outside(self, pos):
         if self._pressed_window is not None:
             return False
         button = self.parent().window_menu_button
+        if self.font_menu.isVisible() and self.font_menu.frameGeometry().contains(pos):
+            return False
         if self.rect().contains(self.mapFromGlobal(pos)) or button.rect().contains(button.mapFromGlobal(pos)):
             return False
         self.close()
@@ -699,6 +745,7 @@ class _WindowSwitchMenu(QMenu):
                 action.setCheckable(True)
                 self._window_actions.addAction(action)
             action.setChecked(wid == self.listing.viewed_window_id)
+            action.setFont(self._window_font)
             action.setText(item.text().replace('&', '&&'))
             ordered.append(action)
 
@@ -762,6 +809,7 @@ class _WindowSwitchMenu(QMenu):
                 painter.fillRect(rect, self.parent()._get_faded_bg_color(item.foreground().color().name()))
                 self._draw_check(painter, rect, item.foreground().color())
             label = rect.adjusted(self._LABEL_INSET, 0, -24, 0)
+            painter.setFont(action.font().resolve(self.font()))
             title = painter.fontMetrics().elidedText(item.text(), Qt.TextElideMode.ElideRight, label.width())
             painter.drawText(label, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
             if output or item.data(NAV_ATTENTION_ROLE):
@@ -1620,10 +1668,24 @@ class WindowNavigatorPanel(QWidget):
         layout.addWidget(self.drag_hint_label)
         if self._embedded:
             config = app_config.read_config()
+            size = config.get('navigator_switch_font_size')
+            self._switch_font_size = size if type(size) is int and size in _WindowSwitchMenu.FONT_SIZES else 0
             self._switch_on_hover = config.get('navigator_switch_on_hover', True) is True
             folded = bool(config.get('navigator_folded', False))
             self.set_folded(folded)
             self.fold_button.toggled.connect(self._toggle_fold)
+
+    def _set_switch_font_size(self, size):
+        if not app_config.update_config({'navigator_switch_font_size': size},
+                                        description='navigator switch menu font size'):
+            if self._folded_menu is not None:
+                self._folded_menu.apply_window_font()
+            QMessageBox.warning(self, t('msg.save_failed'), t('status.config_save_failed'))
+            return
+        for nav in {self, *main_window.MainWindow._iter_navigators()}:
+            nav._switch_font_size = size
+            if nav._folded_menu is not None:
+                nav._folded_menu.apply_window_font()
 
     def _set_switch_on_hover(self, enabled):
         if not app_config.update_config({'navigator_switch_on_hover': enabled},
