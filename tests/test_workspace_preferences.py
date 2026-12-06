@@ -142,6 +142,37 @@ class TestWorkspacePreferences(unittest.TestCase):
         for window in self.windows:
             verify_column(window, False)
 
+    def test_full_height_checkbox_and_view_menu_share_preference(self):
+        from i18n import t
+
+        first, second = self.windows
+        MainWindow._set_navigator_dock_mode('embed')
+        MainWindow._set_embed_enabled_all(True)
+        first._toggle_explorer_panel()
+        box = first.nav_panel.full_height_checkbox
+        action = next(a for a in second._view_menu.actions() if a.text() == t('sidebar.full_height'))
+        self.assertTrue(box.isVisible() and box.isChecked() and action.isChecked())
+        box.click()
+        self.assertFalse(second.nav_panel.full_height_checkbox.isChecked())
+        self.assertFalse(action.isChecked())
+        self.assertFalse(app_config.read_config()['full_height_sidebar'])
+        action.trigger()
+        self.assertTrue(box.isChecked())
+
+        first._show_floating_navigator()
+        try:
+            floating = MainWindow._global_window_navigator.full_height_checkbox
+            self.assertTrue(floating.isChecked())
+            floating.click()
+            self.assertFalse(box.isChecked() or action.isChecked())
+            with patch.object(app_config, 'update_config', return_value=False):
+                floating.click()
+                self.assertFalse(floating.isChecked() or action.isChecked())
+            action.trigger()
+            self.assertTrue(floating.isChecked() and box.isChecked())
+        finally:
+            MainWindow._set_navigator_dock_mode('embed')
+
     def test_full_height_sidebar_large_font_keeps_all_toolbar_rows_reachable(self):
         w = self.windows[0]
         w._set_full_height_sidebar(True)

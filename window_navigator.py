@@ -16,7 +16,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QIcon, QPainter, QPen, QPolygonF, QRegion
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QApplication, QCheckBox, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
     QStyleOptionViewItem, QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget, QWIDGETSIZE_MAX,
 )
@@ -1722,7 +1722,7 @@ class WindowNavigatorPanel(QWidget):
         self.window_list.customContextMenuRequested.connect(self._show_window_context_menu)
         layout.addWidget(self.window_list)
 
-        self._options_row = QHBoxLayout()
+        self._options_row = QGridLayout()
         outer_right = self.layout().contentsMargins().right()
         self._options_row.setContentsMargins(0, 0, SIDEBAR_ACTION_RIGHT_MARGIN - outer_right, 0)
         self._options_row.setSpacing(SIDEBAR_ACTION_SPACING)
@@ -1731,8 +1731,14 @@ class WindowNavigatorPanel(QWidget):
         self.embed_checkbox.stateChanged.connect(self._on_embed_checkbox_changed)
         self.embed_checkbox.setMinimumWidth(1)
         self.embed_checkbox.setIconSize(QSize(14, 14))
-        self._options_row.addWidget(self.embed_checkbox)
-        self._options_row.addStretch()
+        self._options_row.addWidget(self.embed_checkbox, 0, 0)
+        self.full_height_checkbox = QCheckBox(t("sidebar.full_height"))
+        self.full_height_checkbox.setMinimumWidth(1)
+        self.full_height_checkbox.setChecked(app_config.read_config().get('full_height_sidebar', True) is True)
+        self.full_height_checkbox.clicked.connect(self._change_sidebar_height)
+        self._options_row.addWidget(self.full_height_checkbox, 0, 1, Qt.AlignmentFlag.AlignLeft)
+        self._stacked_options = False
+        self._options_row.setColumnStretch(1, 1)
 
         # 列表字体大小：固定值（此前的可调下拉已移除）。仍读取历史持久化值，
         # 让老用户外观不突变；_apply_list_font_size() 据此渲染。
@@ -1750,7 +1756,7 @@ class WindowNavigatorPanel(QWidget):
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
         self.settings_btn.setFixedSize(28, 24)
         self.settings_btn.clicked.connect(self._show_settings_menu)
-        self._options_row.addWidget(self.settings_btn)
+        self._options_row.addWidget(self.settings_btn, 0, 2)
 
         layout.addLayout(self._options_row)
 
@@ -1965,9 +1971,16 @@ class WindowNavigatorPanel(QWidget):
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
         self.drag_hint_label.setText(t("window.drag_hint"))
-        self._measure_embed_label()
+        self._measure_option_labels()
 
-    def _measure_embed_label(self):
+    def _measure_option_labels(self):
+        height_box = self.full_height_checkbox
+        full_height = t("sidebar.full_height")
+        height_box.setText(full_height)
+        height_box.setAccessibleName(full_height)
+        height_box.setToolTip(full_height)
+        height_box.ensurePolished()
+        self._height_label_width = height_box.sizeHint().width()
         box = self.embed_checkbox
         full = t("window.embed_checkbox")
         box.setAccessibleName(full)
@@ -1978,15 +1991,29 @@ class WindowNavigatorPanel(QWidget):
         for label in (full, t("window.short_embed")):
             box.setText(label)
             self._embed_labels.append((label, box.sizeHint().width()))
-        self._fit_embed_label()
+        self._fit_option_labels()
 
-    def _fit_embed_label(self):
+    def _fit_option_labels(self):
         if not hasattr(self, '_embed_labels'):
             return
         margins = self.layout().contentsMargins()
-        available = (self.width() - margins.left() - margins.right()
-                     - self._options_row.contentsMargins().right()
-                     - self.settings_btn.width() - 2 * self._options_row.spacing())
+        row_width = self.width() - margins.left() - margins.right() - self._options_row.contentsMargins().right()
+        available = row_width - self.settings_btn.width() - 2 * self._options_row.spacing()
+        stacked = available < self._embed_labels[0][1] + self._height_label_width
+        height_box = self.full_height_checkbox
+        if stacked != self._stacked_options:
+            self._options_row.removeWidget(height_box)
+            if stacked:
+                self._options_row.addWidget(height_box, 1, 0, 1, 3, Qt.AlignmentFlag.AlignLeft)
+            else:
+                self._options_row.addWidget(height_box, 0, 1, Qt.AlignmentFlag.AlignLeft)
+            self._stacked_options = stacked
+        full = height_box.accessibleName()
+        if row_width < self._height_label_width:
+            metrics = height_box.fontMetrics()
+            label_width = row_width - self._height_label_width + metrics.horizontalAdvance(full)
+            full = metrics.elidedText(full, Qt.TextElideMode.ElideRight, max(0, label_width))
+        height_box.setText(full)
         label = next((label for label, width in self._embed_labels if width <= available), "")
         box = self.embed_checkbox
         if box.text() != label:
@@ -1996,7 +2023,7 @@ class WindowNavigatorPanel(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._fit_header_actions()
-        self._fit_embed_label()
+        self._fit_option_labels()
         if self._resize_border:
             self._resize_border.fit_panel()
         if self._edge_tab:
@@ -2238,6 +2265,14 @@ class WindowNavigatorPanel(QWidget):
         """勾选/取消「嵌入到侧栏」：在内嵌与浮动之间切换停靠方式（全局，自动记住）。"""
         checked = (state == Qt.CheckState.Checked.value)
         main_window.MainWindow._set_navigator_dock_mode('embed' if checked else 'float')
+
+    def _change_sidebar_height(self, enabled):
+        owner = self._pinned_window() or next(iter(self._visible_main_windows(QApplication.instance())), None)
+        if owner is not None:
+            owner._set_full_height_sidebar(enabled)
+            self.full_height_checkbox.setChecked(owner._full_height_sidebar)
+        else:
+            self.full_height_checkbox.setChecked(app_config.read_config().get('full_height_sidebar', True) is True)
 
     def _set_sort_mode(self, mode: str):
         """设置排序方式（时间/名称/手动），更新拖拽提示并刷新列表。"""
@@ -2624,11 +2659,12 @@ class WindowNavigatorPanel(QWidget):
             }}
         """
         self.embed_checkbox.setStyleSheet(nav_checkbox_style)
+        self.full_height_checkbox.setStyleSheet(nav_checkbox_style)
 
         # 齿轮图标颜色：深色主题用固定浅灰，浅色主题跟随次要文字色
         icon_color = th['text_dim'] if th.get('is_light_theme') else '#c8c8d8'
         self._embed_icon = _make_git_tool_icon("sidebar", icon_color, 14)
-        self._measure_embed_label()
+        self._measure_option_labels()
         self.settings_btn.setIcon(_make_git_tool_icon('gear', icon_color, 16))
         self.settings_btn.setStyleSheet(f"""
             QPushButton {{

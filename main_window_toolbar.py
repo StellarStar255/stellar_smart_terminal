@@ -6,7 +6,7 @@ _current_embed_enabled 的引用经 host_class(self)。（部分 Qt 控件名只
 QSS 字符串里、非符号，不 import；_make_git_tool_icon 在方法内局部导入。）
 """
 from PyQt6.QtCore import QEvent, QSize, QTimer, Qt
-from PyQt6.QtGui import QCursor, QKeySequence, QShortcut
+from PyQt6.QtGui import QAction, QCursor, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
     QStyleFactory, QToolBar, QToolButton, QWidget, QWidgetAction,
@@ -245,11 +245,14 @@ class ToolbarMixin:
         QTimer.singleShot(0, self._update_flow_toolbar_height)
 
     def _add_full_height_sidebar_action(self, menu):
-        action = menu.addAction(t("sidebar.full_height"))
-        action.setCheckable(True)
+        action = getattr(self, '_full_height_sidebar_action', None)
+        if action is None:
+            action = self._full_height_sidebar_action = QAction(self)
+            action.setCheckable(True)
+            action.triggered.connect(self._set_full_height_sidebar)
+        action.setText(t("sidebar.full_height"))
         action.setChecked(self._full_height_sidebar)
-        menu.aboutToShow.connect(lambda: action.setChecked(self._full_height_sidebar))
-        action.triggered.connect(self._set_full_height_sidebar)
+        menu.addAction(action)
 
     def _add_toolbar_switcher_action(self, menu):
         action = menu.addAction(t("window.toolbar_switcher"))
@@ -269,12 +272,18 @@ class ToolbarMixin:
 
     def _set_full_height_sidebar(self, enabled):
         if not app_config.update_config({'full_height_sidebar': enabled}, description='full-height sidebar'):
+            self._full_height_sidebar_action.setChecked(self._full_height_sidebar)
             self.statusbar.showMessage(t('status.config_save_failed'), 5000)
             return
         for window in QApplication.topLevelWidgets():
             if isinstance(window, host_class(self)) and window._full_height_sidebar != enabled:
                 window._full_height_sidebar = enabled
                 window._place_toolbar_host()
+                window._full_height_sidebar_action.setChecked(enabled)
+                window.nav_panel.full_height_checkbox.setChecked(enabled)
+        nav = host_class(self)._global_window_navigator
+        if nav is not None:
+            nav.full_height_checkbox.setChecked(enabled)
 
     def _setup_toolbar(self):
         """设置工具栏"""

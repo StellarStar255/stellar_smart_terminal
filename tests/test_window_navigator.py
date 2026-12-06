@@ -109,7 +109,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.assertLess(panel.fold_button.geometry().right(), panel.window_menu_button.x())
                     self.assertLess(panel.window_menu_button.geometry().right(), panel.group_move_grip.x())
 
-    def test_navigator_options_stay_on_one_row_across_sidebar_sizes(self):
+    def test_navigator_options_fit_across_sidebar_sizes(self):
         from PyQt6.QtWidgets import QCheckBox
         from i18n import get_language, set_language, SUPPORTED_LANGUAGES, t
         from window_navigator import WindowNavigatorPanel
@@ -119,8 +119,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         self.addCleanup(panel.deleteLater)
         panel.drag_hint_label.show()
         panel.show()
-        self.assertEqual(panel.findChildren(QCheckBox), [panel.embed_checkbox])
-        controls = (panel.embed_checkbox, panel.settings_btn)
+        height = panel.full_height_checkbox
+        self.assertCountEqual(panel.findChildren(QCheckBox), [panel.embed_checkbox, height])
+        controls = (panel.embed_checkbox, height, panel.settings_btn)
         for language in SUPPORTED_LANGUAGES:
             set_language(language)
             panel.apply_language()
@@ -134,10 +135,15 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                             self.assertEqual(box.visibleRegion().boundingRect(), box.rect())
                             self.assertGreater(box.y(), panel.window_list.geometry().bottom())
                             self.assertLess(box.geometry().bottom(), panel.drag_hint_label.y())
-                            self.assertLessEqual(abs(box.geometry().center().y()
-                                                     - controls[0].geometry().center().y()), 1)
-                        for left, right in zip(controls, controls[1:]):
-                            self.assertLess(left.geometry().right(), right.x())
+                        self.assertLess(panel.embed_checkbox.geometry().right(), panel.settings_btn.x())
+                        if panel._stacked_options:
+                            self.assertGreater(height.y(), panel.embed_checkbox.geometry().bottom())
+                            self.assertEqual(height.x(), panel.embed_checkbox.x())
+                        else:
+                            self.assertLess(panel.embed_checkbox.geometry().right(), height.x())
+                            self.assertLess(height.geometry().right(), panel.settings_btn.x())
+                        self.assertEqual(height.accessibleName(), t("sidebar.full_height"))
+                        self.assertGreaterEqual(height.width(), height.sizeHint().width())
                         box = panel.embed_checkbox
                         self.assertGreaterEqual(box.width(), box.sizeHint().width())
                         self.assertTrue(box.text() or not box.icon().isNull())
