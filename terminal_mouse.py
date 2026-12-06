@@ -75,6 +75,33 @@ class _TerminalContextMenu(QMenu):
             self.setActiveAction(action)
 
 
+class _FrequentCommandMenu(QMenu):
+    hovered_row = None
+
+    def show_remove_at(self, point):
+        action = self.actionAt(point)
+        row = action.defaultWidget() if isinstance(action, QWidgetAction) else None
+        if row is self.hovered_row:
+            return
+        self.clear_hover()
+        self.hovered_row = row
+        if row is not None:
+            row.remove_button.show()
+
+    def clear_hover(self):
+        if self.hovered_row is not None:
+            self.hovered_row.remove_button.hide()
+            self.hovered_row = None
+
+    def mouseMoveEvent(self, event):
+        self.show_remove_at(event.position().toPoint())
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self.clear_hover()
+        super().leaveEvent(event)
+
+
 class _FrequentCommandRow(QWidget):
     """A normal menu action with an independent remove button at the trailing edge."""
 
@@ -105,8 +132,18 @@ class _FrequentCommandRow(QWidget):
             QToolButton { color: #c5c5d3; background: transparent; border: none; border-radius: 3px; }
             QToolButton:hover, QToolButton:pressed { color: white; background: #555570; }
         """)
+        policy = remove.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        remove.setSizePolicy(policy)
+        self.remove_button = remove
+        remove.hide()
         remove.clicked.connect(forget)
         layout.addWidget(remove)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        menu = self.parentWidget()
+        menu.show_remove_at(self.mapTo(menu, event.position().toPoint()))
 
     def mouseReleaseEvent(self, event):
         menu = self.parentWidget()
@@ -362,7 +399,8 @@ class TerminalMenuMixin:
                 window._manage_presets if empty else self.manage_presets_requested, "ctx.manage_presets")
         show_recent = getattr(window, "_show_recent_local_commands", False)
         if show_recent:
-            recent = menu.addMenu(t("ctx.recent_commands"))
+            recent = _FrequentCommandMenu(t("ctx.recent_commands"), menu)
+            menu.addMenu(recent)
             recent.setToolTipsVisible(True)
             recent.aboutToShow.connect(lambda: self._populate_recent_commands(recent))
         local_menu = self._add_quick_command_menu(menu, popup_pos, "ctx.local_quick_commands",
@@ -410,6 +448,7 @@ class TerminalMenuMixin:
         return owner, self, owner._quick_command_target_guard(self) if owner is not None else None
 
     def _populate_recent_commands(self, menu):
+        menu.clear_hover()
         # Refreshing from a × click must let its button finish processing the release.
         for action in menu.actions():
             menu.removeAction(action)
@@ -426,6 +465,8 @@ class TerminalMenuMixin:
                     if forget_local_command(cwd, name, commands):
                         self._populate_recent_commands(menu)
                         menu.adjustSize()
+                        # The next command may now sit under a stationary pointer.
+                        menu.show_remove_at(menu.mapFromGlobal(QCursor.pos()))
                     else:
                         owner.statusbar.showMessage(t("status.config_save_failed"), 5000)
 

@@ -13,6 +13,7 @@ from PyQt6.QtCore import QEvent, QPoint, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu, QToolButton
 from main_window import MainWindow
+from terminal_mouse import _FrequentCommandMenu
 from recent_commands import forget_local_command, recent_local_presets, remember_local_command
 
 
@@ -84,7 +85,7 @@ class RecentLocalCommandTests(unittest.TestCase):
             window._window_cwd = directory
             window._show_recent_local_commands = True
             presets = [{'name': name, 'commands': ['echo ' + name]}
-                       for name in ('A & B', 'Blue', 'Cedar')]
+                       for name in ('A & B', 'Blue', 'Cedar', 'Dune')]
             window.local_presets = presets.copy()
             for p in presets:
                 remember_local_command(directory, p['name'], p['commands'])
@@ -98,13 +99,27 @@ class RecentLocalCommandTests(unittest.TestCase):
                 self.assertTrue(QTest.qWaitForWindowExposed(menu))
 
                 def click(widget):
-                    QTest.mouseClick(menu.windowHandle(), Qt.MouseButton.LeftButton,
-                                     pos=widget.mapTo(menu, widget.rect().center()))
+                    row = widget.parentWidget() if isinstance(widget, QToolButton) else widget
+                    QTest.mouseMove(menu.windowHandle(), row.mapTo(menu, row.rect().center()))
+                    app.processEvents()
+                    point = widget.mapTo(menu, widget.rect().center())
+                    QTest.mouseMove(menu.windowHandle(), point)
+                    QTest.mouseClick(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=point)
                     app.processEvents()
 
                 try:
                     row = menu.actions()[1].defaultWidget()
                     button = row.findChild(QToolButton)
+                    rows = [action.defaultWidget() for action in menu.actions()]
+                    bounds = [widget.geometry() for widget in rows]
+                    for index in (0, 2, 1, 0, 1, 2):
+                        hovered = rows[index]
+                        QTest.mouseMove(menu.windowHandle(), hovered.mapTo(menu, hovered.rect().center()))
+                        self.assertEqual([widget for widget in rows if widget.remove_button.isVisible()], [hovered])
+                        self.assertEqual([widget.geometry() for widget in rows], bounds)
+                    QTest.mouseMove(menu.windowHandle(), QPoint(1, 1))
+                    self.assertFalse(any(widget.remove_button.isVisible() for widget in rows))
+                    QTest.mouseMove(menu.windowHandle(), row.mapTo(menu, row.rect().center()))
                     cross = button.mapTo(menu, button.rect().center())
                     label = row.mapTo(menu, row.rect().center())
                     for press, release in ((cross, label), (label, cross)):
@@ -116,20 +131,29 @@ class RecentLocalCommandTests(unittest.TestCase):
                         execute.assert_not_called()
                     with patch('terminal_mouse.forget_local_command', return_value=False):
                         click(button)
-                        self.assertEqual(len(menu.actions()), 3)
+                        self.assertEqual(len(menu.actions()), 4)
                         execute.assert_not_called()
-                    for name in ('Blue', 'A & B'):
-                        row = next(a.defaultWidget() for a in menu.actions()
-                                   if a.text().replace('&&', '&') == name)
-                        click(row.findChild(QToolButton))
-                        execute.assert_not_called()
-                        self.assertTrue(menu.isVisible())
-                        self.assertNotIn(name, [a.text().replace('&&', '&') for a in menu.actions()])
-                    self.assertEqual(recent_local_presets(directory, presets), presets[2:])
+                    # After a removal, the next row moves under the stationary pointer.
+                    with patch('terminal_mouse.QCursor.pos', return_value=menu.mapToGlobal(cross)):
+                        click(button)
+                        for expected in presets[2:]:
+                            replacement = menu.actions()[1].defaultWidget()
+                            self.assertEqual(replacement.action.text(), expected['name'])
+                            self.assertTrue(replacement.remove_button.isVisible())
+                            if expected is presets[-1]:
+                                first = menu.actions()[0].defaultWidget()
+                                QTest.mouseMove(menu.windowHandle(), first.mapTo(menu, first.rect().center()))
+                                self.assertFalse(replacement.remove_button.isVisible())
+                                QTest.mouseMove(menu.windowHandle(), cross)
+                            QTest.mouseClick(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=cross)
+                            app.processEvents()
+                            execute.assert_not_called()
+                            self.assertTrue(menu.isVisible())
+                    self.assertEqual(recent_local_presets(directory, presets), presets[:1])
                     self.assertEqual(window.local_presets, presets)
                     click(menu.actions()[0].defaultWidget())
                     execute.assert_called_once()
-                    self.assertEqual(execute.call_args.args, (presets[2]['commands'],))
+                    self.assertEqual(execute.call_args.args, (presets[0]['commands'],))
                     self.assertFalse(parent.isVisible())
                 finally:
                     parent.close()
@@ -145,6 +169,7 @@ class RecentLocalCommandTests(unittest.TestCase):
             finally:
                 window._force_closing = True
                 window.close()
+                window.deleteLater()
                 app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 app.processEvents()
 
@@ -154,7 +179,7 @@ class RecentLocalCommandTests(unittest.TestCase):
             window = MainWindow()
             try:
                 terminal = window.terminal
-                menu = QMenu(terminal)
+                menu = _FrequentCommandMenu(terminal)
                 a, b = [{'name': name, 'commands': ['echo first', 'echo ' + name]} for name in ('A', 'B')]
                 window.local_presets = [a, b]
                 window.presets = [a]
