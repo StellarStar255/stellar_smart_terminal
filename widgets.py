@@ -10,20 +10,21 @@ import time
 from PyQt6.QtWidgets import (
     QAbstractButton, QApplication, QCheckBox, QComboBox, QCompleter, QLabel, QLineEdit, QProxyStyle,
     QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox,
-    QStylePainter, QTabBar, QTabWidget, QToolTip, QWidget
+    QStylePainter, QTabBar, QTabWidget, QTextEdit, QWidget
 )
 from PyQt6.QtCore import Qt, QTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, pyqtSignal
-from PyQt6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPalette, QPen, QRegion
+from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QRegion
 
 from utils import parse_search_tokens, name_matches_tokens
 
 
 class WindowNameLabel(QLabel):
-    """Reserve twice the original toolbar title's width for the window name."""
+    """Show the window name in a fixed slot with its full text just below."""
 
     def __init__(self, reference_text):
         super().__init__()
         self._reference_text = reference_text
+        self._name_tip = None
         self.setTextFormat(Qt.TextFormat.PlainText)
         self._refresh_text()
 
@@ -33,18 +34,63 @@ class WindowNameLabel(QLabel):
 
     def set_window_name(self, name):
         if self.accessibleName() != name:
-            refresh_tip = self.underMouse() and QToolTip.isVisible() and QToolTip.text() == self.toolTip()
             self.setAccessibleName(name)
             tip_name = escape(name.replace("\r\n", "\n"))
             self.setToolTip(f'<span style="white-space: pre-wrap">{tip_name}</span>')
             self._refresh_text()
-            if refresh_tip:
-                QToolTip.showText(QCursor.pos(), self.toolTip(), self, self.rect())
+            if self._name_tip is not None and self._name_tip.isVisible():
+                self._show_name_tip()
+
+    def _show_name_tip(self):
+        if not self.accessibleName():
+            if self._name_tip is not None:
+                self._name_tip.hide()
+            return
+        if self._name_tip is None:
+            tip = QTextEdit(self)
+            tip.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.WindowTransparentForInput
+                               | Qt.WindowType.NoDropShadowWindowHint)
+            tip.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            tip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            tip.setReadOnly(True)
+            tip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            tip.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            tip.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            tip.setStyleSheet("color: white; background: black; font-weight: normal;"
+                              " border: 1px solid white; border-radius: 0; padding: 0;")
+            tip.ensurePolished()
+            self._name_tip = tip
+        tip = self._name_tip
+        tip.setPlainText(self.accessibleName())
+        top = self.mapToGlobal(QPoint(self.fontMetrics().horizontalAdvance("  "), 0))
+        screen = QApplication.screenAt(top) or self.screen()
+        bounds = screen.availableGeometry()
+        doc = tip.document()
+        doc.setTextWidth(-1)
+        frame = 2 * tip.frameWidth()
+        width = min(bounds.width(), math.ceil(doc.idealWidth()) + frame)
+        doc.setTextWidth(width - frame)
+        size = QSize(width, math.ceil(doc.size().height()) + frame)
+        x = max(bounds.left(), min(top.x(), bounds.right() + 1 - size.width()))
+        y = top.y() + self.height() + 2
+        if y + size.height() > bounds.bottom() + 1:
+            y = max(bounds.top(), top.y() - size.height() - 2)
+        tip.setGeometry(QRect(QPoint(x, y), size))
+        tip.show()
 
     def enterEvent(self, event):
         super().enterEvent(event)
-        if self.accessibleName():
-            QToolTip.showText(event.globalPosition().toPoint(), self.toolTip(), self, self.rect())
+        self._show_name_tip()
+
+    def event(self, event):
+        if event.type() == QEvent.Type.ToolTip:
+            # The anchored popup already appeared on entry.
+            event.accept()
+            return True
+        if event.type() in (QEvent.Type.Leave, QEvent.Type.Hide, QEvent.Type.WindowDeactivate):
+            if self._name_tip is not None:
+                self._name_tip.hide()
+        return super().event(event)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -53,7 +99,7 @@ class WindowNameLabel(QLabel):
 
     def _refresh_text(self):
         fm = self.fontMetrics()
-        width = 2 * fm.size(Qt.TextFlag.TextSingleLine, self._reference_text).width()
+        width = round(1.6 * fm.size(Qt.TextFlag.TextSingleLine, self._reference_text).width())
         self.setFixedWidth(width)
         inset = fm.horizontalAdvance("  ")
         single_line = " ".join(self.accessibleName().splitlines()).replace("\t", " ")

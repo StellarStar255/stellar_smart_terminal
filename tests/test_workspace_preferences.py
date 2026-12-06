@@ -74,7 +74,7 @@ class TestWorkspacePreferences(unittest.TestCase):
             reference.setStyleSheet(label.styleSheet())
             reference.ensurePolished()
             before = positions()
-            self.assertEqual(label.width(), 2 * reference.sizeHint().width())
+            self.assertEqual(label.width(), round(0.8 * (2 * reference.sizeHint().width())))
             self.assertEqual(label.accessibleName(), 'gallery')
             long_name = 'Gallery & Collection <North Wing> — Summer Exhibition'
             alias(long_name)
@@ -97,8 +97,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(positions(), before)
 
     def test_hover_shows_full_window_name_immediately(self):
-        from PyQt6.QtGui import QEnterEvent, QTextDocument
-        from PyQt6.QtWidgets import QToolTip
+        from PyQt6.QtGui import QColor, QEnterEvent, QHelpEvent, QPalette
 
         label = self.windows[0].title_label
         name = 'Gallery  & Collection <North Wing>\nReading\tRoom — Summer Exhibition'
@@ -107,14 +106,24 @@ class TestWorkspacePreferences(unittest.TestCase):
         point = label.rect().center()
         event = QEnterEvent(point.toPointF(), label.mapTo(label.window(), point).toPointF(),
                             label.mapToGlobal(point).toPointF())
-        try:
-            QApplication.sendEvent(label, event)
-            self.assertTrue(QToolTip.isVisible())
-            tip = QTextDocument()
-            tip.setHtml(QToolTip.text())
-            self.assertEqual(tip.toPlainText(), name)
-        finally:
-            QToolTip.hideText()
+        QApplication.sendEvent(label, event)
+        tip = label._name_tip
+        self.assertTrue(tip.isVisible())
+        self.assertEqual(tip.toPlainText(), name)
+        anchor = label.mapToGlobal(QPoint(label.fontMetrics().horizontalAdvance('  '), label.height()))
+        self.assertEqual(tip.geometry().topLeft(), anchor + QPoint(0, 2))
+        self.assertEqual(tip.palette().color(QPalette.ColorRole.WindowText), QColor('white'))
+        self.assertEqual(tip.palette().color(QPalette.ColorRole.Window), QColor('black'))
+        label.set_window_name('Updated name')
+        self.assertEqual(tip.toPlainText(), 'Updated name')
+        QApplication.sendEvent(label, QHelpEvent(QEvent.Type.ToolTip, point, label.mapToGlobal(point)))
+        self.assertTrue(tip.isVisible())
+        label.set_window_name('x' * 1000)
+        self.assertTrue(tip.screen().availableGeometry().contains(tip.geometry()))
+        self.assertGreater(tip.document().firstBlock().layout().lineCount(), 1)
+        self.assertEqual(tip.verticalScrollBar().maximum(), 0)
+        QApplication.sendEvent(label, QEvent(QEvent.Type.Leave))
+        self.assertFalse(tip.isVisible())
 
     def test_tab_switch_updates_other_navigators_before_polling(self):
         w, other = self.windows
