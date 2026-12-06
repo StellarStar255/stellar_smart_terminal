@@ -139,8 +139,12 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                         self.assertLess(panel.embed_checkbox.geometry().right(), height.x())
                         self.assertLess(height.geometry().right(), panel.settings_btn.x())
                         listing = panel.window_list
-                        self.assertEqual(listing.drag_hint_label.y(), listing.viewport().geometry().bottom() + 1)
-                        self.assertTrue(listing.rect().contains(listing.drag_hint_label.geometry()))
+                        hint = listing.drag_hint_label
+                        self.assertEqual(hint.y(), listing.viewport().geometry().bottom() + 1)
+                        self.assertTrue(listing.rect().contains(hint.geometry()))
+                        self.assertLessEqual(hint.fontMetrics().horizontalAdvance(hint.text()), hint.width())
+                        self.assertEqual(hint.toolTip(), t("window.drag_hint"))
+                        self.assertEqual(hint.accessibleName(), t("window.drag_hint"))
                         self.assertEqual(height.accessibleName(), t("sidebar.full_height"))
                         self.assertGreaterEqual(height.width(), height.sizeHint().width())
                         box = panel.embed_checkbox
@@ -150,6 +154,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                         self.assertEqual(panel.embed_checkbox.accessibleName(), t("window.embed_checkbox"))
                         if width == 800:
                             self.assertEqual(panel.embed_checkbox.text(), t("window.embed_checkbox"))
+                            self.assertEqual(hint.text(), t("window.drag_hint"))
 
     def test_short_embedded_panel_preserves_requested_list_height(self):
         from window_navigator import WindowNavigatorPanel

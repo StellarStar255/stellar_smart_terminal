@@ -280,6 +280,7 @@ TRANSLATIONS = {
     "window.move_to_display_current": {"zh": "{name}（当前）", "en": "{name} (current)", "fr": "{name} (actuel)"},
     "window.move_to_display_single": {"zh": "只接了一块显示器", "en": "Only one display is connected", "fr": "Un seul écran est connecté"},
     "window.drag_hint": {"zh": "↕ 拖拽项目调整顺序", "en": "↕ Drag items to reorder", "fr": "↕ Faites glisser pour réordonner"},
+    "window.short_drag_hint": {"zh": "↕ 拖动排序", "en": "↕ Reorder", "fr": "↕ Réordonner"},
     "window.sort_time": {"zh": "时间↑", "en": "Time↑", "fr": "Date↑"},
     "window.sort_name": {"zh": "名称↓", "en": "Name↓", "fr": "Nom↓"},
     "window.sort_manual": {"zh": "手动⇅", "en": "Manual⇅", "fr": "Manuel⇅"},

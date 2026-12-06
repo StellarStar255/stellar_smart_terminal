@@ -70,6 +70,13 @@ class TestWorkspacePreferences(unittest.TestCase):
         second.show()
         self.app.processEvents()
         check_default(second)
+        w.nav_panel.embed_checkbox.click()
+        floating = MainWindow._global_window_navigator
+        self.assertIsNotNone(floating)
+        floating.embed_checkbox.click()
+        self.app.processEvents()
+        check_default(w)
+        check_default(second)
         w.nav_panel.fold_button.click()
         self.assertTrue(w.nav_panel.window_menu_button.isVisible())
         self.assertTrue(w.nav_panel.in_title_slot)

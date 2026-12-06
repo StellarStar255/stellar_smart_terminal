@@ -268,6 +268,7 @@ TRANSLATIONS = {
     "window.move_to_display_current": "{name} (actual)",
     "window.move_to_display_single": "Solo hay una pantalla conectada",
     "window.drag_hint": "↕ Arrastre para reordenar",
+    "window.short_drag_hint": "↕ Reordenar",
     "window.sort_time": "Hora↑",
     "window.sort_name": "Nombre↓",
     "window.sort_manual": "Manual⇅",

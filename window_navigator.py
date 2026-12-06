@@ -174,6 +174,12 @@ class NavListWidget(QListWidget):
         if height:
             view = self.viewport().geometry()
             hint.setGeometry(view.left(), view.bottom() + 1, view.width(), height)
+            full = t("window.drag_hint")
+            metrics = hint.fontMetrics()
+            text = full if metrics.horizontalAdvance(full) <= view.width() else t("window.short_drag_hint")
+            hint.setText(metrics.elidedText(text, Qt.TextElideMode.ElideRight, view.width()))
+            hint.setToolTip(full)
+            hint.setAccessibleName(full)
 
     def sizeHint(self):
         size = super().sizeHint()
@@ -1980,7 +1986,6 @@ class WindowNavigatorPanel(QWidget):
         self.group_move_grip.setToolTip(t("window.group_move_tooltip"))
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
-        self.window_list.drag_hint_label.setText(t("window.drag_hint"))
         self.window_list._fit_drag_hint()
         self._measure_option_labels()
 

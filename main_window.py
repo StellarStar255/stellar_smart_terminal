@@ -6195,11 +6195,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         g.deleteLater()
                 except Exception:
                     logger.debug("_set_navigator_dock_mode: suppressed exception", exc_info=True)
-            # 启用内嵌导航条（所有窗口联动；与已打开的文件面板一起显示）
+            # Docking an open navigator also shows its list in a sidebar
+            # without an Explorer, Git or Remote panel.
             was_on = floating_on or any(
                 hasattr(w, 'window_nav_checkbox') and w.window_nav_checkbox.isChecked()
                 for w in wins)
-            MainWindow._set_embed_enabled_all(bool(was_on))
+            MainWindow._set_embed_enabled_all(bool(was_on), show_initial_list=floating_on)
         else:  # float
             any_on = MainWindow._current_embed_enabled() or any(w._nav_sidebar_preview for w in wins)
             MainWindow._set_embed_enabled_all(False)

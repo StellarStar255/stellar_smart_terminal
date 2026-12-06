@@ -268,6 +268,7 @@ TRANSLATIONS = {
     "window.move_to_display_current": "{name}（現在）",
     "window.move_to_display_single": "接続されているディスプレイは1台です",
     "window.drag_hint": "↕ ドラッグで並べ替え",
+    "window.short_drag_hint": "↕ 並べ替え",
     "window.sort_time": "時刻↑",
     "window.sort_name": "名前↓",
     "window.sort_manual": "手動⇅",
