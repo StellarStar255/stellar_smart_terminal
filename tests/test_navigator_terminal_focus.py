@@ -679,12 +679,18 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, tmp
         assert QCursor.pos() == stationary
         assert host.nav_panel._folded_menu is menu and menu.isVisible()
         assert all(w.nav_panel._folded_menu is None for w in wins if w is not host)
+        # Large fonts can make the menu overlap the terminal's center.
+        outside = host.terminal.mapToGlobal(host.terminal.rect().bottomRight() - QPoint(4, 4))
+        assert not menu.contains_menu_point(outside)
         if hover_area == 'font':
             QTest.keyClick(menu.font_menu, Qt.Key.Key_Escape)
             QTest.qWait(100)
             assert QApplication.activePopupWidget() is None
-        place_cursor(host.terminal.mapToGlobal(host.terminal.rect().center()))
-        QTest.qWait(60)
+        place_cursor(outside)
+        for _ in range(50):
+            if QApplication.activePopupWidget() is None:
+                break
+            QTest.qWait(10)
         assert QApplication.activePopupWidget() is None
     finally:
         for w in wins:

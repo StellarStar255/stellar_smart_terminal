@@ -8,7 +8,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QEvent, QPoint, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMenu
+from PyQt6.QtWidgets import QApplication, QMenu, QWidget
 import app_config
 from main_window import MainWindow
 from window_navigator import WindowNavigatorPanel
@@ -345,12 +345,15 @@ class TestWorkspacePreferences(unittest.TestCase):
 
         class PaintObserver(QObject):
             def eventFilter(self, obj, event):
-                if event.type() == QEvent.Type.Paint and w.toolbar_settings_btn.isVisible():
+                if (event.type() == QEvent.Type.Paint and w.toolbar_settings_btn.isVisible()
+                        and (obj is bar or isinstance(obj, QWidget) and bar.isAncestorOf(obj))):
                     frames.append((bar.height(), w.dir_toolbar.y(), w._toolbar_scroll.height()))
                 return False
 
         observer = PaintObserver()
-        bar.installEventFilter(observer)
+        # Windows may repaint only the newly exposed child controls.
+        self.app.installEventFilter(observer)
+        self.addCleanup(self.app.removeEventFilter, observer)
         button = w.nav_panel.window_menu_button
         original_actions = None
         for _ in range(3):
@@ -369,6 +372,8 @@ class TestWorkspacePreferences(unittest.TestCase):
             hover(bar.findChild(QToolButton, "qt_toolbar_ext_button"))
             self.assertTrue(w.image_prefix_checkbox.isVisible())
             self.assertTrue(w.toolbar_settings_btn.isVisible())
+            self.assertTrue(bar.updatesEnabled())
+            self.assertFalse(bar.grab().isNull())
             self.assertEqual(set(frames), {(bar.height(), w.dir_toolbar.y(), w._toolbar_scroll.height())})
             hover(w.image_prefix_checkbox)
             QTest.mouseClick(w.image_prefix_checkbox, Qt.MouseButton.LeftButton)

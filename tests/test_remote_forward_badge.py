@@ -81,6 +81,17 @@ class RemoteForwardBadgeTest(unittest.TestCase):
         view = panel._hosts_list
         view.setParent(None)
         self.addCleanup(view.deleteLater)
+        if sys.platform == "win32" and self.app.platformName() == "offscreen":
+            # The Windows offscreen plugin may draw the same missing glyph for
+            # every digit. Load the system UI font for this pixel comparison.
+            from PyQt6.QtGui import QFontDatabase
+            path = os.path.join(os.environ["WINDIR"], "Fonts", "segoeui.ttf")
+            font_id = QFontDatabase.addApplicationFont(path)
+            self.assertGreaterEqual(font_id, 0)
+            self.addCleanup(QFontDatabase.removeApplicationFont, font_id)
+            font = view.font()
+            font.setFamily(QFontDatabase.applicationFontFamilies(font_id)[0])
+            view.setFont(font)
         view.show()
         item = view.item(0)
         expected = {}
