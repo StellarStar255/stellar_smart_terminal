@@ -3119,13 +3119,18 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if event.type() == self._flow_height_event:
                 self._flow_height_update_pending = False
                 self._update_flow_toolbar_height()
+                if self._flow_paint_deferred and not self._flow_height_update_pending:
+                    self._flow_paint_deferred = False
+                    obj.setUpdatesEnabled(True)
                 return True
             if (event.type() == QEvent.Type.LayoutRequest or
                     (event.type() == QEvent.Type.Resize and event.oldSize().width() != event.size().width())):
-                # A native toolbar can paint within the current resize, before
-                # posted events. Fit the row now, then reconcile any scrollbar
-                # change once the parent layout finishes.
-                self._update_flow_toolbar_height()
+                # Keep the last complete frame while the scroll area negotiates
+                # its new width. Changing widget geometry inside its resize can
+                # recursively toggle the scrollbar on a narrow Windows window.
+                if obj.isVisible() and obj.updatesEnabled():
+                    obj.setUpdatesEnabled(False)
+                    self._flow_paint_deferred = True
                 if not self._flow_height_update_pending:
                     self._flow_height_update_pending = True
                     QApplication.postEvent(obj, QEvent(self._flow_height_event), Qt.EventPriority.HighEventPriority.value)

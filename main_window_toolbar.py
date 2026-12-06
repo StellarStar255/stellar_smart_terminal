@@ -219,6 +219,7 @@ class ToolbarMixin:
         self._pinned_flow_widget = None   # QWidget (FlowLayout container)
         self._flow_layout = None          # FlowLayout instance
         self._flow_height_update_pending = False
+        self._flow_paint_deferred = False
         self._updating_flow_height = False  # 防止 resizeEvent 重入
         self._core_toolbar_widgets = []    # 核心工具栏控件列表（用于 pin 时移到 flow）
         # 所有工具栏按钮 / 动作的引用，用于显示/隐藏
@@ -1555,8 +1556,10 @@ class ToolbarMixin:
             h = self._flow_layout.heightForWidth(width)
             if h < 10:
                 h = 36  # 最小高度
-            self._pinned_flow_toolbar.setFixedHeight(h)
-            self._pinned_flow_widget.setFixedHeight(h)
+            if self._pinned_flow_toolbar.minimumHeight() != h or self._pinned_flow_toolbar.maximumHeight() != h:
+                self._pinned_flow_toolbar.setFixedHeight(h)
+            if self._pinned_flow_widget.minimumHeight() != h or self._pinned_flow_widget.maximumHeight() != h:
+                self._pinned_flow_widget.setFixedHeight(h)
         finally:
             self._updating_flow_height = False
 
