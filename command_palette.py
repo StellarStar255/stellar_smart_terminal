@@ -523,7 +523,9 @@ class CommandPalette(QWidget):
         # PyQt 对虚函数里的未捕获异常直接 qFatal（关窗口时偶发整进程 abort）。
         try:
             viewport = self.list_widget.viewport()
-        except RuntimeError:
+            line_edit = self.line_edit
+        except (AttributeError, RuntimeError):
+            # Python GC may clear the wrapper attributes before Qt finishes teardown.
             return False
         # 列表视口的 hover：让光标所在项成为当前项，高亮自然跟随鼠标。
         if obj is viewport:
@@ -536,7 +538,7 @@ class CommandPalette(QWidget):
         # 注意：本过滤器只装在 line_edit 上，只处理 line_edit 自己的事件。
         # 点外部/Esc 的全局兜底由独立的 _OutsideClickFilter（装在 app 上）负责，
         # 避免同一过滤器对 line_edit 的同一次点击被调用两次而出现"开→关→开"。
-        if obj is self.line_edit:
+        if obj is line_edit:
             if ev.type() == QEvent.Type.FocusIn:
                 # 不在 FocusIn 上自动弹层。所有用户"主动"打开命令面板的入口都已
                 # 单独处理：鼠标点击 → MouseButtonPress（force_show）；Cmd+K →

@@ -447,6 +447,9 @@ class TerminalMenuMixin:
         return owner, self, owner._quick_command_target_guard(self) if owner is not None else None
 
     def _populate_recent_commands(self, menu):
+        # Keep the remove buttons under the pointer when the widest row is deleted.
+        # On the next opening, size the submenu for its current entries again.
+        menu.setMinimumWidth(menu.width() if menu.isVisible() else 0)
         menu.clear_hover()
         # Refreshing from a × click must let its button finish processing the release.
         for action in menu.actions():
@@ -455,6 +458,12 @@ class TerminalMenuMixin:
         owner, target, current = self._command_menu_target()
         if owner is not None:
             cwd = owner._window_cwd
+            # Leave space for the remove button and menu margins on narrow screens.
+            metrics = menu.fontMetrics()
+            parent = menu.parentWidget()
+            screen = parent.screen() if isinstance(parent, QMenu) else menu.screen()
+            available = screen.availableGeometry().width() - max(22, metrics.height() + 6) - 40
+            label_width = max(1, min(440, available))
             for preset in recent_local_presets(cwd, owner.local_presets):
                 entry = owner._quick_command_entry(target, preset, cwd, menu.title(), current)
                 if entry is None:
@@ -470,7 +479,7 @@ class TerminalMenuMixin:
                         owner.statusbar.showMessage(t("status.config_save_failed"), 5000)
 
                 action = QWidgetAction(menu)
-                label = menu.fontMetrics().elidedText(entry.title, Qt.TextElideMode.ElideMiddle, 440)
+                label = metrics.elidedText(entry.title, Qt.TextElideMode.ElideMiddle, label_width)
                 action.setText(label.replace("&", "&&"))
                 action.triggered.connect(entry.run)
                 action.setDefaultWidget(_FrequentCommandRow(action, label, entry.title, entry.search_text, forget))

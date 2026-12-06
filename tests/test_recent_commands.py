@@ -88,9 +88,10 @@ class RecentLocalCommandTests(unittest.TestCase):
             presets = [{'name': name, 'commands': ['echo ' + name]}
                        for name in ('A & B', 'Blue', 'Cedar', 'Dune')]
             presets[0]["commands"] = [presets[0]["name"]]
+            long_command = 'echo ' + 'spring garden ' * 16 + 'done'
+            presets[2] = {'name': long_command, 'commands': [long_command]}
+            presets[3]['commands'] = ['echo morning', 'echo evening']
             window.local_presets = presets.copy()
-            for p in presets:
-                remember_local_command(directory, p['name'], p['commands'])
 
             def exercise(parent, pos):
                 parent.popup(pos)
@@ -113,6 +114,13 @@ class RecentLocalCommandTests(unittest.TestCase):
                     row = menu.actions()[1].defaultWidget()
                     button = row.findChild(QToolButton)
                     rows = [action.defaultWidget() for action in menu.actions()]
+                    def assert_tooltip_dismissed():
+                        for _ in range(24):
+                            if not QToolTip.isVisible():
+                                return
+                            QTest.qWait(50)
+                        self.assertFalse(QToolTip.isVisible(), QToolTip.text())
+
                     def request_tooltip(widget, point):
                         QTest.mouseMove(menu.windowHandle(), widget.mapTo(menu, point))
                         target = menu.childAt(widget.mapTo(menu, point))
@@ -122,12 +130,17 @@ class RecentLocalCommandTests(unittest.TestCase):
                         app.processEvents()
 
                     request_tooltip(rows[0], rows[0].rect().center())
-                    self.assertFalse(QToolTip.isVisible())
+                    self.assertFalse(QToolTip.isVisible(), QToolTip.text())
                     request_tooltip(row, row.rect().center())
                     self.assertEqual(QToolTip.text(), presets[1]['commands'][0])
                     request_tooltip(button, button.rect().center())
-                    QTest.qWait(400)
-                    self.assertFalse(QToolTip.isVisible())
+                    assert_tooltip_dismissed()
+                    self.assertNotEqual(rows[2].action.text(), long_command)
+                    for extra, command in zip(rows[2:], (long_command, 'echo morning\necho evening')):
+                        request_tooltip(extra, extra.rect().center())
+                        self.assertEqual(QToolTip.text(), command)
+                    request_tooltip(rows[0], rows[0].rect().center())
+                    assert_tooltip_dismissed()
                     bounds = [widget.geometry() for widget in rows]
                     for index in (0, 2, 1, 0, 1, 2):
                         hovered = rows[index]
@@ -139,8 +152,20 @@ class RecentLocalCommandTests(unittest.TestCase):
                     QTest.mouseMove(menu.windowHandle(), row.mapTo(menu, row.rect().center()))
                     cross = button.mapTo(menu, button.rect().center())
                     label = row.mapTo(menu, row.rect().center())
+                    def assert_transparent_button():
+                        image = row.grab().toImage()
+                        scale = image.devicePixelRatio()
+                        left = button.x()
+                        y = int(button.geometry().center().y() * scale)
+                        self.assertEqual(image.pixelColor(int((left + 2) * scale), y),
+                                         image.pixelColor(int((left - 2) * scale), y))
+
+                    QTest.mouseMove(menu.windowHandle(), cross)
+                    assert_transparent_button()
                     for press, release in ((cross, label), (label, cross)):
                         QTest.mousePress(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=press)
+                        if press == cross:
+                            assert_transparent_button()
                         QTest.mouseMove(menu.windowHandle(), release)
                         QTest.mouseRelease(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=release)
                         self.assertTrue(menu.isVisible())
@@ -155,7 +180,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                         click(button)
                         for expected in presets[2:]:
                             replacement = menu.actions()[1].defaultWidget()
-                            self.assertEqual(replacement.action.text(), expected['name'])
+                            self.assertIn(expected['name'], replacement.remove_button.accessibleName())
                             self.assertTrue(replacement.remove_button.isVisible())
                             if expected is presets[-1]:
                                 first = menu.actions()[0].defaultWidget()
@@ -172,6 +197,15 @@ class RecentLocalCommandTests(unittest.TestCase):
                     execute.assert_called_once()
                     self.assertEqual(execute.call_args.args, (presets[0]['commands'],))
                     self.assertFalse(parent.isVisible())
+                    previous_width = menu.width()
+                    menu.popup(pos)
+                    self.assertTrue(QTest.qWaitForWindowExposed(menu))
+                    self.assertLess(menu.width(), previous_width)
+                    click(menu.actions()[0].defaultWidget().remove_button)
+                    self.assertEqual(recent_local_presets(directory, presets), [])
+                    self.assertFalse(menu.actions()[0].isEnabled())
+                    execute.assert_called_once()
+                    menu.close()
                 finally:
                     parent.close()
 
@@ -181,8 +215,13 @@ class RecentLocalCommandTests(unittest.TestCase):
                 window.activateWindow()
                 self.assertTrue(QTest.qWaitForWindowActive(window))
                 with patch.object(QMenu, 'exec', exercise), patch.object(terminal, '_execute_commands') as execute:
-                    terminal._show_terminal_menu(window.screen().availableGeometry().topLeft() + QPoint(48, 48),
-                                                 terminal)
+                    bounds = window.screen().availableGeometry()
+                    for x in (bounds.left() + 8, bounds.right() - 8):
+                        for preset in presets:
+                            forget_local_command(directory, preset['name'], preset['commands'])
+                            remember_local_command(directory, preset['name'], preset['commands'])
+                        execute.reset_mock()
+                        terminal._show_terminal_menu(QPoint(x, bounds.top() + 48), terminal)
             finally:
                 window._force_closing = True
                 window.close()

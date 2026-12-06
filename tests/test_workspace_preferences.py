@@ -455,6 +455,17 @@ class TestWorkspacePreferences(unittest.TestCase):
             self.assertEqual(field.text(), 'example')
             self.assertEqual(field.cursorPosition(), 3)
 
+    def test_palette_event_during_window_teardown(self):
+        palette = self.windows[0].command_palette
+        viewport = palette.list_widget.viewport()
+        for attribute in ('list_widget', 'line_edit'):
+            child = getattr(palette, attribute)
+            delattr(palette, attribute)
+            try:
+                self.assertFalse(palette.eventFilter(viewport, QEvent(QEvent.Type.ChildRemoved)))
+            finally:
+                setattr(palette, attribute, child)
+
     def test_settings_menu_releases_submenus_after_toggling_sidebar(self):
         from PyQt6 import sip
         from i18n import t
