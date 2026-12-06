@@ -584,6 +584,37 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.app.applicationStateChanged.emit(active)
             self.assertFalse(panel.navigator_visible())
 
+    def test_background_edge_tab_tracks_other_display_without_raising(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from window_navigator import WindowNavigatorPanel
+
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.show()
+        tab = panel._edge_tab
+        screen = panel.screen()
+        tab.stow(screen, 'right', panel.frameGeometry())
+        with patch('window_navigator.QApplication.platformName', return_value='cocoa'), patch(
+                'window_navigator.QApplication.applicationState',
+                return_value=Qt.ApplicationState.ApplicationInactive), patch(
+                'window_navigator.QApplication.screens', return_value=[screen, object()]), patch.object(
+                tab, '_foreground_on_other_screen', return_value=True) as other, patch.object(
+                tab, 'raise_') as raise_tab:
+            panel._sync_floating_visibility(Qt.ApplicationState.ApplicationInactive)
+            self.assertTrue(tab.isVisible())
+            self.assertFalse(panel.isVisible())
+            self.assertTrue(tab._background_timer.isActive())
+            self.assertFalse(tab.hover_timer.isActive())
+            for elsewhere in (False, True, False, True):
+                other.return_value = elsewhere
+                tab.sync_background_visibility()
+                self.assertEqual(tab.isVisible(), elsewhere)
+            raise_tab.assert_not_called()
+            panel.hide()
+            self.assertFalse(tab._background_timer.isActive())
+            self.assertFalse(tab.isVisible())
+
     def test_delayed_handle_enter_respects_current_pointer_position(self):
         from unittest.mock import patch
         from PyQt6.QtCore import QPoint, QPointF, Qt

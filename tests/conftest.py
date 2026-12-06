@@ -93,7 +93,7 @@ def _dispose_widget(app, widget):
 
 @pytest.fixture
 def activate_navigator_host():
-    """Edge tabs only appear while the terminal application is active."""
+    """Start navigator interaction tests with a settled foreground terminal."""
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication
 

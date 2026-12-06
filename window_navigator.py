@@ -990,7 +990,7 @@ def navigator_process_marker(pid):
     return QSharedMemory(f'stellar-nav-{pid}')
 
 
-def _configure_passive_panel(widget):
+def _configure_passive_panel(widget, *, hide_on_deactivate=True):
     """Let a floating Cocoa tool receive clicks without taking terminal focus."""
     if QApplication.platformName() != 'cocoa':
         return
@@ -999,7 +999,7 @@ def _configure_passive_panel(widget):
         from AppKit import NSWindowStyleMaskNonactivatingPanel
         panel = objc.objc_object(c_void_p=int(widget.winId())).window()
         panel.setStyleMask_(panel.styleMask() | NSWindowStyleMaskNonactivatingPanel)
-        panel.setHidesOnDeactivate_(True)
+        panel.setHidesOnDeactivate_(hide_on_deactivate)
         # Qt creates the NSPanel before we can supply its style. AppKit sets
         # the WindowServer activation tag at construction, not on style changes.
         if panel.respondsToSelector_(b'_setPreventsActivation:'):
@@ -1160,7 +1160,8 @@ class _NavigatorEdgeTab(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
-        _configure_passive_panel(self)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
+        _configure_passive_panel(self, hide_on_deactivate=False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(t("window.navigator_title"))
         self.setToolTip(self.accessibleName())
@@ -1182,6 +1183,7 @@ class _NavigatorEdgeTab(QWidget):
         self._edge_guide.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self._edge_guide.setStyleSheet("background-color: #378bff; border: 0;")
         self._stow_pointer = None
+        self._reveal_on_activate = False
         self._native_mouse_buttons = None
         self._drag_settled = QTimer(self)
         self._drag_settled.setSingleShot(True)
@@ -1197,9 +1199,13 @@ class _NavigatorEdgeTab(QWidget):
         self.hover_timer = QTimer(self)
         self.hover_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.hover_timer.timeout.connect(self.check_edge_hover)
+        self._background_timer = QTimer(self)
+        self._background_timer.setInterval(750)
+        self._background_timer.timeout.connect(self.sync_background_visibility)
         self._last_pointer = QPoint()
         app = QApplication.instance()
         app.screenRemoved.connect(self.screen_removed)
+        app.screenAdded.connect(self._screen_added)
         app.applicationStateChanged.connect(panel._sync_floating_visibility)
         if QApplication.platformName() == 'cocoa':
             try:
@@ -1527,6 +1533,8 @@ class _NavigatorEdgeTab(QWidget):
         self.setGeometry(strip)
 
     def dismiss(self):
+        self._reveal_on_activate = False
+        self._background_timer.stop()
         self.revealed_anchor = None
         self._stow_pointer = None
         self.hover_timer.stop()
@@ -1535,6 +1543,48 @@ class _NavigatorEdgeTab(QWidget):
             self.docked_screen = None
             self.docked_edge = None
             self.hide()
+
+    def _foreground_on_other_screen(self):
+        from AppKit import NSApplication, NSWorkspace
+        from Quartz import (CGWindowListCopyWindowInfo, kCGNullWindowID,
+                            kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly)
+
+        if NSApplication.sharedApplication().isHidden():
+            return False
+        foreground = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if foreground is None or foreground.processIdentifier() == os.getpid():
+            return False
+        pid = foreground.processIdentifier()
+        windows = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID)
+        # WindowServer orders these front to back. Bounds and Qt screen geometry
+        # both use desktop points, with the origin at the primary screen's top left.
+        for window in windows or ():
+            if window.get('kCGWindowOwnerPID') != pid or window.get('kCGWindowLayer') != 0:
+                continue
+            bounds = window['kCGWindowBounds']
+            frame = QRectF(bounds['X'], bounds['Y'], bounds['Width'], bounds['Height'])
+            if frame.isEmpty() or window.get('kCGWindowAlpha', 1) <= 0:
+                continue
+            screen = QApplication.screenAt(frame.center().toPoint())
+            if screen is not None:
+                return screen is not self.docked_screen and not frame.intersects(QRectF(self.geometry()))
+        return False
+
+    def sync_background_visibility(self, state=None):
+        if state is None:
+            state = QApplication.applicationState()
+        if (self.docked_screen is None or QApplication.platformName() != 'cocoa'
+                or state != Qt.ApplicationState.ApplicationInactive or len(QApplication.screens()) < 2):
+            self._background_timer.stop()
+            if state != Qt.ApplicationState.ApplicationActive:
+                self.hide()
+            return
+        if not self._background_timer.isActive():
+            self._background_timer.start()
+        visible = self._foreground_on_other_screen()
+        if visible != self.isVisible():
+            self.setVisible(visible)
 
     @staticmethod
     def _show_at_edge(widget):
@@ -1640,6 +1690,9 @@ class _NavigatorEdgeTab(QWidget):
         painter.setPen(QPen(QColor(theme['text']), 1.4))
         painter.drawRoundedRect(QRectF(-4, -2, 11, 8), 1.7, 1.7)
 
+    def _screen_added(self, screen):
+        self.sync_background_visibility()
+
     def screen_removed(self, screen):
         if self._drag_dock and self._drag_dock[0] is screen:
             self._set_drop_target(None)
@@ -1664,7 +1717,13 @@ class _NavigatorEdgeTab(QWidget):
         self.check_edge_hover()
 
     def mousePressEvent(self, event):
-        self.reveal()
+        if (QApplication.platformName() == 'cocoa' and self.isVisible()
+                and QApplication.applicationState() == Qt.ApplicationState.ApplicationInactive):
+            from AppKit import NSApplication
+            self._reveal_on_activate = True
+            NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        else:
+            self.reveal()
         event.accept()
 
 
@@ -2215,12 +2274,17 @@ class WindowNavigatorPanel(QWidget):
             if self.isVisible():
                 self._show_on_activate = True
                 QWidget.setVisible(self, False)
-            tab.hide()
             tab.hover_timer.stop()
+            tab.sync_background_visibility(state)
         elif self._show_on_activate:
             self._show_on_activate = False
             QWidget.setVisible(self, True)
         elif tab.docked_screen is not None:
+            tab._background_timer.stop()
+            if tab._reveal_on_activate:
+                tab._reveal_on_activate = False
+                QTimer.singleShot(0, tab.reveal)
+                return
             tab._stow_pointer = QCursor.pos()
             tab._show_at_edge(tab)
             tab._sync_hover_timer()

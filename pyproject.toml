@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stellar-smart-terminal"
-version = "1.35.133"
+version = "1.35.134"
 description = "A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser"
 readme = "README.md"
 license = { text = "MIT" }
@@ -32,6 +32,7 @@ dependencies = [
     "pyte>=0.8.0",
     "paramiko>=3.0.0",
     "requests>=2.28.0",
+    "pyobjc-framework-Quartz; sys_platform == 'darwin'",
     "pyobjc-framework-Security; sys_platform == 'darwin'",
 ]
 
