@@ -1,6 +1,7 @@
 """File clipboard URLs must reach the TUI as complete, individually escaped paths."""
 import os
 import shlex
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -9,6 +10,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import pytest
 from PyQt6.QtCore import QMimeData, QPointF, Qt, QUrl
 from PyQt6.QtGui import QDropEvent
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 from terminal_widget import TerminalWidget
 
@@ -47,6 +49,7 @@ def canonical(paths):
 
 def test_qt_file_urls_handle_every_image_document_and_directory(terminal, tmp_path):
     widget, written = terminal
+    widget._PASTE_DRAIN_MAX_ACTIONS = 1
     paths = [tmp_path / '地下停车场的空气一般怎么样？.png',
              tmp_path / 'project notes.pdf', tmp_path / 'second image.PNG',
              tmp_path / 'folder with spaces']
@@ -56,6 +59,10 @@ def test_qt_file_urls_handle_every_image_document_and_directory(terminal, tmp_pa
     images = []
     widget.image_pasted.connect(images.append)
     widget._paste_from_clipboard_qt(clipboard)
+    # Let the zero-delay drain timer deliver the remaining files across GUI turns.
+    deadline = time.monotonic() + 3
+    while len(written) < len(paths) and time.monotonic() < deadline:
+        QTest.qWait(5)
     assert canonical(pasted_arguments(written)) == canonical(paths)
     assert canonical(images) == canonical([paths[0], paths[2]])
     clipboard.text.assert_not_called()
