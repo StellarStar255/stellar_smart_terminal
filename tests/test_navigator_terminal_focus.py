@@ -144,7 +144,7 @@ def test_fold_state_shared_by_existing_and_new_windows(windows):
     assert second.nav_resize_handle.isVisible()
 
 
-@pytest.mark.parametrize('theme', ['午夜黑', '浅色'])
+@pytest.mark.parametrize('theme', ['午夜黑', '暗夜紫', '浅色'])
 def test_folded_header_switches_windows_without_expanding(windows, theme):
     app, (host, target) = windows
     MainWindow._set_navigator_dock_mode('embed')
@@ -172,6 +172,16 @@ def test_folded_header_switches_windows_without_expanding(windows, theme):
     menu = nav._folded_menu
     QTest.qWait(60)
     action = menu.actions()[target_row]
+    assert [a.data() for a in menu.actions() if a.data() and a.isChecked()] == [id(host)]
+    host_item = listing.item(host_row)
+    current_bg = host_item.background().color().name()
+    mark_rect = menu.actionGeometry(menu.actions()[host_row])
+    mark_rect.setLeft(mark_rect.left() + 6)
+    mark_rect.setWidth(menu.fontMetrics().horizontalAdvance('✓ '))
+    mark_image = menu.grab(mark_rect).toImage()
+    mark_colors = {mark_image.pixelColor(x, y).name() for x in range(mark_image.width())
+                   for y in range(mark_image.height() // 4, 3 * mark_image.height() // 4)}
+    assert current_bg in mark_colors and len(mark_colors) > 1
     for row, previous in ((host_row, target_row), (target_row, host_row)):
         hovered = menu.actions()[row]
         point = menu.actionGeometry(hovered).center()
@@ -193,11 +203,15 @@ def test_folded_header_switches_windows_without_expanding(windows, theme):
     menu.close()
     app.processEvents()
     assert len(hover_samples) == 2
-    for active, hovered, previous in hover_samples:
-        assert active and hovered == nav._theme['bg_hover'].lower()
-        assert previous != hovered
+    over_host, over_target = hover_samples
+    assert over_host[0] and over_host[1] == current_bg and over_host[2] != current_bg
+    assert over_target == (True, nav._theme['bg_hover'].lower(), current_bg)
     assert not nav.navigator_body.isVisible()
     assert_keyboard_reaches(target.terminal)
+    target.nav_panel._show_folded_windows()
+    target_menu = target.nav_panel._folded_menu
+    assert [a.data() for a in target_menu.actions() if a.data() and a.isChecked()] == [id(target)]
+    target_menu.close()
 
 
 @pytest.mark.parametrize('drop', ['down', 'up', 'outside', 'reenter', 'escape', 'enter_key', 'footer', 'same', 'left_screen'])

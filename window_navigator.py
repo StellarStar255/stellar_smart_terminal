@@ -14,7 +14,7 @@ import weakref
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QBrush, QColor, QCursor, QFont, QIcon, QPainter, QPen, QRegion
+from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QIcon, QPainter, QPen, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
@@ -515,6 +515,7 @@ class _WindowSwitchMenu(QMenu):
     def __init__(self, panel):
         super().__init__(panel)
         self.listing = panel.window_list
+        self._window_actions = QActionGroup(self)
         self._pressed_window = None
         self._press_cancelled = False
         self._press_pos = QPoint()
@@ -522,6 +523,8 @@ class _WindowSwitchMenu(QMenu):
         self.setStyleSheet(menu_qss(panel._theme) + f"""
             QMenu::item, QMenu::item:selected {{ color: transparent; }}
             QMenu::item:selected {{ background-color: {panel._theme["bg_hover"]}; }}
+            QMenu::item:exclusive {{ padding-left: 2em; }}
+            QMenu::indicator:exclusive {{ width: 0px; height: 0px; }}
             QMenu::item:non-exclusive {{
                 padding: 2px 10px 2px 8px;
                 color: {panel._theme["text_dim"]};
@@ -682,6 +685,9 @@ class _WindowSwitchMenu(QMenu):
             if action is None:
                 action = QAction(self)
                 action.setData(wid)
+                action.setCheckable(True)
+                self._window_actions.addAction(action)
+            action.setChecked(wid == self.listing.viewed_window_id)
             action.setText(item.text().replace('&', '&&'))
             ordered.append(action)
 
@@ -715,6 +721,7 @@ class _WindowSwitchMenu(QMenu):
         items = {item.data(Qt.ItemDataRole.UserRole): item for item in
                  (self.listing.item(row) for row in range(self.listing.count()))}
         painter = QPainter(self)
+        mark_width = painter.fontMetrics().horizontalAdvance("✓ ")
         region = QRegion()
         for action in self.actions():
             rect = self.actionGeometry(action)
@@ -727,8 +734,12 @@ class _WindowSwitchMenu(QMenu):
                 region |= QRegion(QRect(center.x() - 5, center.y() - 5, 11, 11))
             if not event.region().intersects(rect):
                 continue
-            label = rect.adjusted(12, 0, -24, 0)
             painter.setPen(item.foreground().color())
+            if action.isChecked():
+                painter.fillRect(rect, self.parent()._get_faded_bg_color(item.foreground().color().name()))
+                mark = QRect(rect.left() + 6, rect.top(), mark_width, rect.height())
+                painter.drawText(mark, Qt.AlignmentFlag.AlignCenter, "✓")
+            label = rect.adjusted(12 + mark_width, 0, -24, 0)
             title = painter.fontMetrics().elidedText(item.text(), Qt.TextElideMode.ElideRight, label.width())
             painter.drawText(label, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
             if output or item.data(NAV_ATTENTION_ROLE):
@@ -3041,6 +3052,8 @@ class WindowNavigatorPanel(QWidget):
             self.window_list.sync_pulse()
             if self._embedded:
                 self.window_menu_button.sync_marker()
+                if self._folded_menu is not None:
+                    self._folded_menu._sync_actions()
             self.window_list.viewport().update()
         for i in range(self.window_list.count()):
             item = self.window_list.item(i)
