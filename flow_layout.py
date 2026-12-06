@@ -77,7 +77,8 @@ class FlowLayout(QLayout):
 
         for item in self._items:
             widget = item.widget()
-            if widget and not widget.isVisible():
+            # Include controls in a row being measured before its first show.
+            if widget and widget.isHidden():
                 continue
 
             item_size = self._effective_item_size(item)

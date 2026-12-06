@@ -127,6 +127,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(bar.value(), 0)
 
     def test_unpinned_overflow_hover_restores_controls_and_spacing(self):
+        from PyQt6.QtCore import QObject
         from PyQt6.QtGui import QCursor
         from PyQt6.QtWidgets import QToolButton
 
@@ -149,6 +150,18 @@ class TestWorkspacePreferences(unittest.TestCase):
             QTest.qWait(400)
 
         bar = w.main_toolbar
+        # Sample what actually gets painted, including the first hover frame.
+        # Checking only the final size misses a clipped or over-tall first row.
+        frames = []
+
+        class PaintObserver(QObject):
+            def eventFilter(self, obj, event):
+                if event.type() == QEvent.Type.Paint and w.toolbar_settings_btn.isVisible():
+                    frames.append((bar.height(), w.dir_toolbar.y(), w._toolbar_scroll.height()))
+                return False
+
+        observer = PaintObserver()
+        bar.installEventFilter(observer)
         button = w.nav_panel.window_menu_button
         original_actions = None
         for _ in range(3):
@@ -163,9 +176,11 @@ class TestWorkspacePreferences(unittest.TestCase):
             self.assertEqual(len(bar.actions()), len(original_actions))
             previous = w.image_prefix_checkbox.isChecked()
             self.assertFalse(w.image_prefix_checkbox.isVisible())
+            frames.clear()
             hover(bar.findChild(QToolButton, "qt_toolbar_ext_button"))
             self.assertTrue(w.image_prefix_checkbox.isVisible())
             self.assertTrue(w.toolbar_settings_btn.isVisible())
+            self.assertEqual(set(frames), {(bar.height(), w.dir_toolbar.y(), w._toolbar_scroll.height())})
             hover(w.image_prefix_checkbox)
             QTest.mouseClick(w.image_prefix_checkbox, Qt.MouseButton.LeftButton)
             self.assertNotEqual(w.image_prefix_checkbox.isChecked(), previous)

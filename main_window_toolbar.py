@@ -109,6 +109,7 @@ class FoldoutToolBar(QToolBar):
             return
         focus = QApplication.focusWidget()
         restore_focus = focus is not None and self.isAncestorOf(focus) and focus is not self._extension
+        row_width = self.layout().contentsRect().width()
         self._expanded_actions = self.actions()
         if keyboard:
             focus = next((w for action in self._expanded_actions if action.isVisible() and not action.isSeparator()
@@ -130,15 +131,27 @@ class FoldoutToolBar(QToolBar):
                 widget.setDefaultAction(action)
             layout.addWidget(widget)
             widget.show()
+        # QToolBar otherwise sizes the new row at its minimum width before
+        # our deferred resize handler runs, painting an over-tall first frame.
+        self._row.setFixedHeight(layout.heightForWidth(row_width))
         self._row_action = super().addWidget(self._row)
         self._row.installEventFilter(self)
         self._fit_timer.start(0)
         self._escape.setEnabled(True)
         self._keyboard_expanded = keyboard
-        self.layout().activate()
+        self._layout_before_paint()
         if keyboard or restore_focus:
             (focus or self._row).setFocus(Qt.FocusReason.OtherFocusReason)
         self._dismiss.start()
+
+    def _layout_before_paint(self):
+        # The scroll area and the terminal share the available height. Settle
+        # both before painting so the new toolbar isn't clipped for one frame.
+        self.layout().activate()
+        area = self._scroll_area
+        area.widget().layout().activate()
+        area.updateGeometry()
+        area.parentWidget().layout().activate()
 
     def _fit_rows(self):
         if self._row is not None and self._row.isVisible():
@@ -172,7 +185,7 @@ class FoldoutToolBar(QToolBar):
         for action in actions:
             self.addAction(action)
         self._row_action.deleteLater()
-        self.layout().activate()
+        self._layout_before_paint()
         if restore_focus and self.isVisible():
             (focus if focus.isVisible() else self._extension).setFocus(Qt.FocusReason.OtherFocusReason)
 
