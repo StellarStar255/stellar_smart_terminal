@@ -46,6 +46,15 @@ def place_cursor(point):
     assert QCursor.pos() == point
 
 
+def move_pointer_to(widget):
+    pos = widget.rect().center()
+    place_cursor(widget.mapToGlobal(pos))
+    # Deliver a window-system move even if the cursor warp already landed
+    # at the requested coordinate. Qt can otherwise skip widget mouse moves.
+    window = widget.window()
+    QTest.mouseMove(window.windowHandle(), widget.mapTo(window, pos))
+
+
 def click_window(nav, target):
     nav._force_refresh()
     item = next(nav.window_list.item(i) for i in range(nav.window_list.count())
@@ -365,9 +374,7 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
     original = QCursor.pos()
 
     def move(widget):
-        pos = widget.rect().center()
-        place_cursor(widget.mapToGlobal(pos))
-        QTest.mouseMove(widget, pos)
+        move_pointer_to(widget)
         app.processEvents()
 
     def button_fill():
@@ -489,9 +496,7 @@ def test_switcher_handoff_under_stationary_pointer(windows, monkeypatch):
     original = QCursor.pos()
     try:
         for widget in (host.terminal, host.nav_panel.window_menu_button):
-            pos = widget.rect().center()
-            place_cursor(widget.mapToGlobal(pos))
-            QTest.mouseMove(widget, pos)
+            move_pointer_to(widget)
             QTest.qWait(40)
         menu = host.nav_panel._folded_menu
         assert menu is not None
@@ -534,11 +539,7 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, off
     try:
         button = host.nav_panel.window_menu_button
         for widget in (host.terminal, button):
-            pos = widget.rect().center()
-            place_cursor(widget.mapToGlobal(pos))
-            # Deliver a window-system move even when the offscreen cursor
-            # warp already landed at the requested high-DPI coordinate.
-            QTest.mouseMove(host.windowHandle(), widget.mapTo(host, pos))
+            move_pointer_to(widget)
             QTest.qWait(50)
         menu = host.nav_panel._folded_menu
         assert menu is not None
