@@ -1,5 +1,7 @@
 import os
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import Qt
@@ -9,8 +11,14 @@ from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from dialogs import DirectoryHistoryDialog
 
 
-def test_manage_filtered_paths(monkeypatch):
-    app = QApplication.instance() or QApplication([])
+@pytest.fixture(scope="session")
+def qt_app():
+    # Keep one application alive when this is the first GUI test in the run.
+    return QApplication.instance() or QApplication([])
+
+
+def test_manage_filtered_paths(monkeypatch, qt_app):
+    app = qt_app
     paths = ["/archive/east/maps", "/archive/notes", "/archive/west/maps"]
     dialog = DirectoryHistoryDialog(paths)
     dialog.show()
