@@ -128,6 +128,66 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(w.title_label.width(), target)
         self.assertEqual(peer.title_label.width(), target)
 
+    def test_drag_from_title_text_and_blank_space(self):
+        host, peer = self.windows
+        label = host.title_label
+        label.set_window_name('Art')
+        initial = label.width()
+        blank = QPoint(initial - 12, label.height() // 2)
+        self.assertLess(label.fontMetrics().horizontalAdvance(label.text()), blank.x())
+        for start, delta in ((blank, 110), (QPoint(12, blank.y()), -60)):
+            before = label.width()
+            QTest.mousePress(label, Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseMove(label, start + QPoint(delta, 0))
+            self.assertEqual(label.width(), before + delta)
+            QTest.mouseRelease(label, Qt.MouseButton.LeftButton, pos=start + QPoint(delta, 0))
+            self.assertEqual(peer.title_label.width(), before + delta)
+            self.assertEqual(app_config.read_config()['toolbar_title_width'], before + delta)
+        label.set_window_name('Long gallery window name ' * 8)
+        self.assertTrue(label.toolTip())
+        start = label.rect().center()
+        before = label.width()
+        QTest.mousePress(label, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(label, start + QPoint(56, 0))
+        self.assertFalse(label._name_tip and label._name_tip.isVisible())
+        QTest.mouseRelease(label, Qt.MouseButton.LeftButton, pos=start + QPoint(56, 0))
+        self.assertEqual(peer.title_label.width(), before + 56)
+
+    def test_resize_cursor_over_inactive_cocoa_window(self):
+        if self.app.platformName() != 'cocoa':
+            self.skipTest('requires Cocoa system cursor')
+        from AppKit import NSApplication, NSCursor
+        from PyQt6.QtGui import QCursor
+
+        host, peer = self.windows
+        original = QCursor.pos()
+        self.addCleanup(QCursor.setPos, original)
+        peer.move(host.pos() + QPoint(320, 240))
+        peer.raise_()
+        peer.activateWindow()
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        self.assertTrue(QTest.qWaitForWindowActive(peer))
+        QTest.qWait(350)
+        self.assertFalse(host.isActiveWindow())
+        host.title_label.set_window_name('Art')
+
+        def move(widget):
+            point = widget.mapToGlobal(widget.rect().center())
+            QCursor.setPos(point)
+            QTest.mouseMove(host.windowHandle(), host.windowHandle().mapFromGlobal(point))
+            QTest.qWait(80)
+            self.assertEqual(QCursor.pos(), point)
+            self.assertIs(self.app.widgetAt(point), widget)
+
+        move(host.preset_label)
+        resize_image = NSCursor.resizeLeftRightCursor().image().TIFFRepresentation()
+        for widget in (host.title_label, host.title_width_handle):
+            move(widget)
+            self.assertEqual(NSCursor.currentSystemCursor().image().TIFFRepresentation(), resize_image)
+            self.assertTrue(peer.isActiveWindow())
+        move(host.color_btn)
+        self.assertNotEqual(NSCursor.currentSystemCursor().image().TIFFRepresentation(), resize_image)
+
     def test_hover_shows_full_window_name_immediately(self):
         from PyQt6.QtGui import QColor, QEnterEvent, QHelpEvent, QPalette
 

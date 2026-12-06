@@ -27,6 +27,7 @@ class WindowNameLabel(QLabel):
         self._preferred_width = preferred_width
         self._name_tip = None
         self._hovering = False
+        self._resizing = False
         self.setTextFormat(Qt.TextFormat.PlainText)
         self._refresh_text()
 
@@ -47,7 +48,7 @@ class WindowNameLabel(QLabel):
         return " ".join(self.accessibleName().splitlines()).replace("\t", " ")
 
     def _show_name_tip(self):
-        if not self.toolTip():
+        if self._resizing or not self.toolTip():
             if self._name_tip is not None:
                 self._name_tip.hide()
             return
@@ -90,6 +91,11 @@ class WindowNameLabel(QLabel):
         self._hovering = True
         self._show_name_tip()
 
+    def set_resizing(self, resizing):
+        self._resizing = resizing
+        if self._hovering:
+            self._show_name_tip()
+
     def event(self, event):
         if event.type() == QEvent.Type.ToolTip:
             # Hover is handled by the label, including when the name fits.
@@ -123,7 +129,7 @@ class WindowNameLabel(QLabel):
 
 
 class WindowNameResizeHandle(QWidget):
-    """Drag the separator immediately before the window color button."""
+    """Resize from either the title (including its blank space) or the separator."""
 
     preview = pyqtSignal(int)
     committed = pyqtSignal(int)
@@ -133,52 +139,81 @@ class WindowNameResizeHandle(QWidget):
         super().__init__()
         self._label = label
         self._start_x = None
-        self.setFixedWidth(8)
+        self._native_cursor = None
+        self._using_native_cursor = False
+        if QApplication.platformName() == 'cocoa':
+            try:
+                from AppKit import NSCursor
+                self._native_cursor = NSCursor
+            except ImportError:
+                pass
+        self.setFixedWidth(14)
         self.setCursor(Qt.CursorShape.SplitHCursor)
+        label.setCursor(self.cursor())
+        self.setMouseTracking(True)
+        label.setMouseTracking(True)
+        label.installEventFilter(self)
+        self.installEventFilter(self)
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setPen(self.palette().mid().color())
-        center = self.rect().center()
-        painter.drawLine(center - QPoint(0, 6), center + QPoint(0, 6))
-
-    def mousePressEvent(self, event):
-        if event.button() != Qt.MouseButton.LeftButton:
-            return super().mousePressEvent(event)
-        self._start_x = event.globalPosition().x()
-        self._start_width = self._label.width()
-        # Keep the grip and color button reachable during the drag.
-        window = self.window()
-        self._max_width = max(self._start_width, window.width() - self._label.mapTo(window, QPoint()).x() - 64)
-        event.accept()
+    def _update_native_cursor(self, hovering):
+        # Cocoa can keep its arrow over a non-key window even though Qt delivers
+        # mouse moves to the right widget and reports SplitHCursor.
+        native = self._native_cursor
+        if native is None:
+            return
+        app_active = QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
+        if (hovering and not self.window().isActiveWindow()
+                and app_active
+                and QApplication.overrideCursor() is None and QApplication.activePopupWidget() is None
+                and QApplication.activeModalWidget() is None):
+            native.resizeLeftRightCursor().set()
+            self._using_native_cursor = True
+        elif self._using_native_cursor:
+            self._using_native_cursor = False
+            if (app_active and not self.window().isActiveWindow() and QApplication.overrideCursor() is None
+                    and native.currentCursor() == native.resizeLeftRightCursor()):
+                native.arrowCursor().set()
 
     def _drag_width(self, event):
         delta = round(event.globalPosition().x() - self._start_x)
         return max(48, min(self._start_width + delta, self._max_width))
 
-    def mouseMoveEvent(self, event):
-        if self._start_x is None:
-            return super().mouseMoveEvent(event)
-        self.preview.emit(self._drag_width(event))
-        event.accept()
-
-    def mouseReleaseEvent(self, event):
-        if self._start_x is None or event.button() != Qt.MouseButton.LeftButton:
-            return super().mouseReleaseEvent(event)
-        width = self._drag_width(event)
-        self._start_x = None
-        if width != self._start_width:
-            self.committed.emit(width)
-        else:
-            self.cancelled.emit()
-        event.accept()
-
-    def event(self, event):
-        if event.type() in (QEvent.Type.Hide, QEvent.Type.UngrabMouse, QEvent.Type.WindowDeactivate):
-            if self._start_x is not None:
-                self._start_x = None
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind in (QEvent.Type.Enter, QEvent.Type.MouseMove):
+            self._update_native_cursor(True)
+        elif kind in (QEvent.Type.Leave, QEvent.Type.Hide, QEvent.Type.WindowDeactivate):
+            self._update_native_cursor(False)
+        if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            self._start_x = event.globalPosition().x()
+            self._start_width = self._label.width()
+            # Keep the grip and color button reachable during the drag.
+            window = self.window()
+            self._max_width = max(self._start_width, window.width() - self._label.mapTo(window, QPoint()).x() - 64)
+            self._label.set_resizing(True)
+        elif self._start_x is None:
+            return False
+        elif kind == QEvent.Type.MouseMove:
+            if not event.buttons() & Qt.MouseButton.LeftButton:
+                return False
+            self.preview.emit(self._drag_width(event))
+        elif kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+            width = self._drag_width(event)
+            self._start_x = None
+            if width != self._start_width:
+                self.committed.emit(width)
+            else:
                 self.cancelled.emit()
-        return super().event(event)
+            self._label.set_resizing(False)
+        elif kind in (QEvent.Type.Hide, QEvent.Type.UngrabMouse, QEvent.Type.WindowDeactivate):
+            self._start_x = None
+            self.cancelled.emit()
+            self._label.set_resizing(False)
+            return False
+        else:
+            return False
+        event.accept()
+        return True
 
 
 class SelectAllLineEdit(QLineEdit):
