@@ -1444,6 +1444,10 @@ class _NavigatorEdgeTab(QWidget):
 
     def check_pointer(self):
         panel = self.panel
+        # X11 can report button-up and the old frame while the WM is still
+        # dragging. Stowing here would unmap the window under the pointer.
+        if panel._x11_focus and panel._x11_focus.grabbed:
+            return
         edge = self.edge()
         if not edge:
             self.timer.stop()

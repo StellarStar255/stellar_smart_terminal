@@ -82,6 +82,12 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             state.return_value = inactive
             panel._sync_floating_visibility(inactive)
             self.assertTrue(panel.isVisible())
+            area = panel.screen().availableGeometry()
+            panel.move(area.topLeft())
+            with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
+                panel._edge_tab.check_pointer()
+            self.assertTrue(panel.isVisible())
+            self.assertIsNone(panel._edge_tab.docked_edge)
             event[8] = 0  # Real focus transfer while the window manager owns the grab.
             panel._x11_focus.nativeEventFilter(b'xcb_generic_event_t', ctypes.addressof(event))
             self.app.processEvents()
