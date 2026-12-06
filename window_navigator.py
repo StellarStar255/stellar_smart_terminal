@@ -739,6 +739,8 @@ class _WindowSwitchMenu(QMenu):
         self.hover_action = self.addAction(t("window.switch_on_hover"))
         self.list_action = self.addAction(t("window.hide_window_list" if panel.navigator_body.isVisible()
                                             else "window.show_window_list"))
+        # Resolve the inherited menu stylesheet before sizing the secondary actions.
+        self.ensurePolished()
         font = QFont(self.font())
         if font.pixelSize() > 0:
             font.setPixelSize(max(1, round(font.pixelSize() * 0.82)))

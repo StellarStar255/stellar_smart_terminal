@@ -10,7 +10,7 @@ A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.130 release notes](docs/releases/v1.35.130.md) — Choose Show window list in the window switch menu to expand the sidebar list. On Windows, Ctrl+4 now toggles the navigator by default.
+[v1.35.131 release notes](docs/releases/v1.35.131.md) — Drag the Linux floating navigator by its title bar or the Terminal Window List heading on X11 and Wayland.
 
 <img src="assets/smart_terminal.png" width="300" />
 
