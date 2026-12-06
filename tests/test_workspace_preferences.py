@@ -44,6 +44,58 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.config_patch.stop()
         self.tmp.cleanup()
 
+    def test_toolbar_tracks_navigator_name_without_moving_controls(self):
+        from PyQt6.QtGui import QColor, QPalette
+        from PyQt6.QtWidgets import QInputDialog, QLabel
+        from i18n import t
+
+        w, other = self.windows
+        nav, label = w.nav_panel, w.title_label
+        folder = Path(self.tmp.name, 'gallery')
+        folder.mkdir()
+        w.working_dir_combo.setCurrentText(str(folder))
+        w._apply_working_dir()
+        reference = QLabel(t('toolbar.title_label'), label.parentWidget())
+        reference.hide()
+
+        def positions():
+            self.app.processEvents()
+            return tuple(widget.mapTo(w, widget.rect().topLeft()).x()
+                         for widget in (w.color_btn, w.preset_label, w.preset_combo))
+
+        def alias(name):
+            with patch.object(QInputDialog, 'getText', return_value=(name, True)):
+                nav._edit_folder_alias(nav._folder_key(w))
+
+        for point_size in (0, 11, 18):
+            w._gui_font_size = point_size
+            w._apply_gui_font()
+            alias('')
+            reference.setStyleSheet(label.styleSheet())
+            reference.ensurePolished()
+            before = positions()
+            self.assertEqual(label.width(), reference.sizeHint().width())
+            self.assertEqual(label.accessibleName(), 'gallery')
+            long_name = 'Gallery & Collection <North Wing> — Summer Exhibition'
+            alias(long_name)
+            self.assertEqual(label.accessibleName(), long_name)
+            self.assertIn('…', label.text())
+            self.assertIn('&lt;North Wing&gt;', label.toolTip())
+            self.assertNotEqual(other.title_label.accessibleName(), long_name)
+            row = next(nav.window_list.item(i) for i in range(nav.window_list.count())
+                       if nav.window_list.item(i).data(Qt.ItemDataRole.UserRole) == id(w))
+            self.assertEqual(row.text().split('. ', 1)[1], label.accessibleName())
+            w._set_window_color('#ff9900')
+            row = nav.window_list.currentItem()
+            self.assertEqual(label.palette().color(QPalette.ColorRole.WindowText), row.foreground().color())
+            self.assertEqual(row.foreground().color(), QColor(w._themed_window_color()))
+            self.assertEqual(positions(), before)
+        alias('')
+        nav._toggle_compact_mode(False)
+        w.setWindowTitle('Temporary gallery window')
+        self.assertEqual(label.accessibleName(), w.windowTitle())
+        self.assertEqual(positions(), before)
+
     def test_side_by_side_defaults_and_independent_opt_out(self):
         import time
         from i18n import t

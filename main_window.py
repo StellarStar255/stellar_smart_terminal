@@ -437,6 +437,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         # 恢复上次的工作目录
         self._restore_last_working_dir()
+        self._refresh_toolbar_window_name()
 
         # 加载本地快速命令
         self._load_local_commands()
@@ -5403,7 +5404,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         except Exception:
             logger.debug("_apply_language: menu rebuild failed", exc_info=True)
         # 标题栏
-        self.title_label.setText(t("toolbar.title_label"))
+        self.title_label.set_reference_text(t("toolbar.title_label"))
         self.preset_label.setText(t("toolbar.preset_label"))
 
         # 工具栏按钮

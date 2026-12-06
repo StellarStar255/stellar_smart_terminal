@@ -2,12 +2,13 @@
 通用小控件
 从 main_window.py 拆分出来的不依赖 MainWindow 的控件类
 """
+from html import escape
 import math
 import os
 import time
 
 from PyQt6.QtWidgets import (
-    QAbstractButton, QApplication, QCheckBox, QComboBox, QCompleter, QLineEdit, QProxyStyle,
+    QAbstractButton, QApplication, QCheckBox, QComboBox, QCompleter, QLabel, QLineEdit, QProxyStyle,
     QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox,
     QStylePainter, QTabBar, QTabWidget, QWidget
 )
@@ -15,6 +16,39 @@ from PyQt6.QtCore import Qt, QTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSi
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QRegion
 
 from utils import parse_search_tokens, name_matches_tokens
+
+
+class WindowNameLabel(QLabel):
+    """Use the original toolbar title's width, regardless of the window name."""
+
+    def __init__(self, reference_text):
+        super().__init__()
+        self._reference_text = reference_text
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self._refresh_text()
+
+    def set_reference_text(self, text):
+        self._reference_text = text
+        self._refresh_text()
+
+    def set_window_name(self, name):
+        if self.accessibleName() != name:
+            self.setAccessibleName(name)
+            self.setToolTip(f"<qt>{escape(name)}</qt>")
+            self._refresh_text()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange) and hasattr(self, '_reference_text'):
+            self._refresh_text()
+
+    def _refresh_text(self):
+        fm = self.fontMetrics()
+        width = fm.size(Qt.TextFlag.TextSingleLine, self._reference_text).width()
+        self.setFixedWidth(width)
+        inset = fm.horizontalAdvance("  ")
+        name = fm.elidedText(self.accessibleName(), Qt.TextElideMode.ElideMiddle, max(0, width - 2 * inset))
+        self.setText("  " + name)
 
 
 class SelectAllLineEdit(QLineEdit):

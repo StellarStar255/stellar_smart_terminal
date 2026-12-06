@@ -993,6 +993,7 @@ class TabSplitMixin:
             # empty window. Restore that window's own directory and empty state.
             self.active_terminal = None
             self._window_cwd = empty_source_cwd
+            self._refresh_toolbar_window_name()
             self._on_tab_changed(-1)
             self._load_local_commands()
             self._update_running_state(False)
@@ -2074,6 +2075,7 @@ class TabSplitMixin:
             # （local_presets 始终是「磁盘加载」或「刚保存」的状态，无未落盘的内存修改，
             #   故重载是安全的，不会丢失编辑。）
             if cwd_changed:
+                self._refresh_toolbar_window_name()
                 self._load_local_commands()
         self._update_dir_back_button()
         # 工作区快照：当前标签变化（恢复时要记住停在哪个 tab）

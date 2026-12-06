@@ -17,7 +17,7 @@ from i18n import SUPPORTED_LANGUAGES, get_language, t
 from toolbar_manager import ToolbarManagerDialog
 from widgets import (
     CenteredComboBox, MultiKeywordCompleter, QuietPopupComboBox,
-    SelectAllLineEdit, _FlowSeparator, _ToolbarCheckBox,
+    SelectAllLineEdit, WindowNameLabel, _FlowSeparator, _ToolbarCheckBox,
 )
 
 
@@ -41,6 +41,10 @@ class ToolbarMixin:
         self._toolbar_buttons = {}
         self._toolbar_actions = {}
 
+    def _refresh_toolbar_window_name(self):
+        if hasattr(self, 'title_label'):
+            self.title_label.set_window_name(self.nav_panel.window_display_name(self))
+
     def _setup_toolbar(self):
         """设置工具栏"""
         # 检查布局配置
@@ -57,7 +61,10 @@ class ToolbarMixin:
         # 流式工具栏 / 按钮引用等状态在 _init_toolbar_state 里初始化
 
         # 标题和颜色指示器（合并为一个容器，避免 QToolBar 在小控件间插入多余间距）
-        self.title_label = QLabel(t("toolbar.title_label"))
+        self.title_label = WindowNameLabel(t("toolbar.title_label"))
+        self.windowTitleChanged.connect(self._refresh_toolbar_window_name)
+        self.nav_panel.window_list_rebuilt.connect(self._refresh_toolbar_window_name)
+        self._refresh_toolbar_window_name()
         self._update_title_label_color()
 
         self.color_btn = QPushButton()

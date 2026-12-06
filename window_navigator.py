@@ -2150,6 +2150,14 @@ class WindowNavigatorPanel(QWidget):
         self.window_list.doItemsLayout()
         self.window_list.sync_pulse()
 
+    def window_display_name(self, window):
+        """Return the navigator name without the list's sorting-position prefix."""
+        alias = self._folder_aliases.get(self._folder_key(window))
+        if alias:
+            return alias
+        title = window.windowTitle()
+        return self._extract_folder_name(title, window) if self._compact_mode else title
+
     def _extract_folder_name(self, title: str, window=None) -> str:
         """优先使用窗口工作目录，缺少目录时才解析标题。"""
         cwd = getattr(window, '_window_cwd', None)
@@ -2471,20 +2479,11 @@ class WindowNavigatorPanel(QWidget):
                 if (pinned is not None and window is not pinned
                         and _window_screen_key(window) != pin_key):
                     continue
-                title = window.windowTitle()
-                # 简洁模式：提取文件夹名
-                alias = self._folder_aliases.get(self._folder_key(window))
-                if alias:
-                    display_title = alias
-                elif self._compact_mode:
-                    display_title = self._extract_folder_name(title, window)
-                else:
-                    display_title = title
-                display_title = f"{idx}. {display_title}"
+                display_title = f"{idx}. {self.window_display_name(window)}"
                 color = self._item_text_color(window.get_window_color())
                 item = QListWidgetItem(display_title)
                 if window._window_cwd:
-                    folder = self._extract_folder_name(title, window)
+                    folder = self._extract_folder_name(window.windowTitle(), window)
                     item.setToolTip("<qt>" + escape(folder) + "</qt>")
                 wid = id(window)
                 # 只把 id（Python int）塞进 UserRole；真正的对象通过 weakref 解
