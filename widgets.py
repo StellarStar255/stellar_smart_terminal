@@ -21,9 +21,10 @@ from utils import parse_search_tokens, name_matches_tokens
 class WindowNameLabel(QLabel):
     """Show the window name in a fixed slot with its full text just below."""
 
-    def __init__(self, reference_text):
+    def __init__(self, reference_text, preferred_width=None):
         super().__init__()
         self._reference_text = reference_text
+        self._preferred_width = preferred_width
         self._name_tip = None
         self._hovering = False
         self.setTextFormat(Qt.TextFormat.PlainText)
@@ -31,6 +32,10 @@ class WindowNameLabel(QLabel):
 
     def set_reference_text(self, text):
         self._reference_text = text
+        self._refresh_text()
+
+    def set_preferred_width(self, width):
+        self._preferred_width = width
         self._refresh_text()
 
     def set_window_name(self, name):
@@ -103,7 +108,7 @@ class WindowNameLabel(QLabel):
 
     def _refresh_text(self):
         fm = self.fontMetrics()
-        width = round(1.6 * fm.size(Qt.TextFlag.TextSingleLine, self._reference_text).width())
+        width = self._preferred_width or round(1.6 * fm.size(Qt.TextFlag.TextSingleLine, self._reference_text).width())
         self.setFixedWidth(width)
         inset = fm.horizontalAdvance("  ")
         single_line = self._single_line_name()
@@ -115,6 +120,65 @@ class WindowNameLabel(QLabel):
         self.setToolTip(tooltip)
         if self._hovering:
             self._show_name_tip()
+
+
+class WindowNameResizeHandle(QWidget):
+    """Drag the separator immediately before the window color button."""
+
+    preview = pyqtSignal(int)
+    committed = pyqtSignal(int)
+    cancelled = pyqtSignal()
+
+    def __init__(self, label):
+        super().__init__()
+        self._label = label
+        self._start_x = None
+        self.setFixedWidth(8)
+        self.setCursor(Qt.CursorShape.SplitHCursor)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().mid().color())
+        center = self.rect().center()
+        painter.drawLine(center - QPoint(0, 6), center + QPoint(0, 6))
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return super().mousePressEvent(event)
+        self._start_x = event.globalPosition().x()
+        self._start_width = self._label.width()
+        # Keep the grip and color button reachable during the drag.
+        window = self.window()
+        self._max_width = max(self._start_width, window.width() - self._label.mapTo(window, QPoint()).x() - 64)
+        event.accept()
+
+    def _drag_width(self, event):
+        delta = round(event.globalPosition().x() - self._start_x)
+        return max(48, min(self._start_width + delta, self._max_width))
+
+    def mouseMoveEvent(self, event):
+        if self._start_x is None:
+            return super().mouseMoveEvent(event)
+        self.preview.emit(self._drag_width(event))
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if self._start_x is None or event.button() != Qt.MouseButton.LeftButton:
+            return super().mouseReleaseEvent(event)
+        width = self._drag_width(event)
+        self._start_x = None
+        if width != self._start_width:
+            self.committed.emit(width)
+        else:
+            self.cancelled.emit()
+        event.accept()
+
+    def event(self, event):
+        if event.type() in (QEvent.Type.Hide, QEvent.Type.UngrabMouse, QEvent.Type.WindowDeactivate):
+            if self._start_x is not None:
+                self._start_x = None
+                self.cancelled.emit()
+        return super().event(event)
 
 
 class SelectAllLineEdit(QLineEdit):

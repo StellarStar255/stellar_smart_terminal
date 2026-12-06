@@ -25,6 +25,7 @@ PORTABLE_KEYS = (
     # 键位与工具栏布局
     'keyboard_shortcuts',
     'toolbar_config',
+    'toolbar_title_width',
     # 终端与行为开关
     'terminal_scrollback',
     'notify_sound',
@@ -129,6 +130,8 @@ def validate_settings(settings):
         elif key == 'language':
             _require(isinstance(value, str) and value in SUPPORTED_LANGUAGES,
                      key, 'zh, en or fr')
+        elif key == 'toolbar_title_width':
+            _require(_number(value, 48, 16777215, integer=True), key, 'valid Qt widget width of at least 48')
         elif key == 'file_browser_font_size':
             _require(_number(value, 8, 36, integer=True), key, 'integer in [8, 36]')
         elif key == 'gui_font_size':

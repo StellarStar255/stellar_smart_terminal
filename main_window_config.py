@@ -41,6 +41,7 @@ class ConfigMixin:
         self._llm_configs_modified = False  # LLM API 配置是否在本窗口中被修改
         self._shortcuts_modified = False  # 快捷键覆盖是否在本窗口中被修改
         self._file_browser_font_size = 13
+        self._toolbar_title_width = None
         self.last_preset_index = 0  # 默认选中第一个
         self.image_prefix_enabled = False  # 图片路径是否加@前缀
         self.image_save_local = True  # 图片是否保存到工作目录（默认开启，方便Gemini访问）
@@ -132,6 +133,7 @@ class ConfigMixin:
                 self._use_icon_tint = config.get('icon_tint', False)
                 # 加载工具栏配置（并做一次性顺序重整：remote 紧跟 git、images 紧跟 clear）
                 self.toolbar_config = config.get('toolbar_config', None)
+                self._toolbar_title_width = config.get('toolbar_title_width')
                 if self.toolbar_config:
                     from toolbar_manager import migrate_toolbar_order
                     migrate_toolbar_order(self.toolbar_config)

@@ -48,6 +48,7 @@ def test_unsupported_export_version_does_not_change_config(tmp_path, config_path
 @pytest.mark.parametrize('settings', [
     {'gui_font_size': '12'}, {'gui_font_size': True}, {'gui_font_size': 33},
     {'file_browser_font_size': True}, {'file_browser_font_size': 7}, {'file_browser_font_size': 37},
+    {'toolbar_title_width': True}, {'toolbar_title_width': 47}, {'toolbar_title_width': '240'},
     {'window_opacity': 0}, {'window_opacity': 101},
     {'terminal_scrollback': 100001}, {'global_zoom_delta': 1.5},
     {'default_llm_config': -1}, {'language': 'unknown'},
@@ -85,6 +86,7 @@ def test_every_portable_field_roundtrips(tmp_path, config_path):
         'default_llm_config': 0, 'theme': 'custom theme', 'language': 'fr',
         'gui_font_size': 0, 'file_browser_font_size': 16, 'global_zoom_delta': -3, 'window_opacity': 100,
         'keyboard_shortcuts': {'save': 'Ctrl+S'}, 'terminal_scrollback': 5000,
+        'toolbar_title_width': 240,
         'toolbar_config': {'layout': 'single', 'visible_buttons': {'save': True},
                            'button_order': {'group': ['save']}, 'group_order': ['group'],
                            'button_groups': {'save': 'group'}, 'order_version': 2},

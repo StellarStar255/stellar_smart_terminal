@@ -96,6 +96,38 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(label.accessibleName(), w.windowTitle())
         self.assertEqual(positions(), before)
 
+    def test_drag_toolbar_title_width_syncs_and_persists(self):
+        w, peer = self.windows
+        handle = w.title_width_handle
+        original = w.title_label.width()
+        target = original + 96
+        start = handle.rect().center()
+        end = handle.mapToGlobal(start) + QPoint(96, 0)
+        with patch.object(app_config, 'update_config', wraps=app_config.update_config) as write:
+            QTest.mouseClick(handle, Qt.MouseButton.LeftButton, pos=start)
+            write.assert_not_called()
+            QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseMove(handle, handle.mapFromGlobal(end))
+            self.assertEqual(w.title_label.width(), target)
+            write.assert_not_called()
+            QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=handle.mapFromGlobal(end))
+            write.assert_called_once()
+        self.assertEqual(peer.title_label.width(), target)
+        peer.title_label.set_reference_text('A different language')
+        peer._gui_font_size = 18
+        peer._apply_gui_font()
+        peer._save_config()
+        self.assertEqual(peer.title_label.width(), target)
+        self.assertEqual(app_config.read_config()['toolbar_title_width'], target)
+        reopened = MainWindow()
+        self.windows.append(reopened)
+        self.assertEqual(reopened.title_label.width(), target)
+        with patch.object(app_config, 'update_config', return_value=False):
+            QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=start + QPoint(-20, 0))
+        self.assertEqual(w.title_label.width(), target)
+        self.assertEqual(peer.title_label.width(), target)
+
     def test_hover_shows_full_window_name_immediately(self):
         from PyQt6.QtGui import QColor, QEnterEvent, QHelpEvent, QPalette
 
