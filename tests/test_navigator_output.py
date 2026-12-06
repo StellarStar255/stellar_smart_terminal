@@ -160,10 +160,20 @@ def test_real_output_pulses_then_settles_and_green_takes_priority(panels, tmp_pa
     assert not listing._pulse_timer.isActive()
 
 
-def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_path):
+def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_path, activate_navigator_host, request):
     worker, viewed, nav, _ = panels
     tab = nav._edge_tab
     edge = 'right'
+    # Re-activating the viewed window acknowledges its alerts on Cocoa.
+    # Keep the outstanding alert in a separate background window.
+    notifier = MainWindow()
+
+    def close_notifier():
+        notifier._force_closing = True
+        notifier.close()
+    request.addfinalizer(close_notifier)
+    notifier.show()
+    activate_navigator_host(viewed)
     nav.select_window(viewed)
     tab.stow(nav.screen(), edge, nav.frameGeometry())
     program = ("import time\nwhile True:\n"
@@ -184,7 +194,7 @@ def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_pat
     assert not nav.window_list._pulse_timer.isActive()
 
     with patch('main_window.play_notify_sound'):
-        viewed._request_nav_attention(viewed.terminal)
+        notifier._request_nav_attention(notifier.terminal)
     for edge in ('top', 'left', 'bottom', 'right') * 3:
         assert pixel(True) == QColor('#2ecc71')
         tab.reveal()
@@ -194,7 +204,7 @@ def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_pat
 
     nav._sync_floating_visibility(Qt.ApplicationState.ApplicationInactive)
     assert not tab.isVisible() and not tab._pulse_timer.isActive()
-    viewed._clear_nav_attention()
+    notifier._clear_nav_attention()
     worker.set_window_output_marker_enabled(False)
     nav._sync_floating_visibility(Qt.ApplicationState.ApplicationActive)
     assert tab.isVisible() and not tab._pulse_timer.isActive()
@@ -209,12 +219,13 @@ def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_pat
     wait_for(lambda: not tab._pulse_timer.isActive())
 
 
-def test_stowed_tab_updates_when_reporting_window_closes(panels):
+def test_stowed_tab_updates_when_reporting_window_closes(panels, activate_navigator_host):
     worker, viewed, nav, _ = panels
     tab = nav._edge_tab
     extra = MainWindow()
     try:
         extra.show()
+        activate_navigator_host(viewed)
         nav.select_window(viewed)
         tab.stow(nav.screen(), 'right', nav.frameGeometry())
         worker.terminal._process_output_text('first worker')
@@ -235,10 +246,11 @@ def test_stowed_tab_updates_when_reporting_window_closes(panels):
 
 
 @pytest.mark.parametrize('has_replacement', [False, True])
-def test_background_stowed_tab_survives_screen_removal(panels, has_replacement):
+def test_background_stowed_tab_survives_screen_removal(panels, has_replacement, activate_navigator_host):
     from PyQt6.QtCore import QObject, QRect, pyqtSignal
 
-    worker, _, nav, _ = panels
+    worker, viewed, nav, _ = panels
+    activate_navigator_host(viewed)
     remaining = nav.screen()
 
     class RemovedScreen(QObject):

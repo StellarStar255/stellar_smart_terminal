@@ -91,6 +91,24 @@ def _dispose_widget(app, widget):
         app.processEvents()
 
 
+@pytest.fixture
+def activate_navigator_host():
+    """Edge tabs only appear while the terminal application is active."""
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+
+    def activate(window):
+        if QApplication.platformName() == 'cocoa':
+            from AppKit import NSApplication
+            NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        window.raise_()
+        window.activateWindow()
+        assert QTest.qWaitForWindowActive(window)
+        QApplication.processEvents()
+
+    return activate
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _dispose_module_toplevels():
     from PyQt6.QtWidgets import QApplication

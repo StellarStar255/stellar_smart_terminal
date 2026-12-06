@@ -127,11 +127,12 @@ def test_floating_navigator_hands_focus_to_terminal(windows):
 
 
 @pytest.mark.parametrize('edge', ['top', 'bottom', 'left', 'right'])
-def test_stowed_floating_navigator_shows_live_markers(windows, edge):
+def test_stowed_floating_navigator_shows_live_markers(windows, edge, activate_navigator_host):
     _, (host, target) = windows
     panel = WindowNavigatorPanel()
     try:
         panel.show()
+        activate_navigator_host(host)
         panel.select_window(host)
         tab = panel._edge_tab
         tab.stow(panel.screen(), edge, panel.frameGeometry())
