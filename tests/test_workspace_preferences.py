@@ -133,6 +133,7 @@ class TestWorkspacePreferences(unittest.TestCase):
 
         w = self.windows[0]
         self.addCleanup(QCursor.setPos, QCursor.pos())
+        self.windows[1].hide()
         w._set_full_height_sidebar(True)
         w._toggle_explorer_panel()
         MainWindow._set_navigator_dock_mode('embed')
@@ -142,11 +143,18 @@ class TestWorkspacePreferences(unittest.TestCase):
         w.resize(1050, 700)
         w.raise_()
         w.activateWindow()
+        self.app.processEvents()
 
         def hover(widget):
             pos = widget.rect().center()
-            QCursor.setPos(widget.mapToGlobal(pos))
-            QTest.mouseMove(widget, pos)
+            target = widget.mapToGlobal(pos)
+            QCursor.setPos(target)
+            for _ in range(100):
+                if QCursor.pos() == target:
+                    break
+                QTest.qWait(5)
+            self.assertEqual(QCursor.pos(), target)
+            QTest.mouseMove(w.windowHandle(), w.mapFromGlobal(target))
             QTest.qWait(400)
 
         bar = w.main_toolbar

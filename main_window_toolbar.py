@@ -84,8 +84,12 @@ class FoldoutToolBar(QToolBar):
 
     def eventFilter(self, obj, event):
         kind = event.type()
-        if obj is self._row and kind in (QEvent.Type.Show, QEvent.Type.Resize, QEvent.Type.LayoutRequest):
-            self._fit_timer.start(0)
+        if obj is self._row:
+            if kind == QEvent.Type.Resize and event.oldSize().width() != event.size().width():
+                # A vertical scrollbar can take width before the first paint.
+                self._fit_rows()
+            elif kind in (QEvent.Type.Show, QEvent.Type.LayoutRequest):
+                self._fit_timer.start(0)
         if obj is self._extension:
             if kind == QEvent.Type.Enter:
                 self._hover.start()
