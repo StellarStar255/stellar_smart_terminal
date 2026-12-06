@@ -637,7 +637,8 @@ class TestWorkspacePreferences(unittest.TestCase):
             menu = nav._folded_menu
             row = next(a for a in menu.actions() if a.data() == id(peer))
             def choose(context, pos):
-                self.assertIsNone(nav._folded_menu)
+                self.assertIs(nav._folded_menu, menu)
+                self.assertTrue(menu.isVisible())
                 return next(a for a in context.actions() if a.text() == t('window.force_close'))
 
             with (patch.object(QMenu, 'exec', choose),
@@ -651,6 +652,41 @@ class TestWorkspacePreferences(unittest.TestCase):
                 self.assertEqual(close_peer.call_count, int(answer == QMessageBox.StandardButton.Yes))
                 close_host.assert_not_called()
                 switch.assert_not_called()
+
+    def test_escape_from_folded_row_context_keeps_window_list(self):
+        from PyQt6.QtCore import QTimer
+        from PyQt6.QtGui import QCursor
+
+        w, peer = self.windows
+        MainWindow._set_navigator_dock_mode('embed')
+        MainWindow._set_embed_enabled_all(True)
+        nav = w.nav_panel
+        nav.fold_button.setChecked(True)
+        nav._force_refresh()
+        nav._show_folded_windows(from_hover=True)
+        menu = nav._folded_menu
+        row = next(a for a in menu.actions() if a.data() == id(peer))
+        pos = menu.actionGeometry(row).center()
+        original = QCursor.pos()
+        observed = []
+        def dismiss():
+            context = self.app.activePopupWidget()
+            if context and context is not menu:
+                QCursor.setPos(context.mapToGlobal(context.rect().center()))
+                QTest.qWait(70)
+                observed.append((menu.isVisible(), context.isVisible(), nav._folded_menu is menu))
+                QTest.keyClick(context, Qt.Key.Key_Escape)
+        try:
+            QCursor.setPos(menu.mapToGlobal(pos))
+            QTimer.singleShot(100, dismiss)
+            QTest.mouseClick(menu, Qt.MouseButton.RightButton, pos=pos)
+            QTest.qWait(80)
+            self.assertEqual(observed, [(True, True, True)])
+            self.assertIs(self.app.activePopupWidget(), menu)
+            self.assertTrue(menu.isVisible())
+        finally:
+            menu.close()
+            QCursor.setPos(original)
 
     def test_font_change_can_replace_a_styled_child(self):
         from PyQt6 import sip

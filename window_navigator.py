@@ -585,6 +585,7 @@ class _WindowSwitchHover(QTimer):
         self.anchor = QRect(button.mapToGlobal(QPoint()), button.size())
         self.menu_rect = QRect()
         self.font_menu_rect = QRect()
+        self.context_return_rect = QRect()
         self._anchor_pressed = False
         self.panel = panel
         self.menu = None
@@ -606,6 +607,9 @@ class _WindowSwitchHover(QTimer):
         kind = event.type()
         if kind == QEvent.Type.ApplicationDeactivate:
             self.finish()
+        elif self.menu and self.menu._row_context_open:
+            # The secondary popup owns its clicks and Escape until it returns.
+            return False
         elif kind == QEvent.Type.Show and self.menu and obj is self.menu.font_menu:
             self.font_menu_rect = obj.frameGeometry()
         elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
@@ -645,7 +649,7 @@ class _WindowSwitchHover(QTimer):
         menu = self.menu
         if menu and not sip.isdeleted(menu) and menu.isVisible():
             self.menu_rect = menu.frameGeometry()
-            if menu._pressed_window is not None:
+            if menu._pressed_window is not None or menu._row_context_open:
                 return
             over_menu = menu.contains_menu_point(pos)
         else:
@@ -654,11 +658,16 @@ class _WindowSwitchHover(QTimer):
         # The window manager can hide the submenu before activating the new
         # window. Keep its hover area through that handoff while the pointer
         # is still there, including when it is outside the parent menu.
+        # Escape can return focus to the list while the cursor is still where
+        # its context menu stood. Allow the pointer to travel back to the row.
+        over_context = self.context_return_rect.contains(pos)
+        if not over_context:
+            self.context_return_rect = QRect()
         over_font_menu = self.font_menu_rect.contains(pos)
         if not over_font_menu and (not self.menu or not self.menu.font_menu.isVisible()):
             self.font_menu_rect = QRect()
         if (sip.isdeleted(self.panel) or not self.panel._switch_on_hover
-                or not (self.anchor.contains(pos) or over_menu or over_font_menu)
+                or not (self.anchor.contains(pos) or over_menu or over_font_menu or over_context)
                 or app.activeModalWidget() is not None):
             self.finish()
             if self.menu:
@@ -687,6 +696,7 @@ class _WindowSwitchMenu(QMenu):
         super().__init__(panel)
         self.setObjectName("windowSwitchMenu")
         self.listing = panel.window_list
+        self._row_context_open = False
         self._context_window = None
         self._window_actions = QActionGroup(self)
         self._pressed_window = None
@@ -833,9 +843,14 @@ class _WindowSwitchMenu(QMenu):
                 window = ref() if ref else None
                 if window is not None and not sip.isdeleted(window):
                     title = action.text().replace('&&', '&')
-                    point = event.globalPosition().toPoint()
-                    self.close()
-                    panel._exec_window_context_menu(window, title, point)
+                    rect = self.actionGeometry(action)
+                    self.setActiveAction(action)
+                    self._row_context_open = True
+                    try:
+                        panel._exec_window_context_menu(window, title, self.mapToGlobal(rect.topRight()),
+                                                        switch_menu=self)
+                    finally:
+                        self._row_context_open = False
             return
         if self._pressed_window is None or event.button() != Qt.MouseButton.LeftButton:
             return super().mouseReleaseEvent(event)
@@ -3045,12 +3060,12 @@ class WindowNavigatorPanel(QWidget):
             return
         self._exec_window_context_menu(window, item.text(), self.window_list.viewport().mapToGlobal(pos))
 
-    def _exec_window_context_menu(self, window, displayed_name, global_pos):
+    def _exec_window_context_menu(self, window, displayed_name, global_pos, *, switch_menu=None):
         if not hasattr(window, 'force_close_with_save'):
             return  # 非 MainWindow 类型，不支持
 
         th = self._theme
-        menu = QMenu(self)
+        menu = QMenu(switch_menu or self)
         menu.setStyleSheet(f"""
             QMenu {{
                 background-color: {th['bg_light']};
@@ -3103,9 +3118,17 @@ class WindowNavigatorPanel(QWidget):
         force_close_action = menu.addAction(t("window.force_close"))
         force_close_action.setToolTip(t("window.force_close_tooltip"))
 
+        if switch_menu is not None:
+            area = switch_menu.screen().availableGeometry()
+            width = menu.sizeHint().width()
+            if global_pos.x() + width > area.right() + 1:
+                global_pos.setX(max(area.left(), switch_menu.frameGeometry().left() - width))
         chosen = menu.exec(global_pos)
         if sip.isdeleted(menu):
             return
+        hover = _WindowSwitchHover.current
+        if switch_menu is not None and hover and hover.menu is switch_menu:
+            hover.context_return_rect = menu.frameGeometry()
         menu.deleteLater()
         if sip.isdeleted(window):
             return
