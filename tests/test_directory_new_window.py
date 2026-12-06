@@ -371,6 +371,8 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.addCleanup(i18n.set_language, i18n.get_language())
         for code, label, start, open_window in (
             ('fr', 'Français', 'Démarrer', 'Ouvrir dans une nouvelle fenêtre'),
+            ('ko', '한국어', '시작', '새 창에서 열기'),
+            ('ar', 'العربية', 'بدء', 'فتح في نافذة جديدة'),
             ('ja', '日本語', '起動', '新しいウィンドウで開く'),
             ('es', 'Español', 'Iniciar', 'Abrir en una ventana nueva'),
         ):
@@ -408,6 +410,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
 
         try:
             for source, language in [(self.win, 'fr'), (other, 'ja'), (self.win, 'es'),
+                                     (other, 'ar'), (self.win, 'ko'),
                                      (other, 'en'), (self.win, 'zh')]:
                 with patch.object(source, '_save_config', wraps=source._save_config) as save:
                     source.lang_combo.setCurrentIndex(source.lang_combo.findData(language))
@@ -415,6 +418,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 self.assertEqual(get_language(), language)
                 self.assertEqual(app_config.read_config()['language'], language)
                 for window in (self.win, other):
+                    self.assertEqual(window.isRightToLeft(), language == "ar")
                     self.assertEqual(window.lang_combo.currentData(), language)
                     self.assertEqual(window.start_btn.text(), t("toolbar.start"))
                     self.assertEqual(window.menuBar().actions()[0].text(), t("menu.file"))

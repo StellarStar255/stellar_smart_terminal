@@ -184,6 +184,7 @@ class CodeEditor(QPlainTextEdit):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         self._line_number_area = _LineNumberArea(self)
         self._line_number_fg = QColor("#5c6370")
         self._line_number_bg = QColor("#21252b")

@@ -1166,6 +1166,11 @@ class _NavigatorEdgeTab(QWidget):
         self.setToolTip(self.accessibleName())
         panel.destroyed.connect(self._dispose)
         self.panel = panel
+        self._has_attention = False
+        self._output_seed = None
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(80)
+        self._pulse_timer.timeout.connect(self._update_output_dot)
         self._drag_sizes = None
         self._drag_resize_flag = 0
         self._remove_title_monitor = None
@@ -1559,6 +1564,46 @@ class _NavigatorEdgeTab(QWidget):
                 self.revealed_anchor = anchor
                 self.arm()
 
+    def _marker_center(self, attention):
+        offset = 20 if attention else -20
+        center = QRectF(self.rect()).center()
+        if self.docked_edge in ('top', 'bottom'):
+            return center + QPointF(offset, 0)
+        return center + QPointF(0, offset)
+
+    def _update_output_dot(self):
+        center = self._marker_center(False)
+        self.update(QRectF(center - QPointF(5, 5), center + QPointF(5, 5)).toAlignedRect())
+
+    def sync_markers(self):
+        if not self.isVisible():
+            return
+        listing = self.panel.window_list
+        attention = False
+        seed = None
+        for row in range(listing.count()):
+            item = listing.item(row)
+            attention = attention or bool(item.data(NAV_ATTENTION_ROLE))
+            if seed is None and _shows_output_marker(item, listing.viewed_window_id):
+                seed = item.data(_NAV_PULSE_ROLE)
+            if attention and seed is not None:
+                break
+        if (attention, seed) != (self._has_attention, self._output_seed):
+            self._has_attention, self._output_seed = attention, seed
+            self.update()
+        if seed is None:
+            self._pulse_timer.stop()
+        elif not self._pulse_timer.isActive():
+            self._pulse_timer.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.sync_markers()
+
+    def hideEvent(self, event):
+        self._pulse_timer.stop()
+        super().hideEvent(event)
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1573,6 +1618,13 @@ class _NavigatorEdgeTab(QWidget):
         painter.setBrush(surface)
         painter.setPen(QPen(QColor(theme['border']), 1))
         painter.drawRoundedRect(body, radius, radius)
+
+        if self._output_seed is not None:
+            _paint_status_dot(painter, self._marker_center(False), self.panel.window_list,
+                              False, self._output_seed)
+        if self._has_attention:
+            _paint_status_dot(painter, self._marker_center(True), self.panel.window_list,
+                              True, None)
 
         painter.translate(self.width() / 2, self.height() / 2)
         painter.save()
@@ -2926,6 +2978,8 @@ class WindowNavigatorPanel(QWidget):
             self.window_menu_button.sync_marker()
             self.window_list_rebuilt.emit()
             self._measure_title_switcher()
+        else:
+            self._edge_tab.sync_markers()
 
     def _update_status_row(self):
         window = self.sender()
@@ -2938,6 +2992,8 @@ class WindowNavigatorPanel(QWidget):
                 self.window_list.sync_pulse()
                 if self._embedded:
                     self.window_menu_button.sync_marker()
+                else:
+                    self._edge_tab.sync_markers()
                 break
 
     # 淡化背景色缓存（类级别缓存）
@@ -3462,6 +3518,8 @@ class WindowNavigatorPanel(QWidget):
                 self.window_menu_button.sync_marker()
                 if self._folded_menu is not None:
                     self._folded_menu._sync_actions()
+            else:
+                self._edge_tab.sync_markers()
             self.window_list.viewport().update()
         for i in range(self.window_list.count()):
             item = self.window_list.item(i)

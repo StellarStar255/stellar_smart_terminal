@@ -435,6 +435,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._window_proxy = None  # None preserves legacy per-profile defaults.
         proxy_settings.events().replaced.connect(self._on_proxy_replaced)
         self._load_config()
+        self._apply_language_direction()
         if MainWindow._navigator_dock_mode == 'embed':
             # 字号修改延迟落盘，新窗口应沿用已同步到现有窗口的值。
             for other in QApplication.topLevelWidgets():
@@ -5477,12 +5478,19 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if not lang_code:
             return
         set_language(lang_code)
+        self._apply_language_direction()
         for window in QApplication.topLevelWidgets():
             if isinstance(window, MainWindow) and not window._closing_in_progress:
                 window._apply_language()
             elif isinstance(window, WindowNavigatorPanel):
                 window.apply_language()
         self._save_config()
+
+    @staticmethod
+    def _apply_language_direction():
+        direction = (Qt.LayoutDirection.RightToLeft if get_language() == "ar"
+                     else Qt.LayoutDirection.LeftToRight)
+        QApplication.setLayoutDirection(direction)
 
     def _apply_language(self):
         """更新所有 UI 文本以反映当前语言"""

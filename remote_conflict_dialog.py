@@ -14,6 +14,8 @@ def merge_remote_contents(parent, local_text, remote_text, *, remote_missing=Fal
     hint.setWordWrap(True)
     layout.addWidget(hint)
     splitter = QSplitter(Qt.Orientation.Horizontal)
+    # The comparison instructions identify the two panes by physical side.
+    splitter.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
     editors = []
     for title, text, readonly in [(t('remote.sync_local'), local_text, False),
                                    (t('remote.sync_deleted' if remote_missing else 'remote.sync_remote'), remote_text, True)]:

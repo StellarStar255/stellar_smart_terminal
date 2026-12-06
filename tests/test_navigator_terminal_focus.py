@@ -126,6 +126,45 @@ def test_floating_navigator_hands_focus_to_terminal(windows):
         nav.deleteLater()
 
 
+@pytest.mark.parametrize('edge', ['top', 'bottom', 'left', 'right'])
+def test_stowed_floating_navigator_shows_live_markers(windows, edge):
+    _, (host, target) = windows
+    panel = WindowNavigatorPanel()
+    try:
+        panel.show()
+        panel.select_window(host)
+        tab = panel._edge_tab
+        tab.stow(panel.screen(), edge, panel.frameGeometry())
+        assert tab.isVisible() and not panel.isVisible()
+
+        def dot_colors():
+            image = tab.grab().toImage()
+            scale = image.devicePixelRatio()
+            return tuple(image.pixelColor((tab._marker_center(attention) * scale).toPoint()).name()
+                         for attention in (False, True))
+
+        idle = dot_colors()
+        host._set_nav_output(host.terminal, True)
+        assert dot_colors() == idle
+        target._set_nav_output(target.terminal, True)
+        with patch('main_window.play_notify_sound'):
+            host._request_nav_attention(host.terminal)
+        assert tab._pulse_timer.isActive()
+        output, attention = dot_colors()
+        assert output != idle[0] and attention == '#2ecc71'
+        host._clear_nav_attention()
+        assert dot_colors()[1] == idle[1]
+        target._set_nav_output(target.terminal, False)
+        assert dot_colors() == idle
+        assert not tab._pulse_timer.isActive()
+        target._set_nav_output(target.terminal, True)
+        tab.reveal()
+        assert not tab.isVisible() and not tab._pulse_timer.isActive()
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+
 def test_fold_state_shared_by_existing_and_new_windows(windows):
     app, wins = windows
     first, second = wins

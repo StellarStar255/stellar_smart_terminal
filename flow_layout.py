@@ -2,7 +2,7 @@
 FlowLayout - 自动换行的流式布局
 根据容器宽度自动将子控件排列为多行
 """
-from PyQt6.QtWidgets import QLayout
+from PyQt6.QtWidgets import QApplication, QLayout, QStyle
 from PyQt6.QtCore import QRect, QSize, QPoint
 
 
@@ -120,7 +120,10 @@ class FlowLayout(QLayout):
             if not test_only:
                 for item, item_size, x_pos in row_items:
                     y_offset = (row_h - item_size.height()) // 2
-                    item.setGeometry(QRect(QPoint(x_pos, y + y_offset), item_size))
+                    logical = QRect(QPoint(x_pos, y + y_offset), item_size)
+                    parent = self.parentWidget()
+                    direction = parent.layoutDirection() if parent else QApplication.layoutDirection()
+                    item.setGeometry(QStyle.visualRect(direction, effective, logical))
             y += row_h + self._v_spacing
 
         total_height = y - self._v_spacing - rect.y() + m.bottom() if rows else 0

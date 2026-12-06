@@ -568,6 +568,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
 
         # 跨平台终端后端
         self._backend: Optional[TerminalBackend] = None

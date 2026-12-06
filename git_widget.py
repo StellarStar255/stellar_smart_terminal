@@ -734,6 +734,8 @@ class _CommitMessageWorker(QThread):
         lang_line = {
             'zh': '请用简体中文写提交信息。',
             'fr': 'Rédige le message de commit en français.',
+            'ko': '커밋 메시지를 한국어로 작성하세요.',
+            'ar': 'اكتب رسالة الالتزام باللغة العربية.',
             'ja': 'コミットメッセージは日本語で書いてください。',
             'es': 'Escribe el mensaje de commit en español.',
         }.get(self._lang, 'Write the commit message in English.')

@@ -76,6 +76,8 @@ py-modules = [
     "git_repository_picker",
     "history_dialog",
     "i18n",
+    "i18n_ar",
+    "i18n_ko",
     "i18n_es",
     "i18n_ja",
     "main_window",

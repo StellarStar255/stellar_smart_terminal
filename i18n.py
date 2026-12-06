@@ -3,6 +3,8 @@
 界面翻译与运行时语言切换
 """
 
+from i18n_ar import TRANSLATIONS as ARABIC_TRANSLATIONS
+from i18n_ko import TRANSLATIONS as KOREAN_TRANSLATIONS
 from i18n_es import TRANSLATIONS as SPANISH_TRANSLATIONS
 from i18n_ja import TRANSLATIONS as JAPANESE_TRANSLATIONS
 
@@ -12,6 +14,8 @@ SUPPORTED_LANGUAGES = {
     "fr": "Français",
     "ja": "日本語",
     "es": "Español",
+    "ko": "한국어",
+    "ar": "العربية",
 }
 
 _current_language = "zh"
@@ -1467,7 +1471,10 @@ TRANSLATIONS = {
     "onboarding.done.body": {"zh": "主要功能就这些。想再看一遍随时从「帮助 › 新手教程」打开。祝使用愉快！", "en": "That's the tour. You can reopen it any time from Help › Tutorial. Enjoy!", "fr": "Le tour est terminé. Retrouvez-le à tout moment dans Aide › Tutoriel. Bonne utilisation !"},
 }
 
-for _lang, _catalog in (("ja", JAPANESE_TRANSLATIONS), ("es", SPANISH_TRANSLATIONS)):
+for _lang, _catalog in (
+    ("ja", JAPANESE_TRANSLATIONS), ("es", SPANISH_TRANSLATIONS),
+    ("ko", KOREAN_TRANSLATIONS), ("ar", ARABIC_TRANSLATIONS),
+):
     for _key, _text in _catalog.items():
         TRANSLATIONS[_key][_lang] = _text
 
