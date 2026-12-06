@@ -336,7 +336,8 @@ def test_switcher_drag_reorders_or_cancels(windows, drop, tmp_path, monkeypatch)
         QCursor.setPos(original_cursor)
 
 
-def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypatch):
+@pytest.mark.parametrize('theme', ['午夜黑', '暗夜紫', '浅色'])
+def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypatch, theme):
     import app_config
     from i18n import t
     from PyQt6.QtGui import QFontInfo, QHelpEvent
@@ -350,6 +351,7 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
     MainWindow._set_embed_enabled_all(True)
     if not host.explorer_panel_visible:
         host._toggle_explorer_panel()
+    host._apply_theme(theme)
     host.raise_()
     host.activateWindow()
     QApplication.setActiveWindow(host)
@@ -368,14 +370,27 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
         QTest.mouseMove(widget, pos)
         app.processEvents()
 
+    def button_fill():
+        image = button.grab().toImage()
+        x = image.width() // 2
+        inset = round(3 * image.devicePixelRatio())
+        return (image.pixelColor(x, inset), image.pixelColor(x, image.height() - 1 - inset))
+
     try:
         move(host.terminal)
+        idle = button_fill()
+        assert idle[0] == idle[1]
         move(button)
         QTest.qWait(40)
         assert nav._folded_menu is not None
+        hover = button_fill()
+        assert hover[0] != hover[1]
+        move(nav._folded_menu)
+        assert button_fill() == hover
         move(host.terminal)
         QTest.qWait(40)
         assert nav._folded_menu is None
+        assert button_fill() == idle
         move(button)
         QTest.qWait(40)
         assert nav._folded_menu is not None
@@ -420,6 +435,10 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
         move(button)
         QTest.qWait(220)
         assert nav._folded_menu is None
+        assert button_fill() == hover
+        move(host.terminal)
+        assert button_fill() == idle
+        move(button)
         QTest.mouseClick(button, Qt.MouseButton.LeftButton)
         menu = nav._folded_menu
         assert menu.isVisible() and not menu.hover_action.isChecked()

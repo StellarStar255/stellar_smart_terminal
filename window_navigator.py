@@ -508,6 +508,16 @@ class _WindowSwitchButton(QToolButton):
             _paint_status_dot(painter, self._dot_rect().center(), self.panel.window_list,
                               attention, seed)
 
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        # The popup takes the mouse grab. Keep its button lit while navigating it.
+        if self.panel._folded_menu is not None:
+            option.state |= QStyle.StateFlag.State_MouseOver
+        elif (option.state & QStyle.StateFlag.State_MouseOver
+              and not self.rect().contains(self.mapFromGlobal(QCursor.pos()))):
+            # Dismissing outside the button can skip its native leave event.
+            option.state &= ~QStyle.StateFlag.State_MouseOver
+
 
 class _WindowSwitchMenu(QMenu):
     """Keep native menu interaction while drawing the navigator's live row colors and dots."""
@@ -1637,6 +1647,7 @@ class WindowNavigatorPanel(QWidget):
 
         def closed():
             self._folded_menu = None
+            button.update()
             button.block_hover_under_cursor()
             menu.deleteLater()
 
@@ -1649,6 +1660,7 @@ class WindowNavigatorPanel(QWidget):
                 self._switch_to_window(window)
         menu.triggered.connect(switch)
         menu.popup(button.mapToGlobal(QPoint(0, button.height())))
+        button.update()
         if from_hover and menu.isVisible():
             menu._pointer_timer.start()
 
@@ -2340,8 +2352,13 @@ class WindowNavigatorPanel(QWidget):
                 background: {th['bg_medium']};
                 border-color: {th['border']};
             }}
-            QToolButton#navigatorDisclosure:hover, QToolButton#navigatorSwitcher:hover {{
+            QToolButton#navigatorDisclosure:hover {{
                 background: {th['bg_hover']};
+            }}
+            QToolButton#navigatorSwitcher:hover {{
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 {th['bg_hover']}, stop:1 {th['bg_lighter']});
+                border-color: {th['accent']};
             }}
             QToolButton#navigatorDisclosure:focus, QToolButton#navigatorSwitcher:focus {{
                 border-color: {th['accent']};
