@@ -554,6 +554,7 @@ class _WindowSwitchHover(QTimer):
         button = panel.window_menu_button
         self.anchor = QRect(button.mapToGlobal(QPoint()), button.size())
         self.menu_rect = QRect()
+        self.font_menu_rect = QRect()
         self.panel = panel
         self.menu = None
         self.last_active = app.activeWindow()
@@ -574,13 +575,17 @@ class _WindowSwitchHover(QTimer):
         kind = event.type()
         if kind == QEvent.Type.ApplicationDeactivate:
             self.finish()
+        elif kind == QEvent.Type.Show and self.menu and obj is self.menu.font_menu:
+            self.font_menu_rect = obj.frameGeometry()
         elif kind == QEvent.Type.MouseButtonPress:
             pos = event.globalPosition().toPoint()
             if not self.menu or not self.menu.contains_menu_point(pos):
                 self.finish()
-        elif (kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape
-              and (not self.menu or not self.menu.font_menu.isVisible())):
-            self.finish()
+        elif kind == QEvent.Type.KeyPress:
+            if self.menu and obj is self.menu.font_menu and event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Left):
+                self.font_menu_rect = QRect()
+            elif event.key() == Qt.Key.Key_Escape and (not self.menu or not self.menu.font_menu.isVisible()):
+                self.finish()
         return False
 
     def follow(self, window):
@@ -605,8 +610,14 @@ class _WindowSwitchHover(QTimer):
         else:
             self.menu = None
             over_menu = self.menu_rect.contains(pos)
+        # The window manager can hide the submenu before activating the new
+        # window. Keep its hover area through that handoff while the pointer
+        # is still there, including when it is outside the parent menu.
+        over_font_menu = self.font_menu_rect.contains(pos)
+        if not over_font_menu and (not self.menu or not self.menu.font_menu.isVisible()):
+            self.font_menu_rect = QRect()
         if (sip.isdeleted(self.panel) or not self.panel._switch_on_hover
-                or not (self.anchor.contains(pos) or over_menu)
+                or not (self.anchor.contains(pos) or over_menu or over_font_menu)
                 or app.activeModalWidget() is not None):
             self.finish()
             if self.menu:
@@ -621,6 +632,8 @@ class _WindowSwitchHover(QTimer):
             self.finish()
         elif self.menu is None and app.activePopupWidget() is None:
             self.panel._show_folded_windows(from_hover=True)
+            if over_font_menu and self.menu:
+                self.menu.setActiveAction(self.menu.font_menu.menuAction())
 
 
 class _WindowSwitchMenu(QMenu):

@@ -505,8 +505,8 @@ def test_switcher_handoff_under_stationary_pointer(windows, monkeypatch):
         QCursor.setPos(original)
 
 
-@pytest.mark.parametrize('offset, over_row', [(0, False), (80, False), (80, True)])
-def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, offset, over_row):
+@pytest.mark.parametrize('offset, hover_area', [(0, 'button'), (80, 'button'), (80, 'row'), (80, 'font')])
+def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, offset, hover_area):
     app, wins = windows
     wins.append(MainWindow())
     wins[-1].show()
@@ -540,10 +540,18 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, off
             QTest.qWait(50)
         menu = host.nav_panel._folded_menu
         assert menu is not None
-        if over_row:
+        if hover_area == 'row':
             row = menu.actionGeometry(menu.actions()[0]).center()
             place_cursor(menu.mapToGlobal(row))
             QTest.mouseMove(menu, row)
+        elif hover_area == 'font':
+            menu.setActiveAction(menu.font_menu.menuAction())
+            QTest.keyClick(menu, Qt.Key.Key_Right)
+            sizes = menu.font_menu
+            point = sizes.actionGeometry(sizes.actions()[2]).center()
+            place_cursor(sizes.mapToGlobal(point))
+            QTest.mouseMove(sizes, point)
+            assert not menu.frameGeometry().contains(QCursor.pos())
         stationary = QCursor.pos()
         anchor = menu.pos()
         index = 0
@@ -564,7 +572,7 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, off
             assert QCursor.pos() == stationary
             assert menu is not None and menu.isVisible()
             assert menu.pos() == anchor
-            assert QApplication.activePopupWidget() is menu
+            assert QApplication.activePopupWidget() is (menu.font_menu if hover_area == 'font' else menu)
             assert menu._window_actions.checkedAction().data() == id(wins[index])
         # macOS can consume Cmd+` before the application's keyDown monitor.
         # Transfer key-window ownership independently of _cycle_windows, across
@@ -581,12 +589,16 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, off
             menu = target.nav_panel._folded_menu
             assert QCursor.pos() == stationary
             assert menu is not None and menu.isVisible() and menu.pos() == anchor
-            assert QApplication.activePopupWidget() is menu
+            assert QApplication.activePopupWidget() is (menu.font_menu if hover_area == 'font' else menu)
             assert menu._window_actions.checkedAction().data() == id(target)
         QTest.qWait(1200)
         assert QCursor.pos() == stationary
         assert host.nav_panel._folded_menu is menu and menu.isVisible()
         assert all(w.nav_panel._folded_menu is None for w in wins if w is not host)
+        if hover_area == 'font':
+            QTest.keyClick(menu.font_menu, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            assert QApplication.activePopupWidget() is None
         place_cursor(host.terminal.mapToGlobal(host.terminal.rect().center()))
         QTest.qWait(60)
         assert QApplication.activePopupWidget() is None
