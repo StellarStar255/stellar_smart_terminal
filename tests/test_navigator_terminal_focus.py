@@ -699,22 +699,33 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, tmp
 
 
 @pytest.mark.parametrize('from_hover', [False, True])
-def test_switcher_can_expand_window_list_without_shortcut(windows, from_hover):
+@pytest.mark.parametrize('sidebar_open', [False, True])
+def test_switcher_can_expand_window_list_without_shortcut(windows, from_hover, sidebar_open):
     from i18n import t
 
     app, (host, _) = windows
     MainWindow._set_navigator_dock_mode('embed')
     MainWindow._set_embed_enabled_all(True)
     host._set_toolbar_window_switcher(True)
+    if host.explorer_panel_visible != sidebar_open:
+        host._toggle_explorer_panel()
+    assert host._file_sidebar_open() == sidebar_open
     nav = host.nav_panel
     nav.fold_button.setChecked(True)
     app.processEvents()
     assert nav.in_title_slot
+    if QApplication.platformName() == 'cocoa':
+        host.raise_()
+        host.activateWindow()
+        assert QTest.qWaitForWindowActive(host)
     host.shortcut_actions['toggle_navigator'].setShortcut(QKeySequence())
     nav._show_folded_windows(from_hover=from_hover)
     menu = nav._folded_menu
     assert menu.list_action.text() == t('window.show_window_list')
-    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.list_action).center())
+    point = menu.actionGeometry(menu.list_action).center()
+    if QApplication.platformName() == 'cocoa':
+        place_cursor(menu.mapToGlobal(point))
+    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=point)
     app.processEvents()
     assert nav._folded_menu is None
     assert nav.navigator_body.isVisible()

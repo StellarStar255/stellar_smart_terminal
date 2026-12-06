@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.129 更新说明](docs/releases/v1.35.129.md) — Linux 默认可按 Ctrl+4 展开或收起窗口导航。切到其他应用时，浮动导航和贴边标签会隐藏，切回终端时恢复原位。终端标签上的状态点现在居中显示在标签边缘与可见标题之间。
+[v1.35.130 更新说明](docs/releases/v1.35.130.md) — 在窗口切换菜单中点“展开窗口列表”即可查看侧栏列表。Windows 现在也可以默认用 Ctrl+4 展开或收起窗口导航。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
