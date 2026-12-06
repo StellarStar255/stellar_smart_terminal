@@ -736,11 +736,14 @@ class _WindowSwitchMenu(QMenu):
             self.font_choices.addAction(choice)
         self.font_choices.triggered.connect(lambda action: panel._set_switch_font_size(action.data()))
         self.hover_action = self.addAction(t("window.switch_on_hover"))
+        self.list_action = self.addAction(t("window.hide_window_list" if panel.navigator_body.isVisible()
+                                            else "window.show_window_list"))
         font = QFont(self.font())
         if font.pixelSize() > 0:
             font.setPixelSize(max(1, round(font.pixelSize() * 0.82)))
         else:
             font.setPointSizeF(font.pointSizeF() * 0.82)
+        self.list_action.setFont(font)
         self.hover_action.setFont(font)
         self.font_menu.menuAction().setFont(font)
         self.hover_action.setCheckable(True)
@@ -1829,8 +1832,13 @@ class WindowNavigatorPanel(QWidget):
 
         def switch(action):
             ref = self._window_refs.get(action.data())
-            if from_hover and (ref is not None or action is menu.hover_action):
+            if from_hover and (ref is not None or action in (menu.hover_action, menu.list_action)):
                 hover.finish()
+            if action is menu.list_action:
+                host = self._pinned_window()
+                if host is not None:
+                    host.shortcut_actions["toggle_navigator"].trigger()
+                return
             window = ref() if ref is not None else None
             if window is not None and not sip.isdeleted(window):
                 self._switch_to_window(window)

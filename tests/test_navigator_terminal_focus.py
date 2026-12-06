@@ -461,7 +461,7 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
         point = button.rect().center()
         QApplication.sendEvent(button, QHelpEvent(QEvent.Type.ToolTip, point, button.mapToGlobal(point)))
         assert not QToolTip.isVisible()
-        option = menu.actions()[-1]
+        option = menu.hover_action
         assert option.text() == t('window.switch_on_hover')
         assert option.isCheckable() and option.isChecked()
         rect = menu.actionGeometry(option)
@@ -698,6 +698,33 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, tmp
         QCursor.setPos(original)
 
 
+@pytest.mark.parametrize('from_hover', [False, True])
+def test_switcher_can_expand_window_list_without_shortcut(windows, from_hover):
+    from i18n import t
+
+    app, (host, _) = windows
+    MainWindow._set_navigator_dock_mode('embed')
+    MainWindow._set_embed_enabled_all(True)
+    host._set_toolbar_window_switcher(True)
+    nav = host.nav_panel
+    nav.fold_button.setChecked(True)
+    app.processEvents()
+    assert nav.in_title_slot
+    host.shortcut_actions['toggle_navigator'].setShortcut(QKeySequence())
+    nav._show_folded_windows(from_hover=from_hover)
+    menu = nav._folded_menu
+    assert menu.list_action.text() == t('window.show_window_list')
+    QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.list_action).center())
+    app.processEvents()
+    assert nav._folded_menu is None
+    assert nav.navigator_body.isVisible()
+    assert nav.fold_button.isVisible()
+    nav.fold_button.click()
+    app.processEvents()
+    assert not nav.navigator_body.isVisible()
+    assert nav.window_menu_button.isVisible()
+
+
 def test_switcher_preference_write_failure_preserves_all_windows(windows, tmp_path, monkeypatch):
     import app_config
     from PyQt6.QtWidgets import QMessageBox
@@ -815,8 +842,8 @@ def test_open_switcher_tracks_screen_changes_and_window_closure(windows, monkeyp
     def inspect(menu):
         app.processEvents()
         def listed():
-            assert menu.actions()[-3].isSeparator()
-            assert menu.actions()[-2:] == [menu.font_menu.menuAction(), menu.hover_action]
+            assert menu.actions()[-4].isSeparator()
+            assert menu.actions()[-3:] == [menu.font_menu.menuAction(), menu.hover_action, menu.list_action]
             return [a.data() for a in menu.actions() if a.data() is not None]
         try:
             assert id(extra) in listed() and id(peer) not in listed()
