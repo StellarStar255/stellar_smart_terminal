@@ -55,7 +55,7 @@ from PyQt6.QtWidgets import (
 )
 import copy
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
-from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QRect, QObject, QThreadPool,
+from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QRect, QObject, QSignalBlocker, QThreadPool,
                           QVariantAnimation, QEasingCurve, QAbstractAnimation, QTextBoundaryFinder, pyqtSignal)
 from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence
 
@@ -2300,8 +2300,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _on_pin_row2_changed(self, state):
         """固定/取消固定第二排工具栏"""
-        self._pin_toolbar_row2 = bool(state)
-        self._save_config()
+        pinned = bool(state)
+        if not app_config.update_config({'pin_toolbar_row2': pinned}, description='pin toolbar'):
+            with QSignalBlocker(self.pin_row2_checkbox):
+                self.pin_row2_checkbox.setChecked(self._pin_toolbar_row2)
+            self.statusbar.showMessage(t('status.config_save_failed'), 5000)
+            return
+        self._pin_toolbar_row2 = pinned
         self._relayout_toolbars()
 
 

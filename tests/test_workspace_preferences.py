@@ -180,6 +180,25 @@ class TestWorkspacePreferences(unittest.TestCase):
         finally:
             MainWindow._set_navigator_dock_mode('embed')
 
+    def test_pin_preference_survives_another_windows_save(self):
+        first, peer = self.windows
+        self.assertTrue(first.pin_row2_checkbox.isChecked())
+        first.pin_row2_checkbox.click()
+        peer._save_config()
+        self.assertFalse(app_config.read_config()['pin_toolbar_row2'])
+        reopened = MainWindow()
+        self.windows.append(reopened)
+        reopened.show()
+        self.assertFalse(reopened.pin_row2_checkbox.isChecked())
+        self.assertTrue(reopened.main_toolbar.isVisible())
+        reopened.pin_row2_checkbox.click()
+        first._save_config()
+        self.assertTrue(app_config.read_config()['pin_toolbar_row2'])
+        with patch.object(app_config, 'update_config', return_value=False):
+            reopened.pin_row2_checkbox.click()
+        self.assertTrue(reopened.pin_row2_checkbox.isChecked())
+        self.assertTrue(reopened._pinned_flow_toolbar.isVisible())
+
     def test_pinned_toolbar_paints_at_its_new_width(self):
         from PyQt6.QtCore import QObject
 
