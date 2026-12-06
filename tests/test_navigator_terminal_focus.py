@@ -175,13 +175,24 @@ def test_folded_header_switches_windows_without_expanding(windows, theme):
     assert [a.data() for a in menu.actions() if a.data() and a.isChecked()] == [id(host)]
     host_item = listing.item(host_row)
     current_bg = host_item.background().color().name()
-    mark_rect = menu.actionGeometry(menu.actions()[host_row])
-    mark_rect.setLeft(mark_rect.left() + 6)
-    mark_rect.setWidth(menu.fontMetrics().horizontalAdvance('✓ '))
-    mark_image = menu.grab(mark_rect).toImage()
-    mark_colors = {mark_image.pixelColor(x, y).name() for x in range(mark_image.width())
-                   for y in range(mark_image.height() // 4, 3 * mark_image.height() // 4)}
-    assert current_bg in mark_colors and len(mark_colors) > 1
+    def check_bounds(action):
+        rect = menu.actionGeometry(action)
+        rect.setWidth(14)
+        image = menu.grab(rect).toImage()
+        mid = image.height() // 2
+        radius = round(6 * image.devicePixelRatio())
+        pixels = [(x, y) for y in range(mid - radius, mid + radius)
+                  for x in range(image.width())
+                  if image.pixelColor(x, y) != image.pixelColor(image.width() - 1, y)]
+        assert pixels
+        xs, ys = zip(*pixels)
+        return rect.x() * image.devicePixelRatio() + min(xs), max(xs) - min(xs), max(ys) - min(ys)
+
+    menu.hover_action.setChecked(True)
+    window_check = check_bounds(menu.actions()[host_row])
+    footer_check = check_bounds(menu.hover_action)
+    assert all(abs(a - b) <= 1 for a, b in zip(window_check, footer_check))
+    assert max(window_check[1:]) <= 10 * menu.devicePixelRatioF()
     for row, previous in ((host_row, target_row), (target_row, host_row)):
         hovered = menu.actions()[row]
         point = menu.actionGeometry(hovered).center()

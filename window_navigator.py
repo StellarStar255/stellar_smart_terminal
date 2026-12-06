@@ -13,8 +13,8 @@ import time
 import weakref
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QIcon, QPainter, QPen, QRegion
+from PyQt6.QtCore import Qt, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
+from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QIcon, QPainter, QPen, QPolygonF, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
@@ -512,6 +512,8 @@ class _WindowSwitchButton(QToolButton):
 class _WindowSwitchMenu(QMenu):
     """Keep native menu interaction while drawing the navigator's live row colors and dots."""
 
+    _LABEL_INSET = 18  # Leave a shared checkmark column before the text.
+
     def __init__(self, panel):
         super().__init__(panel)
         self.listing = panel.window_list
@@ -523,14 +525,13 @@ class _WindowSwitchMenu(QMenu):
         self.setStyleSheet(menu_qss(panel._theme) + f"""
             QMenu::item, QMenu::item:selected {{ color: transparent; }}
             QMenu::item:selected {{ background-color: {panel._theme["bg_hover"]}; }}
-            QMenu::item:exclusive {{ padding-left: 2em; }}
-            QMenu::indicator:exclusive {{ width: 0px; height: 0px; }}
+            QMenu::item:exclusive {{ padding-left: {self._LABEL_INSET}px; }}
+            QMenu::indicator {{ width: 0px; height: 0px; image: none; border: none; background: transparent; }}
             QMenu::item:non-exclusive {{
-                padding: 2px 10px 2px 8px;
+                padding: 2px 10px 2px {self._LABEL_INSET}px;
                 color: {panel._theme["text_dim"]};
             }}
             QMenu::item:non-exclusive:selected {{ color: {panel._theme["text"]}; }}
-            QMenu::indicator:non-exclusive {{ width: 10px; height: 10px; }}
             QMenu::separator {{ margin: 2px 8px; }}
         """)
         self._pulse_timer = QTimer(self)
@@ -716,15 +717,27 @@ class _WindowSwitchMenu(QMenu):
         if self.isVisible():
             self.update()
 
+    @staticmethod
+    def _draw_check(painter, rect, color):
+        painter.save()
+        painter.translate(rect.left() + 1, rect.top() + (rect.height() - 10) // 2)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(color, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPolyline(QPolygonF([QPointF(1, 5.5), QPointF(3.6, 8), QPointF(9, 1.5)]))
+        painter.restore()
+
     def paintEvent(self, event):
         super().paintEvent(event)
         items = {item.data(Qt.ItemDataRole.UserRole): item for item in
                  (self.listing.item(row) for row in range(self.listing.count()))}
         painter = QPainter(self)
-        mark_width = painter.fontMetrics().horizontalAdvance("✓ ")
         region = QRegion()
         for action in self.actions():
             rect = self.actionGeometry(action)
+            if action is self.hover_action and action.isChecked() and event.region().intersects(rect):
+                theme = self.parent()._theme
+                color = theme['text'] if action is self.activeAction() else theme['text_dim']
+                self._draw_check(painter, rect, QColor(color))
             item = items.get(action.data())
             if item is None or not self.rect().intersects(rect):
                 continue
@@ -737,9 +750,8 @@ class _WindowSwitchMenu(QMenu):
             painter.setPen(item.foreground().color())
             if action.isChecked():
                 painter.fillRect(rect, self.parent()._get_faded_bg_color(item.foreground().color().name()))
-                mark = QRect(rect.left() + 6, rect.top(), mark_width, rect.height())
-                painter.drawText(mark, Qt.AlignmentFlag.AlignCenter, "✓")
-            label = rect.adjusted(12 + mark_width, 0, -24, 0)
+                self._draw_check(painter, rect, item.foreground().color())
+            label = rect.adjusted(self._LABEL_INSET, 0, -24, 0)
             title = painter.fontMetrics().elidedText(item.text(), Qt.TextElideMode.ElideRight, label.width())
             painter.drawText(label, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
             if output or item.data(NAV_ATTENTION_ROLE):
