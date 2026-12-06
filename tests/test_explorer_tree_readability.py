@@ -170,6 +170,65 @@ class TestJunkFilter(_Base):
 
 
 class TestFileListLayout(_Base):
+    def test_hover_shows_full_elided_file_and_folder_names(self):
+        from html import escape
+        from unittest.mock import patch
+        from PyQt6.QtCore import QEvent
+        from PyQt6.QtGui import QHelpEvent, QTextDocument
+        from PyQt6.QtTest import QTest
+
+        root = Path(self._tmp.name)
+        folder = root / ("catalog-" * 5 + "索引 & notes")
+        folder.mkdir()
+        document = folder / ("chapter-" * 5 + "附录 & glossary.md")
+        document.touch()
+        short = root / "a.md"
+        short.touch()
+        panel = self._panel()
+        panel.set_root_path(str(root))
+        tree = panel.tree_view
+        panel.resize(240, 360)
+        panel.show()
+
+        def index_for(path):
+            return tree.model().mapFromSource(panel.model.index(str(path)))
+
+        tree.expand(index_for(folder))
+        for _ in range(200):
+            if tree.visualRect(index_for(document)).isValid():
+                break
+            QTest.qWait(10)
+
+        def hover(path):
+            row = tree.visualRect(index_for(path)).intersected(tree.viewport().rect())
+            self.assertTrue(row.isValid())
+            pos = row.center()
+            self.assertEqual(tree.indexAt(pos), index_for(path))
+            event = QHelpEvent(QEvent.Type.ToolTip, pos, tree.viewport().mapToGlobal(pos))
+            self.app.sendEvent(tree.viewport(), event)
+
+        with patch("explorer_widget.QToolTip.showText") as show:
+            for width in (240, 1200, 240):
+                tree.setFixedWidth(width)
+                panel.resize(width, 360)
+                self.app.processEvents()
+                for path in (folder, document, short):
+                    show.reset_mock()
+                    hover(path)
+                    if width == 240 and path != short:
+                        show.assert_called_once()
+                        args = show.call_args.args
+                        self.assertIn(escape(path.name), args[1])
+                        self.assertIs(args[2], tree.viewport())
+                        tip = QTextDocument()
+                        tip.setHtml(args[1])
+                        tip.setTextWidth(80)
+                        tip.documentLayout().documentSize()
+                        self.assertEqual(tip.toPlainText(), path.name)
+                        self.assertEqual(tip.firstBlock().layout().lineCount(), 1)
+                    else:
+                        show.assert_not_called()
+
     def test_file_marks_scale_with_font_and_fit_the_gutter(self):
         from PyQt6.QtCore import QRect, Qt
         from PyQt6.QtGui import QFont, QImage, QPainter

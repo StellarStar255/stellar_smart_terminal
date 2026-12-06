@@ -4,6 +4,7 @@ Explorer 文件浏览器面板
 """
 import os
 from fnmatch import fnmatchcase
+from html import escape
 import posixpath
 import sys
 import re
@@ -29,7 +30,7 @@ import app_config
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QTreeView, QMenu, QLineEdit, QMessageBox,
     QAbstractItemView, QApplication, QStyledItemDelegate, QListWidgetItem,
-    QToolButton,
+    QStyle, QStyleOptionViewItem, QToolButton, QToolTip,
 )
 from PyQt6.QtCore import (
     Qt, QDir, QFile, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, pyqtSignal, QTimer, QEvent, QSize, QLibraryInfo, QVersionNumber, QSortFilterProxyModel,
@@ -275,6 +276,27 @@ class _RenameNameOnlyDelegate(QStyledItemDelegate):
     目录、无扩展名文件（含以点开头的隐藏文件）保持全选。
     用 singleShot(0) 推到事件队列末尾，绕开 Qt item-view 内部 show/focus
     之后偶尔会触发的 selectAll。"""
+
+    def helpEvent(self, event, view, option, index):
+        if event.type() != QEvent.Type.ToolTip or not index.isValid() or index.column() != 0:
+            return super().helpEvent(event, view, option, index)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.rect = view.visualRect(index)
+        style = view.style()
+        text_rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, view)
+        margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, opt, view) + 1
+        text_rect.adjust(margin, 0, -margin, 0)
+        visible = view.viewport().visibleRegion().boundingRect()
+        if (text_rect.left() < visible.left() or
+                opt.fontMetrics.horizontalAdvance(opt.text) > text_rect.intersected(visible).width()):
+            name = " ".join(opt.text.splitlines())
+            tip = f'<p style="white-space: pre; margin: 0">{escape(name)}</p>'
+            QToolTip.showText(event.globalPos(), tip, view.viewport(), opt.rect.intersected(visible))
+            return True
+        QToolTip.hideText()
+        event.ignore()
+        return True
 
     def setEditorData(self, editor, index):
         super().setEditorData(editor, index)

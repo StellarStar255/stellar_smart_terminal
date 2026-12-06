@@ -10,7 +10,7 @@ A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.126 release notes](docs/releases/v1.35.126.md) — The window list opens in the sidebar below the toolbar by default. New windows inherit its width. Active port-forward counts stay visible at the right edge of the remote host list. Fold it for a matching-width switcher with per-window right-click actions, hover to open unpinned controls, or remove an entry from Frequently Used Local Commands.
+[v1.35.127 release notes](docs/releases/v1.35.127.md) — The window list opens in the sidebar below the toolbar by default. New windows inherit its width. Hover over a shortened Explorer name to see the full file or folder name. Active port-forward counts stay visible at the right edge of the remote host list. Fold it for a matching-width switcher with per-window right-click actions, hover to open unpinned controls, or remove an entry from Frequently Used Local Commands.
 
 <img src="assets/smart_terminal.png" width="300" />
 
