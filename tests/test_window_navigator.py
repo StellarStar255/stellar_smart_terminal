@@ -299,12 +299,14 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             outside = area.bottomRight()
             right_x = area.width() - panel.frameGeometry().width()
             bottom_y = area.height() - panel.frameGeometry().height()
-            for offset, edge in ((QPoint(80, 0), 'top'), (QPoint(0, 90), 'left'),
-                                 (QPoint(right_x - 8, 90), 'right'), (QPoint(right_x + 8, 90), 'right'),
+            mid_y = min(90, bottom_y // 2)
+            for offset, edge in ((QPoint(80, 0), 'top'), (QPoint(0, mid_y), 'left'),
+                                 (QPoint(right_x - 8, mid_y), 'right'), (QPoint(right_x + 8, mid_y), 'right'),
                                  (QPoint(80, bottom_y - 8), 'bottom'), (QPoint(80, bottom_y + 8), 'bottom')):
                 panel.move(area.topLeft() + offset)
                 self.app.processEvents()
                 self.assertEqual(tab.edge(), edge)
+                outside = area.topLeft() if edge in ("bottom", "right") else area.bottomRight()
                 size = panel.size()
                 with patch('window_navigator.QCursor.pos', return_value=outside):
                     with patch('window_navigator.QApplication.activePopupWidget', return_value=panel):
@@ -435,10 +437,12 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             tab = panel._edge_tab
             right_x = area.width() - panel.frameGeometry().width()
             bottom_y = area.height() - panel.frameGeometry().height()
-            for offset, inward in ((QPoint(80, 0), QPoint(0, 1)), (QPoint(0, 90), QPoint(1, 0)),
-                                   (QPoint(right_x, 90), QPoint(-1, 0)), (QPoint(80, bottom_y), QPoint(0, -1))):
+            mid_y = min(90, bottom_y // 2)
+            for offset, inward in ((QPoint(80, 0), QPoint(0, 1)), (QPoint(0, mid_y), QPoint(1, 0)),
+                                   (QPoint(right_x, mid_y), QPoint(-1, 0)), (QPoint(80, bottom_y), QPoint(0, -1))):
                 panel.move(area.topLeft() + offset)
-                with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
+                outside = area.topLeft() if inward.x() < 0 or inward.y() < 0 else area.bottomRight()
+                with patch('window_navigator.QCursor.pos', return_value=outside):
                     tab.check_pointer()
                 self.assertTrue(tab.hover_timer.isActive())
                 handle = tab.geometry()
@@ -709,7 +713,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             tab.reveal()
             with patch.object(QMoveEvent, 'spontaneous', return_value=True), patch(
                     'window_navigator.QApplication.mouseButtons', return_value=Qt.MouseButton.LeftButton):
-                panel.move(start + QPoint(210, 20))
+                panel.move(area.topLeft() + QPoint((area.width() - panel.frameGeometry().width()) // 2,
+                                                      (area.height() - panel.frameGeometry().height()) // 2))
             self.assertIsNone(tab.edge())
             panel.close()
 
@@ -955,7 +960,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             native.setContentMinSize_.assert_called_once_with(content_size)
             native.setContentMaxSize_.assert_called_once_with(content_size)
             area = panel.screen().availableGeometry()
-            panel.move(area.right() - panel.frameGeometry().width() + 1, area.top() + 80)
+            panel.move(area.right() - panel.frameGeometry().width() + 1,
+                       area.center().y() - panel.frameGeometry().height() // 2)
             tab.guard_title_drag()
             guide = tab._edge_guide
             self.assertEqual(guide.isVisible(), auto_hide)
