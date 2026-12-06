@@ -2391,6 +2391,13 @@ class TabSplitMixin:
 
         # 检查编辑器是否在 main_splitter 中（左右分屏模式，splitter 有 4 个 widget）
         editor_in_main = hasattr(self, 'editor_area') and self.main_splitter.indexOf(self.editor_area) >= 0
+        if not editor_in_main and self._spring_anim is not None:
+            # Its target sizes still include the editor column from the old layout.
+            self._spring_anim.stop()
+            self._spring_anim.deleteLater()
+            self._spring_anim = None
+            if not self._splitter_drag_active:
+                self._set_terminals_fast_resize(False)
         if editor_in_main:
             self.main_splitter.setSizes(self._resolve_main_splitter_sizes_with_editor())
             # 上面的 setSizes 用的是记忆/默认比例，会把弹簧展开的一侧打回去。

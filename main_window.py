@@ -3972,6 +3972,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """弹簧模式开关（Explorer 与 Remote 两处复选框共用，保持同步）。"""
         enabled = (state == Qt.CheckState.Checked.value)
         self._spring_mode_enabled = enabled
+        self._split_preference_edits['spring_mode_enabled'] = enabled
         # 同步另一处复选框，避免两个面板状态不一致
         self._set_spring_checkboxes(enabled)
         # 同步到所有其它窗口，避免旧窗口退出时把配置覆盖回旧值

@@ -90,6 +90,44 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertFalse(reopened._remote_split_checkbox.isChecked())
         self.assertFalse(reopened._explorer_split_horizontal)
 
+    def test_imported_layout_survives_first_start_and_an_older_windows_save(self):
+        import json
+        from settings_transfer import import_settings
+
+        settings = {'explorer_split_horizontal': False, 'remote_split_horizontal': False,
+                    'spring_mode_enabled': False}
+        package = Path(self.tmp.name, 'layout.json')
+        package.write_text(json.dumps({'stellar_settings_export': 1, 'settings': settings}))
+        self.cfg.write_text('{}')
+        import_settings(package)
+        reopened = MainWindow()
+        self.windows.append(reopened)
+        self.assertFalse(reopened._explorer_split_horizontal)
+        self.assertFalse(reopened._remote_split_checkbox.isChecked())
+        self.assertFalse(reopened._spring_mode_enabled)
+        self.windows[0]._save_config()
+        saved = app_config.read_config()
+        self.assertEqual({key: saved[key] for key in settings}, settings)
+
+    def test_stacking_editor_during_spring_keeps_new_splitter_sizes(self):
+        w = self.windows[0]
+        w.resize(1250, 700)
+        w._switch_remote_view()
+        if not w.log_panel_visible:
+            w._toggle_log_panel()
+        path = Path(self.tmp.name, 'notes.txt')
+        path.write_text('Layout test')
+        w._open_file_in_editor(str(path))
+        self.assertTrue(w._editor_placed_and_visible(w.main_splitter))
+        w._apply_spring('editor')
+        self.assertIsNotNone(w._spring_anim)
+        w._remote_split_checkbox.click()
+        self.app.processEvents()
+        sizes = w.main_splitter.sizes()
+        QTest.qWait(350)
+        self.assertTrue(w._editor_placed_and_visible(w.remote_splitter))
+        self.assertEqual(w.main_splitter.sizes(), sizes)
+
     def test_each_window_restores_own_preset_by_name(self):
         a, b = self.windows
         a.preset_combo.setCurrentIndex(0)

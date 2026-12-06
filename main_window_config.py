@@ -479,8 +479,8 @@ class ConfigMixin:
                                             else self._remote_split_horizontal),
                 'remote_side_by_side_migrated': True,
                 'split_spring_default_on_migrated': True,
+                'spring_mode_enabled': existing_config.get('spring_mode_enabled', self._spring_mode_enabled),
                 **self._split_preference_edits,
-                'spring_mode_enabled': self._spring_mode_enabled,  # 保存弹簧模式偏好
                 'ai_completion_enabled': self._ai_completion_enabled,  # 保存 AI 行内补全开关
                 'editor_word_wrap': self._editor_word_wrap,  # 保存编辑器自动换行开关
                 'editor_auto_save': self._editor_auto_save,  # 保存编辑器失焦自动保存开关

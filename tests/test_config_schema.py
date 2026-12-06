@@ -97,7 +97,8 @@ def test_every_portable_field_roundtrips(tmp_path, config_path):
     assert settings_transfer.export_settings(export) == len(settings)
     config_path.write_text('{}', encoding='utf-8')
     settings_transfer.import_settings(export)
-    assert json.loads(config_path.read_text()) == {**settings, 'remote_side_by_side_migrated': True}
+    assert json.loads(config_path.read_text()) == {**settings, 'remote_side_by_side_migrated': True,
+                                                   'split_spring_default_on_migrated': True}
     settings_transfer.export_settings(export)
     assert json.loads(export.read_text())['settings'] == settings
 

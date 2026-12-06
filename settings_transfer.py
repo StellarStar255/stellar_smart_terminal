@@ -71,6 +71,9 @@ def import_settings(path) -> tuple[int, list]:
     validate_settings(patch)
     if patch:
         values = dict(patch)
+        # An imported layout is an explicit choice, including on a fresh installation.
+        if 'explorer_split_horizontal' in values or 'spring_mode_enabled' in values:
+            values['split_spring_default_on_migrated'] = True
         if 'remote_split_horizontal' in values:
             values['remote_side_by_side_migrated'] = True
         ok = app_config.update_config(values, description='settings import')
