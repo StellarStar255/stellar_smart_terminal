@@ -246,6 +246,82 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(label.accessibleName(), w.windowTitle())
         self.assertEqual(positions(), before)
 
+    def test_folded_switcher_in_toolbar(self):
+        from PyQt6.QtGui import QPalette
+        from i18n import t
+
+        w, peer = self.windows
+        MainWindow._set_navigator_dock_mode('embed')
+        MainWindow._set_embed_enabled_all(True)
+        w._toggle_explorer_panel()
+        nav = w.nav_panel
+        nav.fold_button.setChecked(True)
+        menu = QMenu(w)
+        w._add_toolbar_switcher_action(menu)
+        action = menu.actions()[0]
+        self.assertFalse(action.isChecked())
+        self.assertEqual(action.text(), t('window.toolbar_switcher'))
+        action.trigger()
+        self.app.processEvents()
+        self.assertTrue(app_config.read_config()['toolbar_window_switcher'])
+        self.assertTrue(w.explorer_panel_visible)
+        self.assertFalse(peer.left_panel_container.isVisible())
+        for win in self.windows:
+            self.assertIs(win.nav_panel.parentWidget(), win._title_color_container)
+            self.assertFalse(win.nav_panel_container.isVisible())
+            self.assertFalse(win.nav_panel.fold_button.isVisible())
+            self.assertFalse(win.title_label.isVisible())
+            self.assertTrue(win.nav_panel.window_menu_button.isVisible())
+            self.assertTrue(win.nav_panel.group_move_grip.isVisible())
+        button = nav.window_menu_button
+        nav._toggle_compact_mode(False)
+        w.setWindowTitle('Gallery')
+        self.assertEqual(button.text(), 'Gallery')
+        self.assertFalse(button.icon().isNull())
+        w._preview_toolbar_title_width(90)
+        w.setWindowTitle('A & B Collection ' * 8)
+        self.assertEqual(button.width(), 90)
+        self.assertIn('…', button.text())
+        self.assertEqual(button.accessibleName(), w.title_label.accessibleName())
+        self.assertIn('&amp;', button.toolTip())
+        w._set_window_color('#efa124')
+        for theme in ('浅色', '石墨灰'):
+            w._apply_theme_to_all_windows(theme)
+            image = button.grab().toImage()
+            self.assertEqual(image.pixelColor(image.width() // 2, image.height() - 2),
+                             w.title_label.palette().color(QPalette.ColorRole.WindowText))
+        button.click()
+        self.assertTrue(nav._folded_menu.isVisible())
+        self.assertEqual(nav._folded_menu._window_actions.checkedAction().data(), id(w))
+        nav._folded_menu.close()
+        reopened = MainWindow()
+        self.windows.append(reopened)
+        reopened.show()
+        self.assertTrue(reopened.nav_panel.in_title_slot)
+        reopened.pin_row2_checkbox.setChecked(False)
+        self.app.processEvents()
+        self.assertTrue(reopened.nav_panel.window_menu_button.isVisible())
+        peer._toggle_window_navigator()
+        self.assertFalse(peer.nav_panel.in_title_slot)
+        self.assertTrue(peer.nav_panel.navigator_body.isVisible())
+        self.assertTrue(nav.in_title_slot)
+        peer._toggle_window_navigator()
+        self.assertTrue(peer.nav_panel.in_title_slot)
+        w._toggle_window_navigator()
+        self.assertTrue(w.title_label.isVisible())
+        self.assertTrue(nav.navigator_body.isVisible())
+        nav.fold_button.click()
+        self.assertTrue(nav.in_title_slot)
+        with patch.object(app_config, 'update_config', return_value=False):
+            w._set_toolbar_window_switcher(False)
+        self.assertTrue(nav.in_title_slot)
+        action.trigger()
+        self.assertIs(nav.parentWidget(), w.nav_panel_container)
+        self.assertTrue(nav.fold_button.isVisible())
+        self.assertTrue(button.isVisible())
+        self.assertNotEqual(button.accessibleName(), w.title_label.accessibleName())
+        self.assertTrue(w.title_label.isVisible())
+
     def test_font_change_can_replace_a_styled_child(self):
         from PyQt6 import sip
         from PyQt6.QtWidgets import QLabel, QWidget

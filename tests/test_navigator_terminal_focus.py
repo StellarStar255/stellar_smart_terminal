@@ -551,8 +551,11 @@ def test_switcher_handoff_under_stationary_pointer(windows, monkeypatch):
         QCursor.setPos(original)
 
 
-@pytest.mark.parametrize('offset, hover_area', [(0, 'button'), (80, 'button'), (80, 'row'), (80, 'font')])
-def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, offset, hover_area):
+@pytest.mark.parametrize('offset, hover_area, toolbar', [
+    (0, 'button', False), (80, 'button', False), (80, 'row', False), (80, 'font', False),
+    (80, 'font', True),
+])
+def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, tmp_path, offset, hover_area, toolbar):
     app, wins = windows
     wins.append(MainWindow())
     wins[-1].show()
@@ -572,6 +575,10 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, off
         w.nav_panel.set_folded(True)
         w.nav_panel._force_refresh()
     host = wins[0]
+    if toolbar:
+        monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))
+        host._set_toolbar_window_switcher(True)
+        assert all(w.nav_panel.in_title_slot for w in wins)
     host.raise_()
     host.activateWindow()
     QApplication.setActiveWindow(host)

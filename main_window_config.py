@@ -149,6 +149,7 @@ class ConfigMixin:
                     'file_browser_font_size', round(13 * (self._gui_font_size or 12) / 12))
                 # 加载固定第二排工具栏设置
                 self._full_height_sidebar = config.get('full_height_sidebar') is True
+                self._toolbar_window_switcher = config.get('toolbar_window_switcher') is True
                 self._pin_toolbar_row2 = config.get('pin_toolbar_row2', True)
                 # 加载窗口透明度
                 self._window_opacity = config.get('window_opacity', 100)

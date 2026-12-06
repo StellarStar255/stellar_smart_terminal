@@ -25,9 +25,12 @@ SIDEBAR_ACTION_RIGHT_MARGIN = 12
 class WindowNameLabel(QLabel):
     """Show the window name in a fixed slot with its full text just below."""
 
+    display_changed = pyqtSignal()
+
     def __init__(self, reference_text, preferred_width=None):
         super().__init__()
         self._reference_text = reference_text
+        self._for_switcher = False
         self._preferred_width = preferred_width
         self._name_tip = None
         self._hovering = False
@@ -37,6 +40,10 @@ class WindowNameLabel(QLabel):
 
     def set_reference_text(self, text):
         self._reference_text = text
+        self._refresh_text()
+
+    def set_switcher_mode(self, enabled):
+        self._for_switcher = enabled
         self._refresh_text()
 
     def set_preferred_width(self, width):
@@ -118,7 +125,10 @@ class WindowNameLabel(QLabel):
 
     def _refresh_text(self):
         fm = self.fontMetrics()
-        width = self._preferred_width or round(1.6 * fm.size(Qt.TextFlag.TextSingleLine, self._reference_text).width())
+        automatic = round(1.6 * fm.size(Qt.TextFlag.TextSingleLine, self._reference_text).width())
+        if self._for_switcher:
+            automatic = max(automatic, 24 * fm.averageCharWidth() + 48)
+        width = self._preferred_width or automatic
         self.setFixedWidth(width)
         inset = fm.horizontalAdvance("  ")
         single_line = self._single_line_name()
@@ -128,6 +138,7 @@ class WindowNameLabel(QLabel):
         if name != single_line:
             tooltip = f'<span style="white-space: pre">{escape(single_line)}</span>'
         self.setToolTip(tooltip)
+        self.display_changed.emit()
         if self._hovering:
             self._show_name_tip()
 

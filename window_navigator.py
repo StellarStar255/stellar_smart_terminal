@@ -18,7 +18,7 @@ from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, Q
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
-    QStyleOptionViewItem, QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget,
+    QStyleOptionViewItem, QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget, QWIDGETSIZE_MAX,
 )
 
 import app_config
@@ -1543,6 +1543,7 @@ class WindowNavigatorPanel(QWidget):
         self._resize_border = None
         self._embedded = embedded
         self._folded_menu = None
+        self._toolbar_title = None
         self._switch_on_hover = True
         import weakref as _weakref_pin
         self._pinned_ref = _weakref_pin.ref(pin_to) if pin_to is not None else None
@@ -1823,6 +1824,45 @@ class WindowNavigatorPanel(QWidget):
             menu.popup(button.mapToGlobal(QPoint(0, button.height())))
         button.update()
 
+    @property
+    def in_title_slot(self):
+        return self._toolbar_title is not None
+
+    def set_title_slot(self, title):
+        hover = _WindowSwitchHover.current
+        if hover and hover.panel is self:
+            hover.finish()
+        if self._folded_menu is not None:
+            self._folded_menu.close()
+        self._toolbar_title = title
+        self.fold_button.setVisible(title is None)
+        margin = 8 if title is None else 0
+        self.layout().setContentsMargins(margin, margin, margin, margin)
+        if title is None:
+            self.window_menu_button.setMinimumWidth(1)
+            self.window_menu_button.setMaximumWidth(QWIDGETSIZE_MAX)
+            self.window_menu_button.setToolTip("")
+            self.window_menu_button.setAccessibleDescription("")
+        self._refresh_header_actions()
+
+    def refresh_title_switcher(self):
+        title = self._toolbar_title
+        if title is None:
+            return
+        button = self.window_menu_button
+        name = " ".join(title.accessibleName().splitlines()).replace("\t", " ")
+        metrics = button.fontMetrics()
+        # Icon, text gap, borders and the reserved output-marker column.
+        chrome = button.iconSize().width() + 36
+        width = max(title.width(), chrome + metrics.horizontalAdvance("…"))
+        button.setFixedWidth(width)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        text = metrics.elidedText(name, Qt.TextElideMode.ElideRight, width - chrome)
+        button.setText(text.replace("&", "&&"))
+        button.setToolTip(f'<span style="white-space: pre">{escape(name)}</span>')
+        button.setAccessibleName(name)
+        button.setAccessibleDescription(t("window.switch_window"))
+
     def _display_fold(self, folded):
         self.navigator_body.setVisible(not folded)
         self.window_menu_button.setVisible(folded)
@@ -1856,6 +1896,9 @@ class WindowNavigatorPanel(QWidget):
             button.setIconSize(QSize(icon_px, icon_px))
         self.fold_button.setToolTip(f"{full[0]} ({shortcut})" if shortcut else full[0])
         self.fold_button.setAccessibleDescription(shortcut)
+        if self.in_title_slot:
+            self.refresh_title_switcher()
+            return
         # Measure translated labels at the current GUI font size once per change.
         self._header_widths = []
         for labels, button_style in self._header_variants[:-1]:
@@ -1871,7 +1914,7 @@ class WindowNavigatorPanel(QWidget):
         self._fit_header_actions()
 
     def _fit_header_actions(self):
-        if not hasattr(self, '_header_widths'):
+        if self.in_title_slot or not hasattr(self, '_header_widths'):
             return
         margins = self.layout().contentsMargins()
         available = (self.width() - margins.left() - margins.right() - self.group_move_grip.width()

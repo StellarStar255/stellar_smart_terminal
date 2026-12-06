@@ -1205,8 +1205,9 @@ class ThemeMixin:
         导致「改过颜色的窗口」和「没改过的窗口」标题字号不一致。
         """
         color = self._themed_window_color()
+        title_style = f"color: {color}; font-weight: bold;" if self.nav_panel.in_title_slot else ""
         self.nav_panel.window_menu_button.setStyleSheet(
-            f"QToolButton#navigatorSwitcher {{ border-bottom: 3px solid {color}; }}"
+            f"QToolButton#navigatorSwitcher {{ border-bottom: 3px solid {color}; {title_style} }}"
         )
         base_ss = f"color: {color}; font-size: 13px; font-weight: bold;"
         scale = self._current_gui_font_scale()
