@@ -10,8 +10,9 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PyQt6.QtCore import QEvent, QPoint, Qt
+from PyQt6.QtGui import QHelpEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMenu, QToolButton
+from PyQt6.QtWidgets import QApplication, QMenu, QToolButton, QToolTip
 from main_window import MainWindow
 from terminal_mouse import _FrequentCommandMenu
 from recent_commands import forget_local_command, recent_local_presets, remember_local_command
@@ -86,6 +87,7 @@ class RecentLocalCommandTests(unittest.TestCase):
             window._show_recent_local_commands = True
             presets = [{'name': name, 'commands': ['echo ' + name]}
                        for name in ('A & B', 'Blue', 'Cedar', 'Dune')]
+            presets[0]["commands"] = [presets[0]["name"]]
             window.local_presets = presets.copy()
             for p in presets:
                 remember_local_command(directory, p['name'], p['commands'])
@@ -111,6 +113,21 @@ class RecentLocalCommandTests(unittest.TestCase):
                     row = menu.actions()[1].defaultWidget()
                     button = row.findChild(QToolButton)
                     rows = [action.defaultWidget() for action in menu.actions()]
+                    def request_tooltip(widget, point):
+                        QTest.mouseMove(menu.windowHandle(), widget.mapTo(menu, point))
+                        target = menu.childAt(widget.mapTo(menu, point))
+                        global_point = widget.mapToGlobal(point)
+                        app.sendEvent(target, QHelpEvent(QEvent.Type.ToolTip, target.mapFromGlobal(global_point),
+                                                         global_point))
+                        app.processEvents()
+
+                    request_tooltip(rows[0], rows[0].rect().center())
+                    self.assertFalse(QToolTip.isVisible())
+                    request_tooltip(row, row.rect().center())
+                    self.assertEqual(QToolTip.text(), presets[1]['commands'][0])
+                    request_tooltip(button, button.rect().center())
+                    QTest.qWait(400)
+                    self.assertFalse(QToolTip.isVisible())
                     bounds = [widget.geometry() for widget in rows]
                     for index in (0, 2, 1, 0, 1, 2):
                         hovered = rows[index]

@@ -105,7 +105,7 @@ class _FrequentCommandMenu(QMenu):
 class _FrequentCommandRow(QWidget):
     """A normal menu action with an independent remove button at the trailing edge."""
 
-    def __init__(self, action, label, title, forget):
+    def __init__(self, action, label, title, command, forget):
         super().__init__()
         self.action = action
         self.setMouseTracking(True)
@@ -114,23 +114,23 @@ class _FrequentCommandRow(QWidget):
         layout.setSpacing(6)
         text = QLabel(label)
         text.setTextFormat(Qt.TextFormat.PlainText)
-        text.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        text.setMouseTracking(True)
+        if label.strip() != command.strip():
+            text.setToolTip(command)
         text.setStyleSheet("color: #eaeaea; background: transparent;")
-        self.setToolTip(action.toolTip())
         layout.addWidget(text, 1)
         remove = QToolButton()
         # Keep a release outside the button from falling through to the command.
         remove.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
         remove.setText("×")
         hint = t("ctx.forget_recent_command", name=title)
-        remove.setToolTip(hint)
         remove.setAccessibleName(hint)
         remove.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         extent = max(22, self.fontMetrics().height() + 6)
         remove.setFixedSize(extent, extent)
         remove.setStyleSheet("""
-            QToolButton { color: #c5c5d3; background: transparent; border: none; border-radius: 3px; }
-            QToolButton:hover, QToolButton:pressed { color: white; background: #555570; }
+            QToolButton { color: #c5c5d3; background: transparent; border: none; }
+            QToolButton:hover, QToolButton:pressed { color: white; }
         """)
         policy = remove.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
@@ -401,7 +401,6 @@ class TerminalMenuMixin:
         if show_recent:
             recent = _FrequentCommandMenu(t("ctx.recent_commands"), menu)
             menu.addMenu(recent)
-            recent.setToolTipsVisible(True)
             recent.aboutToShow.connect(lambda: self._populate_recent_commands(recent))
         local_menu = self._add_quick_command_menu(menu, popup_pos, "ctx.local_quick_commands",
             self._populate_local_commands_menu,
@@ -473,9 +472,8 @@ class TerminalMenuMixin:
                 action = QWidgetAction(menu)
                 label = menu.fontMetrics().elidedText(entry.title, Qt.TextElideMode.ElideMiddle, 440)
                 action.setText(label.replace("&", "&&"))
-                action.setToolTip(entry.search_text)
                 action.triggered.connect(entry.run)
-                action.setDefaultWidget(_FrequentCommandRow(action, label, entry.title, forget))
+                action.setDefaultWidget(_FrequentCommandRow(action, label, entry.title, entry.search_text, forget))
                 menu.addAction(action)
         if not menu.actions():
             menu.addAction(t("ctx.no_recent_commands")).setEnabled(False)
