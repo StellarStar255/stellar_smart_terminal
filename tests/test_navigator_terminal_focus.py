@@ -536,7 +536,9 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, off
         for widget in (host.terminal, button):
             pos = widget.rect().center()
             place_cursor(widget.mapToGlobal(pos))
-            QTest.mouseMove(widget, pos)
+            # Deliver a window-system move even when the offscreen cursor
+            # warp already landed at the requested high-DPI coordinate.
+            QTest.mouseMove(host.windowHandle(), widget.mapTo(host, pos))
             QTest.qWait(50)
         menu = host.nav_panel._folded_menu
         assert menu is not None
