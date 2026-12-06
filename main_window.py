@@ -2855,8 +2855,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._dir_history_readded.difference_update(removed)
         self._dir_history_readded.update(added)
         # Deleting alone preserves the user's existing frequency or manual ordering.
-        if new_dirs != [path for path in original if path not in removed]:
-            self._dir_order_edited = True
+        surviving = [path for path in original if path not in removed]
+        if new_dirs != surviving:
+            inserted = [path for path in new_dirs if path in added]
+            before = inserted + surviving
+            moved = [path for path, old in zip(new_dirs, before) if path != old]
+            self._dir_order_edits.append((inserted, moved))
             self._dir_order_manual = True
         self.working_dir_history = new_dirs
         self._save_config()
@@ -5789,16 +5793,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         disk_removed = set(config.get('working_dir_removed', []) or [])
         self._dir_history_removed = (disk_removed | self._dir_history_pending_removals) - self._dir_history_readded
 
-        if self._dir_order_edited:
-            paths = self.working_dir_history + disk_paths
-        else:
-            paths = disk_paths + self.working_dir_history
-            self._dir_order_manual = config.get('working_dir_manual_order') is True
+        paths = disk_paths + self.working_dir_history
         merged = [path for path in dict.fromkeys(paths) if path not in self._dir_history_removed]
         freq = {path: max(disk_freq.get(path, 0), self._working_dir_freq.get(path, 0), 1)
                 for path in merged}
-        if not self._dir_order_manual:
+        manual = config.get('working_dir_manual_order') is True
+        if not manual:
             merged.sort(key=freq.__getitem__, reverse=True)
+        # Apply only the affected slots to the latest disk order. Absolute target order
+        # (rather than a series of swaps) can safely be replayed after a failed write.
+        for inserted, moved in self._dir_order_edits:
+            added = set(inserted)
+            merged = [p for p in inserted if p in freq] + [p for p in merged if p not in added]
+            changed = set(moved)
+            targets = iter(p for p in moved if p in freq)
+            merged = [next(targets) if p in changed else p for p in merged]
+        self._dir_order_manual = manual or bool(self._dir_order_edits)
         self.working_dir_history = merged
         self._working_dir_freq = freq
 

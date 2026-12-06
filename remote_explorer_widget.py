@@ -2131,6 +2131,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._extra_hosts: list[HostConfig] = []
         # 维护已下载的临时文件 -> (host_alias, remote_path) 映射，
         # 便于编辑器保存时调度上传
+        self.latest_editor_open = None
         self._open_temp_map: dict[str, tuple[str, str]] = {}
         self.file_sync = RemoteFileSync(self._editor_session_for, self)
         self.file_sync.released.connect(self._forget_remote_mapping)
@@ -5555,6 +5556,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         # 下载到 私有缓存根 / host_alias / ...remote_path
         local_path = _editor_cache_path(host_alias, entry.path, entry.name)
+        if explorer_common.editor_can_display(local_path):
+            self.latest_editor_open = local_path
 
         self.file_sync.prepare_async(
             local_path, host_alias, entry.path, sess,

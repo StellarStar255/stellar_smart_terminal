@@ -158,6 +158,11 @@ class RemoteFileSync(QObject):
         if recover:
             self._apply_recovery(path, self._recover_file(self._pending_dir, path, host, remote))
 
+    def remember_editor_baseline(self, path, digest):
+        # A background tab first reads the downloaded bytes when the user selects it.
+        if path in self._targets and not self.pending(path):
+            self._baselines.setdefault(path, digest)
+
     @staticmethod
     def _recover_file(pending_dir, path, host, remote):
         # Recover the newest unsent snapshot after a restart. Never auto-upload it.

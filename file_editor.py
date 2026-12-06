@@ -1499,6 +1499,7 @@ class FileEditorWidget(QWidget):
     remote_sync_resolved = pyqtSignal(str, str)
     remote_save_requested = pyqtSignal(str, object)
     remote_file_closed = pyqtSignal(str)
+    remote_file_loaded = pyqtSignal(str, str)
     file_saved = pyqtSignal(str)  # 文件保存信号
     editor_closed = pyqtSignal()  # 编辑器关闭信号
     split_h_requested = pyqtSignal()  # 请求左右分屏（并排）
@@ -1512,6 +1513,7 @@ class FileEditorWidget(QWidget):
         super().__init__(parent)
         self.theme = theme or {}
         self._remote_sync_states = {}
+        self._remote_locations = {}
         self._recovery_slots = {}
         self.destroyed.connect(self._recovery_slots.clear)
         self._previous_recovery_slots = {}
@@ -2531,6 +2533,9 @@ class FileEditorWidget(QWidget):
         # 开始监听外部变更
         self._start_watching(file_path)
 
+        if file_path in self._remote_sync_states:
+            self.remote_file_loaded.emit(file_path, self._disk_content_hash)
+
         # 登记/选中本文件的窗格内标签
         self._sync_tab_for_current_file()
 
@@ -2550,20 +2555,28 @@ class FileEditorWidget(QWidget):
         path = self._current_file
         if not path:
             return
+        idx = self.add_background_file_tab(path)
         self._tab_guard = True
         try:
-            paths = self._tab_paths()
-            if path in paths:
-                idx = paths.index(path)
-            else:
-                idx = self.tab_bar.addTab(os.path.basename(path))
-                self.tab_bar.setTabData(idx, path)
-                self.tab_bar.install_close_button(idx)
-            self.tab_bar.setTabToolTip(idx, path)
             self.tab_bar.setCurrentIndex(idx)
         finally:
             self._tab_guard = False
+
+    def add_background_file_tab(self, path):
+        """Register a file without replacing the current document or moving focus."""
+        paths = self._tab_paths()
+        if path in paths:
+            return paths.index(path)
+        self._tab_guard = True
+        try:
+            idx = self.tab_bar.addTab(os.path.basename(path))
+            self.tab_bar.setTabData(idx, path)
+            self.tab_bar.install_close_button(idx)
+            self.tab_bar.setTabToolTip(idx, path)
+        finally:
+            self._tab_guard = False
         self._refresh_tab_strip_visibility()
+        return idx
 
     def _pin_preview_tab(self, index):
         if index >= 0 and self._preview_path and self.tab_bar.tabData(index) == self._preview_path:
@@ -2616,6 +2629,7 @@ class FileEditorWidget(QWidget):
             self._release_remote_tab(path)
 
     def _release_remote_tab(self, path):
+        self._remote_locations.pop(path, None)
         self._remote_sync_states.pop(path, None)
         self.remote_file_closed.emit(path)
 
@@ -4047,6 +4061,11 @@ class FileEditorWidget(QWidget):
                 # 文件树里已被删除：标记而不弹窗，缓冲区保留，下次保存重建
                 parts[0] = f"{file_name} ⚠"
                 tips.append(t("editor.file_deleted_msg", name=file_name))
+            location = self._remote_locations.get(self._current_file)
+            if location:
+                identity = t('remote.editing_remote', host=location[0], path=location[1])
+                parts.append(identity)
+                tips.append(identity)
             self.file_label.setText("  ·  ".join(parts))
             self.file_label.setToolTip("\n".join(tips))
             # 通过比较内容判断是否修改
@@ -4060,6 +4079,11 @@ class FileEditorWidget(QWidget):
         if index >= 0 and not self._loading and self.tab_bar.tabData(index) == self._current_file:
             self._refresh_file_tab(index)
         self._update_remote_sync_ui()
+
+    def set_remote_location(self, path, host, remote_path):
+        self._remote_locations[path] = (host, remote_path)
+        if path == self._current_file:
+            self._update_title()
 
     def set_remote_sync_state(self, path, state, error=''):
         if path != self._current_file and path not in self._tab_paths():

@@ -974,6 +974,7 @@ class RemotePanelMixin:
         sync = panel.file_sync
         return (
             (pane.remote_save_requested, sync.save),
+            (pane.remote_file_loaded, sync.remember_editor_baseline),
             (sync.state_changed, pane.set_remote_sync_state),
             (pane.remote_sync_retry, sync.retry),
             (pane.remote_sync_compare, sync.compare),
@@ -1011,24 +1012,22 @@ class RemotePanelMixin:
             request_key=(id(self), 'editor'))
 
     def _open_prepared_remote_editor(self, host_alias, remote_path, local_temp_path, session, panel):
-        if not self.editor_area.open_file_in_active(local_temp_path):
+        pane = self.editor_area.active_pane
+        background = panel.latest_editor_open not in (None, local_temp_path) and pane is not None and bool(pane.get_current_file())
+        if background:
+            pane.add_background_file_tab(local_temp_path)
+        elif not self.editor_area.open_file_in_active(local_temp_path):
             panel.file_sync.unregister(local_temp_path)
             return
-        pane = self.editor_area.active_pane
         panel.file_sync.register(local_temp_path, host_alias, remote_path, session,
-                                 baseline_hash=pane._disk_content_hash, recover=False)
+                                 baseline_hash=None if background else pane._disk_content_hash, recover=False)
         self._connect_remote_editor(pane, panel)
         panel.file_sync.track_editor(pane, local_temp_path)
+        pane.set_remote_location(local_temp_path, host_alias, remote_path)
         pane.set_remote_sync_state(local_temp_path, *panel.file_sync.state(local_temp_path))
 
-        # 让编辑器标题显示远程身份（在 file_label 后追加）
-        try:
-            current = pane.file_label.text()
-            pane.file_label.setText(
-                f"{current}  ·  {t('remote.editing_remote', host=host_alias, path=remote_path)}"
-            )
-        except Exception:
-            logger.debug("_open_remote_file_in_editor: suppressed exception", exc_info=True)
+        if background:
+            return
 
         self._show_editor_in_current_layout()
 

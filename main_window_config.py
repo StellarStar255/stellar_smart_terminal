@@ -50,7 +50,7 @@ class ConfigMixin:
         self.working_dir_history = []  # 工作目录历史
         self._split_preference_edits = {}
         self._dir_order_manual = False
-        self._dir_order_edited = False
+        self._dir_order_edits = []
         self._dir_history_pending_removals = set()
         self._working_dir_freq = {}  # 工作目录使用频率 {path: count}
         self._dir_history_removed = set()  # 用户显式删除的路径黑名单（随配置持久化，防止启动 cwd 自动加入/多窗口合并把它复活）
@@ -399,7 +399,7 @@ class ConfigMixin:
                 self._split_preference_edits.clear()
                 self._dir_history_readded.clear()
                 self._dir_history_pending_removals.clear()
-                self._dir_order_edited = False
+                self._dir_order_edits.clear()
                 self._presets_modified = False
                 self._llm_configs_modified = False
             if not ok:

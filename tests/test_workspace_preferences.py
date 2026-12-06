@@ -90,6 +90,59 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertFalse(reopened._remote_split_checkbox.isChecked())
         self.assertFalse(reopened._explorer_split_horizontal)
 
+    def test_late_remote_download_keeps_active_document_and_undo(self):
+        import hashlib
+        import time
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+
+        def wait_for(condition):
+            deadline = time.monotonic() + 3
+            while not condition() and time.monotonic() < deadline:
+                QTest.qWait(10)
+            self.assertTrue(condition())
+
+        w = self.windows[0]
+        w._switch_remote_view()
+        panel = w.remote_panel
+        pane = w.editor_area.active_pane
+        slow = Path(self.tmp.name, 'late.txt')
+        cached = Path(self.tmp.name, 'current.txt')
+        cached.write_bytes(b'ready')
+        pending = []
+        def submit(*args):
+            future = Future()
+            pending.append(future)
+            return future
+        session = SimpleNamespace(host_config=SimpleNamespace(alias='gallery'),
+                                  submit=submit, download_with_progress=None)
+        def entry(path):
+            return SimpleNamespace(path='/shelf/' + path.name, name=path.name, size=5,
+                                   mtime=cached.stat().st_mtime)
+        with patch.object(panel, '_session', session), patch(
+                'remote_explorer_widget._editor_cache_path',
+                side_effect=lambda host, remote, name: str(Path(self.tmp.name, name))):
+            panel._open_remote_file(entry(slow))
+            wait_for(lambda: len(pending) == 1)
+            panel._open_remote_file(entry(cached))
+            wait_for(lambda: pane.get_current_file() == str(cached))
+            pane.editor.insertPlainText('draft')
+            current_doc = pane.editor.document()
+            current_pos = pane.editor.textCursor().position()
+            slow.write_bytes(b'later')
+            pending[0].set_result(None)
+            wait_for(lambda: str(slow) in pane._tab_paths())
+            self.assertIs(pane.editor.document(), current_doc)
+            self.assertEqual(pane.editor.textCursor().position(), current_pos)
+            pane.editor.undo()
+            self.assertEqual(pane.editor.toPlainText(), 'ready')
+            pane.tab_bar.setCurrentIndex(pane._tab_paths().index(str(slow)))
+            self.assertEqual(pane.editor.toPlainText(), 'later')
+            self.assertIn('gallery', pane.file_label.text())
+            self.assertIn('/shelf/late.txt', pane.file_label.toolTip())
+            self.assertEqual(panel.file_sync._baselines[str(slow)], hashlib.sha256(b'later').hexdigest())
+            self.assertEqual(panel.file_sync._references[str(slow)], 1)
+
     def test_imported_layout_survives_first_start_and_an_older_windows_save(self):
         import json
         from settings_transfer import import_settings

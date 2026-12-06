@@ -343,7 +343,7 @@ def test_recovery_is_loaded_before_remote_editor_reads_cache(sync_setup):
     class Host(RemotePanelMixin):
         editor_area = area
         def _ensure_remote_panel(self):
-            return SimpleNamespace(file_sync=sync)
+            return SimpleNamespace(file_sync=sync, latest_editor_open=None)
         def _show_editor_in_current_layout(self):
             pass
         def _spring_applicable(self):

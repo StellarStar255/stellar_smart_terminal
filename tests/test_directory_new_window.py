@@ -117,6 +117,31 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(stale.working_dir_history, expected)
         self.assertEqual(app_config.read_config()['working_dir_history'], expected)
 
+    def test_two_open_managers_reorder_different_filtered_paths(self):
+        import app_config
+        from dialogs import DirectoryHistoryDialog
+        from PyQt6.QtWidgets import QDialog
+
+        paths = ['north/maps', 'north/notes', 'south/maps', 'south/notes']
+        app_config.update_config({'working_dir_history': paths, 'working_dir_removed': [os.getcwd()]})
+        self.win._reload_dir_history_from_config()
+        other = self.MW()
+        self.win.detached_windows.append(other)
+
+        def edit(dialog):
+            if dialog.parent() is self.win:
+                dialog.search_input.setText('maps')
+                other._manage_quick_launch_dirs()
+            else:
+                dialog.search_input.setText('notes')
+            dialog.down_btn.click()
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(DirectoryHistoryDialog, 'exec', edit):
+            self.win._manage_quick_launch_dirs()
+        expected = [paths[2], paths[3], paths[0], paths[1]]
+        self.assertEqual(app_config.read_config()['working_dir_history'], expected)
+
     def test_new_window_uses_path_and_preset_and_persists_recent_directory(self):
         import app_config
         target = Path(self.tmp.name) / 'project with spaces'
