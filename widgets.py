@@ -42,6 +42,10 @@ class WindowNameLabel(QLabel):
         self._reference_text = text
         self._refresh_text()
 
+    @property
+    def has_preferred_width(self):
+        return self._preferred_width is not None
+
     def set_switcher_width(self, width):
         if self._switcher_width != width:
             self._switcher_width = width

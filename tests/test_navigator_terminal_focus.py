@@ -448,7 +448,10 @@ def test_switcher_hover_preference_and_manual_click(windows, tmp_path, monkeypat
         move(nav._folded_menu)
         assert button_fill() == hover
         move(host.terminal)
-        QTest.qWait(40)
+        for _ in range(50):
+            if nav._folded_menu is None:
+                break
+            QTest.qWait(20)
         assert nav._folded_menu is None
         assert button_fill() == idle
         move(button)

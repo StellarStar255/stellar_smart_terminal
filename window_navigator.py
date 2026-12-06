@@ -471,6 +471,12 @@ class _WindowSwitchButton(QToolButton):
                 and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
             self.panel._show_folded_windows(from_hover=True)
 
+    def event(self, event):
+        if event.type() == QEvent.Type.ToolTip and self.panel._folded_menu is not None:
+            event.accept()
+            return True
+        return super().event(event)
+
     def _dot_rect(self):
         radius = _MARKER_RADIUS
         return QRectF(self.width() - 13 - radius, self.height() / 2 - radius,
@@ -1598,6 +1604,8 @@ class WindowNavigatorPanel(QWidget):
         self._embedded = embedded
         self._folded_menu = None
         self._toolbar_title = None
+        self._toolbar_viewport = None
+        self._natural_menu_width = 0
         self._switch_on_hover = True
         import weakref as _weakref_pin
         self._pinned_ref = _weakref_pin.ref(pin_to) if pin_to is not None else None
@@ -1851,6 +1859,8 @@ class WindowNavigatorPanel(QWidget):
         button._clear_hover_block()
         menu = self._folded_menu = _WindowSwitchMenu(self)
         menu.setNoReplayFor(button)
+        if self.in_title_slot and not self._toolbar_title.has_preferred_width:
+            menu.setFixedWidth(button.width())
 
         def closed():
             if from_hover and hover.menu is menu:
@@ -1890,7 +1900,12 @@ class WindowNavigatorPanel(QWidget):
             self._folded_menu.close()
         if self._toolbar_title is not None and title is None:
             self._toolbar_title.set_switcher_width(None)
+        if self._toolbar_viewport is not None:
+            self._toolbar_viewport.removeEventFilter(self)
         self._toolbar_title = title
+        self._toolbar_viewport = title.window()._toolbar_scroll.viewport() if title is not None else None
+        if self._toolbar_viewport is not None:
+            self._toolbar_viewport.installEventFilter(self)
         self.fold_button.setVisible(title is None)
         margin = 8 if title is None else 0
         self.layout().setContentsMargins(margin, margin, margin, margin)
@@ -1908,9 +1923,17 @@ class WindowNavigatorPanel(QWidget):
         # Measure before hover so opening the popup does not move its anchor.
         menu = _WindowSwitchMenu(self)
         menu.ensurePolished()
-        width = min(menu.sizeHint().width(), self.screen().availableGeometry().width())
-        self._toolbar_title.set_switcher_width(width)
+        self._natural_menu_width = menu.sizeHint().width()
         menu.deleteLater()
+        self._fit_title_switcher_width()
+
+    def _fit_title_switcher_width(self):
+        # Leave space for the two grips, color button and overflow control.
+        available = min(self._toolbar_viewport.width(), self.screen().availableGeometry().width())
+        width = min(self._natural_menu_width, max(48, available - 120))
+        self._toolbar_title.set_switcher_width(width)
+        if self._folded_menu is not None and not self._toolbar_title.has_preferred_width:
+            self._folded_menu.setFixedWidth(width)
 
     def refresh_title_switcher(self):
         title = self._toolbar_title
@@ -1926,7 +1949,7 @@ class WindowNavigatorPanel(QWidget):
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         text = metrics.elidedText(name, Qt.TextElideMode.ElideRight, width - chrome)
         button.setText(text.replace("&", "&&"))
-        button.setToolTip(f'<span style="white-space: pre">{escape(name)}</span>')
+        button.setToolTip(f'<span style="white-space: pre">{escape(name)}</span>' if text != name else "")
         button.setAccessibleName(name)
         button.setAccessibleDescription(t("window.switch_window"))
 
@@ -2936,6 +2959,8 @@ class WindowNavigatorPanel(QWidget):
         颜色刷新失败绝不能让事件过滤器抛出异常。
         """
         try:
+            if obj is self._toolbar_viewport and event.type() == QEvent.Type.Resize:
+                self._fit_title_switcher_width()
             if obj == self.window_list.viewport():
                 if event.type() == QEvent.Type.MouseMove and not event.buttons():
                     item = self.window_list.itemAt(event.position().toPoint())

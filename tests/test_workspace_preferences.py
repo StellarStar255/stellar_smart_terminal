@@ -582,6 +582,76 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertNotEqual(button.accessibleName(), w.title_label.accessibleName())
         self.assertTrue(w.title_label.isVisible())
 
+    def test_folded_toolbar_width_tracks_menu_until_dragged(self):
+        w, peer = self.windows
+        MainWindow._set_navigator_dock_mode('embed')
+        MainWindow._set_embed_enabled_all(True)
+        nav = w.nav_panel
+        nav.fold_button.setChecked(True)
+        nav._toggle_compact_mode(False)
+        w.setWindowTitle('Clay')
+        peer.setWindowTitle('Ink')
+        def open_menu():
+            nav._force_refresh()
+            self.app.processEvents()
+            nav._show_folded_windows()
+            return nav._folded_menu
+
+        menu = open_menu()
+        width = menu.width()
+        self.assertEqual(width, menu.sizeHint().width())
+        self.assertEqual(nav.window_menu_button.width(), width)
+        menu.close()
+        peer.setWindowTitle('Northern coast exhibition and marine studies')
+        menu = open_menu()
+        self.assertGreater(menu.width(), width)
+        self.assertEqual(menu.width(), menu.sizeHint().width())
+        self.assertEqual(menu.width(), nav.window_menu_button.width())
+        menu.close()
+        handle = w.title_width_handle
+        start = handle.rect().center()
+        width = nav.window_menu_button.width() - 50
+        QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=start - QPoint(50, 0))
+        self.assertEqual(app_config.read_config()['toolbar_title_width'], width)
+        peer.setWindowTitle('Autumn')
+        nav._set_switch_font_size(18)
+        menu = open_menu()
+        self.assertEqual(nav.window_menu_button.width(), width)
+        self.assertEqual(menu.width(), menu.sizeHint().width())
+        menu.close()
+
+    def test_folded_window_context_close_targets_clicked_row(self):
+        from PyQt6.QtWidgets import QMessageBox
+        from i18n import t
+
+        w, peer = self.windows
+        MainWindow._set_navigator_dock_mode('embed')
+        MainWindow._set_embed_enabled_all(True)
+        nav = w.nav_panel
+        nav.fold_button.setChecked(True)
+        nav._force_refresh()
+        nav._quick_close = False
+        for answer in (QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes):
+            nav._show_folded_windows()
+            menu = nav._folded_menu
+            row = next(a for a in menu.actions() if a.data() == id(peer))
+            def choose(context, pos):
+                self.assertIsNone(nav._folded_menu)
+                return next(a for a in context.actions() if a.text() == t('window.force_close'))
+
+            with (patch.object(QMenu, 'exec', choose),
+                  patch.object(QMessageBox, 'exec', return_value=answer) as confirm,
+                  patch.object(peer, 'force_close_with_save') as close_peer,
+                  patch.object(w, 'force_close_with_save') as close_host,
+                  patch.object(nav, '_switch_to_window') as switch):
+                QTest.mouseClick(menu, Qt.MouseButton.RightButton, pos=menu.actionGeometry(row).center())
+                QTest.qWait(180)
+                confirm.assert_called_once()
+                self.assertEqual(close_peer.call_count, int(answer == QMessageBox.StandardButton.Yes))
+                close_host.assert_not_called()
+                switch.assert_not_called()
+
     def test_font_change_can_replace_a_styled_child(self):
         from PyQt6 import sip
         from PyQt6.QtWidgets import QLabel, QWidget
