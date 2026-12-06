@@ -556,6 +556,7 @@ class _WindowSwitchHover(QTimer):
         self.menu_rect = QRect()
         self.panel = panel
         self.menu = None
+        self.last_active = app.activeWindow()
         self.setTimerType(Qt.TimerType.PreciseTimer)
         self.timeout.connect(self.refresh)
         app.installEventFilter(self)
@@ -583,6 +584,7 @@ class _WindowSwitchHover(QTimer):
         return False
 
     def follow(self, window):
+        self.last_active = window
         self.panel = window.nav_panel
         if self.menu:
             menu, self.menu = self.menu, None
@@ -611,9 +613,13 @@ class _WindowSwitchHover(QTimer):
                 self.menu.close()
             return
         active = app.activeWindow()
-        if isinstance(active, main_window.MainWindow) and active is not self.panel.window():
-            self.follow(active)
-        if self.menu is None and app.activePopupWidget() is None and self.panel.window().isVisible():
+        if isinstance(active, main_window.MainWindow) and active is not self.last_active:
+            self.last_active = active
+            if active is not self.panel.window():
+                self.follow(active)
+        if not self.panel.window().isVisible():
+            self.finish()
+        elif self.menu is None and app.activePopupWidget() is None:
             self.panel._show_folded_windows(from_hover=True)
 
 

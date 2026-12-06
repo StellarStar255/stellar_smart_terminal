@@ -583,6 +583,10 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, off
             assert menu is not None and menu.isVisible() and menu.pos() == anchor
             assert QApplication.activePopupWidget() is menu
             assert menu._window_actions.checkedAction().data() == id(target)
+        QTest.qWait(1200)
+        assert QCursor.pos() == stationary
+        assert host.nav_panel._folded_menu is menu and menu.isVisible()
+        assert all(w.nav_panel._folded_menu is None for w in wins if w is not host)
         place_cursor(host.terminal.mapToGlobal(host.terminal.rect().center()))
         QTest.qWait(60)
         assert QApplication.activePopupWidget() is None
