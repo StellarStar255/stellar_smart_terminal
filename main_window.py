@@ -66,7 +66,7 @@ from exporter import export_session
 from history_dialog import HistoryDialog
 # openai_server（OpenAIServerManager）在 __init__ 里惰性导入：只有建窗口才用到
 from git_widget import GitDiffView, GitOutputView
-from window_navigator import WindowNavigatorPanel, _WindowSwitchMenu
+from window_navigator import WindowNavigatorPanel, _WindowSwitchHover
 from main_window_update import UpdateMixin  # 应用内更新流程（从 main_window 拆出）
 from main_window_theme import ThemeMixin  # 主题/配色（从 main_window 拆出）
 from main_window_toolbar import ToolbarMixin  # 工具栏搭建/布局（从 main_window 拆出）
@@ -1943,24 +1943,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             wins.sort(key=lambda w: w.get_created_time())
         except Exception:
             logger.debug("_cycle_windows: suppressed exception", exc_info=True)
-        popup = app.activePopupWidget()
-        follow_hover = isinstance(popup, _WindowSwitchMenu) and popup.should_follow_window_cycle()
-        # A native popup can own focus while none of the main windows is key.
-        current = popup.parentWidget().window() if follow_hover else app.activeWindow()
+        hover = _WindowSwitchHover.current
+        current = hover.panel.window() if hover and not sip.isdeleted(hover.panel) else app.activeWindow()
         cur = wins.index(current) if current in wins else next(
             (i for i, w in enumerate(wins) if w.isActiveWindow()), 0)
         target = wins[(cur + direction) % len(wins)]
         if sip.isdeleted(target):
             return
-        if follow_hover:
-            popup.close()
+        if hover:
+            hover.follow(target)
         if target.isMinimized():
             target.showNormal()
         target.raise_()
         target.activateWindow()
-        if follow_hover:
+        if hover:
             app.setActiveWindow(target)
-            QTimer.singleShot(0, target.nav_panel.window_menu_button.resume_hover_after_window_cycle)
+            hover.refresh()
 
     _backtick_monitor = None  # NSEvent 本地监听器句柄（防 GC）
 

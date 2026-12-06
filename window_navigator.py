@@ -447,11 +447,6 @@ class _WindowSwitchButton(QToolButton):
                 and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
             self.panel._show_folded_windows(from_hover=True)
 
-    def resume_hover_after_window_cycle(self):
-        if self.window().isActiveWindow():
-            self._clear_hover_block()
-            self._open_on_hover()
-
     def _dot_rect(self):
         radius = _MARKER_RADIUS
         return QRectF(self.width() - 13 - radius, self.height() / 2 - radius,
@@ -543,6 +538,85 @@ class _WindowNameSizeMenu(QMenu):
         super().keyPressEvent(event)
 
 
+class _WindowSwitchHover(QTimer):
+    """Keep the hover anchor while the window manager transfers keyboard focus.
+
+    macOS can consume Cmd+` before our keyDown monitor and hide the old QMenu
+    before Qt reports the next active window. No mouse enter follows a
+    stationary pointer, so the hover lifetime spans both popup instances.
+    """
+
+    current = None
+
+    def __init__(self, panel):
+        app = QApplication.instance()
+        super().__init__(app)
+        button = panel.window_menu_button
+        self.anchor = QRect(button.mapToGlobal(QPoint()), button.size())
+        self.menu_rect = QRect()
+        self.panel = panel
+        self.menu = None
+        self.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timeout.connect(self.refresh)
+        app.installEventFilter(self)
+        _WindowSwitchHover.current = self
+        self.start(16)
+
+    def finish(self):
+        if self.current is self:
+            _WindowSwitchHover.current = None
+            self.stop()
+            QApplication.instance().removeEventFilter(self)
+            self.deleteLater()
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if kind == QEvent.Type.ApplicationDeactivate:
+            self.finish()
+        elif kind == QEvent.Type.MouseButtonPress:
+            pos = event.globalPosition().toPoint()
+            if not self.menu or not self.menu.contains_menu_point(pos):
+                self.finish()
+        elif (kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape
+              and (not self.menu or not self.menu.font_menu.isVisible())):
+            self.finish()
+        return False
+
+    def follow(self, window):
+        self.panel = window.nav_panel
+        if self.menu:
+            menu, self.menu = self.menu, None
+            self.menu_rect = menu.frameGeometry()
+            menu.close()
+
+    def refresh(self):
+        if self.current is not self:
+            return
+        app = QApplication.instance()
+        pos = QCursor.pos()
+        menu = self.menu
+        if menu and not sip.isdeleted(menu) and menu.isVisible():
+            self.menu_rect = menu.frameGeometry()
+            if menu._pressed_window is not None:
+                return
+            over_menu = menu.contains_menu_point(pos)
+        else:
+            self.menu = None
+            over_menu = self.menu_rect.contains(pos)
+        if (sip.isdeleted(self.panel) or not self.panel._switch_on_hover
+                or not (self.anchor.contains(pos) or over_menu)
+                or app.activeModalWidget() is not None):
+            self.finish()
+            if self.menu:
+                self.menu.close()
+            return
+        active = app.activeWindow()
+        if isinstance(active, main_window.MainWindow) and active is not self.panel.window():
+            self.follow(active)
+        if self.menu is None and app.activePopupWidget() is None and self.panel.window().isVisible():
+            self.panel._show_folded_windows(from_hover=True)
+
+
 class _WindowSwitchMenu(QMenu):
     """Keep native menu interaction while drawing the navigator's live row colors and dots."""
 
@@ -604,20 +678,15 @@ class _WindowSwitchMenu(QMenu):
         panel.window_list_rebuilt.connect(self._sync_actions)
         self.apply_window_font()
 
-        # Native menus can grab the pointer without forwarding moves beyond the
-        # application. Poll only while a pointer-opened menu is actually visible.
-        self._pointer_timer = QTimer(self)
-        self._pointer_timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self._pointer_timer.setInterval(16)
-        self._pointer_timer.timeout.connect(self._check_cursor)
-        self.aboutToHide.connect(self._pointer_timer.stop)
+    def contains_menu_point(self, pos):
+        return (self.frameGeometry().contains(pos)
+                or self.font_menu.isVisible() and self.font_menu.frameGeometry().contains(pos))
 
-    def _check_cursor(self):
-        self._close_if_outside(QCursor.pos())
-
-    def should_follow_window_cycle(self):
-        button = self.parent().window_menu_button
-        return self._pointer_timer.isActive() and button.rect().contains(button.mapFromGlobal(QCursor.pos()))
+    def close(self):
+        hover = _WindowSwitchHover.current
+        if hover and hover.menu is self:
+            hover.finish()
+        return super().close()
 
     def apply_window_font(self):
         size = self.parent()._switch_font_size
@@ -627,17 +696,6 @@ class _WindowSwitchMenu(QMenu):
         for action in self.font_choices.actions():
             action.setChecked(action.data() == size)
         self._sync_actions()
-
-    def _close_if_outside(self, pos):
-        if self._pressed_window is not None:
-            return False
-        button = self.parent().window_menu_button
-        if self.font_menu.isVisible() and self.font_menu.frameGeometry().contains(pos):
-            return False
-        if self.rect().contains(self.mapFromGlobal(pos)) or button.rect().contains(button.mapFromGlobal(pos)):
-            return False
-        self.close()
-        return True
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -687,8 +745,6 @@ class _WindowSwitchMenu(QMenu):
             self._set_drag_pos(pos)
             event.accept()
             return
-        if self._pointer_timer.isActive() and self._close_if_outside(event.globalPosition().toPoint()):
-            return
         super().mouseMoveEvent(event)
 
     def _move_window(self, source, target, after):
@@ -726,11 +782,6 @@ class _WindowSwitchMenu(QMenu):
         if not self.rect().contains(pos):
             self.close()
         event.accept()
-
-    def leaveEvent(self, event):
-        super().leaveEvent(event)
-        if self._pointer_timer.isActive():
-            self._check_cursor()
 
     def keyPressEvent(self, event):
         if (self._drag_pos is not None or self._press_cancelled) and event.key() != Qt.Key.Key_Escape:
@@ -1711,12 +1762,23 @@ class WindowNavigatorPanel(QWidget):
     def _show_folded_windows(self, *, from_hover=False):
         if self._folded_menu is not None:
             return
+        hover = _WindowSwitchHover.current
+        if from_hover:
+            if hover and hover.panel is not self:
+                return
+            if hover is None:
+                hover = _WindowSwitchHover(self)
+        elif hover:
+            hover.finish()
         button = self.window_menu_button
         button._clear_hover_block()
         menu = self._folded_menu = _WindowSwitchMenu(self)
         menu.setNoReplayFor(button)
 
         def closed():
+            if from_hover and hover.menu is menu:
+                hover.menu_rect = menu.frameGeometry()
+                hover.menu = None
             self._folded_menu = None
             button.update()
             button.block_hover_under_cursor()
@@ -1726,14 +1788,18 @@ class WindowNavigatorPanel(QWidget):
 
         def switch(action):
             ref = self._window_refs.get(action.data())
+            if from_hover and (ref is not None or action is menu.hover_action):
+                hover.finish()
             window = ref() if ref is not None else None
             if window is not None and not sip.isdeleted(window):
                 self._switch_to_window(window)
         menu.triggered.connect(switch)
-        menu.popup(button.mapToGlobal(QPoint(0, button.height())))
+        if from_hover:
+            hover.menu = menu
+            menu.popup(hover.anchor.bottomLeft() + QPoint(0, 1))
+        else:
+            menu.popup(button.mapToGlobal(QPoint(0, button.height())))
         button.update()
-        if from_hover and menu.isVisible():
-            menu._pointer_timer.start()
 
     def _display_fold(self, folded):
         self.navigator_body.setVisible(not folded)

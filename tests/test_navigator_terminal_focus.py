@@ -505,7 +505,8 @@ def test_switcher_handoff_under_stationary_pointer(windows, monkeypatch):
         QCursor.setPos(original)
 
 
-def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch):
+@pytest.mark.parametrize('offset, over_row', [(0, False), (80, False), (80, True)])
+def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, offset, over_row):
     app, wins = windows
     wins.append(MainWindow())
     wins[-1].show()
@@ -518,10 +519,10 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch):
         monkeypatch.setattr(QApplication, 'applicationState', lambda: Qt.ApplicationState.ApplicationActive)
     MainWindow._set_navigator_dock_mode('embed')
     MainWindow._set_embed_enabled_all(True)
-    for w in wins:
+    for i, w in enumerate(wins):
         if not w.explorer_panel_visible:
             w._toggle_explorer_panel()
-        w.setGeometry(70, 80, 960, 540)
+        w.setGeometry(70 + offset * i, 80 + offset * i, 960, 540)
         w.nav_panel.set_folded(True)
         w.nav_panel._force_refresh()
     host = wins[0]
@@ -537,10 +538,16 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch):
             place_cursor(widget.mapToGlobal(pos))
             QTest.mouseMove(widget, pos)
             QTest.qWait(50)
+        menu = host.nav_panel._folded_menu
+        assert menu is not None
+        if over_row:
+            row = menu.actionGeometry(menu.actions()[0]).center()
+            place_cursor(menu.mapToGlobal(row))
+            QTest.mouseMove(menu, row)
         stationary = QCursor.pos()
-        assert host.nav_panel._folded_menu is not None
+        anchor = menu.pos()
         index = 0
-        for direction in (-1, -1, -1, 1, 1, 1):
+        for direction in (-1, -1, -1, 1, 1, 1) * 2:
             if app.platformName() == 'cocoa':
                 flags = NSEventModifierFlagCommand
                 if direction == 1:
@@ -556,8 +563,26 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch):
             menu = wins[index].nav_panel._folded_menu
             assert QCursor.pos() == stationary
             assert menu is not None and menu.isVisible()
+            assert menu.pos() == anchor
             assert QApplication.activePopupWidget() is menu
             assert menu._window_actions.checkedAction().data() == id(wins[index])
+        # macOS can consume Cmd+` before the application's keyDown monitor.
+        # Transfer key-window ownership independently of _cycle_windows, across
+        # a full wrap, including a handoff with the old popup already hidden.
+        for target in (wins[2], wins[1], host):
+            if target is wins[1]:
+                menu.hide()
+            if app.platformName() == 'cocoa':
+                target._native_ns_window().makeKeyAndOrderFront_(None)
+            else:
+                # The offscreen plugin has no window manager to grant focus.
+                app.setActiveWindow(target)
+            QTest.qWait(150)
+            menu = target.nav_panel._folded_menu
+            assert QCursor.pos() == stationary
+            assert menu is not None and menu.isVisible() and menu.pos() == anchor
+            assert QApplication.activePopupWidget() is menu
+            assert menu._window_actions.checkedAction().data() == id(target)
         place_cursor(host.terminal.mapToGlobal(host.terminal.rect().center()))
         QTest.qWait(60)
         assert QApplication.activePopupWidget() is None
