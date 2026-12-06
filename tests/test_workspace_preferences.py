@@ -44,6 +44,22 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.config_patch.stop()
         self.tmp.cleanup()
 
+    def wait_for_toolbar_layout(self, window):
+        # Font and splitter changes can take several event-loop turns to lay
+        # out wrapped rows, then change the viewport when a scrollbar appears.
+        flow = window._pinned_flow_widget
+        scroll = window._toolbar_scroll
+        previous = None
+        for _ in range(60):
+            QTest.qWait(20)
+            state = (flow.size(), scroll.viewport().size(), scroll.widget().size(),
+                     scroll.verticalScrollBar().maximum(), window.dir_toolbar.geometry())
+            if state == previous and (not flow.isVisible() or
+                                      flow.height() == window._flow_layout.heightForWidth(flow.width())):
+                return
+            previous = state
+        self.fail(f'Toolbar layout did not settle: {previous}')
+
     def test_default_navigator_is_embedded_and_expanded_without_file_panels(self):
         from i18n import t
 
@@ -101,7 +117,7 @@ class TestWorkspacePreferences(unittest.TestCase):
             return widget.mapTo(widget.window(), QPoint())
 
         def verify_column(w, full_height):
-            QTest.qWait(40)  # let the queued toolbar reflow settle
+            self.wait_for_toolbar_layout(w)
             header = w.dir_toolbar
             side = w.left_panel_container
             self.assertTrue(side.isVisible())
@@ -241,7 +257,7 @@ class TestWorkspacePreferences(unittest.TestCase):
 
         for size in (11, 16, 32, 11):
             w.gui_font_spin.setCurrentIndex(w.gui_font_spin.findData(size))
-            QTest.qWait(60)
+            self.wait_for_toolbar_layout(w)
             self.assertEqual(flow.height(), w._flow_layout.heightForWidth(flow.width()))
             self.assertGreaterEqual(w.tab_widget.height(), w.tab_widget.minimumSizeHint().height())
             if size == 32:
@@ -605,7 +621,8 @@ class TestWorkspacePreferences(unittest.TestCase):
         peer.setWindowTitle('Northern coast exhibition and marine studies')
         menu = open_menu()
         self.assertGreater(menu.width(), width)
-        self.assertEqual(menu.width(), menu.sizeHint().width())
+        available = min(w._toolbar_scroll.viewport().width(), w.screen().availableGeometry().width())
+        self.assertEqual(menu.width(), min(menu.sizeHint().width(), available - 120))
         self.assertEqual(menu.width(), nav.window_menu_button.width())
         menu.close()
         handle = w.title_width_handle
