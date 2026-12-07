@@ -2154,6 +2154,23 @@ class TabSplitMixin:
                 except Exception:
                     logger.debug("_update_window_title_from_tab: suppressed exception", exc_info=True)
 
+    def _focus_terminal_tab(self, index):
+        if index >= self.tab_widget.count():
+            return
+        self._hide_git_diff()
+        self.tab_widget.setCurrentIndex(index)
+        if self.terminal is not None:
+            self.terminal.setFocus()
+
+    def _focus_tab_1(self):
+        self._focus_terminal_tab(0)
+
+    def _focus_tab_2(self):
+        self._focus_terminal_tab(1)
+
+    def _focus_tab_3(self):
+        self._focus_terminal_tab(2)
+
     def _next_tab(self):
         """切换到下一个标签页"""
         count = self.tab_widget.count()

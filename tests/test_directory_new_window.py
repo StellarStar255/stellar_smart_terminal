@@ -1,5 +1,6 @@
 """目录栏的新窗口入口：真实分离、路径记忆及错误处理，禁用外部 shell。"""
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -551,6 +552,59 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(other.tab_widget.tabText(moved), name + suffix)
         other.lang_combo.setCurrentIndex(other.lang_combo.findData("fr"))
         self.assertEqual(other.tab_widget.tabText(moved), name + " " + t("status.tab_stopped"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Option shortcuts")
+    def test_option_digits_focus_current_windows_ordered_tabs(self):
+        def press(window, number):
+            if self.app.platformName() != "cocoa":
+                QTest.keyClick(window.focusWidget(), Qt.Key(Qt.Key.Key_0 + number),
+                               Qt.KeyboardModifier.AltModifier)
+                return
+            import objc
+            from AppKit import (NSApp, NSEvent, NSEventModifierFlagOption,
+                                NSEventTypeKeyDown, NSEventTypeKeyUp)
+            ns_window = objc.objc_object(c_void_p=int(window.winId())).window()
+            for kind in (NSEventTypeKeyDown, NSEventTypeKeyUp):
+                event = NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+                    kind, (0, 0), NSEventModifierFlagOption, 0, ns_window.windowNumber(),
+                    None, "¡™£"[number - 1], str(number), False, 17 + number)
+                NSApp.postEvent_atStart_(event, False)
+            QTest.qWait(30)
+
+        a = self.win
+        b = self.MW()
+        a.detached_windows.append(b)
+        a._add_new_tab()
+        a._add_new_tab()
+        page = a.tab_widget.widget(2)
+        a.tab_widget.tabBar().moveTab(2, 0)
+        for window in (a, b, a):
+            window.show()
+            window.raise_()
+            window.activateWindow()
+            if self.app.platformName() == "cocoa":
+                import objc
+                from AppKit import NSApp
+                NSApp.activateIgnoringOtherApps_(True)
+                objc.objc_object(c_void_p=int(window.winId())).window().makeKeyAndOrderFront_(None)
+            self.app.setActiveWindow(window)
+            self.app.processEvents()
+            window.terminal.setFocus()
+            for number in (1, 3, 2):
+                received = []
+                def record_key(event):
+                    if event.text():
+                        received.append(event.text())
+                with patch.object(window.terminal, "keyPressEvent", side_effect=record_key):
+                    press(window, number)
+                self.assertEqual(received, [])
+                index = number - 1 if window is a else 0
+                self.assertEqual(window.tab_widget.currentIndex(), index)
+                self.assertIs(self.app.focusWidget(), window.terminal)
+                if window is b:
+                    self.assertEqual(a.tab_widget.currentIndex(), 1)
+                elif number == 1:
+                    self.assertIs(a.tab_widget.currentWidget(), page)
 
     def test_dialog_renames_original_tab_after_reorder(self):
         w = self.win

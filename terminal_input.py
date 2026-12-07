@@ -570,12 +570,15 @@ class TerminalInputMixin:
             key = key_event.key()
             modifiers = key_event.modifiers()
 
-            # A user-assigned navigator shortcut also works with terminal focus.
+            # Allow window navigation shortcuts even when rebound to a terminal key.
             if modifiers:
-                nav = getattr(self.window(), 'shortcut_actions', {}).get('toggle_navigator')
-                if nav is not None and nav.shortcut() == QKeySequence(key_event.keyCombination()):
-                    event.ignore()
-                    return False
+                actions = getattr(self.window(), 'shortcut_actions', {})
+                pressed = QKeySequence(key_event.keyCombination())
+                for action_id in ('toggle_navigator', 'focus_tab_1', 'focus_tab_2', 'focus_tab_3'):
+                    action = actions.get(action_id)
+                    if action is not None and action.shortcut() == pressed:
+                        event.ignore()
+                        return False
 
             # Cocoa can probe an unshifted menu shortcut even when Shift is held.
             # Resolve the actual key in keyPressEvent before invoking its action.

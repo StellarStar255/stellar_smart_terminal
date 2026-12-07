@@ -240,6 +240,9 @@ class MenusMixin:
         menu.addSeparator()
         self._shortcut_menu_action(menu, "next_tab", "shortcuts.act.next_tab")
         self._shortcut_menu_action(menu, "prev_tab", "shortcuts.act.prev_tab")
+        menu.addSeparator()
+        for number in range(1, 4):
+            self._shortcut_menu_action(menu, f"focus_tab_{number}", f"shortcuts.act.focus_tab_{number}")
         self._window_menu = menu
 
     # ---------- 帮助 ----------
