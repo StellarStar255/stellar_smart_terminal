@@ -123,6 +123,37 @@ class TestUpdateRestoreWindows(unittest.TestCase):
             self.assertTrue(main_window.MainWindow.restore_windows_after_update(self.w))
             self.assertIs(self.w._show_recent_local_commands, expected)
 
+    def test_delayed_update_window_keeps_own_legacy_preference(self):
+        from PyQt6.QtTest import QTest
+        key = 'show_recent_local_commands'
+        self._write_cfg({
+            key: False,
+            'workspace_snapshot': {'windows': [{'window_id': 'second', key: True}]},
+            'update_restore_windows': {'ts': time.time(), 'windows': [
+                {'window_id': 'first', key: False}, {'window_id': 'second'}]},
+        })
+        self.assertTrue(main_window.MainWindow.restore_windows_after_update(self.w))
+        # An autosave while only the primary is open must preserve the other window.
+        self.w._save_config()
+        QTest.qWait(450)
+        other = next(w for w in self.w.detached_windows if w._workspace_id == 'second')
+        try:
+            self.assertTrue(other._show_recent_local_commands)
+            self.assertFalse(self.w._show_recent_local_commands)
+        finally:
+            other.close()
+
+    def test_malformed_update_stash_allows_workspace_fallback(self):
+        for stash in ({'ts': 'invalid', 'windows': [{}]},
+                      {'ts': time.time(), 'windows': 42}):
+            with self.subTest(stash=stash):
+                self._write_cfg({'update_restore_windows': stash, 'workspace_snapshot': {
+                    'windows': [{'show_recent_local_commands': True}]}})
+                self.w._show_recent_local_commands = False
+                self.assertFalse(main_window.MainWindow.restore_windows_after_update(self.w))
+                main_window.MainWindow.restore_workspace_on_start(self.w)
+                self.assertTrue(self.w._show_recent_local_commands)
+
     def test_stale_snapshot_consumed_but_not_applied(self):
         old_cwd = self.w._window_cwd
         self._write_cfg({'update_restore_windows': {

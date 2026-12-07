@@ -628,8 +628,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         panel = WindowNavigatorPanel()
         self.addCleanup(panel.deleteLater)
         panel.move(panel.screen().availableGeometry().center())
-        panel.show_floating()
-        QTest.qWait(50)
+        with patch('window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
+            panel.show_floating()
+            QTest.qWait(50)
         tab = panel._edge_tab
         geometry = panel.frameGeometry()
         # This test drives inactive state explicitly while the native test app is active.
@@ -655,9 +656,19 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             QTest.qWait(60)
             self.assertFalse(panel.isVisible())
             elsewhere.side_effect = None
+            # A stale exposed frame during app switching must not flash the panel.
+            elsewhere.return_value = True
+            tab.sync_background_visibility()
+            self.assertFalse(panel.isVisible())
+            elsewhere.return_value = False
+            tab.sync_background_visibility()
+            self.assertFalse(tab._background_reveal.isActive())
             for visible in (False, True, False, True):
                 elsewhere.return_value = visible
                 tab.sync_background_visibility()
+                if visible:
+                    self.assertFalse(panel.isVisible())
+                    QTest.qWait(260)
                 self.assertEqual(panel.isVisible(), visible)
                 self.assertEqual(panel.frameGeometry(), geometry)
             raised.assert_not_called()
@@ -1112,6 +1123,11 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         from unittest.mock import Mock, patch
         from window_navigator import WindowNavigatorPanel
 
+        from PyQt6.QtCore import Qt
+        active_state = patch('window_navigator.QApplication.applicationState',
+                             return_value=Qt.ApplicationState.ApplicationActive)
+        active_state.start()
+        self.addCleanup(active_state.stop)
         panel = WindowNavigatorPanel()
         self.addCleanup(panel.deleteLater)
         panel.show()
@@ -1129,8 +1145,14 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         native.standardWindowButton_.return_value = None
         bridge = Mock()
         bridge.objc_object.return_value.window.return_value = native
-        appkit = Mock(NSWindowStyleMaskResizable=8)
+        appkit = Mock(NSWindowStyleMaskResizable=8, NSEventMaskLeftMouseDown=2,
+                      NSEventMaskLeftMouseUp=4, NSEventMaskLeftMouseDragged=64,
+                      NSEventTypeLeftMouseDown=1, NSEventTypeLeftMouseUp=2, NSEventModifierFlagControl=1 << 18)
+        native.contentView.return_value.convertPoint_fromView_.side_effect = (
+            lambda point, view: SimpleNamespace(x=point.x, y=content_size.height - point.y))
         press = Mock()
+        press.type.return_value = appkit.NSEventTypeLeftMouseDown
+        press.modifierFlags.return_value = 0
         press.window.return_value = native
         press.clickCount.return_value = 1
         # A real Cocoa panel installs its monitor when shown, before the mock.
@@ -1142,7 +1164,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             tab.guard_title_drag()
             native.setContentMaxSize_.assert_not_called()
             native.inLiveResize.return_value = False
-            for x, y in ((100, 200), (0, 330), (100, 339)):
+            for x, y in ((1, 200), (0, 330), (100, 339)):
                 press.locationInWindow.return_value = SimpleNamespace(x=x, y=y)
                 self.assertIs(on_press(press), press)
             press.locationInWindow.return_value = SimpleNamespace(x=130, y=330)

@@ -7,6 +7,7 @@ import re
 import json
 import sys
 import time
+import math
 import weakref
 from collections import deque
 from contextlib import contextmanager
@@ -5050,15 +5051,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         snap = app_config.read_config().get('workspace_snapshot')
         if not isinstance(snap, dict):
             return
-        entries = [e for e in (snap.get('windows') or []) if isinstance(e, dict)]
+        windows = snap.get('windows')
+        if not isinstance(windows, list):
+            return
+        entries = [e for e in windows if isinstance(e, dict)]
         if not entries:
             return
+        MainWindow._restore_window_entries(primary, entries)
+
+    @staticmethod
+    def _restore_window_entries(primary, entries):
         # Applying the first window can save configuration before the others open.
         MainWindow._workspace_restore_pending = len(entries) > 1
         try:
             primary._apply_restored_window_state(entries[0])
         except Exception:
-            logger.exception("failed to restore primary window workspace")
+            logger.exception("failed to restore primary window")
         if len(entries) <= 1:
             return
 
@@ -5096,31 +5104,19 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         if not isinstance(pending, dict):
             return False
-        if time.time() - float(pending.get('ts') or 0) \
-                > MainWindow._UPDATE_RESTORE_MAX_AGE:
+        try:
+            age = time.time() - float(pending.get('ts', 0))
+        except (TypeError, ValueError, OverflowError):
             return False
-        entries = [e for e in (pending.get('windows') or [])
-                   if isinstance(e, dict)]
+        if not math.isfinite(age) or age > MainWindow._UPDATE_RESTORE_MAX_AGE:
+            return False
+        windows = pending.get('windows')
+        if not isinstance(windows, list):
+            return False
+        entries = [entry for entry in windows if isinstance(entry, dict)]
         if not entries:
             return False
-        try:
-            primary._apply_restored_window_state(entries[0])
-        except Exception:
-            logger.exception("failed to restore primary window after update")
-        if len(entries) <= 1:
-            return True
-
-        # 其余窗口延后创建：先让主窗口完成首次显示/布局，避免启动期
-        # 多个窗口同时初始化互相抢占
-        def _open_rest():
-            if sip.isdeleted(primary):
-                return
-            for entry in entries[1:]:
-                try:
-                    primary._open_restored_window(entry)
-                except Exception:
-                    logger.exception("failed to reopen window after update")
-        QTimer.singleShot(300, _open_rest)
+        MainWindow._restore_window_entries(primary, entries)
         return True
 
     def _apply_restored_window_state(self, entry: dict, apply_geometry: bool = True):
@@ -5140,8 +5136,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             recent_visible = config.get('show_recent_local_commands')
             window_id = entry.get('window_id')
             snapshot = config.get('workspace_snapshot')
-            if window_id and isinstance(snapshot, dict):
-                for saved in snapshot.get('windows') or ():
+            windows = snapshot.get('windows') if isinstance(snapshot, dict) else None
+            if window_id and isinstance(windows, list):
+                for saved in windows:
                     if isinstance(saved, dict) and saved.get('window_id') == window_id:
                         value = saved.get('show_recent_local_commands')
                         if isinstance(value, bool):

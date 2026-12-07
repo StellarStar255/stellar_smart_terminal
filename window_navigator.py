@@ -1059,10 +1059,11 @@ def _configure_passive_panel(widget, *, hide_on_deactivate=True):
         return
     try:
         import objc
-        from AppKit import NSWindowStyleMaskNonactivatingPanel
+        from AppKit import NSWindowAnimationBehaviorNone, NSWindowStyleMaskNonactivatingPanel
         panel = objc.objc_object(c_void_p=int(widget.winId())).window()
         panel.setStyleMask_(panel.styleMask() | NSWindowStyleMaskNonactivatingPanel)
         panel.setHidesOnDeactivate_(hide_on_deactivate)
+        panel.setAnimationBehavior_(NSWindowAnimationBehaviorNone)
         # Qt creates the NSPanel before we can supply its style. AppKit sets
         # the WindowServer activation tag at construction, not on style changes.
         if panel.respondsToSelector_(b'_setPreventsActivation:'):
@@ -1263,6 +1264,10 @@ class _NavigatorEdgeTab(QWidget):
         self.hover_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.hover_timer.timeout.connect(self.check_edge_hover)
         self._click_monitor = None
+        self._background_reveal = QTimer(self)
+        self._background_reveal.setSingleShot(True)
+        self._background_reveal.setInterval(200)
+        self._background_reveal.timeout.connect(lambda: self.sync_background_visibility(confirm_reveal=True))
         self._background_settle = QTimer(self)
         self._background_settle.setSingleShot(True)
         self._background_settle.timeout.connect(self._recheck_background_order)
@@ -1734,12 +1739,13 @@ class _NavigatorEdgeTab(QWidget):
     def _stop_background_checks(self):
         self._background_timer.stop()
         self._background_settle.stop()
+        self._background_reveal.stop()
         if self._click_monitor is not None:
             from AppKit import NSEvent
             NSEvent.removeMonitor_(self._click_monitor)
             self._click_monitor = None
 
-    def sync_background_visibility(self, state=None):
+    def sync_background_visibility(self, state=None, *, confirm_reveal=False):
         if state is None:
             state = QApplication.applicationState()
         surface = self if self.docked_screen is not None else self.panel
@@ -1755,7 +1761,16 @@ class _NavigatorEdgeTab(QWidget):
                 visible = self._can_show_in_background()
             except (ImportError, AttributeError, RuntimeError):
                 visible = False
-        if state != Qt.ApplicationState.ApplicationActive and visible != surface.isVisible():
+        if state == Qt.ApplicationState.ApplicationActive:
+            return
+        if surface is self.panel and visible and not surface.isVisible() and not confirm_reveal:
+            # Dock and Stage Manager transitions can briefly expose the terminal
+            # between two covered frames. Recheck before ordering its panel in.
+            if not self._background_reveal.isActive():
+                self._background_reveal.start()
+            return
+        self._background_reveal.stop()
+        if visible != surface.isVisible():
             QWidget.setVisible(surface, visible)
 
     @staticmethod
