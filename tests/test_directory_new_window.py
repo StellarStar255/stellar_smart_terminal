@@ -400,6 +400,31 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 if code in ('ko', 'ar', 'de', 'it', 'pt', 'zh-TW'):
                     self.assertNotEqual(QApplication.translate('QPlatformTheme', 'Cancel'), 'Cancel')
 
+    def test_imported_language_survives_saving_an_already_open_window(self):
+        import json
+        import app_config
+        import i18n
+        from PyQt6.QtWidgets import QFileDialog, QMessageBox
+
+        self.addCleanup(i18n.set_language, i18n.get_language())
+        self.win.lang_combo.setCurrentIndex(self.win.lang_combo.findData("en"))
+        other = self.MW()
+        self.win.detached_windows.append(other)
+        package = Path(self.tmp.name, "settings.json")
+        for language in ("it", "pt", "de", "zh-TW"):
+            package.write_text(json.dumps({
+                "stellar_settings_export": 1, "settings": {"language": language},
+            }), encoding="utf-8")
+            with (patch.object(QFileDialog, "getOpenFileName", return_value=(str(package), "")),
+                  patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes),
+                  patch.object(self.win, "_styled_message_box")):
+                self.win._import_settings_clicked()
+            other._save_config()
+            self.assertEqual(app_config.read_config()["language"], language)
+            self.assertEqual(other.lang_combo.currentData(), language)
+            self.assertEqual(self.win.lang_combo.currentData(), language)
+            self.assertEqual(other.start_btn.text(), i18n.TRANSLATIONS["toolbar.start"][language])
+
     def test_language_selection_updates_all_existing_windows_and_navigators(self):
         import app_config
         from i18n import get_language, set_language, t

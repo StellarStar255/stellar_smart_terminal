@@ -5512,6 +5512,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         lang_code = self.lang_combo.currentData()
         if not lang_code:
             return
+        self._apply_language_to_all_windows(lang_code)
+        self._save_config()
+
+    def _apply_language_to_all_windows(self, lang_code: str):
         set_language(lang_code)
         self._apply_qt_language()
         for window in QApplication.topLevelWidgets():
@@ -5519,7 +5523,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 window._apply_language()
             elif isinstance(window, WindowNavigatorPanel):
                 window.apply_language()
-        self._save_config()
 
     @staticmethod
     def _apply_qt_language():

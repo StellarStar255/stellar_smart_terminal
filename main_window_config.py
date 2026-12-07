@@ -587,7 +587,7 @@ class ConfigMixin:
             return
         try:
             import settings_transfer
-            n, _keys = settings_transfer.import_settings(path)
+            n, imported_keys = settings_transfer.import_settings(path)
         except ValueError:
             self._styled_message_box(
                 QMessageBox.Icon.Warning, t("settings.import_title"),
@@ -598,6 +598,10 @@ class ConfigMixin:
                 QMessageBox.Icon.Warning, t("settings.import_title"),
                 t("settings.export_failed", error=str(e)))
             return
+        if 'language' in imported_keys:
+            language = app_config.read_config().get('language')
+            if language in SUPPORTED_LANGUAGES and language != get_language():
+                self._apply_language_to_all_windows(language)
         self._styled_message_box(
             QMessageBox.Icon.Information, t("settings.import_title"),
             t("settings.import_done", count=n))
