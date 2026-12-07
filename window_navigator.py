@@ -353,7 +353,17 @@ class NavListWidget(QListWidget):
 class NoHighlightDelegate(QStyledItemDelegate):
     """自定义 delegate，禁用默认的选中高亮，使用 item 的背景色"""
 
-    def show_clipped_tooltip(self, view, item, position):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._tooltip_key = None
+
+    def clear_clipped_tooltip(self):
+        if self._tooltip_key is not None:
+            if QToolTip.text() == self._tooltip_key[1]:
+                QToolTip.hideText()
+            self._tooltip_key = None
+
+    def show_clipped_tooltip(self, view, item):
         if item and item.toolTip():
             index = view.indexFromItem(item)
             opt = QStyleOptionViewItem()
@@ -371,9 +381,15 @@ class NoHighlightDelegate(QStyledItemDelegate):
             if (rect.left() < visible.left() or
                     rect.left() + opt.fontMetrics.horizontalAdvance(opt.text) - 1 >
                     min(rect.right(), visible.right())):
-                QToolTip.showText(position, item.toolTip(), view.viewport(), opt.rect)
-                return
-        QToolTip.hideText()
+                row_rect = opt.rect.intersected(view.viewport().visibleRegion().boundingRect())
+                if not row_rect.isEmpty():
+                    key = (item.data(Qt.ItemDataRole.UserRole), item.toolTip(), row_rect, opt.rect)
+                    if self._tooltip_key != key:
+                        self._tooltip_key = key
+                        anchor = view.viewport().mapToGlobal(row_rect.bottomLeft())
+                        QToolTip.showText(anchor, item.toolTip(), view.viewport(), opt.rect)
+                    return
+        self.clear_clipped_tooltip()
 
     def paint(self, painter, option, index):
         # 先绘制 item 的背景色
@@ -3058,6 +3074,7 @@ class WindowNavigatorPanel(QWidget):
                 self._update_item_colors(current_item)
 
         self._filter_window_list(self.search_input.text())
+        self._queue_hover_refresh()
         if self._embedded:
             self.window_menu_button.sync_marker()
             self.window_list_rebuilt.emit()
@@ -3147,7 +3164,7 @@ class WindowNavigatorPanel(QWidget):
         if (QApplication.widgetAt(position) is viewport and not self.window_list.is_dragging()
                 and viewport.visibleRegion().contains(local)):
             self.window_list.itemDelegate().show_clipped_tooltip(
-                self.window_list, self.window_list.itemAt(local), position)
+                self.window_list, self.window_list.itemAt(local))
 
     def eventFilter(self, obj, event):
         """事件过滤器，处理鼠标离开列表
@@ -3162,15 +3179,14 @@ class WindowNavigatorPanel(QWidget):
             if obj == self.window_list.viewport():
                 if event.type() == QEvent.Type.MouseMove and not event.buttons():
                     item = self.window_list.itemAt(event.position().toPoint())
-                    if item is not self._hovered_item or (item and not QToolTip.isVisible()):
-                        self.window_list.itemDelegate().show_clipped_tooltip(
-                            self.window_list, item, event.globalPosition().toPoint())
                     if item is not self._hovered_item:
+                        self.window_list.itemDelegate().show_clipped_tooltip(
+                            self.window_list, item)
                         self._hovered_item = item
                         self._update_all_item_colors()
                 elif event.type() == QEvent.Type.ToolTip:
                     self.window_list.itemDelegate().show_clipped_tooltip(
-                        self.window_list, self.window_list.itemAt(event.pos()), event.globalPos())
+                        self.window_list, self.window_list.itemAt(event.pos()))
                     return True
                 elif event.type() == QEvent.Type.Paint:
                     # The parent splitter can clip a fixed-size viewport without resizing it.
@@ -3178,7 +3194,8 @@ class WindowNavigatorPanel(QWidget):
                     if visible != self._hover_visible_rect:
                         self._hover_visible_rect = visible
                         self._queue_hover_refresh()
-                elif event.type() == QEvent.Type.Leave:
+                elif event.type() in (QEvent.Type.Leave, QEvent.Type.Hide):
+                    self.window_list.itemDelegate().clear_clipped_tooltip()
                     self._hovered_item = None
                     self._update_all_item_colors()
         except Exception:

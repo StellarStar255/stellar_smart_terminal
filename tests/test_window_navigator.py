@@ -270,7 +270,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             nav = WindowNavigatorPanel()
             nav._refresh_window_list()  # 走 isinstance(w, main_window.MainWindow)
             from PyQt6.QtCore import QEvent, Qt
-            from PyQt6.QtGui import QHelpEvent
+            from PyQt6.QtCore import QPoint, QPointF
+            from PyQt6.QtGui import QHelpEvent, QMouseEvent
             from PyQt6.QtWidgets import QToolTip
             # A wide child view can still be clipped by its floating parent.
             nav.resize(650, 330)
@@ -293,6 +294,16 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.assertEqual(show.called, clipped)
                     if clipped:
                         self.assertEqual(show.call_args.args[1], item.toolTip())
+                        for offset in (2, 4, 1):
+                            pos = pt + QPoint(offset, 0)
+                            global_pos = view.viewport().mapToGlobal(pos)
+                            self.app.sendEvent(view.viewport(), QMouseEvent(
+                                QEvent.Type.MouseMove, QPointF(pos), QPointF(global_pos),
+                                Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                                Qt.KeyboardModifier.NoModifier))
+                            self.app.sendEvent(view.viewport(), QHelpEvent(
+                                QEvent.Type.ToolTip, pos, global_pos))
+                        show.assert_called_once()
             titles = {nav.window_list.item(i).text()
                       for i in range(nav.window_list.count())}
             # 我们造的两个可见窗口应出现（可能还有别的测试遗留窗口，故用子集断言）
@@ -303,8 +314,6 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             nav._compact_mode = True
             nav._refresh_window_list()
             self.assertEqual(view.count(), 1)
-            from PyQt6.QtCore import QPointF
-            from PyQt6.QtGui import QMouseEvent
             item = view.item(0)
             view.setFixedWidth(95)
             self.app.processEvents()

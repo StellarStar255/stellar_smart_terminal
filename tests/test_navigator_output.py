@@ -307,7 +307,7 @@ def test_long_title_leaves_clear_space_before_marker(panels, attention):
         assert any(pixel(x) == QColor('white') for x in range(12, center.x() - 16))
         assert all(pixel(x) == QColor('black') for x in range(center.x() - 16, center.x() - 4))
         with patch('window_navigator.QToolTip.showText') as tooltip:
-            listing.itemDelegate().show_clipped_tooltip(listing, item, listing.viewport().mapToGlobal(center))
+            listing.itemDelegate().show_clipped_tooltip(listing, item)
             tooltip.assert_called_once()
 
 
