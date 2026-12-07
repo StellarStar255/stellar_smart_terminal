@@ -1214,6 +1214,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
     def test_maximize_menu_ignores_filter_and_only_targets_open_main_windows(self):
         from unittest.mock import patch
         from PyQt6.QtCore import QEvent
+        from PyQt6.QtGui import QCloseEvent
         from PyQt6.QtTest import QTest
         from PyQt6.QtWidgets import QMenu
         import main_window
@@ -1269,7 +1270,10 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             closing._closing_in_progress = False
             floating.deleteLater()
             for window in windows:
-                window.close()
+                window._force_closing = True
+                # Qt can skip closeEvent for a never-shown window. It still
+                # owns the Git workers restored with the sidebar preference.
+                self.app.sendEvent(window, QCloseEvent())
                 window.deleteLater()
             for _ in range(5):
                 self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
