@@ -170,16 +170,23 @@ class TestMenuBar(unittest.TestCase):
                 path = Path(directory, 'sample.txt')
                 path.touch()
                 panel.set_root_path(directory)
+                # QFileSystemModel loads asynchronously. A proxy index obtained
+                # before processing events can point into an obsolete mapping.
                 for _ in range(100):
-                    idx = panel._proxy.mapFromSource(panel.model.index(str(path)))
-                    if idx.isValid() and tree.visualRect(idx).isValid():
-                        break
                     QTest.qWait(10)
-                self.app.processEvents()
+                    idx = panel._proxy.mapFromSource(panel.model.index(str(path)))
+                    rect = tree.visualRect(idx)
+                    if idx.isValid() and rect.isValid():
+                        break
                 w.activateWindow()
                 QApplication.setActiveWindow(w)
                 w.terminal.setFocus()
-                pos = tree.viewport().mapTo(w, tree.visualRect(idx).center())
+                idx = panel._proxy.mapFromSource(panel.model.index(str(path)))
+                rect = tree.visualRect(idx)
+                self.assertTrue(idx.isValid() and rect.isValid())
+                viewport = tree.viewport()
+                self.assertTrue(w.isAncestorOf(viewport))
+                pos = viewport.mapTo(w, rect.center())
                 QTest.mouseClick(w.windowHandle(), Qt.MouseButton.LeftButton, pos=pos)
                 self.assertIs(self.app.focusWidget(), tree)
                 window = w.shortcut_actions['new_window']

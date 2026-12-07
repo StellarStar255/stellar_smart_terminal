@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.135 更新说明](docs/releases/v1.35.135.md) — macOS 浮动导航器记住上次的尺寸，内嵌导航的展开和收起在窗口间同步。关闭最后一个文件面板后，终端会收回侧栏空间。
+[v1.35.136 更新说明](docs/releases/v1.35.136.md) — 在另一块屏幕工作时，浮动导航器可以留在仍显示终端的屏幕上。侧栏开关在窗口间同步，升级后每个窗口也会保留自己的常用本地命令菜单设置。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 

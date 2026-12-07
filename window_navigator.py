@@ -2131,8 +2131,8 @@ class WindowNavigatorPanel(QWidget):
         self._options_row.addWidget(self.full_height_checkbox)
         self._options_row.addStretch()
 
-        # 列表字体大小：固定值（此前的可调下拉已移除）。仍读取历史持久化值，
-        # 让老用户外观不突变；_apply_list_font_size() 据此渲染。
+        # Automatic sizing retains the historical GUI-scaled list size.
+        self._list_font_pt = 0
         self._font_size = 12  # 默认字体大小
         # GUI Font 缩放比例（以 12px 为基准，1.0=Auto）。导航面板是全局单例、不在
         # 主窗口 findChildren 的缩放遍历里，需由主窗口显式下发，否则同一 GUI Font 下
@@ -2673,6 +2673,15 @@ class WindowNavigatorPanel(QWidget):
             act.setChecked(self._sort_mode == mode)
             act.triggered.connect(lambda _checked=False, m=mode: self._set_sort_mode(m))
         menu.addSeparator()
+        font_menu = menu.addMenu(t("window.switch_font_size"))
+        choices = QActionGroup(font_menu)
+        for size in (0, *_WindowSwitchMenu.FONT_SIZES):
+            action = font_menu.addAction(f"{size} pt" if size else t("window.switch_font_auto"))
+            action.setData(size)
+            action.setCheckable(True)
+            choices.addAction(action)
+            action.setChecked(size == self._list_font_pt)
+        choices.triggered.connect(lambda action: self._set_list_font_size(action.data()))
         menu.setToolTipsVisible(True)
         for label, tip, checked, toggle in (
             ("window.compact_display", "window.compact_tooltip", self._compact_mode, self._toggle_compact_mode),
@@ -2839,18 +2848,28 @@ class WindowNavigatorPanel(QWidget):
         # 整块面板样式（标题/搜索/勾选框/按钮/列表）都按新比例重算
         self._apply_style()
 
+    def _set_list_font_size(self, size):
+        if not app_config.update_config({'navigator_list_font_pt': size},
+                                        description='navigator list font size'):
+            QMessageBox.warning(self, t('msg.save_failed'), t('status.config_save_failed'))
+            return
+        for nav in {self, *main_window.MainWindow._iter_navigators()}:
+            nav._list_font_pt = size
+            nav._apply_list_font_size()
+
     def _apply_list_font_size(self):
         """按当前主题 + 字号设置列表样式"""
         th = self._theme
         # 列表项基准 16px：比控制栏按钮字号（14px）大两号（用户点名要的），
         # 再按 GUI Font 缩放（14pt 时约 19px）。
-        list_px = self._sf(max(self._font_size, 14) + 2)
+        size = (f"{self._list_font_pt}pt" if self._list_font_pt
+                else f"{self._sf(max(self._font_size, 14) + 2)}px")
         self.window_list.setStyleSheet(f"""
             QListWidget {{
                 background-color: {th['bg_medium']};
                 border: 1px solid {th['border']};
                 border-radius: 4px;
-                font-size: {list_px}px;
+                font-size: {size};
                 outline: none;
             }}
             QListWidget::item {{
@@ -3717,11 +3736,12 @@ class WindowNavigatorPanel(QWidget):
                 order = config.get('navigator_manual_order', [])
                 self._persisted_order = [key for key in order if isinstance(key, str)] if isinstance(order, list) else []
                 self.window_list.show_drag_hint(self._sort_mode == 'manual')
-                # 恢复字体大小（下拉控件已移除，仅沿用历史值渲染列表，避免外观突变）
+                size = config.get('navigator_list_font_pt')
+                self._list_font_pt = size if type(size) is int and size in _WindowSwitchMenu.FONT_SIZES else 0
                 font_size = config.get('navigator_font_size', 12)
-                if 8 <= font_size <= 24:
+                if type(font_size) is int and 8 <= font_size <= 24:
                     self._font_size = font_size
-                    self._apply_list_font_size()
+                self._apply_list_font_size()
                 # 恢复 Quick Close 偏好
                 self._quick_close = bool(config.get('navigator_quick_close', False))
                 self._compact_mode = bool(config.get('navigator_compact', True))

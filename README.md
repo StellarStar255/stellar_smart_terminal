@@ -10,7 +10,7 @@ A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.135 release notes](docs/releases/v1.35.135.md) — Window Navigator remembers its floating size on macOS and shares its expanded or collapsed state across windows. Closing the last file panel gives the space back to the terminal.
+[v1.35.136 release notes](docs/releases/v1.35.136.md) — Window Navigator stays visible on an exposed terminal display when you work on another screen. Sidebar visibility follows you across windows, and each window remembers its frequently used command menu after an update.
 
 <img src="assets/smart_terminal.png" width="300" />
 

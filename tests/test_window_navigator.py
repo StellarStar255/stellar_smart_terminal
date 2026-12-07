@@ -1286,6 +1286,39 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         sip.delete(panel)
         self.assertFalse(any(t.isActive() for t in (tab.timer, tab.hover_timer, tab._drag_settled)))
 
+    def test_window_name_size_menu_syncs_and_restores_only_list_font(self):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMenu
+        import app_config
+        from main_window import MainWindow, WindowNavigatorPanel
+        from i18n import t
+
+        panel = WindowNavigatorPanel()
+        embedded = WindowNavigatorPanel(embedded=True)
+        self.addCleanup(panel.deleteLater)
+        self.addCleanup(embedded.deleteLater)
+        config = {}
+        def save(values, **kwargs):
+            config.update(values)
+            return True
+        def choose(menu, *args):
+            submenu = next(a.menu() for a in menu.actions() if a.text() == t("window.switch_font_size"))
+            actions = {a.data(): a for a in submenu.actions()}
+            actions[20].trigger()
+        with patch.object(QMenu, 'exec', choose), patch.object(app_config, 'update_config', save), \
+                patch.object(app_config, 'read_config', return_value=config), \
+                patch.object(MainWindow, '_iter_navigators', return_value=[panel, embedded]):
+            panel._show_settings_menu()
+            fresh = WindowNavigatorPanel()
+            self.addCleanup(fresh.deleteLater)
+            for nav in (embedded, panel, fresh):
+                nav.apply_gui_font_scale(1.5)
+                nav.window_list.ensurePolished()
+                self.assertEqual(nav.window_list.font().pointSize(), 20)
+            self.assertEqual(config, {'navigator_list_font_pt': 20})
+            embedded._set_list_font_size(0)
+            self.assertEqual(panel.window_list.font().pixelSize(), panel._sf(max(panel._font_size, 14) + 2))
+
     def test_disposing_navigator_while_settings_menu_is_open(self):
         from PyQt6 import sip
         from PyQt6.QtCore import QTimer
