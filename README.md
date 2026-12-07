@@ -10,7 +10,7 @@ A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.139 release notes](docs/releases/v1.35.139.md) — On macOS, press ⌥1, ⌥2 or ⌥3 to focus the first three tabs in the current window. Tab titles and Git views follow language changes, and Git keeps the next draft you type during a commit.
+[v1.35.140 release notes](docs/releases/v1.35.140.md) — Closing Port Forwarding returns to the originating terminal window. Local Explorer hides hidden files by default and respects system hidden flags in search.
 
 <img src="assets/smart_terminal.png" width="300" />
 

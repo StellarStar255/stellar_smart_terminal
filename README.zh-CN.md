@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.139 更新说明](docs/releases/v1.35.139.md) — 在 macOS 上按 ⌥1、⌥2 或 ⌥3，可按当前窗口的标签顺序直接切换终端。标签标题和 Git 视图随界面语言更新，提交期间输入的下一条草稿也会保留。
+[v1.35.140 更新说明](docs/releases/v1.35.140.md) — 关闭端口转发弹窗后回到原终端窗口。本地文件管理器默认隐藏隐藏文件，搜索也会遵循系统隐藏标记。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
