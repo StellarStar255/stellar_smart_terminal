@@ -2903,6 +2903,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             act.setChecked(self._host_sort == mode)
             act.triggered.connect(lambda checked=False, m=mode: self._set_host_sort(m))
         chosen = menu.exec(self._hosts_list.viewport().mapToGlobal(pos))
+        menu.deleteLater()
         if fwd_act is not None and chosen is fwd_act:
             self._show_forwards_dialog(host)
 
@@ -3467,10 +3468,14 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         )
         dlg.exec()
         # AppKit can promote a sibling terminal when the modal window closes.
-        if owner.isVisible() and not owner.isMinimized() and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
+        if (owner.isVisible() and not owner.isMinimized()
+                and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
             owner.raise_()
             owner.activateWindow()
-        self._save_forwards(host.alias, dlg.rules(), dlg.groups(), dlg.selected_group())
+        try:
+            self._save_forwards(host.alias, dlg.rules(), dlg.groups(), dlg.selected_group())
+        finally:
+            dlg.deleteLater()
 
     def _auto_apply_forwards(self, host: HostConfig):
         """连上之后自动挂勾了「自动」的转发；失败只提示，不影响连接。"""
@@ -4159,6 +4164,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         chosen = menu.exec(self._settings_btn.mapToGlobal(
             self._settings_btn.rect().bottomLeft()
         ))
+        menu.deleteLater()
         if fwd_act is not None and chosen is fwd_act:
             self._show_forwards_dialog(forward_host)
 
