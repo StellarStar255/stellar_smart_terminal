@@ -226,6 +226,11 @@ def test_stowed_floating_navigator_shows_live_markers(windows, edge, activate_na
         tab = panel._edge_tab
         tab.stow(panel.screen(), edge, panel.frameGeometry())
         assert tab.isVisible() and not panel.isVisible()
+        if QApplication.platformName() == 'cocoa':
+            import objc
+            # Dock preview tools enumerate these top-level accessibility elements.
+            assert not objc.objc_object(c_void_p=int(tab.winId())).window().isAccessibilityElement()
+            assert objc.objc_object(c_void_p=int(panel.winId())).window().isAccessibilityElement()
 
         def dot_colors():
             image = tab.grab().toImage()

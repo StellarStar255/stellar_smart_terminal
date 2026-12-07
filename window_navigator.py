@@ -1053,7 +1053,7 @@ def navigator_process_marker(pid):
     return QSharedMemory(f'stellar-nav-{pid}')
 
 
-def _configure_passive_panel(widget, *, hide_on_deactivate=True):
+def _configure_passive_panel(widget, *, hide_on_deactivate=True, edge_handle=False):
     """Let a floating Cocoa tool receive clicks without taking terminal focus."""
     if QApplication.platformName() != 'cocoa':
         return
@@ -1062,6 +1062,10 @@ def _configure_passive_panel(widget, *, hide_on_deactivate=True):
         from AppKit import NSWindowAnimationBehaviorNone, NSWindowStyleMaskNonactivatingPanel
         panel = objc.objc_object(c_void_p=int(widget.winId())).window()
         panel.setStyleMask_(panel.styleMask() | NSWindowStyleMaskNonactivatingPanel)
+        if edge_handle:
+            # Dock preview utilities enumerate AXWindows. Only the hover target
+            # is decorative; keep the expanded navigator and its controls exposed.
+            panel.setAccessibilityElement_(False)
         panel.setHidesOnDeactivate_(hide_on_deactivate)
         panel.setAnimationBehavior_(NSWindowAnimationBehaviorNone)
         # Qt creates the NSPanel before we can supply its style. AppKit sets
@@ -1225,7 +1229,7 @@ class _NavigatorEdgeTab(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
-        _configure_passive_panel(self, hide_on_deactivate=False)
+        _configure_passive_panel(self, hide_on_deactivate=False, edge_handle=True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(t("window.navigator_title"))
         self.setToolTip(self.accessibleName())
