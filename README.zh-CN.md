@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.137 更新说明](docs/releases/v1.35.137.md) — 在另一块屏幕工作时，浮动导航器可以留在仍显示终端的屏幕上。侧栏开关在窗口间同步，升级后每个窗口也会保留自己的常用本地命令菜单设置。
+[v1.35.138 更新说明](docs/releases/v1.35.138.md) — 在 macOS 上按 ⌥1、⌥2 或 ⌥3，可按当前窗口的标签顺序直接切换终端。标签标题和 Git 视图随界面语言更新，提交期间输入的下一条草稿也会保留。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
