@@ -606,6 +606,51 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 elif number == 1:
                     self.assertIs(a.tab_widget.currentWidget(), page)
 
+    def test_shortcut_edit_updates_existing_windows_and_survives_restart(self):
+        from PyQt6.QtCore import QTimer
+        from PyQt6.QtGui import QKeySequence
+        from PyQt6.QtWidgets import QPushButton, QScrollArea
+        from dialogs import ShortcutSettingsDialog
+        import app_config
+
+        other = self.MW()
+        self.win.detached_windows.append(other)
+        observed = []
+        def save():
+            dialog = QApplication.activeModalWidget()
+            if not isinstance(dialog, ShortcutSettingsDialog):
+                return
+            scroll = dialog.findChild(QScrollArea)
+            button = dialog.findChild(QPushButton, "scSave")
+            observed.append((dialog.height() < dialog.screen().availableGeometry().height(),
+                             scroll.verticalScrollBar().maximum() > 0,
+                             dialog.rect().contains(button.mapTo(dialog, button.rect().center()))))
+            capture = dialog._buttons["focus_tab_2"]
+            scroll.ensureWidgetVisible(capture)
+            capture.click()
+            QTest.keyClick(capture, Qt.Key.Key_F8)
+            button.click()
+
+        QTimer.singleShot(50, save)
+        self.win._show_shortcut_settings()
+        self.assertEqual(observed, [(True, True, True)])
+        self.assertEqual(app_config.read_config()["keyboard_shortcuts"]["focus_tab_2"], "F8")
+        fresh = self.MW()
+        self.win.detached_windows.append(fresh)
+        for window in (self.win, other, fresh):
+            self.assertEqual(window.shortcut_actions["focus_tab_2"].shortcut(), QKeySequence("F8"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Option shortcuts")
+    def test_existing_option_binding_takes_priority_over_new_tab_default(self):
+        import app_config
+        from PyQt6.QtGui import QKeySequence
+        app_config.update_config({"keyboard_shortcuts": {"history": "Alt+2"}})
+        other = self.MW()
+        self.win.detached_windows.append(other)
+        self.assertEqual(other.shortcut_actions["history"].shortcut(), QKeySequence("Alt+2"))
+        self.assertTrue(other.shortcut_actions["focus_tab_2"].shortcut().isEmpty())
+        self.assertEqual(other._effective_shortcut("focus_tab_2", "Alt+2"), "")
+
     def test_dialog_renames_original_tab_after_reorder(self):
         w = self.win
         original = w.tab_widget.currentWidget()

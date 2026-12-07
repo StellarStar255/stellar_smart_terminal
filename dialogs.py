@@ -12,7 +12,7 @@ from pathlib import Path
 from PyQt6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QPlainTextEdit, QProxyStyle, QPushButton, QStyle,
+    QListWidgetItem, QMessageBox, QPlainTextEdit, QProxyStyle, QPushButton, QScrollArea, QStyle,
     QSizePolicy, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 )
 from PyQt6.QtCore import QLineF, Qt, QTimer, pyqtSignal
@@ -2019,6 +2019,12 @@ class ShortcutSettingsDialog(QDialog):
         header.addWidget(h_seq, 0)
         layout.addLayout(header)
 
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        rows = QWidget()
+        rows_layout = QVBoxLayout(rows)
+        rows_layout.setContentsMargins(0, 0, 0, 0)
         # 每个操作一行
         for action_id, _default, label_key, _slot in self._specs:
             row = QHBoxLayout()
@@ -2029,9 +2035,14 @@ class ShortcutSettingsDialog(QDialog):
             self._buttons[action_id] = btn
             row.addWidget(name, 1)
             row.addWidget(btn, 0)
-            layout.addLayout(row)
+            rows_layout.addLayout(row)
 
-        layout.addStretch(1)
+        rows_layout.addStretch(1)
+        scroll.setWidget(rows)
+        layout.addWidget(scroll, 1)
+        screen = self.screen().availableGeometry()
+        self.resize(min(screen.width(), max(480, rows.sizeHint().width() + 60)),
+                    min(720, int(screen.height() * 0.85)))
 
         # 底部按钮
         btn_row = QHBoxLayout()

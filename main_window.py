@@ -1841,9 +1841,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _setup_shortcuts(self):
         """设置快捷键（数据驱动，可在「键盘快捷键」设置里自定义）"""
         self.shortcut_actions = {}
-        overrides = self._custom_shortcuts or {}
         for action_id, default_seq, _label_key, slot_name in self._SHORTCUT_SPECS:
-            seq = overrides.get(action_id, default_seq)
+            seq = self._effective_shortcut(action_id, default_seq)
             action = QAction(self)
             if action_id == "toggle_navigator":
                 action.setAutoRepeat(False)
@@ -2059,6 +2058,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _effective_shortcut(self, action_id, default_seq):
         """返回某操作当前生效的键序列（用户覆盖优先，否则默认）。"""
         overrides = self._custom_shortcuts or {}
+        # A saved binding may predate the new positional tab defaults.
+        if action_id.startswith("focus_tab_") and action_id not in overrides and default_seq:
+            if any(QKeySequence(seq) == QKeySequence(default_seq) for seq in overrides.values()):
+                return ""
         return overrides.get(action_id, default_seq)
 
     def _show_shortcut_settings(self):
@@ -2072,18 +2075,19 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return
         result = dialog.get_shortcuts()  # {action_id: seq}
         # 只把和默认值不同的项记成覆盖，保持配置精简、默认值可随版本演进
-        overrides = {}
-        for action_id, default_seq, _lk, _slot in self._SHORTCUT_SPECS:
-            seq = result.get(action_id, default_seq)
-            if seq != default_seq:
-                overrides[action_id] = seq
-            # 运行时即时套用到已注册的 QAction
-            action = self.shortcut_actions.get(action_id)
-            if action is not None:
-                action.setShortcut(QKeySequence(seq) if seq else QKeySequence())
-        self._custom_shortcuts = overrides
-        self._on_folder_shortcut_focus_changed(None, QApplication.focusWidget())
-        self._sync_focused_zoom_shortcuts(None, QApplication.focusWidget())
+        overrides = {action_id: result[action_id]
+                     for action_id, default, _, _ in self._SHORTCUT_SPECS
+                     if result.get(action_id, default) != default}
+        focus = QApplication.focusWidget()
+        for window in QApplication.topLevelWidgets():
+            if not isinstance(window, MainWindow) or not hasattr(window, "shortcut_actions"):
+                continue
+            window._custom_shortcuts = overrides.copy()
+            for action_id, default, _, _ in self._SHORTCUT_SPECS:
+                seq = window._effective_shortcut(action_id, default)
+                window.shortcut_actions[action_id].setShortcut(QKeySequence(seq))
+            window._on_folder_shortcut_focus_changed(None, focus)
+            window._sync_focused_zoom_shortcuts(None, focus)
         self._shortcuts_modified = True
         self._save_config()
         self.statusbar.showMessage(t("shortcuts.saved"), 3000)
