@@ -81,6 +81,22 @@ class NavigatorGeometryRestore(unittest.TestCase):
     def test_offscreen_geometry_is_not_restored(self):
         nav = self._nav([-1500, 100, 400, 300], PRIMARY)
         self.assertNotEqual(nav.geometry().x(), -1500)
+        self.assertEqual((nav.width(), nav.height()), (400, 300))
+
+    def test_waiting_in_background_before_first_show_preserves_size(self):
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QWidget
+        import app_config
+        area = self.app.primaryScreen().availableGeometry()
+        geo = [area.center().x() - 140, area.center().y() - 100, 290, 333]
+        nav = self._nav(geo, self.app.primaryScreen())
+        QTest.qWait(100)  # Deliver the native handle's queued initial resize.
+        self.assertEqual((nav.width(), nav.height()), tuple(geo[2:]))
+        with mock.patch.object(app_config, 'update_config') as save:
+            QWidget.setVisible(nav, True)
+            QTest.qWait(50)
+            nav.close()
+            self.assertEqual(save.call_args.args[0]['navigator_geometry'], geo)
 
 
 class MainWindowGeometryRestore(unittest.TestCase):

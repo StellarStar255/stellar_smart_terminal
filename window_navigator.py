@@ -1755,7 +1755,6 @@ class WindowNavigatorPanel(QWidget):
         else:
             super().__init__(parent, Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-            _configure_passive_panel(self)
             self._toggle_action = None
             self.setWindowTitle(t("window.navigator_title"))
             self.setMinimumSize(200, 150)
@@ -1817,6 +1816,14 @@ class WindowNavigatorPanel(QWidget):
         self._refresh_timer = QTimer(self)
         self._refresh_timer.timeout.connect(self._check_and_refresh)
         self._refresh_timer.start(30000)
+        if not embedded and QApplication.platformName() == 'cocoa':
+            # winId() creates the NSPanel. Give it the restored size from
+            # the outset: its queued initial resize can arrive before show().
+            position = self.pos() if self.testAttribute(Qt.WidgetAttribute.WA_Moved) else None
+            _configure_passive_panel(self)
+            if position is not None:
+                # Native frame margins are now known; move by the frame origin.
+                self.move(position)
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
@@ -3533,8 +3540,8 @@ class WindowNavigatorPanel(QWidget):
                     # 确保窗口在某块显示器上露得出来（以前只看主屏：放在
                     # 左侧副屏的导航窗每次启动都被拉回主屏）
                     from utils import rect_visible_on_any_screen
-                    if rect_visible_on_any_screen(x, y, max(w, 200), max(h, 150)):
-                        self.resize(max(w, 200), max(h, 150))
+                    self.resize(max(w, 200), max(h, 150))
+                    if rect_visible_on_any_screen(x, y, self.width(), self.height()):
                         self.move(x, y)
         except Exception:
             logger.debug("_load_navigator_config: suppressed exception", exc_info=True)
