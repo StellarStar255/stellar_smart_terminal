@@ -1186,9 +1186,10 @@ class TestWorkspacePreferences(unittest.TestCase):
         check(a, False, toggle=True)
         check(b, False)
         check(a, True)
-        a._write_workspace_snapshot()
         entries = {entry['window_id']: entry for entry in app_config.read_config()['workspace_snapshot']['windows']}
         a._apply_restored_window_state({})
+        check(a, True)
+        a._apply_restored_window_state({'show_recent_local_commands': False})
         check(a, False)
         a._apply_restored_window_state(entries[a._workspace_id])
         b._apply_restored_window_state(entries[b._workspace_id])

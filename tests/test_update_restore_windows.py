@@ -102,6 +102,27 @@ class TestUpdateRestoreWindows(unittest.TestCase):
         self.assertEqual(self.w.width(), 1360)
         self.assertEqual(self.w.height(), 820)
 
+    def test_recent_command_visibility_survives_update(self):
+        for saved in (True, False):
+            self.w._show_recent_local_commands = saved
+            self.w._stash_windows_for_restore()
+            self.w._show_recent_local_commands = not saved
+            self.assertTrue(main_window.MainWindow.restore_windows_after_update(self.w))
+            self.assertIs(self.w._show_recent_local_commands, saved)
+
+    def test_legacy_recent_command_visibility_during_update(self):
+        key = 'show_recent_local_commands'
+        for entry, expected in (({'window_id': 'one'}, False), ({'window_id': 'two'}, True),
+                                ({'window_id': 'two', key: False}, False)):
+            self._write_cfg({
+                key: True,
+                'workspace_snapshot': {'windows': [{'window_id': 'one', key: False}]},
+                'update_restore_windows': {'ts': time.time(), 'windows': [entry]},
+            })
+            self.w._show_recent_local_commands = not expected
+            self.assertTrue(main_window.MainWindow.restore_windows_after_update(self.w))
+            self.assertIs(self.w._show_recent_local_commands, expected)
+
     def test_stale_snapshot_consumed_but_not_applied(self):
         old_cwd = self.w._window_cwd
         self._write_cfg({'update_restore_windows': {

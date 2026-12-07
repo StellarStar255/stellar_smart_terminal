@@ -411,7 +411,7 @@ class TerminalMenuMixin:
         toggle.setChecked(show_recent)
         def set_recent_visible(checked):
             window._show_recent_local_commands = checked
-            checkpoint = getattr(window, "_checkpoint_workspace", None)
+            checkpoint = getattr(window, "_write_workspace_snapshot", None)
             if checkpoint is not None:
                 checkpoint()
 

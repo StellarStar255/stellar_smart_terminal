@@ -5132,7 +5132,23 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         被当作「无变化」跳过，窗口永远校不回来）。
         """
         self.set_window_output_marker_enabled(entry.get('output_marker_enabled') is not False)
-        self._show_recent_local_commands = entry.get('show_recent_local_commands') is True
+        recent_visible = entry.get('show_recent_local_commands')
+        if not isinstance(recent_visible, bool):
+            # Older snapshots predate the per-window switch. Use the last
+            # setting for the same window, then the old application preference.
+            config = app_config.read_config()
+            recent_visible = config.get('show_recent_local_commands')
+            window_id = entry.get('window_id')
+            snapshot = config.get('workspace_snapshot')
+            if window_id and isinstance(snapshot, dict):
+                for saved in snapshot.get('windows') or ():
+                    if isinstance(saved, dict) and saved.get('window_id') == window_id:
+                        value = saved.get('show_recent_local_commands')
+                        if isinstance(value, bool):
+                            recent_visible = value
+                        break
+        if isinstance(recent_visible, bool):
+            self._show_recent_local_commands = recent_visible
         search = entry.get('quick_command_search')
         self._quick_command_search = {key: True for key in ('global', 'local')
                                       if isinstance(search, dict) and search.get(key) is True}
