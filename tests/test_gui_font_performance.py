@@ -463,16 +463,17 @@ def test_git_header_fits_spanish_title_and_actions(windows):
             app.processEvents()
             label.ensurePolished()
             text_width = label.fontMetrics().horizontalAdvance(label.text())
-            # Two thirds of the flexible header space goes to the title.
-            for width in (320, max(850, 2 * text_width + header.minimumSizeHint().width())):
+            for width in (285, max(850, 2 * text_width + header.minimumSizeHint().width()), 285):
                 header.resize(width, header.sizeHint().height())
                 app.processEvents()
-                assert label.toolTip() == t('git.source_control')
+                assert label.text() == t('git.source_control')
                 assert header.minimumSizeHint().width() <= width
                 assert header.settings_btn.geometry().right() < width
-                if width == 320:
-                    assert 0 < label.width() < text_width
+                if width == 285:
+                    assert label.isHidden()
+                    assert header.branch_combo.width() > header.branch_combo.minimumWidth()
                 else:
+                    assert label.isVisible()
                     assert label.width() >= text_width
     finally:
         win.lang_combo.setCurrentIndex(win.lang_combo.findData(original_lang))

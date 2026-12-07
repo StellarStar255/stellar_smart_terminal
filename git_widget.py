@@ -2349,8 +2349,9 @@ class GitHeaderWidget(QFrame):
         layout.setSpacing(SIDEBAR_ACTION_SPACING)
 
         # 标题
-        self.title_label = ElidedLabel()
-        self.title_label.setText(t("git.source_control"))
+        self.title_label = QLabel(t("git.source_control"))
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.title_label.setMinimumWidth(1)
         self.title_label.setStyleSheet(f"""
             QLabel {{
                 color: {self.theme.get('text', '#eaeaea')};
@@ -2358,7 +2359,7 @@ class GitHeaderWidget(QFrame):
                 font-size: 13px;
             }}
         """)
-        layout.addWidget(self.title_label, 2)
+        layout.addWidget(self.title_label)
 
         # 分支选择器
         self.branch_combo = QComboBox()
@@ -2421,6 +2422,24 @@ class GitHeaderWidget(QFrame):
         # 首次打开才构建的，主窗口只在换主题时才会再调 apply_theme——只做
         # _update_style 的话，按钮从建出来到换主题前一直是没有图标的空方块。
         self.apply_theme(self.theme)
+
+    def _fit_title(self):
+        layout = self.layout()
+        margins = layout.contentsMargins()
+        buttons = (self.refresh_btn, self.stash_btn, self.settings_btn)
+        required = (margins.left() + margins.right() + layout.spacing() * 4
+                    + self.title_label.sizeHint().width() + self.branch_combo.minimumWidth()
+                    + sum(button.width() for button in buttons))
+        self.title_label.setVisible(self.width() >= required)
+
+    def resizeEvent(self, event):
+        self._fit_title()
+        super().resizeEvent(event)
+
+    def event(self, event):
+        if event.type() == QEvent.Type.LayoutRequest and hasattr(self, "settings_btn"):
+            self._fit_title()
+        return super().event(event)
 
     def _update_style(self):
         """更新样式"""
@@ -2609,6 +2628,7 @@ class GitHeaderWidget(QFrame):
     def apply_language(self):
         """更新语言相关的 UI 文本"""
         self.title_label.setText(t("git.source_control"))
+        self._fit_title()
         self.refresh_btn.setToolTip(t("git.refresh_tooltip"))
         self.stash_btn.setToolTip(t("git.stash_tooltip"))
         self.settings_btn.setToolTip(t("git.settings_tooltip"))
