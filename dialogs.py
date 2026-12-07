@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QListWidgetItem, QMessageBox, QPlainTextEdit, QProxyStyle, QPushButton, QScrollArea, QStyle,
     QSizePolicy, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 )
-from PyQt6.QtCore import QLineF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QLineF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QCursor, QFont, QKeySequence, QPainter, QPen, QPixmap, QTextCursor
 
 from i18n import t
@@ -1952,6 +1952,17 @@ class _ShortcutCaptureButton(QPushButton):
         else:
             self.setText(t("shortcuts.unset"))
 
+    def event(self, event):
+        if getattr(self, "_recording", False):
+            if event.type() == QEvent.Type.ShortcutOverride:
+                event.accept()
+                return True
+            if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+                # QWidget normally uses these to move focus before keyPressEvent.
+                self.keyPressEvent(event)
+                return True
+        return super().event(event)
+
     def keyPressEvent(self, event):
         if not self._recording:
             super().keyPressEvent(event)
@@ -1968,6 +1979,9 @@ class _ShortcutCaptureButton(QPushButton):
             self.captured.emit("")
             return
         mods = event.modifiers()
+        if key == Qt.Key.Key_Backtab:
+            key = Qt.Key.Key_Tab
+            mods |= Qt.KeyboardModifier.ShiftModifier
         seq_text = QKeySequence(key | int(mods.value)).toString()
         if seq_text:
             self._seq = seq_text
@@ -2065,7 +2079,7 @@ class ShortcutSettingsDialog(QDialog):
         # 冲突检测：与其它操作重复则警告并还原
         if seq:
             for other_id, other_seq in self._seqs.items():
-                if other_id != action_id and other_seq and other_seq == seq:
+                if other_id != action_id and other_seq and QKeySequence(other_seq) == QKeySequence(seq):
                     QMessageBox.warning(
                         self, t("shortcuts.dialog_title"),
                         t("shortcuts.conflict",

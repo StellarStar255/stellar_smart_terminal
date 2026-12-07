@@ -640,6 +640,46 @@ class DirectoryNewWindowTest(unittest.TestCase):
         for window in (self.win, other, fresh):
             self.assertEqual(window.shortcut_actions["focus_tab_2"].shortcut(), QKeySequence("F8"))
 
+    def test_record_tab_shortcuts_and_use_them_with_terminal_focus(self):
+        from dialogs import ShortcutSettingsDialog
+        from PyQt6.QtGui import QKeySequence
+
+        w = self.win
+        w._add_new_tab()
+        dialog = ShortcutSettingsDialog(w._SHORTCUT_SPECS, {}, w)
+        self.addCleanup(dialog.deleteLater)
+        button = dialog._buttons["focus_tab_2"]
+        for key, mods, expected in (
+            (Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier, "Tab"),
+            (Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier, "Shift+Tab"),
+        ):
+            dialog.show()
+            dialog.activateWindow()
+            button.setFocus()
+            button.click()
+            QTest.keyClick(button, key, mods)
+            self.assertEqual(dialog.get_shortcuts()["focus_tab_2"], expected)
+            dialog.hide()
+            w.activateWindow()
+            self.app.setActiveWindow(w)
+            self.app.processEvents()
+            w.tab_widget.setCurrentIndex(0)
+            w.terminal.setFocus()
+            w.shortcut_actions["focus_tab_2"].setShortcut(QKeySequence(expected))
+            QTest.keyClick(w.terminal, key, mods)
+            self.assertEqual(w.tab_widget.currentIndex(), 1)
+            self.assertIs(self.app.focusWidget(), w.terminal)
+
+    def test_equivalent_saved_shortcut_is_rejected_as_a_duplicate(self):
+        from dialogs import ShortcutSettingsDialog
+        dialog = ShortcutSettingsDialog(self.win._SHORTCUT_SPECS, {"history": "alt+2"}, self.win)
+        self.addCleanup(dialog.deleteLater)
+        with patch("dialogs.QMessageBox.warning") as warning:
+            dialog._on_captured("focus_tab_1", "Alt+2")
+        warning.assert_called_once()
+        self.assertEqual(dialog.get_shortcuts()["history"], "alt+2")
+        self.assertEqual(dialog.get_shortcuts()["focus_tab_1"], dialog._defaults["focus_tab_1"])
+
     @unittest.skipUnless(sys.platform == "darwin", "macOS Option shortcuts")
     def test_existing_option_binding_takes_priority_over_new_tab_default(self):
         import app_config
