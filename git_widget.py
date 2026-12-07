@@ -744,6 +744,7 @@ class _CommitMessageWorker(QThread):
             'zh': '请用简体中文写提交信息。',
             'zh-TW': '請用繁體中文撰寫提交訊息。',
             'de': 'Schreibe die Commit-Nachricht auf Deutsch.',
+            'ru': 'Напиши сообщение коммита на русском языке.',
             'it': 'Scrivi il messaggio di commit in italiano.',
             'pt': 'Escreva a mensagem de commit em português do Brasil.',
             'fr': 'Rédige le message de commit en français.',

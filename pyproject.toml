@@ -81,6 +81,7 @@ py-modules = [
     "i18n_de",
     "i18n_it",
     "i18n_pt",
+    "i18n_ru",
     "i18n_zh_tw",
     "i18n_ko",
     "i18n_es",

@@ -373,6 +373,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         for code, label, start, open_window in (
             ('de', 'Deutsch', 'Starten', 'In neuem Fenster öffnen'),
             ('it', 'Italiano', 'Avvia', 'Apri in una nuova finestra'),
+            ('ru', 'Русский', 'Запустить', 'Открыть в новом окне'),
             ('pt', 'Português', 'Iniciar', 'Abrir em uma nova janela'),
             ('zh-TW', '繁體中文', '啟動', '在新視窗開啟'),
             ('fr', 'Français', 'Démarrer', 'Ouvrir dans une nouvelle fenêtre'),
@@ -397,7 +398,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 self.assertEqual(restored.start_btn.text(), start)
                 self.assertEqual(restored.isRightToLeft(), code == 'ar')
                 self.assertFalse(restored.terminal.isRightToLeft())
-                if code in ('ko', 'ar', 'de', 'it', 'pt', 'zh-TW'):
+                if code in ('ko', 'ar', 'de', 'it', 'pt', 'zh-TW', 'ru'):
                     self.assertNotEqual(QApplication.translate('QPlatformTheme', 'Cancel'), 'Cancel')
 
     def test_imported_language_survives_saving_an_already_open_window(self):
@@ -411,7 +412,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         other = self.MW()
         self.win.detached_windows.append(other)
         package = Path(self.tmp.name, "settings.json")
-        for language in ("it", "pt", "de", "zh-TW"):
+        for language in ("it", "pt", "de", "zh-TW", "ru"):
             package.write_text(json.dumps({
                 "stellar_settings_export": 1, "settings": {"language": language},
             }), encoding="utf-8")
@@ -448,7 +449,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
 
         try:
             for source, language in [(self.win, 'fr'), (other, 'ja'), (self.win, 'es'),
-                                     (other, 'ar'), (self.win, 'ko'),
+                                     (other, 'ar'), (self.win, 'ru'), (other, 'ko'),
                                      (other, 'de'), (self.win, 'it'), (other, 'pt'),
                                      (self.win, 'zh-TW'), (other, 'en'), (self.win, 'zh')]:
                 with patch.object(source, '_save_config', wraps=source._save_config) as save:
