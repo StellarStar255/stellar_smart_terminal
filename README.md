@@ -10,7 +10,7 @@ A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.141 release notes](docs/releases/v1.35.141.md) — Clicking the floating Window Navigator switches directly to the selected terminal on Windows and X11. On macOS, iDock previews omit the collapsed edge handle.
+[v1.35.142 release notes](docs/releases/v1.35.142.md) — The top-edge Window Navigator stays open while you hover over it on macOS, Windows and X11. On native Wayland it stays available as a movable floating window.
 
 <img src="assets/smart_terminal.png" width="300" />
 
