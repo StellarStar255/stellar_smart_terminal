@@ -2625,7 +2625,7 @@ class TabSplitMixin:
         page = self.tab_widget.widget(index)
         current = getattr(page, '_custom_tab_name', None) or self.tab_widget.tabText(index)
         name, ok = self._prompt_label_name(t("tab.rename_title"), t("tab.rename_prompt"), current)
-        if not ok:
+        if not ok or name == current:
             return
         self._apply_tab_name(index, name)
 
@@ -2649,20 +2649,20 @@ class TabSplitMixin:
             "QLineEdit{background:#282c34;color:#ffffff;border:1px solid #667eea;"
             "border-radius:3px;padding:0px 4px;font-weight:bold;}"
         )
-        editor.committed.connect(lambda text, i=index: self._finish_inline_tab_rename(i, text))
+        editor.committed.connect(lambda text: self._finish_inline_tab_rename(page, current, text))
         editor.cancelled.connect(self._discard_inline_tab_rename)
         self._tab_rename_editor = editor
         editor.show()
         editor.raise_()
         editor.setFocus()
 
-    def _finish_inline_tab_rename(self, index, text):
+    def _finish_inline_tab_rename(self, page, original, text):
         """就地编辑提交"""
-        ed = self._tab_rename_editor
-        self._tab_rename_editor = None
-        if ed is not None:
-            ed.deleteLater()
-        self._apply_tab_name(index, text)
+        if self.sender() is not self._tab_rename_editor:
+            return
+        self._discard_inline_tab_rename()
+        if text != original and not sip.isdeleted(page):
+            self._apply_tab_name(self.tab_widget.indexOf(page), text)
 
     def _discard_inline_tab_rename(self):
         """取消就地编辑（Esc 或被新的编辑取代）"""

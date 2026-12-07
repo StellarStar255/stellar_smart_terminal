@@ -115,7 +115,8 @@ class TestGitAsyncOps(unittest.TestCase):
         # 成功后：清空输入框、按钮恢复
         self.assertEqual(self.panel.commit_widget.message_input.toPlainText(), '')
         self.assertTrue(self.panel.commit_widget.commit_btn.isEnabled())
-        self.assertEqual(self.panel.commit_widget.commit_btn.text(), 'Commit')
+        from i18n import t
+        self.assertEqual(self.panel.commit_widget.commit_btn.text(), t("git.commit_action"))
 
     def test_generate_rejects_reasoning_only_then_fills_commit_message(self):
         Path(self.repo, 'a.txt').write_text('ready\n', encoding='utf-8')

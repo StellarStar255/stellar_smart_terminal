@@ -220,11 +220,11 @@ class GitPanelMixin:
         self.git_diff_view.set_diff(title, diff_content)
         self._main_content_stack.setCurrentWidget(self.git_diff_view)
 
-    def _show_git_output(self, title: str, output: str):
+    def _show_git_output(self, title: str, output: str, translation=None):
         """在主内容区显示 pull 的 git 输出（进度 / fast-forward / 文件统计）。"""
         if isinstance(self.sender(), GitPanel) and self.sender() is not self.git_panel:
             return
-        self.git_output_view.set_output(title, output)
+        self.git_output_view.set_output(title, output, translation)
         self._main_content_stack.setCurrentWidget(self.git_output_view)
 
     def _hide_git_diff(self):

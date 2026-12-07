@@ -1129,7 +1129,7 @@ class GitCommitWidget(QFrame):
         layout.addWidget(self.generate_btn)
 
         # 提交按钮
-        self.commit_btn = QPushButton("Commit")
+        self.commit_btn = QPushButton()
         self.commit_btn.setStyleSheet(f"""
             QPushButton {{
                 background-color: {self.theme.get('accent', '#667eea')};
@@ -1159,7 +1159,7 @@ class GitCommitWidget(QFrame):
         sync_layout.setSpacing(8)
 
         # Pull 按钮
-        self.pull_btn = QPushButton("↓ Pull")
+        self.pull_btn = QPushButton()
         self.pull_btn.setToolTip(t("git.pull_tooltip"))
         self.pull_btn.setStyleSheet(f"""
             QPushButton {{
@@ -1178,7 +1178,7 @@ class GitCommitWidget(QFrame):
         sync_layout.addWidget(self.pull_btn)
 
         # Push 按钮
-        self.push_btn = QPushButton("↑ Push")
+        self.push_btn = QPushButton()
         self.push_btn.setToolTip(t("git.push_tooltip"))
         self.push_btn.setStyleSheet(f"""
             QPushButton {{
@@ -1198,6 +1198,7 @@ class GitCommitWidget(QFrame):
         sync_layout.addWidget(self.push_btn)
 
         layout.addLayout(sync_layout)
+        self._update_sync_button_text()
 
         self._update_style()
 
@@ -1253,7 +1254,6 @@ class GitCommitWidget(QFrame):
         elif kind == 'commit':
             self._commit_busy = busy
             self.commit_btn.setEnabled(not busy)
-            self.commit_btn.setText("Committing…" if busy else "Commit")
         self._update_sync_button_text()
 
     def set_ahead_behind(self, ahead: int, behind: int):
@@ -1264,14 +1264,15 @@ class GitCommitWidget(QFrame):
 
     def _update_sync_button_text(self):
         """按当前 ahead/behind 与忙碌状态刷新 Push/Pull 按钮文字。"""
-        if self._push_busy:
-            self.push_btn.setText("↑ Pushing…")
-        else:
-            self.push_btn.setText(f"↑ Push ({self._ahead})" if self._ahead else "↑ Push")
-        if self._pull_busy:
-            self.pull_btn.setText("↓ Pulling…")
-        else:
-            self.pull_btn.setText(f"↓ Pull ({self._behind})" if self._behind else "↓ Pull")
+        self.commit_btn.setText(t("git.committing" if self._commit_busy else "git.commit_action"))
+        push = t("git.pushing" if self._push_busy else "git.push_action")
+        pull = t("git.pulling" if self._pull_busy else "git.pull_action")
+        if self._ahead and not self._push_busy:
+            push += f" ({self._ahead})"
+        if self._behind and not self._pull_busy:
+            pull += f" ({self._behind})"
+        self.push_btn.setText("↑ " + push)
+        self.pull_btn.setText("↓ " + pull)
 
     @staticmethod
     def _generate_btn_style(theme: dict) -> str:
@@ -1391,6 +1392,7 @@ class GitCommitWidget(QFrame):
         self.message_input.setPlaceholderText(t("git.commit_placeholder"))
         self.pull_btn.setToolTip(t("git.pull_tooltip"))
         self.push_btn.setToolTip(t("git.push_tooltip"))
+        self._update_sync_button_text()
         self.set_generating(self._generating)
         self.generate_btn.setToolTip(t("git.generate_msg_tooltip"))
 
@@ -1872,6 +1874,8 @@ class GitDiffView(QWidget):
 
     def apply_language(self):
         self.back_btn.setText(t("git.diff_back"))
+        if self._ctx_staged and self._ctx_path:
+            self.title_label.setText(t("git.staged_file_title", path=self._ctx_path))
         if self._empty_diff:
             self.set_diff(self.title_label.text(), "")
         elif self._marker_label:
@@ -1895,6 +1899,7 @@ class GitOutputView(QWidget):
 
     def __init__(self, theme: dict = None, parent=None):
         super().__init__(parent)
+        self._title_translation = None
         self.theme = theme or {}
         self._setup_ui()
 
@@ -1922,7 +1927,8 @@ class GitOutputView(QWidget):
 
         self.apply_theme(self.theme)
 
-    def set_output(self, title: str, text: str):
+    def set_output(self, title: str, text: str, translation=None):
+        self._title_translation = translation
         self.title_label.setText(title)
         # 轻量着色：diff 增删行红绿、远程/合并信息蓝绿、其余普通
         fg = self.theme.get('text', '#eaeaea')
@@ -1979,6 +1985,9 @@ class GitOutputView(QWidget):
         """)
 
     def apply_language(self):
+        if self._title_translation:
+            key, arguments = self._title_translation
+            self.title_label.setText(t(key, **arguments))
         self.back_btn.setText(t("git.diff_back"))
 
 
@@ -2494,7 +2503,7 @@ class GitHeaderWidget(QFrame):
 
         # detached 且不在 tag 上：插入一个占位项指示当前状态
         if head_kind == 'detached':
-            self.branch_combo.addItem(f"(detached {head_name})", ('detached', head_name))
+            self.branch_combo.addItem(t("git.detached_head", ref=head_name), ('detached', head_name))
 
         # 本地分支
         for b in locals_:
@@ -2512,7 +2521,7 @@ class GitHeaderWidget(QFrame):
             if self.branch_combo.count() > 0:
                 self.branch_combo.insertSeparator(self.branch_combo.count())
             for tag in tags:
-                self.branch_combo.addItem(f"tag: {tag}", ('tag', tag))
+                self.branch_combo.addItem(t("git.tag_option", ref=tag), ('tag', tag))
 
         # 按 HEAD 引用类型精确选中对应项
         for i in range(self.branch_combo.count()):
@@ -2645,6 +2654,11 @@ class GitHeaderWidget(QFrame):
         """更新语言相关的 UI 文本"""
         self.title_label.setText(t("git.source_control"))
         self._fit_title()
+        for index in range(self.branch_combo.count()):
+            data = self.branch_combo.itemData(index)
+            if data and data[0] in ("detached", "tag"):
+                key = "git.detached_head" if data[0] == "detached" else "git.tag_option"
+                self.branch_combo.setItemText(index, t(key, ref=data[1]))
         self.refresh_btn.setToolTip(t("git.refresh_tooltip"))
         self.stash_btn.setToolTip(t("git.stash_tooltip"))
         self.settings_btn.setToolTip(t("git.settings_tooltip"))
@@ -2778,7 +2792,7 @@ class GitPanel(QWidget):
     # (title, diff_content, file_path, staged) —— 后两项供 hunk 级暂存用
     diff_requested = pyqtSignal(str, str, str, bool)
     # pull 等操作完成后，把 git 输出交给主窗口在右侧大空间显示 (title, output)
-    output_requested = pyqtSignal(str, str)
+    output_requested = pyqtSignal(str, str, object)
 
     @property
     def git_manager(self):
@@ -3107,10 +3121,11 @@ class GitPanel(QWidget):
         后台线程执行：大提交的 `git show --patch` 是秒级，且输出已由
         GitManager 截到 MAX_DIFF_CHARS。
         """
-        title = t("git.commit_show_title", short=commit_hash[:7])
+        arguments = {"short": commit_hash[:7]}
         self._run_git_async(
             lambda: self._git_manager.get_commit_show(commit_hash), 'show',
-            lambda text, _k: self.output_requested.emit(title, text or ''))
+            lambda text, _k: self.output_requested.emit(t("git.commit_show_title", **arguments), text or '',
+                                                       ("git.commit_show_title", arguments)))
 
     def _on_revert_commit(self, commit_hash: str):
         """右键菜单：撤销某次提交（git revert，安全、不改写历史）。"""
@@ -4040,15 +4055,15 @@ class GitPanel(QWidget):
 
         get_diff 在后台线程跑（撞 index.lock 时不冻 GUI；输出已截到上限）。
         """
-        title = path + (" (staged)" if staged else "")
         self._run_git_async(
             lambda: self._git_manager.get_diff(path, staged), 'diff',
-            lambda content, _k: self.diff_requested.emit(title, content or '', path, staged))
+            lambda content, _k: self.diff_requested.emit(
+                t("git.staged_file_title", path=path) if staged else path, content or '', path, staged))
 
     def _on_op_output(self, kind: str, output: str):
         """pull 等操作的 git 输出 → 交给主窗口在右侧大空间展示（不弹窗）"""
         if kind == 'pull':
-            self.output_requested.emit(t("git.pull_output_title"), output)
+            self.output_requested.emit(t("git.pull_output_title"), output, ("git.pull_output_title", {}))
 
     def _show_error(self, message: str):
         """显示错误消息（同一条只弹一次）。

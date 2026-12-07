@@ -503,6 +503,63 @@ class DirectoryNewWindowTest(unittest.TestCase):
         other.lang_combo.setCurrentIndex(other.lang_combo.findData("ja"))
         self.assertEqual(other.tab_widget.tabText(moved), t("terminal.default_name", n=moved + 1))
 
+    def test_language_switch_while_renaming_a_tab(self):
+        from i18n import get_language, set_language, t
+        self.addCleanup(set_language, get_language())
+        w = self.win
+        w.lang_combo.setCurrentIndex(w.lang_combo.findData("ja"))
+        w._begin_inline_tab_rename(0)
+        editor = w._tab_rename_editor
+        w.lang_combo.setCurrentIndex(w.lang_combo.findData("en"))
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        self.assertEqual(w.tab_widget.tabText(0), t("terminal.default_name", n=1))
+        w._add_new_tab()
+        w._begin_inline_tab_rename(1)
+        editor = w._tab_rename_editor
+        editor.setText("Example draft")
+        w.tab_widget.tabBar().moveTab(1, 0)
+        w.lang_combo.setCurrentIndex(w.lang_combo.findData("ar"))
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        self.assertEqual(w.tab_widget.tabText(0), "Example draft")
+        self.assertEqual(w.tab_widget.tabText(1), t("terminal.default_name", n=1))
+
+    def test_open_git_views_follow_language_while_hidden(self):
+        from i18n import get_language, set_language, t
+        self.addCleanup(set_language, get_language())
+        other = self.MW()
+        self.win.detached_windows.append(other)
+        panel = other._ensure_git_panel()
+        commit = panel.commit_widget
+        commit.set_message("Example draft")
+        commit.set_ahead_behind(3, 2)
+        header = panel.header
+        header.update_branches([], ("detached", "abc1234"), ["example-tag"])
+        with patch.object(panel, "_run_git_async") as run:
+            panel._on_commit_clicked("abc1234567")
+            callback = run.call_args.args[2]
+        for language in ("ja", "en", "ar", "fr"):
+            other.hide()
+            self.win.lang_combo.setCurrentIndex(self.win.lang_combo.findData(language))
+            other.show()
+            if language == "ja":
+                callback("example output", "show")
+            self.assertEqual(other.git_output_view.title_label.text(), t("git.commit_show_title", short="abc1234"))
+            self.assertEqual(other.git_output_view.output_edit.toPlainText(), "example output")
+            self.assertEqual(header.branch_combo.currentText(), t("git.detached_head", ref="abc1234"))
+            self.assertEqual(header.branch_combo.itemText(header.branch_combo.count() - 1),
+                             t("git.tag_option", ref="example-tag"))
+            self.assertEqual(commit.push_btn.text(), "↑ " + t("git.push_action") + " (3)")
+            self.assertEqual(commit.pull_btn.text(), "↓ " + t("git.pull_action") + " (2)")
+            self.assertEqual(commit.message_input.toPlainText(), "Example draft")
+        panel._on_op_output("pull", "example pull")
+        other._show_git_diff("sample.txt", "", "sample.txt", True)
+        commit.set_busy("pull", True)
+        self.win.lang_combo.setCurrentIndex(self.win.lang_combo.findData("ko"))
+        self.assertEqual(other.git_output_view.title_label.text(), t("git.pull_output_title"))
+        self.assertEqual(other.git_diff_view.title_label.text(), t("git.staged_file_title", path="sample.txt"))
+        self.assertEqual(commit.pull_btn.text(), "↓ " + t("git.pulling"))
+        self.assertFalse(commit.pull_btn.isEnabled())
+
     def test_language_switch_preserves_file_panel_state(self):
         from types import SimpleNamespace
         from i18n import t, set_language, get_language
