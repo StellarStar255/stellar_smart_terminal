@@ -619,6 +619,54 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.app.applicationStateChanged.emit(active)
             self.assertFalse(panel.navigator_visible())
 
+    def test_floating_panel_tracks_terminal_visibility_while_inactive(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from window_navigator import WindowNavigatorPanel
+
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.show_floating()
+        tab = panel._edge_tab
+        geometry = panel.frameGeometry()
+        with patch('window_navigator.QApplication.platformName', return_value='cocoa'), patch(
+                'window_navigator.QApplication.applicationState',
+                return_value=Qt.ApplicationState.ApplicationInactive), patch(
+                'window_navigator.QApplication.screens', return_value=[panel.screen(), object()]), patch.object(
+                tab, '_can_show_in_background', return_value=True) as elsewhere, patch.object(
+                panel, 'raise_') as raised:
+            panel._sync_floating_visibility(Qt.ApplicationState.ApplicationInactive)
+            self.assertTrue(panel.isVisible())
+            self.assertTrue(tab._background_timer.isActive())
+            for visible in (False, True, False, True):
+                elsewhere.return_value = visible
+                tab.sync_background_visibility()
+                self.assertEqual(panel.isVisible(), visible)
+                self.assertEqual(panel.frameGeometry(), geometry)
+            raised.assert_not_called()
+            panel.hide()
+            tab.sync_background_visibility()
+            self.assertFalse(panel.isVisible())
+            self.assertFalse(tab._background_timer.isActive())
+
+    def test_background_panel_respects_visible_window_order(self):
+        from PyQt6.QtCore import QRect
+        from window_navigator import _NavigatorEdgeTab
+
+        screen = QRect(-1000, 0, 1000, 800)
+        panel = QRect(-300, 200, 250, 300)
+        def window(number, rect, pid):
+            return dict(kCGWindowNumber=number, kCGWindowOwnerPID=pid, kCGWindowLayer=0,
+                        kCGWindowBounds=dict(X=rect.x(), Y=rect.y(), Width=rect.width(), Height=rect.height()))
+        terminal = window(1, screen, os.getpid())
+        external = window(2, QRect(0, 0, 1000, 800), -1)
+        covering = window(3, panel, -1)
+        beside = window(4, QRect(-980, 100, 200, 300), -1)
+        for scene, expected in (([external, terminal], True), ([external], False),
+                                ([external, covering, terminal], False), ([external, terminal, covering], True),
+                                ([external, beside, terminal], True)):
+            self.assertEqual(_NavigatorEdgeTab._terminal_visible_behind_panel(scene, {1}, screen, panel), expected)
+
     def test_background_edge_tab_tracks_other_display_without_raising(self):
         from unittest.mock import patch
         from PyQt6.QtCore import Qt
@@ -634,7 +682,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 'window_navigator.QApplication.applicationState',
                 return_value=Qt.ApplicationState.ApplicationInactive), patch(
                 'window_navigator.QApplication.screens', return_value=[screen, object()]), patch.object(
-                tab, '_foreground_on_other_screen', return_value=True) as other, patch.object(
+                tab, '_can_show_in_background', return_value=True) as other, patch.object(
                 tab, 'raise_') as raise_tab:
             panel._sync_floating_visibility(Qt.ApplicationState.ApplicationInactive)
             self.assertTrue(tab.isVisible())

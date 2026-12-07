@@ -1511,7 +1511,7 @@ class _NavigatorEdgeTab(QWidget):
         return edge if distances[edge] <= 10 else None
 
     def arm(self):
-        if self.edge():
+        if QApplication.applicationState() == Qt.ApplicationState.ApplicationActive and self.edge():
             self.timer.start()
         else:
             self.timer.stop()
@@ -1607,19 +1607,51 @@ class _NavigatorEdgeTab(QWidget):
             self.docked_edge = None
             self.hide()
 
-    def _foreground_on_other_screen(self):
+    @staticmethod
+    def _terminal_visible_behind_panel(windows, terminal_ids, screen, panel):
+        # WindowServer returns front-to-back desktop coordinates. Exclude regions
+        # already covered before deciding which application the panel would cover.
+        uncovered = QRegion(screen).united(QRegion(panel))
+        terminal_visible = False
+        for window in windows:
+            if window.get('kCGWindowLayer') != 0 or window.get('kCGWindowAlpha', 1) <= 0:
+                continue
+            bounds = window['kCGWindowBounds']
+            rect = QRectF(bounds['X'], bounds['Y'], bounds['Width'], bounds['Height']).toAlignedRect()
+            visible = uncovered.intersected(rect)
+            if visible.isEmpty():
+                continue
+            if window.get('kCGWindowNumber') in terminal_ids:
+                terminal_visible |= visible.intersects(screen)
+            elif window.get('kCGWindowOwnerPID') != os.getpid() and visible.intersects(panel):
+                return False
+            uncovered -= QRegion(rect)
+            if uncovered.isEmpty():
+                break
+        return terminal_visible
+
+    def _can_show_in_background(self):
         from AppKit import NSApplication, NSWorkspace
         from Quartz import (CGWindowListCopyWindowInfo, kCGNullWindowID,
                             kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly)
 
         if NSApplication.sharedApplication().isHidden():
             return False
+        windows = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID)
+        if self.docked_screen is None:
+            import objc
+            terminal_ids = {
+                objc.objc_object(c_void_p=int(w.winId())).window().windowNumber()
+                for w in QApplication.topLevelWidgets()
+                if isinstance(w, main_window.MainWindow) and w.isVisible() and not w.isMinimized()
+            }
+            return self._terminal_visible_behind_panel(
+                windows or (), terminal_ids, self.panel.screen().geometry(), self.panel.frameGeometry())
         foreground = NSWorkspace.sharedWorkspace().frontmostApplication()
         if foreground is None or foreground.processIdentifier() == os.getpid():
             return False
         pid = foreground.processIdentifier()
-        windows = CGWindowListCopyWindowInfo(
-            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID)
         # WindowServer orders these front to back. Bounds and Qt screen geometry
         # both use desktop points, with the origin at the primary screen's top left.
         for window in windows or ():
@@ -1631,23 +1663,27 @@ class _NavigatorEdgeTab(QWidget):
                 continue
             screen = QApplication.screenAt(frame.center().toPoint())
             if screen is not None:
-                return screen is not self.docked_screen and not frame.intersects(QRectF(self.geometry()))
+                return screen != self.docked_screen and not frame.intersects(QRectF(self.geometry()))
         return False
 
     def sync_background_visibility(self, state=None):
         if state is None:
             state = QApplication.applicationState()
-        if (self.docked_screen is None or QApplication.platformName() != 'cocoa'
-                or state != Qt.ApplicationState.ApplicationInactive or len(QApplication.screens()) < 2):
+        surface = self if self.docked_screen is not None else self.panel
+        if (QApplication.platformName() != 'cocoa' or state != Qt.ApplicationState.ApplicationInactive
+                or len(QApplication.screens()) < 2
+                or (surface is self.panel and not self.panel._show_on_activate)):
             self._background_timer.stop()
-            if state != Qt.ApplicationState.ApplicationActive:
-                self.hide()
-            return
-        if not self._background_timer.isActive():
-            self._background_timer.start()
-        visible = self._foreground_on_other_screen()
-        if visible != self.isVisible():
-            self.setVisible(visible)
+            visible = False
+        else:
+            if not self._background_timer.isActive():
+                self._background_timer.start()
+            try:
+                visible = self._can_show_in_background()
+            except (ImportError, AttributeError, RuntimeError):
+                visible = False
+        if state != Qt.ApplicationState.ApplicationActive and visible != surface.isVisible():
+            QWidget.setVisible(surface, visible)
 
     @staticmethod
     def _show_at_edge(widget):
@@ -1818,6 +1854,7 @@ class WindowNavigatorPanel(QWidget):
         else:
             super().__init__(parent, Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
             self._toggle_action = None
             self.setWindowTitle(t("window.navigator_title"))
             self.setMinimumSize(200, 150)
@@ -1883,7 +1920,7 @@ class WindowNavigatorPanel(QWidget):
             # winId() creates the NSPanel. Give it the restored size from
             # the outset: its queued initial resize can arrive before show().
             position = self.pos() if self.testAttribute(Qt.WidgetAttribute.WA_Moved) else None
-            _configure_passive_panel(self)
+            _configure_passive_panel(self, hide_on_deactivate=False)
             if position is not None:
                 # Native frame margins are now known; move by the frame origin.
                 self.move(position)
@@ -2343,12 +2380,14 @@ class WindowNavigatorPanel(QWidget):
                 return
             if self.isVisible():
                 self._show_on_activate = True
-                QWidget.setVisible(self, False)
+            tab.timer.stop()
             tab.hover_timer.stop()
             tab.sync_background_visibility(state)
         elif self._show_on_activate:
+            tab._background_timer.stop()
             self._show_on_activate = False
             QWidget.setVisible(self, True)
+            tab.arm()
         elif tab.docked_screen is not None:
             tab._background_timer.stop()
             if tab._reveal_on_activate:
@@ -2394,6 +2433,7 @@ class WindowNavigatorPanel(QWidget):
         if tab is not None:
             self._show_on_activate = bool(visible and QApplication.applicationState() != Qt.ApplicationState.ApplicationActive)
             if self._show_on_activate:
+                tab.sync_background_visibility()
                 return
         super().setVisible(visible)
         if anchor:
