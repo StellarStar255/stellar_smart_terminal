@@ -604,6 +604,42 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(label.accessibleName(), w.windowTitle())
         self.assertEqual(positions(), before)
 
+    def test_navigator_gear_shares_folded_switcher_option_with_view(self):
+        from i18n import t
+
+        window, peer = self.windows
+        MainWindow._set_navigator_dock_mode('embed')
+        MainWindow._set_embed_enabled_all(True)
+        window.nav_panel.fold_button.setChecked(False)
+        window._set_toolbar_window_switcher(False)
+        label = t('window.toolbar_switcher')
+
+        def enable_from_gear(menu, _position):
+            actions = menu.actions()
+            labels = [action.text() for action in actions]
+            self.assertEqual(labels.count(label), 1)
+            self.assertLess(labels.index(t('window.quick_close')), labels.index(label))
+            self.assertLess(labels.index(label), labels.index(t('window.refresh')))
+            action = actions[labels.index(label)]
+            self.assertTrue(action.isCheckable())
+            self.assertFalse(action.isChecked())
+            action.trigger()
+
+        with patch.object(QMenu, 'exec', enable_from_gear):
+            window.nav_panel.settings_btn.click()
+        self.assertTrue(app_config.read_config()['toolbar_window_switcher'])
+        self.assertTrue(window.title_label.isVisible())
+        window.nav_panel.fold_button.click()
+        self.assertTrue(window.nav_panel.in_title_slot)
+        peer._view_menu.aboutToShow.emit()
+        view_action = next(action for action in peer._view_menu.actions() if action.text() == label)
+        self.assertTrue(view_action.isChecked())
+        view_action.trigger()
+        self.assertFalse(window.nav_panel.in_title_slot)
+        self.assertFalse(app_config.read_config()['toolbar_window_switcher'])
+        with patch.object(QMenu, 'exec', enable_from_gear):
+            window.nav_panel.settings_btn.click()
+
     def test_folded_switcher_in_toolbar(self):
         from PyQt6.QtGui import QPalette
         from i18n import t

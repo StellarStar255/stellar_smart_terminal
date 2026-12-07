@@ -2692,6 +2692,9 @@ class WindowNavigatorPanel(QWidget):
             action.setChecked(checked)
             action.setToolTip(t(tip))
             action.triggered.connect(toggle)
+        owner = self._pinned_window() or next(iter(self._visible_main_windows(QApplication.instance())), None)
+        if owner is not None:
+            owner._add_toolbar_switcher_action(menu)
         if self._edge_tab is not None:
             auto_hide = menu.addAction(t("window.edge_auto_hide"))
             auto_hide.setCheckable(True)

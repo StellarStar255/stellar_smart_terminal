@@ -268,7 +268,7 @@ TRANSLATIONS = {
     "window.settings_btn": {"zh": "⚙ 设置", "en": "⚙ Settings", "fr": "⚙ Paramètres"},
     "window.settings_tooltip": {"zh": "排序方式、刷新等不常用选项", "en": "Sort order, refresh and other infrequent options", "fr": "Ordre de tri, actualisation et autres options occasionnelles"},
     "window.sort_menu_label": {"zh": "排序方式", "en": "Sort by", "fr": "Trier par"},
-    "window.toolbar_switcher": {"zh": "折叠时用窗口切换按钮替换工具栏窗口名", "en": "Show folded window switcher in toolbar", "fr": "Afficher le sélecteur de fenêtres replié dans la barre d’outils"},
+    "window.toolbar_switcher": {"zh": "折叠时用窗口切换按钮替换工具栏窗口名", "en": "Show switcher in toolbar when list is folded", "fr": "Afficher le sélecteur de fenêtres replié dans la barre d’outils"},
     "sidebar.full_height": {"zh": "全高侧边栏", "en": "Full-height sidebar", "fr": "Barre latérale pleine hauteur"},
     "sidebar.short_full_height": {"zh": "全高", "en": "Full height", "fr": "Pleine hauteur"},
     "sidebar.sync_heights": {"zh": "各窗口联动高度", "en": "Sync heights across windows", "fr": "Synchroniser les hauteurs entre fenêtres"},
