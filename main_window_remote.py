@@ -804,6 +804,10 @@ class RemotePanelMixin:
         if not getattr(page, "_custom_tab_name", None):
             page._translated_title = ("remote.terminal_tab_name", {"host": alias}, tab_name)
             page._stopped_suffix = None
+        elif getattr(page, "_stopped_suffix", None):
+            title = self.tab_widget.tabText(idx).removesuffix(page._stopped_suffix)
+            self.tab_widget.setTabText(idx, title)
+            page._stopped_suffix = None
         # 获取这个 tab 的第一个终端，启动 ssh
         terms = self.tab_terminals.get(idx, [])
         if not terms:

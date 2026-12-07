@@ -170,8 +170,13 @@ class TestMoveTabBetweenWindows(unittest.TestCase):
                     and w.isVisible() and not getattr(w, '_closing_in_progress', False)}
         self.app.processEvents()
         wins_before = live()
+        original = b.frameGeometry().topLeft()
+        self.addCleanup(b.move, original)
+        screen = b.screen().availableGeometry()
+        b.move(screen.center())
+        self.app.processEvents()
         before = b.frameGeometry()
-        drop = QPoint(700, 400)
+        drop = screen.topLeft() + QPoint(80, 80)
         self.assertFalse(before.contains(drop))
         b._finish_tab_drag(0, drop, None)
         self.app.processEvents()
@@ -180,7 +185,6 @@ class TestMoveTabBetweenWindows(unittest.TestCase):
         # 唯一的标签 = 整个窗口：窗口搬到松手处（松手点落在新位置的窗口里）
         self.assertNotEqual(b.frameGeometry().topLeft(), before.topLeft())
         self.assertTrue(b.frameGeometry().contains(drop), (b.frameGeometry(), drop))
-        b.move(before.topLeft())
 
     def test_insert_index_follows_cursor_half(self):
         b = self.win_b

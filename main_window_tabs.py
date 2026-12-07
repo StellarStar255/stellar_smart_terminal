@@ -2098,10 +2098,11 @@ class TabSplitMixin:
                 if all_stopped:
                     # 更新标签页标题，保留原名称，添加已停止标记
                     current_title = self.tab_widget.tabText(idx)
-                    stopped_mark = t("status.tab_stopped")
-                    if stopped_mark not in current_title:
-                        self.tab_widget.widget(idx)._stopped_suffix = f" {stopped_mark}"
-                        self.tab_widget.setTabText(idx, f"{current_title} {stopped_mark}")
+                    page = self.tab_widget.widget(idx)
+                    suffix = " " + t("status.tab_stopped")
+                    if getattr(page, "_stopped_suffix", None) != suffix or not current_title.endswith(suffix):
+                        page._stopped_suffix = suffix
+                        self.tab_widget.setTabText(idx, current_title + suffix)
                     # 徽章：后台标签的会话结束 → 绿点提醒；正在看的 → 清点
                     self._set_tab_pending_badge(terminal, 'done')
                 break

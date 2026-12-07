@@ -457,6 +457,52 @@ class DirectoryNewWindowTest(unittest.TestCase):
         finally:
             set_language(original_language)
 
+    def test_language_switch_with_split_panes_and_named_stopped_tab(self):
+        from i18n import get_language, set_language, t
+        self.addCleanup(set_language, get_language())
+        w = self.win
+        w.lang_combo.setCurrentIndex(w.lang_combo.findData("en"))
+        name = "Example (Stopped) notes"
+        w._apply_tab_name(0, name)
+        with patch.object(type(w.terminal), "start_process"):
+            w._split_current_tab(whole_tab=True)
+        first, second = w.tab_terminals[0]
+        second.set_split_label("Example pane")
+        first._scrollback_level = 1
+        first._update_scrollback_dot_widget()
+        w._on_scrollback_pressure(first)
+        w._on_tab_session_ended(first)
+        w._on_tab_session_ended(first)
+        for language in ("ja", "ar", "en", "zh"):
+            w.lang_combo.setCurrentIndex(w.lang_combo.findData(language))
+            self.assertEqual(first._header_label.text(), t("split.pane_default"))
+            self.assertEqual(second._header_label.text(), "Example pane")
+            self.assertEqual(first._scrollback_dot_btn.toolTip(), first.scrollback_tooltip())
+            self.assertEqual(w.tab_widget.tabToolTip(0), first.scrollback_tooltip())
+            self.assertEqual(first._header_rename_btn.toolTip(), t("ctx.rename_split"))
+            self.assertEqual(second._header_clear_btn.toolTip(), t("split.clear_name"))
+            self.assertEqual(w.tab_widget.tabText(0), name + " " + t("status.tab_stopped"))
+            self.assertEqual(w.windowTitle(), name + " - Smart Terminal")
+
+    def test_moved_default_tab_keeps_number_across_language_changes(self):
+        from i18n import get_language, set_language, t
+        self.addCleanup(set_language, get_language())
+        other = self.MW()
+        self.win.detached_windows.append(other)
+        index = self.win._add_new_tab()
+        terminal = self.win.tab_terminals[index][0]
+        moved = other._adopt_tab_from(self.win, index, insert_index=0)
+        for language in ("ja", "en", "ar", "fr"):
+            self.win.lang_combo.setCurrentIndex(self.win.lang_combo.findData(language))
+            self.assertEqual(other.tab_widget.tabText(moved), t("terminal.default_name", n=2))
+            self.assertIs(other.tab_terminals[moved][0], terminal)
+        other._apply_tab_name(moved, "Terminal 99")
+        other.lang_combo.setCurrentIndex(other.lang_combo.findData("zh"))
+        self.assertEqual(other.tab_widget.tabText(moved), "Terminal 99")
+        other._apply_tab_name(moved, "")
+        other.lang_combo.setCurrentIndex(other.lang_combo.findData("ja"))
+        self.assertEqual(other.tab_widget.tabText(moved), t("terminal.default_name", n=moved + 1))
+
     def test_language_switch_preserves_file_panel_state(self):
         from types import SimpleNamespace
         from i18n import t, set_language, get_language
@@ -465,6 +511,10 @@ class DirectoryNewWindowTest(unittest.TestCase):
         explorer = w._ensure_explorer_panel()
         explorer.search_mode_btn.setChecked(True)
         git = w._ensure_git_panel()
+        from git_manager import FileStatus, GitFile
+        changes = git.changes_widget
+        changes.update_files([GitFile("staged.txt", FileStatus.ADDED)],
+                             [GitFile("sample.txt", FileStatus.UNMERGED, is_conflict=True)])
         git._update_merge_banner([SimpleNamespace(is_conflict=True)], merging=True)
         diff = w.git_diff_view
         diff.set_context(git.git_manager, "sample.txt", False)
@@ -486,6 +536,12 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertEqual(explorer.path_edit.placeholderText(), t("explorer.path_placeholder"))
             self.assertEqual(w._ensure_remote_panel()._transfer_chip.text(), t("transfer.reopen"))
             self.assertEqual(explorer._transfer_chip.toolTip(), t("transfer.reopen_tooltip"))
+            row = changes.unstaged_layout.itemAt(0).widget()
+            self.assertIn(t("git.conflict_suffix"), row.filename_label.text())
+            self.assertEqual(row.filename_label.toolTip(), "sample.txt")
+            self.assertEqual(row.stage_btn.toolTip(), t("git.stage_tooltip"))
+            self.assertEqual(changes.staged_layout.itemAt(0).widget().unstage_btn.toolTip(),
+                             t("git.unstage_tooltip"))
             self.assertEqual(git.merge_label.text(), t("git.merge_with_conflicts", n=1))
             self.assertEqual(diff.back_btn.text(), t("git.diff_back"))
             self.assertFalse(diff._split.isRightToLeft())

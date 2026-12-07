@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import (
     Qt, pyqtSignal, QSize, QThread, QTimer, QPoint, QRect, QPointF, QRectF,
-    QEvent,
+    QCoreApplication, QEvent,
 )
 from PyQt6.QtGui import (
     QFont, QColor, QBrush, QTextCursor, QTextCharFormat, QTextBlockFormat,
@@ -326,11 +326,7 @@ class GitFileItem(QWidget):
         layout.addWidget(self.status_label)
 
         # 文件名（冲突文件整行红色加粗，确保一眼可见）
-        filename_text = self.git_file.path
-        if is_conflict:
-            filename_text += f"  ({t('git.conflict_suffix')})"
-        self.filename_label = ElidedLabel(filename_text)
-        self.filename_label.setToolTip(self.git_file.path)  # 完整路径仍可悬停查看
+        self.filename_label = ElidedLabel()
         if is_conflict:
             self.filename_label.setStyleSheet("""
                 QLabel {
@@ -355,13 +351,11 @@ class GitFileItem(QWidget):
         if self.is_staged:
             # 取消暂存按钮
             self.unstage_btn = _GitActionButton("-")
-            self.unstage_btn.setToolTip(t("git.unstage_tooltip"))
             self.unstage_btn.clicked.connect(lambda: self.unstage_clicked.emit(self.git_file.path))
             btn_layout.addWidget(self.unstage_btn)
         else:
             # 暂存按钮
             self.stage_btn = _GitActionButton("+")
-            self.stage_btn.setToolTip(t("git.stage_tooltip"))
             self.stage_btn.clicked.connect(lambda: self.stage_clicked.emit(self.git_file.path))
             btn_layout.addWidget(self.stage_btn)
 
@@ -372,6 +366,18 @@ class GitFileItem(QWidget):
 
         # 设置鼠标跟踪
         self.setMouseTracking(True)
+
+        self.apply_language()
+
+    def apply_language(self):
+        path = self.git_file.path
+        text = f"{path}  ({t('git.conflict_suffix')})" if getattr(self.git_file, "is_conflict", False) else path
+        self.filename_label.setText(text)
+        self.filename_label.setToolTip(path)
+        if self.is_staged:
+            self.unstage_btn.setToolTip(t("git.unstage_tooltip"))
+        else:
+            self.stage_btn.setToolTip(t("git.stage_tooltip"))
 
     def enterEvent(self, event):
         """鼠标进入"""
@@ -688,6 +694,9 @@ class GitChangesWidget(QScrollArea):
     def apply_language(self):
         """更新语言相关的 UI 文本"""
         self.staged_section.set_title(t("git.staged_changes", n=self.staged_layout.count()))
+        for layout in (self.staged_layout, self.unstaged_layout):
+            for index in range(layout.count()):
+                layout.itemAt(index).widget().apply_language()
         self.unstage_all_btn.setToolTip(t("git.unstage_all_tooltip"))
         self.unstaged_section.set_title(t("git.changes", n=self.unstaged_layout.count()))
         self.stage_all_btn.setToolTip(t("git.stage_all_tooltip"))
@@ -2421,6 +2430,7 @@ class GitHeaderWidget(QFrame):
         # 走完整的 apply_theme：三个工具按钮的图标只在那里画。面板现在是
         # 首次打开才构建的，主窗口只在换主题时才会再调 apply_theme——只做
         # _update_style 的话，按钮从建出来到换主题前一直是没有图标的空方块。
+        self.title_label.installEventFilter(self)
         self.apply_theme(self.theme)
 
     def _fit_title(self):
@@ -2431,6 +2441,12 @@ class GitHeaderWidget(QFrame):
                     + self.title_label.sizeHint().width() + self.branch_combo.minimumWidth()
                     + sum(button.width() for button in buttons))
         self.title_label.setVisible(self.width() >= required)
+
+    def eventFilter(self, watched, event):
+        if watched is self.title_label and event.type() == QEvent.Type.FontChange:
+            # Hidden labels do not notify the layout when their font shrinks.
+            QCoreApplication.postEvent(self, QEvent(QEvent.Type.LayoutRequest))
+        return super().eventFilter(watched, event)
 
     def resizeEvent(self, event):
         self._fit_title()

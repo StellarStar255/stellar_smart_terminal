@@ -49,6 +49,21 @@ class TestGitPanelLazyTheme(unittest.TestCase):
         for name in ('refresh_btn', 'stash_btn', 'settings_btn'):
             self.assertFalse(getattr(header, name).icon().isNull(), f"{name} has no icon")
 
+    def test_hidden_title_reappears_when_font_shrinks_at_fixed_width(self):
+        from git_widget import GitHeaderWidget
+        header = GitHeaderWidget()
+        self.addCleanup(header.deleteLater)
+        label = header.title_label
+        label.setText("Source Control")
+        header.resize(365, 56)
+        header.show()
+        for size, visible in ((32, False), (11, True), (32, False), (11, True)):
+            label.setStyleSheet(f"font-size:{size}px; font-weight:bold")
+            self.app.processEvents()
+            self.assertEqual(label.isVisible(), visible)
+            if visible:
+                self.assertGreaterEqual(label.width(), label.sizeHint().width())
+
     def test_standalone_header_has_icons(self):
         from git_widget import GitHeaderWidget
         import themes

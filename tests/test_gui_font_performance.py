@@ -569,6 +569,8 @@ def test_git_controls_fit_large_fonts(windows):
     for size, width in ((32, 320), (32, 700), (11, 700), (0, 320)):
         select(win, size)
         changes.resize(width, 120)
+        wait_for_appearance(win)
+        app.processEvents()
         row.btn_container.show()
         app.processEvents()
         for button in (row.stage_btn, changes.stage_all_btn, changes.unstage_all_btn):

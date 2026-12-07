@@ -3343,6 +3343,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             _page._translated_title = None
             _page._stopped_suffix = None
             self.tab_widget.setTabText(tab_idx, tab_title)
+        elif getattr(_page, "_stopped_suffix", None):
+            title = self.tab_widget.tabText(tab_idx).removesuffix(_page._stopped_suffix)
+            self.tab_widget.setTabText(tab_idx, title)
+            _page._stopped_suffix = None
         # 同步更新窗口标题
         self._update_window_title_from_tab(tab_idx)
 
@@ -5540,6 +5544,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             logger.debug("_apply_language: menu rebuild failed", exc_info=True)
         # 标题栏
         self._translate_tab_titles()
+        for idx, terminals in self.tab_terminals.items():
+            for terminal in terminals:
+                terminal.apply_language()
+            if self.tab_widget.tabToolTip(idx) and terminals:
+                self._on_scrollback_pressure(terminals[0])
         self.title_label.set_reference_text(t("toolbar.title_label"))
         self.preset_label.setText(t("toolbar.preset_label"))
 

@@ -2712,13 +2712,11 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if show:
             if self._header_bar is None:
                 self._create_header_bar()
-            text = self._split_label or t("split.pane_default")
-            self._header_label.setText(text)
+            self._header_label.setText(self._split_label or t("split.pane_default"))
             self._header_label.setStyleSheet(
                 "color:#eaeaea;background:transparent;font-size:12px;font-weight:bold;"
                 if self._split_label else
                 "color:#9a9ab8;background:transparent;font-size:12px;")
-            self._header_bar.setToolTip(t("split.handle_tooltip"))
             if self._header_clear_btn is not None:
                 self._header_clear_btn.setVisible(bool(self._split_label))
             self._header_h = self.HEADER_HEIGHT
@@ -2746,7 +2744,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
         grip = QLabel("⋮⋮")
         grip.setStyleSheet("color:#8a8aa8;background:transparent;font-size:12px;")
-        grip.setToolTip(t("split.handle_tooltip"))
+        self._header_grip = grip
         lay.addWidget(grip)
 
         self._header_label = QLabel("")
@@ -2756,7 +2754,6 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
         rename_btn = QPushButton("✎")
         rename_btn.setFixedSize(18, 18)
-        rename_btn.setToolTip(t("ctx.rename_split"))
         rename_btn.setStyleSheet(
             "QPushButton{color:#cfcfe6;background:transparent;border:none;font-size:12px;}"
             "QPushButton:hover{color:#667eea;}"
@@ -2766,7 +2763,6 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
         clear_btn = QPushButton("×")
         clear_btn.setFixedSize(18, 18)
-        clear_btn.setToolTip(t("split.clear_name"))
         clear_btn.setStyleSheet(
             "QPushButton{color:#cfcfe6;background:transparent;border:none;font-size:15px;}"
             "QPushButton:hover{color:#ff6b6b;}"
@@ -2781,6 +2777,20 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
         self._header_bar.setStyleSheet("QWidget{background-color:#3d3d5c;}")
         self._header_bar.setCursor(Qt.CursorShape.OpenHandCursor)
+
+        self.apply_language()
+
+    def apply_language(self):
+        if self._scrollback_dot_btn is not None:
+            self._scrollback_dot_btn.setToolTip(self.scrollback_tooltip())
+        if self._header_bar is not None:
+            self._header_label.setText(self._split_label or t("split.pane_default"))
+            self._header_bar.setToolTip(t("split.handle_tooltip"))
+            self._header_grip.setToolTip(t("split.handle_tooltip"))
+            self._header_rename_btn.setToolTip(t("ctx.rename_split"))
+            self._header_clear_btn.setToolTip(t("split.clear_name"))
+        if self._inline_rename_editor is not None:
+            self._inline_rename_editor.setPlaceholderText(t("split.rename_placeholder"))
 
     def _position_header_bar(self):
         """把标题栏铺满窗格顶部"""
