@@ -10,7 +10,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PyQt6.QtCore import QEvent, QPoint, Qt
-from PyQt6.QtGui import QHelpEvent
+from PyQt6.QtGui import QCursor, QHelpEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu, QToolButton, QToolTip
 from main_window import MainWindow
@@ -101,12 +101,19 @@ class RecentLocalCommandTests(unittest.TestCase):
                 menu = action.menu()
                 self.assertTrue(QTest.qWaitForWindowExposed(menu))
 
+                def move(point):
+                    # QWindow's synthetic move does not update the cursor polled
+                    # by the cascading menu. Keep both inputs at the same row.
+                    QCursor.setPos(menu.mapToGlobal(point))
+                    QTest.mouseMove(menu.windowHandle(), point)
+                    app.processEvents()
+
                 def click(widget):
                     row = widget.parentWidget() if isinstance(widget, QToolButton) else widget
-                    QTest.mouseMove(menu.windowHandle(), row.mapTo(menu, row.rect().center()))
+                    move(row.mapTo(menu, row.rect().center()))
                     app.processEvents()
                     point = widget.mapTo(menu, widget.rect().center())
-                    QTest.mouseMove(menu.windowHandle(), point)
+                    move(point)
                     QTest.mouseClick(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=point)
                     app.processEvents()
 
@@ -122,7 +129,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                         self.assertFalse(QToolTip.isVisible(), QToolTip.text())
 
                     def request_tooltip(widget, point):
-                        QTest.mouseMove(menu.windowHandle(), widget.mapTo(menu, point))
+                        move(widget.mapTo(menu, point))
                         target = menu.childAt(widget.mapTo(menu, point))
                         global_point = widget.mapToGlobal(point)
                         app.sendEvent(target, QHelpEvent(QEvent.Type.ToolTip, target.mapFromGlobal(global_point),
@@ -144,12 +151,12 @@ class RecentLocalCommandTests(unittest.TestCase):
                     bounds = [widget.geometry() for widget in rows]
                     for index in (0, 2, 1, 0, 1, 2):
                         hovered = rows[index]
-                        QTest.mouseMove(menu.windowHandle(), hovered.mapTo(menu, hovered.rect().center()))
+                        move(hovered.mapTo(menu, hovered.rect().center()))
                         self.assertEqual([widget for widget in rows if widget.remove_button.isVisible()], [hovered])
                         self.assertEqual([widget.geometry() for widget in rows], bounds)
-                    QTest.mouseMove(menu.windowHandle(), QPoint(1, 1))
+                    move(QPoint(1, 1))
                     self.assertFalse(any(widget.remove_button.isVisible() for widget in rows))
-                    QTest.mouseMove(menu.windowHandle(), row.mapTo(menu, row.rect().center()))
+                    move(row.mapTo(menu, row.rect().center()))
                     cross = button.mapTo(menu, button.rect().center())
                     label = row.mapTo(menu, row.rect().center())
                     def assert_transparent_button():
@@ -160,13 +167,13 @@ class RecentLocalCommandTests(unittest.TestCase):
                         self.assertEqual(image.pixelColor(int((left + 2) * scale), y),
                                          image.pixelColor(int((left - 2) * scale), y))
 
-                    QTest.mouseMove(menu.windowHandle(), cross)
+                    move(cross)
                     assert_transparent_button()
                     for press, release in ((cross, label), (label, cross)):
                         QTest.mousePress(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=press)
                         if press == cross:
                             assert_transparent_button()
-                        QTest.mouseMove(menu.windowHandle(), release)
+                        move(release)
                         QTest.mouseRelease(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=release)
                         self.assertTrue(menu.isVisible())
                         self.assertEqual(recent_local_presets(directory, presets), presets)
@@ -184,9 +191,9 @@ class RecentLocalCommandTests(unittest.TestCase):
                             self.assertTrue(replacement.remove_button.isVisible())
                             if expected is presets[-1]:
                                 first = menu.actions()[0].defaultWidget()
-                                QTest.mouseMove(menu.windowHandle(), first.mapTo(menu, first.rect().center()))
+                                move(first.mapTo(menu, first.rect().center()))
                                 self.assertFalse(replacement.remove_button.isVisible())
-                                QTest.mouseMove(menu.windowHandle(), cross)
+                                move(cross)
                             QTest.mouseClick(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=cross)
                             app.processEvents()
                             execute.assert_not_called()
