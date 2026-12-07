@@ -135,6 +135,7 @@ class TestWorkspacePreferences(unittest.TestCase):
                 self.assertEqual(flow.height(), w._flow_layout.heightForWidth(flow.width()))
 
         first, second = self.windows
+        MainWindow._set_embed_enabled_all(False)
         first._set_full_height_sidebar(False)
         first._toggle_git_panel()
         second._toggle_explorer_panel()
@@ -170,7 +171,7 @@ class TestWorkspacePreferences(unittest.TestCase):
     def test_new_window_inherits_sidebar_without_resizing_its_source(self):
         w, peer = self.windows
         MainWindow._set_navigator_dock_mode('embed')
-        MainWindow._set_embed_enabled_all(True, show_initial_list=True)
+        MainWindow._set_embed_enabled_all(True)
         w.resize(1150, 680)
         w.show()
         self.app.processEvents()
@@ -629,7 +630,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         peer._toggle_window_navigator()
         self.assertFalse(peer.nav_panel.in_title_slot)
         self.assertTrue(peer.nav_panel.navigator_body.isVisible())
-        self.assertTrue(nav.in_title_slot)
+        self.assertFalse(nav.in_title_slot)
         peer._toggle_window_navigator()
         self.assertTrue(peer.nav_panel.in_title_slot)
         w._toggle_window_navigator()

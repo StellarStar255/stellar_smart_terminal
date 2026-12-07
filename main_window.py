@@ -522,7 +522,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 self._toggle_git_panel()
             if self._saved_log_panel_visible:
                 self._toggle_log_panel()
-        self._show_initial_embedded_list()
+        self._sync_embedded_nav()
 
         # macOS 原生窗口标志（已在 __init__ 开头初始化）
 
@@ -582,7 +582,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             def _reapply():
                 if sip.isdeleted(self):
                     return
-                if (self._nav_sidebar_preview or getattr(self, 'explorer_panel_visible', False)
+                if (self.nav_panel_visible or getattr(self, 'explorer_panel_visible', False)
                         or getattr(self, 'git_panel_visible', False)
                         or getattr(self, 'remote_panel_visible', False)
                         or getattr(self, 'log_panel_visible', False)):
@@ -3809,7 +3809,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _apply_shared_left_panel_width(self, width):
         """收到其它窗口同步过来的左侧栏宽度：仅当本窗口已展开侧边栏时实时重排。"""
         left_visible = (
-            getattr(self, '_nav_sidebar_preview', False)
+            getattr(self, 'nav_panel_visible', False)
             or getattr(self, 'explorer_panel_visible', False)
             or getattr(self, 'git_panel_visible', False)
             or getattr(self, 'remote_panel_visible', False)
@@ -3832,7 +3832,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if not hasattr(self, 'sidebar_splitter'):
             return
         left_visible = (
-            getattr(self, '_nav_sidebar_preview', False)
+            getattr(self, 'nav_panel_visible', False)
             or getattr(self, 'explorer_panel_visible', False)
             or getattr(self, 'git_panel_visible', False)
             or getattr(self, 'remote_panel_visible', False)
@@ -5957,7 +5957,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if not self._saved_navigator_enabled:
             return
         if MainWindow._navigator_dock_mode == 'embed':
-            MainWindow._set_embed_enabled_all(True, show_initial_list=True)
+            MainWindow._set_embed_enabled_all(True)
         else:
             self._open_floating_navigator(wait_for_visit=False)
             MainWindow._sync_nav_checkbox_state(True)
@@ -5966,8 +5966,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """窗口快速导航选项变化（区分浮动 / 内嵌两种停靠方式）"""
         checked = (state == Qt.CheckState.Checked.value)
         if MainWindow._navigator_dock_mode == 'embed':
-            # 内嵌模式：勾选 = 启用左侧栏顶部的导航条；它只与 Explorer/Git/Remote 一起出现，
-            # 不会单独占满左侧栏。该开关在所有窗口间联动（与浮动模式一致）。
+            # 所有窗口采用同一导航栏开关和折叠状态。
             MainWindow._set_embed_enabled_all(checked)
             MainWindow._persist_navigator_enabled(checked)
             return
@@ -6082,13 +6081,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._open_floating_navigator()
 
     def _toggle_window_navigator(self):
-        """切换当前可见的导航；侧栏关闭时只临时展开本窗口。"""
+        """切换共享导航列表；导航未启用且文件侧栏关闭时提供临时预览。"""
         embedded = MainWindow._navigator_dock_mode == 'embed'
         floating = MainWindow._global_window_navigator
         focus = QApplication.focusWidget()
         from_floating = floating is not None and QApplication.activeWindow() is floating
         from_embedded = focus is self.nav_panel or (focus is not None and self.nav_panel.isAncestorOf(focus))
-        if embedded and not self._file_sidebar_open():
+        if embedded and not self.nav_embed_enabled and not self._file_sidebar_open():
             self._toggle_nav_sidebar_preview()
         elif embedded:
             # Toggle the same list as the arrow in the sidebar header.
@@ -6135,22 +6134,19 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         QTimer.singleShot(0, self._flush_terminal_resizes)
 
     def _sync_embedded_nav(self):
-        """文件面板沿用共享开关，侧栏关闭时可在本窗口单独查看导航。"""
+        """按共享的启用、折叠和工具栏设置放置内嵌导航。"""
         if not hasattr(self, 'nav_panel_container'):
             return
         file_panel_open = self._file_sidebar_open()
         embedded = MainWindow._navigator_dock_mode == 'embed'
-        if file_panel_open or not embedded:
+        if file_panel_open or not embedded or self.nav_embed_enabled:
             self._nav_sidebar_preview = False
         if self._nav_preview_unfolded and not self._nav_sidebar_preview:
             self.nav_panel.set_folded(True)
             self._nav_preview_unfolded = False
-        show = embedded and (self._nav_sidebar_preview or (self.nav_embed_enabled and file_panel_open))
+        show = embedded and (self._nav_sidebar_preview or self.nav_embed_enabled)
         in_toolbar = (embedded and self.nav_embed_enabled and self._toolbar_window_switcher
                       and self.nav_panel.fold_button.isChecked() and hasattr(self, '_title_color_container'))
-        if in_toolbar and self._nav_sidebar_preview:
-            self._toggle_nav_sidebar_preview()
-            return
         nav = self.nav_panel
         if in_toolbar != nav.in_title_slot:
             destination = self._title_color_container if in_toolbar else self.nav_panel_container
@@ -6163,7 +6159,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         show = show and not in_toolbar
         self.left_panel_container.setVisible(file_panel_open or show)
         self.left_panel_layout.setAlignment(
-            Qt.AlignmentFlag.AlignTop if self._nav_sidebar_preview else Qt.AlignmentFlag(0))
+            Qt.AlignmentFlag.AlignTop if show and not file_panel_open else Qt.AlignmentFlag(0))
         self.nav_panel_visible = show
         # WindowNavigatorPanel.showEvent refreshes on entry. Switching between
         # visible file panels keeps the same navigator and its existing rows.
@@ -6181,15 +6177,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 window._nav_preview_unfolded = False
                 if window is not self:
                     window.nav_panel.set_folded(folded)
+                was_visible = not window.left_panel_container.isHidden()
                 window._sync_embedded_nav()
-
-    def _show_initial_embedded_list(self):
-        if (self.nav_embed_enabled and not self._file_sidebar_open()
-                and not self.nav_panel.fold_button.isChecked() and not self._nav_sidebar_preview):
-            self._toggle_nav_sidebar_preview()
+                if not was_visible and not window.left_panel_container.isHidden():
+                    window._size_sidebar(window._saved_left_panel_width or 300)
 
     @staticmethod
-    def _set_embed_enabled_all(enabled: bool, *, show_initial_list=False):
+    def _set_embed_enabled_all(enabled: bool):
         """内嵌模式下把「启用导航条」状态联动到所有窗口（开关、可见性、checkbox 一起更新）。"""
         app = QApplication.instance()
         wins = [w for w in (app.topLevelWidgets() if app else [])
@@ -6200,8 +6194,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             w.sidebar_splitter.setUpdatesEnabled(False)
             w._sync_embedded_nav()
             w._update_splitter_sizes()
-            if show_initial_list:
-                w._show_initial_embedded_list()
             w.sidebar_splitter.setUpdatesEnabled(True)
             if hasattr(w, 'window_nav_checkbox'):
                 w.window_nav_checkbox.blockSignals(True)
@@ -6262,7 +6254,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             was_on = floating_on or any(
                 hasattr(w, 'window_nav_checkbox') and w.window_nav_checkbox.isChecked()
                 for w in wins)
-            MainWindow._set_embed_enabled_all(bool(was_on), show_initial_list=floating_on)
+            MainWindow._set_embed_enabled_all(bool(was_on))
         else:  # float
             any_on = MainWindow._current_embed_enabled() or any(w._nav_sidebar_preview for w in wins)
             MainWindow._set_embed_enabled_all(False)

@@ -740,10 +740,10 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, tmp
 
 @pytest.mark.parametrize('from_hover', [False, True])
 @pytest.mark.parametrize('sidebar_open', [False, True])
-def test_switcher_can_expand_window_list_without_shortcut(windows, from_hover, sidebar_open):
+def test_switcher_can_expand_window_list_without_shortcut(windows, from_hover, sidebar_open, activate_navigator_host):
     from i18n import t
 
-    app, (host, _) = windows
+    app, (host, peer) = windows
     MainWindow._set_navigator_dock_mode('embed')
     MainWindow._set_embed_enabled_all(True)
     host._set_toolbar_window_switcher(True)
@@ -755,25 +755,30 @@ def test_switcher_can_expand_window_list_without_shortcut(windows, from_hover, s
     app.processEvents()
     assert nav.in_title_slot
     if QApplication.platformName() == 'cocoa':
-        host.raise_()
-        host.activateWindow()
-        assert QTest.qWaitForWindowActive(host)
+        place_cursor(host.terminal.mapToGlobal(host.terminal.rect().center()))
+        activate_navigator_host(host)
+        QTest.qWait(100)
     host.shortcut_actions['toggle_navigator'].setShortcut(QKeySequence())
+    if from_hover:
+        place_cursor(nav.window_menu_button.mapToGlobal(nav.window_menu_button.rect().center()))
     nav._show_folded_windows(from_hover=from_hover)
     menu = nav._folded_menu
     assert menu.list_action.text() == t('window.show_window_list')
     point = menu.actionGeometry(menu.list_action).center()
     if QApplication.platformName() == 'cocoa':
         place_cursor(menu.mapToGlobal(point))
+        QTest.mouseMove(menu, point)
     QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=point)
     app.processEvents()
     assert nav._folded_menu is None
     assert nav.navigator_body.isVisible()
+    assert peer.nav_panel.navigator_body.isVisible()
     assert nav.fold_button.isVisible()
     nav.fold_button.click()
     app.processEvents()
     assert not nav.navigator_body.isVisible()
     assert nav.window_menu_button.isVisible()
+    assert peer.nav_panel.window_menu_button.isVisible()
 
 
 def test_switcher_preference_write_failure_preserves_all_windows(windows, tmp_path, monkeypatch):
@@ -1084,15 +1089,14 @@ def prepare_shortcut(window):
     assert QApplication.focusWidget() is window.terminal
 
 
-@pytest.mark.parametrize('enabled', [False, True])
-def test_shortcut_temporarily_reveals_closed_sidebar(windows, enabled):
+def test_shortcut_temporarily_reveals_disabled_sidebar(windows):
     app, (w, other) = windows
     MainWindow._set_navigator_dock_mode('embed')
     if w.explorer_panel_visible:
         w._toggle_explorer_panel()
     if w.git_panel_visible:
         w._toggle_git_panel()
-    MainWindow._set_embed_enabled_all(enabled)
+    MainWindow._set_embed_enabled_all(False)
     w.nav_panel.fold_button.setChecked(True)
     other_visible = other.nav_panel.isVisible()
     prepare_shortcut(w)
@@ -1102,45 +1106,44 @@ def test_shortcut_temporarily_reveals_closed_sidebar(windows, enabled):
         assert w.nav_panel.window_list.isVisible() == expected
         assert w.left_panel_container.isVisible() == expected
         assert not w._file_sidebar_open()
-        assert w.window_nav_checkbox.isChecked() == enabled
+        assert not w.window_nav_checkbox.isChecked()
         assert other.nav_panel.isVisible() == other_visible
         assert_keyboard_reaches(w.terminal)
 
 
-def test_local_preview_preserves_shared_fold_preference(windows):
+def test_shared_fold_with_and_without_explorer(windows):
     import app_config
-    _, (host, other) = windows
+    app, wins = windows
+    host, other = wins
     MainWindow._set_navigator_dock_mode('embed')
+    host._set_toolbar_window_switcher(False)
     if not other.explorer_panel_visible:
         other._toggle_explorer_panel()
-    if host.explorer_panel_visible:
-        host._toggle_explorer_panel()
-    elif host.git_panel_visible:
-        host._toggle_git_panel()
-    elif host.remote_panel_visible:
-        host._toggle_remote_panel()
+    if host._file_sidebar_open():
+        if host.explorer_panel_visible:
+            host._toggle_explorer_panel()
+        elif host.git_panel_visible:
+            host._toggle_git_panel()
+        else:
+            host._toggle_remote_panel()
     MainWindow._set_embed_enabled_all(True)
     other.nav_panel.fold_button.setChecked(True)
     prepare_shortcut(host)
     press_nav_key(host.terminal)
-    assert host.nav_panel.window_list.isVisible()
-    assert other.nav_panel.navigator_body.isHidden()
-    assert app_config.read_config()['navigator_folded']
-    press_nav_key(host.terminal)
-    assert host.nav_panel.fold_button.isChecked()
-    press_nav_key(host.terminal)
-    host._toggle_explorer_panel()
-    assert host.nav_panel.navigator_body.isHidden()
-    assert host.nav_panel.window_menu_button.isVisible()
-
-    # A shared change made during a preview takes precedence when it ends.
-    host._toggle_explorer_panel()
-    press_nav_key(host.terminal)
-    other.nav_panel.fold_button.click()
-    press_nav_key(host.terminal)
-    host._toggle_explorer_panel()
-    assert host.nav_panel.window_list.isVisible()
+    third = MainWindow()
+    wins.append(third)
+    third.show()
+    app.processEvents()
+    for win in wins:
+        assert win.nav_panel.window_list.isVisible()
     assert not app_config.read_config()['navigator_folded']
+    other.nav_panel.fold_button.click()
+    for win in wins:
+        assert win.nav_panel.window_menu_button.isVisible()
+        assert not win.nav_panel.window_list.isVisible()
+    assert app_config.read_config()['navigator_folded']
+    assert not host._file_sidebar_open()
+    assert other.explorer_panel_visible
 
 
 @pytest.mark.parametrize('enabled', [False, True])
