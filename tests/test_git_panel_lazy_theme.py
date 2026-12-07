@@ -55,12 +55,21 @@ class TestGitPanelLazyTheme(unittest.TestCase):
         self.addCleanup(header.deleteLater)
         label = header.title_label
         label.setText("Source Control")
-        header.resize(365, 56)
+        from PyQt6.QtTest import QTest
+        label.setStyleSheet("font-size:11px; font-weight:bold")
+        header.resize(800, 56)
         header.show()
+        QTest.qWait(10)
+        # Use the platform's natural small-font width, then hold it fixed.
+        header.resize(header.sizeHint().width() + 4, header.height())
         for size, visible in ((32, False), (11, True), (32, False), (11, True)):
             label.setStyleSheet(f"font-size:{size}px; font-weight:bold")
-            self.app.processEvents()
-            self.assertEqual(label.isVisible(), visible)
+            for _ in range(100):
+                QTest.qWait(10)
+                if label.isVisible() == visible:
+                    break
+            self.assertEqual(label.isVisible(), visible,
+                             (size, label.font().pixelSize(), label.sizeHint(), header.size()))
             if visible:
                 self.assertGreaterEqual(label.width(), label.sizeHint().width())
 

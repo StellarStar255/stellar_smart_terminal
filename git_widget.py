@@ -2452,8 +2452,8 @@ class GitHeaderWidget(QFrame):
         self.title_label.setVisible(self.width() >= required)
 
     def eventFilter(self, watched, event):
-        if watched is self.title_label and event.type() == QEvent.Type.FontChange:
-            # Hidden labels do not notify the layout when their font shrinks.
+        if watched is self.title_label and event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            # Hidden labels may finish applying a stylesheet after the font event.
             QCoreApplication.postEvent(self, QEvent(QEvent.Type.LayoutRequest))
         return super().eventFilter(watched, event)
 
