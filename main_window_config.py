@@ -476,7 +476,6 @@ class ConfigMixin:
                 'llm_configs': llm_configs_to_save,  # 保存 LLM 配置（带多窗口防覆盖）
                 'default_llm_config': default_llm_to_save,  # 保存默认 LLM 配置索引
                 'global_zoom_delta': self._global_zoom_delta,  # 保存全局缩放偏移
-                'gui_font_size': self._gui_font_size,  # 保存 GUI 字体大小
                 'window_opacity': self._window_opacity,  # 保存窗口透明度
                 'explorer_split_horizontal': existing_config.get('explorer_split_horizontal', self._explorer_split_horizontal),
                 'remote_split_horizontal': (existing_config.get('remote_split_horizontal', self._remote_split_horizontal)

@@ -248,14 +248,14 @@ def test_reopened_dropdown_keeps_background_restyling_paused(windows, monkeypatc
     assert background.gui_font_spin.currentData() == src._gui_font_size
 
 
-def test_floating_mode_does_not_resize_other_window(windows):
+def test_floating_mode_syncs_other_window(windows):
     app, (a, b) = windows
-    original = b.styleSheet()
     with patch.object(MainWindow, '_navigator_dock_mode', 'float'):
         select(a, 16)
         app.processEvents()
-        assert b.styleSheet() == original
-        assert b._gui_font_size == 0
+        assert b.gui_font_spin.currentData() == b._gui_font_size == 16
+        wait_for_appearance(b)
+        assert b.styleSheet() == a.styleSheet()
 
 
 def test_window_content_shortcuts_keep_editor_and_terminal_in_sync(windows, tmp_path):
@@ -421,21 +421,15 @@ def test_git_refresh_keeps_row_action_fonts(windows, tmp_path):
                 assert action.font().pixelSize() == expected
 
 
-@pytest.mark.parametrize('wait_for_save', [False, True])
-def test_embedded_new_window_uses_latest_font(windows, wait_for_save):
-    from PyQt6.QtTest import QTest
+@pytest.mark.parametrize('dock_mode', ['embed', 'float'])
+def test_new_window_uses_latest_font(windows, dock_mode):
     import app_config
 
     app, (source, _) = windows
-    with patch.object(MainWindow, '_navigator_dock_mode', 'embed'):
-        app_config.update_config({'gui_font_size': 11, 'navigator_dock_mode': 'embed'})
+    with patch.object(MainWindow, '_navigator_dock_mode', dock_mode):
+        app_config.update_config({'gui_font_size': 11, 'navigator_dock_mode': dock_mode})
         select(source, 20)
-        if wait_for_save:
-            for _ in range(100):
-                if not source._config_save_timer.isActive():
-                    break
-                QTest.qWait(10)
-            assert app_config.read_config()['gui_font_size'] == 20
+        assert app_config.read_config()['gui_font_size'] == 20
         fresh = source._open_new_window()
         try:
             assert fresh.gui_font_spin.currentData() == 20
@@ -485,14 +479,14 @@ def test_git_header_fits_spanish_title_and_actions(windows):
 
 
 @pytest.mark.parametrize('from_navigator', [False, True])
-def test_reembedding_uses_active_windows_font(windows, from_navigator):
+def test_reembedding_preserves_shared_font(windows, from_navigator):
     app, (first, second) = windows
     MainWindow._set_embed_enabled_all(True)
     MainWindow._set_navigator_dock_mode('float')
     try:
         select(first, 11)
         select(second, 18)
-        assert first.gui_font_spin.currentData() == 11
+        assert first.gui_font_spin.currentData() == 18
         second.raise_()
         second.activateWindow()
         app.processEvents()
@@ -510,27 +504,18 @@ def test_reembedding_uses_active_windows_font(windows, from_navigator):
         MainWindow._set_navigator_dock_mode('embed')
 
 
-def test_workspace_restores_independent_floating_fonts(windows):
+@pytest.mark.parametrize('dock_mode', ['float', 'embed'])
+def test_workspace_ignores_legacy_per_window_fonts(windows, dock_mode):
     _, (first, second) = windows
-    with patch.object(MainWindow, '_navigator_dock_mode', 'float'):
-        select(first, 32)
-        select(second, 0)
-        snapshots = {entry['window_id']: entry for entry in MainWindow._collect_windows_snapshot()}
-        for w, expected in ((first, 32), (second, 0)):
-            select(w, 11)
-            w._apply_restored_window_state(snapshots[w._workspace_id])
-            assert w.gui_font_spin.currentData() == expected
-            assert w._ensure_git_panel().graph_widget._canvas._font.pixelSize() == (expected or 12)
-        for entry in ({}, {'gui_font_size': '11'}, {'gui_font_size': 60}, {'gui_font_size': False}):
-            first._apply_restored_window_state(entry)
-            assert first.gui_font_spin.currentData() == 32
-    with patch.object(MainWindow, '_navigator_dock_mode', 'embed'):
-        select(first, 11)
-        second._apply_restored_window_state(snapshots[second._workspace_id])
-        assert second.gui_font_spin.currentData() == 11
+    with patch.object(MainWindow, '_navigator_dock_mode', dock_mode):
+        select(first, 15)
+        for window, old_size in ((first, 13), (second, 0)):
+            window._apply_restored_window_state({'gui_font_size': old_size})
+            assert window.gui_font_spin.currentData() == 15
+        assert all('gui_font_size' not in entry for entry in MainWindow._collect_windows_snapshot())
 
 
-def test_floating_navigator_font_follows_viewed_window(windows):
+def test_floating_navigator_font_stays_consistent_when_switching_windows(windows):
     from PyQt6.QtTest import QTest
 
     app, (first, second) = windows
@@ -540,7 +525,7 @@ def test_floating_navigator_font_follows_viewed_window(windows):
         nav = MainWindow._global_window_navigator
         select(first, 11)
         select(second, 20)
-        for win, size in ((first, 11), (second, 20), (first, 11)):
+        for win, size in ((first, 20), (second, 20), (first, 20)):
             win.raise_()
             win.activateWindow()
             assert QTest.qWaitForWindowActive(win)
@@ -550,7 +535,8 @@ def test_floating_navigator_font_follows_viewed_window(windows):
             assert nav.window_list.font().pixelSize() == expected
             assert win._ensure_git_panel().graph_widget._canvas._font.pixelSize() == size
         select(second, 32)
-        assert nav.window_list.font().pixelSize() == expected
+        wait_for_appearance(first)
+        assert nav.window_list.font().pixelSize() == round((max(nav._font_size, 14) + 2) * 32 / 12)
         first.window_nav_checkbox.click()
         assert not nav.isVisible()
         second.raise_()

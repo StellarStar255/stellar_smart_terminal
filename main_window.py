@@ -437,15 +437,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         proxy_settings.events().replaced.connect(self._on_proxy_replaced)
         self._load_config()
         self._apply_qt_language()
-        if MainWindow._navigator_dock_mode == 'embed':
-            # 字号修改延迟落盘，新窗口应沿用已同步到现有窗口的值。
-            for other in QApplication.topLevelWidgets():
-                if isinstance(other, MainWindow) and other is not self:
-                    timer = getattr(other, '_config_save_timer', None)
-                    if not other._closing_in_progress and timer and timer.isActive():
-                        self._gui_font_size = other._gui_font_size
-                        break
-
         self._setup_ui()
         self._setup_toolbar()
         if self._toolbar_window_switcher and self.nav_embed_enabled:
@@ -2212,21 +2203,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return
         if self._gui_font_size == int(value):
             return
+
+        def save(config):
+            config.setdefault('file_browser_font_size', self._file_browser_font_size)
+            config['gui_font_size'] = int(value)
+
+        if not app_config.update_config_with(save, description='GUI font size'):
+            self._select_combo_value(self.gui_font_spin, self._gui_font_size)
+            self.statusbar.showMessage(t('status.config_save_failed'), 5000)
+            return
         self._gui_font_size = int(value)
         self._apply_gui_font_to_all_windows()
-        self._save_config_debounced()
 
     def _apply_gui_font_to_all_windows(self):
-        """将当前 GUI 字号应用到所有 MainWindow 窗口。
-
-        仅在导航栏「内嵌」模式下跨窗口联动：此时各窗口共用同一套侧栏布局，
-        字号也随之全局同步，并静默对齐其他窗口的下拉框，避免信号回环。
-        浮动模式下字号是 per-window 设置，只应用到当前窗口。
-        每个窗口各自调用 _apply_gui_font()——该方法用 self.findChildren 只能
-        缩放本窗口的控件，所以必须逐窗口分别应用，不能只在当前窗口跑一次。
-        """
+        """Update every selector immediately and coalesce background repaints."""
         app = QApplication.instance()
-        if app and MainWindow._navigator_dock_mode == 'embed':
+        if app:
             for window in app.topLevelWidgets():
                 if isinstance(window, MainWindow) and window is not self and window._gui_font_size != self._gui_font_size:
                     window._gui_font_size = self._gui_font_size
@@ -2448,7 +2440,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """只更新界面字号，避免重设编辑器主题、Markdown 预览及终端字体。
 
         通用字号并入窗口样式一次提交，避免 QApplication.setStyleSheet
-        对所有窗口和弹层重新 polish。内嵌模式的跨窗口同步由调用方负责。
+        对所有窗口和弹层重新 polish。跨窗口同步由调用方负责。
         """
         updates_enabled = self.updatesEnabled()
         if updates_enabled:
@@ -4960,7 +4952,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             entries.append({
                 'window_id': w._workspace_id,
                 'window_proxy': w._window_proxy,
-                'gui_font_size': w._gui_font_size,
                 'output_marker_enabled': w.window_output_marker_enabled,
                 'show_recent_local_commands': w._show_recent_local_commands,
                 'quick_command_search': dict(w._quick_command_search),
@@ -5149,13 +5140,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         search = entry.get('quick_command_search')
         self._quick_command_search = {key: True for key in ('global', 'local')
                                       if isinstance(search, dict) and search.get(key) is True}
-        # 浮动模式各窗口字号独立；内嵌模式继续使用当前共享字号。
-        size = entry.get('gui_font_size')
-        if (MainWindow._navigator_dock_mode == 'float' and type(size) is int
-                and self.gui_font_spin.findData(size) >= 0 and size != self._gui_font_size):
-            self._gui_font_size = size
-            self._select_combo_value(self.gui_font_spin, size)
-            self._apply_gui_font()
         if isinstance(entry.get('window_proxy'), str):
             self._set_window_proxy(proxy_settings.saved_url(entry['window_proxy']))
         window_id = entry.get('window_id')
@@ -6275,14 +6259,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if mode == 'embed':
             g = MainWindow._global_window_navigator
             floating_on = (g is not None and not sip.isdeleted(g) and g.navigator_visible())
-            # 浮动模式允许不同字号；恢复内嵌时沿用活动终端（或导航中高亮的窗口）。
-            if len({w._gui_font_size for w in wins}) > 1:
-                active = app.activeWindow()
-                viewed_id = g.window_list.viewed_window_id if floating_on else None
-                source = min(wins, key=lambda w: (w is not active, id(w) != viewed_id,
-                                                  w.get_created_time()))
-                source._apply_gui_font_to_all_windows()
-                source._save_config_debounced()
             # 关闭浮动面板
             if g is not None:
                 MainWindow._global_window_navigator = None
