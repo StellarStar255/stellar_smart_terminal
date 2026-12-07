@@ -103,6 +103,24 @@ class TestSetLanguage(I18nBase):
 
 
 class TestTranslationTableShape(I18nBase):
+    def test_translations_preserve_commands_and_technical_literals(self):
+        required = {
+            "settings.shell_menu_linux_guide": ("sudo apt install python3-nautilus", "nautilus -q"),
+            "preset.commands_placeholder": ("claude --model fable",),
+            "git.delete_branch_force_msg": ("git branch -D",),
+            "git.menu_mark_resolved": ("git add",),
+            "git.create_branch_prompt": ("HEAD",),
+            "explorer.filter_hint": ("*.tmp",),
+            "settings.md_default_preview_tooltip": (".md",),
+            "remote.add_host_hint": ("10.0.0.5:22",),
+            "alert.menu_toggle": ("Traceback", "FAILED"),
+        }
+        for key, literals in required.items():
+            for language in i18n.SUPPORTED_LANGUAGES:
+                with self.subTest(key=key, language=language):
+                    for literal in literals:
+                        self.assertIn(literal, i18n.TRANSLATIONS[key][language])
+
     def test_all_supported_languages_have_text_and_matching_placeholders(self):
         def fields(text):
             return sorted((field, spec, conversion)
