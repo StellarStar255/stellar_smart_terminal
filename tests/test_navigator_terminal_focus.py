@@ -754,10 +754,9 @@ def test_switcher_can_expand_window_list_without_shortcut(windows, from_hover, s
     nav.fold_button.setChecked(True)
     app.processEvents()
     assert nav.in_title_slot
-    if QApplication.platformName() == 'cocoa':
-        place_cursor(host.terminal.mapToGlobal(host.terminal.rect().center()))
-        activate_navigator_host(host)
-        QTest.qWait(100)
+    place_cursor(host.terminal.mapToGlobal(host.terminal.rect().center()))
+    activate_navigator_host(host)
+    QTest.qWait(100)
     host.shortcut_actions['toggle_navigator'].setShortcut(QKeySequence())
     if from_hover:
         place_cursor(nav.window_menu_button.mapToGlobal(nav.window_menu_button.rect().center()))
