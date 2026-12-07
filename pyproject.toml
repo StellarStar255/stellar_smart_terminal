@@ -29,6 +29,7 @@ classifiers = [
 ]
 dependencies = [
     "PyQt6>=6.5.0",
+    "PyQt6-sip>=13.13.1",
     "pyte>=0.8.0",
     "paramiko>=3.0.0",
     "requests>=2.28.0",
