@@ -2826,6 +2826,7 @@ class GitPanel(QWidget):
         self._status_stale = False      # 隐藏期间跳过了刷新 → 重新可见时补一次
         self._last_error_message = None  # 上次弹过的错误文案，去重连珠弹窗（如目录被删后每次轮询都报同一错）
 
+        self._detail_request = None
         self._shutting_down = False
         self._background = False
         self._setup_ui()
@@ -3076,6 +3077,7 @@ class GitPanel(QWidget):
     def set_background(self, background):
         self._background = background
         if background:
+            self.cancel_detail_request()
             self._finish_message_generation(self._message_generation)
 
     def set_repository(self, path: str, *, exact=False, has_choices=False):
@@ -3083,6 +3085,7 @@ class GitPanel(QWidget):
         prev_repo = self._git_manager._repo_path
         is_repo = self._git_manager.set_repository(path, exact=exact)
         if self._git_manager._repo_path != prev_repo:
+            self.cancel_detail_request()
             self._head_ref = ('unknown', '')   # 换仓库：旧 HEAD 缓存作废，等刷新
             self._finish_message_generation(self._message_generation)
 
@@ -3115,6 +3118,19 @@ class GitPanel(QWidget):
             self.graph_widget.hide()
             self.commit_widget.hide()
 
+    def cancel_detail_request(self):
+        self._detail_request = None
+
+    def _load_detail(self, work, kind, display):
+        request = self._detail_request = object()
+
+        def finished(value, _kind):
+            if self._detail_request is request:
+                self._detail_request = None
+                display(value or "")
+
+        self._run_git_async(work, kind, finished)
+
     def _on_commit_clicked(self, commit_hash: str):
         """点击 graph 上的提交 → 在右侧大空间展示该提交详情（git show）。
 
@@ -3122,9 +3138,9 @@ class GitPanel(QWidget):
         GitManager 截到 MAX_DIFF_CHARS。
         """
         arguments = {"short": commit_hash[:7]}
-        self._run_git_async(
+        self._load_detail(
             lambda: self._git_manager.get_commit_show(commit_hash), 'show',
-            lambda text, _k: self.output_requested.emit(t("git.commit_show_title", **arguments), text or '',
+            lambda text: self.output_requested.emit(t("git.commit_show_title", **arguments), text,
                                                        ("git.commit_show_title", arguments)))
 
     def _on_revert_commit(self, commit_hash: str):
@@ -3718,6 +3734,7 @@ class GitPanel(QWidget):
         阻塞在 C 库里的 Python 线程不可靠，会导致整个程序无法退出。
         """
         self._shutting_down = True
+        self.cancel_detail_request()
         self._finish_message_generation(self._message_generation)
         try:
             self._git_manager._stop_watching()
@@ -3765,6 +3782,7 @@ class GitPanel(QWidget):
             self._refresh_all_async()
             return
         self._checkout_running = True
+        self.cancel_detail_request()
         self._finish_message_generation(self._message_generation)
         worker = _GitOpWorker(
             lambda: self._git_manager.checkout_ref(kind, name), 'checkout', self)
@@ -3831,6 +3849,8 @@ class GitPanel(QWidget):
         if self._commit_running:
             return
         self._commit_running = True
+        self._submitted_message = message
+        self._submitted_revision = self.commit_widget.message_input.document().revision()
         self._finish_message_generation(self._message_generation)
         self.commit_widget.set_busy('commit', True)
         worker = _GitOpWorker(
@@ -3843,7 +3863,10 @@ class GitPanel(QWidget):
         self._commit_running = False
         self.commit_widget.set_busy('commit', False)
         if ok:
-            self.commit_widget.clear_message()
+            editor = self.commit_widget.message_input
+            if (editor.document().revision() == self._submitted_revision
+                    and editor.toPlainText().strip() == self._submitted_message):
+                self.commit_widget.clear_message()
             self._refresh_all_async()
 
     def _on_push(self):
@@ -4055,9 +4078,9 @@ class GitPanel(QWidget):
 
         get_diff 在后台线程跑（撞 index.lock 时不冻 GUI；输出已截到上限）。
         """
-        self._run_git_async(
+        self._load_detail(
             lambda: self._git_manager.get_diff(path, staged), 'diff',
-            lambda content, _k: self.diff_requested.emit(
+            lambda content: self.diff_requested.emit(
                 t("git.staged_file_title", path=path) if staged else path, content or '', path, staged))
 
     def _on_op_output(self, kind: str, output: str):

@@ -214,6 +214,22 @@ class TestPanelAsync(_AppBase):
         self.assertIsNot(seen['thread'], self.main_thread, "get_diff 仍在 GUI 线程同步执行")
         self.assertEqual(got, [('a.txt', 'DIFF-BODY', 'a.txt', False)])
 
+    def test_out_of_order_details_only_show_latest_selection(self):
+        opened = []
+        self.panel.diff_requested.connect(lambda title, *_: opened.append(title))
+        self.panel.output_requested.connect(lambda *_: opened.append("commit"))
+        with mock.patch.object(self.panel, "_run_git_async") as run:
+            self.panel._show_diff("older.txt", False)
+            older = run.call_args.args[2]
+            self.panel._on_commit_clicked("abcdef1234")
+            commit = run.call_args.args[2]
+            self.panel._show_diff("newer.txt", False)
+            newer = run.call_args.args[2]
+        newer("latest diff", "diff")
+        commit("earlier commit", "show")
+        older("earlier diff", "diff")
+        self.assertEqual(opened, ["newer.txt"])
+
     def test_commit_show_runs_off_gui_thread(self):
         seen = {}
 

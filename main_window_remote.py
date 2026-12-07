@@ -797,7 +797,8 @@ class RemotePanelMixin:
             idx = cur_idx
             _page = self.tab_widget.widget(idx)
             if not getattr(_page, '_custom_tab_name', None):
-                self.tab_widget.setTabText(idx, tab_name)
+                prefix = getattr(_page, "_api_title_prefix", "") or ""
+                self.tab_widget.setTabText(idx, prefix + tab_name)
         else:
             idx = self._add_new_tab(tab_name=tab_name)
         page = self.tab_widget.widget(idx)

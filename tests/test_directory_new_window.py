@@ -523,6 +523,46 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(w.tab_widget.tabText(0), "Example draft")
         self.assertEqual(w.tab_widget.tabText(1), t("terminal.default_name", n=1))
 
+    def test_renaming_decorated_tab_and_moving_to_another_window(self):
+        from i18n import get_language, set_language, t
+        self.addCleanup(set_language, get_language())
+        w = self.win
+        other = self.MW()
+        w.detached_windows.append(other)
+        index = w._add_new_tab()
+        w._on_tab_session_ended(w.tab_terminals[index][0])
+        name = "[API:1234] Example"
+        w._apply_tab_name(index, name)
+        w._on_openai_server_started(index, 8765)
+        w._begin_inline_tab_rename(index)
+        editor = w._tab_rename_editor
+        self.assertEqual(editor.text(), name)
+        name += " draft"
+        editor.setText(name)
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        w.lang_combo.setCurrentIndex(w.lang_combo.findData("ja"))
+        suffix = " " + t("status.tab_stopped")
+        self.assertEqual(w.tab_widget.tabText(index), "[API:8765] " + name + suffix)
+        w._on_openai_server_stopped(index)
+        self.assertEqual(w.tab_widget.tabText(index), name + suffix)
+        self.assertEqual(w.windowTitle(), name + " - Smart Terminal")
+        w._on_openai_server_started(index, 8765)
+        moved = other._adopt_tab_from(w, index)
+        self.assertEqual(other.tab_widget.tabText(moved), name + suffix)
+        other.lang_combo.setCurrentIndex(other.lang_combo.findData("fr"))
+        self.assertEqual(other.tab_widget.tabText(moved), name + " " + t("status.tab_stopped"))
+
+    def test_dialog_renames_original_tab_after_reorder(self):
+        w = self.win
+        original = w.tab_widget.currentWidget()
+        w._add_new_tab()
+        def reorder(*_):
+            w.tab_widget.tabBar().moveTab(0, 1)
+            return "Example work", True
+        with patch.object(w, "_prompt_label_name", side_effect=reorder):
+            w._rename_tab(0)
+        self.assertEqual(w.tab_widget.tabText(w.tab_widget.indexOf(original)), "Example work")
+
     def test_open_git_views_follow_language_while_hidden(self):
         from i18n import get_language, set_language, t
         self.addCleanup(set_language, get_language())

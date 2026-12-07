@@ -118,6 +118,17 @@ class TestGitAsyncOps(unittest.TestCase):
         from i18n import t
         self.assertEqual(self.panel.commit_widget.commit_btn.text(), t("git.commit_action"))
 
+    def test_commit_preserves_draft_typed_while_worker_runs(self):
+        Path(self.repo, "draft.txt").write_text("example", encoding="utf-8")
+        _git(self.repo, "add", "draft.txt")
+        editor = self.panel.commit_widget.message_input
+        editor.setPlainText("First change")
+        self.panel.commit_widget._on_commit()
+        editor.setPlainText("Next change")
+        self._wait_workers()
+        self.assertEqual(_git(self.repo, "log", "-1", "--format=%s"), "First change")
+        self.assertEqual(editor.toPlainText(), "Next change")
+
     def test_generate_rejects_reasoning_only_then_fills_commit_message(self):
         Path(self.repo, 'a.txt').write_text('ready\n', encoding='utf-8')
         _git(self.repo, 'add', 'a.txt')

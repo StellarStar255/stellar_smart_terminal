@@ -6,7 +6,6 @@ orientation/drag)。纯方法搬迁，行为不变；detach 构造新窗口/进�
 属性经 host_class(self) 落到 MainWindow。
 """
 import os
-import re
 import time
 from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QRect, QRectF, QTimer, Qt
@@ -255,7 +254,7 @@ class TabSplitMixin:
                 "[Tabs] tab_splitters[%s] 与真实页面不一致，已按真实页面修正", idx)
             self.tab_splitters[idx] = old_page
         outer = self._styled_splitter(orientation)
-        for attr in ("_translated_title", "_custom_tab_name", "_stopped_suffix"):
+        for attr in ("_translated_title", "_custom_tab_name", "_stopped_suffix", "_api_title_prefix"):
             setattr(outer, attr, getattr(old_page, attr, None))
         title = self.tab_widget.tabText(idx)
         was_current = self.tab_widget.currentIndex() == idx
@@ -915,9 +914,6 @@ class TabSplitMixin:
         if self.tab_widget.count() <= 1 and empty_source_cwd is None:
             return
 
-        # 获取标签页标题
-        title = self.tab_widget.tabText(index)
-
         sidebar_width = self._sidebar_width_snapshot()
         taken = self._take_tab_out(index)
         if taken is None:
@@ -932,13 +928,13 @@ class TabSplitMixin:
             'splitter': splitter,
             'terminals': terminals,
             'session': session,
-            'tab_name': title,
+            'tab_name': taken['title'],
             'cwd': tab_cwd  # 传递工作目录
         }
 
         # 生成唯一的窗口标题
         host_class(self)._window_counter += 1
-        window_title = f"{title} - Smart Terminal #{host_class(self)._window_counter}"
+        window_title = f"{taken['title']} - Smart Terminal #{host_class(self)._window_counter}"
 
         new_window = host_class(self)(initial_tab_data=initial_tab_data, window_title=window_title,
                                       sidebar_width_snapshot=sidebar_width)
@@ -1021,6 +1017,8 @@ class TabSplitMixin:
         if not splitter or not terminals:
             return None
 
+        title = self.tab_widget.tabText(index).removeprefix(getattr(splitter, "_api_title_prefix", "") or "")
+        splitter._api_title_prefix = ""
         # 停止 OpenAI API 服务器（如果有）
         if self.openai_server_manager.is_running(index):
             self.openai_server_manager.stop_server(index)
@@ -1053,7 +1051,7 @@ class TabSplitMixin:
         if not tab_cwd:
             tab_cwd = terminals[0].get_cwd() or self._window_cwd
 
-        return {'splitter': splitter, 'terminals': terminals,
+        return {'title': title, 'splitter': splitter, 'terminals': terminals,
                 'session': session, 'cwd': tab_cwd}
 
     # ---------- 跨窗口移动标签页：拖到另一个窗口的标签栏上松手即并入 ----------
@@ -1169,7 +1167,6 @@ class TabSplitMixin:
         """
         if src is None or src is self:
             return -1
-        title = src.tab_widget.tabText(src_index)
         taken = src._take_tab_out(src_index)
         if taken is None:
             return -1
@@ -1177,7 +1174,7 @@ class TabSplitMixin:
             external_splitter=taken['splitter'],
             external_terminals=taken['terminals'],
             external_session=taken['session'],
-            tab_name=title,
+            tab_name=taken['title'],
             tab_cwd=taken['cwd'],
         )
         if insert_index is not None and 0 <= insert_index < idx:
@@ -2123,8 +2120,7 @@ class TabSplitMixin:
             translated = getattr(page, "_translated_title", None)
             if translated and not getattr(page, "_custom_tab_name", None):
                 key, arguments, previous = translated
-                prefix = re.match(r"^\[API:\d+\] ", title)
-                prefix = prefix.group() if prefix else ""
+                prefix = getattr(page, "_api_title_prefix", "") or ""
                 if title == prefix + previous:
                     updated = t(key, **arguments)
                     title = prefix + updated
@@ -2576,25 +2572,28 @@ class TabSplitMixin:
         except RuntimeError:
             pass
 
+    def _editable_tab_title(self, index):
+        page = self.tab_widget.widget(index)
+        prefix = getattr(page, "_api_title_prefix", "") or ""
+        suffix = getattr(page, "_stopped_suffix", "") or ""
+        return self.tab_widget.tabText(index).removeprefix(prefix).removesuffix(suffix)
+
     def _apply_tab_name(self, index, name):
         """统一应用标签名：非空则「锁定」为自定义名，留空则解除锁定恢复默认编号。"""
         if index < 0 or index >= self.tab_widget.count():
             return
         name = (name or "").strip()
         page = self.tab_widget.widget(index)
-        page._stopped_suffix = None
+        page._custom_tab_name = name or None
         if name:
-            if page is not None:
-                page._custom_tab_name = name  # 锁定标记：存在该属性即视为用户自定义
-            self.tab_widget.setTabText(index, name)
+            title = name
             self._remember_label_name(name)
         else:
-            # 清除自定义名 → 解除锁定，恢复默认编号命名
-            if page is not None:
-                page._custom_tab_name = None
             title = t("terminal.default_name", n=index + 1)
             page._translated_title = ("terminal.default_name", {"n": index + 1}, title)
-            self.tab_widget.setTabText(index, title)
+        prefix = getattr(page, "_api_title_prefix", "") or ""
+        suffix = getattr(page, "_stopped_suffix", "") or ""
+        self.tab_widget.setTabText(index, prefix + title + suffix)
         if index == self.tab_widget.currentIndex():
             self._update_window_title_from_tab(index)
         self._save_config()
@@ -2623,11 +2622,11 @@ class TabSplitMixin:
         if index < 0 or index >= self.tab_widget.count():
             return
         page = self.tab_widget.widget(index)
-        current = getattr(page, '_custom_tab_name', None) or self.tab_widget.tabText(index)
+        current = self._editable_tab_title(index)
         name, ok = self._prompt_label_name(t("tab.rename_title"), t("tab.rename_prompt"), current)
-        if not ok or name == current:
+        if not ok or name == current or sip.isdeleted(page):
             return
-        self._apply_tab_name(index, name)
+        self._apply_tab_name(self.tab_widget.indexOf(page), name)
 
     def _begin_inline_tab_rename(self, index):
         """双击标签 → 在标签上就地弹出输入框直接编辑。"""
@@ -2637,7 +2636,7 @@ class TabSplitMixin:
         self._discard_inline_tab_rename()
         tab_bar = self.tab_widget.tabBar()
         page = self.tab_widget.widget(index)
-        current = getattr(page, '_custom_tab_name', None) or tab_bar.tabText(index)
+        current = self._editable_tab_title(index)
 
         editor = InlineRenameEdit(tab_bar)
         editor.setText(current)

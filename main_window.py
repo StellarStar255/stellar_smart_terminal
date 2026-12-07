@@ -3342,7 +3342,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if not getattr(_page, '_custom_tab_name', None):
             _page._translated_title = None
             _page._stopped_suffix = None
-            self.tab_widget.setTabText(tab_idx, tab_title)
+            prefix = getattr(_page, "_api_title_prefix", "") or ""
+            self.tab_widget.setTabText(tab_idx, prefix + tab_title)
         elif getattr(_page, "_stopped_suffix", None):
             title = self.tab_widget.tabText(tab_idx).removesuffix(_page._stopped_suffix)
             self.tab_widget.setTabText(tab_idx, title)
@@ -7077,21 +7078,23 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         status = t("status.enabled") if checked else t("status.disabled")
         self.statusbar.showMessage(t("status.session_clear", status=status), 3000)
 
+    def _set_tab_api_prefix(self, index, prefix):
+        page = self.tab_widget.widget(index)
+        if page is None:
+            return
+        previous = getattr(page, "_api_title_prefix", "") or ""
+        title = self.tab_widget.tabText(index).removeprefix(previous)
+        page._api_title_prefix = prefix
+        self.tab_widget.setTabText(index, prefix + title)
+        if index == self.tab_widget.currentIndex():
+            self._update_window_title_from_tab(index)
+
     def _on_openai_server_started(self, tab_index: int, port: int):
-        """服务器启动回调"""
-        # 更新标签页标题，添加服务器标记
-        current_title = self.tab_widget.tabText(tab_index)
-        if "[API:" not in current_title:
-            self.tab_widget.setTabText(tab_index, f"[API:{port}] {current_title}")
+        self._set_tab_api_prefix(tab_index, f"[API:{port}] ")
         self.statusbar.showMessage(t("status.openai_server_running", port=port), 5000)
 
     def _on_openai_server_stopped(self, tab_index: int):
-        """服务器停止回调"""
-        # 移除标签页标题中的服务器标记
-        if tab_index < self.tab_widget.count():
-            current_title = self.tab_widget.tabText(tab_index)
-            new_title = re.sub(r'\[API:\d+\]\s*', '', current_title)
-            self.tab_widget.setTabText(tab_index, new_title)
+        self._set_tab_api_prefix(tab_index, "")
         self.statusbar.showMessage(t("status.openai_server_stopped"), 3000)
 
     def _on_openai_server_error(self, tab_index: int, error: str):

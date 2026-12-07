@@ -229,6 +229,8 @@ class GitPanelMixin:
 
     def _hide_git_diff(self):
         """关闭 diff / 输出视图，回到终端。"""
+        if getattr(self, "git_panel", None) is not None:
+            self.git_panel.cancel_detail_request()
         self._main_content_stack.setCurrentWidget(self.tab_widget)
 
     def _toggle_git_panel(self, *, selected=None, sync_visibility=True):
