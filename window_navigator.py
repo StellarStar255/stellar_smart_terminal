@@ -1262,6 +1262,10 @@ class _NavigatorEdgeTab(QWidget):
         self.hover_timer = QTimer(self)
         self.hover_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.hover_timer.timeout.connect(self.check_edge_hover)
+        self._click_monitor = None
+        self._background_settle = QTimer(self)
+        self._background_settle.setSingleShot(True)
+        self._background_settle.timeout.connect(self._recheck_background_order)
         self._background_timer = QTimer(self)
         self._background_timer.setInterval(750)
         self._background_timer.timeout.connect(self.sync_background_visibility)
@@ -1275,6 +1279,7 @@ class _NavigatorEdgeTab(QWidget):
                 from AppKit import NSEvent
                 self._native_mouse_buttons = NSEvent.pressedMouseButtons
                 app.aboutToQuit.connect(self.stop_title_press_monitor)
+                app.aboutToQuit.connect(self._stop_background_checks)
             except ImportError:
                 pass
 
@@ -1597,7 +1602,7 @@ class _NavigatorEdgeTab(QWidget):
 
     def dismiss(self):
         self._reveal_on_activate = False
-        self._background_timer.stop()
+        self._stop_background_checks()
         self.revealed_anchor = None
         self._stow_pointer = None
         self.hover_timer.stop()
@@ -1666,6 +1671,34 @@ class _NavigatorEdgeTab(QWidget):
                 return screen != self.docked_screen and not frame.intersects(QRectF(self.geometry()))
         return False
 
+    def _queue_background_order_check(self, event=None):
+        if self._background_timer.isActive():
+            self._background_settle.start(0)
+
+    def _recheck_background_order(self):
+        interval = self._background_settle.interval()
+        self.sync_background_visibility()
+        # AppKit can deliver a press or deactivate before WindowServer finishes
+        # reordering. Recheck briefly, then return to the idle fallback.
+        if self._background_timer.isActive() and interval < 280:
+            self._background_settle.start(max(35, interval * 2))
+
+    def _start_background_checks(self):
+        self._background_timer.start()
+        self._queue_background_order_check()
+        if self._native_mouse_buttons is not None:
+            from AppKit import NSEvent, NSEventMaskLeftMouseDown, NSEventMaskRightMouseDown
+            self._click_monitor = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
+                NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown, self._queue_background_order_check)
+
+    def _stop_background_checks(self):
+        self._background_timer.stop()
+        self._background_settle.stop()
+        if self._click_monitor is not None:
+            from AppKit import NSEvent
+            NSEvent.removeMonitor_(self._click_monitor)
+            self._click_monitor = None
+
     def sync_background_visibility(self, state=None):
         if state is None:
             state = QApplication.applicationState()
@@ -1673,11 +1706,11 @@ class _NavigatorEdgeTab(QWidget):
         if (QApplication.platformName() != 'cocoa' or state != Qt.ApplicationState.ApplicationInactive
                 or len(QApplication.screens()) < 2
                 or (surface is self.panel and not self.panel._show_on_activate)):
-            self._background_timer.stop()
+            self._stop_background_checks()
             visible = False
         else:
             if not self._background_timer.isActive():
-                self._background_timer.start()
+                self._start_background_checks()
             try:
                 visible = self._can_show_in_background()
             except (ImportError, AttributeError, RuntimeError):
@@ -2384,12 +2417,12 @@ class WindowNavigatorPanel(QWidget):
             tab.hover_timer.stop()
             tab.sync_background_visibility(state)
         elif self._show_on_activate:
-            tab._background_timer.stop()
+            tab._stop_background_checks()
             self._show_on_activate = False
             QWidget.setVisible(self, True)
             tab.arm()
         elif tab.docked_screen is not None:
-            tab._background_timer.stop()
+            tab._stop_background_checks()
             if tab._reveal_on_activate:
                 tab._reveal_on_activate = False
                 QTimer.singleShot(0, tab.reveal)

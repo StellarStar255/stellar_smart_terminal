@@ -622,13 +622,18 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
     def test_floating_panel_tracks_terminal_visibility_while_inactive(self):
         from unittest.mock import patch
         from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
         from window_navigator import WindowNavigatorPanel
 
         panel = WindowNavigatorPanel()
         self.addCleanup(panel.deleteLater)
+        panel.move(panel.screen().availableGeometry().center())
         panel.show_floating()
+        QTest.qWait(50)
         tab = panel._edge_tab
         geometry = panel.frameGeometry()
+        # This test drives inactive state explicitly while the native test app is active.
+        self.app.applicationStateChanged.disconnect(panel._sync_floating_visibility)
         with patch('window_navigator.QApplication.platformName', return_value='cocoa'), patch(
                 'window_navigator.QApplication.applicationState',
                 return_value=Qt.ApplicationState.ApplicationInactive), patch(
@@ -638,6 +643,18 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             panel._sync_floating_visibility(Qt.ApplicationState.ApplicationInactive)
             self.assertTrue(panel.isVisible())
             self.assertTrue(tab._background_timer.isActive())
+            # Simulate a click while the terminal is already inactive. The
+            # first window list is stale, the next contains the raised window.
+            tab._background_settle.stop()
+            tab._background_timer.setInterval(60000)
+            elsewhere.reset_mock()
+            elsewhere.side_effect = lambda: elsewhere.call_count == 1
+            tab._queue_background_order_check()
+            self.app.processEvents()
+            self.assertTrue(panel.isVisible())
+            QTest.qWait(60)
+            self.assertFalse(panel.isVisible())
+            elsewhere.side_effect = None
             for visible in (False, True, False, True):
                 elsewhere.return_value = visible
                 tab.sync_background_visibility()
@@ -648,6 +665,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             tab.sync_background_visibility()
             self.assertFalse(panel.isVisible())
             self.assertFalse(tab._background_timer.isActive())
+            self.assertFalse(tab._background_settle.isActive())
+            self.assertIsNone(tab._click_monitor)
 
     def test_background_panel_respects_visible_window_order(self):
         from PyQt6.QtCore import QRect
