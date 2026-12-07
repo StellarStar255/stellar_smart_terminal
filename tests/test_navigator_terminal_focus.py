@@ -126,6 +126,40 @@ def test_floating_navigator_hands_focus_to_terminal(windows):
         nav.deleteLater()
 
 
+def test_native_list_press_keeps_terminal_key_until_release(windows, activate_navigator_host):
+    app, (source, target) = windows
+    if app.platformName() != 'cocoa':
+        pytest.skip('AppKit key-window transitions')
+    import objc
+    from AppKit import NSApp, NSEvent, NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp
+
+    nav = WindowNavigatorPanel()
+    try:
+        nav.show_floating()
+        activate_navigator_host(source)
+        nav._force_refresh()
+        listing = nav.window_list
+        row = next(listing.item(i) for i in range(listing.count())
+                   if listing.item(i).data(Qt.ItemDataRole.UserRole) == id(target))
+        listing.scrollToItem(row)
+        view = objc.objc_object(c_void_p=int(nav.winId()))
+        source_window = objc.objc_object(c_void_p=int(source.winId())).window()
+        target_window = objc.objc_object(c_void_p=int(target.winId())).window()
+        pos = listing.viewport().mapTo(nav, listing.visualItemRect(row).center())
+        point = view.convertPoint_toView_((pos.x(), pos.y()), None)
+        for before in (source_window, target_window):
+            for kind in (NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp):
+                event = NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_(
+                    kind, point, 0, 1, view.window().windowNumber(), None, 1, 1, 1.0)
+                NSApp.sendEvent_(event)
+                app.processEvents()
+                assert NSApp.keyWindow() == (before if kind == NSEventTypeLeftMouseDown else target_window)
+            assert_keyboard_reaches(target.terminal)
+    finally:
+        nav.close()
+        nav.deleteLater()
+
+
 @pytest.mark.parametrize('edge', ['top', 'bottom', 'left', 'right'])
 def test_stowed_floating_navigator_shows_live_markers(windows, edge, activate_navigator_host):
     _, (host, target) = windows

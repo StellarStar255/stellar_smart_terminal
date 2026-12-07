@@ -15,7 +15,7 @@ import weakref
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QAbstractNativeEventFilter, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QIcon, QPainter, QPen, QPolygonF, QRegion
+from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QIcon, QMouseEvent, QPainter, QPen, QPolygonF, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
@@ -1301,21 +1301,60 @@ class _NavigatorEdgeTab(QWidget):
         if self._native_mouse_buttons is None or self._remove_title_monitor is not None:
             return
         import objc
-        from AppKit import (NSEvent, NSEventMaskLeftMouseDown, NSWindowCloseButton,
+        from AppKit import (NSEvent, NSEventMaskLeftMouseDown, NSEventMaskLeftMouseUp, NSEventMaskLeftMouseDragged,
+                            NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp, NSEventModifierFlagControl, NSWindowCloseButton,
                             NSWindowMiniaturizeButton, NSWindowStyleMaskResizable, NSWindowZoomButton)
 
         tab_ref = weakref.ref(self)
 
+        list_pressed = False
+
         def on_press(event):
+            nonlocal list_pressed
             tab = tab_ref()
             if tab is None or sip.isdeleted(tab) or sip.isdeleted(tab.panel) or not tab.panel.isVisible():
                 return event
-            window = event.window()
-            if window is None or window != objc.objc_object(c_void_p=int(tab.panel.winId())).window():
+            down = event.type() == NSEventTypeLeftMouseDown
+            up = event.type() == NSEventTypeLeftMouseUp
+            if down:
+                list_pressed = False
+            elif not list_pressed:
                 return event
-            # A second press is a new gesture, even during the previous drop's settle time.
-            tab.finish_title_drag()
+            source = event.window()
+            window = objc.objc_object(c_void_p=int(tab.panel.winId())).window()
+            if source != window and not list_pressed:
+                return event
             point = event.locationInWindow()
+            if source != window:
+                screen_point = source.convertPointToScreen_(point) if source else point
+                point = window.convertPointFromScreen_(screen_point)
+            viewport = tab.panel.window_list.viewport()
+            local = window.contentView().convertPoint_fromView_(point, None)
+            pos = viewport.mapFrom(tab.panel, QPointF(local.x, local.y))
+            if down:
+                # A second press starts a new gesture even during drop settling.
+                tab.finish_title_drag()
+                list_pressed = (viewport.isVisible() and viewport.isEnabled()
+                                and not event.modifierFlags() & NSEventModifierFlagControl
+                                and not QApplication.activePopupWidget() and not QApplication.activeModalWidget()
+                                and tab.panel.childAt(QPoint(int(local.x), int(local.y))) is viewport)
+            if list_pressed:
+                # Dispatch the list gesture before Cocoa makes the tool window key.
+                # Keep all three phases together so drag/drop still belongs to Qt.
+                kind = QEvent.Type.MouseMove
+                if down:
+                    kind = QEvent.Type.MouseButtonDblClick if event.clickCount() == 2 else QEvent.Type.MouseButtonPress
+                elif up:
+                    kind = QEvent.Type.MouseButtonRelease
+                    list_pressed = False
+                left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+                mouse = QMouseEvent(kind, pos, viewport.mapToGlobal(pos),
+                                    left if down or up else none, none if up else left,
+                                    QApplication.queryKeyboardModifiers())
+                QApplication.sendEvent(viewport, mouse)
+                return None
+            if not down:
+                return event
             frame = window.frame()
             content_height = window.contentRectForFrameRect_(frame).size.height
             in_title = (content_height <= point.y < frame.size.height - 3
@@ -1334,7 +1373,8 @@ class _NavigatorEdgeTab(QWidget):
                 window.setStyleMask_(window.styleMask() & ~NSWindowStyleMaskResizable)
             return event
 
-        monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(NSEventMaskLeftMouseDown, on_press)
+        mask = NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskLeftMouseDragged
+        monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(mask, on_press)
         self._remove_title_monitor = lambda: NSEvent.removeMonitor_(monitor)
 
     def guard_title_drag(self, *, moved=True):
