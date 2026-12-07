@@ -1937,10 +1937,15 @@ class WindowNavigatorPanel(QWidget):
         self._switch_on_hover = True
         import weakref as _weakref_pin
         self._pinned_ref = _weakref_pin.ref(pin_to) if pin_to is not None else None
+        backend = QApplication.platformName()
+        self._passive_clicks = not embedded and (backend in ('xcb', 'windows') or backend.startswith('wayland'))
         if embedded:
             super().__init__(parent)
         else:
-            super().__init__(parent, Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
+            flags = Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint
+            if self._passive_clicks:
+                flags |= Qt.WindowType.WindowDoesNotAcceptFocus
+            super().__init__(parent, flags)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
             self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
             self._toggle_action = None
@@ -2067,6 +2072,8 @@ class WindowNavigatorPanel(QWidget):
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
         self.search_input.setClearButtonEnabled(True)
+        if self._passive_clicks:
+            self.search_input.installEventFilter(self)
         self.search_input.textChanged.connect(self._filter_window_list)
         layout.addWidget(self.search_input)
 
@@ -2435,6 +2442,10 @@ class WindowNavigatorPanel(QWidget):
             self._edge_tab.arm()
 
     def event(self, event):
+        if self._passive_clicks and event.type() in (QEvent.Type.WindowDeactivate, QEvent.Type.Hide):
+            handle = self.windowHandle()
+            if handle is not None:
+                handle.setFlag(Qt.WindowType.WindowDoesNotAcceptFocus, True)
         if event.type() == QEvent.Type.NonClientAreaMouseButtonRelease:
             tab = getattr(self, '_edge_tab', None)
             if tab:
@@ -3364,6 +3375,15 @@ class WindowNavigatorPanel(QWidget):
         颜色刷新失败绝不能让事件过滤器抛出异常。
         """
         try:
+            if (self._passive_clicks and obj is self.search_input
+                    and event.type() == QEvent.Type.MouseButtonPress):
+                # Change the native hint in place. QWidget.setWindowFlag would
+                # hide the panel and remap it in the middle of this click.
+                handle = self.windowHandle()
+                if handle is not None and handle.flags() & Qt.WindowType.WindowDoesNotAcceptFocus:
+                    handle.setFlag(Qt.WindowType.WindowDoesNotAcceptFocus, False)
+                    handle.requestActivate()
+                    self.search_input.setFocus(Qt.FocusReason.MouseFocusReason)
             if obj is self._toolbar_viewport and event.type() == QEvent.Type.Resize:
                 self._fit_title_switcher_width()
             if obj == self.window_list.viewport():
@@ -3665,8 +3685,9 @@ class WindowNavigatorPanel(QWidget):
                     # Raising an overlapping window can issue an enter with a
                     # stationary pointer. Keep keyboard input in its terminal.
                     nav.window_menu_button.block_hover_under_cursor()
-                window.raise_()
-                window.activateWindow()
+                if QApplication.focusWindow() is not window.windowHandle():
+                    window.raise_()
+                    window.activateWindow()
                 self.window_switch_requested.emit(window)
                 self._focus_window_terminal(window)
                 nav_ref, window_ref = weakref.ref(self), weakref.ref(window)

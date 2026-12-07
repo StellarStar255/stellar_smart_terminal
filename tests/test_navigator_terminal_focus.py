@@ -126,6 +126,61 @@ def test_floating_navigator_hands_focus_to_terminal(windows):
         nav.deleteLater()
 
 
+def test_floating_native_click_transfers_focus_only_on_release(windows, activate_navigator_host):
+    """Exercise the WM click-to-focus path, which QTest.mouseClick bypasses."""
+    app, (source, target) = windows
+    if app.platformName() == 'xcb':
+        import shutil
+        import subprocess
+        if not shutil.which('xdotool'):
+            pytest.skip('X11 pointer injection requires xdotool')
+
+        def button(pressed):
+            subprocess.run(['xdotool', 'mousedown' if pressed else 'mouseup', '1'], check=True)
+    elif app.platformName() == 'windows':
+        import ctypes
+
+        def button(pressed):
+            ctypes.windll.user32.mouse_event(0x0002 if pressed else 0x0004, 0, 0, 0, 0)
+    else:
+        pytest.skip('Requires an X11 or Windows desktop')
+
+    nav = WindowNavigatorPanel()
+    try:
+        nav.move(app.primaryScreen().availableGeometry().center())
+        nav.show_floating()
+        activate_navigator_host(source)
+        nav._force_refresh()
+        for destination in (source, target):
+            listing = nav.window_list
+            row = next(listing.item(i) for i in range(listing.count())
+                       if listing.item(i).data(Qt.ItemDataRole.UserRole) == id(destination))
+            listing.scrollToItem(row)
+            place_cursor(listing.viewport().mapToGlobal(listing.visualItemRect(row).center()))
+            button(True)
+            try:
+                QTest.qWait(150)
+                assert app.focusWindow() is source.windowHandle()
+            finally:
+                button(False)
+            assert QTest.qWaitForWindowActive(destination)
+            QTest.qWait(50)
+            assert_keyboard_reaches(destination.terminal)
+
+            place_cursor(nav.search_input.mapToGlobal(nav.search_input.rect().center()))
+            button(True)
+            button(False)
+            assert QTest.qWaitForWindowActive(nav)
+            assert nav.search_input.hasFocus()
+            QTest.keyClicks(app.focusWidget(), 'sample')
+            assert nav.search_input.text() == 'sample'
+            nav.search_input.clear()
+            activate_navigator_host(source)
+    finally:
+        nav.close()
+        nav.deleteLater()
+
+
 def test_native_list_press_keeps_terminal_key_until_release(windows, activate_navigator_host):
     app, (source, target) = windows
     if app.platformName() != 'cocoa':
@@ -1413,8 +1468,11 @@ def test_shortcut_from_floating_search_returns_to_last_terminal(windows):
         assert nav.isVisible()
         assert_keyboard_reaches(w.terminal)
         prepare_shortcut(other)
-        nav.activateWindow()
-        nav.search_input.setFocus()
+        if nav._passive_clicks:
+            QTest.mouseClick(nav.search_input, Qt.MouseButton.LeftButton)
+        else:
+            nav.activateWindow()
+            nav.search_input.setFocus()
         app.processEvents()
         assert nav.search_input.hasFocus()
         press_nav_key(nav.search_input)
