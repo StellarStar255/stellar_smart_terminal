@@ -1259,11 +1259,17 @@ class _NavigatorEdgeTab(QWidget):
         self._drag_settled = QTimer(self)
         self._drag_settled.setSingleShot(True)
         self._drag_settled.timeout.connect(self._check_drag_release)
+        # Wayland places these top-level tools itself. Their requested Qt
+        # coordinates cannot locate either the panel or its separate handle.
+        self.supports_edge_docking = not QApplication.platformName().startswith('wayland')
         self.auto_hide = True
         self.wait_for_visit = False
         self.docked_screen = None
         self.docked_edge = None
         self.revealed_anchor = None
+        self._placement_timer = QTimer(self)
+        self._placement_timer.setSingleShot(True)
+        self._placement_timer.timeout.connect(self.release_moved_anchor)
         self.timer = QTimer(self)
         self.timer.setInterval(32)  # Fallback for native title bars and inactive tool windows.
         self.timer.timeout.connect(self.check_pointer)
@@ -1556,7 +1562,7 @@ class _NavigatorEdgeTab(QWidget):
 
     def edge(self, *, use_anchor=True):
         screen = self.panel.screen()
-        if (not self.auto_hide or not screen or not self.panel.isVisible()
+        if (not self.supports_edge_docking or not self.auto_hide or not screen or not self.panel.isVisible()
                 or self.panel.isMinimized() or self.panel.isMaximized() or self.panel.isFullScreen()):
             return None
         if use_anchor and self.revealed_anchor and self.revealed_anchor[0] is screen:
@@ -1574,6 +1580,13 @@ class _NavigatorEdgeTab(QWidget):
             self.timer.start()
         else:
             self.timer.stop()
+
+    def release_moved_anchor(self):
+        if self.revealed_anchor and (self.panel.pos() - self._reveal_position).manhattanLength() > 2:
+            self.revealed_anchor = None
+            self._hover_origin = None
+            self._outside_since = None
+            self.arm()
 
     def check_pointer(self):
         panel = self.panel
@@ -1619,6 +1632,7 @@ class _NavigatorEdgeTab(QWidget):
         self.stow(screen, edge, panel.frameGeometry())
 
     def stow(self, screen, edge, frame, *, dropped=False):
+        self._placement_timer.stop()
         self._hover_origin = None
         self._outside_since = None
         self._stow_pointer = QCursor.pos()
@@ -1670,6 +1684,7 @@ class _NavigatorEdgeTab(QWidget):
         self.setGeometry(strip)
 
     def dismiss(self):
+        self._placement_timer.stop()
         self._reveal_on_activate = False
         self._stop_background_checks()
         self.revealed_anchor = None
@@ -2486,8 +2501,16 @@ class WindowNavigatorPanel(QWidget):
                 or (tab._native_mouse_buttons and tab._native_mouse_buttons() & 1))
             # Linux window managers can own the whole title-bar gesture. Qt may
             # receive only the final move, with no mouse button reported.
-            if dragging or not event.spontaneous() or QApplication.platformName() != 'cocoa' or tab._drag_sizes:
-                tab.revealed_anchor = None
+            if tab.revealed_anchor:
+                if dragging or not event.spontaneous() or tab._drag_sizes:
+                    tab.release_moved_anchor()
+                elif QApplication.platformName() != 'cocoa':
+                    if tab._hover_origin is not None:
+                        # X11 can briefly report (0, 0) while the WM reparents
+                        # the revealed window, before reporting its decorated frame.
+                        tab._placement_timer.start(120)
+                    else:
+                        tab.release_moved_anchor()
             if event.spontaneous() and tab.stow_dropped_panel():
                 return
             if dragging:
@@ -2503,6 +2526,7 @@ class WindowNavigatorPanel(QWidget):
                 return
             if self.isVisible():
                 self._show_on_activate = True
+            tab._outside_since = None
             tab.timer.stop()
             tab.hover_timer.stop()
             tab.sync_background_visibility(state)
@@ -2733,7 +2757,7 @@ class WindowNavigatorPanel(QWidget):
         owner = self._pinned_window() or next(iter(self._visible_main_windows(QApplication.instance())), None)
         if owner is not None:
             owner._add_toolbar_switcher_action(menu)
-        if self._edge_tab is not None:
+        if self._edge_tab is not None and self._edge_tab.supports_edge_docking:
             auto_hide = menu.addAction(t("window.edge_auto_hide"))
             auto_hide.setCheckable(True)
             auto_hide.setChecked(self._edge_tab.auto_hide)

@@ -88,6 +88,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             panel = WindowNavigatorPanel()
             self.addCleanup(panel.deleteLater)
             panel.show()
+            self.app.processEvents()  # Settle the initial activation before simulating focus loss.
             event = (ctypes.c_ubyte * 32)()
             event[0], event[8] = 10, 1  # FocusOut, NotifyGrab
             panel._x11_focus.nativeEventFilter(b'xcb_generic_event_t', ctypes.addressof(event))
@@ -655,6 +656,63 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     cursor.return_value = handle
                     tab.check_edge_hover()
                     self.assertTrue(panel.isVisible())
+            panel.close()
+
+    def test_moving_revealed_panel_releases_old_top_hover_point(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtGui import QMoveEvent
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={}), patch('app_config.update_config'), patch(
+                'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            tab = panel._edge_tab
+            screen = panel.screen()
+            area = screen.availableGeometry()
+            panel.move(area.topLeft())
+            with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()) as cursor:
+                tab.stow(screen, 'top', panel.frameGeometry())
+                cursor.return_value = tab.geometry().center()
+                tab.check_edge_hover()
+                self.assertTrue(panel.isVisible())
+                with patch.object(QMoveEvent, 'spontaneous', return_value=True), patch(
+                        'window_navigator.QApplication.platformName', return_value='xcb'):
+                    panel.move(tab._reveal_position + QPoint(100, 20))
+                    self.assertTrue(tab._placement_timer.isActive())
+                    panel.move(tab._reveal_position)
+                    tab._placement_timer.timeout.emit()
+                    self.assertEqual(tab.revealed_anchor, (screen, 'top'))
+                # A one-pixel decoration adjustment on scaled X11 is still
+                # the same visit. A move across the screen ends that visit.
+                panel.move(tab._reveal_position + QPoint(1, 0))
+                self.assertEqual(tab._hover_origin, cursor.return_value)
+                self.assertEqual(tab.revealed_anchor, (screen, 'top'))
+                panel.move(QPoint(area.right() - panel.width() - 24, area.top()))
+                self.assertFalse(panel.frameGeometry().contains(cursor.return_value))
+                tab.check_pointer()
+                self.assertTrue(tab.isVisible())
+            panel.close()
+
+    def test_wayland_restored_coordinates_do_not_stow_a_compositor_placed_panel(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('window_navigator.QApplication.platformName', return_value='wayland'), patch(
+                'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive), patch(
+                'app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch('app_config.update_config'):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            screen = panel.screen()
+            panel.move(screen.availableGeometry().topLeft())
+            panel.show_floating(wait_for_visit=False)
+            with patch('window_navigator.QCursor.pos', return_value=screen.availableGeometry().bottomRight()):
+                panel._edge_tab.check_pointer()
+            self.assertTrue(panel.isVisible())
+            self.assertFalse(panel._edge_tab.timer.isActive())
             panel.close()
 
     def test_floating_panel_and_edge_handle_follow_application_activation(self):
