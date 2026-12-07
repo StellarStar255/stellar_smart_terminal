@@ -129,7 +129,7 @@ def validate_settings(settings):
             _require(isinstance(value, str), key, 'string')
         elif key == 'language':
             _require(isinstance(value, str) and value in SUPPORTED_LANGUAGES,
-                     key, 'zh, en or fr')
+                     key, ', '.join(SUPPORTED_LANGUAGES))
         elif key == 'toolbar_title_width':
             _require(_number(value, 48, 16777215, integer=True), key, 'valid Qt widget width of at least 48')
         elif key == 'file_browser_font_size':

@@ -371,6 +371,10 @@ class DirectoryNewWindowTest(unittest.TestCase):
         import i18n
         self.addCleanup(i18n.set_language, i18n.get_language())
         for code, label, start, open_window in (
+            ('de', 'Deutsch', 'Starten', 'In neuem Fenster öffnen'),
+            ('it', 'Italiano', 'Avvia', 'Apri in una nuova finestra'),
+            ('pt', 'Português', 'Iniciar', 'Abrir em uma nova janela'),
+            ('zh-TW', '繁體中文', '啟動', '在新視窗開啟'),
             ('fr', 'Français', 'Démarrer', 'Ouvrir dans une nouvelle fenêtre'),
             ('ko', '한국어', '시작', '새 창에서 열기'),
             ('ar', 'العربية', 'بدء', 'فتح في نافذة جديدة'),
@@ -393,7 +397,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 self.assertEqual(restored.start_btn.text(), start)
                 self.assertEqual(restored.isRightToLeft(), code == 'ar')
                 self.assertFalse(restored.terminal.isRightToLeft())
-                if code in ('ko', 'ar'):
+                if code in ('ko', 'ar', 'de', 'it', 'pt', 'zh-TW'):
                     self.assertNotEqual(QApplication.translate('QPlatformTheme', 'Cancel'), 'Cancel')
 
     def test_language_selection_updates_all_existing_windows_and_navigators(self):
@@ -420,7 +424,8 @@ class DirectoryNewWindowTest(unittest.TestCase):
         try:
             for source, language in [(self.win, 'fr'), (other, 'ja'), (self.win, 'es'),
                                      (other, 'ar'), (self.win, 'ko'),
-                                     (other, 'en'), (self.win, 'zh')]:
+                                     (other, 'de'), (self.win, 'it'), (other, 'pt'),
+                                     (self.win, 'zh-TW'), (other, 'en'), (self.win, 'zh')]:
                 with patch.object(source, '_save_config', wraps=source._save_config) as save:
                     source.lang_combo.setCurrentIndex(source.lang_combo.findData(language))
                     save.assert_called_once_with()

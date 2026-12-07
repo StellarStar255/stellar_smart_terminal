@@ -7,15 +7,23 @@ from i18n_ar import TRANSLATIONS as ARABIC_TRANSLATIONS
 from i18n_ko import TRANSLATIONS as KOREAN_TRANSLATIONS
 from i18n_es import TRANSLATIONS as SPANISH_TRANSLATIONS
 from i18n_ja import TRANSLATIONS as JAPANESE_TRANSLATIONS
+from i18n_de import TRANSLATIONS as GERMAN_TRANSLATIONS
+from i18n_it import TRANSLATIONS as ITALIAN_TRANSLATIONS
+from i18n_pt import TRANSLATIONS as PORTUGUESE_TRANSLATIONS
+from i18n_zh_tw import TRANSLATIONS as TRADITIONAL_CHINESE_TRANSLATIONS
 
 SUPPORTED_LANGUAGES = {
-    "zh": "中文",
+    "zh": "简体中文",
+    "zh-TW": "繁體中文",
     "en": "English",
     "fr": "Français",
     "ja": "日本語",
     "es": "Español",
     "ko": "한국어",
     "ar": "العربية",
+    "de": "Deutsch",
+    "it": "Italiano",
+    "pt": "Português",
 }
 
 _current_language = "zh"
@@ -1486,6 +1494,8 @@ TRANSLATIONS = {
 for _lang, _catalog in (
     ("ja", JAPANESE_TRANSLATIONS), ("es", SPANISH_TRANSLATIONS),
     ("ko", KOREAN_TRANSLATIONS), ("ar", ARABIC_TRANSLATIONS),
+    ("de", GERMAN_TRANSLATIONS), ("it", ITALIAN_TRANSLATIONS),
+    ("pt", PORTUGUESE_TRANSLATIONS), ("zh-TW", TRADITIONAL_CHINESE_TRANSLATIONS),
 ):
     for _key, _text in _catalog.items():
         TRANSLATIONS[_key][_lang] = _text

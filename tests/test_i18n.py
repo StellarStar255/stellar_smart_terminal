@@ -89,7 +89,7 @@ class TestSetLanguage(I18nBase):
 
     def test_invalid_language_ignored(self):
         set_language("zh")
-        set_language("de")  # 不支持 → 保持原语言
+        set_language("unsupported")  # 不支持 → 保持原语言
         self.assertEqual(get_language(), "zh")
         set_language("")  # 空串同样被忽略
         self.assertEqual(get_language(), "zh")

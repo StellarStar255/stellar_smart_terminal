@@ -5531,7 +5531,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if previous is not None:
             app.removeTranslator(previous)
         translator = QTranslator()
-        catalog = "qtbase_zh_CN" if language == "zh" else f"qtbase_{language}"
+        qt_locale = {"zh": "zh_CN", "zh-TW": "zh_TW", "pt": "pt_BR"}.get(language, language)
+        catalog = f"qtbase_{qt_locale}"
         if translator.load(catalog, QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
             app.installTranslator(translator)
             app._qt_ui_translator = translator

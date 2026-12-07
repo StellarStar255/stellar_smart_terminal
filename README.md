@@ -66,7 +66,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **Git GUI** — stage, commit, push, pull, diff, branch
 - **LLM Proxy** — OpenAI-compatible
 - **VS Code Extensions**
-- **i18n** — English / Chinese
+- **Interface languages** — English, Simplified Chinese, Traditional Chinese, French, Japanese, Spanish, Korean, Arabic, German, Italian, and Brazilian Portuguese
 
 ### Terminal recordings and export
 
