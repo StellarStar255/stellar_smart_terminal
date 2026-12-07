@@ -2861,6 +2861,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         add_act = menu.addAction(t("remote.add_host_menu"))
         add_act.triggered.connect(lambda checked=False: self._on_add_host_clicked())
         menu.addSeparator()
+        fwd_act = None
         if host is not None:
             connect_act = menu.addAction(t("remote.connect"))
             connect_act.triggered.connect(lambda checked=False, h=host: self._connect_to(h))
@@ -2869,8 +2870,6 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             mfa_act.triggered.connect(lambda checked=False, h=host: self._mfa_login(h))
             if ssh_control.is_supported():
                 fwd_act = menu.addAction(t("remote.fwd_menu"))
-                fwd_act.triggered.connect(
-                    lambda checked=False, h=host: self._show_forwards_dialog(h))
             if self._is_mfa_host(host.alias):
                 if (ssh_control.is_supported()
                         and ssh_control.master_socket_exists(host)):
@@ -2903,7 +2902,9 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             act.setCheckable(True)
             act.setChecked(self._host_sort == mode)
             act.triggered.connect(lambda checked=False, m=mode: self._set_host_sort(m))
-        menu.exec(self._hosts_list.viewport().mapToGlobal(pos))
+        chosen = menu.exec(self._hosts_list.viewport().mapToGlobal(pos))
+        if fwd_act is not None and chosen is fwd_act:
+            self._show_forwards_dialog(host)
 
     def _rename_host(self, host: HostConfig):
         """给主机起个好记的别名（rename），并写回 ~/.ssh/config。"""
@@ -3445,8 +3446,9 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 lambda: fn(spec), t("remote.fwd_applying"))
 
         groups, selected_group = self._load_forward_groups(host.alias)
+        owner = self.window()
         dlg = _ForwardsDialog(
-            self, alias=host.alias, rules=self._load_forwards(host.alias),
+            owner, alias=host.alias, rules=self._load_forwards(host.alias),
             groups=groups, selected_group=selected_group,
             save_cb=lambda rules, groups, selected: self._save_forwards(
                 host.alias, rules, groups, selected),
@@ -3464,6 +3466,10 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 t('remote.fwd_probe_checking')),
         )
         dlg.exec()
+        # AppKit can promote a sibling terminal when the modal window closes.
+        if owner.isVisible() and not owner.isMinimized() and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
+            owner.raise_()
+            owner.activateWindow()
         self._save_forwards(host.alias, dlg.rules(), dlg.groups(), dlg.selected_group())
 
     def _auto_apply_forwards(self, host: HostConfig):
@@ -4133,15 +4139,14 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             a.triggered.connect(
                 lambda checked=False, d=desc: self.set_sort(self._sort_key, d))
 
+        fwd_act = None
         # 已连接时：端口转发 + 把当前目录设为该主机默认启动目录 / 清除
         if self._session is not None:
             menu.addSeparator()
             alias = self._session.host_config.alias
             if ssh_control.is_supported():
                 fwd_act = menu.addAction(t("remote.fwd_menu"))
-                fwd_act.triggered.connect(
-                    lambda checked=False, h=self._session.host_config:
-                    self._show_forwards_dialog(h))
+                forward_host = self._session.host_config
             set_act = menu.addAction(t("remote.set_default_dir"))
             set_act.triggered.connect(self._set_current_as_default_dir)
             current_default = self._get_default_dir(alias)
@@ -4151,9 +4156,11 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 )
                 clear_act.triggered.connect(self._clear_default_dir)
 
-        menu.exec(self._settings_btn.mapToGlobal(
+        chosen = menu.exec(self._settings_btn.mapToGlobal(
             self._settings_btn.rect().bottomLeft()
         ))
+        if fwd_act is not None and chosen is fwd_act:
+            self._show_forwards_dialog(forward_host)
 
     def _set_show_hidden(self, show: bool):
         """切换是否显示隐藏文件：持久化 + 重建当前可见目录。"""
