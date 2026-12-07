@@ -466,9 +466,7 @@ class ToolbarMixin:
         self.command_palette = CommandPalette(t("palette.placeholder"))
         self.command_palette.set_empty_text(t("palette.no_results"))
         self.command_palette.opened.connect(self._probe_quick_command_host)
-        # 两倍宽，保证占位文字 "Search commands… (⌘K)" 完整可见、不被截断。
-        # 注意：必须用 set_box_width（写进 sizeHint），普通 setMinimumWidth 在 pin 后的
-        # FlowLayout 工具栏里不生效——FlowLayout 只读 sizeHint/minimumSizeHint。
+        # 固定工具栏允许搜索框从首选宽度缩至完整显示提示文字的宽度。
         self.command_palette.set_box_width(400)
         # 让搜索框尽可能占用空闲宽度，避免 placeholder 被截断
         self.command_palette.line_edit.setSizePolicy(
@@ -1133,7 +1131,8 @@ class ToolbarMixin:
         # h_spacing 匹配 unpin QToolBar 的 CSS spacing: 5px
         # 左右对齐 unpin QToolBar 的 12px padding（需减去 QToolBar/QWidgetAction
         # 内部约 3px 的隐式边距）
-        self._flow_layout = FlowLayout(self._pinned_flow_widget, h_spacing=5, v_spacing=5)
+        self._flow_layout = FlowLayout(self._pinned_flow_widget, h_spacing=5, v_spacing=5,
+                                       shrinkable_widget=self.command_palette)
         self._flow_layout.setContentsMargins(9, 2, 9, 2)
         self._pinned_flow_toolbar.addWidget(self._pinned_flow_widget)
         self._pinned_flow_widget.installEventFilter(self)

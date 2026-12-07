@@ -53,7 +53,7 @@ def window(app, monkeypatch):
     from main_window import MainWindow
     messages = []
     monkeypatch.setattr(QMessageBox, 'warning', lambda *args: messages.append(args[2]))
-    app_config.update_config({'git_panel_visible': False, 'explorer_panel_visible': False}, description='test')
+    app_config.update_config({'git_panel_visible': False, 'file_sidebar_open': False, 'explorer_panel_visible': False}, description='test')
     win = MainWindow()
     win.show()
     yield win

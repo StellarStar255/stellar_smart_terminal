@@ -66,6 +66,8 @@ class ConfigMixin:
         self._md_default_preview = False  # Markdown 打开即进预览（默认关：停在源码视图）
         self._saved_window_geometry = None  # 窗口位置和大小 [x, y, w, h]
         self._saved_window_maximized = False  # 窗口是否最大化
+        self._saved_sidebar_open = None
+        self._last_sidebar_panel = 'explorer'
         self._saved_explorer_panel_visible = False  # Explorer 面板可见性
         self._saved_git_panel_visible = False  # Git 面板可见性
         self._saved_log_panel_visible = False  # 日志面板可见性
@@ -218,6 +220,7 @@ class ConfigMixin:
                 # 加载窗口几何与面板可见性
                 self._saved_window_geometry = config.get('window_geometry', None)
                 self._saved_window_maximized = config.get('window_maximized', False)
+                self._saved_sidebar_open = config.get('file_sidebar_open')
                 self._saved_explorer_panel_visible = config.get('explorer_panel_visible', False)
                 self._saved_git_panel_visible = config.get('git_panel_visible', False)
                 self._saved_log_panel_visible = config.get('log_panel_visible', False)

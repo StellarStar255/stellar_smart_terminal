@@ -95,7 +95,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         floating.embed_checkbox.click()
         self.app.processEvents()
         self.assertTrue(w.nav_panel.window_list.isVisible())
-        check_default(second)
+        self.assertTrue(second.nav_panel.window_list.isVisible())
         w.nav_panel.fold_button.click()
         self.assertTrue(w.nav_panel.window_menu_button.isVisible())
         self.assertTrue(w.nav_panel.in_title_slot)
@@ -112,6 +112,35 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertFalse(restored._toolbar_window_switcher)
         self.assertFalse(restored.nav_panel.window_list.isVisible())
         self.assertTrue(restored.nav_panel.fold_button.isChecked())
+
+    def test_shared_sidebar_remembers_each_windows_panel(self):
+        first, second = self.windows
+        first.explorer_toggle_btn.click()
+        self.assertTrue(second.explorer_panel_visible)
+        second.git_toggle_btn.click()
+        self.assertTrue(first.explorer_panel_visible)
+        first.explorer_toggle_btn.click()
+        self.assertFalse(second.left_panel_container.isVisible())
+        entries = MainWindow._collect_windows_snapshot()
+        saved = next(entry for entry in entries if entry['window_id'] == second._workspace_id)
+        self.assertIsNone(saved['panel'])
+        self.assertEqual(saved['last_sidebar_panel'], 'git')
+
+        restored = MainWindow()
+        self.windows.append(restored)
+        restored.show()
+        restored._apply_restored_window_state(saved)
+        self.assertFalse(restored._file_sidebar_open())
+        first.remote_toggle_btn.click()
+        self.assertTrue(second.git_panel_visible)
+        self.assertTrue(restored.git_panel_visible)
+        self.assertTrue(first.remote_panel_visible)
+        fresh = MainWindow()
+        self.windows.append(fresh)
+        self.assertTrue(fresh._file_sidebar_open())
+        second.git_toggle_btn.click()
+        self.assertFalse(any(w._file_sidebar_open() for w in self.windows))
+        self.assertFalse(app_config.read_config()['file_sidebar_open'])
 
     def test_full_height_sidebar_moves_toolbars_and_restores_across_windows(self):
         from i18n import t
@@ -139,7 +168,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         MainWindow._set_embed_enabled_all(False)
         first._set_full_height_sidebar(False)
         first._toggle_git_panel()
-        second._toggle_explorer_panel()
+        self.assertTrue(second.explorer_panel_visible)
         verify_column(first, False)
         first._view_menu.aboutToShow.emit()
         action = next(a for a in first._view_menu.actions() if a.text() == t('sidebar.full_height'))
@@ -595,7 +624,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(app_config.read_config()['toolbar_window_switcher'])
         self.assertTrue(w.explorer_panel_visible)
-        self.assertFalse(peer.left_panel_container.isVisible())
+        self.assertTrue(peer.left_panel_container.isVisible())
         for win in self.windows:
             self.assertIs(win.nav_panel.parentWidget(), win._title_color_container)
             self.assertFalse(win.nav_panel_container.isVisible())

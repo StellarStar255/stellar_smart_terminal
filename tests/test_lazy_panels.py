@@ -37,7 +37,7 @@ class TestLazyPanels(unittest.TestCase):
         # 就会合法地把面板建出来；这里把恢复项清掉，只考察懒加载本身
         import app_config
         app_config.update_config(
-            {'explorer_panel_visible': False, 'git_panel_visible': False},
+            {'file_sidebar_open': False, 'explorer_panel_visible': False, 'git_panel_visible': False},
             description='test-lazy-panels')
         win = self.mw_mod.MainWindow()
         self.addCleanup(self._dispose, win)

@@ -186,7 +186,7 @@ class RemotePanelMixin:
         label = t("shortcuts.act.toggle_remote")
         self.remote_toggle_btn.setToolTip(f"{label} ({shortcut})" if shortcut else label)
 
-    def _toggle_remote_panel(self, *, focus_view=False):
+    def _toggle_remote_panel(self, *, focus_view=False, sync_visibility=True):
         """切换 Remote Explorer 面板显示（与 Explorer / Git 互斥）"""
         self.remote_panel_visible = not getattr(self, 'remote_panel_visible', False)
         if hasattr(self, 'remote_toggle_btn'):
@@ -236,6 +236,7 @@ class RemotePanelMixin:
         self._update_splitter_sizes()
         self._reconcile_spring_after_layout_change()
         QTimer.singleShot(0, self._flush_terminal_resizes)
+        self._sidebar_panel_toggled('remote', sync_visibility)
 
     def _on_remote_host_connected(self, host_config):
         """Remote 面板连上主机 → 默认自动开一个 SSH 终端 tab。

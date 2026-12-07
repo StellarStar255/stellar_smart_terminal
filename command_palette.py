@@ -14,7 +14,7 @@ from PyQt6.QtCore import Qt, QEvent, QPoint, QRect, QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeyEvent, QKeySequence
 from PyQt6.QtWidgets import (
     QWidget, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QLabel,
-    QHBoxLayout, QFrame, QApplication, QPushButton, QSizePolicy
+    QHBoxLayout, QFrame, QApplication, QPushButton, QSizePolicy, QStyle, QStyleOptionFrame
 )
 
 from app_logging import get_logger
@@ -94,6 +94,16 @@ class CommandSearchEdit(QLineEdit):
     """Keep command shortcuts out of an unfinished input-method composition."""
     composing = False
 
+    def placeholder_width(self):
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        option.rect.setWidth(1000)  # Measure style insets independently of current geometry.
+        contents = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self)
+        margins = self.textMargins()
+        # QLineEdit reserves two additional pixels at either side of its text.
+        return (self.fontMetrics().horizontalAdvance(self.placeholderText())
+                + option.rect.width() - contents.width() + margins.left() + margins.right() + 4)
+
     def inputMethodEvent(self, event):
         self.composing = bool(event.preeditString())
         super().inputMethodEvent(event)
@@ -145,8 +155,6 @@ class CommandPalette(QWidget):
         self._app_filter_on = False
         self._global_filter = _OutsideClickFilter(self)
         # 首选宽度（像素）。0 表示不强制，沿用布局算出的自然宽度。
-        # 工具栏在 pin 后用 FlowLayout 摆放，而 FlowLayout 只读 sizeHint /
-        # minimumSizeHint，不读 minimumWidth —— 所以必须把宽度写进这两个 hint。
         self._preferred_width = 0
         self._setup_ui(placeholder)
 
@@ -165,7 +173,7 @@ class CommandPalette(QWidget):
     def minimumSizeHint(self):
         s = super().minimumSizeHint()
         if self._preferred_width:
-            s.setWidth(max(s.width(), self._preferred_width))
+            s.setWidth(max(s.width(), self.line_edit.placeholder_width()))
         return s
 
     def _setup_ui(self, placeholder: str):
@@ -307,6 +315,7 @@ class CommandPalette(QWidget):
 
     def set_placeholder(self, text: str):
         self.line_edit.setPlaceholderText(text)
+        self.updateGeometry()
 
     def set_empty_text(self, text: str):
         self.empty_label.setText(text)

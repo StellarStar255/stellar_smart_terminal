@@ -231,7 +231,7 @@ class GitPanelMixin:
         """关闭 diff / 输出视图，回到终端。"""
         self._main_content_stack.setCurrentWidget(self.tab_widget)
 
-    def _toggle_git_panel(self, *, selected=None):
+    def _toggle_git_panel(self, *, selected=None, sync_visibility=True):
         """切换 Git 面板显示"""
         self.git_panel_visible = not self.git_panel_visible
         self.git_toggle_btn.setChecked(self.git_panel_visible)
@@ -282,3 +282,4 @@ class GitPanelMixin:
         self._update_splitter_sizes()
         self._reconcile_spring_after_layout_change()
         QTimer.singleShot(0, self._flush_terminal_resizes)
+        self._sidebar_panel_toggled('git', sync_visibility)

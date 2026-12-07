@@ -514,14 +514,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if self._saved_window_maximized:
                 self.showMaximized()
 
-        # 恢复面板可见性
-        if not initial_tab_data:
-            if self._saved_explorer_panel_visible:
-                self._toggle_explorer_panel()
-            elif self._saved_git_panel_visible:
-                self._toggle_git_panel()
-            if self._saved_log_panel_visible:
-                self._toggle_log_panel()
+        if self._saved_git_panel_visible and not self._saved_explorer_panel_visible:
+            self._last_sidebar_panel = 'git'
+        sidebar_open = self._saved_sidebar_open
+        if sidebar_open is None:
+            sidebar_open = self._saved_explorer_panel_visible or self._saved_git_panel_visible
+        self._apply_sidebar_panel(self._last_sidebar_panel if sidebar_open else None)
+        if not initial_tab_data and self._saved_log_panel_visible:
+            self._toggle_log_panel()
         self._sync_embedded_nav()
 
         # macOS 原生窗口标志（已在 __init__ 开头初始化）
@@ -4969,6 +4969,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 'maximized': bool(w.isMaximized()),
                 'color': getattr(w, '_window_color', None),
                 'panel': w._current_sidebar_panel(),
+                'last_sidebar_panel': w._last_sidebar_panel,
                 'tabs': tabs,
                 'current_tab': w.tab_widget.currentIndex(),
             })
@@ -5169,13 +5170,18 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                     logger.debug("_apply_restored_window_state: suppressed exception", exc_info=True)
             if entry.get('maximized'):
                 self.showMaximized()
-        # 侧边栏保持升级前的开关状态。旧版本写的快照没有 panel 键，
-        # 此时不动——沿用启动时按全局配置恢复出的状态
         if 'panel' in entry:
-            try:
-                self._apply_sidebar_panel(entry.get('panel'))
-            except Exception:
-                logger.exception("failed to restore sidebar panel after update")
+            remembered = entry.get('panel') or entry.get('last_sidebar_panel')
+            if remembered not in ('explorer', 'git', 'remote'):
+                remembered = self._last_sidebar_panel
+            # Migrate legacy snapshots using the first restored window's visibility.
+            opened = app_config.read_config().get('file_sidebar_open')
+            if opened is None:
+                opened = bool(entry.get('panel'))
+                app_config.update_config({'file_sidebar_open': opened})
+            self._saved_sidebar_open = opened
+            self._apply_sidebar_panel(remembered if opened else None)
+            self._last_sidebar_panel = remembered
         # 标签页恢复（目录/自定义名，不自动起会话）。旧快照没有 tabs 键则跳过
         tabs = entry.get('tabs')
         if isinstance(tabs, list):
@@ -5231,24 +5237,40 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return 'remote'
         return None
 
+    def _sidebar_panel_toggled(self, panel, sync_visibility):
+        self._last_sidebar_panel = panel
+        if not sync_visibility:
+            return
+        opened = self._file_sidebar_open()
+        if self._saved_sidebar_open != opened:
+            if not app_config.update_config({'file_sidebar_open': opened}, description='sidebar visibility'):
+                previous = self._saved_sidebar_open
+                if previous is None:
+                    previous = self._saved_explorer_panel_visible or self._saved_git_panel_visible
+                self._apply_sidebar_panel(panel if previous else None)
+                self.statusbar.showMessage(t('status.config_save_failed'), 5000)
+                return
+        self._saved_sidebar_open = opened
+        for window in QApplication.topLevelWidgets():
+            if (window is self or not isinstance(window, MainWindow)
+                    or window._closing_in_progress or not hasattr(window, 'sidebar_splitter')):
+                continue
+            window._saved_sidebar_open = opened
+            if window._file_sidebar_open() != opened:
+                window._apply_sidebar_panel(window._last_sidebar_panel if opened else None)
+
     def _apply_sidebar_panel(self, panel):
-        """把侧边栏调到指定面板（None=全关）。toggle 打开时会自动关掉
-        互斥的其它面板，所以目标面板直接 toggle 一次即可。"""
+        """Apply a panel locally during restore or cross-window synchronization."""
         current = self._current_sidebar_panel()
         if current == panel:
             return
-        if panel == 'explorer':
-            self._toggle_explorer_panel()
-        elif panel == 'git':
-            self._toggle_git_panel()
-        elif panel == 'remote':
-            self._toggle_remote_panel()
-        elif current == 'explorer':
-            self._toggle_explorer_panel()
-        elif current == 'git':
-            self._toggle_git_panel()
-        elif current == 'remote':
-            self._toggle_remote_panel()
+        target = panel or current
+        if target == 'explorer':
+            self._toggle_explorer_panel(sync_visibility=False)
+        elif target == 'git':
+            self._toggle_git_panel(sync_visibility=False)
+        elif target == 'remote':
+            self._toggle_remote_panel(sync_visibility=False)
 
     def _open_restored_window(self, entry: dict):
         """按快照新开一个独立窗口（目录随快照；目录已不存在则用默认目录）。

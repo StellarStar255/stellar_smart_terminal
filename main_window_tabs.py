@@ -944,12 +944,8 @@ class TabSplitMixin:
         # 继承父窗口面板的开关状态（Explorer / Git / Remote 互斥，开一个即可；
         # Log 独立），让分离出的窗口与父窗口外观一致，不造成认知负担
         try:
-            if getattr(self, 'explorer_panel_visible', False):
-                new_window._toggle_explorer_panel()
-            elif getattr(self, 'git_panel_visible', False):
-                new_window._toggle_git_panel()
-            elif getattr(self, 'remote_panel_visible', False):
-                new_window._toggle_remote_panel()
+            new_window._apply_sidebar_panel(self._current_sidebar_panel())
+            new_window._last_sidebar_panel = self._last_sidebar_panel
             if getattr(self, 'log_panel_visible', False):
                 new_window._toggle_log_panel()
         except Exception:

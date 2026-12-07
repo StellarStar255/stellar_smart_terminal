@@ -362,7 +362,7 @@ class ExplorerPanelMixin:
         if hasattr(self, 'explorer_panel'):
             self.explorer_panel.refresh()
 
-    def _toggle_explorer_panel(self, *, focus_view=False):
+    def _toggle_explorer_panel(self, *, focus_view=False, sync_visibility=True):
         """切换 Explorer 面板显示"""
         self.explorer_panel_visible = not self.explorer_panel_visible
         self.explorer_toggle_btn.setChecked(self.explorer_panel_visible)
@@ -422,3 +422,4 @@ class ExplorerPanelMixin:
         self._sync_embedded_nav()
         self._reconcile_spring_after_layout_change()
         QTimer.singleShot(0, self._flush_terminal_resizes)
+        self._sidebar_panel_toggled('explorer', sync_visibility)

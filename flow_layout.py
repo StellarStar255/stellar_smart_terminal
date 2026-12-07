@@ -9,10 +9,11 @@ from PyQt6.QtCore import QRect, QSize, QPoint
 class FlowLayout(QLayout):
     """自动换行布局：子控件按从左到右排列，超出宽度时自动换行"""
 
-    def __init__(self, parent=None, h_spacing=5, v_spacing=5):
+    def __init__(self, parent=None, h_spacing=5, v_spacing=5, shrinkable_widget=None):
         super().__init__(parent)
         self._h_spacing = h_spacing
         self._v_spacing = v_spacing
+        self._shrinkable_widget = shrinkable_widget
         self._items = []
 
     def addItem(self, item):
@@ -47,7 +48,11 @@ class FlowLayout(QLayout):
     def minimumSize(self):
         size = QSize()
         for item in self._items:
-            size = size.expandedTo(item.minimumSize())
+            minimum = item.minimumSize()
+            if self._shrinkable_widget is not None and item.widget() is self._shrinkable_widget:
+                # Keep room for a full search field when it wraps to its own row.
+                minimum.setWidth(max(minimum.width(), item.sizeHint().width()))
+            size = size.expandedTo(minimum)
         m = self.contentsMargins()
         size += QSize(m.left() + m.right(), m.top() + m.bottom())
         return size
@@ -86,17 +91,20 @@ class FlowLayout(QLayout):
             # 间距只加在每项之后，若分隔符特殊处理为 0，则它前面有 5px、后面 0px，
             # 会导致分隔线左右不对称（偏右）；统一用 h_spacing 才能左右对称。
             spacing = self._h_spacing
-            next_x = x + item_size.width() + spacing
-
-            if x > effective.x() and next_x - spacing > effective.right():
+            remaining = effective.right() + 1 - x
+            shrinkable = widget is not None and widget is self._shrinkable_widget
+            minimum_width = item.minimumSize().width() if shrinkable else item_size.width()
+            if current_row and remaining < minimum_width:
                 rows.append((row_height, current_row))
                 current_row = []
                 x = effective.x()
-                next_x = x + item_size.width() + spacing
+                remaining = effective.width()
                 row_height = 0
 
+            if shrinkable:
+                item_size.setWidth(max(minimum_width, min(item_size.width(), remaining)))
             current_row.append((item, item_size, x))
-            x = next_x
+            x += item_size.width() + spacing
             row_height = max(row_height, item_size.height())
 
         if current_row:

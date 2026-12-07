@@ -1169,8 +1169,8 @@ def test_closing_last_file_panel_reclaims_navigator_column(windows, folded):
         assert not host._file_sidebar_open()
         assert not host.left_panel_container.isVisible()
         assert host.sidebar_splitter.sizes()[0] == 0
-        assert peer.nav_panel.window_list.isVisible() != folded
-        assert peer.nav_panel.window_menu_button.isVisible() == folded
+        assert not peer.left_panel_container.isVisible()
+        assert peer.sidebar_splitter.sizes()[0] == 0
 
 
 def test_shared_fold_with_and_without_explorer(windows):
@@ -1197,7 +1197,7 @@ def test_shared_fold_with_and_without_explorer(windows):
     third.show()
     app.processEvents()
     assert host.nav_panel.window_list.isVisible()  # explicitly requested here
-    assert other.nav_panel.window_list.isVisible()
+    assert not other.nav_panel.window_list.isVisible()
     assert third.nav_panel.window_list.isVisible() == third._file_sidebar_open()
     assert not app_config.read_config()['navigator_folded']
     other.nav_panel.fold_button.click()
@@ -1206,9 +1206,8 @@ def test_shared_fold_with_and_without_explorer(windows):
         assert not win.nav_panel.window_list.isVisible()
     assert app_config.read_config()['navigator_folded']
     assert not host._file_sidebar_open()
-    assert other.explorer_panel_visible
+    assert not other._file_sidebar_open()
     assert not host.left_panel_container.isVisible()
-    other._toggle_explorer_panel()
     assert not other.left_panel_container.isVisible()
     other._toggle_git_panel()
     assert other.nav_panel.window_menu_button.isVisible()
