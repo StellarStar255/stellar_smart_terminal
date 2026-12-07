@@ -1478,7 +1478,7 @@ def test_shortcut_from_floating_search_returns_to_last_terminal(windows):
         else:
             nav.activateWindow()
             nav.search_input.setFocus()
-        app.processEvents()
+        assert QTest.qWaitForWindowActive(nav)
         assert nav.search_input.hasFocus()
         press_nav_key(nav.search_input)
         assert not nav.isVisible()
