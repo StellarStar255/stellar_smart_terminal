@@ -33,7 +33,7 @@ from PyQt6.QtWidgets import (
     QStyle, QStyleOptionViewItem, QToolButton, QToolTip,
 )
 from PyQt6.QtCore import (
-    Qt, QDir, QFile, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, pyqtSignal, QTimer, QEvent, QSize, QLibraryInfo, QVersionNumber, QSortFilterProxyModel,
+    Qt, QDir, QFile, QFileInfo, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, pyqtSignal, QTimer, QEvent, QSize, QLibraryInfo, QVersionNumber, QSortFilterProxyModel,
 )
 from PyQt6.QtGui import (
     QFileSystemModel, QDrag, QDesktopServices, QCursor,
@@ -41,6 +41,13 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtCore import QUrl
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
+
+
+def _hidden_entry(directory, name):
+    return name.startswith('.') or (
+        sys.platform in ('darwin', 'win32')
+        and QFileInfo(os.path.join(directory, name)).isHidden()
+    )
 
 
 class _LocalDropTreeView(explorer_common.DelayedRenameMixin, explorer_common.NewFolderShortcutMixin,
@@ -1634,7 +1641,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 # 注意要做成独立列表 —— 下面 dirnames[:] 原地裁剪不能反过来影响它，
                 # 否则 .git/target 这类被剔除递归的目录连名字都匹配不到了。
                 visible_dirs = (list(dirnames) if show_hidden
-                                else [d for d in dirnames if not d.startswith('.')])
+                                else [d for d in dirnames if not _hidden_entry(dirpath, d)])
                 # 但递归时再剔除重型/缓存目录（.git/.m2/target/node_modules…），
                 # 避免在 Maven/Node 仓库里把扫描预算耗尽却找不到东西。
                 visible_dirs = [d for d in visible_dirs if not self._excluded_name(d)]
@@ -1649,6 +1656,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                         scanned += 1
                         if name_matches_tokens(name, tokens):
                             abs_path = os.path.join(dirpath, name)
+                            if not show_hidden and not is_dir and _hidden_entry(dirpath, name):
+                                continue
                             rel = os.path.relpath(abs_path, root)
                             # 统一为 5 元组 (abs, is_dir, rel, line_no, preview)，
                             # 文件名命中没有行号/预览，用 None 占位。
@@ -1731,11 +1740,22 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if not self._local_search.attach(gen, proc):
                 proc.kill()
                 return True
+            previous_file = None
+            omit_file = False
             for parsed in self._iter_rg_matches(proc.stdout, root):
                 if gen != self._search_gen:
                     proc.kill()
                     return True  # 查询已变化，丢弃本轮（不再回退）
-                if any(self._excluded_name(part) for part in Path(parsed[2]).parts):
+                if parsed[0] != previous_file:
+                    previous_file = parsed[0]
+                    directory = root
+                    omit_file = False
+                    for part in Path(parsed[2]).parts:
+                        if self._excluded_name(part) or (not show_hidden and _hidden_entry(directory, part)):
+                            omit_file = True
+                            break
+                        directory = os.path.join(directory, part)
+                if omit_file:
                     continue
                 results.append(parsed)
                 if len(results) >= self._SEARCH_MAX_RESULTS:
@@ -1787,11 +1807,11 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 if gen != self._search_gen:
                     return
                 if not show_hidden:
-                    dirnames[:] = [d for d in dirnames if not d.startswith('.')]
+                    dirnames[:] = [d for d in dirnames if not _hidden_entry(dirpath, d)]
                 # 始终跳过 .git / .m2 / node_modules 等大型目录，避免纯 Python 扫描卡死
                 dirnames[:] = [d for d in dirnames if d not in self._SEARCH_SKIP_DIRS and not self._excluded_name(d)]
                 for name in filenames:
-                    if not show_hidden and name.startswith('.'):
+                    if not show_hidden and _hidden_entry(dirpath, name):
                         continue
                     if self._excluded_name(name) or os.path.splitext(name)[1].lower() in self._CONTENT_SKIP_EXT:
                         continue

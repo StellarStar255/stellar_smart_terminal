@@ -181,6 +181,39 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
         self.assertTrue(panel._run_content_search_rg(panel._search_gen, str(root), ['kiwi'], False, shutil.which('rg')))
         self.assertEqual(hits, [['kiwi.txt'], ['kiwi.txt']])
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS Finder hidden flag')
+    def test_hidden_flag_and_dotfiles_in_tree_and_search(self):
+        import stat
+        from pathlib import Path
+
+        root = Path(self.tmp)
+        flagged_dir = root / 'drafts'
+        flagged_dir.mkdir()
+        names = ['visible-sample', '.dot-sample', 'flagged-sample', 'drafts/nested-sample']
+        for name in names:
+            (root / name).write_text('sample')
+        for path in (flagged_dir, root / 'flagged-sample'):
+            os.chflags(path, stat.UF_HIDDEN)
+
+        hits = []
+        panel = self.panel
+        panel._search_result_signal.connect(lambda gen, rows, cut: hits.append(sorted(r[2] for r in rows)))
+        for show in (False, True, False, True, False):
+            panel.set_show_hidden(show)
+            for name in ('.dot-sample', 'flagged-sample', 'drafts'):
+                index = panel.model.index(str(root / name))
+                self.assertTrue(index.isValid())
+                self.assertEqual(panel._proxy.mapFromSource(index).isValid(), show)
+            expected = sorted(names) if show else ['visible-sample']
+            gen = panel._search_gen
+            hits.clear()
+            panel._run_search(gen, self.tmp, ['sample'], show)
+            panel._run_content_search_py(gen, self.tmp, ['sample'], show)
+            self.assertEqual(hits, [expected, expected])
+            if rg := shutil.which('rg'):
+                self.assertTrue(panel._run_content_search_rg(gen, self.tmp, ['sample'], show, rg))
+                self.assertEqual(hits[-1], expected)
+
     @unittest.skipUnless(os.name == 'posix' and shutil.which('rg'), 'requires POSIX filenames and ripgrep')
     def test_rg_keeps_full_filename_with_newlines(self):
         from pathlib import Path
