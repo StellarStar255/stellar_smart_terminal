@@ -275,10 +275,17 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
     def test_navigator_lists_visible_main_windows(self):
         import main_window
         from window_navigator import WindowNavigatorPanel
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QApplication
+        active = patch.object(QApplication, 'applicationState', return_value=Qt.ApplicationState.ApplicationActive)
+        active.start()
+        self.addCleanup(active.stop)
         windows = []
         try:
             for title in ('NAV_T1', 'NAV_T2'):
                 w = main_window.MainWindow()
+                w._window_cwd = os.path.join(os.getcwd(), "sample-project-with-a-long-name", title + "-workspace")
                 w.setWindowTitle(title)
                 w.show()
                 windows.append(w)
@@ -291,12 +298,14 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             from PyQt6.QtGui import QHelpEvent, QMouseEvent
             from PyQt6.QtWidgets import QToolTip
             # A wide child view can still be clipped by its floating parent.
+            nav._edge_tab.auto_hide = False
+            nav.move(20, 20)
             nav.resize(650, 330)
             nav.show()
             view = nav.window_list
             item = next(view.item(i) for i in range(view.count())
                         if view.item(i).data(Qt.ItemDataRole.UserRole) == id(windows[0]))
-            from unittest.mock import patch
+            self.assertTrue(view.isVisible())
             item.setText("1. stellar_smart_terminal")
             view.item(1 if view.row(item) == 0 else 0).setText("very long row " * 40)
             for width, scroll, clipped in ((95, 0, True), (600, 0, False), (600, 50, True)):
@@ -305,10 +314,14 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 view.scrollToItem(item)
                 view.horizontalScrollBar().setValue(scroll)
                 pt = view.visualItemRect(item).intersected(view.viewport().rect()).center()
+                self.assertIs(view.itemAt(pt), item)
+                self.assertTrue(item.toolTip())
+                view.itemDelegate().clear_clipped_tooltip()
                 event = QHelpEvent(QEvent.Type.ToolTip, pt, view.viewport().mapToGlobal(pt))
                 with patch.object(QToolTip, 'showText') as show:
                     self.app.sendEvent(view.viewport(), event)
-                    self.assertEqual(show.called, clipped)
+                    self.assertEqual(show.called, clipped, (width, scroll, view.horizontalScrollBar().value(),
+                                                            view.viewport().visibleRegion().boundingRect(), item.text()))
                     if clipped:
                         self.assertEqual(show.call_args.args[1], item.toolTip())
                         for offset in (2, 4, 1):
@@ -335,6 +348,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             view.setFixedWidth(95)
             self.app.processEvents()
             view.setCurrentItem(item)
+            view.itemDelegate().clear_clipped_tooltip()
             pt = view.visualItemRect(item).intersected(view.viewport().rect()).center()
             for pos in (view.viewport().rect().bottomRight(), pt):
                 move = QMouseEvent(QEvent.Type.MouseMove, QPointF(pos),
@@ -653,7 +667,10 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             tab._queue_background_order_check()
             self.app.processEvents()
             self.assertTrue(panel.isVisible())
-            QTest.qWait(60)
+            for _ in range(100):
+                if not panel.isVisible():
+                    break
+                QTest.qWait(10)
             self.assertFalse(panel.isVisible())
             elsewhere.side_effect = None
             # A stale exposed frame during app switching must not flash the panel.
@@ -668,7 +685,10 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 tab.sync_background_visibility()
                 if visible:
                     self.assertFalse(panel.isVisible())
-                    QTest.qWait(260)
+                    for _ in range(100):
+                        if panel.isVisible():
+                            break
+                        QTest.qWait(10)
                 self.assertEqual(panel.isVisible(), visible)
                 self.assertEqual(panel.frameGeometry(), geometry)
             raised.assert_not_called()

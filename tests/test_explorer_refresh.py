@@ -222,7 +222,8 @@ class ExplorerRefreshTest(unittest.TestCase):
         # Changing the root during asynchronous loading takes priority.
         self.panel.refresh()
         self.panel.set_root_path(self.sub)
-        QTest.qWait(80)
+        self._wait_loaded(self.panel.model, self.sub)
+        self.app.processEvents()
         self.assertEqual(self.panel._proxy.fileName(tree.indexAt(top)), 'sub_a.txt')
 
     def test_rename_key_ignores_multiple_rows_with_the_same_row_number(self):
