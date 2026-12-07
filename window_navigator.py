@@ -466,6 +466,7 @@ class _WindowSwitchButton(QToolButton):
 
     def _open_on_hover(self):
         if (self.panel._switch_on_hover and not self._hover_blocked and self.isVisible()
+                and QApplication.activeWindow() in (None, self.window())
                 and self.rect().contains(self.mapFromGlobal(QCursor.pos()))
                 and not QApplication.mouseButtons() and QApplication.activePopupWidget() is None
                 and QApplication.activeModalWidget() is None
@@ -591,6 +592,7 @@ class _WindowSwitchHover(QTimer):
         self.panel = panel
         self.menu = None
         self.last_active = app.activeWindow()
+        self.pending_handoff = False
         self.setTimerType(Qt.TimerType.PreciseTimer)
         self.timeout.connect(self.refresh)
         app.installEventFilter(self)
@@ -637,6 +639,7 @@ class _WindowSwitchHover(QTimer):
     def follow(self, window):
         self.last_active = window
         self.panel = window.nav_panel
+        self.pending_handoff = True
         if self.menu:
             menu, self.menu = self.menu, None
             self.menu_rect = menu.frameGeometry()
@@ -679,9 +682,13 @@ class _WindowSwitchHover(QTimer):
             self.last_active = active
             if active is not self.panel.window():
                 self.follow(active)
-        if not self.panel.window().isVisible():
+        if not self.panel.window_menu_button.isVisible() or self.panel.window().isMinimized():
             self.finish()
-        elif self.menu is None and app.activePopupWidget() is None:
+        elif self.pending_handoff and self.menu is None and app.activePopupWidget() is None:
+            # Cocoa may dismiss a popup before reporting a key-window change.
+            # Only reopen for an actual handoff; retrying the old owner can
+            # bring it back to the front during that transition.
+            self.pending_handoff = False
             self.panel._show_folded_windows(from_hover=True)
             if over_font_menu and self.menu:
                 self.menu.setActiveAction(self.menu.font_menu.menuAction())

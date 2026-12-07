@@ -6094,6 +6094,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             fold = self.nav_panel.navigator_body.isVisible()
             self.window_nav_checkbox.setChecked(True)
             self.nav_panel.fold_button.setChecked(fold)
+            if not fold and not self._file_sidebar_open():
+                # An explicit Show List may temporarily use this empty sidebar.
+                self._toggle_nav_sidebar_preview()
         elif floating is not None and floating.navigator_visible() and not floating.isVisible():
             floating.show_floating()
         else:
@@ -6139,12 +6142,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return
         file_panel_open = self._file_sidebar_open()
         embedded = MainWindow._navigator_dock_mode == 'embed'
-        if file_panel_open or not embedded or self.nav_embed_enabled:
+        if (file_panel_open or not embedded
+                or (self.nav_embed_enabled and self.nav_panel.fold_button.isChecked())):
             self._nav_sidebar_preview = False
         if self._nav_preview_unfolded and not self._nav_sidebar_preview:
             self.nav_panel.set_folded(True)
             self._nav_preview_unfolded = False
-        show = embedded and (self._nav_sidebar_preview or self.nav_embed_enabled)
+        show = embedded and (self._nav_sidebar_preview or (self.nav_embed_enabled and file_panel_open))
         in_toolbar = (embedded and self.nav_embed_enabled and self._toolbar_window_switcher
                       and self.nav_panel.fold_button.isChecked() and hasattr(self, '_title_color_container'))
         nav = self.nav_panel

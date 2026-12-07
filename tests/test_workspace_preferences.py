@@ -60,7 +60,7 @@ class TestWorkspacePreferences(unittest.TestCase):
             previous = state
         self.fail(f'Toolbar layout did not settle: {previous}')
 
-    def test_default_navigator_is_embedded_and_expanded_without_file_panels(self):
+    def test_default_embedded_navigator_waits_for_file_panel(self):
         from i18n import t
 
         self.cfg.unlink(missing_ok=True)
@@ -79,8 +79,8 @@ class TestWorkspacePreferences(unittest.TestCase):
             self.assertEqual(MainWindow._navigator_dock_mode, 'embed')
             self.assertTrue(win.window_nav_checkbox.isChecked())
             self.assertFalse(win._file_sidebar_open())
-            self.assertTrue(win.nav_panel.window_list.isVisible())
-            self.assertGreater(win.sidebar_splitter.sizes()[0], 0)
+            self.assertFalse(win.nav_panel.window_list.isVisible())
+            self.assertEqual(win.sidebar_splitter.sizes()[0], 0)
 
         check_default(w)
         second = MainWindow()
@@ -88,12 +88,13 @@ class TestWorkspacePreferences(unittest.TestCase):
         second.show()
         self.app.processEvents()
         check_default(second)
+        w._toggle_explorer_panel()
         w.nav_panel.embed_checkbox.click()
         floating = MainWindow._global_window_navigator
         self.assertIsNotNone(floating)
         floating.embed_checkbox.click()
         self.app.processEvents()
-        check_default(w)
+        self.assertTrue(w.nav_panel.window_list.isVisible())
         check_default(second)
         w.nav_panel.fold_button.click()
         self.assertTrue(w.nav_panel.window_menu_button.isVisible())
@@ -179,6 +180,9 @@ class TestWorkspacePreferences(unittest.TestCase):
             with self.subTest(files_open=files_open):
                 if files_open:
                     w._toggle_explorer_panel()
+                else:
+                    self.assertFalse(w.left_panel_container.isVisible())
+                    w._toggle_window_navigator()
                 w.sidebar_splitter.moveSplitter(requested, 1)
                 QTest.qWait(350)
                 width = w.sidebar_splitter.sizes()[0]
@@ -189,8 +193,8 @@ class TestWorkspacePreferences(unittest.TestCase):
                     child = w._open_new_window()
                 self.windows.append(child)
                 QTest.qWait(450)
-                self.assertTrue(child.nav_panel.window_list.isVisible())
-                self.assertEqual(child.sidebar_splitter.sizes()[0], width)
+                self.assertEqual(child.nav_panel.window_list.isVisible(), child._file_sidebar_open())
+                self.assertEqual(child.sidebar_splitter.sizes()[0], width if child._file_sidebar_open() else 0)
                 self.assertEqual(w.sidebar_splitter.sizes()[0], width)
                 self.assertEqual(peer.sidebar_splitter.sizes()[0], other)
                 self.assertEqual(w._saved_left_panel_width, width)
