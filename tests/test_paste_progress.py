@@ -84,7 +84,7 @@ class _Base(unittest.TestCase):
         import explorer_widget as ew
         import remote_explorer_widget as rew
         from PyQt6.QtWidgets import QProgressDialog, QMessageBox
-        from transfer_progress import TransferProgressDialog
+        from transfer_progress import FileProgressDialog, TransferProgressDialog
 
         self._tmp_cfg = Path(tempfile.mkdtemp()) / "cfg.json"
         self._orig_cfg_path = app_config.get_config_path
@@ -96,6 +96,11 @@ class _Base(unittest.TestCase):
         popups = []
 
         class _CountingProgressDialog(QProgressDialog):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                popups.append(self)
+
+        class _CountingFileDialog(FileProgressDialog):
             def __init__(self, *a, **k):
                 super().__init__(*a, **k)
                 popups.append(self)
@@ -117,14 +122,15 @@ class _Base(unittest.TestCase):
         self.jobs = jobs
         # 统一窗口由 explorer_common 的 mixin 构造（本地/远程面板共用）
         self.explorer_common = rew.explorer_common
-        # 单条目进度框由 explorer_common 里共用的 _wait_future_with_progress 弹出；
-        # 两个面板模块已不再自己 import QProgressDialog，只 patch 仍持有它的模块
-        self._popup_mods = [m for m in (rew, ew, self.explorer_common)
-                            if hasattr(m, 'QProgressDialog')]
-        self._orig_popup_cls = [m.QProgressDialog for m in self._popup_mods]
+        from unittest.mock import patch
+        for module, name, replacement in (
+                (rew, "QProgressDialog", _CountingProgressDialog),
+                (rew, "FileProgressDialog", _CountingFileDialog),
+                (self.explorer_common, "FileProgressDialog", _CountingFileDialog)):
+            patcher = patch.object(module, name, replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self._orig_job_cls = self.explorer_common.TransferProgressDialog
-        for m in self._popup_mods:
-            m.QProgressDialog = _CountingProgressDialog
         self.explorer_common.TransferProgressDialog = _RecordingJob
 
         self.warnings = []
@@ -135,8 +141,6 @@ class _Base(unittest.TestCase):
     def tearDown(self):
         import app_config
         app_config.get_config_path = self._orig_cfg_path
-        for m, cls in zip(self._popup_mods, self._orig_popup_cls):
-            m.QProgressDialog = cls
         self.explorer_common.TransferProgressDialog = self._orig_job_cls
         self._qmessagebox.warning = self._orig_warning
         # 测试期间由被测代码构造的进度框/统一窗口同样要销毁（同 _track 的理由）

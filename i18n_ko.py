@@ -36,6 +36,7 @@ TRANSLATIONS = {
     "history.recording_saved": "녹화를 중지하고 기록에 저장했습니다.",
     "remote.download_restore_failed": "{target}을(를) 복원하지 못했습니다. 원본 위치: {backup}. 오류: {error}",
     "remote.download_source_changed": "다운로드 중 원격 파일 {name}이(가) 변경되었습니다. 다시 시도하세요.",
+    "remote.drag_large_confirm": "드래그하기 전에 대용량 파일({names})을 다운로드합니다. 계속할까요?",
     "remote.download_waiting": "대기 중: {name}",
     "remote.download_verifying": "{name} 확인 중",
     "remote.download_result": "저장 {saved}개 · 실패 {failed}개",

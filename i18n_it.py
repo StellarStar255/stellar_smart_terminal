@@ -36,6 +36,7 @@ TRANSLATIONS = {
     "history.recording_saved": "La registrazione si è fermata e salvata a Storia.",
     "remote.download_restore_failed": "Non poteva restaurare {target}. L'originale viene salvato all'{backup}. Errore: {error}",
     "remote.download_source_changed": "Il file remoto {name} è cambiato durante il download. Per favore, riprovate.",
+    "remote.drag_large_confirm": "Questi file di grandi dimensioni verranno scaricati prima del trascinamento ({names}). Continuare?",
     "remote.download_waiting": "In coda: {name}",
     "remote.download_verifying": "Verifica {name}",
     "remote.download_result": "{saved} salvato · {failed} fallito",

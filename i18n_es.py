@@ -38,6 +38,7 @@ TRANSLATIONS = {
 
     "remote.download_restore_failed": "No se pudo restaurar {target}. El original se conserva en {backup}. Error: {error}",
     "remote.download_source_changed": "El archivo remoto {name} cambió durante la descarga. Vuelve a intentarlo.",
+    "remote.drag_large_confirm": "Estos archivos grandes se descargarán antes de arrastrarlos ({names}). ¿Quieres continuar?",
     "remote.download_waiting": "En espera: {name}",
     "remote.download_verifying": "Verificando {name}",
     "remote.download_result": "{saved} guardados · {failed} fallidos",

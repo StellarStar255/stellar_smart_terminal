@@ -401,6 +401,68 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 if code in ('ko', 'ar', 'de', 'it', 'pt', 'zh-TW', 'ru'):
                     self.assertNotEqual(QApplication.translate('QPlatformTheme', 'Cancel'), 'Cancel')
 
+    def test_switch_language_with_search_and_transfer_dialogs_open(self):
+        from i18n import get_language, set_language, t
+        from transfer_progress import FileProgressDialog, ProgressText, TransferProgressDialog
+
+        self.addCleanup(set_language, get_language())
+        picker = self.win.lang_combo
+        picker.setCurrentIndex(picker.findData("en"))
+        self.win._show_shortcut_cheatsheet()
+        sheet = self.win._cheatsheet_dialog
+        sheet.search_input.setText("сохранить")
+        destination = "/example/Документы"
+        header = ProgressText("remote.pasting_progress", dst=destination)
+        single = FileProgressDialog(header, 100, self.win)
+        stats = ProgressText("remote.transfer_stats", prefix="12 MB / 50 MB · ",
+                             rate="1 MB/s", eta="0:38")
+        single.set_detail(stats)
+        single.setValue(24)
+        self.addCleanup(single.deleteLater)
+        job = TransferProgressDialog(["Report", "Waiting", "Draft", "Notes"],
+                                     parent=self.win, header=header, delay_ms=0)
+        job.finish_row(0, error="EIO")
+        job.set_active_rows([1], detail="12 MB / 50 MB")
+        job.skip_row(2)
+        job.hide_for_now()
+        picker.setCurrentIndex(picker.findData("ru"))
+        self.assertEqual(sheet.windowTitle(), t("shortcuts.cheatsheet_title"))
+        self.assertEqual(sheet.search_input.text(), "сохранить")
+        editor = sheet.tree.topLevelItem(2)
+        self.assertFalse(editor.isHidden())
+        self.assertEqual(editor.child(0).text(0), t("shortcuts.sc.edit_save"))
+        self.assertFalse(editor.child(0).isHidden())
+        self.assertFalse(job.isVisible())
+        job.reopen()
+        self.assertEqual(job._tree.headerItem().text(1), t("transfer.col_status"))
+        self.assertEqual(job.row_status_text(0), t("transfer.state_failed", error="EIO"))
+        self.assertEqual(job.row_status_text(1), "12 MB / 50 MB")
+        self.assertEqual(job.row_status_text(2), t("transfer.state_skipped_user"))
+        self.assertEqual(job.row_status_text(3), t("transfer.state_pending"))
+        self.assertEqual(job._button.text(), t("transfer.cancel"))
+        job.set_stage(ProgressText("explorer.pasting"), "24 MB")
+        job._button.click()
+        for code in ("de", "it", "pt", "zh-TW", "ru"):
+            with self.subTest(language=code):
+                picker.setCurrentIndex(picker.findData(code))
+                self.assertEqual(single.value(), 24)
+                self.assertEqual(single.labelText(), f"{header} · {stats}")
+                self.assertEqual(single.windowTitle(), t("remote.title"))
+                self.assertEqual(job._header.text(), str(header))
+                self.assertEqual(job._tree.topLevelItem(0).text(0), "Report")
+                self.assertEqual(job._button.text(), t("transfer.force_stop"))
+                self.assertEqual(job.stage_text(), t("transfer.finishing_current"))
+                self.assertTrue(job.was_canceled())
+                self.assertFalse(job.was_force_canceled())
+                self.assertEqual(sheet.search_input.text(), "сохранить")
+                self.assertEqual(sheet.windowTitle(), t("shortcuts.cheatsheet_title"))
+        job.finish_all()
+        picker.setCurrentIndex(picker.findData("en"))
+        self.assertEqual(job._button.text(), t("transfer.close"))
+        self.assertEqual(job.row_status_text(3), t("transfer.state_skipped"))
+        self.assertEqual(job.row_status_text(2), t("transfer.state_skipped_user"))
+        job.close()
+
     def test_imported_language_survives_saving_an_already_open_window(self):
         import json
         import app_config

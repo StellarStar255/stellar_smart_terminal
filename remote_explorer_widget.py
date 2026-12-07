@@ -42,7 +42,7 @@ from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
 
 from i18n import t
 from remote_file_sync import RemoteFileSync
-from transfer_progress import ElidedLabel
+from transfer_progress import ElidedLabel, FileProgressDialog, ProgressText
 import explorer_clipboard
 import explorer_common
 from explorer_common import _TransferRateTracker, _BYTE_BAR_SCALE  # 共享的测速/刻度
@@ -5315,8 +5315,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 建好，连预拉目录清单那一步的等待也画在同一个窗口里。
         job = self._begin_transfer_job(
             [self._clipboard_item_name(it) for it in items],
-            header=t("remote.pasting_progress", dst=target_dir),
-            title=t("remote.title"))
+            header=ProgressText("remote.pasting_progress", dst=target_dir),
+            title=ProgressText("remote.title"))
 
         # 把目标目录的现有条目预拉一次：既避免每次起名都来回 stat，也让
         # 「覆盖」时能直接知道同名的是文件还是目录（决定要不要先删）
@@ -5339,7 +5339,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             kind = it[0]
             if job is not None:
                 # 这一步只是准备（解冲突 / 覆盖前删旧文件），不是在传数据
-                job.set_active_rows([row], detail=t("transfer.state_checking"))
+                job.set_active_rows([row], detail=ProgressText("transfer.state_checking"))
             try:
                 if kind == "local":
                     src = it[1]
@@ -5456,7 +5456,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         """
         try:
             entries = self._await_remote(sess, sess.listdir, path,
-                                         label=t("remote.pasting_progress", dst=path))
+                                         label=ProgressText("remote.pasting_progress", dst=path))
             return {e.name: e for e in entries}
         except Exception:
             logger.warning("_remote_listing_entries: listdir failed, treating as empty", exc_info=True)
@@ -5494,7 +5494,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def _remote_remove(self, sess: SSHSession, path: str):
         """删除远端文件或目录（递归）"""
-        label = t("remote.pasting_progress", dst=path)
+        label = ProgressText("remote.pasting_progress", dst=path)
         try:
             entry: RemoteEntry = self._await_remote(sess, sess.stat, path, label=label)
         except Exception:
@@ -5514,7 +5514,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         """
         fut = sess.submit(sess.remote_has_tar)
         self._wait_future_with_progress(
-            [fut], t("remote.pasting_progress", dst=remote_dir),
+            [fut], ProgressText("remote.pasting_progress", dst=remote_dir),
             tolerate_errors=True, abort_sessions=[sess])
         try:
             has_tar = bool(fut.result())
@@ -5532,7 +5532,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             fut = sess.submit(sess.upload_dir_tar, local_dir, remote_dir,
                               total, self._make_live_progress_cb(live))
             self._wait_future_with_progress(
-                [fut], t("remote.pasting_progress", dst=remote_dir),
+                [fut], ProgressText("remote.pasting_progress", dst=remote_dir),
                 sizes=[total], live=live, abort_sessions=[sess])
             return
 
@@ -5541,7 +5541,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 连「取消」都点不到 —— 整窗连同所有终端标签一起冻死。
         fut = sess.submit(sess.mkdir, remote_dir)
         self._wait_future_with_progress(
-            [fut], t("remote.pasting_progress", dst=remote_dir),
+            [fut], ProgressText("remote.pasting_progress", dst=remote_dir),
             tolerate_errors=True, abort_sessions=[sess])
         try:
             fut.result()
@@ -5575,7 +5575,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 except OSError:
                     sizes.append(0)
         # 等所有 future 完成；mkdir 的失败吞掉
-        self._wait_future_with_progress(futures, t("remote.pasting_progress",
+        self._wait_future_with_progress(futures, ProgressText("remote.pasting_progress",
                                                    dst=remote_dir),
                                         tolerate_errors=True, sizes=sizes,
                                         live=live, abort_sessions=[sess])
@@ -5586,7 +5586,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 先 stat 源判断是不是目录
         entry: RemoteEntry = self._await_remote(
             src_sess, src_sess.stat, src_path,
-            label=t("remote.pasting_progress", dst=dst_path))
+            label=ProgressText("remote.pasting_progress", dst=dst_path))
         tmp_root = tempfile.mkdtemp(prefix="smart_terminal_paste_")
         try:
             tmp_local = os.path.join(tmp_root, os.path.basename(src_path.rstrip("/")) or "item")
@@ -5595,7 +5595,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 self._upload_local_dir(dst_sess, tmp_local, dst_path)
             else:
                 fut = src_sess.submit(src_sess.download, src_path, tmp_local)
-                self._wait_future_with_progress([fut], t("remote.pasting_progress",
+                self._wait_future_with_progress([fut], ProgressText("remote.pasting_progress",
                                                          dst=dst_path),
                                                 abort_sessions=[src_sess])
                 try:
@@ -5606,7 +5606,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 fut2 = dst_sess.submit(dst_sess.upload_with_progress,
                                        tmp_local, dst_path,
                                        self._make_live_progress_cb(live))
-                self._wait_future_with_progress([fut2], t("remote.pasting_progress",
+                self._wait_future_with_progress([fut2], ProgressText("remote.pasting_progress",
                                                           dst=dst_path),
                                                 sizes=[nbytes], live=live,
                                                 abort_sessions=[dst_sess])
@@ -6160,7 +6160,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         """远端有没有 tar（按会话缓存，探测本身不阻塞 UI）。"""
         fut = sess.submit(sess.remote_has_tar)
         self._wait_future_with_progress(
-            [fut], t("remote.uploading_to", dst=""), tolerate_errors=True,
+            [fut], ProgressText("remote.uploading_to", dst=""), tolerate_errors=True,
             abort_sessions=[sess])
         try:
             return bool(fut.result())
@@ -6188,7 +6188,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         live = {"bytes": 0}
         fut = sess.submit(sess.upload_files_tar, list(local_paths), target_dir,
                           total_bytes, self._make_live_progress_cb(live))
-        label = t("remote.uploading_many",
+        label = ProgressText("remote.uploading_many",
                   count=len(local_paths), dst=target_dir)
         self._wait_future_with_progress(
             [fut], label, tolerate_errors=True, sizes=[total_bytes],
@@ -6225,7 +6225,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 sizes.append(0)
         live = {"bytes": 0}
         live_cb = self._make_live_progress_cb(live)
-        label = t("remote.pasting_progress", dst=target_dir)
+        label = ProgressText("remote.pasting_progress", dst=target_dir)
         job = self._active_transfer_job() if rows else None
         row_of = dict(zip(range(len(pairs)), rows or []))
 
@@ -6334,7 +6334,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return
         sess = self._session
         total = len(local_paths)
-        base_label = t("remote.uploading_to", dst=target_dir)
+        base_label = ProgressText("remote.uploading_to", dst=target_dir)
 
         # 让 progress 通过信号在主线程里更新
         done_counter = {"n": 0, "errors": [], "bytes": 0}
@@ -6349,8 +6349,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 进度条按字节推进（总字节已知时），否则退化为完成的文件数 —— 拖入
         # 单个大文件时按文件数会全程停在 0/1，看不出进度
         bar_max = _BYTE_BAR_SCALE if total_bytes > 0 else total
-        progress = QProgressDialog(base_label, "Cancel", 0, bar_max, self)
-        progress.setWindowTitle(t("remote.title"))
+        progress = FileProgressDialog(base_label, bar_max, self)
         progress.setMinimumDuration(300)
         progress.setValue(0)
         # upload_with_progress 的字节级回调（worker 线程）写这个共享计数：
@@ -6401,13 +6400,10 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                         and now - label_ts["t"] >= 0.35):
                     label_ts["t"] = now
                     tracker.update("upload", cur_bytes)
-                    text = (f"{base_label} · {self._fmt_size(cur_bytes)}"
+                    text = (f"{self._fmt_size(cur_bytes)}"
                             f" / {self._fmt_size(total_bytes)}")
-                    stats = self._transfer_stats_text(
-                        tracker, cur_bytes, total_bytes)
-                    if stats:
-                        text += f" · {stats}"
-                    progress.setLabelText(text)
+                    progress.set_detail(self._transfer_stats_text(
+                        tracker, cur_bytes, total_bytes, text))
                 if done_counter["n"] >= total or progress.wasCanceled():
                     timer.stop()
                     loop.quit()
@@ -6486,10 +6482,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         # 3) 进度对话框 + 后台 rename
         total = len(moves)
-        progress = QProgressDialog(
-            t("remote.move_progress", target=target_dir), "Cancel", 0, total, self
-        )
-        progress.setWindowTitle(t("remote.title"))
+        progress = FileProgressDialog(
+            ProgressText("remote.move_progress", target=target_dir), total, self)
         progress.setMinimumDuration(300)
         progress.setValue(0)
 
@@ -6578,7 +6572,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             names = ", ".join(e.name for e in big[:3])
             confirm = QMessageBox.question(
                 self, t("remote.title"),
-                f"Drag will download large files first ({names}...). Continue?",
+                t("remote.drag_large_confirm", names=names),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -6588,7 +6582,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         local_dir = _remote_cache_dir(sess.host_config.alias, "_drag")
 
         progress = QProgressDialog(
-            "Downloading for drag...", "Cancel", 0, len(entries), self
+            t("remote.download"), t("remote.cancel_transfer"), 0, len(entries), self
         )
         progress.setMinimumDuration(300)
         progress.setValue(0)

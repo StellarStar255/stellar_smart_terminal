@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Optional
 
 from i18n import t
+from transfer_progress import ProgressText
 import explorer_clipboard
 import explorer_common
 import explorer_favorites
@@ -1368,7 +1369,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             preps = [pool.submit(_prepare_local_copy, src, dst, ow)
                      for src, dst, ow in pairs]
             try:
-                self._wait_future_with_progress(preps, t("explorer.pasting"))
+                self._wait_future_with_progress(preps, ProgressText("explorer.pasting"))
             except RuntimeError:
                 pass  # 逐个 future 归因到文件名
             ready: list = []
@@ -1387,7 +1388,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                        for i, (src, dst) in enumerate(ready)]
             try:
                 self._wait_future_with_progress(
-                    futures, t("explorer.pasting"), sizes=sizes, live=live)
+                    futures, ProgressText("explorer.pasting"), sizes=sizes, live=live)
             except RuntimeError:
                 pass  # 逐个 future 归因到文件名
             for (src, _dst), fut in zip(ready, futures):
@@ -2565,7 +2566,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 几秒（未授权时还要先失败再回退），逐个在 GUI 线程跑就是整窗冻结
         fut = self._local_executor().submit(self._send_to_trash_batch, list(valid))
         try:
-            self._wait_future_with_progress([fut], t("explorer.delete") + "…")
+            self._wait_future_with_progress([fut], ProgressText("explorer.delete"))
         except RuntimeError:  # Qt 对象已销毁（窗口/面板已关）
             pass
         exc = fut.exception() if fut.done() else None
@@ -2777,7 +2778,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 而不是逐条目、逐阶段各弹一个进度框（远端 → 本地那条路尤其明显）。
         job = self._begin_transfer_job(
             [self._clipboard_item_name(it) for it in items],
-            header=t("explorer.pasting_into", dst=target_dir))
+            header=ProgressText("explorer.pasting_into", dst=target_dir))
 
         for row, it in enumerate(items):
             if cancel_all or (job is not None and job.was_canceled()):
@@ -2825,7 +2826,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     # 事件循环画进度
                     prep = self._local_executor().submit(
                         _prepare_local_copy, src, dst, overwrite)
-                    self._wait_future_with_progress([prep], t("explorer.pasting"))
+                    self._wait_future_with_progress([prep], ProgressText("explorer.pasting"))
                     if not prep.done() or prep.cancelled():
                         cancel_all = True   # 批量被取消 / 面板已销毁
                         break
@@ -2834,7 +2835,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     fut = self._local_executor().submit(
                         copy_local_entry, src, dst, move_mode, on_bytes(0))
                     self._wait_future_with_progress(
-                        [fut], t("explorer.pasting"), sizes=[size], live=live)
+                        [fut], ProgressText("explorer.pasting"), sizes=[size], live=live)
                     self._finish_job_row(job, row)
 
                 elif kind == "remote":
@@ -2860,7 +2861,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                             continue
                         conflict = action
                     self._download_remote_recursive(
-                        session, remote_path, dst, label=t("explorer.pasting"), conflict=conflict)
+                        session, remote_path, dst, label=ProgressText("explorer.pasting"), conflict=conflict)
                     self._finish_job_row(job, row)
                 else:
                     errors.append(f"Unknown clipboard item: {it!r}")

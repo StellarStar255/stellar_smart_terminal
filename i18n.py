@@ -66,6 +66,7 @@ TRANSLATIONS = {
     "history.recording_saved": {"zh": "录制已停止并保存到 History。", "en": "Recording stopped and saved to History.", "fr": "Enregistrement arrêté et sauvegardé dans l’historique."},
     "remote.download_restore_failed": {"zh": "无法恢复 {target}。原内容保存在 {backup}。错误：{error}", "en": "Could not restore {target}. The original is saved at {backup}. Error: {error}", "fr": "Impossible de restaurer {target}. L’original est conservé dans {backup}. Erreur : {error}"},
     "remote.download_source_changed": {"zh": "下载期间远端文件 {name} 已变化，请重新下载。", "en": "The remote file {name} changed during download. Please retry.", "fr": "Le fichier distant {name} a changé pendant le téléchargement. Veuillez réessayer."},
+    "remote.drag_large_confirm": {"zh": "拖出前需要先下载这些大文件（{names}）。继续吗？", "en": "These large files will be downloaded before dragging ({names}). Continue?", "fr": "Ces fichiers volumineux seront téléchargés avant le glisser-déposer ({names}). Continuer ?"},
     "remote.download_waiting": {"zh": "等待下载 {name}", "en": "Queued: {name}", "fr": "En attente : {name}"},
     "remote.download_verifying": {"zh": "正在核验 {name}", "en": "Verifying {name}", "fr": "Vérification de {name}"},
     "remote.download_result": {"zh": "已保存 {saved} 项，{failed} 项失败", "en": "{saved} saved · {failed} failed", "fr": "{saved} enregistrés · {failed} échecs"},

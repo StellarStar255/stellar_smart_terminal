@@ -36,6 +36,7 @@ TRANSLATIONS = {
     "history.recording_saved": "توقف التسجيل وحُفظ في السجل.",
     "remote.download_restore_failed": "تعذّرت استعادة {target}. الأصل محفوظ في {backup}. الخطأ: {error}",
     "remote.download_source_changed": "تغيّر الملف البعيد {name} أثناء التنزيل. حاول مجددًا.",
+    "remote.drag_large_confirm": "سيتم تنزيل هذه الملفات الكبيرة قبل سحبها ({names}). هل تريد المتابعة؟",
     "remote.download_waiting": "في قائمة الانتظار: {name}",
     "remote.download_verifying": "جارٍ التحقق من {name}",
     "remote.download_result": "تم الحفظ: {saved} · فشل: {failed}",

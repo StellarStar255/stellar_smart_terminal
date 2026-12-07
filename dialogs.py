@@ -2184,16 +2184,30 @@ class ShortcutCheatSheetDialog(QDialog):
         layout.addWidget(self.tree, 1)
 
         btn_row = QHBoxLayout()
-        customize_btn = QPushButton(t("shortcuts.cheatsheet_customize"))
-        customize_btn.setObjectName("scReset")
-        customize_btn.clicked.connect(self.customize_requested.emit)
-        btn_row.addWidget(customize_btn)
+        self.customize_btn = QPushButton(t("shortcuts.cheatsheet_customize"))
+        self.customize_btn.setObjectName("scReset")
+        self.customize_btn.clicked.connect(self.customize_requested.emit)
+        btn_row.addWidget(self.customize_btn)
         btn_row.addStretch(1)
-        close_btn = QPushButton(t("shortcuts.cheatsheet_close"))
-        close_btn.setObjectName("scSave")
-        close_btn.clicked.connect(self.close)
-        btn_row.addWidget(close_btn)
+        self.close_btn = QPushButton(t("shortcuts.cheatsheet_close"))
+        self.close_btn.setObjectName("scSave")
+        self.close_btn.clicked.connect(self.close)
+        btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
+
+    def apply_language(self, groups):
+        self.setWindowTitle(t("shortcuts.cheatsheet_title"))
+        self.search_input.setPlaceholderText(t("shortcuts.cheatsheet_search"))
+        self.customize_btn.setText(t("shortcuts.cheatsheet_customize"))
+        self.close_btn.setText(t("shortcuts.cheatsheet_close"))
+        for index, (title, rows) in enumerate(groups):
+            group = self.tree.topLevelItem(index)
+            group.setText(0, title)
+            for row, (keys, description) in enumerate(rows):
+                item = group.child(row)
+                item.setText(0, description)
+                item.setText(1, keys)
+        self._apply_filter(self.search_input.text())
 
     def _apply_filter(self, text: str):
         """空格分词、大小写不敏感的过滤：描述或键位包含全部词条才显示；

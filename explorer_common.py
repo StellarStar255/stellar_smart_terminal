@@ -19,13 +19,13 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer, QEvent, QEventLoop, QPoint, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QTransform
 from PyQt6.QtWidgets import (
-    QMessageBox, QCheckBox, QProgressDialog, QWidget, QLabel, QToolButton,
+    QMessageBox, QCheckBox, QWidget, QLabel, QToolButton,
     QHBoxLayout, QMenu, QSizePolicy, QListWidget, QListWidgetItem,
 )
 
 from file_persistence import _replace_file, publish_new_entry, rename_new_entry
 from i18n import t
-from transfer_progress import TransferProgressDialog
+from transfer_progress import FileProgressDialog, ProgressText, TransferProgressDialog
 from app_logging import get_logger
 import app_config
 import explorer_clipboard
@@ -978,7 +978,7 @@ class TransferJobHost:
                                    label: Optional[str] = None, conflict="fail"):
         """Download on the SSH worker while the local or remote panel shows progress."""
         if label is None:
-            label = t("remote.pasting_progress", dst=local_path)
+            label = ProgressText("remote.pasting_progress", dst=local_path)
         entry = self._await_remote(sess, sess.stat, remote_path, label=label)
         self._await_remote(sess, download_staged_entry, sess, entry, local_path, conflict, label=label)
 
@@ -1017,12 +1017,10 @@ class TransferJobHost:
         else:
             # 有可中断的会话时给一个「取消」按钮：点了就 abort 这些会话，直接关 socket，
             # 让卡在 recv 上的传输立刻失败、对话框随即关闭，避免网络切换时一直卡在传输框里。
-            cancel_text = t("remote.cancel_transfer") if abort_sessions else None
             # 进度条刻度：知道总字节时按字节走（千分比），否则退化为「完成的任务数」。
             # 按任务数在单任务传输（tar 整目录快路径、单个大文件）时永远是 0/1 ——
             # 条子空着直到传完瞬间跳满，看不出任何进度。
-            progress = QProgressDialog(label, cancel_text, 0, bar_max, self)
-            progress.setWindowTitle(t("remote.title"))
+            progress = FileProgressDialog(label, bar_max, self, cancelable=bool(abort_sessions))
             # 非模态：大文件粘贴/传输期间应用可继续正常使用（后台传输），
             # 进度框只悬浮展示进度。等待仍走下面的局部事件循环，传输间的
             # 用户操作在嵌套循环里正常处理；同一 session 的操作由其单 worker
@@ -1115,18 +1113,15 @@ class TransferJobHost:
                     tracker.update("batch", cur_bytes)
                     detail = (f"{self._fmt_size(cur_bytes)}"
                               f" / {self._fmt_size(total_bytes)}")
-                    stats = self._transfer_stats_text(
-                        tracker, cur_bytes, total_bytes)
-                    if stats:
-                        detail += f" · {stats}"
+                    detail = self._transfer_stats_text(tracker, cur_bytes, total_bytes, detail)
                     if progress is not None:
-                        progress.setLabelText(f"{label} · {detail}")
+                        progress.set_detail(detail)
                 if progress is None:
                     if on_bytes is not None:
                         # 调用方自己按累计字节维护行状态（哪个文件在传、传了
                         # 多少）；这里只把整批统计写到阶段行
                         if refresh_text:
-                            job.set_stage(f"{label} · {detail}")
+                            job.set_stage(label, detail)
                         # 只在「还在传」的时候推进行状态：future 完成那一跳会
                         # 把字节计数直接顶到总量，**失败时也一样** —— 拿它标
                         # 「已完成」就会出现「1 秒 63 个 Done，其实一个没传」。
@@ -1182,17 +1177,17 @@ class TransferJobHost:
         return f"{secs // 60}:{secs % 60:02d}"
 
     def _transfer_stats_text(self, tracker: "_TransferRateTracker",
-                             bytes_done: int, bytes_total: int) -> str:
+                             bytes_done: int, bytes_total: int, byte_label: str = ""):
         """根据 tracker 生成 "1.5 MB/s · 剩余 0:04" 尾缀；速率未知返回空串。"""
         rate = tracker.rate()
         if rate <= 0:
-            return ""
+            return byte_label
+        prefix = f"{byte_label} · " if byte_label else ""
         eta = tracker.eta_secs(bytes_done, bytes_total)
         if eta is None:
-            return self._fmt_rate(rate)
-        return t("remote.transfer_stats",
-                 rate=self._fmt_rate(rate), eta=self._fmt_eta(eta))
-
+            return prefix + self._fmt_rate(rate)
+        return ProgressText("remote.transfer_stats", prefix=prefix,
+                            rate=self._fmt_rate(rate), eta=self._fmt_eta(eta))
 
     @staticmethod
     def _clipboard_item_name(it) -> str:

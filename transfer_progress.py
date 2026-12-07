@@ -17,7 +17,7 @@ from typing import Optional
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
     QTreeWidget, QTreeWidgetItem, QHeaderView, QSizePolicy, QAbstractItemView,
-    QApplication,
+    QApplication, QProgressDialog,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer
 from PyQt6.QtGui import QPainter, QColor, QPalette
@@ -34,6 +34,40 @@ STATE_FAILED = "failed"
 STATE_SKIPPED = "skipped"
 
 _ROLE_ROW = Qt.ItemDataRole.UserRole
+
+
+class ProgressText:
+    """A transfer label whose formatting arguments survive a language switch."""
+
+    def __init__(self, key, *, prefix="", **values):
+        self.key = key
+        self.prefix = prefix
+        self.values = values
+
+    def __str__(self):
+        return self.prefix + t(self.key, **self.values)
+
+
+class FileProgressDialog(QProgressDialog):
+    """Single transfer progress with a label that follows the interface language."""
+
+    def __init__(self, label, maximum, parent, *, cancelable=True):
+        self._label = label
+        self._detail = ""
+        self._cancelable = cancelable
+        super().__init__(str(label), t("remote.cancel_transfer") if cancelable else None,
+                         0, maximum, parent)
+        self.setWindowTitle(t("remote.title"))
+
+    def set_detail(self, detail):
+        self._detail = detail
+        self.setLabelText(f"{self._label} · {detail}" if detail else str(self._label))
+
+    def apply_language(self):
+        self.setWindowTitle(t("remote.title"))
+        if self._cancelable:
+            self.setCancelButtonText(t("remote.cancel_transfer"))
+        self.set_detail(self._detail)
 
 
 class ElidedLabel(QLabel):
@@ -87,8 +121,8 @@ class TransferProgressDialog(QDialog):
     def __init__(self, rows, parent=None, title: str = "", header: str = "",
                  delay_ms: int = 300):
         super().__init__(parent)
-        self._base_title = title or t("transfer.title")
-        self.setWindowTitle(self._base_title)
+        self._base_title = title or ProgressText("transfer.title")
+        self.setWindowTitle(str(self._base_title))
         self.setWindowModality(Qt.WindowModality.NonModal)
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
         # 传输窗口要一直看得见：非模态窗口很容易被别的窗口盖住再也找不到。
@@ -99,6 +133,7 @@ class TransferProgressDialog(QDialog):
         self._auto_hidden = False   # 因模态框临时藏起来（非用户操作）
 
         self._names = list(rows)
+        self._row_text = [ProgressText("transfer.state_pending")] * len(self._names)
         self._states = [STATE_PENDING] * len(self._names)
         self._errors: dict = {}
         self._active: list = []
@@ -114,7 +149,7 @@ class TransferProgressDialog(QDialog):
         self._header_text = header or ""
         self._stage_base = ""      # 当前阶段说明
         self._aggregate = ""       # 整批的字节/速率（多行同时在传时放这儿）
-        self._header = ElidedLabel(self._header_text)
+        self._header = ElidedLabel(str(self._header_text))
         layout.addWidget(self._header)
 
         self._stage = ElidedLabel("")
@@ -178,12 +213,13 @@ class TransferProgressDialog(QDialog):
 
     def set_header(self, text: str):
         self._header_text = text or ""
-        self._header.setText(self._header_text)
+        self._header.setText(str(self._header_text))
         self._refresh_stage()
 
-    def set_stage(self, text: str):
+    def set_stage(self, text, detail=""):
         """当前阶段说明（"正在下载 /a/b…"）。"""
         self._stage_base = text or ""
+        self._aggregate = detail
         self._refresh_stage()
 
     def set_active_rows(self, indices, detail: str = ""):
@@ -193,7 +229,7 @@ class TransferProgressDialog(QDialog):
         for i in self._active:
             if self._states[i] == STATE_PENDING:
                 self._states[i] = STATE_RUNNING
-            self._set_status_text(i, detail or t("transfer.state_running"))
+            self._set_status_text(i, detail or ProgressText("transfer.state_running"))
         self._sync_summary()
 
     def requeue_row(self, index: int):
@@ -208,7 +244,7 @@ class TransferProgressDialog(QDialog):
         if self._states[index] != STATE_RUNNING:
             return
         self._states[index] = STATE_PENDING
-        self._set_status_text(index, t("transfer.state_pending"))
+        self._set_status_text(index, ProgressText("transfer.state_pending"))
         self._active = [i for i in self._active if i != index]
         self._frac = 0.0
         self._sync_summary()
@@ -257,8 +293,7 @@ class TransferProgressDialog(QDialog):
         if error:
             self._states[index] = STATE_FAILED
             self._errors[index] = error
-            self._set_status_text(index, t("transfer.state_failed",
-                                           error=error))
+            self._set_status_text(index, ProgressText("transfer.state_failed", error=error))
             item = self._tree.topLevelItem(index)
             if item is not None:
                 color = self._error_color()
@@ -267,7 +302,7 @@ class TransferProgressDialog(QDialog):
                 item.setToolTip(1, error)
         else:
             self._states[index] = STATE_DONE
-            self._set_status_text(index, t("transfer.state_done"))
+            self._set_status_text(index, ProgressText("transfer.state_done"))
         if index in self._active:
             self._active = [i for i in self._active if i != index]
             self._frac = 0.0
@@ -284,7 +319,7 @@ class TransferProgressDialog(QDialog):
         if self._states[index] in (STATE_DONE, STATE_FAILED, STATE_SKIPPED):
             return
         self._states[index] = STATE_SKIPPED
-        self._set_status_text(index, t("transfer.state_skipped_user"))
+        self._set_status_text(index, ProgressText("transfer.state_skipped_user"))
         if index in self._active:
             self._active = [i for i in self._active if i != index]
             self._frac = 0.0
@@ -357,7 +392,7 @@ class TransferProgressDialog(QDialog):
         for i, state in enumerate(self._states):
             if state in (STATE_PENDING, STATE_RUNNING):
                 self._states[i] = STATE_SKIPPED
-                self._set_status_text(i, t("transfer.state_skipped"))
+                self._set_status_text(i, ProgressText("transfer.state_skipped"))
         self._active = []
         self._frac = 0.0
         self._modal_watch.stop()
@@ -373,7 +408,7 @@ class TransferProgressDialog(QDialog):
         self._refresh_stage()
         self._hide_button.hide()
         self._button.setEnabled(True)
-        self._button.setText(t("transfer.close"))
+        self._refresh_button()
         # 有失败必须让人看见，哪怕之前被收起来了
         self.show()
         self.raise_()
@@ -410,6 +445,29 @@ class TransferProgressDialog(QDialog):
 
     # ---------- 内部 ----------
 
+    def apply_language(self):
+        self._tree.setHeaderLabels([t("transfer.col_name"), t("transfer.col_status")])
+        for index, label in enumerate(self._row_text):
+            if isinstance(label, ProgressText):
+                self._tree.topLevelItem(index).setText(1, str(label))
+        self._header.setText(str(self._header_text))
+        self._hide_button.setText(t("transfer.hide"))
+        self._refresh_button()
+        self._refresh_stage()
+        self._sync_summary()
+
+    def _refresh_button(self):
+        if self._finished:
+            key = "transfer.close"
+        elif self._force_canceled:
+            key = "transfer.canceling"
+        elif self._canceled:
+            key = "transfer.force_stop"
+        else:
+            key = "transfer.cancel"
+        self._button.setText(t(key))
+        self._button.setToolTip(t("transfer.force_stop_tip") if key == "transfer.force_stop" else "")
+
     def _show_if_running(self):
         # 用户已经手动收起过就别再自作主张弹出来
         if not self._finished and not self._user_hidden:
@@ -421,15 +479,16 @@ class TransferProgressDialog(QDialog):
         if self._canceled and not self._finished:
             self._stage.setText(t("transfer.finishing_current"))
             return
-        base = self._stage_base
-        if base and base == self._header_text:
+        base = str(self._stage_base)
+        if base and base == str(self._header_text):
             base = ""
-        self._stage.setText(" · ".join(p for p in (base, self._aggregate) if p))
+        self._stage.setText(" · ".join(str(part) for part in (base, self._aggregate) if part))
 
     def _set_status_text(self, index: int, text: str):
         item = self._tree.topLevelItem(index)
         if item is not None:
-            item.setText(1, text)
+            self._row_text[index] = text
+            item.setText(1, str(text))
 
     def _error_color(self) -> QColor:
         """深/浅底各自可读的红（不写死 QSS，跟随当前调色板）。"""
@@ -474,8 +533,7 @@ class TransferProgressDialog(QDialog):
         if self._canceled:
             return
         self._canceled = True
-        self._button.setText(t("transfer.force_stop"))
-        self._button.setToolTip(t("transfer.force_stop_tip"))
+        self._refresh_button()
         self._refresh_stage()
         self.canceled.emit()
 
@@ -485,7 +543,7 @@ class TransferProgressDialog(QDialog):
             return
         self._force_canceled = True
         self._button.setEnabled(False)
-        self._button.setText(t("transfer.canceling"))
+        self._refresh_button()
         self.force_canceled.emit()
 
     # Esc / 关窗 = 收起（传输继续），不是取消 —— 取消是「取消」按钮的事，

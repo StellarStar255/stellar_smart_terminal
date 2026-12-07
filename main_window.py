@@ -5516,12 +5516,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._save_config()
 
     def _apply_language_to_all_windows(self, lang_code: str):
+        from transfer_progress import FileProgressDialog, TransferProgressDialog
+
         set_language(lang_code)
         self._apply_qt_language()
         for window in QApplication.topLevelWidgets():
             if isinstance(window, MainWindow) and not window._closing_in_progress:
                 window._apply_language()
-            elif isinstance(window, WindowNavigatorPanel):
+            elif isinstance(window, (WindowNavigatorPanel, TransferProgressDialog, FileProgressDialog)):
                 window.apply_language()
 
     @staticmethod
@@ -5549,6 +5551,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _apply_language(self):
         """更新所有 UI 文本以反映当前语言"""
         self._select_combo_value(self.lang_combo, get_language())
+        sheet = getattr(self, '_cheatsheet_dialog', None)
+        if sheet is not None and not sip.isdeleted(sheet):
+            sheet.apply_language(self._shortcut_cheatsheet_groups())
         # 原生菜单栏：整条重建（复用的快捷键动作只改文本）
         try:
             self._rebuild_menus()
