@@ -621,9 +621,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.theme = theme or {}
         self._current_path = os.path.expanduser("~")
         self._editing_file = None  # 当前正在编辑的文件路径
-        # 是否显示隐藏文件（以点开头），从配置读取，默认显示
+        # 是否显示隐藏文件（以点开头），从配置读取，默认隐藏
         cfg = app_config.read_config()
-        self._show_hidden = bool(cfg.get(self.CONFIG_KEY_SHOW_HIDDEN, True))
+        self._show_hidden = bool(cfg.get(self.CONFIG_KEY_SHOW_HIDDEN, False))
         self.single_preview = bool(cfg.get('explorer_single_preview', True))
         self.project_filters = self._load_project_filters(cfg, self._current_path)
         self._hide_junk = bool(cfg.get(

@@ -86,6 +86,16 @@ class TestJunkFilter(_Base):
                      'application.yml', 'pom.xml'):
             self.assertFalse(is_junk(name), name)
 
+    def test_dotfiles_hidden_by_default_and_preference_restored(self):
+        panel = self._panel()
+        self.assertFalse(panel.is_showing_hidden())
+        self.assertTrue(panel._proxy._hide_dot)
+        panel.set_show_hidden(True)
+        reopened = self._panel()
+        self.assertTrue(reopened.is_showing_hidden())
+        reopened.set_show_hidden(False)
+        self.assertFalse(self._panel().is_showing_hidden())
+
     def test_toggle_persists_and_reaches_the_proxy(self):
         import app_config
         p = self._panel()
