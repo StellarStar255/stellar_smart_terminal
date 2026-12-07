@@ -255,6 +255,23 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         self.assertTrue(hint.isHidden())
         self.assertEqual(listing.viewportMargins().bottom(), 0)
 
+    def test_name_tip_placement_at_screen_edges(self):
+        from PyQt6.QtCore import QRect, QSize
+        from window_navigator import NoHighlightDelegate
+
+        screen = QRect(-900, 30, 900, 700)
+        size = QSize(270, 26)
+        for listing in (QRect(-900, 140, 220, 430), QRect(-225, 140, 220, 430),
+                        QRect(-800, 140, 700, 430), QRect(-800, 30, 700, 480),
+                        QRect(screen)):
+            row = QRect(listing.x(), listing.y() + 50, listing.width(), 42)
+            pos = NoHighlightDelegate._tooltip_position(listing, row, size, screen)
+            tip = QRect(pos, size)
+            self.assertTrue(screen.contains(tip))
+            self.assertTrue(row.contains(tip) if listing == screen else not listing.intersects(tip))
+        self.assertIsNone(NoHighlightDelegate._tooltip_position(
+            screen, row, QSize(270, row.height() + 1), screen))
+
     def test_navigator_lists_visible_main_windows(self):
         import main_window
         from window_navigator import WindowNavigatorPanel
@@ -325,6 +342,12 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                                    Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
                 self.app.sendEvent(view.viewport(), move)
             self.assertEqual(QToolTip.text(), '<qt>' + os.path.basename(windows[0]._window_cwd) + '</qt>')
+            from PyQt6.QtCore import QRect
+            tip = next(w for w in self.app.topLevelWidgets()
+                       if w.isVisible() and w.windowType() == Qt.WindowType.ToolTip)
+            visible = view.viewport().visibleRegion().boundingRect()
+            list_bounds = QRect(view.viewport().mapToGlobal(visible.topLeft()), visible.size())
+            self.assertFalse(tip.frameGeometry().intersects(list_bounds))
             nav.deleteLater()
         finally:
             from PyQt6.QtCore import QEvent

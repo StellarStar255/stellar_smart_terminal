@@ -363,6 +363,30 @@ class NoHighlightDelegate(QStyledItemDelegate):
                 QToolTip.hideText()
             self._tooltip_key = None
 
+    @staticmethod
+    def _tooltip_position(list_rect, row_rect, size, screen):
+        gap = 6
+        max_x = screen.right() + 1 - size.width()
+        max_y = screen.bottom() + 1 - size.height()
+        y = max(screen.top(), min(row_rect.center().y() - size.height() // 2, max_y))
+        right = list_rect.right() + 1 + gap
+        left = list_rect.left() - gap - size.width()
+        if right <= max_x:
+            return QPoint(right, y)
+        if left >= screen.left():
+            return QPoint(left, y)
+        x = max(screen.left(), min(list_rect.left(), max_x))
+        above = list_rect.top() - gap - size.height()
+        below = list_rect.bottom() + 1 + gap
+        if above >= screen.top():
+            return QPoint(x, above)
+        if below <= max_y:
+            return QPoint(x, below)
+        # A fullscreen list may leave only the hovered row available.
+        if row_rect.top() <= y and y + size.height() <= row_rect.bottom() + 1:
+            return QPoint(x, y)
+        return None
+
     def show_clipped_tooltip(self, view, item):
         if item and item.toolTip():
             index = view.indexFromItem(item)
@@ -383,11 +407,27 @@ class NoHighlightDelegate(QStyledItemDelegate):
                     min(rect.right(), visible.right())):
                 row_rect = opt.rect.intersected(view.viewport().visibleRegion().boundingRect())
                 if not row_rect.isEmpty():
-                    key = (item.data(Qt.ItemDataRole.UserRole), item.toolTip(), row_rect, opt.rect)
+                    viewport = view.viewport()
+                    origin = viewport.mapToGlobal(QPoint())
+                    list_rect = viewport.visibleRegion().boundingRect().translated(origin)
+                    key = (item.data(Qt.ItemDataRole.UserRole), item.toolTip(), list_rect, opt.rect)
                     if self._tooltip_key != key:
                         self._tooltip_key = key
-                        anchor = view.viewport().mapToGlobal(row_rect.bottomLeft())
-                        QToolTip.showText(anchor, item.toolTip(), view.viewport(), opt.rect)
+                        row = row_rect.translated(origin)
+                        QToolTip.showText(row.center(), item.toolTip(), viewport, opt.rect)
+                        # Qt offsets and clamps showText's anchor. Place the rendered
+                        # label using its actual themed size before the next paint.
+                        for tip in QApplication.topLevelWidgets():
+                            if (tip.windowType() == Qt.WindowType.ToolTip and isinstance(tip, QLabel)
+                                    and tip.isVisible() and tip.text() == item.toolTip()):
+                                screen = QApplication.screenAt(row.center()) or viewport.screen()
+                                position = self._tooltip_position(
+                                    list_rect, row, tip.size(), screen.availableGeometry())
+                                if position is None:
+                                    tip.hide()
+                                else:
+                                    tip.move(position)
+                                break
                     return
         self.clear_clipped_tooltip()
 
