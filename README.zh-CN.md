@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.142 更新说明](docs/releases/v1.35.142.md) — 在 macOS、Windows 和 X11 上，鼠标悬停在顶部导航器时，面板会稳定保持展开。原生 Wayland 下使用可拖动的浮动导航窗口。
+[v1.35.143 更新说明](docs/releases/v1.35.143.md) — 新增德语、意大利语、葡萄牙语、繁体中文和俄语。切换语言后，已打开的窗口、快捷键速查表和文件传输对话框会同步更新。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
