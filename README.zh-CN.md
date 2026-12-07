@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.140 更新说明](docs/releases/v1.35.140.md) — 关闭端口转发弹窗后回到原终端窗口。本地文件管理器默认隐藏隐藏文件，搜索也会遵循系统隐藏标记。
+[v1.35.141 更新说明](docs/releases/v1.35.141.md) — Windows 和 X11 下，点击浮动导航列表会直接切到选中的终端。macOS 上，收起后的贴边把手不再单独占用 iDock 预览卡片。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
