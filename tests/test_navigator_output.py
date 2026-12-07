@@ -39,7 +39,7 @@ def wait_for(check):
 
 
 @pytest.fixture
-def panels(tmp_path, monkeypatch):
+def panels(tmp_path, monkeypatch, activate_navigator_host):
     global _APP
     monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))
     monkeypatch.setattr(MainWindow, 'CONFIG_FILE', get_config_path())
@@ -47,7 +47,11 @@ def panels(tmp_path, monkeypatch):
     first, second = MainWindow(), MainWindow()
     for window in (first, second):
         window.show()
+    activate_navigator_host(second)
     floating = WindowNavigatorPanel()
+    # Start undocked. A preceding test can leave the cursor away from the
+    # default top-left position and trigger auto-hide during output assertions.
+    floating.move(second.screen().availableGeometry().center() - floating.rect().center())
     embedded = WindowNavigatorPanel(parent=second, embedded=True, pin_to=second)
     # This fixture mounts the panel without the sidebar layout. Give both rows room.
     embedded.resize(embedded.sizeHint())

@@ -376,14 +376,15 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
     def test_floating_edge_tab_reveals_and_preserves_panel_settings(self):
         from unittest.mock import patch
-        from PyQt6.QtCore import QPoint
+        from PyQt6.QtCore import QPoint, Qt
         from PyQt6.QtWidgets import QMenu
         from i18n import t
         from window_navigator import WindowNavigatorPanel
 
         config = {'navigator_compact': True}  # Existing preferences from before edge hiding.
         with patch('app_config.read_config', return_value=config), patch(
-                'app_config.update_config', side_effect=lambda values, **_: config.update(values)):
+                'app_config.update_config', side_effect=lambda values, **_: config.update(values)), patch(
+                'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
             panel = WindowNavigatorPanel()
             self.addCleanup(panel.deleteLater)
             embedded = WindowNavigatorPanel(embedded=True)
@@ -516,7 +517,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         from window_navigator import WindowNavigatorPanel
 
         with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
-                'app_config.update_config'):
+                'app_config.update_config'), patch('window_navigator.QApplication.applicationState',
+                                                  return_value=Qt.ApplicationState.ApplicationActive):
             panel = WindowNavigatorPanel()
             self.addCleanup(panel.deleteLater)
             panel.show_floating()
