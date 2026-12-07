@@ -14,6 +14,18 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+def _use_windows_ui_font(test, widget):
+    """Give Windows offscreen the same glyph metrics as the desktop."""
+    if sys.platform == 'win32' and test.app.platformName() == 'offscreen':
+        from PyQt6.QtGui import QFontDatabase
+        font_id = QFontDatabase.addApplicationFont(os.path.join(os.environ['WINDIR'], 'Fonts', 'segoeui.ttf'))
+        test.assertGreaterEqual(font_id, 0)
+        test.addCleanup(QFontDatabase.removeApplicationFont, font_id)
+        font = widget.font()
+        font.setFamily(QFontDatabase.applicationFontFamilies(font_id)[0])
+        widget.setFont(font)
+
+
 class TestWindowNavigatorExtraction(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -152,6 +164,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
         self.addCleanup(set_language, get_language())
         panel = WindowNavigatorPanel(embedded=True)
+        _use_windows_ui_font(self, panel)
         self.addCleanup(panel.deleteLater)
         with patch('app_config.update_config'):
             panel.fold_button.setChecked(True)
@@ -184,6 +197,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
         self.addCleanup(set_language, get_language())
         panel = WindowNavigatorPanel(embedded=True)
+        _use_windows_ui_font(self, panel)
         panel.set_folded(False)
         self.addCleanup(panel.deleteLater)
         panel.window_list.show_drag_hint(True)
@@ -1639,6 +1653,7 @@ class TestAttentionDotVisibility(unittest.TestCase):
         from PyQt6.QtGui import QColor
 
         lw = QListWidget()
+        _use_windows_ui_font(self, lw)
         lw.setItemDelegate(NoHighlightDelegate(lw))
         lw.setStyleSheet(
             "QListWidget{background:#16213e;} QListWidget::item{padding:8px;}")
