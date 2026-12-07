@@ -1220,6 +1220,7 @@ class _NavigatorEdgeTab(QWidget):
     LENGTH = 72
     THICKNESS = 30
     HOVER_MARGIN = 6
+    HOVER_EXIT_DELAY = 0.12
 
     def __init__(self, panel):
         # A native tool owned by a hidden window can disappear with its owner.
@@ -1250,6 +1251,8 @@ class _NavigatorEdgeTab(QWidget):
         self._edge_guide.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self._edge_guide.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self._edge_guide.setStyleSheet("background-color: #378bff; border: 0;")
+        self._hover_origin = None
+        self._outside_since = None
         self._stow_pointer = None
         self._reveal_on_activate = False
         self._native_mouse_buttons = None
@@ -1528,7 +1531,7 @@ class _NavigatorEdgeTab(QWidget):
             distance = (pos - self._stow_pointer).manhattanLength()
             if distance >= (1 if on_button else 4):
                 self._stow_pointer = None
-        self._hover_reveal()
+        self._hover_reveal(pos)
 
     def in_hover_target(self, pos, edge, allow_overshoot=False):
         handle = self.geometry()
@@ -1542,11 +1545,13 @@ class _NavigatorEdgeTab(QWidget):
                                      margin if edge == 'top' else 0)
         return target.contains(pos)
 
-    def _hover_reveal(self):
+    def _hover_reveal(self, pos):
         # Showing a handle under the stationary release point sends an enter event.
-        if self._stow_pointer is not None and (QCursor.pos() - self._stow_pointer).manhattanLength() < 4:
+        if self._stow_pointer is not None and (pos - self._stow_pointer).manhattanLength() < 4:
             return
         if not (self.mouse_buttons_down() or QApplication.activePopupWidget() or QApplication.activeModalWidget()):
+            if self.docked_edge == 'top':
+                self._hover_origin = pos
             self.reveal()
 
     def edge(self, *, use_anchor=True):
@@ -1581,6 +1586,10 @@ class _NavigatorEdgeTab(QWidget):
             self.timer.stop()
             return
         frame, pos = panel.frameGeometry(), QCursor.pos()
+        # Keep the original hover point through native show/move events, even
+        # if the window manager is still adjusting the panel frame.
+        hover_open = edge == 'top' and self._hover_origin is not None
+        at_origin = hover_open and (pos - self._hover_origin).manhattanLength() <= 3
         # After an overshoot, keep the panel open while the pointer travels
         # back from the system edge into its title bar.
         screen = panel.screen()
@@ -1591,16 +1600,27 @@ class _NavigatorEdgeTab(QWidget):
             frame = frame.intersected(area)
         # The Dock can grow over the former handle while the panel is open.
         resize_area = frame.adjusted(-_RESIZE_MARGIN, -_RESIZE_MARGIN, _RESIZE_MARGIN, _RESIZE_MARGIN)
-        if resize_area.contains(pos) or (self.revealed_anchor and area.contains(pos) and self.in_hover_target(pos, edge)):
+        if (at_origin or resize_area.contains(pos)
+                or (self.revealed_anchor and area.contains(pos) and self.in_hover_target(pos, edge))):
+            self._outside_since = None
             self.wait_for_visit = False
             return
         if (self.wait_for_visit or self._drag_sizes is not None or self.mouse_buttons_down()
                 or QApplication.activePopupWidget() or QApplication.activeModalWidget()
                 or panel.window_list.is_dragging()):
+            self._outside_since = None
             return
+        if hover_open:
+            now = time.monotonic()
+            if self._outside_since is None:
+                self._outside_since = now
+            if now - self._outside_since < self.HOVER_EXIT_DELAY:
+                return
         self.stow(screen, edge, panel.frameGeometry())
 
     def stow(self, screen, edge, frame, *, dropped=False):
+        self._hover_origin = None
+        self._outside_since = None
         self._stow_pointer = QCursor.pos()
         if edge in ('left', 'right') and not dropped and self.revealed_anchor != (screen, edge):
             self._tab_offset = frame.height() // 2
@@ -2532,6 +2552,9 @@ class WindowNavigatorPanel(QWidget):
         if tab is not None and (not visible or tab.docked_screen is not None):
             if visible and tab.auto_hide and tab.docked_screen is not None:
                 anchor = (tab.docked_screen, tab.docked_edge)
+            if not visible:
+                tab._hover_origin = None
+                tab._outside_since = None
             tab.dismiss()
         if tab is not None:
             self._show_on_activate = bool(visible and QApplication.applicationState() != Qt.ApplicationState.ApplicationActive)

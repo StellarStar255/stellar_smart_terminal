@@ -611,6 +611,52 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertFalse(tab.hover_timer.isActive())
             self.assertFalse(panel.navigator_visible())
 
+    def test_top_hover_survives_brief_exits_then_stows_after_leaving(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={}), patch('app_config.update_config'), patch(
+                'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            tab = panel._edge_tab
+            screen = panel.screen()
+            outside = screen.availableGeometry().bottomRight()
+            with patch('window_navigator.QCursor.pos', return_value=outside) as cursor:
+                tab.stow(screen, 'top', panel.frameGeometry())
+                handle = tab.geometry().center()
+                cursor.return_value = handle
+                tab.check_edge_hover()
+                self.assertTrue(panel.isVisible())
+                with patch('window_navigator.time.monotonic', return_value=10.0) as now:
+                    # Native frames can shift while the panel replaces its handle.
+                    # Even after the exit delay, the stationary visit still owns it.
+                    with patch.object(panel, 'frameGeometry', return_value=panel.frameGeometry().translated(300, 0)), patch.object(
+                            tab, 'geometry', return_value=tab.geometry().translated(300, 0)):
+                        for _ in range(3):
+                            now.return_value += 0.25
+                            tab.check_pointer()
+                            self.assertTrue(panel.isVisible())
+                    for _ in range(8):
+                        cursor.return_value = outside
+                        tab.check_pointer()
+                        self.assertTrue(panel.isVisible())
+                        cursor.return_value = handle
+                        now.return_value += 0.032
+                        tab.check_pointer()
+                        now.return_value += 0.032
+                    cursor.return_value = outside
+                    tab.check_pointer()
+                    now.return_value += 0.25
+                    tab.check_pointer()
+                    self.assertTrue(tab.isVisible())
+                    cursor.return_value = handle
+                    tab.check_edge_hover()
+                    self.assertTrue(panel.isVisible())
+            panel.close()
+
     def test_floating_panel_and_edge_handle_follow_application_activation(self):
         from unittest.mock import patch
         from PyQt6.QtCore import Qt
@@ -1054,7 +1100,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertEqual(moves_while_visible, [False])
                 self.assertEqual(tab.docked_edge, 'right')
                 self.assertTrue(tab.geometry().contains(release))
-                tab._hover_reveal()  # Enter caused by showing the tab under the mouse.
+                tab._hover_reveal(release)  # Enter caused by showing the tab under the mouse.
                 tab.check_edge_hover()
                 self.assertFalse(panel.isVisible())
             with patch('window_navigator.QCursor.pos', return_value=area.center()):
