@@ -6181,6 +6181,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 window._nav_preview_unfolded = False
                 if window is not self:
                     window.nav_panel.set_folded(folded)
+                if folded and window._nav_sidebar_preview:
+                    window._toggle_nav_sidebar_preview()
+                    continue
                 was_visible = not window.left_panel_container.isHidden()
                 window._sync_embedded_nav()
                 if not was_visible and not window.left_panel_container.isHidden():

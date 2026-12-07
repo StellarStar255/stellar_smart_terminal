@@ -104,6 +104,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
         host = QWidget()
         panel = WindowNavigatorPanel(host, embedded=True)
+        panel.set_folded(False)
         panel.setFixedSize(600, 400)
         host.resize(200, 400)
         host.show()
@@ -183,6 +184,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
         self.addCleanup(set_language, get_language())
         panel = WindowNavigatorPanel(embedded=True)
+        panel.set_folded(False)
         self.addCleanup(panel.deleteLater)
         panel.window_list.show_drag_hint(True)
         panel.show()
@@ -227,6 +229,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         from window_navigator import WindowNavigatorPanel
 
         panel = WindowNavigatorPanel(embedded=True)
+        panel.set_folded(False)
         self.addCleanup(panel.deleteLater)
         panel.apply_gui_font_scale(32 / 12)
         panel.set_embedded_list_height(240)

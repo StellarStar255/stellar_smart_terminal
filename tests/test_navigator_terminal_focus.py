@@ -1394,13 +1394,17 @@ def test_shortcut_from_floating_search_returns_to_last_terminal(windows):
         MainWindow._set_navigator_dock_mode('embed')
 
 
-def test_sidebar_preview_restores_editor_and_log_widths(windows, tmp_path):
-    app, (w, _) = windows
+@pytest.mark.parametrize(('enabled', 'close_from_peer'), [(False, False), (True, False), (True, True)])
+def test_sidebar_preview_restores_editor_and_log_widths(windows, tmp_path, enabled, close_from_peer):
+    app, (w, peer) = windows
     MainWindow._set_navigator_dock_mode('embed')
     if w.explorer_panel_visible:
         w._toggle_explorer_panel()
     if w.git_panel_visible:
         w._toggle_git_panel()
+    if close_from_peer and not peer.explorer_panel_visible:
+        peer._toggle_explorer_panel()
+    MainWindow._set_embed_enabled_all(enabled)
     path = tmp_path / 'sample.txt'
     path.write_text('sample')
     w._explorer_split_horizontal = True
@@ -1418,7 +1422,11 @@ def test_sidebar_preview_restores_editor_and_log_widths(windows, tmp_path):
     press_nav_key(editor)
     assert w.nav_panel.isVisible()
     assert app.focusWidget() is editor
-    press_nav_key(editor)
+    if close_from_peer:
+        peer.nav_panel.fold_button.click()
+        app.processEvents()
+    else:
+        press_nav_key(editor)
     assert w.main_splitter.sizes() == before
     assert app.focusWidget() is editor
 
