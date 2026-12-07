@@ -6196,11 +6196,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         wins = [w for w in (app.topLevelWidgets() if app else [])
                 if isinstance(w, MainWindow) and not sip.isdeleted(w)]
         for w in wins:
-            w._nav_sidebar_preview = False
             w.nav_embed_enabled = enabled
             w.sidebar_splitter.setUpdatesEnabled(False)
-            w._sync_embedded_nav()
-            w._update_splitter_sizes()
+            # Close each preview through its own saved splitter layout.
+            if w._nav_sidebar_preview:
+                w._toggle_nav_sidebar_preview()
+            else:
+                w._sync_embedded_nav()
             w.sidebar_splitter.setUpdatesEnabled(True)
             if hasattr(w, 'window_nav_checkbox'):
                 w.window_nav_checkbox.blockSignals(True)

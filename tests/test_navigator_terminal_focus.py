@@ -1394,15 +1394,16 @@ def test_shortcut_from_floating_search_returns_to_last_terminal(windows):
         MainWindow._set_navigator_dock_mode('embed')
 
 
-@pytest.mark.parametrize(('enabled', 'close_from_peer'), [(False, False), (True, False), (True, True)])
-def test_sidebar_preview_restores_editor_and_log_widths(windows, tmp_path, enabled, close_from_peer):
+@pytest.mark.parametrize(('enabled', 'close_with'), [(False, 'shortcut'), (True, 'shortcut'),
+                                                    (True, 'peer_fold'), (True, 'disable')])
+def test_sidebar_preview_restores_editor_and_log_widths(windows, tmp_path, enabled, close_with):
     app, (w, peer) = windows
     MainWindow._set_navigator_dock_mode('embed')
     if w.explorer_panel_visible:
         w._toggle_explorer_panel()
     if w.git_panel_visible:
         w._toggle_git_panel()
-    if close_from_peer and not peer.explorer_panel_visible:
+    if close_with == 'peer_fold' and not peer.explorer_panel_visible:
         peer._toggle_explorer_panel()
     MainWindow._set_embed_enabled_all(enabled)
     path = tmp_path / 'sample.txt'
@@ -1422,7 +1423,10 @@ def test_sidebar_preview_restores_editor_and_log_widths(windows, tmp_path, enabl
     press_nav_key(editor)
     assert w.nav_panel.isVisible()
     assert app.focusWidget() is editor
-    if close_from_peer:
+    if close_with == 'disable':
+        peer.window_nav_checkbox.click()
+        app.processEvents()
+    elif close_with == 'peer_fold':
         peer.nav_panel.fold_button.click()
         app.processEvents()
     else:
