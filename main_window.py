@@ -3340,6 +3340,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 用户自定义命名的标签不被自动改名覆盖
         _page = self.tab_widget.widget(tab_idx)
         if not getattr(_page, '_custom_tab_name', None):
+            _page._translated_title = None
+            _page._stopped_suffix = None
             self.tab_widget.setTabText(tab_idx, tab_title)
         # 同步更新窗口标题
         self._update_window_title_from_tab(tab_idx)
@@ -5537,6 +5539,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         except Exception:
             logger.debug("_apply_language: menu rebuild failed", exc_info=True)
         # 标题栏
+        self._translate_tab_titles()
         self.title_label.set_reference_text(t("toolbar.title_label"))
         self.preset_label.setText(t("toolbar.preset_label"))
 

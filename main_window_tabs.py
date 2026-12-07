@@ -6,6 +6,7 @@ orientation/drag)。纯方法搬迁，行为不变；detach 构造新窗口/进�
 属性经 host_class(self) 落到 MainWindow。
 """
 import os
+import re
 import time
 from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QRect, QRectF, QTimer, Qt
@@ -75,7 +76,8 @@ class TabSplitMixin:
             tab_cwd: 该标签页独立的工作目录
         """
         self.tab_counter += 1
-        if tab_name is None:
+        default_name = tab_name is None
+        if default_name:
             tab_name = t("terminal.default_name", n=self.tab_counter)
 
         if external_splitter and external_terminals:
@@ -101,6 +103,8 @@ class TabSplitMixin:
 
         # 添加到标签页
         was_empty = self.tab_widget.count() == 0
+        if default_name:
+            splitter._translated_title = ("terminal.default_name", {"n": self.tab_counter}, tab_name)
         idx = self.tab_widget.addTab(splitter, tab_name)
         self.tab_splitters[idx] = splitter
         self.tab_terminals[idx] = terminals
@@ -251,6 +255,8 @@ class TabSplitMixin:
                 "[Tabs] tab_splitters[%s] 与真实页面不一致，已按真实页面修正", idx)
             self.tab_splitters[idx] = old_page
         outer = self._styled_splitter(orientation)
+        for attr in ("_translated_title", "_custom_tab_name", "_stopped_suffix"):
+            setattr(outer, attr, getattr(old_page, attr, None))
         title = self.tab_widget.tabText(idx)
         was_current = self.tab_widget.currentIndex() == idx
 
@@ -1973,7 +1979,8 @@ class TabSplitMixin:
         src_idx = src_win._find_tab_of_terminal_widget(terminal)
         if src_idx >= 0 and len(src_win.tab_terminals.get(src_idx, [])) <= 1 and src_win is self:
             return False   # 本来就是独占一页
-        title = terminal.get_split_label() or t("split.pane_default")
+        pane_label = terminal.get_split_label()
+        title = pane_label or t("split.pane_default")
         cwd = None
         try:
             cwd = terminal.get_cwd()
@@ -1984,6 +1991,8 @@ class TabSplitMixin:
         page.addWidget(terminal)
         idx = self._add_new_tab(external_splitter=page, external_terminals=[terminal],
                                 external_session=None, tab_name=title, tab_cwd=cwd)
+        if not pane_label:
+            page._translated_title = ("split.pane_default", {}, title)
         if insert_index is not None and 0 <= insert_index < idx:
             self.tab_widget.tabBar().moveTab(idx, insert_index)
         src_win._finish_pane_source(src_win, src_idx, remaining)
@@ -2091,6 +2100,7 @@ class TabSplitMixin:
                     current_title = self.tab_widget.tabText(idx)
                     stopped_mark = t("status.tab_stopped")
                     if stopped_mark not in current_title:
+                        self.tab_widget.widget(idx)._stopped_suffix = f" {stopped_mark}"
                         self.tab_widget.setTabText(idx, f"{current_title} {stopped_mark}")
                     # 徽章：后台标签的会话结束 → 绿点提醒；正在看的 → 清点
                     self._set_tab_pending_badge(terminal, 'done')
@@ -2100,6 +2110,31 @@ class TabSplitMixin:
         if terminal is self.terminal:
             self._on_session_ended()
 
+    def _translate_tab_titles(self):
+        for index in range(self.tab_widget.count()):
+            page = self.tab_widget.widget(index)
+            original = self.tab_widget.tabText(index)
+            title = original
+            suffix = getattr(page, "_stopped_suffix", None)
+            stopped = suffix and title.endswith(suffix)
+            if stopped:
+                title = title[:-len(suffix)]
+            translated = getattr(page, "_translated_title", None)
+            if translated and not getattr(page, "_custom_tab_name", None):
+                key, arguments, previous = translated
+                prefix = re.match(r"^\[API:\d+\] ", title)
+                prefix = prefix.group() if prefix else ""
+                if title == prefix + previous:
+                    updated = t(key, **arguments)
+                    title = prefix + updated
+                    page._translated_title = (key, arguments, updated)
+            if stopped:
+                page._stopped_suffix = " " + t("status.tab_stopped")
+                title += page._stopped_suffix
+            if title != original:
+                self.tab_widget.setTabText(index, title)
+        self._update_window_title_from_tab()
+
     def _update_window_title_from_tab(self, index=None, *, cwd_changed=False):
         """根据当前 tab 更新窗口标题"""
         if index is None:
@@ -2107,9 +2142,9 @@ class TabSplitMixin:
         if index >= 0:
             tab_name = self.tab_widget.tabText(index)
             # 去掉 stopped 后缀
-            stopped_mark = t("status.tab_stopped")
-            if f" {stopped_mark}" in tab_name:
-                tab_name = tab_name.replace(f" {stopped_mark}", "")
+            suffix = getattr(self.tab_widget.widget(index), "_stopped_suffix", None)
+            if suffix:
+                tab_name = tab_name.removesuffix(suffix)
             new_title = f"{tab_name} - Smart Terminal"
             title_changed = new_title != self.windowTitle()
             if title_changed:
@@ -2546,6 +2581,7 @@ class TabSplitMixin:
             return
         name = (name or "").strip()
         page = self.tab_widget.widget(index)
+        page._stopped_suffix = None
         if name:
             if page is not None:
                 page._custom_tab_name = name  # 锁定标记：存在该属性即视为用户自定义
@@ -2555,7 +2591,9 @@ class TabSplitMixin:
             # 清除自定义名 → 解除锁定，恢复默认编号命名
             if page is not None:
                 page._custom_tab_name = None
-            self.tab_widget.setTabText(index, t("terminal.default_name", n=index + 1))
+            title = t("terminal.default_name", n=index + 1)
+            page._translated_title = ("terminal.default_name", {"n": index + 1}, title)
+            self.tab_widget.setTabText(index, title)
         if index == self.tab_widget.currentIndex():
             self._update_window_title_from_tab(index)
         self._save_config()

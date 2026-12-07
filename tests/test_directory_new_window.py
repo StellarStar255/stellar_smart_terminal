@@ -408,8 +408,12 @@ class DirectoryNewWindowTest(unittest.TestCase):
         other.nav_panel.search_input.setText("project")
         other._ensure_quick_launch_popup()
         page = other.tab_widget.currentWidget()
-        tab_title = "Custom tab"
-        other.tab_widget.setTabText(0, tab_title)
+        tab_title = "ターミナル 1"
+        other._apply_tab_name(0, tab_title)
+        second = self.win._add_new_tab()
+        self.win.tab_widget.setCurrentIndex(0)
+        self.win._on_tab_session_ended(self.win.tab_terminals[second][0])
+        self.win._on_openai_server_started(second, 8765)
         other._update_running_state(False)
 
         try:
@@ -426,6 +430,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
                     self.assertEqual(window.lang_combo.currentData(), language)
                     self.assertEqual(window.start_btn.text(), t("toolbar.start"))
                     self.assertEqual(window.menuBar().actions()[0].text(), t("menu.file"))
+                    self.assertEqual(window.browse_btn.text(), t("dir.browse"))
                     self.assertEqual(window.open_dir_window_btn.text(), t("dir.open_new_window"))
                     self.assertEqual(window.command_palette.line_edit.placeholderText(),
                                      t("palette.placeholder"))
@@ -444,6 +449,11 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 self.assertEqual(other.session_label.text(), t("status.stopped"))
                 self.assertIs(other.tab_widget.currentWidget(), page)
                 self.assertEqual(other.tab_widget.tabText(0), tab_title)
+                default = t("terminal.default_name", n=1)
+                self.assertEqual(self.win.tab_widget.tabText(0), default)
+                self.assertEqual(self.win.windowTitle(), f"{default} - Smart Terminal")
+                self.assertEqual(self.win.tab_widget.tabText(second),
+                                 f"[API:8765] {t('terminal.default_name', n=2)} {t('status.tab_stopped')}")
         finally:
             set_language(original_language)
 

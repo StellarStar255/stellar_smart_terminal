@@ -800,6 +800,10 @@ class RemotePanelMixin:
                 self.tab_widget.setTabText(idx, tab_name)
         else:
             idx = self._add_new_tab(tab_name=tab_name)
+        page = self.tab_widget.widget(idx)
+        if not getattr(page, "_custom_tab_name", None):
+            page._translated_title = ("remote.terminal_tab_name", {"host": alias}, tab_name)
+            page._stopped_suffix = None
         # 获取这个 tab 的第一个终端，启动 ssh
         terms = self.tab_terminals.get(idx, [])
         if not terms:
