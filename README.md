@@ -24,6 +24,12 @@ Say your tests are running and you need to fix something in another repo. Click 
 
 Recent folders are saved across restarts. Click **⚡** and choose a folder to run your selected preset in a new tab, or **Shift-click** it for a separate window. You can also paste an existing folder path into the **Directory** field and click **Open as New Window**.
 
+## Switch projects with Window Navigator
+
+With several projects open and the file sidebar visible, check **Window Navigator** in the toolbar to show the window list. You can also open it from **View → Window Navigator**. Type part of a window name, such as `api`, then click `api-server` to return to that terminal and keep typing. To keep a separate navigator above your project windows, choose **View → Show Floating Window Navigator**.
+
+![Filtering the window list by api and clicking api-server to return to its terminal](assets/window-navigator-en.gif)
+
 ## Tutorial
 
 An interactive tour pops up on first launch, walking you through Quick Launch (⚡), split panes, side panels, the command palette and more. Replay it anytime from Help › Tutorial.
