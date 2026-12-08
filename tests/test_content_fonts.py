@@ -84,3 +84,47 @@ def test_content_font_preview_and_window_lifecycle(tmp_path, monkeypatch):
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         app.processEvents()
         app.setFont(old_font)
+
+
+def test_preview_fits_after_resizing_and_shares_interface_font(tmp_path, monkeypatch):
+    from PyQt6.QtGui import QFontInfo
+    from PyQt6.QtWidgets import QLabel
+
+    global _app
+    _app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(app_config, "get_config_path", lambda: tmp_path / "config.json")
+    window = MainWindow()
+    window._global_zoom_delta = 20
+    window._gui_font_size = 24
+    dialog = ContentFontDialog(window)
+    try:
+        dialog.show()
+        filename = next(label for label in dialog.findChildren(QLabel) if label.text() == "main.py")
+        menus = dialog.findChild(QLabel, "menuFontSample")
+        code = dialog._code_sample
+        dialog.interface.showPopup()
+        _app.processEvents()
+        view = dialog.interface.view()
+        if dialog.interface.count() > 14:
+            assert view.verticalScrollBar().maximum() > 0
+            last = view.model().index(dialog.interface.count() - 1, 0)
+            view.scrollTo(last)
+            assert view.viewport().rect().contains(view.visualRect(last).center())
+        dialog.interface.hidePopup()
+        for width in (960, 480, 960, 480):
+            dialog.resize(width, dialog.height())
+            dialog.interface.setCurrentIndex(min(1, dialog.interface.count() - 1))
+            _app.processEvents()
+            assert QFontInfo(filename.font()).family() == QFontInfo(menus.font()).family()
+            assert filename.font().pointSize() == menus.font().pointSize() == 24
+            assert code.width() + 1 >= code.sizeHint().width()
+            assert code.height() >= code.sizeHint().height()
+            assert dialog.preview.width() >= 16 * dialog.preview.char_width + 2 * dialog.preview.PADDING
+            assert not code.geometry().intersects(dialog.preview.geometry())
+    finally:
+        dialog.preview.cleanup()
+        dialog.close()
+        window._force_closing = True
+        window.close()
+        window.deleteLater()
+        _app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
