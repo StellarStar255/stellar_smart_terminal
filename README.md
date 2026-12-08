@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.148 release notes](docs/releases/v1.35.148.md) — Press Alt+1–9 to switch windows on Windows and Linux, or Control+1–9 on macOS. Choose a different modifier for all nine shortcuts in Keyboard Shortcuts.
+[v1.35.149 release notes](docs/releases/v1.35.149.md) — Choose separate fonts for the interface, terminal, and editor under View → Fonts. Preview all three before applying. The preset menu follows its selector’s width and scrolls through long lists.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
