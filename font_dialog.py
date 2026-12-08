@@ -26,6 +26,7 @@ class ContentFontDialog(QDialog):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(0)
         grid.setColumnStretch(1, 1)
+        button_text = "#131313" if QColor(theme["accent"]).lightnessF() > .57 else "#ffffff"
         self.setStyleSheet(f"""
             QFrame#fontSettings {{
                 background: {theme['bg_dark']}; border: 1px solid {theme['border']};
@@ -40,16 +41,16 @@ class ContentFontDialog(QDialog):
                 border: 1px solid {theme['border']};
             }}
             QDialogButtonBox QPushButton:hover {{ background: {theme['bg_hover']}; }}
-            QPushButton#confirmFont {{ background: {theme['accent']}; color: %s; border: none; }}
+            QPushButton#confirmFont {{ background: {theme['accent']}; color: {button_text}; border: none; }}
             QPushButton#confirmFont:hover {{ background: {theme['accent_hover']}; }}
             QDialogButtonBox QPushButton:focus {{ border: 2px solid {theme['accent']}; }}
-        """ % ("#131313" if QColor(theme["accent"]).lightnessF() > .57 else "#ffffff"))
+        """)
 
         def selector(row, key, current, choices):
             controls = QVBoxLayout()
             controls.setContentsMargins(14, 10, 16, 10)
             controls.setSpacing(5)
-            controls.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+            controls.addStretch()
             label = QLabel(t(key))
             label.setObjectName("fontLabel")
             controls.addWidget(label)
@@ -65,6 +66,7 @@ class ContentFontDialog(QDialog):
             combo.setToolTip(combo.currentText())
             combo.currentTextChanged.connect(combo.setToolTip)
             controls.addWidget(combo)
+            controls.addStretch()
             grid.addLayout(controls, row, 0)
             if row:
                 rule = QFrame()
@@ -75,8 +77,8 @@ class ContentFontDialog(QDialog):
 
         def add_sample(row, widget, background):
             frame = QFrame()
-            frame.setStyleSheet(f"QFrame#fontSample {{ background: {background}; border-radius: 5px; }}")
             frame.setObjectName("fontSample")
+            frame.setStyleSheet(f"QFrame#fontSample {{ background: {background}; border-radius: 5px; }}")
             inner = QVBoxLayout(frame)
             inner.setContentsMargins(8, 5, 8, 5)
             inner.addWidget(widget)
@@ -119,7 +121,7 @@ class ContentFontDialog(QDialog):
         self.editor = selector(4, "fonts.editor", window._editor_font_family, families)
         code = QLabel(f"<span style='color:{theme['accent']}'>def</span> total(items):<br>"
                       f"&nbsp;&nbsp;&nbsp;&nbsp;<span style='color:{theme['accent']}'>return</span>"
-                      " len(items)<br><span style='color:%s'># 数量 · 0O 1lI</span>" % theme["text_dim"])
+                      f" len(items)<br><span style='color:{theme['text_dim']}'># 数量 · 0O 1lI</span>")
         code.setStyleSheet(f"background: transparent; color: {theme['text']};")
         code.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         add_sample(4, code, theme["bg_medium"])
