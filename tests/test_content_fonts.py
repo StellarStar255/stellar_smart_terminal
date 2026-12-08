@@ -119,7 +119,8 @@ def test_preview_fits_after_resizing_and_shares_interface_font(tmp_path, monkeyp
             assert view.viewport().rect().contains(view.visualRect(last).center())
         dialog.interface.hidePopup()
         header = menus.parentWidget()
-        for width in (960, 480, 960, 480):
+        layouts_seen = set()
+        for width in (1600, 480, 1600, 480):
             dialog.resize(width, dialog.height())
             dialog.interface.setCurrentIndex(min(1, dialog.interface.count() - 1))
             _app.processEvents()
@@ -131,6 +132,14 @@ def test_preview_fits_after_resizing_and_shares_interface_font(tmp_path, monkeyp
             assert code.height() >= code.sizeHint().height()
             assert dialog.preview.width() >= 16 * dialog.preview.char_width + 2 * dialog.preview.PADDING
             assert not code.geometry().intersects(dialog.preview.geometry())
+            stacked = code.y() > dialog.preview.geometry().bottom()
+            layouts_seen.add(stacked)
+            text_left = code.x() + code.contentsRect().left()
+            if stacked:
+                assert text_left == dialog.preview.x() + dialog.preview.PADDING
+            else:
+                assert text_left == dialog._pane_rule.geometry().right() + 1 + dialog.preview.PADDING
+        assert layouts_seen == {False, True}
     finally:
         dialog.preview.cleanup()
         dialog.close()

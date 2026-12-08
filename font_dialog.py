@@ -195,10 +195,17 @@ class ContentFontDialog(QDialog):
         width = self.width() - outer.left() - outer.right() - inner.left() - inner.right() - 2
         # The sample command occupies 16 cells, including two double-width glyphs.
         terminal_width = 2 * self.preview.PADDING + 16 * self.preview.char_width
-        code_size = self._code_sample.sizeHint()
-        self._code_sample.setMinimumSize(code_size)
-        needed = max(terminal_width, code_size.width())
+        code = self._code_sample
+        # Only stacked samples share the same outer edge. Ignore that inset
+        # when deciding whether the side-by-side arrangement fits again.
+        code_width = code.sizeHint().width() - code.contentsMargins().left()
+        needed = max(terminal_width, code_width)
         stacked = width < 2 * needed + 2 * self._panes.spacing() + 1
+        inset = self.preview.PADDING if stacked else 0
+        if code.contentsMargins().left() != inset:
+            code.setContentsMargins(inset, self.preview.PADDING, 0, 0)
+        code_size = code.sizeHint()
+        code.setMinimumSize(code_size)
         if stacked:
             content_height = self.preview.height() + code_size.height() + 2 * self._panes.spacing() + 1
         else:

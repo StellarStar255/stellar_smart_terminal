@@ -52,6 +52,13 @@ class _RenderTestBase(unittest.TestCase):
 
 
 class TestScrollBlit(_RenderTestBase):
+    def assert_scroll_strategy(self, widget, hits_before):
+        # Fractional device ratios use a full redraw to avoid rounding the source
+        # rectangle. All ratios still have to match the reference image exactly.
+        ratio = widget.devicePixelRatioF()
+        integer_ratio = abs(ratio - round(ratio)) < 1e-6
+        self.assertEqual(widget._scroll_blit_hits - hits_before, int(integer_ratio))
+
     def test_scroll_blit_matches_full_redraw(self):
         """向上回看：平移复用与整屏重绘逐像素一致（各种步长）"""
         w = self._widget()
@@ -62,8 +69,7 @@ class TestScrollBlit(_RenderTestBase):
 
                 blit_before = w._scroll_blit_hits
                 self._scroll_to(w, 20 + delta)
-                self.assertEqual(w._scroll_blit_hits, blit_before + 1,
-                                 "滚动未命中 pixmap 平移复用路径")
+                self.assert_scroll_strategy(w, blit_before)
                 img_blit = self._image(w)
 
                 self._force_full_rebuild(w)
@@ -78,7 +84,7 @@ class TestScrollBlit(_RenderTestBase):
 
         blit_before = w._scroll_blit_hits
         self._scroll_to(w, 25)
-        self.assertEqual(w._scroll_blit_hits, blit_before + 1)
+        self.assert_scroll_strategy(w, blit_before)
         img_blit = self._image(w)
 
         self._force_full_rebuild(w)
@@ -92,7 +98,7 @@ class TestScrollBlit(_RenderTestBase):
 
         blit_before = w._scroll_blit_hits
         self._scroll_to(w, 0)
-        self.assertEqual(w._scroll_blit_hits, blit_before + 1)
+        self.assert_scroll_strategy(w, blit_before)
         img_blit = self._image(w)
 
         self._force_full_rebuild(w)
@@ -232,7 +238,7 @@ class TestCellLoopOptimizations(_RenderTestBase):
     def _cell_probe(self, w, row, col):
         """取 (row, col) 格中心的像素颜色"""
         img = self._image(w)
-        dpr = round(w.devicePixelRatioF())
+        dpr = img.devicePixelRatio()
         x = int((w.PADDING + (col + 0.5) * w.char_width) * dpr)
         y = int((w.PADDING + w._header_h + (row + 0.5) * w.char_height) * dpr)
         return img.pixelColor(x, y).name()
