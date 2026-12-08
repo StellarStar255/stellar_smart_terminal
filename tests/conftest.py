@@ -106,9 +106,14 @@ def activate_navigator_host():
         window.raise_()
         window.activateWindow()
         if QApplication.platformName() == 'offscreen':
+            # The offscreen plugin has no window manager. Its QWindow focus
+            # can differ from the active QWidget after showing a tool window.
+            QApplication.processEvents()
             QApplication.setActiveWindow(window)
-        assert QTest.qWaitForWindowActive(window)
-        QApplication.processEvents()
+            assert QApplication.activeWindow() is window
+        else:
+            assert QTest.qWaitForWindowActive(window)
+            QApplication.processEvents()
 
     return activate
 
