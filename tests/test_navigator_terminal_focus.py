@@ -1590,3 +1590,31 @@ def test_number_shortcut_from_floating_search(windows):
         assert_keyboard_reaches(second.terminal)
     finally:
         nav.close()
+
+
+def test_quick_launch_appends_windows_after_manual_order(windows, tmp_path):
+    app, (first, second) = windows
+    nav = first.nav_panel
+    nav._set_sort_mode('manual')
+    expected = list(nav._cached_windows)
+    children = []
+    try:
+        for name in ('project-b', 'project-a'):
+            directory = tmp_path / name
+            directory.mkdir()
+            with patch.object(first, '_start_session'):
+                first._quick_launch_with_dir(str(directory), detach=True)
+            app.processEvents()
+            child, = set(nav._visible_main_windows(app)) - set(expected)
+            children.append(child)
+            expected.append(child)
+            # Qt can enumerate the newest window first after activation.
+            with patch.object(WindowNavigatorPanel, '_visible_main_windows',
+                              return_value=list(reversed(expected))):
+                nav._force_refresh()
+                assert nav._cached_windows == expected
+    finally:
+        for child in children:
+            child._force_closing = True
+            child.close()
+            child.deleteLater()

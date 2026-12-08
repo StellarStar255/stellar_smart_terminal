@@ -3258,11 +3258,15 @@ class WindowNavigatorPanel(QWidget):
                 windows.sort(key=lambda w: self._folder_aliases.get(self._folder_key(w)) or w.windowTitle())
             elif self._sort_mode == 'manual':
                 # 手动排序：按保存的顺序排列，新窗口放到末尾
-                order_map = {wid: idx for idx, wid in enumerate(self._manual_order)}
-                stable_map = {key: idx for idx, key in enumerate(self._persisted_order)}
-                windows.sort(key=lambda w: stable_map.get(
-                    w._workspace_id,
-                    9999 if stable_map else order_map.get(id(w), 9999)))
+                order = self._persisted_order or self._manual_order
+                ranks = {key: idx for idx, key in enumerate(order)}
+
+                def manual_sort_key(window):
+                    key = window._workspace_id if self._persisted_order else id(window)
+                    # Unranked windows follow creation order, independent of activation.
+                    return ranks.get(key, len(order)), window.get_created_time(), window._workspace_id
+
+                windows.sort(key=manual_sort_key)
         except Exception:
             # 排序过程中有窗口被删除，重置缓存并下次再刷
             self._last_window_info = None
