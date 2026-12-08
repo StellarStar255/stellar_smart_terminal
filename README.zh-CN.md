@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.144 更新说明](docs/releases/v1.35.144.md) — 新增德语、意大利语、葡萄牙语、繁体中文和俄语。切换语言后，已打开的窗口、快捷键速查表和文件传输对话框会同步更新。
+[v1.35.145 更新说明](docs/releases/v1.35.145.md) — 语言菜单在空间足够时显示全部 12 种语言。列表显示不全时，点击向下箭头即可查看下方的语言。
 
 A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
 
