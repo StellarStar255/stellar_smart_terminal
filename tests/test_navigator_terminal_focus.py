@@ -1606,6 +1606,10 @@ def test_number_shortcut_from_floating_search(windows, activate_navigator_host):
                 event = NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_(
                     kind, point, 0, 1, view.window().windowNumber(), None, 1, 1, 1.0)
                 NSApp.sendEvent_(event)
+        elif nav._passive_clicks:
+            # Clicking search lets the normally nonactivating tool accept keyboard focus.
+            QTest.mouseClick(nav.search_input, Qt.MouseButton.LeftButton)
+            assert QTest.qWaitForWindowActive(nav)
         else:
             activate_navigator_host(nav)
             nav.search_input.setFocus()
