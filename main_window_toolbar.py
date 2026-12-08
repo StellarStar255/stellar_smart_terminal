@@ -1176,6 +1176,7 @@ class ToolbarMixin:
 
         # 工作目录下拉框（可编辑）
         self.working_dir_combo = QuietPopupComboBox()
+        self.working_dir_combo.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         self.working_dir_combo.setEditable(True)
         self.working_dir_combo.setMinimumWidth(400)
         self.working_dir_combo.setStyleSheet("""

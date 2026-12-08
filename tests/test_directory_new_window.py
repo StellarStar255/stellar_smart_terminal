@@ -488,6 +488,32 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertEqual(self.win.lang_combo.currentData(), language)
             self.assertEqual(other.start_btn.text(), i18n.TRANSLATIONS["toolbar.start"][language])
 
+    def test_arabic_directory_and_toolbar_layout(self):
+        from i18n import get_language, set_language, t
+        from PyQt6.QtWidgets import QStyle, QStyleOptionButton
+
+        self.addCleanup(set_language, get_language())
+        self.win.resize(1505, 800)
+        picker = self.win.lang_combo
+        picker.setCurrentIndex(picker.findData('ar'))
+        self.app.processEvents()
+
+        path = '/archive/فنون/folio-12'
+        edit = self.win.working_dir_combo.lineEdit()
+        edit.setText(path)
+        self.assertTrue(self.win.dir_toolbar.isRightToLeft())
+        self.assertFalse(edit.isRightToLeft())
+        self.assertEqual(edit.text(), path)
+        self.assertIn('\u2066' + path + '\u2069', t('dir.current', cwd=path))
+
+        for box in (self.win.image_local_checkbox, self.win.window_nav_checkbox,
+                    self.win.icon_tint_checkbox):
+            opt = QStyleOptionButton()
+            box.initStyleOption(opt)
+            opt.rect.setSize(box.sizeHint())
+            contents = box.style().subElementRect(QStyle.SubElement.SE_CheckBoxContents, opt, box)
+            self.assertGreaterEqual(contents.width(), box.fontMetrics().horizontalAdvance(box.text()))
+
     def test_language_selection_updates_all_existing_windows_and_navigators(self):
         import app_config
         from i18n import get_language, set_language, t

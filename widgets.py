@@ -1228,7 +1228,8 @@ class _ToolbarCheckBox(QCheckBox):
         text_w = self.fontMetrics().horizontalAdvance(self.text())
         # 文字实际宽度（horizontalAdvance 含右侧 bearing，故 -2 不会裁剪字形），
         # 再加上固定尾随间距，避免相邻复选框互相紧贴
-        want = contents.x() + text_w - 2
+        logical = QStyle.visualRect(opt.direction, opt.rect, contents)
+        want = logical.x() + text_w - 2
         if want > 0:
             s.setWidth(want + self._trail_gap)
         return s

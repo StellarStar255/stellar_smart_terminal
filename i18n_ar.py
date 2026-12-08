@@ -1290,7 +1290,7 @@ TRANSLATIONS = {
     "dir.input_hint": "أدخل مسار المجلد واضغط Enter للانتقال إليه",
     "dir.open_new_window": "فتح في نافذة جديدة",
     "dir.open_new_window_tooltip": "أدخل مسار مجلد موجود لفتحه في نافذة جديدة بالإعداد المسبق المحدد. يُحفظ المسار تلقائيًا ويمكن فتحه مجددًا من سجل المجلدات أو من ⚡.",
-    "dir.current": "الحالي: {cwd}",
+    "dir.current": "الحالي: \u2066{cwd}\u2069",
     "terminal.new_in_current_dir": "طرفية جديدة في المجلد الحالي",
     "terminal.default_name": "الطرفية {n}",
     "quick_launch.placeholder": "ابحث عن مسار أو ألصقه ثم اضغط Enter…",
