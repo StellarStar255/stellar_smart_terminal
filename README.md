@@ -2,27 +2,27 @@
 
 English | [简体中文](README.zh-CN.md)
 
-## Open another project while the first one keeps running
+## Any screen size. A terminal that feels right.
 
-Say your tests are running and you need to fix something in another repo. Click **⚡** at the right end of the tab bar, paste the other project’s folder path, and press **Shift+Enter**. A new window opens in that folder and runs your selected command preset, such as Codex or Claude Code. Your tests keep running in the original window. Prefer a new tab in the same window? Press **Enter** instead.
+Keep several terminal tabs in one window, split the terminal into panes, or open the file tree, editor, and Git panel alongside your shell.
 
 **[Download for macOS, Windows or Linux](https://github.com/StellarStar255/stellar_smart_terminal/releases/latest)**
 
+**Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
+
 [v1.35.145 release notes](docs/releases/v1.35.145.md) — The language menu shows all 12 languages when space allows. A down arrow reveals more languages when the list is clipped.
 
-![Pasting a project path and pressing Shift+Enter to open a separate window](assets/quick-launch-en.gif)
+![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
-**Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
+## Open another project in a new window
+
+Say your tests are running and you need to fix something in another repo. Click **⚡** at the right end of the tab bar, paste the other project’s folder path, and press **Shift+Enter**. A new window opens in that folder and runs your selected command preset, such as Codex or Claude Code. Your tests keep running in the original window. Prefer a new tab in the same window? Press **Enter** instead.
+
+![Pasting a project path and pressing Shift+Enter to open a separate window](assets/quick-launch-en.gif)
 
 ### Reopen a project
 
 Recent folders are saved across restarts. Click **⚡** and choose a folder to run your selected preset in a new tab, or **Shift-click** it for a separate window. You can also paste an existing folder path into the **Directory** field and click **Open as New Window**.
-
-## Inside a project window
-
-Browse files, edit code, and review Git diffs alongside your terminal.
-
-![Project window with a file tree, editor, and terminal side by side](assets/smart_terminal_example1.png)
 
 ## Tutorial
 

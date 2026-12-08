@@ -2,27 +2,27 @@
 
 [English](README.md) | 简体中文
 
-## 上一个项目还在跑？另开一个终端接着做
+## 任何大小的屏幕，都能使用自如。
 
-一个项目正在跑测试，临时要去另一个仓库改代码。点标签栏右端的 **⚡**，粘贴已有项目的目录路径，按 **Shift+Enter**。新窗口会在那个目录里自动运行你选好的命令预设，比如 Codex 或 Claude Code，原窗口里的测试继续跑。想在同一个窗口工作，按 **Enter** 就会新开标签页。
+用一个窗口管理多个终端标签，也可以分屏工作，把文件树、编辑器和 Git 放在终端旁边。
 
 **[下载 macOS、Windows 或 Linux 版](https://github.com/StellarStar255/stellar_smart_terminal/releases/latest)**
 
+**macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
+
 [v1.35.145 更新说明](docs/releases/v1.35.145.md) — 语言菜单在空间足够时显示全部 12 种语言。列表显示不全时，点击向下箭头即可查看下方的语言。
 
-![粘贴项目路径，按 Shift+Enter 打开独立窗口](assets/quick-launch-zh.gif)
+![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
-**macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
+## 在新窗口打开另一个项目
+
+一个项目正在跑测试，临时要去另一个仓库改代码。点标签栏右端的 **⚡**，粘贴已有项目的目录路径，按 **Shift+Enter**。新窗口会在那个目录里自动运行你选好的命令预设，比如 Codex 或 Claude Code，原窗口里的测试继续跑。想在同一个窗口工作，按 **Enter** 就会新开标签页。
+
+![粘贴项目路径，按 Shift+Enter 打开独立窗口](assets/quick-launch-zh.gif)
 
 ### 下次打开同一个项目
 
 最近目录会保留到下次启动。点 **⚡**，选一个目录即可在新标签页运行当前预设，按住 **Shift** 点选则会打开独立窗口。也可以在顶部的**目录**输入框粘贴路径，再点**在新窗口打开**。
-
-## 项目窗口
-
-终端旁边就能浏览文件、编辑代码和查看 Git 差异。
-
-![文件树、编辑器和终端并排显示的项目窗口](assets/smart_terminal_example1.png)
 
 ## Tutorial / 新手教程
 
