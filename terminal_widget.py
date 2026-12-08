@@ -704,6 +704,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self.term_font.setStyleHint(QFont.StyleHint.Monospace)
             self.term_font.setFixedPitch(True)
 
+        self._default_term_font = QFont(self.term_font)
+
         # 缓存 QFontMetrics（避免 paintEvent 中重复创建）
         self._font_metrics = QFontMetrics(self.term_font)
 
@@ -2883,6 +2885,13 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if current_size > 8:
             self.apply_font_size(current_size - 1)
 
+    def apply_font_family(self, family):
+        from content_fonts import content_font
+        font = content_font(self._default_term_font, family, self.term_font.pointSize())
+        if self.term_font != font:
+            self.term_font = font
+            self._refresh_font_metrics()
+
     def apply_font_size(self, point_size: int):
         """设置终端字号：字体度量与重绘立即生效，网格重算走 resize 防抖。
 
@@ -2895,6 +2904,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if self.term_font.pointSize() == point_size:
             return
         self.term_font.setPointSize(point_size)
+        self._refresh_font_metrics()
+
+    def _refresh_font_metrics(self):
         self._calculate_char_size()
         self._resize_pending = True
         self._resize_timer.start(150)

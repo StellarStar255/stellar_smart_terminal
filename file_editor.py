@@ -44,6 +44,9 @@ from PyQt6.QtGui import (
 )
 
 
+from content_fonts import content_font, default_editor_font
+
+
 # 支持在编辑器面板里内联预览的图片扩展名
 _IMAGE_EXTENSIONS = {
     '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.tif', '.tiff',
@@ -1703,14 +1706,7 @@ class FileEditorWidget(QWidget):
         self.editor.move_up_requested.connect(self.move_up_requested.emit)
 
         # 设置等宽字体；默认字号与终端一致（12pt），保证两者字号联动。
-        # Menlo 仅 macOS 存在，用 setFamilies 提供各平台首选避免 Windows 字体回退
-        font = QFont()
-        font.setFamilies(["Menlo", "Consolas", "Cascadia Mono",
-                          "DejaVu Sans Mono", "Courier New"])
-        font.setPointSize(12)
-        font.setStyleHint(QFont.StyleHint.Monospace)
-        font.setFixedPitch(True)
-        self.editor.setFont(font)
+        self.editor.setFont(default_editor_font())
 
         # 设置 Tab 宽度为 4 个空格
         font_metrics = self.editor.fontMetrics()
@@ -2018,6 +2014,14 @@ class FileEditorWidget(QWidget):
             col = min(col, max_col)
             new_cursor.setPosition(new_start_block.position() + col)
         editor.setTextCursor(new_cursor)
+
+    def set_font_family(self, family):
+        font = content_font(default_editor_font(), family, self._editor_point_size)
+        self.editor.setFont(font)
+        self.editor.setTabStopDistance(4 * self.editor.fontMetrics().horizontalAdvance(' '))
+        self.editor._update_viewport_margin()
+        self.editor._line_number_area.resize(self.editor.line_number_area_width(),
+                                            self.editor._line_number_area.height())
 
     def set_editor_point_size(self, point_size: int):
         """设置编辑器字号（pt）并落到 QSS，保证不被 GUI 字号的 app 级样式表盖过。
@@ -4802,6 +4806,7 @@ class EditorArea(QWidget):
         self._panes: list[FileEditorWidget] = []
         self._active: FileEditorWidget | None = None
         # 统一字号（与终端联动）；新建窗格——含初始/分屏/重开——都继承它
+        self._font_family = ""
         self._editor_point_size: int = 12
         # AI 补全开关（全局一致）；新建窗格继承它
         self._ai_completion_enabled: bool = False
@@ -4833,6 +4838,8 @@ class EditorArea(QWidget):
         pane.file_saved.connect(self.file_saved)
         pane.ai_completion_toggled.connect(self.ai_completion_toggled)
         self._panes.append(pane)
+        if self._font_family:
+            pane.set_font_family(self._font_family)
         # 新窗格继承当前统一字号，保证与终端字号联动
         self._apply_point_size_to_pane(pane, self._editor_point_size)
         # 新窗格继承当前 AI 补全开关
@@ -4891,6 +4898,12 @@ class EditorArea(QWidget):
 
     def _apply_point_size_to_pane(self, pane: 'FileEditorWidget', point_size: int):
         pane.set_editor_point_size(point_size)
+
+    def set_editor_font_family(self, family):
+        if self._font_family != family:
+            self._font_family = family
+            for pane in self._panes:
+                pane.set_font_family(family)
 
     def set_editor_font_size(self, point_size: int):
         """统一设置所有窗格字号并记住它，使后续新建窗格继承同一字号——

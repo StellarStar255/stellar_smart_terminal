@@ -136,6 +136,7 @@ class ExplorerPanelMixin:
 
         # 内置文件编辑器（编辑器组：支持无限层级 split / v-split 并排查看不同文件）
         self.editor_area = EditorArea(theme=current_theme)
+        self.editor_area.set_editor_font_family(self._editor_font_family)
         self.editor_area.all_closed.connect(self._on_editor_closed)
         self.editor_area.active_changed.connect(self._on_active_pane_changed)
         self.editor_area.ai_completion_toggled.connect(self._on_ai_completion_toggled)

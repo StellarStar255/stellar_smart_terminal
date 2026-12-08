@@ -173,6 +173,7 @@ class MenusMixin:
         self._shortcut_menu_action(menu, "toggle_word_wrap", "shortcuts.act.toggle_word_wrap")
         self._shortcut_menu_action(menu, "refresh", "shortcuts.act.refresh")
         menu.addSeparator()
+        self._own_action(menu, "fonts.title", self._show_content_fonts)
         self._shortcut_menu_action(menu, "zoom_in", "shortcuts.act.zoom_in")
         self._shortcut_menu_action(menu, "zoom_out", "shortcuts.act.zoom_out")
         menu.addSeparator()

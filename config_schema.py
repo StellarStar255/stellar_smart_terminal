@@ -23,6 +23,8 @@ PORTABLE_KEYS = (
     'icon_tint',
     'language',
     'gui_font_size',
+    'terminal_font_family',
+    'editor_font_family',
     'file_browser_font_size',
     'global_zoom_delta',
     'window_opacity',
@@ -130,7 +132,7 @@ def validate_settings(settings):
     for key, value in settings.items():
         if key in _BOOL_KEYS:
             _require(type(value) is bool, key, 'boolean')
-        elif key in ('theme', 'notify_sound', 'git_proxy'):
+        elif key in ('theme', 'notify_sound', 'git_proxy', 'terminal_font_family', 'editor_font_family'):
             _require(isinstance(value, str), key, 'string')
         elif key == 'language':
             _require(isinstance(value, str) and value in SUPPORTED_LANGUAGES,

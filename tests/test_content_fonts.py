@@ -1,0 +1,75 @@
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PyQt6.QtCore import QEvent, QPoint, Qt
+from PyQt6.QtWidgets import QApplication
+from content_fonts import default_editor_font
+from font_dialog import ContentFontDialog
+from main_window import MainWindow
+import app_config
+
+
+_app = None
+
+
+def test_content_font_preview_and_window_lifecycle(tmp_path, monkeypatch):
+    global _app
+    _app = QApplication.instance() or QApplication([])
+    app = _app
+    monkeypatch.setattr(app_config, "get_config_path", lambda: tmp_path / "config.json")
+    windows = [MainWindow(), MainWindow()]
+    first, peer = windows
+    previous = app_config.read_config()
+    dialog = ContentFontDialog(first)
+    try:
+        if dialog.terminal.count() < 2:
+            pytest.skip("Qt has no installed monospace font")
+        first.show()
+        dialog.show()
+        app.processEvents()
+        index = dialog.terminal.findData("Menlo")
+        dialog.terminal.setCurrentIndex(max(1, index))
+        family = dialog.terminal.currentData()
+        dialog.editor.setCurrentIndex(dialog.editor.findData(family))
+        assert dialog.preview.term_font.families() == [family]
+        assert dialog.preview._backend is None
+        assert dialog.preview.screen.buffer[2][2].data == "中"
+        assert dialog.preview.screen.buffer[2][4].data == "文"
+        point = QPoint(dialog.preview._col_tile(4)[0], dialog.preview._row_tile(2)[0])
+        assert dialog.preview._pos_to_cell(point) == (2, 4)
+        assert not dialog.preview.grab().isNull()
+        dialog.reject()
+        assert app_config.read_config().get("terminal_font_family") == previous.get("terminal_font_family")
+        assert first._save_content_fonts(family, family)
+        windows.append(MainWindow())
+        for window in windows:
+            assert window._terminal_font_family == family
+            for terms in window.tab_terminals.values():
+                assert all(term.term_font.families() == [family] for term in terms)
+            pane = window.editor_area.active_pane
+            assert pane.editor.font().families() == [family]
+            assert pane.editor.tabStopDistance() == 4 * pane.editor.fontMetrics().horizontalAdvance(" ")
+        peer.editor_area.split_pane(peer.editor_area.active_pane, Qt.Orientation.Horizontal)
+        assert peer.editor_area.active_pane.editor.font().families() == [family]
+        tab = peer._add_new_tab()
+        assert peer.tab_terminals[tab][0].term_font.families() == [family]
+        assert first._save_content_fonts("", family)
+        term = peer.tab_terminals[tab][0]
+        assert term.term_font.families() == term._default_term_font.families()
+        assert peer.editor_area.active_pane.editor.font().families() == [family]
+        term.apply_font_family("Missing Grid Font For Test")
+        assert term.term_font.families() == term._default_term_font.families()
+        assert first._save_content_fonts("", "")
+        assert peer.editor_area.active_pane.editor.font().families() == default_editor_font().families()
+    finally:
+        dialog.preview.cleanup()
+        dialog.close()
+        dialog.deleteLater()
+        for window in windows:
+            window._force_closing = True
+            window.close()
+            window.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()

@@ -2222,6 +2222,32 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         combo.setCurrentIndex(idx if idx >= 0 else 0)
         combo.blockSignals(False)
 
+    def _show_content_fonts(self):
+        from font_dialog import ContentFontDialog
+        dialog = ContentFontDialog(self)
+        try:
+            if dialog.exec() and not self._save_content_fonts(*dialog.families()):
+                self.statusbar.showMessage(t('status.config_save_failed'), 5000)
+        finally:
+            dialog.preview.cleanup()
+            dialog.deleteLater()
+
+    def _save_content_fonts(self, terminal, editor):
+        if not app_config.update_config({'terminal_font_family': terminal,
+                                         'editor_font_family': editor}, description='content fonts'):
+            return False
+        for window in QApplication.topLevelWidgets():
+            if not isinstance(window, MainWindow):
+                continue
+            if window._terminal_font_family != terminal:
+                window._terminal_font_family = terminal
+                for group in window.tab_terminals.values():
+                    for term in group:
+                        term.apply_font_family(terminal)
+            window._editor_font_family = editor
+            window.editor_area.set_editor_font_family(editor)
+        return True
+
     def _on_gui_font_size_changed(self, _index: int = -1):
         """GUI 字体大小调整（下拉框：Auto=0 或 8–32pt）— 同步到所有窗口"""
         value = self.gui_font_spin.currentData()
@@ -3046,6 +3072,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _create_terminal(self) -> TerminalWidget:
         """创建一个新终端并连接信号"""
         terminal = TerminalWidget()
+        if self._terminal_font_family:
+            terminal.apply_font_family(self._terminal_font_family)
         terminal.image_prefix_enabled = self.image_prefix_enabled
         terminal.image_save_local = self.image_save_local
         terminal.set_mouse_click_forward_enabled(
