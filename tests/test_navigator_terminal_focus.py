@@ -1554,7 +1554,7 @@ def test_shortcut_settings_can_record_modified_escape(windows):
         settings.close()
 
 
-def test_number_shortcut_follows_displayed_order_from_terminal(windows):
+def test_number_shortcut_follows_displayed_order_from_terminal(windows, activate_navigator_host):
     app, (first, second) = windows
     nav = first.nav_panel
     nav._sort_mode = 'manual'
@@ -1562,7 +1562,7 @@ def test_number_shortcut_follows_displayed_order_from_terminal(windows):
     nav._force_refresh()
     assert nav.window_list.item(0).text().startswith('1. ')
     assert nav._resolve_window(nav.window_list.item(0)) is second
-    first.activateWindow()
+    activate_navigator_host(first)
     first.terminal.setFocus()
     app.processEvents()
     key = nav._number_shortcuts[1].key()[0]
@@ -1571,7 +1571,7 @@ def test_number_shortcut_follows_displayed_order_from_terminal(windows):
     assert_keyboard_reaches(second.terminal)
 
 
-def test_number_shortcut_from_floating_search(windows):
+def test_number_shortcut_from_floating_search(windows, activate_navigator_host):
     app, (first, second) = windows
     first._open_floating_navigator(wait_for_visit=False)
     nav = MainWindow._global_window_navigator
@@ -1579,7 +1579,7 @@ def test_number_shortcut_from_floating_search(windows):
         nav._force_refresh()
         number = nav._cached_windows.index(second) + 1
         nav.search_input.setText("absent-project")
-        nav.activateWindow()
+        activate_navigator_host(nav)
         nav.search_input.setFocus()
         app.processEvents()
         key = nav._number_shortcuts[number].key()[0]
@@ -1618,3 +1618,122 @@ def test_quick_launch_appends_windows_after_manual_order(windows, tmp_path):
             child._force_closing = True
             child.close()
             child.deleteLater()
+
+
+def test_reordering_one_screen_preserves_other_window_numbers(windows, monkeypatch):
+    from PyQt6.QtCore import QModelIndex
+
+    app, (first, middle) = windows
+    last = MainWindow()
+    try:
+        last.show()
+        app.processEvents()
+        for window, screen in ((first, "left"), (middle, "right"), (last, "left")):
+            monkeypatch.setattr(window, "_screen_key", lambda key=screen: key)
+        nav = first.nav_panel
+        nav._sort_mode = 'time'
+        nav._force_refresh()
+        assert nav._cached_windows == [first, middle, last]
+        assert nav.window_list.count() == 2
+        assert nav.window_list.model().moveRow(QModelIndex(), 1, QModelIndex(), 0)
+        app.processEvents()
+        for window in (first, middle, last):
+            assert window.nav_panel._cached_windows == [last, middle, first]
+        middle.hide()
+        nav._force_refresh()
+        assert nav.window_list.model().moveRow(QModelIndex(), 1, QModelIndex(), 0)
+        app.processEvents()
+        middle.show()
+        nav._force_refresh()
+        assert nav._cached_windows == [first, middle, last]
+    finally:
+        last._force_closing = True
+        last.close()
+        last.deleteLater()
+
+
+def test_equal_window_names_keep_their_numbers(windows):
+    _, (first, second) = windows
+    nav = first.nav_panel
+    for window in (first, second):
+        window.setWindowTitle("Sample project")
+    nav._set_sort_mode('name')
+    with patch.object(nav, '_visible_main_windows', return_value=[second, first]):
+        nav._force_refresh()
+        assert nav._cached_windows == [first, second]
+
+
+def test_number_shortcuts_through_close_and_reopen(windows, activate_navigator_host):
+    app, initial = windows
+    expected = list(initial)
+    extra = []
+    nav = initial[0].nav_panel
+    nav._set_sort_mode('time')
+    nav._set_sort_mode('manual')
+
+    def append_window():
+        window = MainWindow()
+        extra.append(window)
+        window.show()
+        app.processEvents()
+        expected.append(window)
+
+    def check_keys():
+        owner = expected[-1]
+        activate_navigator_host(owner)
+        owner.terminal.setFocus()
+        app.processEvents()
+        for number in range(9, 0, -1):
+            owner.nav_panel._force_refresh()
+            row = owner.nav_panel.window_list.item(number - 1)
+            target = expected[number - 1]
+            assert row.text().startswith(f"{number}. ")
+            assert owner.nav_panel._resolve_window(row) is target
+            key = owner.nav_panel._number_shortcuts[number].key()[0]
+            QTest.keyClick(owner.terminal, key.key(), key.keyboardModifiers())
+            app.processEvents()
+            assert_keyboard_reaches(target.terminal)
+            owner = target
+
+    try:
+        for _ in range(8):
+            append_window()
+        check_keys()
+        closed = expected.pop(4)
+        closed._force_closing = True
+        closed.close()
+        extra.remove(closed)
+        append_window()
+        check_keys()
+    finally:
+        for window in extra:
+            if window.isVisible():
+                window._force_closing = True
+                window.close()
+            window.deleteLater()
+
+
+def test_filtered_drag_keeps_hidden_window_number(windows):
+    from PyQt6.QtCore import QModelIndex
+
+    app, (first, middle) = windows
+    last = MainWindow()
+    try:
+        last.show()
+        app.processEvents()
+        nav = first.nav_panel
+        nav._set_sort_mode('time')
+        for window, title in ((first, 'Sample Alpha'), (middle, 'Other'), (last, 'Sample Beta')):
+            window.setWindowTitle(title)
+        nav._compact_mode = False
+        nav._force_refresh()
+        nav.search_input.setText('Sample')
+        assert [nav.window_list.item(i).isHidden() for i in range(3)] == [False, True, False]
+        assert nav.window_list.model().moveRow(QModelIndex(), 2, QModelIndex(), 0)
+        app.processEvents()
+        nav.search_input.clear()
+        assert nav._cached_windows == [last, middle, first]
+    finally:
+        last._force_closing = True
+        last.close()
+        last.deleteLater()

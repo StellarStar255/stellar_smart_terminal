@@ -98,11 +98,15 @@ def activate_navigator_host():
     from PyQt6.QtWidgets import QApplication
 
     def activate(window):
+        # Finish pending show/activation events before assigning the input window.
+        QApplication.processEvents()
         if QApplication.platformName() == 'cocoa':
             from AppKit import NSApplication
             NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         window.raise_()
         window.activateWindow()
+        if QApplication.platformName() == 'offscreen':
+            QApplication.setActiveWindow(window)
         assert QTest.qWaitForWindowActive(window)
         QApplication.processEvents()
 

@@ -2852,26 +2852,29 @@ class WindowNavigatorPanel(QWidget):
         return window
 
     def _save_manual_order(self):
-        """保存当前列表顺序。
+        """Apply the new row order only to the global slots shown in this list."""
+        live = {w._workspace_id: w for w in self._cached_windows if not sip.isdeleted(w)}
+        moved = []
+        for row in range(self.window_list.count()):
+            item = self.window_list.item(row)
+            window = self._resolve_window(item)
+            if window is not None and not item.isHidden():
+                moved.append(window._workspace_id)
+        moved_keys = set(moved)
+        replacements = iter(moved)
+        ordered = [next(replacements) if key in moved_keys else key for key in live]
+        self._manual_order = [id(live[key]) for key in ordered]
 
-        钉死的内嵌面板只显示本屏窗口——列表里看不到的（异屏）窗口不能被
-        挤出全局手动顺序：可见项按新顺序排前，其余 id 保持原相对顺序接后。"""
-        visible = []
-        for i in range(self.window_list.count()):
-            item = self.window_list.item(i)
-            wid = item.data(Qt.ItemDataRole.UserRole) if item else None
-            if isinstance(wid, int):
-                visible.append(wid)
-        rest = [wid for wid in self._manual_order if wid not in visible]
-        self._manual_order = visible + rest
-        stable = []
-        for wid in self._manual_order:
-            ref = self._window_refs.get(wid)
-            window = ref() if ref else None
-            if window is not None and not sip.isdeleted(window):
-                stable.append(window._workspace_id)
-        self._persisted_order = stable + [key for key in self._persisted_order
-                                          if key not in stable]
+        # A hidden workspace can reappear later. Keep its saved slot while
+        # replacing the live slots, then append any newly created windows.
+        hidden = {w._workspace_id for w in QApplication.topLevelWidgets()
+                  if isinstance(w, main_window.MainWindow) and not w.isVisible()
+                  and not w._closing_in_progress and not w._force_closing}
+        current = iter(ordered)
+        self._persisted_order = [next(current) if key in live else key
+                                 for key in dict.fromkeys(self._persisted_order)
+                                 if key in live or key in hidden or main_window.MainWindow._workspace_restore_pending]
+        self._persisted_order.extend(current)
 
     def _toggle_compact_mode(self, compact: bool):
         """切换简洁显示模式（所有窗口的导航面板共用此设置）"""
@@ -3253,9 +3256,10 @@ class WindowNavigatorPanel(QWidget):
         # 根据排序模式排序（包一层 try：window 可能在 sort key 取值时被销毁）
         try:
             if self._sort_mode == 'time':
-                windows.sort(key=lambda w: w.get_created_time())
+                windows.sort(key=lambda w: (w.get_created_time(), w._workspace_id))
             elif self._sort_mode == 'name':
-                windows.sort(key=lambda w: self._folder_aliases.get(self._folder_key(w)) or w.windowTitle())
+                windows.sort(key=lambda w: (self._folder_aliases.get(self._folder_key(w)) or w.windowTitle(),
+                                            w.get_created_time(), w._workspace_id))
             elif self._sort_mode == 'manual':
                 # 手动排序：按保存的顺序排列，新窗口放到末尾
                 order = self._persisted_order or self._manual_order
