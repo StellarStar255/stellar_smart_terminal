@@ -31,13 +31,14 @@ class ContentFontDialog(QDialog):
         menu.setObjectName("sampleMenu")
         menu.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         menu_row = QHBoxLayout(menu)
-        menu_row.setContentsMargins(18, 10, 18, 10)
+        menu_row.setContentsMargins(TerminalWidget.PADDING, 10, TerminalWidget.PADDING, 10)
         samples.addWidget(menu)
         body = self._preview_body = QWidget()
         body.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         panes = self._panes = QHBoxLayout(body)
-        panes.setContentsMargins(10, 6, 18, 14)
-        panes.setSpacing(12)
+        # The terminal renderer already insets its text by PADDING.
+        panes.setContentsMargins(0, 6, TerminalWidget.PADDING, 14)
+        panes.setSpacing(TerminalWidget.PADDING)
         samples.addWidget(body, 1)
 
         selectors = QHBoxLayout()
