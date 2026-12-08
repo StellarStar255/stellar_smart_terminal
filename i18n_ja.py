@@ -456,6 +456,7 @@ TRANSLATIONS = {
     "toolbar.gui_font_label": "UI文字：",
     "toolbar.lang_label": "言語：",
     "fonts.title": "フォント設定…",
+    "fonts.interface": "インターフェースのフォント",
     "fonts.terminal": "ターミナルのフォント",
     "fonts.editor": "エディターのフォント",
     "toolbar.gui_font_auto": "自動",

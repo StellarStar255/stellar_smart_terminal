@@ -428,6 +428,7 @@ TRANSLATIONS = {
     "toolbar.gui_font_label": "خط الواجهة:",
     "toolbar.lang_label": "اللغة:",
     "fonts.title": "الخطوط…",
+    "fonts.interface": "خط الواجهة",
     "fonts.terminal": "خط الطرفية",
     "fonts.editor": "خط المحرر",
     "toolbar.gui_font_auto": "تلقائي",

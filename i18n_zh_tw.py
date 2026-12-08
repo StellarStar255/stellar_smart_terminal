@@ -428,6 +428,7 @@ TRANSLATIONS = {
     "toolbar.gui_font_label": "GUI字級:",
     "toolbar.lang_label": "語言:",
     "fonts.title": "字型設定…",
+    "fonts.interface": "介面字型",
     "fonts.terminal": "終端機字型",
     "fonts.editor": "編輯器字型",
     "toolbar.gui_font_auto": "自動",

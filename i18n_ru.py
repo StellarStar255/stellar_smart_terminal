@@ -428,6 +428,7 @@ TRANSLATIONS = {
     "toolbar.gui_font_label": "Шрифт интерфейса:",
     "toolbar.lang_label": "Язык:",
     "fonts.title": "Шрифты…",
+    "fonts.interface": "Шрифт интерфейса",
     "fonts.terminal": "Шрифт терминала",
     "fonts.editor": "Шрифт редактора",
     "toolbar.gui_font_auto": "Авто",

@@ -482,6 +482,7 @@ TRANSLATIONS = {
     "toolbar.gui_font_label": {"zh": "GUI字号:", "en": "GUI Font:", "fr": "Police interface :"},
     "toolbar.lang_label": {"zh": "语言:", "en": "Language:", "fr": "Langue :"},
     "fonts.title": {"zh": "字体设置…", "en": "Fonts…", "fr": "Polices…"},
+    "fonts.interface": {"zh": "界面字体", "en": "Interface font", "fr": "Police de l’interface"},
     "fonts.terminal": {"zh": "终端字体", "en": "Terminal font", "fr": "Police du terminal"},
     "fonts.editor": {"zh": "编辑器字体", "en": "Editor font", "fr": "Police de l’éditeur"},
     "toolbar.gui_font_auto": {"zh": "自动", "en": "Auto", "fr": "Auto"},

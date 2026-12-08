@@ -37,7 +37,8 @@ def setup_qt_plugin_path():
 setup_qt_plugin_path()
 
 from PyQt6.QtWidgets import QApplication, QDialog, QWidget
-from PyQt6.QtGui import QFont, QPalette, QColor, QIcon, QPixmap
+from content_fonts import apply_interface_font
+from PyQt6.QtGui import QPalette, QColor, QIcon, QPixmap
 from PyQt6.QtCore import Qt, QSize, QObject, QEvent, QTimer
 
 
@@ -646,26 +647,7 @@ def main():
     # 设置样式
     setup_app_style(app)
 
-    # 全局字体 - 根据平台使用系统默认字体
-    if sys.platform == "win32":
-        font = QFont("Segoe UI", 10)
-        font.setFamilies(["Segoe UI", "Segoe UI Emoji", "Segoe UI Symbol"])
-    elif sys.platform == "darwin":
-        font = QFont(".AppleSystemUIFont", 13)
-    else:
-        # Linux: 提供完整的字体回退链，避免因缺少字体而使用 CJK 变体导致数字显示异常
-        font = QFont("Noto Sans", 11)
-        font.setFamilies([
-            "Noto Sans",          # Google Noto 标准无衬线
-            "Ubuntu",             # Ubuntu 默认
-            "DejaVu Sans",        # 几乎所有 Linux 发行版都有
-            "Liberation Sans",    # Fedora/RHEL 常见
-            "Cantarell",          # GNOME 默认
-            "Droid Sans",         # Android/早期 Linux
-            "Noto Color Emoji",   # Emoji 支持
-        ])
-    font.setStyleHint(QFont.StyleHint.SansSerif)
-    app.setFont(font)
+    apply_interface_font(app, app_config.read_config().get("gui_font_family", ""))
 
     # 成为主实例：监听本地 socket，接收后续进程转发的打开请求
     app.start_single_instance_server()

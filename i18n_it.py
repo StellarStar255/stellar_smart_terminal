@@ -428,6 +428,7 @@ TRANSLATIONS = {
     "toolbar.gui_font_label": "Carattere interfaccia:",
     "toolbar.lang_label": "Lingua:",
     "fonts.title": "Caratteri…",
+    "fonts.interface": "Carattere dell’interfaccia",
     "fonts.terminal": "Carattere del terminale",
     "fonts.editor": "Carattere dell’editor",
     "toolbar.gui_font_auto": "Automobili",

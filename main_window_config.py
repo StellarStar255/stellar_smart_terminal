@@ -41,6 +41,7 @@ class ConfigMixin:
         self._presets_modified = False  # 预设是否在本窗口中被修改（防止多窗口覆盖）
         self._llm_configs_modified = False  # LLM API 配置是否在本窗口中被修改
         self._shortcuts_modified = False  # 快捷键覆盖是否在本窗口中被修改
+        self._gui_font_family = ""
         self._terminal_font_family = ""
         self._editor_font_family = ""
         self._file_browser_font_size = 13
@@ -148,6 +149,7 @@ class ConfigMixin:
                 self.llm_configs = config.get('llm_configs', [])
                 self.default_llm_config = config.get('default_llm_config', 0)
                 # 加载全局缩放偏移
+                self._gui_font_family = config.get('gui_font_family', '')
                 self._terminal_font_family = config.get('terminal_font_family', '')
                 self._editor_font_family = config.get('editor_font_family', '')
                 self._global_zoom_delta = config.get('global_zoom_delta', 0)

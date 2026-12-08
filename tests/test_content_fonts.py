@@ -21,6 +21,7 @@ def test_content_font_preview_and_window_lifecycle(tmp_path, monkeypatch):
     monkeypatch.setattr(app_config, "get_config_path", lambda: tmp_path / "config.json")
     windows = [MainWindow(), MainWindow()]
     first, peer = windows
+    old_font = app.font()
     previous = app_config.read_config()
     dialog = ContentFontDialog(first)
     try:
@@ -42,9 +43,17 @@ def test_content_font_preview_and_window_lifecycle(tmp_path, monkeypatch):
         assert not dialog.preview.grab().isNull()
         dialog.reject()
         assert app_config.read_config().get("terminal_font_family") == previous.get("terminal_font_family")
-        assert first._save_content_fonts(family, family)
+        ui_family = dialog.interface.itemData(max(1, dialog.interface.findData("Helvetica")))
+        dialog.interface.setCurrentIndex(dialog.interface.findData(ui_family))
+        assert first._save_content_fonts(*dialog.families())
+        app.processEvents()
         windows.append(MainWindow())
         for window in windows:
+            assert window._gui_font_family == ui_family
+            assert window.gui_font_spin.font().families()[0] == ui_family
+            assert window._view_menu.font().families()[0] == ui_family
+            window._ensure_explorer_panel()
+            assert window.explorer_panel.tree_view.font().families()[0] == ui_family
             assert window._terminal_font_family == family
             for terms in window.tab_terminals.values():
                 assert all(term.term_font.families() == [family] for term in terms)
@@ -55,13 +64,14 @@ def test_content_font_preview_and_window_lifecycle(tmp_path, monkeypatch):
         assert peer.editor_area.active_pane.editor.font().families() == [family]
         tab = peer._add_new_tab()
         assert peer.tab_terminals[tab][0].term_font.families() == [family]
-        assert first._save_content_fonts("", family)
+        assert first._save_content_fonts("", family, ui_family)
         term = peer.tab_terminals[tab][0]
         assert term.term_font.families() == term._default_term_font.families()
         assert peer.editor_area.active_pane.editor.font().families() == [family]
         term.apply_font_family("Missing Grid Font For Test")
         assert term.term_font.families() == term._default_term_font.families()
-        assert first._save_content_fonts("", "")
+        assert first._save_content_fonts("", "", "")
+        assert peer.gui_font_spin.font().families()[0] != ui_family
         assert peer.editor_area.active_pane.editor.font().families() == default_editor_font().families()
     finally:
         dialog.preview.cleanup()
@@ -73,3 +83,4 @@ def test_content_font_preview_and_window_lifecycle(tmp_path, monkeypatch):
             window.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         app.processEvents()
+        app.setFont(old_font)

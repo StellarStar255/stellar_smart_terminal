@@ -456,6 +456,7 @@ TRANSLATIONS = {
     "toolbar.gui_font_label": "Letra de interfaz:",
     "toolbar.lang_label": "Idioma:",
     "fonts.title": "Fuentes…",
+    "fonts.interface": "Fuente de la interfaz",
     "fonts.terminal": "Fuente del terminal",
     "fonts.editor": "Fuente del editor",
     "toolbar.gui_font_auto": "Automático",

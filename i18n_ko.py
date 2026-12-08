@@ -428,6 +428,7 @@ TRANSLATIONS = {
     "toolbar.gui_font_label": "UI 글꼴:",
     "toolbar.lang_label": "언어:",
     "fonts.title": "글꼴 설정…",
+    "fonts.interface": "인터페이스 글꼴",
     "fonts.terminal": "터미널 글꼴",
     "fonts.editor": "편집기 글꼴",
     "toolbar.gui_font_auto": "자동",

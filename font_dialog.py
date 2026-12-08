@@ -4,7 +4,7 @@ from PyQt6.QtGui import QColor, QFontDatabase
 from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QLabel,
                              QPlainTextEdit, QVBoxLayout)
 
-from content_fonts import content_font, default_editor_font, supports_grid
+from content_fonts import content_font, css_family, default_editor_font, interface_font, supports_grid
 from i18n import t
 from terminal_widget import TerminalWidget
 
@@ -18,12 +18,12 @@ class ContentFontDialog(QDialog):
         families = [name for name in QFontDatabase.families(QFontDatabase.WritingSystem.Latin)
                     if not QFontDatabase.isPrivateFamily(name) and supports_grid(name)]
 
-        def selector(key, current):
+        def selector(key, current, choices):
             label = QLabel(t(key))
             layout.addWidget(label)
             combo = QComboBox()
             combo.addItem(t("toolbar.gui_font_auto"), "")
-            for name in families:
+            for name in choices:
                 combo.addItem(name, name)
             combo.setCurrentIndex(max(0, combo.findData(current)))
             label.setBuddy(combo)
@@ -31,7 +31,22 @@ class ContentFontDialog(QDialog):
             layout.addWidget(combo)
             return combo
 
-        self.terminal = selector("fonts.terminal", window._terminal_font_family)
+        ui_families = [name for name in QFontDatabase.families()
+                       if not QFontDatabase.isPrivateFamily(name)]
+        self.interface = selector("fonts.interface", window._gui_font_family, ui_families)
+        ui_sample = QLabel("   ·   ".join(t(key) for key in ("menu.file", "menu.view", "menu.terminal")))
+        layout.addWidget(ui_sample)
+
+        def preview_interface():
+            font = interface_font(self.interface.currentData())
+            if window._gui_font_size:
+                font.setPointSize(window._gui_font_size)
+            ui_sample.setFont(font)
+            ui_sample.setStyleSheet("font-family: %s;" % css_family(font.families()[0]))
+
+        preview_interface()
+        self.interface.currentIndexChanged.connect(preview_interface)
+        self.terminal = selector("fonts.terminal", window._terminal_font_family, families)
         self.preview = TerminalWidget(self)
         theme = window.THEMES[window.current_theme]
         self.preview.bg_color = QColor(theme['terminal_bg'])
@@ -46,7 +61,7 @@ class ContentFontDialog(QDialog):
         layout.addWidget(self.preview)
         self.terminal.currentIndexChanged.connect(self._preview_terminal)
 
-        self.editor = selector("fonts.editor", window._editor_font_family)
+        self.editor = selector("fonts.editor", window._editor_font_family, families)
         sample = QPlainTextEdit("def total(items):\n    return len(items)  # 数量  0O 1lI")
         sample.setReadOnly(True)
         sample.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -70,4 +85,4 @@ class ContentFontDialog(QDialog):
         self.preview.setFixedHeight(round(self.preview.char_height * 5 + 12))
 
     def families(self):
-        return self.terminal.currentData(), self.editor.currentData()
+        return self.terminal.currentData(), self.editor.currentData(), self.interface.currentData()

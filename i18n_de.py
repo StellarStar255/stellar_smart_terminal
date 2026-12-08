@@ -428,6 +428,7 @@ TRANSLATIONS = {
     "toolbar.gui_font_label": "UI-Schrift:",
     "toolbar.lang_label": "Sprache:",
     "fonts.title": "Schriftarten…",
+    "fonts.interface": "Oberflächenschrift",
     "fonts.terminal": "Terminalschrift",
     "fonts.editor": "Editorschrift",
     "toolbar.gui_font_auto": "Auto",

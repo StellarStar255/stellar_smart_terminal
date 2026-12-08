@@ -2232,13 +2232,18 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             dialog.preview.cleanup()
             dialog.deleteLater()
 
-    def _save_content_fonts(self, terminal, editor):
-        if not app_config.update_config({'terminal_font_family': terminal,
+    def _save_content_fonts(self, terminal, editor, interface):
+        from content_fonts import apply_interface_font
+        if not app_config.update_config({'gui_font_family': interface,
+                                         'terminal_font_family': terminal,
                                          'editor_font_family': editor}, description='content fonts'):
             return False
+        if self._gui_font_family != interface:
+            apply_interface_font(QApplication.instance(), interface)
         for window in QApplication.topLevelWidgets():
             if not isinstance(window, MainWindow):
                 continue
+            window._gui_font_family = interface
             if window._terminal_font_family != terminal:
                 window._terminal_font_family = terminal
                 for group in window.tab_terminals.values():

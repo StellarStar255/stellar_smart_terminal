@@ -1,4 +1,6 @@
 """Installed font choices for terminal cells and source text."""
+import sys
+
 from PyQt6.QtGui import QFont, QFontDatabase, QFontMetricsF
 
 
@@ -29,3 +31,50 @@ def default_editor_font():
     font.setStyleHint(QFont.StyleHint.Monospace)
     font.setFixedPitch(True)
     return font
+
+
+def interface_font(family):
+    # 全局字体 - 根据平台使用系统默认字体
+    if sys.platform == "win32":
+        font = QFont("Segoe UI", 10)
+        font.setFamilies(["Segoe UI", "Segoe UI Emoji", "Segoe UI Symbol"])
+    elif sys.platform == "darwin":
+        font = QFont(".AppleSystemUIFont", 13)
+    else:
+        # Linux: 提供完整的字体回退链，避免因缺少字体而使用 CJK 变体导致数字显示异常
+        font = QFont("Noto Sans", 11)
+        font.setFamilies([
+            "Noto Sans",          # Google Noto 标准无衬线
+            "Ubuntu",             # Ubuntu 默认
+            "DejaVu Sans",        # 几乎所有 Linux 发行版都有
+            "Liberation Sans",    # Fedora/RHEL 常见
+            "Cantarell",          # GNOME 默认
+            "Droid Sans",         # Android/早期 Linux
+            "Noto Color Emoji",   # Emoji 支持
+        ])
+    font.setStyleHint(QFont.StyleHint.SansSerif)
+    if family and family in QFontDatabase.families():
+        font.setFamilies([family, *[f for f in font.families() if f != family]])
+    return font
+
+
+def css_family(family):
+    return '"' + family.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def apply_interface_font(app, family):
+    font = interface_font(family)
+    if not hasattr(app, '_base_interface_style'):
+        app._base_interface_style = app.styleSheet()
+    style = app._base_interface_style
+    if family and font.families()[0] == family:
+        # Qt caches fonts on styled controls. Give those controls a family
+        # rule while leaving code editors and terminal painting independent.
+        style += """
+            QLabel, QAbstractButton, QComboBox, QMenu, QMenuBar, QTabBar,
+            QHeaderView, QAbstractItemView, QLineEdit, QGroupBox,
+            QAbstractSpinBox, QStatusBar, QToolTip { font-family: %s; }
+        """ % css_family(family)
+    app.setFont(font)
+    if app.styleSheet() != style:
+        app.setStyleSheet(style)
