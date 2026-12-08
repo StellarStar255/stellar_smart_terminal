@@ -1563,9 +1563,14 @@ def test_shortcut_settings_can_record_modified_escape(windows):
         settings.close()
 
 
-def test_number_shortcut_follows_displayed_order_from_terminal(windows, activate_navigator_host):
+@pytest.mark.parametrize("modifier", [None, "Alt"])
+def test_number_shortcut_follows_displayed_order_from_terminal(windows, activate_navigator_host, modifier):
     app, (first, second) = windows
     nav = first.nav_panel
+    if modifier:
+        # Exercise the Linux/Windows gesture even on a macOS test host.
+        nav.bind_number_shortcuts(first, modifier, [])
+        first.shortcut_actions["focus_tab_1"].setShortcut(QKeySequence())
     nav._sort_mode = 'manual'
     nav._persisted_order = [second._workspace_id, first._workspace_id]
     nav._force_refresh()

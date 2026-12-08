@@ -150,6 +150,7 @@ TRANSLATIONS = {
     "shortcuts.act.new_terminal": "طرفية جديدة",
     "shortcuts.act.new_tab": "تبويب جديد",
     "shortcuts.act.close_tab": "إغلاق التبويب",
+    "shortcuts.number_windows": "التبديل إلى النافذة حسب الرقم",
     "shortcuts.act.focus_tab_1": "الانتقال إلى علامة التبويب 1",
     "shortcuts.act.focus_tab_2": "الانتقال إلى علامة التبويب 2",
     "shortcuts.act.focus_tab_3": "الانتقال إلى علامة التبويب 3",

@@ -150,6 +150,7 @@ TRANSLATIONS = {
     "shortcuts.act.new_terminal": "새 터미널",
     "shortcuts.act.new_tab": "새 탭",
     "shortcuts.act.close_tab": "탭 닫기",
+    "shortcuts.number_windows": "번호로 창 전환",
     "shortcuts.act.focus_tab_1": "1번째 탭으로 이동",
     "shortcuts.act.focus_tab_2": "2번째 탭으로 이동",
     "shortcuts.act.focus_tab_3": "3번째 탭으로 이동",

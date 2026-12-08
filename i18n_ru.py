@@ -150,6 +150,7 @@ TRANSLATIONS = {
     "shortcuts.act.new_terminal": "Новый терминал",
     "shortcuts.act.new_tab": "Новая вкладка",
     "shortcuts.act.close_tab": "Закрыть вкладку",
+    "shortcuts.number_windows": "Переключение окон по номеру",
     "shortcuts.act.focus_tab_1": "Перейти на вкладку 1",
     "shortcuts.act.focus_tab_2": "Перейти на вкладку 2",
     "shortcuts.act.focus_tab_3": "Перейти на вкладку 3",

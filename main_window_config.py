@@ -5,6 +5,7 @@
 _navigator_dock_mode / _global_window_navigator 的读写走延迟引用
 host_class(self)（见下方 import 注释），落在真正的 MainWindow 类上。
 """
+from config_schema import DEFAULT_NUMBER_MODIFIER
 import app_config
 import proxy_settings
 import os
@@ -88,6 +89,7 @@ class ConfigMixin:
         self._saved_git_commit_height = None  # Git 面板提交区高度（拖拽记忆，兼容旧版）
         self._saved_git_body_sizes = None     # Git 面板 body splitter 各栏尺寸（拖拽记忆）
         self._saved_nav_list_height = None    # 内嵌导航列表高度（拖拽记忆）
+        self._window_number_modifier = DEFAULT_NUMBER_MODIFIER
         self._custom_shortcuts = {}           # 用户自定义快捷键覆盖 {action_id: seq}
         self.used_label_names = []            # 用过的 标签/分屏 名称历史（可复用）
         self._notify_sound = 'Submarine'      # 完成提示音（绿点点亮时播放；'' = 静音）
@@ -208,6 +210,7 @@ class ConfigMixin:
                                host_class(self).DEFAULT_ALERT_PATTERNS),
                     config.get('output_alert_enabled', True))
                 # 加载用户自定义快捷键覆盖
+                self._window_number_modifier = config.get('window_number_modifier', DEFAULT_NUMBER_MODIFIER)
                 ks = config.get('keyboard_shortcuts', {})
                 if isinstance(ks, dict):
                     self._custom_shortcuts = {
@@ -408,6 +411,7 @@ class ConfigMixin:
                 self._dir_order_edits.clear()
                 self._presets_modified = False
                 self._llm_configs_modified = False
+                self._shortcuts_modified = False
             if not ok:
                 # 写失败不再无声丢失（磁盘满/权限/文件损坏），状态栏提示
                 try:
@@ -542,6 +546,11 @@ class ConfigMixin:
                 except Exception:
                     logger.debug("_build_config_for_save: workspace snapshot skipped",
                                  exc_info=True)
+            if self._shortcuts_modified:
+                if self._window_number_modifier == DEFAULT_NUMBER_MODIFIER:
+                    existing_config.pop('window_number_modifier', None)
+                else:
+                    config['window_number_modifier'] = self._window_number_modifier
             existing_config.update(config)
             # 清理已废弃的旧键（解析开关换键名后，旧键会因合并写永久残留）
             existing_config.pop('parse_off_gui_thread', None)

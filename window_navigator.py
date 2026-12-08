@@ -3210,21 +3210,20 @@ class WindowNavigatorPanel(QWidget):
         # 列表样式依赖主题 + 字号，统一走 _apply_list_font_size
         self._apply_list_font_size()
 
-    # Qt maps Meta to the physical Control key on macOS. Other desktops
-    # already use Ctrl+1 through Ctrl+4 for the side panels.
-    number_modifier = "Meta" if sys.platform == "darwin" else "Ctrl+Alt"
-
-    def bind_number_shortcuts(self, owner, overrides):
-        reserved = {QKeySequence(seq).toString() for seq in (overrides or {}).values() if seq}
+    def bind_number_shortcuts(self, owner, modifier, action_sequences):
+        reserved = {QKeySequence(seq).toString() for seq in action_sequences if seq}
         if not hasattr(self, "_number_shortcuts"):
             self._number_shortcuts = {}
             for number in range(1, 10):
-                shortcut = QShortcut(QKeySequence(f"{self.number_modifier}+{number}"), owner)
+                shortcut = QShortcut(owner)
                 shortcut.setAutoRepeat(False)
                 shortcut.activated.connect(lambda n=number: self._switch_by_number(n))
                 self._number_shortcuts[number] = shortcut
-        for shortcut in self._number_shortcuts.values():
-            shortcut.setEnabled(shortcut.key().toString() not in reserved)
+        for number, shortcut in self._number_shortcuts.items():
+            key = QKeySequence(f"{modifier}+{number}" if modifier else "")
+            shortcut.setKey(key)
+            shortcut.setEnabled(bool(modifier) and key.toString() not in reserved)
+        self._last_window_info = None
 
     def _switch_by_number(self, number):
         self._refresh_window_list()
@@ -3319,9 +3318,15 @@ class WindowNavigatorPanel(QWidget):
                 display_title = f"{idx}. {self.window_display_name(window)}"
                 color = self._item_text_color(window.get_window_color())
                 item = QListWidgetItem(display_title)
+                hints = []
                 if window._window_cwd:
                     folder = self._extract_folder_name(window.windowTitle(), window)
-                    item.setToolTip("<qt>" + escape(folder) + "</qt>")
+                    hints.append(escape(folder))
+                shortcut = getattr(self, "_number_shortcuts", {}).get(idx)
+                if shortcut and shortcut.isEnabled():
+                    hints.append(escape(shortcut.key().toString(QKeySequence.SequenceFormat.NativeText)))
+                if hints:
+                    item.setToolTip("<qt>" + "<br>".join(hints) + "</qt>")
                 wid = id(window)
                 # 只把 id（Python int）塞进 UserRole；真正的对象通过 weakref 解
                 item.setData(Qt.ItemDataRole.UserRole, wid)

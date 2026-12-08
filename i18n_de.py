@@ -150,6 +150,7 @@ TRANSLATIONS = {
     "shortcuts.act.new_terminal": "Neues Terminal",
     "shortcuts.act.new_tab": "Neuer Tab",
     "shortcuts.act.close_tab": "Tab schließen",
+    "shortcuts.number_windows": "Nach Nummer zum Fenster wechseln",
     "shortcuts.act.focus_tab_1": "Gehe zu Tab 1",
     "shortcuts.act.focus_tab_2": "Gehe zu Tab 2",
     "shortcuts.act.focus_tab_3": "Gehe zu Tab 3",

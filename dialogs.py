@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import QEvent, QLineF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QCursor, QFont, QKeySequence, QPainter, QPen, QPixmap, QTextCursor
 
+from config_schema import DEFAULT_NUMBER_MODIFIER, NUMBER_MODIFIERS
 from i18n import t
 import local_ai_cli
 import proxy_settings
@@ -2001,9 +2002,10 @@ class ShortcutSettingsDialog(QDialog):
     current: {action_id: 当前生效的键序列}
     """
 
-    def __init__(self, specs, current, parent=None, theme: dict = None):
+    def __init__(self, specs, current, parent=None, theme: dict = None, number_modifier=DEFAULT_NUMBER_MODIFIER):
         super().__init__(parent)
         self._theme = _theme_palette(theme)
+        self._number_modifier = number_modifier
         self._specs = list(specs)
         self._defaults = {s[0]: s[1] for s in self._specs}
         self._labels = {s[0]: t(s[2]) for s in self._specs}
@@ -2022,6 +2024,28 @@ class ShortcutSettingsDialog(QDialog):
         hint.setWordWrap(True)
         hint.setObjectName("scHint")
         layout.addWidget(hint)
+
+        number_row = QHBoxLayout()
+        number_label = QLabel(t("shortcuts.number_windows"))
+        self.number_combo = QComboBox()
+        number_label.setBuddy(self.number_combo)
+        for modifier in NUMBER_MODIFIERS:
+            if modifier:
+                label = QKeySequence(f"{modifier}+1").toString(QKeySequence.SequenceFormat.NativeText) + "–9"
+                if modifier == "Meta" and sys.platform != "darwin":
+                    label = ("Win" if sys.platform == "win32" else "Super") + "+1–9"
+            else:
+                label = t("shortcuts.unset")
+            self.number_combo.addItem(label, modifier)
+        self.number_combo.setCurrentIndex(self.number_combo.findData(self._number_modifier))
+        number_row.addWidget(number_label, 1)
+        number_row.addWidget(self.number_combo)
+        layout.addLayout(number_row)
+        self.number_conflicts = QLabel()
+        self.number_conflicts.setWordWrap(True)
+        layout.addWidget(self.number_conflicts)
+        self.number_combo.currentIndexChanged.connect(self._update_number_conflicts)
+        self._update_number_conflicts()
 
         # 表头
         header = QHBoxLayout()
@@ -2088,11 +2112,25 @@ class ShortcutSettingsDialog(QDialog):
                     self._buttons[action_id].set_sequence(self._seqs.get(action_id, ""))
                     return
         self._seqs[action_id] = seq
+        self._update_number_conflicts()
+
+    def _update_number_conflicts(self):
+        modifier = self.number_combo.currentData()
+        numbers = {QKeySequence(f"{modifier}+{n}").toString() for n in range(1, 10)} if modifier else set()
+        conflicts = []
+        for action, seq in self._seqs.items():
+            if seq and QKeySequence(seq).toString() in numbers:
+                keys = QKeySequence(seq).toString(QKeySequence.SequenceFormat.NativeText)
+                conflicts.append(t("shortcuts.conflict", seq=keys, action=self._labels[action]))
+        self.number_conflicts.setText("\n".join(conflicts))
+        self.number_conflicts.setVisible(bool(conflicts))
 
     def _reset_all(self):
         for action_id, default_seq in self._defaults.items():
             self._seqs[action_id] = default_seq
             self._buttons[action_id].set_sequence(default_seq)
+        self.number_combo.setCurrentIndex(self.number_combo.findData(DEFAULT_NUMBER_MODIFIER))
+        self._update_number_conflicts()
 
     def get_shortcuts(self):
         return dict(self._seqs)

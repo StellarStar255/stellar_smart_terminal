@@ -747,6 +747,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
             observed.append((dialog.height() < dialog.screen().availableGeometry().height(),
                              scroll.verticalScrollBar().maximum() > 0,
                              dialog.rect().contains(button.mapTo(dialog, button.rect().center()))))
+            dialog.number_combo.setCurrentIndex(dialog.number_combo.findData("Ctrl+Alt"))
             capture = dialog._buttons["focus_tab_2"]
             scroll.ensureWidgetVisible(capture)
             capture.click()
@@ -757,10 +758,35 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.win._show_shortcut_settings()
         self.assertEqual(observed, [(True, True, True)])
         self.assertEqual(app_config.read_config()["keyboard_shortcuts"]["focus_tab_2"], "F8")
+        self.assertEqual(app_config.read_config()["window_number_modifier"], "Ctrl+Alt")
         fresh = self.MW()
         self.win.detached_windows.append(fresh)
         for window in (self.win, other, fresh):
+            for number, shortcut in window.nav_panel._number_shortcuts.items():
+                self.assertEqual(shortcut.key(), QKeySequence(f"Ctrl+Alt+{number}"))
+                self.assertTrue(shortcut.isEnabled())
             self.assertEqual(window.shortcut_actions["focus_tab_2"].shortcut(), QKeySequence("F8"))
+
+    def test_number_group_conflicts_disable_only_reserved_digits(self):
+        from config_schema import DEFAULT_NUMBER_MODIFIER
+        from dialogs import ShortcutSettingsDialog
+
+        window = self.win
+        window._custom_shortcuts = {"history": "Alt+6"}
+        dialog = ShortcutSettingsDialog(window._SHORTCUT_SPECS, window._custom_shortcuts, window)
+        self.addCleanup(dialog.deleteLater)
+        dialog.number_combo.setCurrentIndex(dialog.number_combo.findData("Alt"))
+        self.assertIn(dialog._labels["history"], dialog.number_conflicts.text())
+        nav = window.nav_panel
+        nav.bind_number_shortcuts(window, "Alt", window._active_action_shortcuts())
+        self.assertFalse(nav._number_shortcuts[6].isEnabled())
+        self.assertTrue(nav._number_shortcuts[7].isEnabled())
+        dialog.number_combo.setCurrentIndex(dialog.number_combo.findData(""))
+        self.assertFalse(dialog.number_conflicts.text())
+        nav.bind_number_shortcuts(window, dialog.number_combo.currentData(), window._active_action_shortcuts())
+        self.assertFalse(any(s.isEnabled() for s in nav._number_shortcuts.values()))
+        dialog._reset_all()
+        self.assertEqual(dialog.number_combo.currentData(), DEFAULT_NUMBER_MODIFIER)
 
     def test_record_tab_shortcuts_and_use_them_with_terminal_focus(self):
         from dialogs import ShortcutSettingsDialog

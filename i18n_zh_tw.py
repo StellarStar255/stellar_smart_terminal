@@ -150,6 +150,7 @@ TRANSLATIONS = {
     "shortcuts.act.new_terminal": "新建終端機",
     "shortcuts.act.new_tab": "新建分頁",
     "shortcuts.act.close_tab": "關閉分頁",
+    "shortcuts.number_windows": "依編號切換視窗",
     "shortcuts.act.focus_tab_1": "切換到第 1 個分頁",
     "shortcuts.act.focus_tab_2": "切換到第 2 個分頁",
     "shortcuts.act.focus_tab_3": "切換到第 3 個分頁",

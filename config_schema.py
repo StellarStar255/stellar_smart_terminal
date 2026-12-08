@@ -5,8 +5,12 @@ coercion; error messages identify fields but never include secret values.
 """
 import math
 import re
+import sys
 
 from i18n import SUPPORTED_LANGUAGES
+
+NUMBER_MODIFIERS = ('Alt', 'Ctrl', 'Ctrl+Alt', 'Meta', '')
+DEFAULT_NUMBER_MODIFIER = 'Meta' if sys.platform == 'darwin' else 'Alt'
 
 # 可移植键白名单。新增设置项时：跨机器通用的加进来，机器相关的别加。
 PORTABLE_KEYS = (
@@ -24,6 +28,7 @@ PORTABLE_KEYS = (
     'window_opacity',
     # 键位与工具栏布局
     'keyboard_shortcuts',
+    'window_number_modifier',
     'toolbar_config',
     'toolbar_title_width',
     # 终端与行为开关
@@ -147,6 +152,8 @@ def validate_settings(settings):
             _require(_number(value, 0, integer=True), key, 'nonnegative integer')
         elif key in ('presets', 'llm_configs'):
             _records(value, key, llm=key == 'llm_configs')
+        elif key == 'window_number_modifier':
+            _require(value in NUMBER_MODIFIERS, key, 'supported modifier')
         elif key == 'keyboard_shortcuts':
             _require(_mapping(value, lambda x: isinstance(x, str)), key, 'string map')
         elif key == 'toolbar_config':

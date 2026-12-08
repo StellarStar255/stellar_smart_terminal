@@ -165,6 +165,7 @@ TRANSLATIONS = {
     "shortcuts.act.new_terminal": "Nuevo terminal",
     "shortcuts.act.new_tab": "Nueva pestaña",
     "shortcuts.act.close_tab": "Cerrar pestaña",
+    "shortcuts.number_windows": "Cambiar de ventana por número",
     "shortcuts.act.focus_tab_1": "Ir a la pestaña 1",
     "shortcuts.act.focus_tab_2": "Ir a la pestaña 2",
     "shortcuts.act.focus_tab_3": "Ir a la pestaña 3",

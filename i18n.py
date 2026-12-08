@@ -191,6 +191,7 @@ TRANSLATIONS = {
     "shortcuts.act.new_terminal": {"zh": "新建终端", "en": "New Terminal", "fr": "Nouveau terminal"},
     "shortcuts.act.new_tab": {"zh": "新建标签页", "en": "New Tab", "fr": "Nouvel onglet"},
     "shortcuts.act.close_tab": {"zh": "关闭标签页", "en": "Close Tab", "fr": "Fermer l’onglet"},
+    "shortcuts.number_windows": {"zh": "按编号切换窗口", "en": "Switch window by number", "fr": "Changer de fenêtre par numéro"},
     "shortcuts.act.focus_tab_1": {"zh": "切换到第 1 个标签页", "en": "Go to Tab 1", "fr": "Aller à l’onglet 1"},
     "shortcuts.act.focus_tab_2": {"zh": "切换到第 2 个标签页", "en": "Go to Tab 2", "fr": "Aller à l’onglet 2"},
     "shortcuts.act.focus_tab_3": {"zh": "切换到第 3 个标签页", "en": "Go to Tab 3", "fr": "Aller à l’onglet 3"},

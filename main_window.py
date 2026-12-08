@@ -1855,7 +1855,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self.addAction(action)
             self.shortcut_actions[action_id] = action
 
-        self.nav_panel.bind_number_shortcuts(self, self._custom_shortcuts)
+        self.nav_panel.bind_number_shortcuts(self, self._window_number_modifier, self._active_action_shortcuts())
         QApplication.instance().focusChanged.connect(self._sync_focused_zoom_shortcuts)
         self._folder_shortcut_action = QAction(self)
         self._folder_shortcut_action.setAutoRepeat(False)
@@ -2065,13 +2065,20 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 return ""
         return overrides.get(action_id, default_seq)
 
+    def _active_action_shortcuts(self):
+        return [self._effective_shortcut(action_id, default)
+                for action_id, default, _, _ in self._SHORTCUT_SPECS]
+
     def _show_shortcut_settings(self):
         """打开「键盘快捷键」自定义对话框，保存后即时生效。"""
         current = {
             action_id: self._effective_shortcut(action_id, default_seq)
             for action_id, default_seq, _lk, _slot in self._SHORTCUT_SPECS
         }
-        dialog = ShortcutSettingsDialog(self._SHORTCUT_SPECS, current, self, theme=self.THEMES.get(self.current_theme, self.THEMES["午夜黑"]))
+        dialog = ShortcutSettingsDialog(
+            self._SHORTCUT_SPECS, current, self, number_modifier=self._window_number_modifier,
+            theme=self.THEMES.get(self.current_theme, self.THEMES["午夜黑"]),
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         result = dialog.get_shortcuts()  # {action_id: seq}
@@ -2084,7 +2091,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if not isinstance(window, MainWindow) or not hasattr(window, "shortcut_actions"):
                 continue
             window._custom_shortcuts = overrides.copy()
-            window.nav_panel.bind_number_shortcuts(window, overrides)
+            window._window_number_modifier = dialog.number_combo.currentData()
+            window.nav_panel.bind_number_shortcuts(window, window._window_number_modifier, window._active_action_shortcuts())
             for action_id, default, _, _ in self._SHORTCUT_SPECS:
                 seq = window._effective_shortcut(action_id, default)
                 window.shortcut_actions[action_id].setShortcut(QKeySequence(seq))
@@ -2092,7 +2100,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             window._sync_focused_zoom_shortcuts(None, focus)
         floating = MainWindow._global_window_navigator
         if floating is not None and not sip.isdeleted(floating):
-            floating.bind_number_shortcuts(floating, overrides)
+            floating.bind_number_shortcuts(floating, self._window_number_modifier, self._active_action_shortcuts())
         self._shortcuts_modified = True
         self._save_config()
         self.statusbar.showMessage(t("shortcuts.saved"), 3000)
@@ -6126,7 +6134,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             nav.panel_closed.connect(MainWindow._on_navigator_closed_global)
             nav.destroyed.connect(MainWindow._floating_navigator_destroyed)
             nav.apply_theme(self.THEMES.get(self.current_theme))
-        nav.bind_number_shortcuts(nav, self._custom_shortcuts)
+        nav.bind_number_shortcuts(nav, self._window_number_modifier, self._active_action_shortcuts())
         nav.select_window(self)
         nav.show_floating(wait_for_visit=wait_for_visit)
 

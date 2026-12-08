@@ -165,6 +165,7 @@ TRANSLATIONS = {
     "shortcuts.act.new_terminal": "新規ターミナル",
     "shortcuts.act.new_tab": "新規タブ",
     "shortcuts.act.close_tab": "タブを閉じる",
+    "shortcuts.number_windows": "番号でウィンドウを切り替え",
     "shortcuts.act.focus_tab_1": "タブ 1 に移動",
     "shortcuts.act.focus_tab_2": "タブ 2 に移動",
     "shortcuts.act.focus_tab_3": "タブ 3 に移動",
