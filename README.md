@@ -2,37 +2,27 @@
 
 English | [简体中文](README.zh-CN.md)
 
-## Any screen size. A terminal that feels right.
+## Open another project while the first one keeps running
 
-A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
+Say your tests are running and you need to fix something in another repo. Click **⚡** at the right end of the tab bar, paste the other project’s folder path, and press **Shift+Enter**. A new window opens in that folder and runs your selected command preset, such as Codex or Claude Code. Your tests keep running in the original window. Prefer a new tab in the same window? Press **Enter** instead.
 
 **[Download for macOS, Windows or Linux](https://github.com/StellarStar255/stellar_smart_terminal/releases/latest)**
 
-**Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
-
 [v1.35.145 release notes](docs/releases/v1.35.145.md) — The language menu shows all 12 languages when space allows. A down arrow reveals more languages when the list is clipped.
 
-<img src="assets/smart_terminal.png" width="300" />
+![Pasting a project path and pressing Shift+Enter to open a separate window](assets/quick-launch-en.gif)
 
-## Screenshot
+**Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
+### Reopen a project
 
-> Multi-pane layout: file explorer / Git, code editor, and multi-tab terminal in one window.
+Recent folders are saved across restarts. Click **⚡** and choose a folder to run your selected preset in a new tab, or **Shift-click** it for a separate window. You can also paste an existing folder path into the **Directory** field and click **Open as New Window**.
 
-## Open a project in a new window
+## Inside a project window
 
-Paste an **existing folder path** into the **Directory** field and click **Open as New Window**. A separate project window opens and automatically runs your selected command preset. The path is remembered across restarts: select it from directory history and click the button to open it again. This also works with your configured Codex or Claude Code preset.
+Browse files, edit code, and review Git diffs alongside your terminal.
 
-You can also click **⚡**, paste a long folder path directly into its search field, then press **Shift+Enter** to open a new window. **Enter** opens a new tab. The demo enlarges the path field and shows both windows so you can see that the original project stays open.
-
-![Paste a long path into Quick Launch and press Shift+Enter to open a new window](assets/quick-launch-en.gif)
-
-### Quick Launch in a tab
-
-Choose a command preset, click **⚡** at the right end of the tab bar, paste an **existing folder path**, and press **Enter**. A new tab opens in that folder and automatically runs the selected preset—for example, your configured Codex or Claude Code command. The path is added to recent directories for next time. The other tabs keep their own working directories.
-
-You can enter paths such as `/path/to/project`, `~/projects/my-app`, or `C:\projects\my-app` on Windows. Use **Shift+Enter** for a typed path or **Shift-click** a recent-directory entry to open a separate window. This opens an existing project folder; it does not create a folder or initialize a repository.
+![Project window with a file tree, editor, and terminal side by side](assets/smart_terminal_example1.png)
 
 ## Tutorial
 

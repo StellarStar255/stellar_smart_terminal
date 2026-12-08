@@ -2,52 +2,27 @@
 
 [English](README.md) | 简体中文
 
-## 任何大小的屏幕，都能使用自如。
+## 上一个项目还在跑？另开一个终端接着做
 
-基于 PyQt6 的智能终端，集成文件管理、Git GUI、LLM 代理和 VS Code 扩展浏览。
+一个项目正在跑测试，临时要去另一个仓库改代码。点标签栏右端的 **⚡**，粘贴已有项目的目录路径，按 **Shift+Enter**。新窗口会在那个目录里自动运行你选好的命令预设，比如 Codex 或 Claude Code，原窗口里的测试继续跑。想在同一个窗口工作，按 **Enter** 就会新开标签页。
 
 **[下载 macOS、Windows 或 Linux 版](https://github.com/StellarStar255/stellar_smart_terminal/releases/latest)**
 
-**macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
-
 [v1.35.145 更新说明](docs/releases/v1.35.145.md) — 语言菜单在空间足够时显示全部 12 种语言。列表显示不全时，点击向下箭头即可查看下方的语言。
 
-A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser.
+![粘贴项目路径，按 Shift+Enter 打开独立窗口](assets/quick-launch-zh.gif)
 
-<img src="assets/smart_terminal.png" width="300" />
+**macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-## Screenshot / 界面预览
+### 下次打开同一个项目
 
-![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
+最近目录会保留到下次启动。点 **⚡**，选一个目录即可在新标签页运行当前预设，按住 **Shift** 点选则会打开独立窗口。也可以在顶部的**目录**输入框粘贴路径，再点**在新窗口打开**。
 
-> 多面板布局：文件管理 / Git、代码编辑器与多标签终端集成在一个窗口中。
-> Multi-pane layout: file explorer / Git, code editor, and multi-tab terminal in one window.
+## 项目窗口
 
-## 粘贴路径，在新窗口打开项目 / Open a project in a new window
+终端旁边就能浏览文件、编辑代码和查看 Git 差异。
 
-在顶部 **Directory / 目录** 输入框粘贴**已有文件夹路径**，点击 **Open as New Window / 在新窗口打开**，即可打开独立的项目窗口，并自动运行当前选中的命令预设，比如 Codex、Claude Code。路径会自动记入最近目录，重启后仍保留；下次从目录历史选取，再点该按钮即可重新打开。
-
-Paste an existing folder path into Directory and click **Open as New Window** to launch a separate project window with your selected preset. The path is saved in recent directories across restarts for quick reopening.
-
-也可以点击 **⚡**，在弹窗搜索框里**直接粘贴长路径**，按 **Shift+Enter** 在新窗口打开；只按 **Enter** 则新建标签。下面的演示放大了路径输入框，并同时展示原窗口和新窗口，方便看清完整操作和结果。
-
-You can also paste a long path directly into **⚡** and press **Shift+Enter** for a new window, or **Enter** for a new tab. The demo enlarges the input and shows both windows.
-
-![在闪电弹窗输入长路径，按 Shift+Enter 打开新窗口](assets/quick-launch-zh.gif)
-
-<details><summary>English version</summary>
-
-![Paste a long path into Quick Launch and press Shift+Enter to open a new window](assets/quick-launch-en.gif)
-
-</details>
-
-### 用 ⚡ 新建标签 / Quick Launch in a tab
-
-先选好命令预设，点击标签栏右端的 **⚡**，粘贴一个**已存在的文件夹路径**，按 **Enter**：立即在该目录新建终端标签，并自动运行当前预设，比如你配置好的 Codex、Claude Code 启动命令。路径会记入最近目录，下次直接点选；其他标签保留各自的工作目录。
-
-例如 `/path/to/project`、`~/projects/my-app`，Windows 可用 `C:\projects\my-app`。输入路径后按 **Shift+Enter**，或按住 **Shift 点击**最近目录，即可在新窗口打开。这是把已有文件夹作为项目终端打开，不会新建文件夹或初始化仓库。
-
-Choose a preset, click **⚡**, paste an existing folder path, and press **Enter** to open a new tab there and run the preset automatically. The path is saved in recent directories; Shift-click an entry to open it in a new window. Existing tabs keep their working directories.
+![文件树、编辑器和终端并排显示的项目窗口](assets/smart_terminal_example1.png)
 
 ## Tutorial / 新手教程
 
