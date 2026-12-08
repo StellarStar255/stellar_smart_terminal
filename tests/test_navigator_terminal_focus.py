@@ -64,6 +64,15 @@ def click_window(nav, target):
     QApplication.processEvents()
 
 
+def wait_for_keyboard_focus(widget):
+    from PyQt6.QtCore import QElapsedTimer
+    timer = QElapsedTimer()
+    timer.start()
+    while QApplication.focusWidget() is not widget and timer.elapsed() < 2000:
+        QTest.qWait(10)
+    assert QApplication.focusWidget() is widget
+
+
 def assert_keyboard_reaches(term):
     assert QApplication.focusWidget() is term
     backend = SimpleNamespace(is_running=True)
@@ -1568,23 +1577,38 @@ def test_number_shortcut_follows_displayed_order_from_terminal(windows, activate
     key = nav._number_shortcuts[1].key()[0]
     QTest.keyClick(first.terminal, key.key(), key.keyboardModifiers())
     app.processEvents()
+    wait_for_keyboard_focus(second.terminal)
     assert_keyboard_reaches(second.terminal)
 
 
 def test_number_shortcut_from_floating_search(windows, activate_navigator_host):
     app, (first, second) = windows
+    activate_navigator_host(first)
     first._open_floating_navigator(wait_for_visit=False)
     nav = MainWindow._global_window_navigator
     try:
         nav._force_refresh()
         number = nav._cached_windows.index(second) + 1
         nav.search_input.setText("absent-project")
-        activate_navigator_host(nav)
-        nav.search_input.setFocus()
+        if app.platformName() == 'cocoa':
+            # A nonactivating panel takes text focus through the search field.
+            import objc
+            from AppKit import NSApp, NSEvent, NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp
+            view = objc.objc_object(c_void_p=int(nav.winId()))
+            pos = nav.search_input.mapTo(nav, nav.search_input.rect().center())
+            point = view.convertPoint_toView_((pos.x(), pos.y()), None)
+            for kind in (NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp):
+                event = NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_(
+                    kind, point, 0, 1, view.window().windowNumber(), None, 1, 1, 1.0)
+                NSApp.sendEvent_(event)
+        else:
+            activate_navigator_host(nav)
+            nav.search_input.setFocus()
+        wait_for_keyboard_focus(nav.search_input)
         app.processEvents()
         key = nav._number_shortcuts[number].key()[0]
         QTest.keyClick(nav.search_input, key.key(), key.keyboardModifiers())
-        app.processEvents()
+        wait_for_keyboard_focus(second.terminal)
         assert_keyboard_reaches(second.terminal)
         nav._switch_by_number(9)
         assert_keyboard_reaches(second.terminal)

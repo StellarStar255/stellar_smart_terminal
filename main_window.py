@@ -58,7 +58,7 @@ import copy
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
 from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QRect, QObject, QSignalBlocker, QThreadPool,
                           QLibraryInfo, QTranslator, QVariantAnimation, QEasingCurve, QAbstractAnimation, QTextBoundaryFinder, pyqtSignal)
-from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence
+from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence, QMouseEvent
 
 from terminal_mouse import TerminalTabWidget
 from terminal_widget import TerminalWidget
@@ -2685,7 +2685,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 if kind == QEvent.Type.Hide and obj is popup:
                     QApplication.instance().removeEventFilter(self)
                 elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.NonClientAreaMouseButtonPress) and isinstance(obj, QWidget):
-                    if obj is mw.quick_launch_btn and event.button() == Qt.MouseButton.LeftButton:
+                    if obj is mw.quick_launch_btn and (
+                            not isinstance(event, QMouseEvent) or event.button() == Qt.MouseButton.LeftButton):
                         return False  # The button toggles the visible popup on release.
                     # Include transient menus owned by the search field (e.g. Paste).
                     owner = obj.window()

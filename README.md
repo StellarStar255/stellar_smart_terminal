@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.146 release notes](docs/releases/v1.35.146.md) — Jump to a numbered window with Control+1–9 on macOS or Ctrl+Alt+1–9 on Windows and Linux. In manual order, new windows appear at the end.
+[v1.35.147 release notes](docs/releases/v1.35.147.md) — Jump to a numbered window with Control+1–9 on macOS or Ctrl+Alt+1–9 on Windows and Linux. In manual order, new windows appear at the end.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

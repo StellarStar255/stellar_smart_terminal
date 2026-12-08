@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.146 更新说明](docs/releases/v1.35.146.md) — 按窗口编号切换项目：macOS 用 Control＋1–9，Windows 和 Linux 用 Ctrl＋Alt＋1–9。手动排序时，新窗口依次追加到末尾。
+[v1.35.147 更新说明](docs/releases/v1.35.147.md) — 按窗口编号切换项目：macOS 用 Control＋1–9，Windows 和 Linux 用 Ctrl＋Alt＋1–9。手动排序时，新窗口依次追加到末尾。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

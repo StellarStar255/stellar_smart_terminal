@@ -287,6 +287,9 @@ class DirectoryNewWindowTest(unittest.TestCase):
         QTest.mouseClick(button, Qt.MouseButton.LeftButton)
         popup = win._ql_popup
         self.assertTrue(popup.isVisible())
+        # A mouse-press notification can arrive without a QMouseEvent wrapper.
+        self.assertFalse(win._ql_filter.eventFilter(button, QEvent(QEvent.Type.MouseButtonPress)))
+        self.assertTrue(popup.isVisible())
         QTest.mouseClick(win._ql_search, Qt.MouseButton.LeftButton)
         QTest.keyClicks(win._ql_search, 'abc')
         self.assertEqual(win._ql_search.text(), 'abc')
@@ -714,7 +717,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 def record_key(event):
                     if event.text():
                         received.append(event.text())
-                with patch.object(window.terminal, "keyPressEvent", side_effect=record_key):
+                with patch.object(window.terminal, "keyPressEvent", new=record_key):
                     press(window, number)
                 self.assertEqual(received, [])
                 index = number - 1 if window is a else 0
