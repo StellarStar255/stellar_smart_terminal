@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.149 更新说明](docs/releases/v1.35.149.md) — 在「视图 → 字体设置」中分别选择界面、终端和编辑器字体，预览后再应用。预设菜单与选择器等宽，长列表可滚动。
+[v1.35.150 更新说明](docs/releases/v1.35.150.md) — 在「视图 → 字体设置」中分别选择界面、终端和编辑器字体，预览后再应用。预设菜单与选择器等宽，长列表可滚动。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

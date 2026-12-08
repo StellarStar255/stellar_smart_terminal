@@ -1,5 +1,5 @@
 """Font selection with live samples for the UI, terminal and editor."""
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor, QFontDatabase
 from PyQt6.QtWidgets import (QBoxLayout, QComboBox, QDialog, QDialogButtonBox, QFrame,
                              QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget, QWIDGETSIZE_MAX)
@@ -14,6 +14,8 @@ from widgets import CenteredComboBox
 class ContentFontDialog(QDialog):
     def __init__(self, window):
         super().__init__(window)
+        self._preview_layout_timer = QTimer(self, singleShot=True)
+        self._preview_layout_timer.timeout.connect(self._fit_preview_panes)
         self.setWindowTitle(t("fonts.title").rstrip("…"))
         theme = window.THEMES[window.current_theme]
         size = window._content_point_size
@@ -187,7 +189,9 @@ class ContentFontDialog(QDialog):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._fit_preview_panes()
+        # A minimum-size change can resize the native window synchronously.
+        # Refit after the current layout pass finishes updating both panes.
+        self._preview_layout_timer.start(0)
 
     def _fit_preview_panes(self):
         outer = self.layout().contentsMargins()
