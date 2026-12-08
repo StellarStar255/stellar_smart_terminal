@@ -17,10 +17,11 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt6.QtCore import QTimer  # noqa: E402
+from PyQt6.QtTest import QTest
+from PyQt6.QtCore import Qt, QTimer  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QComboBox, QStyle  # noqa: E402
 
-from widgets import CenteredComboBox, QuietPopupComboBox, suppress_popup_flash  # noqa: E402
+from widgets import CenteredComboBox, LanguageComboBox, QuietPopupComboBox, suppress_popup_flash  # noqa: E402
 
 FLASH = QStyle.StyleHint.SH_Menu_FlashTriggeredItem
 # 与真实应用一致：应用级样式表会让 Qt 用 QStyleSheetStyle 包住控件样式，
@@ -59,6 +60,38 @@ class ComboPopupNoFlashTest(unittest.TestCase):
                 self.assertEqual(combo.style().styleHint(FLASH), 0)
                 # QSS 仍然生效：样式对象是 QStyleSheetStyle 包着我们的代理
                 self.assertEqual(combo.style().metaObject().className(), "QStyleSheetStyle")
+
+    def test_language_menu_shows_more_only_while_rows_are_below(self):
+        from i18n import SUPPORTED_LANGUAGES
+        combo = self._make(LanguageComboBox)
+        combo.clear()
+        for code, label in SUPPORTED_LANGUAGES.items():
+            combo.addItem(label, code)
+        combo.setMaxVisibleItems(10)
+        combo.showPopup()
+        self.app.processEvents()
+        view = combo.view()
+        hint = combo._more_button
+        self.assertTrue(hint.isVisible())
+        QTest.mouseClick(hint, Qt.MouseButton.LeftButton)
+        self.app.processEvents()
+        self.assertTrue(view.isVisible())
+        self.assertEqual(combo.currentIndex(), 0)
+        self.assertFalse(hint.isVisible())
+        russian = combo.model().index(combo.findData("ru"), 0)
+        self.assertTrue(view.viewport().rect().contains(view.visualRect(russian)))
+        view.scrollToTop()
+        self.assertTrue(hint.isVisible())
+        view.scrollToBottom()
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton,
+                         pos=view.visualRect(russian).center())
+        self.assertEqual(combo.currentData(), "ru")
+        combo.clear()
+        combo.addItem("Русский", "ru")
+        combo.showPopup()
+        self.app.processEvents()
+        self.assertFalse(hint.isVisible())
+        combo.hidePopup()
 
     def test_helper_applies_to_plain_combo(self):
         combo = self._make(QComboBox)

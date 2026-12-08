@@ -10,7 +10,7 @@ import time
 from PyQt6.QtWidgets import (
     QAbstractButton, QApplication, QCheckBox, QComboBox, QCompleter, QLabel, QLineEdit, QProxyStyle,
     QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox, QStyleOptionTab,
-    QStylePainter, QTabBar, QTabWidget, QWidget
+    QStylePainter, QTabBar, QTabWidget, QToolButton, QWidget
 )
 from PyQt6.QtCore import Qt, QTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QRegion
@@ -654,6 +654,48 @@ class CenteredComboBox(QComboBox):
         path.lineTo(cx, cy + height / 2)
         path.closeSubpath()
         painter.fillPath(path, QColor(self._arrow_color))
+
+
+class LanguageComboBox(CenteredComboBox):
+    """Show a clickable down arrow while more languages are below the viewport."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        view = self.view()
+        viewport = view.viewport()
+        self._more_button = QToolButton(viewport)
+        self._more_button.setArrowType(Qt.ArrowType.DownArrow)
+        self._more_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._more_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._more_button.hide()
+        bar = view.verticalScrollBar()
+        self._more_button.clicked.connect(
+            lambda: bar.triggerAction(bar.SliderAction.SliderPageStepAdd))
+        bar.rangeChanged.connect(self._update_scroll_hint)
+        bar.valueChanged.connect(self._update_scroll_hint)
+        viewport.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show) and obj is self.view().viewport():
+            self._update_scroll_hint()
+        return super().eventFilter(obj, event)
+
+    def showPopup(self):
+        label = QApplication.translate("QScrollBar", "Scroll down")
+        self._more_button.setAccessibleName(label)
+        self._more_button.setToolTip(label)
+        super().showPopup()
+        self._update_scroll_hint()
+
+    def _update_scroll_hint(self):
+        view = self.view()
+        viewport = view.viewport()
+        bar = view.verticalScrollBar()
+        button = self._more_button
+        size = min(button.sizeHint().height(), viewport.height())
+        button.setGeometry(viewport.width() - size, viewport.height() - size, size, size)
+        button.setVisible(bar.value() < bar.maximum())
+        button.raise_()
 
 
 class InlineRenameEdit(QLineEdit):

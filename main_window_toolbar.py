@@ -17,7 +17,7 @@ from flow_layout import FlowLayout
 from i18n import SUPPORTED_LANGUAGES, get_language, t
 from toolbar_manager import ToolbarManagerDialog
 from widgets import (
-    CenteredComboBox, MultiKeywordCompleter, QuietPopupComboBox,
+    CenteredComboBox, LanguageComboBox, MultiKeywordCompleter, QuietPopupComboBox,
     SelectAllLineEdit, WindowNameLabel, WindowNameResizeHandle, _FlowSeparator, _ToolbarCheckBox,
 )
 
@@ -786,7 +786,8 @@ class ToolbarMixin:
 
         # --- 语言选择 ---
         # 用 CenteredComboBox 让显示文本在 edit-field 居中（不依赖 editable hack）
-        self.lang_combo = CenteredComboBox()
+        self.lang_combo = LanguageComboBox()
+        self.lang_combo.setMaxVisibleItems(len(SUPPORTED_LANGUAGES))
         self.lang_combo.setFixedWidth(112)
         self.lang_combo.setMinimumPopupWidth(120)
         self.lang_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
