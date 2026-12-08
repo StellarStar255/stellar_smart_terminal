@@ -36,7 +36,7 @@ class ContentFontDialog(QDialog):
         body = self._preview_body = QWidget()
         body.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         panes = self._panes = QHBoxLayout(body)
-        panes.setContentsMargins(10, 16, 18, 16)
+        panes.setContentsMargins(10, 6, 18, 14)
         panes.setSpacing(12)
         samples.addWidget(body, 1)
 
@@ -136,7 +136,7 @@ class ContentFontDialog(QDialog):
         self.preview.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.preview.apply_font_size(size)
         self.preview.stream.feed("$ ls ~/项目/demo\r\n  main.py\r\n  中文说明.md\r\n$ python main.py")
-        panes.addWidget(self.preview, 1)
+        panes.addWidget(self.preview, 1, Qt.AlignmentFlag.AlignTop)
         rule = self._pane_rule = QFrame()
         rule.setFixedWidth(1)
         rule.setObjectName("paneRule")
@@ -147,9 +147,11 @@ class ContentFontDialog(QDialog):
         code = self._code_sample = QLabel(f"<span style='color:{theme['accent']}'>def</span> total(items):<br>"
                       f"&nbsp;&nbsp;&nbsp;&nbsp;<span style='color:{theme['accent']}'>return</span>"
                       f" len(items)<br><br><span style='color:{theme['text_dim']}'># 数量 · 0O 1lI</span>")
+        code.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        code.setContentsMargins(0, self.preview.PADDING, 0, 0)
         code.setStyleSheet(f"background: transparent; color: {theme['text']};")
         code.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        panes.addWidget(code, 1)
+        panes.addWidget(code, 1, Qt.AlignmentFlag.AlignTop)
 
         def preview_editor():
             font = content_font(default_editor_font(), self.editor.currentData(), size)

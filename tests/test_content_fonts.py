@@ -41,6 +41,13 @@ def test_content_font_preview_and_window_lifecycle(tmp_path, monkeypatch):
         point = QPoint(dialog.preview._col_tile(4)[0], dialog.preview._row_tile(2)[0])
         assert dialog.preview._pos_to_cell(point) == (2, 4)
         assert not dialog.preview.grab().isNull()
+        for height in (dialog.height(), dialog.height() + 120):
+            dialog.resize(dialog.width(), height)
+            app.processEvents()
+            code = dialog._code_sample
+            assert code.y() == dialog.preview.y() == dialog._panes.contentsMargins().top()
+            assert code.contentsRect().top() == dialog.preview.PADDING
+            assert code.alignment() & Qt.AlignmentFlag.AlignTop
         dialog.reject()
         assert app_config.read_config().get("terminal_font_family") == previous.get("terminal_font_family")
         ui_family = dialog.interface.itemData(max(1, dialog.interface.findData("Helvetica")))
