@@ -111,10 +111,13 @@ def test_preview_fits_after_resizing_and_shares_interface_font(tmp_path, monkeyp
             view.scrollTo(last)
             assert view.viewport().rect().contains(view.visualRect(last).center())
         dialog.interface.hidePopup()
+        header = menus.parentWidget()
         for width in (960, 480, 960, 480):
             dialog.resize(width, dialog.height())
             dialog.interface.setCurrentIndex(min(1, dialog.interface.count() - 1))
             _app.processEvents()
+            assert header.height() == header.sizeHint().height()
+            assert header.y() <= 2
             assert QFontInfo(filename.font()).family() == QFontInfo(menus.font()).family()
             assert filename.font().pointSize() == menus.font().pointSize() == 24
             assert code.width() + 1 >= code.sizeHint().width()

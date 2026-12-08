@@ -2,7 +2,7 @@
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QFontDatabase
 from PyQt6.QtWidgets import (QBoxLayout, QComboBox, QDialog, QDialogButtonBox, QFrame,
-                             QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWIDGETSIZE_MAX)
+                             QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget, QWIDGETSIZE_MAX)
 
 from content_fonts import content_font, css_family, default_editor_font, interface_font, supports_grid
 from i18n import t
@@ -18,27 +18,30 @@ class ContentFontDialog(QDialog):
         theme = window.THEMES[window.current_theme]
         size = window._content_point_size
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 16)
-        layout.setSpacing(18)
+        layout.setContentsMargins(28, 24, 28, 20)
+        layout.setSpacing(22)
 
         canvas = QFrame()
         canvas.setObjectName("fontCanvas")
-        layout.addWidget(canvas)
+        layout.addWidget(canvas, 1)
         samples = QVBoxLayout(canvas)
         samples.setContentsMargins(1, 1, 1, 1)
         samples.setSpacing(0)
         menu = QFrame()
         menu.setObjectName("sampleMenu")
+        menu.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         menu_row = QHBoxLayout(menu)
-        menu_row.setContentsMargins(14, 8, 14, 8)
+        menu_row.setContentsMargins(18, 10, 18, 10)
         samples.addWidget(menu)
-        panes = self._panes = QHBoxLayout()
-        panes.setContentsMargins(7, 10, 14, 10)
+        body = self._preview_body = QWidget()
+        body.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        panes = self._panes = QHBoxLayout(body)
+        panes.setContentsMargins(10, 16, 18, 16)
         panes.setSpacing(12)
-        samples.addLayout(panes)
+        samples.addWidget(body, 1)
 
         selectors = QHBoxLayout()
-        selectors.setSpacing(12)
+        selectors.setSpacing(16)
         layout.addLayout(selectors)
         button_text = "#131313" if QColor(theme["accent"]).lightnessF() > .57 else "#ffffff"
         self.setStyleSheet(f"""
@@ -56,7 +59,7 @@ class ContentFontDialog(QDialog):
             QComboBox {{
                 color: {theme['text']}; background: {theme['bg_medium']};
                 border: 1px solid {theme['border']}; border-radius: 6px;
-                padding: 4px 8px; min-height: 18px; combobox-popup: 0;
+                padding: 5px 10px; min-height: 20px; combobox-popup: 0;
             }}
             QComboBox:hover {{ border-color: {theme['text_dim']}; }}
             QComboBox:focus {{ border-color: {theme['accent']}; }}
@@ -74,9 +77,10 @@ class ContentFontDialog(QDialog):
 
         def selector(key, current, choices):
             controls = QVBoxLayout()
-            controls.setSpacing(5)
+            controls.setSpacing(7)
             label = QLabel(t(key))
             label.setObjectName("fontLabel")
+            label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             controls.addWidget(label)
             combo = CenteredComboBox()
             combo.set_arrow_color(theme["text_dim"])
@@ -119,6 +123,9 @@ class ContentFontDialog(QDialog):
                                     f"font-family: {css_family(font.families()[0])};"
                                     f"font-size: {font.pointSize()}pt;")
 
+            menu_row.invalidate()
+            menu.setFixedHeight(menu.sizeHint().height())
+
         preview_interface()
         self.interface.currentIndexChanged.connect(preview_interface)
         self.terminal = selector("fonts.terminal", window._terminal_font_family, families)
@@ -128,7 +135,7 @@ class ContentFontDialog(QDialog):
         self.preview.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.preview.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.preview.apply_font_size(size)
-        self.preview.stream.feed("$ ls ~/项目/demo\r\n  main.py\r\n  中文说明.md")
+        self.preview.stream.feed("$ ls ~/项目/demo\r\n  main.py\r\n  中文说明.md\r\n$ python main.py")
         panes.addWidget(self.preview, 1)
         rule = self._pane_rule = QFrame()
         rule.setFixedWidth(1)
@@ -139,7 +146,7 @@ class ContentFontDialog(QDialog):
         self.editor = selector("fonts.editor", window._editor_font_family, families)
         code = self._code_sample = QLabel(f"<span style='color:{theme['accent']}'>def</span> total(items):<br>"
                       f"&nbsp;&nbsp;&nbsp;&nbsp;<span style='color:{theme['accent']}'>return</span>"
-                      f" len(items)<br><span style='color:{theme['text_dim']}'># 数量 · 0O 1lI</span>")
+                      f" len(items)<br><br><span style='color:{theme['text_dim']}'># 数量 · 0O 1lI</span>")
         code.setStyleSheet(f"background: transparent; color: {theme['text']};")
         code.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         panes.addWidget(code, 1)
@@ -162,12 +169,16 @@ class ContentFontDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        self.resize(max(540, min(960, 98 + 2 * code.fontMetrics().horizontalAdvance("    return len(items)  "))),
-                    self.sizeHint().height())
+        screen = window.screen().availableGeometry()
+        target_width = max(720, 116 + 2 * code.sizeHint().width())
+        self.resize(min(target_width, screen.width() - 32), min(380, screen.height() - 64))
+        # Decide side-by-side versus stacked using the final width before taking the height hint.
+        self._fit_preview_panes()
+        self.resize(self.width(), min(screen.height() - 64, max(380, self.sizeHint().height())))
 
     def _preview_terminal(self):
         self.preview.apply_font_family(self.terminal.currentData())
-        self.preview.setFixedHeight(round(self.preview.char_height * 3) + self.preview.PADDING * 2 + 2)
+        self.preview.setFixedHeight(round(self.preview.char_height * 4) + self.preview.PADDING * 2 + 2)
 
         self._fit_preview_panes()
 
@@ -185,6 +196,11 @@ class ContentFontDialog(QDialog):
         self._code_sample.setMinimumSize(code_size)
         needed = max(terminal_width, code_size.width())
         stacked = width < 2 * needed + 2 * self._panes.spacing() + 1
+        if stacked:
+            content_height = self.preview.height() + code_size.height() + 2 * self._panes.spacing() + 1
+        else:
+            content_height = max(self.preview.height(), code_size.height())
+        self._preview_body.setMinimumHeight(inner.top() + content_height + inner.bottom())
         direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
         if direction != self._panes.direction():
             self._panes.setDirection(direction)
