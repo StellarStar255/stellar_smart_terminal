@@ -767,6 +767,33 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 self.assertTrue(shortcut.isEnabled())
             self.assertEqual(window.shortcut_actions["focus_tab_2"].shortcut(), QKeySequence("F8"))
 
+    def test_open_shortcut_sheet_tracks_disabled_and_restored_number_keys(self):
+        from dialogs import ShortcutSettingsDialog
+
+        self.win._show_shortcut_cheatsheet()
+        sheet = self.win._cheatsheet_dialog
+        group = sheet.tree.topLevelItem(0)
+        sheet.search_input.setText("6")
+        original_count = group.childCount()
+
+        def disable(dialog):
+            dialog.number_combo.setCurrentIndex(dialog.number_combo.findData(""))
+            return dialog.DialogCode.Accepted
+
+        def restore(dialog):
+            dialog._reset_all()
+            return dialog.DialogCode.Accepted
+
+        with patch.object(ShortcutSettingsDialog, "exec", disable):
+            self.win._show_shortcut_settings()
+        self.assertEqual(group.childCount(), original_count - 9)
+        with patch.object(ShortcutSettingsDialog, "exec", restore):
+            self.win._show_shortcut_settings()
+        self.assertEqual(group.childCount(), original_count)
+        self.assertEqual(sheet.search_input.text(), "6")
+        self.assertTrue(any(not group.child(i).isHidden() and "6" in group.child(i).text(1)
+                            for i in range(group.childCount())))
+
     def test_number_group_conflicts_disable_only_reserved_digits(self):
         from config_schema import DEFAULT_NUMBER_MODIFIER
         from dialogs import ShortcutSettingsDialog

@@ -10,7 +10,6 @@ import math
 import os
 from html import escape
 import re
-import sys
 import time
 import weakref
 

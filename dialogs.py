@@ -2180,13 +2180,12 @@ class ShortcutCheatSheetDialog(QDialog):
     def __init__(self, groups, parent=None, theme: dict = None):
         super().__init__(parent)
         self._theme = _theme_palette(theme)
-        self._groups = list(groups)
         self.setWindowTitle(t("shortcuts.cheatsheet_title"))
         self.resize(560, 680)
-        self._setup_ui()
+        self._setup_ui(list(groups))
         self._apply_style()
 
-    def _setup_ui(self):
+    def _setup_ui(self, groups):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 12)
         layout.setSpacing(10)
@@ -2206,17 +2205,12 @@ class ShortcutCheatSheetDialog(QDialog):
         self.tree.setUniformRowHeights(True)
         group_font = QFont()
         group_font.setBold(True)
-        for title, rows in self._groups:
+        for title, _rows in groups:
             group_item = QTreeWidgetItem([title, ""])
             group_item.setFont(0, group_font)
             group_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
             self.tree.addTopLevelItem(group_item)
-            for keys, desc in rows:
-                child = QTreeWidgetItem([desc, keys])
-                child.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                child.setTextAlignment(
-                    1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                group_item.addChild(child)
+        self.update_shortcuts(groups)
         self.tree.expandAll()
         self.tree.setColumnWidth(0, 360)
         layout.addWidget(self.tree, 1)
@@ -2238,13 +2232,17 @@ class ShortcutCheatSheetDialog(QDialog):
         self.search_input.setPlaceholderText(t("shortcuts.cheatsheet_search"))
         self.customize_btn.setText(t("shortcuts.cheatsheet_customize"))
         self.close_btn.setText(t("shortcuts.cheatsheet_close"))
+        self.update_shortcuts(groups)
+
+    def update_shortcuts(self, groups):
         for index, (title, rows) in enumerate(groups):
             group = self.tree.topLevelItem(index)
             group.setText(0, title)
-            for row, (keys, description) in enumerate(rows):
-                item = group.child(row)
-                item.setText(0, description)
-                item.setText(1, keys)
+            group.takeChildren()
+            for keys, description in rows:
+                item = QTreeWidgetItem(group, [description, keys])
+                item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._apply_filter(self.search_input.text())
 
     def _apply_filter(self, text: str):

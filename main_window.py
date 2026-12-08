@@ -2098,6 +2098,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 window.shortcut_actions[action_id].setShortcut(QKeySequence(seq))
             window._on_folder_shortcut_focus_changed(None, focus)
             window._sync_focused_zoom_shortcuts(None, focus)
+            sheet = getattr(window, "_cheatsheet_dialog", None)
+            if sheet is not None and not sip.isdeleted(sheet):
+                sheet.update_shortcuts(window._shortcut_cheatsheet_groups())
         floating = MainWindow._global_window_navigator
         if floating is not None and not sip.isdeleted(floating):
             floating.bind_number_shortcuts(floating, self._window_number_modifier, self._active_action_shortcuts())
