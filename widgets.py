@@ -552,8 +552,9 @@ class CenteredComboBox(QComboBox):
     def arrow_color(self) -> str:
         return self._arrow_color
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, match_popup_width=False):
         super().__init__(parent)
+        self._match_popup_width = match_popup_width
         # 强制使用 Qt 可定制的下拉弹窗：否则 macOS 会用原生 NSMenu，
         # 带勾选标记、定位偏移且无法被 stylesheet 美化（弹窗显得错位、难看）。
         self.setItemDelegate(QStyledItemDelegate(self))
@@ -574,9 +575,16 @@ class CenteredComboBox(QComboBox):
         return max(self._minimum_popup_width, content_width + 12)
 
     def showPopup(self):
-        popup_width = self._popup_width()
         view = self.view()
-        if view is not None:
+        if self._match_popup_width:
+            popup_width = self.width()
+            screen = self.screen()
+            if screen is not None:
+                popup_width = min(popup_width, screen.availableGeometry().width())
+            view.window().setFixedWidth(popup_width)
+            view.setTextElideMode(Qt.TextElideMode.ElideRight)
+        else:
+            popup_width = self._popup_width()
             view.setMinimumWidth(popup_width)
             view.setTextElideMode(Qt.TextElideMode.ElideNone)
 

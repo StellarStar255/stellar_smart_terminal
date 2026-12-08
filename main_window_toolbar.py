@@ -345,7 +345,8 @@ class ToolbarMixin:
         self.preset_label.setStyleSheet("color: #888;")
         toolbar.addWidget(self.preset_label)
 
-        self.preset_combo = CenteredComboBox()
+        self.preset_combo = CenteredComboBox(match_popup_width=True)
+        self.preset_combo.setMaxVisibleItems(16)
         preset_view = self.preset_combo.view()
         # A non-transient scrollbar makes overflow visible before the first scroll on macOS.
         scrollbar = preset_view.verticalScrollBar()
