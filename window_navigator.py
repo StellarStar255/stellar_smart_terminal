@@ -10,12 +10,13 @@ import math
 import os
 from html import escape
 import re
+import sys
 import time
 import weakref
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QAbstractNativeEventFilter, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QIcon, QMouseEvent, QPainter, QPen, QPolygonF, QRegion
+from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QIcon, QKeySequence, QShortcut, QMouseEvent, QPainter, QPen, QPolygonF, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
@@ -3205,6 +3206,27 @@ class WindowNavigatorPanel(QWidget):
 
         # 列表样式依赖主题 + 字号，统一走 _apply_list_font_size
         self._apply_list_font_size()
+
+    # Qt maps Meta to the physical Control key on macOS. Other desktops
+    # already use Ctrl+1 through Ctrl+4 for the side panels.
+    number_modifier = "Meta" if sys.platform == "darwin" else "Ctrl+Alt"
+
+    def bind_number_shortcuts(self, owner, overrides):
+        reserved = {QKeySequence(seq).toString() for seq in (overrides or {}).values() if seq}
+        if not hasattr(self, "_number_shortcuts"):
+            self._number_shortcuts = {}
+            for number in range(1, 10):
+                shortcut = QShortcut(QKeySequence(f"{self.number_modifier}+{number}"), owner)
+                shortcut.setAutoRepeat(False)
+                shortcut.activated.connect(lambda n=number: self._switch_by_number(n))
+                self._number_shortcuts[number] = shortcut
+        for shortcut in self._number_shortcuts.values():
+            shortcut.setEnabled(shortcut.key().toString() not in reserved)
+
+    def _switch_by_number(self, number):
+        self._refresh_window_list()
+        if 1 <= number <= len(self._cached_windows):
+            self._switch_to_window(self._cached_windows[number - 1])
 
     def _refresh_window_list(self):
         """刷新窗口列表（优化：只在变化时更新）"""

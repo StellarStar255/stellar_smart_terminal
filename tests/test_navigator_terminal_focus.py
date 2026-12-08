@@ -1552,3 +1552,41 @@ def test_shortcut_settings_can_record_modified_escape(windows):
             assert settings.get_shortcuts()['toggle_navigator'] == expected
     finally:
         settings.close()
+
+
+def test_number_shortcut_follows_displayed_order_from_terminal(windows):
+    app, (first, second) = windows
+    nav = first.nav_panel
+    nav._sort_mode = 'manual'
+    nav._persisted_order = [second._workspace_id, first._workspace_id]
+    nav._force_refresh()
+    assert nav.window_list.item(0).text().startswith('1. ')
+    assert nav._resolve_window(nav.window_list.item(0)) is second
+    first.activateWindow()
+    first.terminal.setFocus()
+    app.processEvents()
+    key = nav._number_shortcuts[1].key()[0]
+    QTest.keyClick(first.terminal, key.key(), key.keyboardModifiers())
+    app.processEvents()
+    assert_keyboard_reaches(second.terminal)
+
+
+def test_number_shortcut_from_floating_search(windows):
+    app, (first, second) = windows
+    first._open_floating_navigator(wait_for_visit=False)
+    nav = MainWindow._global_window_navigator
+    try:
+        nav._force_refresh()
+        number = nav._cached_windows.index(second) + 1
+        nav.search_input.setText("absent-project")
+        nav.activateWindow()
+        nav.search_input.setFocus()
+        app.processEvents()
+        key = nav._number_shortcuts[number].key()[0]
+        QTest.keyClick(nav.search_input, key.key(), key.keyboardModifiers())
+        app.processEvents()
+        assert_keyboard_reaches(second.terminal)
+        nav._switch_by_number(9)
+        assert_keyboard_reaches(second.terminal)
+    finally:
+        nav.close()

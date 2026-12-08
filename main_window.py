@@ -1855,6 +1855,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self.addAction(action)
             self.shortcut_actions[action_id] = action
 
+        self.nav_panel.bind_number_shortcuts(self, self._custom_shortcuts)
         QApplication.instance().focusChanged.connect(self._sync_focused_zoom_shortcuts)
         self._folder_shortcut_action = QAction(self)
         self._folder_shortcut_action.setAutoRepeat(False)
@@ -2083,11 +2084,15 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if not isinstance(window, MainWindow) or not hasattr(window, "shortcut_actions"):
                 continue
             window._custom_shortcuts = overrides.copy()
+            window.nav_panel.bind_number_shortcuts(window, overrides)
             for action_id, default, _, _ in self._SHORTCUT_SPECS:
                 seq = window._effective_shortcut(action_id, default)
                 window.shortcut_actions[action_id].setShortcut(QKeySequence(seq))
             window._on_folder_shortcut_focus_changed(None, focus)
             window._sync_focused_zoom_shortcuts(None, focus)
+        floating = MainWindow._global_window_navigator
+        if floating is not None and not sip.isdeleted(floating):
+            floating.bind_number_shortcuts(floating, overrides)
         self._shortcuts_modified = True
         self._save_config()
         self.statusbar.showMessage(t("shortcuts.saved"), 3000)
@@ -2104,6 +2109,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         for action_id, default_seq, label_key, _slot in self._SHORTCUT_SPECS:
             seq = self._effective_shortcut(action_id, default_seq)
             global_rows.append((nat(seq) if seq else t("shortcuts.unset"), t(label_key)))
+        for number, shortcut in self.nav_panel._number_shortcuts.items():
+            if shortcut.isEnabled():
+                global_rows.append((nat(shortcut.key().toString()), f"{t('window.navigator_title')} · {number}"))
         global_rows += [
             (nat("Ctrl+K"), t("shortcuts.sc.cmd_search")),
             (nat("Ctrl+`") + " / " + nat("Ctrl+Shift+`"),
@@ -6117,6 +6125,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             nav.panel_closed.connect(MainWindow._on_navigator_closed_global)
             nav.destroyed.connect(MainWindow._floating_navigator_destroyed)
             nav.apply_theme(self.THEMES.get(self.current_theme))
+        nav.bind_number_shortcuts(nav, self._custom_shortcuts)
         nav.select_window(self)
         nav.show_floating(wait_for_visit=wait_for_visit)
 
