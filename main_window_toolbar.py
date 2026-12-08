@@ -352,15 +352,6 @@ class ToolbarMixin:
         scrollbar_style = QStyleFactory.create("Fusion")
         scrollbar_style.setParent(scrollbar)
         scrollbar.setStyle(scrollbar_style)
-        scrollbar.setStyleSheet("""
-            QScrollBar:vertical { width: 12px; background: transparent; margin: 0; }
-            QScrollBar::handle:vertical {
-                background: palette(mid); min-height: 20px; border-radius: 4px;
-                margin: 1px 2px;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-        """)
         preset_view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.preset_combo.setMinimumWidth(200)
         self.preset_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)

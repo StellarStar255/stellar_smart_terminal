@@ -896,6 +896,20 @@ class ThemeMixin:
 
         # 预设下拉框（构造样式见 _setup_toolbar，这里仅替换颜色）
         if hasattr(self, 'preset_combo'):
+            scrollbar = self.preset_combo.view().verticalScrollBar()
+            scrollbar.setStyleSheet(f"""
+                QScrollBar:vertical {{
+                    width: 12px; background: {t['bg_darkest']}; margin: 0;
+                    border-radius: 6px;
+                }}
+                QScrollBar::handle:vertical {{
+                    background: {t['text_dim']}; min-height: 20px;
+                    border-radius: 4px; margin: 1px 2px;
+                }}
+                QScrollBar::handle:vertical:hover {{ background: {t['text']}; }}
+                QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+                QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+            """)
             self.preset_combo.setStyleSheet(f"""
                 QComboBox {{
                     background-color: {t['bg_medium']};
