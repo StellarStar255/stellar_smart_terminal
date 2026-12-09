@@ -224,14 +224,15 @@ class MenusMixin:
         menu = menubar.addMenu(t("window.menu"))
         actions = getattr(self, '_window_menu_actions', None)
         if actions is None:
-            # 只建一次：这两个是应用级快捷键，重建菜单时复用，不重复注册
+            # Each window owns a menu. Limit the shortcut to the focused window
+            # so the identical actions in other windows cannot also match.
             next_action = QAction(self)
             next_action.setShortcut(QKeySequence("Ctrl+`"))  # macOS 上 Qt 自动映射为 Cmd+`
-            next_action.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+            next_action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
             next_action.triggered.connect(lambda: self._cycle_to_window(1))
             prev_action = QAction(self)
             prev_action.setShortcut(QKeySequence("Ctrl+Shift+`"))  # Cmd+Shift+`
-            prev_action.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+            prev_action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
             prev_action.triggered.connect(lambda: self._cycle_to_window(-1))
             actions = (next_action, prev_action)
             self._window_menu_actions = actions  # 防 GC
