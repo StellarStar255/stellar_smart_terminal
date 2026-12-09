@@ -43,8 +43,17 @@ class _FakeRemoteSession:
     def is_connected(self):
         return True
 
-    def listdir(self, path):
+    def listdir(self, path, use_cache=True):
         return list(self._entries)
+
+    def create_unique(self, parent, base, directory, *, mode=None):
+        return f'{parent}/{base}'
+
+    def rename(self, old, new):
+        self.calls.append(('rename', (old, new)))
+
+    def remove_tree(self, path):
+        self.calls.append(('remove_tree', (path,)))
 
     def invalidate_cache(self, path):
         return None
@@ -400,7 +409,6 @@ class TestOverwriteSkipsUselessDeletes(_Base):
             items.append(("local", str(f)))
         dst = _FakeRemoteSession(alias="dst", entries=entries)
         dst.remove = lambda path: None
-        dst.remove_tree = lambda path: None
         panel = self._panel(dst)
         panel._resolve_paste_conflict = lambda name, sticky: ("overwrite", True)
         self._paste(panel, items)
@@ -416,21 +424,33 @@ class TestOverwriteSkipsUselessDeletes(_Base):
         self.assertTrue([n for n in names if n.startswith("upload")],
                         "该传的还是要传")
 
-    def test_directory_in_the_way_is_still_removed(self):
+    def test_directory_in_the_way_is_moved_only_after_upload(self):
         entries = [self._Ent("f0.jsonl", is_dir=True),
                    self._Ent("f1.jsonl"), self._Ent("f2.jsonl")]
         dst = self._paste_over(entries)
         names = [n for n, _a in dst.calls]
-        self.assertIn("stat", names, "同名是目录 → 仍要走删除流程")
+        self.assertLess(names.index('upload_with_progress'), names.index('rename'))
+        self.assertLess(names.index('rename'), names.index('remove_tree'))
 
-    def test_needs_delete_matrix(self):
+    def test_failed_listing_cannot_authorize_an_overwrite(self):
+        dst = _FakeRemoteSession(alias='dst')
+        panel = self._panel(dst)
+
+        def unavailable(_path, _use_cache):
+            raise PermissionError('directory listing denied')
+
+        dst.listdir = unavailable
+        self._paste(panel, self._local_files(2))
+        self.assertEqual(self.jobs[0].final_status, ['failed', 'failed'])
+        self.assertFalse(any(name.startswith('upload') for name, _ in dst.calls))
+
+    def test_needs_staging_matrix(self):
         cls = self.rew.RemoteExplorerPanel
-        self.assertFalse(cls._overwrite_needs_delete(self._Ent("a"), False))
-        self.assertTrue(cls._overwrite_needs_delete(self._Ent("a", is_dir=True), False))
-        self.assertTrue(cls._overwrite_needs_delete(self._Ent("a", is_link=True), False))
-        self.assertTrue(cls._overwrite_needs_delete(self._Ent("a"), True))
-        self.assertTrue(cls._overwrite_needs_delete(None, False),
-                        "不知道对面是什么就保守地删")
+        self.assertFalse(cls._overwrite_needs_staging(self._Ent("a"), False))
+        self.assertTrue(cls._overwrite_needs_staging(self._Ent("a", is_dir=True), False))
+        self.assertTrue(cls._overwrite_needs_staging(self._Ent("a", is_link=True), False))
+        self.assertTrue(cls._overwrite_needs_staging(self._Ent("a"), True))
+        self.assertTrue(cls._overwrite_needs_staging(None, False))
 
 
 class TestSingleItemRemotePaste(_Base):
@@ -478,6 +498,32 @@ class TestSingleItemRemotePaste(_Base):
         self.jobs[0]._retry_button.click()
         self.assertEqual(self.jobs[1].final_status, ['done'])
         self.assertEqual(attempted, ['/src/saved.txt', failed_path, failed_path])
+
+    def test_retry_remains_available_and_can_use_a_reconnected_destination(self):
+        from ssh_session import HostConfig
+        original = _FakeRemoteSession(alias='dst')
+        original.host_config = HostConfig('dst', 'files.example.test')
+        same_host = _FakeRemoteSession(alias='dst')
+        same_host.host_config = original.host_config
+        different_host = _FakeRemoteSession(alias='different')
+        different_host.host_config = HostConfig('different', 'other.example.test')
+
+        def connection_lost(*_args):
+            raise EOFError('connection lost')
+
+        original.upload_with_progress = connection_lost
+        panel = self._panel(original)
+        self._paste(panel, self._local_files(1))
+        self.assertEqual(self.jobs[0].final_status, ['failed'])
+
+        panel._session = different_host
+        self.jobs[0]._retry_button.click()
+        self.assertTrue(self.jobs[0].isVisible())
+        self.assertEqual(different_host.calls, [])
+
+        panel._session = same_host
+        self.jobs[0]._retry_button.click()
+        self.assertEqual(self.jobs[1].final_status, ['done'])
 
     def test_cancel_an_overwrite_during_source_download_preserves_the_destination(self):
         from ssh_session import RemoteEntry
@@ -859,7 +905,7 @@ class TestQueuedRowsSayWaiting(_Base):
         seen = {}
 
         # 在最后的批量上传之前抓一张快照：此刻所有行都只是排过队
-        def fake_upload_pairs(sess, pairs, target_dir, rows=None):
+        def fake_upload_pairs(sess, pairs, target_dir, rows=None, **_options):
             job = panel._transfer_job
             seen["rows"] = [job.row_status_text(i) for i in range(len(pairs))]
             return []

@@ -445,7 +445,7 @@ class TestTransfers(unittest.TestCase):
         seen = []
         self.sess.upload_with_progress(local, '/d/up.bin',
                                        lambda d, t: seen.append((d, t)))
-        self.assertEqual(proc.stdin.written, payload)
+        self.assertEqual(proc.stdin.written, payload + b'.')
         # 落 .part 再改名，但只起**一条** ssh —— 批量上传时进程启动是真开销
         self.assertEqual(len(cmds), 1)
         self.assertIn('set -C; exec 3> \"$temporary\"', cmds[0])
@@ -480,7 +480,7 @@ class TestTransfers(unittest.TestCase):
         self.sess.upload(str(local), str(target))
         self.sess.upload(str(local), str(target))
         self.assertNotEqual(commands[0], commands[1])
-        result = subprocess.run(['/bin/sh', '-c', commands[0]], input=b'new',
+        result = subprocess.run(['/bin/sh', '-c', commands[0]], input=b'new.',
                                 capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(target.read_bytes(), b'new')
@@ -488,7 +488,7 @@ class TestTransfers(unittest.TestCase):
         self.assertEqual(list(Path(self.tmp).glob('.stellar-upload-*')), [])
         # 模拟 rename 失败：已存在的目标必须保持完整，自己的临时文件被清理。
         result = subprocess.run(['/bin/sh', '-c', 'mv() { return 1; }; ' + commands[1]],
-                                input=b'failed update', capture_output=True)
+                                input=b'bad.', capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(target.read_bytes(), b'new')
         self.assertEqual(list(Path(self.tmp).glob('.stellar-upload-*')), [])
@@ -507,7 +507,7 @@ class TestTransfers(unittest.TestCase):
         with mock.patch('ssh_control.uuid.uuid4',
                         return_value=SimpleNamespace(hex='collision')):
             self.sess.upload(str(local), str(target))
-        result = subprocess.run(['/bin/sh', '-c', commands[0]], input=b'new',
+        result = subprocess.run(['/bin/sh', '-c', commands[0]], input=b'new.',
                                 capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(collision.read_bytes(), b'keep')

@@ -22,6 +22,25 @@ from ssh_session import SSHSession
 _APP = None
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='ControlMaster uploads require a POSIX shell')
+@pytest.mark.parametrize('payload', [b'', b'binary\x00content', b'.'])
+def test_complete_upload_bytes_without_commit_marker_never_replace_target(tmp_path, payload):
+    target = tmp_path / 'document'
+    staging = tmp_path / 'staging'
+    target.write_bytes(b'previous version')
+    command = atomic_upload_command(shlex.quote(str(target)), shlex.quote(str(staging)), size=len(payload))
+
+    aborted = subprocess.run(['/bin/sh', '-c', command], input=payload, capture_output=True, timeout=5)
+    assert aborted.returncode != 0
+    assert target.read_bytes() == b'previous version'
+    assert not staging.exists()
+
+    committed = subprocess.run(['/bin/sh', '-c', command], input=payload + b'.', capture_output=True, timeout=5)
+    assert committed.returncode == 0, committed.stderr
+    assert target.read_bytes() == payload
+    assert not staging.exists()
+
+
 class LocalSFTP:
     def __init__(self):
         self.after_put = lambda: None

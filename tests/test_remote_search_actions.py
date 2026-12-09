@@ -307,6 +307,38 @@ class TestSearchActions(_Base):
             self.app.processEvents()
             self.assertFalse(status.folder.isHidden())
 
+    def test_download_retry_returns_only_when_the_original_host_reconnects(self):
+        from ssh_session import HostConfig
+
+        panel = self.panel
+        original = panel._session
+        original.host_config = HostConfig('original', 'files.example.test')
+        failure = Future()
+        original.submit.return_value = failure
+        status = panel._download_status
+        with tempfile.TemporaryDirectory() as folder:
+            panel._save_remote_entries(original, self.entries[:1], folder=folder)
+            failure.set_exception(EOFError('connection lost'))
+            with mock.patch.object(panel, '_toast_error'):
+                self.app.processEvents()
+            panel._disconnect()
+
+            other = mock.Mock()
+            other.host_config = HostConfig('other', 'other.example.test')
+            panel._session = other
+            status.restore_failures(other)
+            self.assertTrue(status.isHidden())
+            other.submit.assert_not_called()
+
+            reconnected = mock.Mock()
+            reconnected.host_config = original.host_config
+            reconnected.submit.return_value = Future()
+            panel._session = reconnected
+            status.restore_failures(reconnected)
+            self.assertFalse(status.retry.isHidden())
+            status.retry.click()
+            self.assertEqual(reconnected.submit.call_args.args[1:3], (self.entries[0], folder))
+
     def test_overlapping_saves_show_queue_and_ignore_previous_session(self):
         from PyQt6.QtWidgets import QFileDialog
 

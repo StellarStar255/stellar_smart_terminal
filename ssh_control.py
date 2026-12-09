@@ -1271,9 +1271,10 @@ class ControlMasterSession(QObject):
 
         return self._submit(self._listing_executor, browse)
 
-    def _cancel_check(self, proc):
+    def _cancel_check(self, proc, *, task_cancellable=lambda: True):
         generation = getattr(proc, '_stellar_generation', self._abort_generation)
-        return lambda: self._closed or generation != self._abort_generation or transfer_cancelled()
+        return lambda: (self._closed or generation != self._abort_generation
+                        or (task_cancellable() and transfer_cancelled()))
 
     # ---------- 缓存 ----------
 
@@ -1386,7 +1387,7 @@ class ControlMasterSession(QObject):
             raise ValueError(f"file too large (limit {max_bytes} bytes)")
         return out or b""
 
-    def create_unique(self, parent: str, base: str, directory: bool) -> str:
+    def create_unique(self, parent: str, base: str, directory: bool, *, mode=None) -> str:
         # For files, link a private empty inode into the parent directory. Giving
         # ln the parent as its destination makes even a directory-name collision
         # fail without following a symlink or placing a file inside that directory.
@@ -1394,7 +1395,8 @@ class ControlMasterSession(QObject):
 stage=$(mktemp -d .stellar-create.XXXXXXXX) || exit 1
 trap 'rm -rf -- "$stage"' EXIT
 """
-        create = ('mkdir -- "$name"' if directory else
+        mode_option = '' if mode is None else f'-m {mode:o} '
+        create = (f'mkdir {mode_option}-- "$name"' if directory else
                   'touch -- "$stage/$name" && ln -- "$stage/$name" .')
         command = f'''cd {_qpath(parent)} || exit 1
 base={_q(base)}
@@ -1542,18 +1544,24 @@ exit "$status"'''
                 command,
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
             done = 0
+            committing = False
             try:
-                with ProcessPipeIO(proc, timeout=CMD_TIMEOUT,
-                                   cancelled=self._cancel_check(proc)) as pipes:
+                cancelled = self._cancel_check(proc, task_cancellable=lambda: not committing)
+                with ProcessPipeIO(proc, timeout=CMD_TIMEOUT, cancelled=cancelled) as pipes:
                     with open(local_path, "rb") as fh:
-                        while True:
-                            chunk = fh.read(_CHUNK)
+                        while done < total:
+                            chunk = fh.read(min(_CHUNK, total - done))
                             if not chunk:
-                                break
+                                raise OSError(f'Upload source size changed: {local_path}')
                             pipes.write(chunk)
                             done += len(chunk)
                             if progress_cb is not None:
                                 progress_cb(done, total)
+                        if fh.read(1):
+                            raise OSError(f'Upload source size changed: {local_path}')
+                    check_transfer_cancelled()
+                    committing = True
+                    pipes.write(b'.')
                     err = pipes.finish()
             finally:
                 self._reap(proc)

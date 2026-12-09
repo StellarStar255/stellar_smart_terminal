@@ -983,13 +983,14 @@ class TransferJobHost:
 
 
     def _wait_transfer(self, session, operation, *args, label, request=None,
-                       sizes=None, live=None):
+                       sizes=None, live=None, cancellable=True):
         if request is not None:
             operation = request.wrap(operation)
         future = session.submit(operation, *args)
         self._wait_future_with_progress(
             [future], label, tolerate_errors=True, sizes=sizes, live=live,
-            abort_sessions=[session] if request is None else None)
+            abort_sessions=[session] if request is None and cancellable else None,
+            cancellable=cancellable)
         return future.result()
 
     def _download_remote_recursive(self, sess, remote_path: str, local_path: str,
@@ -1006,7 +1007,7 @@ class TransferJobHost:
                                     sizes: Optional[list] = None,
                                     live: Optional[dict] = None,
                                     abort_sessions: Optional[list] = None,
-                                    on_bytes=None):
+                                    on_bytes=None, cancellable=True):
         """阻塞等待 futures 完成，跑事件循环避免 UI 卡死。
 
         sizes：与 futures 一一对应的字节数（未知填 0/None）。给出时进度框
@@ -1111,7 +1112,7 @@ class TransferJobHost:
                 touch = getattr(self, "_touch_activity", None)
                 if touch is not None:
                     touch()
-                if job is not None and job.was_canceled():
+                if cancellable and job is not None and job.was_canceled():
                     # 优雅停：还没轮到的直接取消（cancel() 对已在跑的返回
                     # False，所以正在写的那个文件会照常传完，不会留半截）
                     for f in futures:

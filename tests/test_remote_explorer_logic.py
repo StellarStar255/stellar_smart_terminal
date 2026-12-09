@@ -772,7 +772,7 @@ class _FakeSession:
         self.calls.append((fn.__name__, args))
         fut = Future()
         # 探测类调用要真实返回结果，其余只记录不执行
-        if fn.__name__ in ("remote_has_tar", "upload_files_tar", "upload_directory"):
+        if fn.__name__ in ("remote_has_tar", "upload_files_tar", "upload_directory", "listdir", "reserve", "publish"):
             fut.set_result(fn(*args))
         else:
             fut.set_result(None)
@@ -780,6 +780,18 @@ class _FakeSession:
 
     def remote_has_tar(self):
         return self.has_tar
+
+    def listdir(self, path, use_cache=True):
+        return []
+
+    def create_unique(self, parent, base, directory, *, mode=None):
+        return f'{parent}/{base}'
+
+    def rename(self, old, new):
+        self.calls.append(('rename', (old, new)))
+
+    def remove_tree(self, path):
+        self.calls.append(('remove_tree', (path,)))
 
     def upload_files_tar(self, items, remote_dir, total_bytes=0,
                          progress_cb=None, should_stop=None):
@@ -1366,13 +1378,13 @@ class TestClipboardPasteBatch(_Base):
         orig_wait = p._wait_future_with_progress
 
         def spy_wait(futures, label, tolerate_errors=False, sizes=None,
-                     live=None, abort_sessions=None, on_bytes=None):
+                     live=None, abort_sessions=None, on_bytes=None, cancellable=True):
             if sizes is not None:
                 progress_calls.append((list(futures), list(sizes)))
                 return  # futures 已即刻完成，无需真跑事件循环
             return orig_wait(futures, label, tolerate_errors=tolerate_errors,
                              sizes=sizes, live=live,
-                             abort_sessions=abort_sessions, on_bytes=on_bytes)
+                             abort_sessions=abort_sessions, on_bytes=on_bytes, cancellable=cancellable)
 
         p._wait_future_with_progress = spy_wait
         p._populate_tree_root = lambda: None
@@ -1392,7 +1404,8 @@ class TestClipboardPasteBatch(_Base):
         tar_calls = [a for n, a in sess.calls if n == "upload_files_tar"]
         self.assertEqual(len(tar_calls), 1, "3 个文件应合并成一条 tar 流")
         items, remote_dir = tar_calls[0][0], tar_calls[0][1]
-        self.assertEqual(remote_dir, "/dst")
+        self.assertEqual(os.path.dirname(remote_dir), '/dst')
+        self.assertIn('/.stellar-replace-', remote_dir)
         # 每项是 (本地路径, 归档名)，归档名取目标名（冲突改名后也对得上）
         self.assertEqual(sorted(arc for _src, arc in items),
                          ["f0.bin", "f1.bin", "f2.bin"])
@@ -1418,8 +1431,9 @@ class TestClipboardPasteBatch(_Base):
 
         uploads = [a for n, a in sess.calls if n == "upload_with_progress"]
         self.assertEqual(len(uploads), 3)
-        self.assertEqual({a[1] for a in uploads},
-                         {"/dst/f0.bin", "/dst/f1.bin", "/dst/f2.bin"})
+        self.assertEqual({os.path.basename(a[1]) for a in uploads}, {'f0.bin', 'f1.bin', 'f2.bin'})
+        self.assertEqual({a[1] for n, a in sess.calls if n == 'rename'},
+                         {'/dst/f0.bin', '/dst/f1.bin', '/dst/f2.bin'})
         # 核心断言：只有一个带总量的进度框，覆盖全部 3 个文件的字节数
         self.assertEqual(len(progress_calls), 1,
                          "多文件粘贴应合并为一个整体进度，而不是逐文件弹框")

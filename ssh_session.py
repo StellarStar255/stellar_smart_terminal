@@ -2144,7 +2144,7 @@ class SSHSession(QObject):
             self._reconnect_or_fail_fast()
         return self._require()
 
-    def create_unique(self, parent: str, base: str, directory: bool) -> str:
+    def create_unique(self, parent: str, base: str, directory: bool, *, mode=None) -> str:
         """Reserve a name on the server; an ambiguous disconnect must not replay a create."""
         sftp = self._sftp_before_mutation()
         number = 1
@@ -2153,7 +2153,7 @@ class SSHSession(QObject):
             path = posixpath.join(parent, name)
             try:
                 if directory:
-                    sftp.mkdir(path)
+                    sftp.mkdir(path) if mode is None else sftp.mkdir(path, mode)
                 else:
                     handle = sftp.open(path, "wx")
             except OSError as exc:

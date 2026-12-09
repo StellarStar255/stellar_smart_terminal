@@ -402,7 +402,8 @@ def file_sessions(local_ssh, qt_app):
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
-def test_browse_uncached_directory_during_live_download(file_sessions, tmp_path, backend):
+@pytest.mark.parametrize('direction', ['upload', 'download'])
+def test_browse_uncached_directory_during_live_transfer(file_sessions, tmp_path, backend, direction):
     from threading import Event
 
     session = file_sessions[backend]
@@ -417,8 +418,9 @@ def test_browse_uncached_directory_during_live_download(file_sessions, tmp_path,
         entered.set()
         assert release.wait(10)
 
-    transfer = session.submit(session.download_with_progress, str(source),
-                              str(tmp_path / 'destination.bin'), progress)
+    operation = (session.upload_with_progress if direction == 'upload'
+                 else session.download_with_progress)
+    transfer = session.submit(operation, str(source), str(tmp_path / 'destination.bin'), progress)
     try:
         assert entered.wait(5)
         listing = session.submit_listing(str(folder), False).result(timeout=5)
@@ -461,7 +463,9 @@ def test_browse_falls_back_when_server_allows_only_one_channel(file_sessions, tm
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
 @pytest.mark.parametrize('direction', ['upload', 'download'])
-def test_cancel_one_file_preserves_target_and_next_transfer(file_sessions, tmp_path, backend, direction):
+@pytest.mark.parametrize('cancel_at_end', [False, True], ids=['first-chunk', 'last-chunk'])
+def test_cancel_one_file_preserves_target_and_next_transfer(
+        file_sessions, tmp_path, backend, direction, cancel_at_end):
     from ssh_process_io import TransferCancellation, TransferCancelledError
 
     session = file_sessions[backend]
@@ -472,18 +476,132 @@ def test_cancel_one_file_preserves_target_and_next_transfer(file_sessions, tmp_p
     next_target = tmp_path / 'next.bin'
     request = TransferCancellation()
 
-    def cancel_after_first_chunk(_done, _total):
-        request.cancel()
+    def cancel_at_boundary(done, total):
+        if not cancel_at_end or done == total:
+            request.cancel()
 
     transfer = (session.upload_with_progress if direction == 'upload'
                 else session.download_with_progress)
-    cancelled = session.submit(request.wrap(transfer), str(source), str(target), cancel_after_first_chunk)
+    cancelled = session.submit(request.wrap(transfer), str(source), str(target), cancel_at_boundary)
     later = session.submit(transfer, str(source), str(next_target))
     with pytest.raises(TransferCancelledError):
         cancelled.result(timeout=5)
     later.result(timeout=5)
     assert target.read_bytes() == b'previous'
     assert next_target.read_bytes() == source.read_bytes()
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+@pytest.mark.parametrize('outcome', ['cancel', 'rollback', 'collision', 'success'])
+def test_structural_overwrite_paste_recovers_on_failure(
+        file_sessions, tmp_path, backend, outcome, monkeypatch, qt_app):
+    import explorer_clipboard
+    from remote_explorer_widget import RemoteExplorerPanel
+    from ssh_process_io import TransferCancelledError
+
+    session = file_sessions[backend]
+    source_dir = tmp_path / 'source'
+    source_dir.mkdir()
+    source = source_dir / 'atlas'
+    source.write_bytes(b'new file')
+    target_dir = tmp_path / 'destination'
+    target_dir.mkdir()
+    target = target_dir / source.name
+    target.mkdir()
+    original = target / 'original.txt'
+    original.write_bytes(b'keep directory contents')
+
+    def cancelled(*_args):
+        raise TransferCancelledError()
+
+    if outcome == 'cancel':
+        monkeypatch.setattr(session, 'upload_with_progress', cancelled)
+    elif outcome in ('rollback', 'collision'):
+        real_rename = session.rename
+
+        def fail_publication(old, new):
+            if Path(old).name == 'incoming' and new == str(target):
+                if outcome == 'collision':
+                    target.write_bytes(b'other writer')
+                raise FileExistsError('injected publication conflict')
+            return real_rename(old, new)
+
+        monkeypatch.setattr(session, 'rename', fail_publication)
+    monkeypatch.setattr(explorer_clipboard, 'effective_items', lambda: [('local', str(source))])
+    panel = RemoteExplorerPanel(theme={})
+    panel._session = session
+    panel._current_path = str(target_dir)
+    panel._resolve_paste_conflict = lambda *_args: ('overwrite', False)
+    try:
+        panel._clipboard_paste_into(str(target_dir))
+        if outcome == 'success':
+            assert target.read_bytes() == b'new file'
+        elif outcome == 'collision':
+            assert target.read_bytes() == b'other writer'
+            backups = list(target_dir.glob('.stellar-replace-*/previous/original.txt'))
+            assert len(backups) == 1
+            assert backups[0].read_bytes() == b'keep directory contents'
+            assert backups[0].parent.parent.stat().st_mode & 0o777 == 0o700
+        else:
+            assert original.read_bytes() == b'keep directory contents'
+        if outcome != 'collision':
+            assert list(target_dir.iterdir()) == [target]
+    finally:
+        panel.close()
+        panel.deleteLater()
+        qt_app.processEvents()
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+@pytest.mark.parametrize('keep_both', [False, True])
+def test_remote_paste_preserves_a_file_created_after_the_conflict_check(
+        file_sessions, tmp_path, backend, keep_both, monkeypatch, qt_app):
+    import explorer_clipboard
+    from remote_explorer_widget import RemoteExplorerPanel
+
+    session = file_sessions[backend]
+    source = tmp_path / 'source'
+    source.mkdir()
+    target = tmp_path / 'destination'
+    target.mkdir()
+    original = target / 'notes.txt'
+    if keep_both:
+        original.write_text('original')
+    raced = target / ('notes (1).txt' if keep_both else 'notes.txt')
+    for name in ('notes.txt', 'report.txt'):
+        (source / name).write_text('clipboard content')
+    real_listdir = session.listdir
+    inserted = False
+
+    def listdir(path, use_cache=True):
+        nonlocal inserted
+        entries = real_listdir(path, use_cache)
+        if path == str(target) and not inserted:
+            inserted = True
+            raced.write_text('other writer')
+        return entries
+
+    monkeypatch.setattr(session, 'listdir', listdir)
+    monkeypatch.setattr(explorer_clipboard, 'effective_items', lambda: [
+        ('local', str(source / 'notes.txt')), ('local', str(source / 'report.txt'))])
+    panel = RemoteExplorerPanel(theme={})
+    panel._session = session
+    panel._current_path = str(target)
+    panel._resolve_paste_conflict = lambda *_args: ('keep', False)
+    try:
+        panel._clipboard_paste_into(str(target))
+        assert raced.read_text() == 'other writer'
+        assert (target / 'report.txt').read_text() == 'clipboard content'
+        if keep_both:
+            assert original.read_text() == 'original'
+            assert (target / 'notes (2).txt').read_text() == 'clipboard content'
+            assert len(list(target.iterdir())) == 4
+        else:
+            assert sorted(path.name for path in target.iterdir()) == ['notes.txt', 'report.txt']
+    finally:
+        panel.close()
+        panel.deleteLater()
+        qt_app.processEvents()
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])

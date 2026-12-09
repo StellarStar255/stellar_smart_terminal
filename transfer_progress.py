@@ -14,6 +14,7 @@ QProgressDialog —— 粘 25 个文件就是几十次弹框闪烁，既看不�
 """
 from typing import Optional
 
+from PyQt6 import sip
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
     QTreeWidget, QTreeWidgetItem, QHeaderView, QSizePolicy, QAbstractItemView,
@@ -277,8 +278,13 @@ class TransferProgressDialog(QDialog):
         if self._finished and self._errors and self._retry_failed is not None:
             retry = self._retry_failed
             failed = sorted(self._errors)
-            self.close()
-            retry(failed)
+            self.hide()
+            accepted = retry(failed)
+            if not sip.isdeleted(self):
+                if accepted is False:
+                    self.show()
+                else:
+                    self.close()
 
     def finish_cancelled_row(self, index):
         self._states[index] = STATE_SKIPPED

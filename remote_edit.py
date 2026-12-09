@@ -53,6 +53,7 @@ def atomic_upload_command(quoted_path, quoted_temporary, expected=None, desired=
     """One POSIX shell command; temporary creation is exclusive and owned.
 
     Resolve file symlinks before publishing. stat supports GNU and BSD hosts.
+    A sized upload ends with a commit marker, so EOF alone cannot publish it.
     Optional digest checks happen after transfer, immediately before rename.
     """
     if expected is not None:
@@ -74,7 +75,13 @@ def atomic_upload_command(quoted_path, quoted_temporary, expected=None, desired=
         'cat >&3 || exit 1; '
     )
     if size is not None:
-        command += f'[ "$(wc -c < "$temporary")" -eq {int(size)} ] || exit 1; '
+        size = int(size)
+        command += (
+            f'[ "$(wc -c < "$temporary")" -eq {size + 1} ] || exit 1; '
+            '[ "$(tail -c 1 < "$temporary")" = . ] || exit 1; '
+            'exec 3>&-; '
+            f'dd if=/dev/null of="$temporary" bs=1 seek={size} 2>/dev/null || exit 1; '
+        )
     command += (
         'if [ -e "$target" ]; then [ -f "$target" ] || exit 1; '
         'mode=$(stat -c %a -- "$target" 2>/dev/null || stat -f %Lp "$target") || exit 1; '
