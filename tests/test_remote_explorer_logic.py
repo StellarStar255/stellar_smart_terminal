@@ -772,7 +772,7 @@ class _FakeSession:
         self.calls.append((fn.__name__, args))
         fut = Future()
         # 探测类调用要真实返回结果，其余只记录不执行
-        if fn.__name__ in ("remote_has_tar", "upload_files_tar"):
+        if fn.__name__ in ("remote_has_tar", "upload_files_tar", "upload_directory"):
             fut.set_result(fn(*args))
         else:
             fut.set_result(None)
@@ -786,10 +786,10 @@ class _FakeSession:
         return []
 
     def mkdir(self, path):
-        pass
+        self.calls.append(('mkdir', (path,)))
 
     def upload_with_progress(self, local_path, remote_path, cb):
-        pass
+        self.calls.append(('upload_with_progress', (local_path, remote_path, cb)))
 
     def upload_dir_tar(self, local_dir, remote_dir, total_bytes=0,
                        progress_cb=None):
@@ -841,6 +841,51 @@ class TestUploadPathMapping(_Base):
         self.assertEqual(tar_call[0], str(src))
         self.assertEqual(tar_call[1], "/dst/dir")
         self.assertEqual(tar_call[2], 2 + 3)  # total_bytes = 文件字节和
+
+    def test_cancel_while_preparing_a_directory_keeps_qt_responsive(self):
+        from threading import Event, get_ident
+        from PyQt6.QtCore import QTimer
+        from unittest.mock import patch
+        import remote_explorer_widget as remote
+
+        panel = self._panel()
+        session = _FakeSession(has_tar=True)
+        panel._session = session
+        panel._refresh_upload_target = lambda *_: None
+        local = Path(tempfile.mkdtemp())
+        entered, finished, release = Event(), Event(), Event()
+        workers = []
+        ui_thread = get_ident()
+
+        def scan(path, **options):
+            workers.append(get_ident())
+            entered.set()
+            try:
+                assert release.wait(5)
+                return 0, []
+            finally:
+                finished.set()
+
+        def cancel_when_scanning():
+            if entered.is_set():
+                panel._active_transfer_job()._button.click()
+                timer.stop()
+
+        timer = QTimer()
+        timer.timeout.connect(cancel_when_scanning)
+        timer.start(10)
+        try:
+            with patch.object(remote, '_scan_upload_tree', side_effect=scan):
+                panel._upload_paths([str(local)], '/destination', None)
+            self.assertTrue(entered.is_set())
+            self.assertFalse(finished.is_set())
+            self.assertTrue(all(thread != ui_thread for thread in workers))
+            self.assertFalse(any(name == 'upload_files_tar' for name, _ in session.calls))
+        finally:
+            timer.stop()
+            release.set()
+            if entered.is_set():
+                self.assertTrue(finished.wait(2))
 
 
 class TestProgressBarBytes(_Base):

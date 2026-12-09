@@ -36,18 +36,19 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Callable, Optional
 
 from file_persistence import atomic_writer, file_sha256
 from remote_edit import atomic_upload_command, RemoteFileConflictError
-from ssh_process_io import ProcessPipeIO, TransferCancelledError
+from ssh_process_io import ProcessPipeIO, TransferCancelledError, check_transfer_cancelled, transfer_cancelled
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from app_logging import get_logger
 from i18n import t
 from ssh_session import (HostConfig, RemoteEntry, verified_download_writer,
-                         _CountingReader, _worth_compressing, _write_upload_tar)
+                         _add_tar_upload_entries, _worth_compressing, _write_upload_tar)
 
 logger = get_logger(__name__)
 
@@ -1028,6 +1029,10 @@ def forward_apply(cfg: HostConfig, spec: dict, cancel: bool = False) -> str:
     return out
 
 
+class _ListingChannelUnavailable(RuntimeError):
+    pass
+
+
 class ControlMasterSession(QObject):
     """复用系统 ssh 主连接的远程会话。
 
@@ -1037,6 +1042,7 @@ class ControlMasterSession(QObject):
     复用已认证的主连接，不再有任何认证交互。
     """
 
+    supports_archive_item_selection = True
     connected = pyqtSignal()
     connect_failed = pyqtSignal(str)
     disconnected = pyqtSignal()
@@ -1047,12 +1053,14 @@ class ControlMasterSession(QObject):
         self.host_config = host_config
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix=f"sshctl-{host_config.alias}")
+        self._listing_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sshctl-listing")
         self._lock = threading.Lock()
         self._home: Optional[str] = None
         self._alive = False
         self._listdir_cache: dict[str, tuple[float, list[RemoteEntry]]] = {}
         self._cache_ttl = 30.0
         self._cache_lock = threading.Lock()
+        self._cache_revision = 0
         self._remote_has_tar: Optional[bool] = None
         self._remote_has_gzip: Optional[bool] = None
         # 在跑的子进程：abort() 要能立刻把它们杀掉（取消卡住的传输）
@@ -1118,6 +1126,7 @@ class ControlMasterSession(QObject):
         self._closed = True
         self.abort()
         self._executor.shutdown(wait=False)
+        self._listing_executor.shutdown(wait=False, cancel_futures=True)
         self.disconnected.emit()
 
     def shutdown_master(self) -> bool:
@@ -1164,6 +1173,7 @@ class ControlMasterSession(QObject):
 
     def _spawn(self, remote_cmd: str, stdin=subprocess.DEVNULL,
                stdout=subprocess.PIPE) -> subprocess.Popen:
+        check_transfer_cancelled()
         ctl = control_path_for(self.host_config)
         if not ctl or not os.path.exists(ctl):
             # 套接字都没了就别起 ssh：省一次握手，也不给回落直连任何机会。
@@ -1204,7 +1214,8 @@ class ControlMasterSession(QObject):
 
     def _run(self, remote_cmd: str, timeout: int = CMD_TIMEOUT) -> str:
         """跑一条远端命令，返回 stdout；非零退出抛异常。"""
-        with self._lock:
+        listing = getattr(self._operation, 'listing', False)
+        with nullcontext() if listing else self._lock:
             proc = self._spawn(remote_cmd)
             try:
                 out, err = proc.communicate(timeout=timeout)
@@ -1215,11 +1226,17 @@ class ControlMasterSession(QObject):
             finally:
                 self._reap(proc)
         if proc.returncode != 0:
-            msg = self._explain((err or b"").decode("utf-8", "replace"), proc.returncode)
+            detail = (err or b'').decode('utf-8', 'replace')
+            if listing and proc.returncode == 255 and 'session open refused by peer' in detail.lower():
+                raise _ListingChannelUnavailable(detail)
+            msg = self._explain(detail, proc.returncode)
             raise RuntimeError(msg or f"远端命令失败 (exit {proc.returncode})")
         return (out or b"").decode("utf-8", "replace")
 
     def submit(self, fn: Callable, *args, **kwargs) -> Future:
+        return self._submit(self._executor, fn, *args, **kwargs)
+
+    def _submit(self, executor, fn, *args, **kwargs) -> Future:
         generation = self._abort_generation
         def run():
             if self._closed or generation != self._abort_generation:
@@ -1233,11 +1250,30 @@ class ControlMasterSession(QObject):
                     del self._operation.generation
                 else:
                     self._operation.generation = previous
-        return self._executor.submit(run)
+        return executor.submit(run)
+
+    def submit_listing(self, path, use_cache=True, *, outdated=None):
+        def list_if_current():
+            if outdated and outdated():
+                return []
+            return self.listdir(path, use_cache)
+
+        def browse():
+            self._operation.listing = True
+            try:
+                return list_if_current()
+            except _ListingChannelUnavailable:
+                pass  # The server has no spare channel, so queue the listing below.
+            finally:
+                del self._operation.listing
+            # An OpenSSH server can limit concurrent channels on the master.
+            return self.submit(list_if_current).result()
+
+        return self._submit(self._listing_executor, browse)
 
     def _cancel_check(self, proc):
         generation = getattr(proc, '_stellar_generation', self._abort_generation)
-        return lambda: self._closed or generation != self._abort_generation
+        return lambda: self._closed or generation != self._abort_generation or transfer_cancelled()
 
     # ---------- 缓存 ----------
 
@@ -1247,6 +1283,7 @@ class ControlMasterSession(QObject):
 
     def invalidate_cache(self, path: Optional[str] = None):
         with self._cache_lock:
+            self._cache_revision += 1
             if path is None:
                 self._listdir_cache.clear()
             else:
@@ -1258,11 +1295,11 @@ class ControlMasterSession(QObject):
     # ---------- 文件操作 ----------
 
     def listdir(self, path: str, use_cache: bool = True) -> list[RemoteEntry]:
-        if use_cache:
-            with self._cache_lock:
-                cached = self._listdir_cache.get(path)
-            if cached and (time.time() - cached[0]) < self._cache_ttl:
-                return list(cached[1])
+        with self._cache_lock:
+            revision = self._cache_revision
+            cached = self._listdir_cache.get(path) if use_cache else None
+        if cached and (time.time() - cached[0]) < self._cache_ttl:
+            return list(cached[1])
         out = self._run(
             f"cd -P -- {_qpath(path)} && "
             r"""printf '%s\0' "$PWD" && """
@@ -1295,7 +1332,8 @@ class ControlMasterSession(QObject):
             entries.append(entry)
         entries.sort(key=lambda e: (not e.is_dir, e.name.lower()))
         with self._cache_lock:
-            self._listdir_cache[path] = (time.time(), entries)
+            if revision == self._cache_revision:
+                self._listdir_cache[path] = (time.time(), entries)
         return list(entries)
 
     def stat(self, path: str) -> RemoteEntry:
@@ -1496,7 +1534,7 @@ exit "$status"'''
                                     f".stellar-upload-{uuid.uuid4().hex}.part")
         desired = file_sha256(local_path) if expected_hash is not None else None
         command = atomic_upload_command(_qpath(remote_path), _qpath(tmp_remote),
-                                        expected_hash, desired)
+                                        expected_hash, desired, size=total)
         with self._lock:
             # 先落 .part 再改名（半成品不会被别人看见），但两步放进**同一条**
             # 远端命令：每多一条 ssh 就多一次进程启动，批量上传时这笔开销很实在
@@ -1561,7 +1599,7 @@ exit "$status"'''
 
     def upload_files_tar(self, local_paths: list, remote_dir: str,
                          total_bytes: int = 0, progress_cb=None,
-                         should_stop=None) -> list:
+                         should_stop=None, *, should_include=None, on_item_error=None) -> list:
         """一批文件/目录打成一条 tar 流上传（arcname 取 basename）。
 
         返回读不了的条目 [(路径, 原因)] —— 单个坏文件不该让整批失败。
@@ -1571,32 +1609,13 @@ exit "$status"'''
         连接掐断留半截文件）。签名必须与 ssh_session.SSHSession 完全一致 ——
         面板是按同一套接口调两个后端的。
         """
-        skipped: list = []
+        skipped = []
 
-        def _add(tf, note_raw):
-            for item in local_paths:
-                if should_stop is not None and should_stop():
-                    break
-                # 每项可以是路径，也可以是 (路径, 归档名) —— 粘贴时目标可能被
-                # 改过名（"x (2).txt"），归档名就得用改过的那个
-                if isinstance(item, (tuple, list)):
-                    p, arc = item[0], item[1]
-                else:
-                    p, arc = item, os.path.basename(str(item).rstrip(os.sep))
-                try:
-                    info = tf.gettarinfo(p, arcname=arc)
-                    if info is not None and info.isreg():
-                        # 自己读文件体：压缩之后线上字节 ≠ 文件字节，
-                        # 进度必须按原始字节算
-                        with open(p, "rb") as fh:
-                            tf.addfile(info, _CountingReader(fh, note_raw))
-                    else:
-                        tf.add(p, arcname=arc)   # 目录 / 软链：没有数据体
-                except Exception as e:      # noqa: BLE001 — 逐个跳过并回报
-                    logger.warning("upload_files_tar: skipping %s: %s", p, e)
-                    skipped.append((p, str(e)))
+        def add_entries(archive, note_raw):
+            _add_tar_upload_entries(archive, note_raw, local_paths, skipped,
+                                    should_stop, should_include, on_item_error)
 
-        self._stream_tar(remote_dir, _add, total_bytes, progress_cb,
+        self._stream_tar(remote_dir, add_entries, total_bytes, progress_cb,
                          compress=_worth_compressing(local_paths)
                          and self.remote_has_gzip())
         return skipped

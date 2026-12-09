@@ -23,6 +23,7 @@ from PyQt6.QtCore import Qt, pyqtSignal, QTimer
 from PyQt6.QtGui import QPainter, QColor, QPalette
 
 from i18n import t
+from ssh_process_io import TransferCancellation
 
 # 进度条刻度（千分比）：条目数少时也能按字节平滑推进
 BAR_SCALE = 1000
@@ -141,6 +142,9 @@ class TransferProgressDialog(QDialog):
         self._canceled = False        # 优雅停（传完当前文件）
         self._force_canceled = False  # 强制停（立刻断）
         self._finished = False
+        self._row_cancellations = None
+        self._retry_failed = None
+        self._can_cancel_running = True
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
@@ -187,6 +191,15 @@ class TransferProgressDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
+        self._cancel_row_button = QPushButton()
+        self._cancel_row_button.hide()
+        self._cancel_row_button.clicked.connect(self._cancel_selected)
+        self._tree.itemSelectionChanged.connect(self._sync_row_actions)
+        buttons.addWidget(self._cancel_row_button)
+        self._retry_button = QPushButton()
+        self._retry_button.hide()
+        self._retry_button.clicked.connect(self._retry)
+        buttons.addWidget(self._retry_button)
         # 「隐藏」只是收起窗口，传输照常继续；真正中断走「取消」
         self._hide_button = QPushButton(t("transfer.hide"))
         self._hide_button.clicked.connect(self.hide_for_now)
@@ -197,6 +210,7 @@ class TransferProgressDialog(QDialog):
         layout.addLayout(buttons)
 
         self.resize(620, min(520, 200 + 22 * min(len(self._names), 12)))
+        self.apply_language()
         self._sync_summary()
         # 有模态框弹出来时自动让位（详见 _sync_with_modals）
         self._modal_watch = QTimer(self)
@@ -210,6 +224,68 @@ class TransferProgressDialog(QDialog):
             self._show_if_running()
 
     # ---------- 状态推进 ----------
+
+    def enable_task_actions(self, retry_failed):
+        self._row_cancellations = [TransferCancellation() for _ in self._states]
+        self._retry_failed = retry_failed
+        self._tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._tree.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._tree.setCurrentItem(self._tree.topLevelItem(0))
+        requests = self._row_cancellations
+
+        def cancel_requests():
+            for request in requests:
+                request.cancel()
+
+        self.destroyed.connect(cancel_requests)
+        self._sync_row_actions()
+
+    def has_task_actions(self):
+        return self._row_cancellations is not None
+
+    def task_cancellation(self, index):
+        if self._row_cancellations is not None:
+            return self._row_cancellations[index]
+        return None
+
+    def allow_cancel_running(self, allowed):
+        self._can_cancel_running = allowed
+        self._sync_row_actions()
+
+    def _selected_row(self):
+        return self._tree.indexOfTopLevelItem(self._tree.currentItem())
+
+    def _sync_row_actions(self):
+        if not self.has_task_actions():
+            return
+        index = self._selected_row()
+        self._cancel_row_button.setVisible(not self._finished)
+        self._cancel_row_button.setEnabled(
+            not self._canceled and index >= 0 and self._states[index] in (STATE_PENDING, STATE_RUNNING)
+            and (self._can_cancel_running or self._states[index] == STATE_PENDING)
+            and not self.task_cancellation(index).cancelled())
+        self._retry_button.setVisible(self._finished and bool(self._errors))
+
+    def _cancel_selected(self):
+        index = self._selected_row()
+        if self._cancel_row_button.isEnabled() and index >= 0:
+            self.task_cancellation(index).cancel()
+            self._set_status_text(index, ProgressText('transfer.canceling'))
+            self._sync_row_actions()
+
+    def _retry(self):
+        if self._finished and self._errors and self._retry_failed is not None:
+            retry = self._retry_failed
+            failed = sorted(self._errors)
+            self.close()
+            retry(failed)
+
+    def finish_cancelled_row(self, index):
+        self._states[index] = STATE_SKIPPED
+        self._errors.pop(index, None)
+        self._active = [row for row in self._active if row != index]
+        self._set_status_text(index, ProgressText('transfer.state_skipped'))
+        self._sync_summary()
 
     def set_header(self, text: str):
         self._header_text = text or ""
@@ -229,7 +305,9 @@ class TransferProgressDialog(QDialog):
         for i in self._active:
             if self._states[i] == STATE_PENDING:
                 self._states[i] = STATE_RUNNING
-            self._set_status_text(i, detail or ProgressText("transfer.state_running"))
+            request = self.task_cancellation(i)
+            if request is None or not request.cancelled():
+                self._set_status_text(i, detail or ProgressText("transfer.state_running"))
         self._sync_summary()
 
     def requeue_row(self, index: int):
@@ -452,6 +530,8 @@ class TransferProgressDialog(QDialog):
                 self._tree.topLevelItem(index).setText(1, str(label))
         self._header.setText(str(self._header_text))
         self._hide_button.setText(t("transfer.hide"))
+        self._cancel_row_button.setText(t('transfer.cancel_item'))
+        self._retry_button.setText(t('transfer.retry_failed'))
         self._refresh_button()
         self._refresh_stage()
         self._sync_summary()
@@ -462,7 +542,7 @@ class TransferProgressDialog(QDialog):
         elif self._force_canceled:
             key = "transfer.canceling"
         elif self._canceled:
-            key = "transfer.force_stop"
+            key = "transfer.canceling" if self.has_task_actions() else "transfer.force_stop"
         else:
             key = "transfer.cancel"
         self._button.setText(t(key))
@@ -514,13 +594,15 @@ class TransferProgressDialog(QDialog):
             summary = t("transfer.summary_ok", done=settled,
                         total=len(self._states))
         self.setWindowTitle(f"{self._base_title} · {summary}")
+        self._sync_row_actions()
 
     def _on_button(self):
         if self._finished:
             self.close()
             return
         if self._canceled:
-            self._request_force_cancel()   # 再按一次 = 不等了，立刻断
+            if not self.has_task_actions():
+                self._request_force_cancel()
         else:
             self._request_cancel()
 
@@ -533,6 +615,9 @@ class TransferProgressDialog(QDialog):
         if self._canceled:
             return
         self._canceled = True
+        if self.has_task_actions():
+            self._button.setEnabled(False)
+            self._sync_row_actions()
         self._refresh_button()
         self._refresh_stage()
         self.canceled.emit()

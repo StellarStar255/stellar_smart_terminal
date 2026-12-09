@@ -3,9 +3,8 @@ SSH/SFTP session wrapper for Remote Explorer.
 
 Design notes:
 - One SSHSession per remote host. Holds a paramiko Transport + SFTPClient.
-- All blocking SFTP calls are dispatched to a single-threaded executor so the
-  Qt event loop never blocks. UI code submits a callable and gets back a
-  QFuture-like wrapper that fires a Qt signal when done.
+- Transfers and mutations share a serial worker. Interactive listings can use
+  a second SFTP channel on the same authenticated connection.
 - ~/.ssh/config is parsed once at startup; we hand back a list of resolved
   host configs (with HostName/User/Port/IdentityFile already resolved) so the
   UI doesn't have to know about ssh_config quirks.
@@ -36,6 +35,7 @@ import paramiko.sftp_file  # noqa: F401 — 用于全局调高 SFTP prefetch 块
 from paramiko.config import SSHConfig
 from file_persistence import file_sha256
 from remote_edit import sftp_target, sftp_digest, check_remote_digest
+from ssh_process_io import check_transfer_cancelled
 
 # paramiko 默认每个 SFTP 读请求只要 32KB。这是 SFTP 协议层的客户端参数，
 # 不影响 SSH 握手 / channel 协商；只在 prefetch() 把文件切成多少个 read
@@ -143,6 +143,31 @@ while queue:
         break
 send({'entries': batch, 'done': True, 'truncated': truncated})
 '''
+
+
+def _add_tar_upload_entries(archive, note_raw, paths, skipped,
+                            should_stop, should_include, on_item_error):
+    for index, item in enumerate(paths):
+        if should_stop is not None and should_stop():
+            break
+        if should_include is not None and not should_include(index):
+            continue
+        if isinstance(item, (tuple, list)):
+            path, name = item
+        else:
+            path, name = item, os.path.basename(os.fspath(item).rstrip(os.sep))
+        try:
+            info = archive.gettarinfo(path, arcname=name)
+            if info is not None and info.isreg():
+                with open(path, 'rb') as source:
+                    archive.addfile(info, _CountingReader(source, note_raw))
+            else:
+                archive.add(path, arcname=name)
+        except Exception as exc:
+            logger.warning('upload_files_tar: skipping %s: %s', path, exc)
+            skipped.append((path, str(exc)))
+            if on_item_error is not None:
+                on_item_error(index, exc)
 
 
 def _write_upload_tar(writer, compress, add_entries, note_raw):
@@ -270,12 +295,14 @@ def _auto_reconnect(method):
     """
     @functools.wraps(method)
     def wrapper(self: "SSHSession", *args, **kwargs):
+        check_transfer_cancelled()
         # 上一次重连失败后连接已被拆掉：先试着把连接重新建起来
         if self._sftp is None and self._was_connected:
             self._reconnect_or_fail_fast()
         try:
             return method(self, *args, **kwargs)
         except _RECONNECTABLE_ERRORS as exc:
+            check_transfer_cancelled()
             if not self._should_reconnect(exc):
                 raise
             self._reconnect_or_fail_fast()
@@ -726,6 +753,7 @@ def verified_download_writer(local_path, remote_path, initial, restat):
         if (latest.st_size != expected or
                 getattr(latest, 'st_mtime', None) != getattr(initial, 'st_mtime', None)):
             raise RuntimeError(t('remote.download_source_changed', name=remote_path))
+        check_transfer_cancelled()
 
 
 @dataclass
@@ -881,6 +909,7 @@ class SSHSession(QObject):
     """
 
     keychain_failed = pyqtSignal(str)
+    supports_archive_item_selection = True
     connected = pyqtSignal()
     connect_failed = pyqtSignal(str)        # error message
     disconnected = pyqtSignal()
@@ -897,6 +926,10 @@ class SSHSession(QObject):
         self._sftp: Optional[paramiko.SFTPClient] = None
         self._jump_clients: list[paramiko.SSHClient] = []  # ProxyJump 跳板连接（按跳序）
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"ssh-{host_config.alias}")
+        self._listing_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ssh-listing")
+        self._listing_channel_lock = threading.Lock()
+        self._listing_retry_at = 0.0
+        self._listing_limited_transport = None
         self._lock = threading.Lock()  # serializes paramiko calls just in case
         self._reconnect_lock = threading.Lock()  # 保证同一时刻只有一个重连在进行
         self._closed = threading.Event()
@@ -919,6 +952,7 @@ class SSHSession(QObject):
         self._listdir_cache: dict[str, tuple[float, list["RemoteEntry"]]] = {}
         self._cache_ttl = 30.0  # seconds
         self._cache_lock = threading.Lock()
+        self._cache_revision = 0
         # 远端是否有 tar（目录上传快路径的探测结果，按会话缓存）
         self._remote_has_tar: Optional[bool] = None
         self._remote_has_gzip: Optional[bool] = None
@@ -1722,6 +1756,7 @@ class SSHSession(QObject):
         self._client = None
         self._jump_clients = []
         self._executor.shutdown(wait=False)
+        self._listing_executor.shutdown(wait=False, cancel_futures=True)
         self.disconnected.emit()
 
     def abort(self):
@@ -1883,6 +1918,55 @@ class SSHSession(QObject):
         with self._lock:
             return fn(*args, **kwargs)
 
+    def submit_listing(self, path, use_cache=True, *, outdated=None):
+        return self._listing_executor.submit(self._browse_directory, path, use_cache, outdated)
+
+    def _browse_directory(self, path, use_cache, outdated):
+        def list_if_current():
+            if self._closed.is_set() or (outdated and outdated()):
+                return []
+            return self.listdir(path, use_cache)
+
+        if self._closed.is_set() or (outdated and outdated()):
+            return []
+        if self._lock.acquire(blocking=False):
+            try:
+                return list_if_current()
+            finally:
+                self._lock.release()
+
+        client = self._client
+        transport = client.get_transport() if client is not None else None
+        if transport is not None and transport.is_active():
+            limited = (transport is self._listing_limited_transport
+                       and time.monotonic() < self._listing_retry_at)
+            if not limited:
+                try:
+                    return self._list_directory(path, use_cache,
+                                                lambda: self._open_listing_sftp(transport),
+                                                close_sftp=True)
+                except (EOFError, paramiko.SSHException, TimeoutError):
+                    # Restricted servers may run only one SFTP subsystem. A
+                    # temporary refusal can also mean the available channels are busy.
+                    self._listing_limited_transport = transport
+                    self._listing_retry_at = time.monotonic() + 3
+        return self.submit(list_if_current).result()
+
+    def _open_listing_sftp(self, transport):
+        channel = transport.open_session(timeout=SFTP_OPEN_TIMEOUT)
+        timer = threading.Timer(SFTP_OPEN_TIMEOUT, channel.close)
+        timer.daemon = True
+        timer.start()
+        try:
+            channel.settimeout(SFTP_OP_TIMEOUT)
+            channel.invoke_subsystem('sftp')
+            return paramiko.SFTPClient(channel)
+        except BaseException:
+            channel.close()
+            raise
+        finally:
+            timer.cancel()
+
     # --- SFTP operations (run on background thread) ---
 
     def search_names(self, root, tokens, show_hidden, max_results, max_dirs,
@@ -1981,6 +2065,7 @@ class SSHSession(QObject):
     def invalidate_cache(self, path: Optional[str] = None):
         """清除某个路径（或全部）的 listdir 缓存。在改动远端后调用。"""
         with self._cache_lock:
+            self._cache_revision += 1
             if path is None:
                 self._listdir_cache.clear()
             else:
@@ -1988,18 +2073,26 @@ class SSHSession(QObject):
 
     @_auto_reconnect
     def listdir(self, path: str, use_cache: bool = True) -> list[RemoteEntry]:
-        if use_cache:
-            with self._cache_lock:
-                cached = self._listdir_cache.get(path)
-            if cached and (time.time() - cached[0]) < self._cache_ttl:
-                return list(cached[1])
-        sftp = self._require()
-        attrs = sftp.listdir_attr(path)
+        return self._list_directory(path, use_cache, self._require)
+
+    def _list_directory(self, path, use_cache, get_sftp, *, close_sftp=False):
+        with self._cache_lock:
+            revision = self._cache_revision
+            cached = self._listdir_cache.get(path) if use_cache else None
+        if cached and (time.time() - cached[0]) < self._cache_ttl:
+            return list(cached[1])
+        if close_sftp:
+            # Release the extra channel before a queued tar stream needs it.
+            with self._listing_channel_lock, closing(get_sftp()) as sftp:
+                attrs = sftp.listdir_attr(path)
+        else:
+            attrs = get_sftp().listdir_attr(path)
         entries = [_attr_to_entry(path, a) for a in attrs]
         # 隐藏 .开头 默认不过滤（UI 自己决定），这里只排个序
         entries.sort(key=lambda e: (not e.is_dir, e.name.lower()))
         with self._cache_lock:
-            self._listdir_cache[path] = (time.time(), entries)
+            if revision == self._cache_revision:
+                self._listdir_cache[path] = (time.time(), entries)
         return list(entries)
 
     @_auto_reconnect
@@ -2165,12 +2258,18 @@ class SSHSession(QObject):
         try:
             with sftp.open(tmp_path, 'wx'):
                 owned = True
-            sftp.put(local_path, tmp_path, callback=progress_cb)
+            def report(done, total):
+                check_transfer_cancelled()
+                if progress_cb is not None:
+                    progress_cb(done, total)
+
+            sftp.put(local_path, tmp_path, callback=report)
             if mode is not None:
                 sftp.chmod(tmp_path, mode)
             if expected_hash is not None:
                 # Recheck after the potentially long transfer as well.
                 check_remote_digest(sftp_digest(sftp, remote_path), expected_hash, desired)
+            check_transfer_cancelled()
             try:
                 sftp.posix_rename(tmp_path, remote_path)
             except OSError:
@@ -2244,7 +2343,7 @@ class SSHSession(QObject):
     @_auto_reconnect
     def upload_files_tar(self, local_paths: list, remote_dir: str,
                          total_bytes: int = 0, progress_cb=None,
-                         should_stop=None) -> list:
+                         should_stop=None, *, should_include=None, on_item_error=None) -> list:
         """多个文件/目录一次性打 tar 流上传到 remote_dir（arcname 取 basename）。
 
         和 upload_dir_tar 同一条快路径，只是入口是"一批路径"而不是"一个目录"：
@@ -2258,32 +2357,13 @@ class SSHSession(QObject):
         文件。用户点「取消」走的是这条，而不是直接关 socket —— 关 socket 会
         让正在写的那个文件在远端留半截。
         """
-        skipped: list = []
+        skipped = []
 
-        def _add(tf, note_raw):
-            for item in local_paths:
-                if should_stop is not None and should_stop():
-                    break
-                # 每项可以是路径，也可以是 (路径, 归档名) —— 粘贴时目标可能被
-                # 改过名（"x (2).txt"），归档名就得用改过的那个
-                if isinstance(item, (tuple, list)):
-                    p, arc = item[0], item[1]
-                else:
-                    p, arc = item, os.path.basename(str(item).rstrip(os.sep))
-                try:
-                    info = tf.gettarinfo(p, arcname=arc)
-                    if info is not None and info.isreg():
-                        # 自己读文件体，好按「原始字节」报进度：压缩之后
-                        # 通道字节和文件字节不是一回事
-                        with open(p, "rb") as fh:
-                            tf.addfile(info, _CountingReader(fh, note_raw))
-                    else:
-                        tf.add(p, arcname=arc)   # 目录 / 软链：没有数据体
-                except Exception as e:      # noqa: BLE001 — 逐个跳过并回报
-                    logger.warning("upload_files_tar: skipping %s: %s", p, e)
-                    skipped.append((p, str(e)))
+        def add_entries(archive, note_raw):
+            _add_tar_upload_entries(archive, note_raw, local_paths, skipped,
+                                    should_stop, should_include, on_item_error)
 
-        self._stream_tar(remote_dir, _add, total_bytes, progress_cb,
+        self._stream_tar(remote_dir, add_entries, total_bytes, progress_cb,
                          compress=_worth_compressing(local_paths)
                          and self.remote_has_gzip())
         return skipped
@@ -2326,7 +2406,8 @@ class SSHSession(QObject):
         transport = client.get_transport() if client is not None else None
         if transport is None:
             raise RuntimeError("not connected")
-        chan = transport.open_session(timeout=CONNECT_TIMEOUT)
+        with self._listing_channel_lock:
+            chan = transport.open_session(timeout=CONNECT_TIMEOUT)
         err_buf = bytearray()
 
         def _drain():
@@ -2416,8 +2497,14 @@ class SSHSession(QObject):
         """
         sftp = self._require()
         attr = sftp.stat(remote_path)
+
+        def report(done, total):
+            check_transfer_cancelled()
+            if progress_cb is not None:
+                progress_cb(done, total)
+
         with verified_download_writer(local_path, remote_path, attr, lambda: sftp.stat(remote_path)) as stream:
-            sftp.getfo(remote_path, stream, callback=progress_cb)
+            sftp.getfo(remote_path, stream, callback=report)
         return attr
 
     @_auto_reconnect

@@ -49,7 +49,7 @@ def check_remote_digest(actual, expected, desired):
         raise RemoteFileConflictError()
 
 
-def atomic_upload_command(quoted_path, quoted_temporary, expected=None, desired=None):
+def atomic_upload_command(quoted_path, quoted_temporary, expected=None, desired=None, *, size=None):
     """One POSIX shell command; temporary creation is exclusive and owned.
 
     Resolve file symlinks before publishing. stat supports GNU and BSD hosts.
@@ -72,6 +72,10 @@ def atomic_upload_command(quoted_path, quoted_temporary, expected=None, desired=
         'set -C; exec 3> "$temporary" || exit 1; '
         "trap 'rm -f -- \"$temporary\"' 0; "
         'cat >&3 || exit 1; '
+    )
+    if size is not None:
+        command += f'[ "$(wc -c < "$temporary")" -eq {int(size)} ] || exit 1; '
+    command += (
         'if [ -e "$target" ]; then [ -f "$target" ] || exit 1; '
         'mode=$(stat -c %a -- "$target" 2>/dev/null || stat -f %Lp "$target") || exit 1; '
         'chmod "$mode" "$temporary" || exit 1; fi; '

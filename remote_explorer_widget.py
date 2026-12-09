@@ -22,8 +22,8 @@ import time
 import uuid
 import weakref
 from collections import deque
-from concurrent.futures import CancelledError, ThreadPoolExecutor
-from functools import partial
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+from functools import partial, wraps
 from typing import Optional
 
 from PyQt6.QtWidgets import (
@@ -33,7 +33,7 @@ from PyQt6.QtWidgets import (
     QApplication, QSizePolicy, QProgressBar, QProgressDialog, QStyle, QStyledItemDelegate,
     QAbstractItemView, QDialog, QComboBox, QCheckBox, QDialogButtonBox, QStyleOptionViewItem,
 )
-from PyQt6.QtCore import (Qt, pyqtSignal, QTimer, QMimeData, QUrl, QSize, QEvent,
+from PyQt6.QtCore import (Qt, pyqtSignal, QTimer, QMimeData, QUrl, QSize, QEvent, QEventLoop,
                           QRectF, QItemSelectionModel, QThreadPool, QStandardPaths)
 from PyQt6.QtGui import (QAction, QActionGroup, QCursor, QDrag, QShortcut,
                          QKeySequence, QDesktopServices, QIcon, QPainter,
@@ -42,10 +42,11 @@ from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
 
 from i18n import t
 from remote_file_sync import RemoteFileSync
+from ssh_process_io import TransferCancellation, TransferCancelledError, check_transfer_cancelled
 from transfer_progress import ElidedLabel, FileProgressDialog, ProgressText
 import explorer_clipboard
 import explorer_common
-from explorer_common import _TransferRateTracker, _BYTE_BAR_SCALE  # 共享的测速/刻度
+from explorer_common import _TransferRateTracker  # 共享的测速
 from explorer_common import _BreadcrumbBar  # 与本地 Explorer 同款面包屑
 import remote_bookmarks
 import ssh_control
@@ -63,6 +64,49 @@ import app_config
 from app_logging import get_logger
 
 logger = get_logger(__name__)
+
+_upload_preparation = ThreadPoolExecutor(max_workers=2, thread_name_prefix='upload-preparation')
+
+
+def _upload_size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _scan_upload_tree(path, *, collect=False, cancelled=lambda: False):
+    """Count bytes and optionally collect the ordered SFTP directory plan."""
+    entries = []
+    total = 0
+
+    def on_error(exc):
+        if collect:
+            raise exc
+
+    for root, directories, files in os.walk(path, onerror=on_error):
+        check_transfer_cancelled()
+        if cancelled():
+            return 0, []
+        relative = os.path.relpath(root, path)
+        if relative == '.':
+            relative = ''
+        if collect:
+            for name in directories:
+                check_transfer_cancelled()
+                entries.append((None, os.path.join(relative, name), 0))
+        for name in files:
+            check_transfer_cancelled()
+            if cancelled():
+                return 0, []
+            local = os.path.join(root, name)
+            if not collect and os.path.islink(local):
+                continue  # tar stores the link itself, without the target bytes.
+            size = _upload_size(local)
+            total += size
+            if collect:
+                entries.append((local, os.path.join(relative, name), size))
+    return total, entries
 
 # 远端文件的本地缓存根目录：进程级 mkdtemp（0700），退出时整体删除。
 # 以前是 gettempdir()/smart_terminal_remote_<alias>：路径可预测、默认权限、
@@ -85,7 +129,7 @@ class _DownloadStatus(QFrame):
     """Show progress for explicit saves without taking focus from the remote tree."""
 
     progress = pyqtSignal(object, str, 'qint64', 'qint64')
-    completed = pyqtSignal(object, str, str)
+    completed = pyqtSignal(object, str, str, object, bool)
 
     def __init__(self, panel):
         super().__init__(panel)
@@ -95,6 +139,10 @@ class _DownloadStatus(QFrame):
         self.pending = self.total = 0
         self.saved = []
         self.errors = []
+        self.tasks = {}
+        self.failed = []
+        self.cancelled = 0
+        self.active = None
         self.rate = _TransferRateTracker()
         self._stage_key = None
         self._stage_args = {}
@@ -105,6 +153,12 @@ class _DownloadStatus(QFrame):
         row = QHBoxLayout()
         self.label = ElidedLabel()
         row.addWidget(self.label, 1)
+        self.cancel = QPushButton()
+        self.cancel.clicked.connect(self._choose_cancel)
+        row.addWidget(self.cancel)
+        self.retry = QPushButton()
+        self.retry.clicked.connect(self._retry_failed)
+        row.addWidget(self.retry)
         self.folder = QPushButton()
         self.folder.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
         self.folder.setFixedWidth(28)
@@ -125,6 +179,8 @@ class _DownloadStatus(QFrame):
         self.hide()
 
     def apply_language(self):
+        self.cancel.setText(t('transfer.cancel'))
+        self.retry.setText(t('transfer.retry_failed'))
         self.folder.setAccessibleName(t("remote.open_containing_folder"))
         self.folder.setToolTip(t("remote.open_containing_folder"))
         self.dismiss.setAccessibleName(t("transfer.close"))
@@ -136,6 +192,10 @@ class _DownloadStatus(QFrame):
         self.pending = self.total = 0
         self.saved.clear()
         self.errors.clear()
+        self.tasks.clear()
+        self.failed.clear()
+        self.cancelled = 0
+        self.active = None
         self._stage_key = None
         self._progress_bytes = None
         self.hide()
@@ -156,9 +216,39 @@ class _DownloadStatus(QFrame):
             self._render_stage()
         self.folder.hide()
         self.dismiss.hide()
+        self.retry.hide()
+        self.cancel.setEnabled(True)
+        self.cancel.show()
         self.bar.show()
         self.show()
         return self.group
+
+    def _choose_cancel(self):
+        tasks = [(token, task) for token, task in self.tasks.items() if not token.cancelled()]
+        if len(tasks) == 1:
+            self._cancel_task(tasks[0][0])
+        elif tasks:
+            menu = QMenu(self)
+            for token, (request, _future) in tasks:
+                source, folder, save_path, _version = request
+                destination = save_path or os.path.join(folder, source.name)
+                action = menu.addAction(f'{source.path} → {destination}'.replace('&', '&&'))
+                action.triggered.connect(lambda _checked=False, task=token: self._cancel_task(task))
+            menu.exec(self.cancel.mapToGlobal(self.cancel.rect().bottomLeft()))
+            menu.deleteLater()
+
+    def _cancel_task(self, token):
+        task = self.tasks.get(token)
+        if task is None:
+            return
+        token.cancel()
+        if task[1] is not None:
+            task[1].cancel()
+        self.cancel.setEnabled(any(not task.cancelled() for task in self.tasks))
+
+    def _retry_failed(self):
+        if not self.pending and self.failed and self.session is self.panel._session:
+            self.panel._enqueue_remote_downloads(self.session, list(self.failed))
 
     def _set_stage(self, key, *, progress_bytes=None, **args):
         self._stage_key, self._stage_args = key, args
@@ -174,11 +264,19 @@ class _DownloadStatus(QFrame):
             if stats:
                 text += f" · {stats}"
         position = f"{self.total - self.pending + 1}/{self.total} · " if self.pending and self.total > 1 else ""
+        if not self.pending and self.cancelled and (self.saved or self.errors):
+            text += ' · ' + t('transfer.cancelled_count', count=self.cancelled)
         self.label.setText(position + text)
 
     def _progress(self, group, path, done, total):
+        task = None
+        if isinstance(group, tuple):
+            group, task = group
         if group is not self.group or self.session is not self.panel._session:
             return
+        if task is not None and task not in self.tasks:
+            return
+        self.active = task
         self.panel._touch_activity()
         name = posixpath.basename(path)
         if done < 0 or total < 0:
@@ -194,30 +292,47 @@ class _DownloadStatus(QFrame):
             self._set_stage("remote.downloading", progress_bytes=(done, total), name=name,
                             done=self.panel._fmt_size(done), total=self.panel._fmt_size(total))
 
-    def _completed(self, group, saved_path, error):
+    def _completed(self, group, saved_path, error, token=None, cancelled=False):
         if group is not self.group or self.session is not self.panel._session:
             return
-        if error:
+        task = self.tasks.pop(token, None)
+        if cancelled:
+            self.cancelled += 1
+        elif error:
             self.errors.append(error)
+            if task is not None:
+                self.failed.append(task[0])
         else:
             self.saved.append(saved_path)
         self.panel._touch_activity()
         self.pending -= 1
-        self.rate.reset()
+        if self.active is None or self.active is token:
+            self.active = None
+            self.rate.reset()
         if self.pending:
-            self.bar.setRange(0, 0)
-            self._set_stage("transfer.state_pending")
+            if self.active is None:
+                self.bar.setRange(0, 0)
+                self._set_stage("transfer.state_pending")
+            else:
+                self._render_stage()
             return
         self.bar.hide()
+        self.cancel.hide()
+        self.retry.setVisible(bool(self.failed))
         self.dismiss.show()
         self.folder.setVisible(bool(self.saved))
         if self.errors:
             self._set_stage("remote.download_result", saved=len(self.saved), failed=len(self.errors))
+        elif not self.saved and self.cancelled:
+            self._set_stage('transfer.state_skipped')
         elif len(self.saved) == 1:
             self._set_stage("remote.download_saved", name=os.path.basename(self.saved[0]))
         else:
             self._set_stage("remote.download_saved_count", count=len(self.saved))
-        self.label.setToolTip("\n".join(self.saved + self.errors))
+        lines = self.saved + self.errors
+        if self.cancelled:
+            lines = [*lines, t('transfer.cancelled_count', count=self.cancelled)]
+        self.label.setToolTip("\n".join(lines))
         if self.errors:
             self.panel._toast_error("\n".join(self.errors))
 
@@ -3852,6 +3967,19 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     # ---------- 文件树 ----------
 
+    @staticmethod
+    def _submit_listing(session, path, use_cache=True, *, outdated=None):
+        browse = getattr(type(session), 'submit_listing', None)
+        if browse is not None:
+            return browse(session, path, use_cache, outdated=outdated)
+        if outdated is not None:
+            def listdir():
+                return [] if outdated() else session.listdir(path)
+            return session.submit(listdir)
+        if use_cache:
+            return session.submit(session.listdir, path)
+        return session.submit(session.listdir, path, False)
+
     def _on_root_loaded(self, sess, gen, entries):
         if sess is self._session and gen == self._top_level_gen:
             self._root_listing_pending = False
@@ -3892,10 +4020,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if self._session is None:
             self._tree.clear()
             return
-        # 注意：这里**不能**先把树清空。listdir 排在会话那条单 worker 线程上，
-        # 正在传一批大文件时要等好几分钟才轮得到它 —— 先清空就等于整个传输
-        # 期间左边一片空白、什么都看不了。旧内容留着，等结果到了由
-        # _apply_top_level 一次性换掉。
+        # Keep the current tree visible until the requested listing arrives.
         self._top_level_gen += 1
         gen = self._top_level_gen
         self._root_listing_pending = True
@@ -3904,7 +4029,11 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._update_bookmark_btn_state()
         sess = self._session
         path = self._current_path or "/"
-        fut = sess.submit(sess.listdir, path)
+        try:
+            fut = self._submit_listing(sess, path, outdated=lambda: gen != self._top_level_gen)
+        except RuntimeError as exc:
+            self._on_root_failed(sess, gen, exc, restoring)
+            return
 
         def on_done(f):
             try:
@@ -4258,8 +4387,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if self._root_listing_pending or self._auto_refresh_pending > 0:
             return  # 上一轮还没回来，跳过这次
         if self._active_transfer_job() is not None:
-            # 正在传一批文件：worker 线程被占满，poll 出来的 listdir 只会排
-            # 在传输后面，还会把正在写入的目录反复重排。传完那一下会刷新。
+            # Give interactive requests priority and avoid reordering the tree
+            # while a batch writes into it. The batch refreshes on completion.
             return
         targets = self._collect_auto_refresh_paths()
         if not targets:
@@ -4312,7 +4441,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             item = self._find_item_by_path(path)
             if item is not None:
                 subtree = (item, item.data(0, _ROLE_REQ_GEN))
-        fut = sess.submit(sess.listdir, path, False)
+        fut = self._submit_listing(sess, path, False)
 
         def on_done(f):
             try:
@@ -4536,9 +4665,15 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 说明节点其间被刷新/重新请求过，旧结果直接丢弃（防竞态串台）。
         gen = (parent_item.data(0, _ROLE_REQ_GEN) or 0) + 1
         parent_item.setData(0, _ROLE_REQ_GEN, gen)
-        fut = sess.submit(sess.listdir, path)
+        try:
+            fut = self._submit_listing(sess, path)
+        except RuntimeError as exc:
+            self._on_subtree_failed(parent_item, gen, str(exc))
+            return
 
         def on_done(f):
+            if sip.isdeleted(self) or sip.isdeleted(parent_item):
+                return
             try:
                 entries: list[RemoteEntry] = f.result()
             except Exception as e:
@@ -4706,12 +4841,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         path, depth = queue.popleft()
         sess = state['sess']
         try:
-            # A cancelled request may have spent minutes queued behind a transfer.
-            def list_if_current():
-                if gen != self._search_gen:
-                    return []
-                return sess.listdir(path)
-            fut = sess.submit(list_if_current)
+            fut = self._submit_listing(sess, path, outdated=lambda: gen != self._search_gen)
         except Exception:
             self._search_finalize(gen, state, True)
             return
@@ -5292,7 +5422,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if snapshot is not None:
             snapshot.discard()
 
-    def _clipboard_paste_into(self, target_dir: str):
+    def _clipboard_paste_into(self, target_dir: str, *, items=None):
         """把跨面板剪贴板里的项目粘贴到当前远端 target_dir。
 
         语义（和本地 Explorer 一致）：
@@ -5301,10 +5431,20 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         """
         if self._session is None:
             return
-        items = explorer_clipboard.effective_items()
+        if self._active_transfer_job() is not None:
+            self._reopen_transfer_job()
+            return
+        items = list(explorer_clipboard.effective_items() if items is None else items)
         if not items or not target_dir:
             return
         sess = self._session
+
+        def retry_failed(rows):
+            if self._session is sess:
+                sess.invalidate_cache(target_dir)
+                self._clipboard_paste_into(target_dir, items=[items[row] for row in rows])
+            else:
+                self._toast_error(t('remote.session_lost'))
 
         errors: list[str] = []
         sticky_decision: Optional[str] = None
@@ -5316,7 +5456,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         job = self._begin_transfer_job(
             [self._clipboard_item_name(it) for it in items],
             header=ProgressText("remote.pasting_progress", dst=target_dir),
-            title=ProgressText("remote.title"))
+            title=ProgressText("remote.title"), retry_failed=retry_failed)
 
         # 把目标目录的现有条目预拉一次：既避免每次起名都来回 stat，也让
         # 「覆盖」时能直接知道同名的是文件还是目录（决定要不要先删）
@@ -5333,9 +5473,13 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         pending_rows: list[int] = []               # 与 pending_files 对齐的行号
 
         for row, it in enumerate(items):
-            if cancel_all or (job is not None and job.was_canceled()):
+            if self._session is not sess or cancel_all or (job is not None and job.was_canceled()):
                 cancel_all = True
                 break
+            request = job.task_cancellation(row) if job is not None else None
+            if request is not None and request.cancelled():
+                job.finish_cancelled_row(row)
+                continue
             kind = it[0]
             if job is not None:
                 # 这一步只是准备（解冲突 / 覆盖前删旧文件），不是在传数据
@@ -5348,6 +5492,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     # 本地 → 远端，永远算跨存储
                     if remote_name_exists(name):
                         decision = self._resolve_paste_conflict(name, sticky_decision)
+                        if request is not None and request.cancelled():
+                            raise TransferCancelledError()
                         if decision is None:
                             cancel_all = True
                             break
@@ -5368,7 +5514,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                             name = explorer_clipboard.next_free_name(name, remote_name_exists)
                             dst = posixpath.join(target_dir, name)
                     if os.path.isdir(src) and not os.path.islink(src):
-                        self._upload_local_dir(sess, src, dst)
+                        self._upload_local_dir(sess, src, dst, request=request)
                         self._finish_job_row(job, row)
                     else:
                         # 攒到最后一批传：这会儿只是排队，退回「等待中」，
@@ -5389,6 +5535,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     dst = posixpath.join(target_dir, name)
                     src_dir = posixpath.dirname(remote_src.rstrip("/")) or "/"
                     same_folder = (src_sess is sess and src_dir == target_dir)
+                    overwrite = False
                     # 同源同路径粘到同一目录 → 必走 (N) 序号尾缀
                     if same_folder:
                         if remote_name_exists(name):
@@ -5396,6 +5543,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                             dst = posixpath.join(target_dir, name)
                     elif remote_name_exists(name):
                         decision = self._resolve_paste_conflict(name, sticky_decision)
+                        if request is not None and request.cancelled():
+                            raise TransferCancelledError()
                         if decision is None:
                             cancel_all = True
                             break
@@ -5406,25 +5555,32 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                             self._skip_job_row(job, row)
                             continue
                         if action == "overwrite":
-                            self._remote_remove(sess, dst)
-                            existing.discard(name)
+                            overwrite = True
                         else:
                             name = explorer_clipboard.next_free_name(name, remote_name_exists)
                             dst = posixpath.join(target_dir, name)
                     # 走临时文件中转：远程源 → 本地 temp → 远程目标
-                    self._remote_to_remote(src_sess, sess, remote_src, dst)
+                    if request is None and not overwrite:
+                        self._remote_to_remote(src_sess, sess, remote_src, dst)
+                    else:
+                        self._remote_to_remote(src_sess, sess, remote_src, dst, request=request,
+                                               overwrite=overwrite, previous=existing_entries.get(name))
                     existing.add(name)
                     self._finish_job_row(job, row)
                 else:
                     errors.append(f"Unknown clipboard item: {it!r}")
                     self._finish_job_row(job, row, f"Unknown clipboard item: {it!r}")
+            except (TransferCancelledError, CancelledError):
+                if job is not None:
+                    job.finish_cancelled_row(row)
             except Exception as e:
-                errors.append(f"{it}: {e}")
-                self._finish_job_row(job, row, str(e))
+                reason = str(e) or type(e).__name__
+                errors.append(f"{it}: {reason}")
+                self._finish_job_row(job, row, reason)
 
         # 批量上传攒下的本地文件：单 worker 线程串行执行，所有文件共用一个
         # live 字节计数，进度框显示「已完成文件累计 + 当前文件已传字节」
-        if pending_files and not cancel_all:
+        if pending_files and not cancel_all and self._session is sess:
             errors.extend(self._upload_pairs(sess, pending_files, target_dir,
                                              rows=pending_rows))
 
@@ -5433,6 +5589,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # （单条目粘贴）或映射不上的错误仍照旧弹出来
         if errors and not failures:
             QMessageBox.warning(self, t("remote.op_failed_title"), "\n".join(errors))
+        if self._session is not sess:
+            return
         # Keep search results active even when pasting into a nested match.
         if not self._search_results.isHidden():
             self._refresh_current_view()
@@ -5505,119 +5663,124 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         else:
             self._await_remote(sess, sess.remove, path, label=label)
 
-    def _upload_local_dir(self, sess: SSHSession, local_dir: str, remote_dir: str):
-        """把本地目录递归上传到 remote_dir。
+    def _prepare_upload(self, prepare, *, request=None):
+        """Wait for cancellable local filesystem work without blocking Qt."""
+        preparation = TransferCancellation()
+        job = self._active_transfer_job()
+        session = self._session
+        label = ProgressText('transfer.state_preparing')
+        dialog = None
+        if job is None:
+            dialog = FileProgressDialog(label, 0, self)
+            dialog.setWindowModality(Qt.WindowModality.NonModal)
+            dialog.setMinimumDuration(300)
+            dialog.canceled.connect(preparation.cancel)
+            dialog.setValue(0)
+        else:
+            job.set_stage(label)
+            job.canceled.connect(preparation.cancel)
 
-        快路径：远端有 tar（Linux 基本必有）→ 本地打 tar 流经单条 SSH 通道
-        直灌、远端边收边解。逐文件 SFTP 每个文件 5-6 次网络往返且串行，
-        小文件多的目录慢 1-2 个数量级，仅在远端无 tar 时兜底。
-        """
-        fut = sess.submit(sess.remote_has_tar)
-        self._wait_future_with_progress(
-            [fut], ProgressText("remote.pasting_progress", dst=remote_dir),
-            tolerate_errors=True, abort_sessions=[sess])
+        future = _upload_preparation.submit(preparation.wrap(prepare))
+        loop = QEventLoop()
+        timer = QTimer()
+
+        def check():
+            if (sip.isdeleted(self) or self._session is not session
+                    or (job is not None and (sip.isdeleted(job) or job.was_canceled()))
+                    or (request is not None and request.cancelled())):
+                preparation.cancel()
+            if preparation.cancelled() or future.done():
+                loop.quit()
+
+        timer.setInterval(25)
+        timer.timeout.connect(check)
         try:
-            has_tar = bool(fut.result())
-        except Exception:
-            has_tar = False
+            check()
+            if not preparation.cancelled() and not future.done():
+                timer.start()
+                loop.exec()
+            if preparation.cancelled():
+                future.cancel()
+                raise TransferCancelledError()
+            return future.result()
+        finally:
+            timer.stop()
+            if job is not None and not sip.isdeleted(job):
+                job.canceled.disconnect(preparation.cancel)
+            if dialog is not None and not sip.isdeleted(dialog):
+                dialog.close()
+                dialog.deleteLater()
+
+    def _upload_local_dir(self, sess: SSHSession, local_dir: str, remote_dir: str,
+                          *, request=None, prefer_tar=True):
+        """Stream a directory or use a prepared SFTP plan on servers without tar."""
+        label = ProgressText('remote.pasting_progress', dst=remote_dir)
+        has_tar = prefer_tar and self._remote_supports_tar(sess)
+        total, entries = self._prepare_upload(
+            lambda: _scan_upload_tree(local_dir, collect=not has_tar), request=request)
+        live = {'bytes': 0}
         if has_tar:
-            total = 0
-            for root, _dirs, files in os.walk(local_dir):
-                for fname in files:
-                    try:
-                        total += os.path.getsize(os.path.join(root, fname))
-                    except OSError:  # 尽力而为，失败不影响主流程
-                        pass
-            live = {"bytes": 0}
-            fut = sess.submit(sess.upload_dir_tar, local_dir, remote_dir,
-                              total, self._make_live_progress_cb(live))
-            self._wait_future_with_progress(
-                [fut], ProgressText("remote.pasting_progress", dst=remote_dir),
-                sizes=[total], live=live, abort_sessions=[sess])
+            def upload_dir_tar(*args):
+                # Once a directory enters the tar stream, finish it before stopping.
+                if request is not None and request.cancelled():
+                    raise TransferCancelledError()
+                return sess.upload_dir_tar(*args)
+
+            job = self._active_transfer_job()
+            if job is not None:
+                job.allow_cancel_running(False)
+            try:
+                self._wait_transfer(sess, upload_dir_tar, local_dir, remote_dir,
+                                    total, self._make_live_progress_cb(live), label=label,
+                                    sizes=[total], live=live)
+            finally:
+                if job is not None and not sip.isdeleted(job):
+                    job.allow_cancel_running(True)
             return
 
-        # 必须走 _wait_future_with_progress：裸 fut.result() 会在 GUI 线程上
-        # 无限期阻塞（断线重连、SFTP 卡死），且此刻连进度框都还没弹，用户
-        # 连「取消」都点不到 —— 整窗连同所有终端标签一起冻死。
-        fut = sess.submit(sess.mkdir, remote_dir)
-        self._wait_future_with_progress(
-            [fut], ProgressText("remote.pasting_progress", dst=remote_dir),
-            tolerate_errors=True, abort_sessions=[sess])
-        try:
-            fut.result()
-        except Exception as e:
-            # 可能已存在，忽略；真实权限问题会在后续上传时显式报错
-            logger.debug(f"[RemoteExplorerPanel] mkdir {remote_dir} failed: {e}")
-        futures = []
-        sizes = []  # 与 futures 对齐：upload 记文件字节数，mkdir 记 0
-        # 单 worker 线程串行执行 → 所有文件共用一个 live 字节计数即可，
-        # 进度框显示"已完成文件累计 + 当前文件已传字节"
-        live = {"bytes": 0}
-        live_cb = self._make_live_progress_cb(live)
-        for root, dirs, files in os.walk(local_dir):
-            rel = os.path.relpath(root, local_dir)
-            remote_root = remote_dir if rel == "." else posixpath.join(
-                remote_dir, *rel.split(os.sep)
-            )
-            for d in dirs:
-                r_path = posixpath.join(remote_root, d)
-                f = sess.submit(sess.mkdir, r_path)
-                # mkdir 失败（已存在）不致命，等会回收
-                futures.append(f)
-                sizes.append(0)
-            for fname in files:
-                local_path = os.path.join(root, fname)
-                r_path = posixpath.join(remote_root, fname)
-                futures.append(sess.submit(sess.upload_with_progress,
-                                           local_path, r_path, live_cb))
-                try:
-                    sizes.append(os.path.getsize(local_path))
-                except OSError:
-                    sizes.append(0)
-        # 等所有 future 完成；mkdir 的失败吞掉
-        self._wait_future_with_progress(futures, ProgressText("remote.pasting_progress",
-                                                   dst=remote_dir),
-                                        tolerate_errors=True, sizes=sizes,
-                                        live=live, abort_sessions=[sess])
+        def upload_directory():
+            uploaded = 0
+            sess.mkdir(remote_dir)
+            for local, relative, size in entries:
+                check_transfer_cancelled()
+                remote = posixpath.join(remote_dir, *relative.split(os.sep))
+                if local is None:
+                    sess.mkdir(remote)
+                else:
+                    def progress(done, _total):
+                        live['bytes'] = uploaded + done
+
+                    sess.upload_with_progress(local, remote, progress)
+                    uploaded += size
+
+        self._wait_transfer(sess, upload_directory, label=label, request=request,
+                            sizes=[total], live=live)
 
     def _remote_to_remote(self, src_sess: SSHSession, dst_sess: SSHSession,
-                          src_path: str, dst_path: str):
-        """跨/同 session 远程 → 远程：经本地 temp 中转"""
-        # 先 stat 源判断是不是目录
-        entry: RemoteEntry = self._await_remote(
-            src_sess, src_sess.stat, src_path,
-            label=ProgressText("remote.pasting_progress", dst=dst_path))
-        tmp_root = tempfile.mkdtemp(prefix="smart_terminal_paste_")
-        try:
-            tmp_local = os.path.join(tmp_root, os.path.basename(src_path.rstrip("/")) or "item")
+                          src_path: str, dst_path: str, *, request=None, overwrite=False, previous=None):
+        """Copy through a private local directory, with one cancellation request for both legs."""
+        label = ProgressText("remote.pasting_progress", dst=dst_path)
+        entry = self._wait_transfer(src_sess, src_sess.stat, src_path, label=label, request=request)
+        with tempfile.TemporaryDirectory(prefix="smart_terminal_paste_") as directory:
+            local = os.path.join(directory, os.path.basename(src_path.rstrip("/")) or "item")
             if entry.is_dir:
-                self._download_remote_recursive(src_sess, src_path, tmp_local)
-                self._upload_local_dir(dst_sess, tmp_local, dst_path)
+                self._wait_transfer(src_sess, explorer_common.download_staged_entry,
+                                    src_sess, entry, local, label=label, request=request)
             else:
-                fut = src_sess.submit(src_sess.download, src_path, tmp_local)
-                self._wait_future_with_progress([fut], ProgressText("remote.pasting_progress",
-                                                         dst=dst_path),
-                                                abort_sessions=[src_sess])
-                try:
-                    nbytes = os.path.getsize(tmp_local)
-                except OSError:
-                    nbytes = 0
+                self._wait_transfer(src_sess, src_sess.download, src_path, local,
+                                    label=label, request=request)
+            if request is not None and request.cancelled():
+                raise TransferCancelledError()
+            if overwrite and self._overwrite_needs_delete(previous, entry.is_dir):
+                self._remote_remove(dst_sess, dst_path)
+            if entry.is_dir:
+                self._upload_local_dir(dst_sess, local, dst_path, request=request)
+            else:
                 live = {"bytes": 0}
-                fut2 = dst_sess.submit(dst_sess.upload_with_progress,
-                                       tmp_local, dst_path,
-                                       self._make_live_progress_cb(live))
-                self._wait_future_with_progress([fut2], ProgressText("remote.pasting_progress",
-                                                          dst=dst_path),
-                                                sizes=[nbytes], live=live,
-                                                abort_sessions=[dst_sess])
-        finally:
-            try:
-                import shutil as _shutil
-                _shutil.rmtree(tmp_root, ignore_errors=True)
-                if os.path.exists(tmp_root):
-                    logger.warning(f"[RemoteExplorerPanel] temp dir not fully removed: {tmp_root}")
-            except Exception as e:
-                logger.warning(f"[RemoteExplorerPanel] temp dir cleanup failed: {tmp_root}: {e}")
+                self._wait_transfer(dst_sess, dst_sess.upload_with_progress,
+                                    local, dst_path, self._make_live_progress_cb(live),
+                                    label=label, request=request,
+                                    sizes=[os.path.getsize(local)], live=live)
 
     def _open_remote_file(self, entry: RemoteEntry):
         """打开远端文件 —— 流式下载到本地临时文件，带进度，自动缓存。
@@ -6058,12 +6221,17 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             except OSError as exc:
                 self._toast_error(str(exc))
                 return
-        status = self._download_status
-        group = status.enqueue(sess, entries)
+        self._enqueue_remote_downloads(sess, [(entry, folder, save_path, confirmed_version)
+                                              for entry in entries])
 
-        def download(entry):
+    def _enqueue_remote_downloads(self, sess, requests):
+        status = self._download_status
+        group = status.enqueue(sess, [request[0] for request in requests])
+
+        def download(entry, folder, save_path, confirmed_version, token):
+            task = (group, token)
             if not sip.isdeleted(status):
-                status.progress.emit(group, entry.path, -1, -1)
+                status.progress.emit(task, entry.path, -1, -1)
             last_emit = 0.0
 
             def progress_for(path):
@@ -6073,7 +6241,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     if now - last_emit >= 0.25 or (not entry.is_dir and done == total):
                         last_emit = now
                         if not sip.isdeleted(status):
-                            status.progress.emit(group, path, done, total)
+                            status.progress.emit(task, path, done, total)
                 return progress
 
             if save_path is not None:
@@ -6082,23 +6250,29 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             target = explorer_common.local_download_path(folder, entry.name)
             return explorer_common.download_staged_entry(sess, entry, target, "keep", progress_for)
 
-        def finished(path, future):
+        def finished(path, token, future):
             if sip.isdeleted(status):
                 return
             try:
                 saved = future.result()
+            except (TransferCancelledError, CancelledError):
+                status.completed.emit(group, "", "", token, True)
             except Exception as exc:
-                status.completed.emit(group, "", f"{path}: {str(exc) or type(exc).__name__}")
+                status.completed.emit(group, "", f"{path}: {str(exc) or type(exc).__name__}", token, False)
             else:
-                status.completed.emit(group, saved, "")
+                status.completed.emit(group, saved, "", token, False)
 
-        for entry in entries:
+        for request in requests:
+            entry = request[0]
+            token = TransferCancellation()
+            status.tasks[token] = (request, None)
             try:
-                future = sess.submit(download, entry)
+                future = sess.submit(token.wrap(download), *request, token)
             except Exception as exc:
-                status.completed.emit(group, "", f"{entry.path}: {str(exc) or type(exc).__name__}")
+                status.completed.emit(group, "", f"{entry.path}: {str(exc) or type(exc).__name__}", token, False)
             else:
-                future.add_done_callback(partial(finished, entry.path))
+                status.tasks[token] = (request, future)
+                future.add_done_callback(partial(finished, entry.path, token))
 
     def _open_terminal_here(self, entry: RemoteEntry):
         self._open_terminal_at_path(entry.path)
@@ -6138,176 +6312,239 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def _upload_paths(self, local_paths: list, target_dir: str,
                       target_item: Optional[QTreeWidgetItem]):
-        """把一批本地文件/目录传到 target_dir —— 多个条目时打成一条 tar 流。
-
-        逐文件上传在"几百个小文件"下是灾难：每个文件都要 open/write/close/
-        rename 一轮往返（ControlMaster 后端则是各起一条 ssh 进程），几十 ms
-        RTT 下光往返就要几分钟，而且进度条一格一格挪、取消也不跟手。一条
-        tar 流没有按文件的往返，通常快 1-2 个数量级，还顺带支持拖入文件夹
-        （以前拖文件夹会直接报错）。远端没有 tar 时自动退回逐文件。
-        """
         if self._session is None or not local_paths:
             return
-        sess = self._session
-        multi = (len(local_paths) >= self._TAR_BATCH_MIN
-                 or any(os.path.isdir(p) for p in local_paths))
-        if multi and self._remote_supports_tar(sess):
-            self._upload_batch_tar(sess, local_paths, target_dir, target_item)
+        if self._active_transfer_job() is not None:
+            self._reopen_transfer_job()
             return
-        self._handle_drop_upload(local_paths, target_dir, target_item)
+        sess = self._session
+        local_paths = list(local_paths)
+        label = ProgressText('remote.uploading_to', dst=target_dir)
+
+        def retry_failed(rows):
+            if self._session is sess:
+                self._upload_paths([local_paths[row] for row in rows], target_dir, target_item)
+            else:
+                self._toast_error(t('remote.session_lost'))
+
+        job = self._begin_transfer_job([os.path.basename(os.path.normpath(path)) for path in local_paths],
+                                       label, retry_failed=retry_failed)
+        try:
+            multi = len(local_paths) >= self._TAR_BATCH_MIN or any(os.path.isdir(p) for p in local_paths)
+            has_tar = multi and self._remote_supports_tar(sess)
+            if self._session is not sess or job.was_canceled():
+                return
+            if has_tar:
+                self._upload_batch_tar(sess, local_paths, target_dir, job)
+            else:
+                self._handle_drop_upload(sess, local_paths, target_dir, job)
+        except (TransferCancelledError, CancelledError):
+            return
+        finally:
+            self._end_transfer_job(job)
+            if not sip.isdeleted(self) and self._session is sess:
+                self._refresh_upload_target(target_item, target_dir)
 
     def _remote_supports_tar(self, sess) -> bool:
         """远端有没有 tar（按会话缓存，探测本身不阻塞 UI）。"""
-        fut = sess.submit(sess.remote_has_tar)
-        self._wait_future_with_progress(
-            [fut], ProgressText("remote.uploading_to", dst=""), tolerate_errors=True,
-            abort_sessions=[sess])
+        job = self._active_transfer_job()
+        scoped = job is not None and job.has_task_actions()
         try:
+            fut = sess.submit(sess.remote_has_tar)
+            self._wait_future_with_progress(
+                [fut], ProgressText('transfer.state_preparing'), tolerate_errors=True,
+                abort_sessions=None if scoped else [sess])
             return bool(fut.result())
         except Exception:
             logger.debug("_remote_supports_tar: probe failed", exc_info=True)
             return False
 
-    def _upload_batch_tar(self, sess, local_paths: list, target_dir: str,
-                          target_item: Optional[QTreeWidgetItem]):
-        """一条 tar 流把整批传上去，进度按字节走。"""
-        total_bytes = 0
-        for p in local_paths:
-            if os.path.isdir(p):
-                for root, _dirs, files in os.walk(p):
-                    for fname in files:
-                        try:
-                            total_bytes += os.path.getsize(os.path.join(root, fname))
-                        except OSError:  # 尽力而为，失败不影响主流程
-                            pass
-            else:
-                try:
-                    total_bytes += os.path.getsize(p)
-                except OSError:  # 尽力而为，失败不影响主流程
-                    pass
-        live = {"bytes": 0}
-        fut = sess.submit(sess.upload_files_tar, list(local_paths), target_dir,
-                          total_bytes, self._make_live_progress_cb(live))
-        label = ProgressText("remote.uploading_many",
-                  count=len(local_paths), dst=target_dir)
-        self._wait_future_with_progress(
-            [fut], label, tolerate_errors=True, sizes=[total_bytes],
-            live=live, abort_sessions=[sess])
+    def _upload_batch_tar(self, sess, local_paths, target_dir, job):
+        requests = [job.task_cancellation(index) for index in range(len(local_paths))]
+
+        def prepare_sizes():
+            sizes = []
+            for path, request in zip(local_paths, requests):
+                check_transfer_cancelled()
+                if request.cancelled() or os.path.islink(path):
+                    size = 0
+                elif os.path.isdir(path):
+                    size, _ = _scan_upload_tree(path, cancelled=request.cancelled)
+                else:
+                    size = _upload_size(path)
+                sizes.append(size)
+            return sizes
+
+        sizes = self._prepare_upload(prepare_sizes)
+        label = ProgressText('remote.uploading_many', count=len(local_paths), dst=target_dir)
+        self._transfer_archive(sess, local_paths, target_dir, sizes, {'bytes': 0}, label,
+                               job=job, rows=list(range(len(local_paths))))
+
+    def _transfer_archive(self, sess, items, target_dir, sizes, live, label,
+                          *, job=None, rows=None, on_bytes=None):
+        rows = rows or []
+        attempted = set()
+        item_errors = {}
+        selection = bool(job and rows and job.has_task_actions()
+                         and getattr(type(sess), 'supports_archive_item_selection', False))
+        options = {}
+        active_item = None
+
+        def should_stop():
+            return job is not None and job.was_canceled()
+
+        if selection:
+            requests = [job.task_cancellation(row) for row in rows]
+            job.allow_cancel_running(False)
+
+            def include(index):
+                nonlocal active_item
+                if requests[index].cancelled():
+                    return False
+                attempted.add(index)
+                active_item = (index, live['bytes'])
+                return True
+
+            def record_error(index, exc):
+                item_errors[index] = str(exc) or type(exc).__name__
+
+            shown = None
+
+            def show_active(done):
+                nonlocal shown
+                if active_item is not None:
+                    index, start = active_item
+                    if index != shown:
+                        shown = index
+                        job.set_active_rows([rows[index]])
+                    if len(sizes) == len(items) and sizes[index]:
+                        job.set_stage_progress((done - start) / sizes[index])
+
+            options.update(should_include=include, on_item_error=record_error)
+            on_bytes = show_active
+
+        args = (items, target_dir, sum(sizes), self._make_live_progress_cb(live))
+        if selection or on_bytes is not None:
+            args += (should_stop,)
+        archive_error = None
         skipped = []
         try:
-            skipped = fut.result() or []
-        except Exception as e:      # noqa: BLE001 — 整批失败，原样报给用户
-            QMessageBox.warning(self, t("remote.op_failed_title"), str(e))
-        if skipped:
-            # 单个读不了的文件已被跳过，其余照传——只把跳过的列出来
-            QMessageBox.warning(
-                self, t("remote.op_failed_title"),
-                "\n".join(f"{os.path.basename(p)}: {why}" for p, why in skipped[:20]))
-        self._refresh_upload_target(target_item, target_dir)
+            future = sess.submit(sess.upload_files_tar, *args, **options)
+            self._wait_future_with_progress(
+                [future], label, tolerate_errors=True, sizes=[sum(sizes)],
+                live=live, abort_sessions=None if selection else [sess], on_bytes=on_bytes)
+            skipped = future.result() or []
+        except CancelledError:
+            if job is not None and not sip.isdeleted(job):
+                for row in rows:
+                    job.finish_cancelled_row(row)
+            return []
+        except Exception as exc:
+            archive_error = str(exc) or type(exc).__name__
+        finally:
+            if selection and not sip.isdeleted(job):
+                job.allow_cancel_running(True)
+
+        if job is not None and sip.isdeleted(job):
+            return []
+        skipped_paths = dict(skipped)
+        for index, row in enumerate(rows):
+            if selection and index not in attempted:
+                if archive_error is None or requests[index].cancelled() or should_stop():
+                    job.finish_cancelled_row(row)
+                    continue
+            path = items[index][0] if isinstance(items[index], tuple) else items[index]
+            error = archive_error or (item_errors.get(index) if selection else skipped_paths.get(path))
+            job.finish_row(row, error, force=bool(error))
+        if archive_error:
+            return [archive_error]
+        return [f'{os.path.basename(path)}: {reason}' for path, reason in skipped]
 
     def _upload_pairs(self, sess, pairs: list, target_dir: str,
-                      rows: Optional[list] = None) -> list:
-        """把 [(本地路径, 远端目标路径)] 批量传到 target_dir，返回错误列表。
+                      rows: Optional[list] = None, *, allow_tar=True) -> list:
+        """Batch files under their resolved destination names."""
+        def prepare_sizes():
+            sizes = []
+            for src, _dst in pairs:
+                check_transfer_cancelled()
+                sizes.append(_upload_size(src))
+            return sizes
 
-        多个文件时同样打一条 tar 流：粘贴一整批文件和拖进来一整批是同一件事，
-        没理由一个走快路径、另一个逐文件磨。目标可能被改过名（冲突时的
-        "x (2).txt"），所以按 (路径, 归档名) 传给 tar。
-
-        rows：与 pairs 对齐的统一进度窗口行号；给出时这一批的每一行都会被
-        标成进行中，结束时按各自的成败落到「已完成 / 失败：原因」。
-        """
-        errors: list = []
-        sizes = []
-        for src, _dst in pairs:
-            try:
-                sizes.append(os.path.getsize(src))
-            except OSError:
-                sizes.append(0)
+        try:
+            sizes = self._prepare_upload(prepare_sizes)
+        except (TransferCancelledError, CancelledError):
+            return []
         live = {"bytes": 0}
         live_cb = self._make_live_progress_cb(live)
         label = ProgressText("remote.pasting_progress", dst=target_dir)
         job = self._active_transfer_job() if rows else None
-        row_of = dict(zip(range(len(pairs)), rows or []))
+        scoped = job is not None and job.has_task_actions()
+        rows = rows if job is not None else []
 
-        def settle(idx: int, error: Optional[str] = None):
-            if idx in row_of:
-                self._finish_job_row(job, row_of[idx], error)
-
-        # 整批按顺序串行推进 → 用累计字节定位「当前在传第几个」，
-        # 传过去的标完成、当前那个显示自己的字节数，而不是 64 行都写
-        # 整批的同一个数字。
         prefix = []
-        acc = 0
-        for s in sizes:
-            prefix.append(acc)
-            acc += s or 0
-        cursor = {"i": -1}
+        total = 0
+        for size in sizes:
+            prefix.append(total)
+            total += size
+        cursor = -1
 
-        def on_bytes(cur_bytes: int):
-            if job is None:
-                return
-            idx, done_in_file = _stream_position(prefix, sizes, cur_bytes)
-            if idx != cursor["i"]:
-                for j in range(max(0, cursor["i"]), idx):
-                    settle(j)
-                cursor["i"] = idx
-                if idx in row_of:
-                    job.set_active_rows([row_of[idx]])
-            size_i = sizes[idx] or 0
-            frac = (done_in_file / size_i) if size_i else 0.0
-            job.set_stage_progress(
-                frac, f"{self._fmt_size(done_in_file)} / {self._fmt_size(size_i)}")
+        def on_bytes(done):
+            nonlocal cursor
+            index, file_bytes = _stream_position(prefix, sizes, done)
+            if index != cursor:
+                # Pending results are settled by their own future in managed jobs.
+                if not scoped:
+                    for previous in range(max(0, cursor), index):
+                        self._finish_job_row(job, rows[previous])
+                cursor = index
+                job.set_active_rows([rows[index]])
+            size = sizes[index]
+            job.set_stage_progress(file_bytes / size if size else 0,
+                                   f"{self._fmt_size(file_bytes)} / {self._fmt_size(size)}")
 
         job_cb = on_bytes if job is not None else None
-        # 点了「取消」→ 在两个文件之间停下来正常收尾，而不是关 socket 让
-        # 正在写的那个文件在远端留半截
-        def should_stop():
-            return job is not None and job.was_canceled()
-
-        if len(pairs) >= self._TAR_BATCH_MIN and self._remote_supports_tar(sess):
+        if allow_tar and len(pairs) >= self._TAR_BATCH_MIN and self._remote_supports_tar(sess):
             items = [(src, posixpath.basename(dst)) for src, dst in pairs]
-            fut = sess.submit(sess.upload_files_tar, items, target_dir,
-                              sum(sizes), live_cb, should_stop)
-            self._wait_future_with_progress(
-                [fut], label, tolerate_errors=True, sizes=[sum(sizes)],
-                live=live, abort_sessions=[sess], on_bytes=job_cb)
-            failed_src = {}
-            try:
-                for p_, why in (fut.result() or []):
-                    errors.append(f"{os.path.basename(p_)}: {why}")
-                    failed_src[p_] = str(why)
-            except Exception as e:      # noqa: BLE001 — 整批失败
-                errors.append(str(e))
-                failed_src = {src: str(e) for src, _dst in pairs}
-                # 整批挂了：把按字节乐观标成「已完成」的行全部纠正回失败
-                if job is not None:
-                    for i in range(len(pairs)):
-                        if i in row_of:
-                            job.finish_row(row_of[i], str(e), force=True)
-            for i, (src, _dst) in enumerate(pairs):
-                settle(i, failed_src.get(src))
-            return errors
+            return self._transfer_archive(sess, items, target_dir, sizes, live, label,
+                                          job=job, rows=rows, on_bytes=job_cb)
+
         futures = []
-        for src, dst in pairs:
-            futures.append(sess.submit(sess.upload_with_progress, src, dst,
-                                       live_cb))
-        # tolerate_errors：逐个 future 自己收错，才能把失败落到对应的那一行
+        @wraps(sess.upload_with_progress)
+        def upload_if_running(src, dst, callback):
+            if job.was_canceled():
+                raise TransferCancelledError()
+            return sess.upload_with_progress(src, dst, callback)
+
+        for index, (src, dst) in enumerate(pairs):
+            operation = sess.upload_with_progress
+            if scoped:
+                operation = job.task_cancellation(rows[index]).wrap(upload_if_running)
+            try:
+                future = sess.submit(operation, src, dst, live_cb)
+            except RuntimeError as exc:
+                future = Future()
+                future.set_exception(exc)
+            futures.append(future)
+
         self._wait_future_with_progress(
             futures, label, tolerate_errors=True, sizes=sizes, live=live,
-            abort_sessions=[sess], on_bytes=job_cb)
-        for i, fut in enumerate(futures):
-            if fut.cancelled():
-                continue            # 优雅停时还没开传的那些：留给收尾标「已取消」
-            err = None
+            abort_sessions=None if scoped else [sess], on_bytes=job_cb)
+        if job is not None and sip.isdeleted(job):
+            return []
+        errors = []
+        for index, future in enumerate(futures):
             try:
-                exc = fut.exception(timeout=0) if fut.done() else None
-                if exc is not None:
-                    err = f"{os.path.basename(pairs[i][0])}: {exc}"
-            except Exception as e:      # noqa: BLE001 — 超时等也算失败
-                err = f"{os.path.basename(pairs[i][0])}: {e}"
-            if err:
-                errors.append(err)
-            settle(i, err)
+                future.result()
+            except (CancelledError, TransferCancelledError):
+                if job is not None:
+                    job.finish_cancelled_row(rows[index])
+            except Exception as exc:
+                error = f"{os.path.basename(pairs[index][0])}: {str(exc) or type(exc).__name__}"
+                errors.append(error)
+                if job is not None:
+                    job.finish_row(rows[index], error, force=True)
+            else:
+                self._finish_job_row(job, rows[index] if job is not None else index)
         return errors
 
     def _refresh_upload_target(self, target_item: Optional[QTreeWidgetItem],
@@ -6327,111 +6564,41 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         except RuntimeError:
             logger.debug("_refresh_upload_target: widget gone", exc_info=True)
 
-    def _handle_drop_upload(self, local_paths: list[str], target_dir: str,
-                              target_item: Optional[QTreeWidgetItem]):
-        """逐文件上传（单个文件，或远端没有 tar 时的兜底）。"""
-        if self._session is None:
+    def _handle_drop_upload(self, sess, local_paths, target_dir, job):
+        pairs = [(path, posixpath.join(target_dir, os.path.basename(os.path.normpath(path))))
+                 for path in local_paths]
+        def classify():
+            directories = []
+            for path, _ in pairs:
+                check_transfer_cancelled()
+                directories.append(not os.path.islink(path) and os.path.isdir(path))
+            return directories
+
+        directories = self._prepare_upload(classify)
+        if not any(directories):
+            self._upload_pairs(sess, pairs, target_dir, rows=list(range(len(pairs))), allow_tar=False)
             return
-        sess = self._session
-        total = len(local_paths)
-        base_label = ProgressText("remote.uploading_to", dst=target_dir)
 
-        # 让 progress 通过信号在主线程里更新
-        done_counter = {"n": 0, "errors": [], "bytes": 0}
-        size_by_path: dict[str, int] = {}
-        for lp in local_paths:
+        for index, (path, remote) in enumerate(pairs):
+            if self._session is not sess or job.was_canceled():
+                return
+            request = job.task_cancellation(index)
+            if request.cancelled():
+                job.finish_cancelled_row(index)
+                continue
+            job.set_active_rows([index])
             try:
-                size_by_path[lp] = os.path.getsize(lp) if os.path.isfile(lp) else 0
-            except OSError:
-                size_by_path[lp] = 0
-        total_bytes = sum(size_by_path.values())
-        tracker = _TransferRateTracker() if total_bytes > 0 else None
-        # 进度条按字节推进（总字节已知时），否则退化为完成的文件数 —— 拖入
-        # 单个大文件时按文件数会全程停在 0/1，看不出进度
-        bar_max = _BYTE_BAR_SCALE if total_bytes > 0 else total
-        progress = FileProgressDialog(base_label, bar_max, self)
-        progress.setMinimumDuration(300)
-        progress.setValue(0)
-        # upload_with_progress 的字节级回调（worker 线程）写这个共享计数：
-        # 当前文件已传字节。单 worker 串行执行，所有文件共用一个计数即可。
-        live = {"bytes": 0}
-        live_cb = self._make_live_progress_cb(live)
-        # label setText 节流到 ~3Hz（350ms），与 subtitle 路径一致
-        label_ts = {"t": 0.0}
-
-        def make_upload_done(local_path):
-            def cb(f):
-                try:
-                    f.result()
-                except Exception as e:
-                    done_counter["errors"].append(f"{os.path.basename(local_path)}: {e}")
-                done_counter["n"] += 1
-                # 当前文件的进行中字节换算成整文件累计（先清零再累加）
-                live["bytes"] = 0
-                done_counter["bytes"] += size_by_path.get(local_path, 0)
-                # 不能在工作线程更新 UI，靠 progress.setValue 在主循环里查询
-            return cb
-
-        for lp in local_paths:
-            remote_name = os.path.basename(lp)
-            remote_path = posixpath.join(target_dir, remote_name)
-            fut = sess.submit(sess.upload_with_progress, lp, remote_path, live_cb)
-            fut.add_done_callback(make_upload_done(lp))
-
-        # 主线程轮询进度（避免 progress dialog 卡死）
-        from PyQt6.QtCore import QEventLoop
-        loop = QEventLoop()
-        timer = QTimer()
-        timer.setInterval(80)
-        def tick():
-            try:
-                if sip.isdeleted(progress):
-                    timer.stop()
-                    loop.quit()
-                    return
-                cur_bytes = done_counter["bytes"] + live["bytes"]
-                if total_bytes > 0:
-                    progress.setValue(min(_BYTE_BAR_SCALE,
-                                          cur_bytes * _BYTE_BAR_SCALE // total_bytes))
+                if directories[index]:
+                    self._upload_local_dir(sess, path, remote, request=request, prefer_tar=False)
                 else:
-                    progress.setValue(done_counter["n"])
-                now = time.monotonic()
-                if (tracker is not None and cur_bytes < total_bytes
-                        and now - label_ts["t"] >= 0.35):
-                    label_ts["t"] = now
-                    tracker.update("upload", cur_bytes)
-                    text = (f"{self._fmt_size(cur_bytes)}"
-                            f" / {self._fmt_size(total_bytes)}")
-                    progress.set_detail(self._transfer_stats_text(
-                        tracker, cur_bytes, total_bytes, text))
-                if done_counter["n"] >= total or progress.wasCanceled():
-                    timer.stop()
-                    loop.quit()
-            except RuntimeError:
-                # progress 或 panel 在事件循环里被销毁
-                timer.stop()
-                loop.quit()
-        timer.timeout.connect(tick)
-        timer.start()
-        loop.exec()
-        # panel 还活着才继续做后续 UI 更新
-        if sip.isdeleted(self):
-            return
-        try:
-            if not sip.isdeleted(progress):
-                progress.setValue(bar_max)   # 收尾拉满（关闭对话框）
-        except RuntimeError:  # Qt 对象已销毁（窗口/面板已关）
-            pass
-
-        if done_counter["errors"]:
-            try:
-                QMessageBox.warning(
-                    self, t("remote.op_failed_title"),
-                    "\n".join(done_counter["errors"]),
-                )
-            except RuntimeError:  # Qt 对象已销毁（窗口/面板已关）
-                pass
-        self._refresh_upload_target(target_item, target_dir)
+                    self._upload_pairs(sess, [(path, remote)], target_dir, rows=[index], allow_tar=False)
+                    continue
+            except (TransferCancelledError, CancelledError):
+                job.finish_cancelled_row(index)
+            except Exception as exc:
+                job.finish_row(index, str(exc) or type(exc).__name__)
+            else:
+                job.finish_row(index)
 
     # ---------- 内部拖拽：远端 → 远端 移动 ----------
 

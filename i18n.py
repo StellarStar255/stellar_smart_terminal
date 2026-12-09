@@ -1130,6 +1130,10 @@ TRANSLATIONS = {
     # 扫描阶段：解重名冲突、覆盖前删远端旧文件（每个文件一趟 SSH 往返），
     # 这会儿还没开始传数据，和「进行中」必须分开说，否则用户会问
     # 「它到底在干嘛、为什么走过去又变回等待」
+    "transfer.cancel_item": {"zh": "取消所选任务", "en": "Cancel Selected", "fr": "Annuler la sélection"},
+    "transfer.retry_failed": {"zh": "重试失败项", "en": "Retry Failed Items", "fr": "Réessayer les éléments en échec"},
+    "transfer.cancelled_count": {"zh": "已取消 {count} 项", "en": "{count} canceled", "fr": "{count} annulé(s)"},
+    "transfer.state_preparing": {"zh": "正在准备…", "en": "Preparing…", "fr": "Préparation…"},
     "transfer.state_checking": {"zh": "检查中…", "en": "Checking...", "fr": "Vérification…"},
     "transfer.state_done": {"zh": "已完成", "en": "Done", "fr": "Terminé"},
     "transfer.state_failed": {"zh": "失败：{error}", "en": "Failed: {error}", "fr": "Échec : {error}"},

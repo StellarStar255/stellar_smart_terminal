@@ -46,6 +46,9 @@ class _FakeRemoteSession:
     def listdir(self, path):
         return list(self._entries)
 
+    def invalidate_cache(self, path):
+        return None
+
     def stat(self, path):
         if self._stat_hook is not None:
             self._stat_hook(path)
@@ -430,17 +433,70 @@ class TestOverwriteSkipsUselessDeletes(_Base):
                         "不知道对面是什么就保守地删")
 
 
-class TestSingleItemKeepsSimpleDialog(_Base):
-    def test_single_item_paste_still_uses_plain_progress_dialog(self):
-        """只粘一个条目时列表窗反而啰嗦 —— 保持原来的单进度框。"""
+class TestSingleItemRemotePaste(_Base):
+    def test_single_item_paste_uses_cancellable_task_dialog(self):
         dst = _FakeRemoteSession(alias="dst")
         src = _FakeRemoteSession(alias="src")
         panel = self._panel(dst)
 
         self._paste(panel, [("remote", "src", "/src/only.txt", src)])
 
-        self.assertEqual(self.jobs, [])
-        self.assertGreater(len(self.popups), 0)
+        self.assertEqual(len(self.jobs), 1)
+        self.assertEqual(self.jobs[0].final_status, ['done'])
+        self.assertEqual(self.popups, [])
+
+    def test_archive_keeps_the_current_row_and_can_cancel_a_queued_row(self):
+        from transfer_progress import TransferProgressDialog
+
+        job = self._track(TransferProgressDialog(['current', 'queued']))
+        job.enable_task_actions(lambda _rows: None)
+        job.set_active_rows([0])
+        job.allow_cancel_running(False)
+        self.assertFalse(job._cancel_row_button.isEnabled())
+        job._tree.setCurrentItem(job._tree.topLevelItem(1))
+        self.assertTrue(job._cancel_row_button.isEnabled())
+        job._cancel_row_button.click()
+        self.assertFalse(job.task_cancellation(0).cancelled())
+        self.assertTrue(job.task_cancellation(1).cancelled())
+
+    def test_retry_runs_only_the_failed_item_from_the_original_paste(self):
+        failed_path = '/src/failed.txt'
+        attempted = []
+
+        def stat_hook(path):
+            attempted.append(path)
+            if path == failed_path and attempted.count(path) == 1:
+                raise OSError('temporary read failure')
+
+        dst = _FakeRemoteSession(alias='dst')
+        src = _FakeRemoteSession(alias='src', stat_hook=stat_hook)
+        panel = self._panel(dst)
+        self._paste(panel, [('remote', 'src', '/src/saved.txt', src),
+                            ('remote', 'src', failed_path, src)])
+
+        self.assertEqual(self.jobs[0].final_status, ['done', 'failed'])
+        self.jobs[0]._retry_button.click()
+        self.assertEqual(self.jobs[1].final_status, ['done'])
+        self.assertEqual(attempted, ['/src/saved.txt', failed_path, failed_path])
+
+    def test_cancel_an_overwrite_during_source_download_preserves_the_destination(self):
+        from ssh_session import RemoteEntry
+        from ssh_process_io import TransferCancelledError
+
+        destination = RemoteEntry('notes.txt', '/dst/notes.txt', False)
+        dst = _FakeRemoteSession(alias='dst', entries=[destination])
+        src = _FakeRemoteSession(alias='src')
+        panel = self._panel(dst)
+        panel._resolve_paste_conflict = lambda *_: ('overwrite', False)
+
+        def interrupt(*_):
+            raise TransferCancelledError()
+
+        src.download = interrupt
+        self._paste(panel, [('remote', 'src', '/src/notes.txt', src)])
+        self.assertEqual(self.jobs[0].final_status, ['skipped'])
+        self.assertFalse(any(name in ('remove', 'remove_tree', 'upload_with_progress')
+                             for name, _ in dst.calls))
 
 
 class TestLocalExplorerPasteWindow(_Base):
@@ -513,7 +569,7 @@ class TestLocalExplorerPasteWindow(_Base):
                 self._paste_local(panel, [('remote', 'src', '/atlas', src)], parent)
                 self.assertEqual(old.read_bytes(), b'original')
                 self.assertEqual(list(Path(parent).iterdir()), [target])
-                self.assertIn('EOFError', self.warnings[-1][0])
+                self.assertIn('EOFError', self.jobs[-1].row_status_text(0))
 
     def test_failed_download_lands_on_its_own_row(self):
         def stat_hook(path):

@@ -129,7 +129,7 @@ class LocalSSH:
 
 
 @pytest.fixture(scope='module')
-def local_ssh():
+def local_ssh(request):
     ssh = shutil.which('ssh')
     sshd = shutil.which('sshd') or ('/usr/sbin/sshd' if Path('/usr/sbin/sshd').exists() else None)
     keygen = shutil.which('ssh-keygen')
@@ -150,6 +150,7 @@ def local_ssh():
             'StrictModes no', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no',
             'UsePAM no', 'PubkeyAuthentication yes', 'AllowTcpForwarding yes',
             'Subsystem sftp internal-sftp',
+            f'MaxSessions {getattr(request, "param", 10)}',
             'PermitRootLogin prohibit-password', 'LogLevel VERBOSE',
         ]) + '\n')
         # All SSH calls remain real, but are insulated from ~/.ssh/config.
@@ -398,6 +399,112 @@ def file_sessions(local_ssh, qt_app):
         sftp.disconnect()
         shell.disconnect()
         qt_app.processEvents()
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_browse_uncached_directory_during_live_download(file_sessions, tmp_path, backend):
+    from threading import Event
+
+    session = file_sessions[backend]
+    source = tmp_path / 'source.bin'
+    source.write_bytes(b'\x00' * (1024 * 1024))
+    folder = tmp_path / 'another directory'
+    folder.mkdir()
+    (folder / 'read me.txt').write_text('listing from a separate channel')
+    entered, release = Event(), Event()
+
+    def progress(_done, _total):
+        entered.set()
+        assert release.wait(10)
+
+    transfer = session.submit(session.download_with_progress, str(source),
+                              str(tmp_path / 'destination.bin'), progress)
+    try:
+        assert entered.wait(5)
+        listing = session.submit_listing(str(folder), False).result(timeout=5)
+        assert [entry.name for entry in listing] == ['read me.txt']
+        assert not transfer.done()
+    finally:
+        release.set()
+        transfer.result(timeout=5)
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+@pytest.mark.parametrize('local_ssh', [1], indirect=True)
+def test_browse_falls_back_when_server_allows_only_one_channel(file_sessions, tmp_path, backend):
+    from concurrent.futures import TimeoutError
+
+    session = file_sessions[backend]
+    source = tmp_path / 'source.bin'
+    source.write_bytes(b'x' * (1024 * 1024))
+    folder = tmp_path / 'browse'
+    folder.mkdir()
+    (folder / 'read me.txt').touch()
+    entered, release = threading.Event(), threading.Event()
+
+    def progress(_done, _total):
+        entered.set()
+        assert release.wait(5)
+
+    transfer = session.submit(session.download_with_progress, str(source),
+                              str(tmp_path / 'destination.bin'), progress)
+    try:
+        assert entered.wait(5)
+        listing = session.submit_listing(str(folder), False)
+        with pytest.raises(TimeoutError):
+            listing.result(timeout=0.3)
+    finally:
+        release.set()
+        transfer.result(timeout=5)
+    assert [entry.name for entry in listing.result(timeout=5)] == ['read me.txt']
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+@pytest.mark.parametrize('direction', ['upload', 'download'])
+def test_cancel_one_file_preserves_target_and_next_transfer(file_sessions, tmp_path, backend, direction):
+    from ssh_process_io import TransferCancellation, TransferCancelledError
+
+    session = file_sessions[backend]
+    source = tmp_path / 'contents.bin'
+    source.write_bytes(b'x' * (2 * 1024 * 1024))
+    target = tmp_path / 'existing.bin'
+    target.write_bytes(b'previous')
+    next_target = tmp_path / 'next.bin'
+    request = TransferCancellation()
+
+    def cancel_after_first_chunk(_done, _total):
+        request.cancel()
+
+    transfer = (session.upload_with_progress if direction == 'upload'
+                else session.download_with_progress)
+    cancelled = session.submit(request.wrap(transfer), str(source), str(target), cancel_after_first_chunk)
+    later = session.submit(transfer, str(source), str(next_target))
+    with pytest.raises(TransferCancelledError):
+        cancelled.result(timeout=5)
+    later.result(timeout=5)
+    assert target.read_bytes() == b'previous'
+    assert next_target.read_bytes() == source.read_bytes()
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+def test_archive_skips_selected_item_and_reports_failed_paths(file_sessions, tmp_path, backend):
+    session = file_sessions[backend]
+    source = tmp_path / 'source'
+    source.mkdir()
+    target = tmp_path / 'target'
+    good = source / 'keep.txt'
+    cancelled = source / 'skip.txt'
+    missing = source / 'missing.txt'
+    good.write_text('keep')
+    cancelled.write_text('skip')
+    errors = []
+    skipped = session.submit(session.upload_files_tar, list(map(str, [cancelled, missing, good])),
+                             str(target), should_include=lambda index: index != 0,
+                             on_item_error=lambda index, _exc: errors.append(index)).result(timeout=5)
+    assert errors == [1]
+    assert [path for path, _error in skipped] == [str(missing)]
+    assert [path.name for path in target.iterdir()] == ['keep.txt']
+    assert (target / 'keep.txt').read_text() == 'keep'
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])

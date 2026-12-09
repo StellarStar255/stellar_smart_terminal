@@ -13,12 +13,13 @@ import shutil
 import shlex
 import threading
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
 from i18n import t
 from transfer_progress import ProgressText
+from ssh_process_io import TransferCancelledError
 import explorer_clipboard
 import explorer_common
 import explorer_favorites
@@ -2745,7 +2746,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             cut=cut,
         )
 
-    def _clipboard_paste_into(self, target_dir: str):
+    def _clipboard_paste_into(self, target_dir: str, *, items=None, move_mode=None):
         """把剪贴板里的项目粘贴到 target_dir。
 
         语义（与 Finder/VS Code 风格一致）：
@@ -2753,11 +2754,16 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         - 跨文件夹 / 跨面板冲突 → 弹一次窗，三选一：覆盖 / 保留二者（加尾缀）/ 取消，
           可勾选 "对剩余冲突应用相同操作" 一次性处理多个文件。
         """
-        items = explorer_clipboard.effective_items()
+        from_clipboard = items is None
+        items = list(explorer_clipboard.effective_items() if from_clipboard else items)
         if not items or not target_dir:
             return
+        if self._active_transfer_job() is not None:
+            self._reopen_transfer_job()
+            return
         # 剪切（Cmd+X）→ 本地项按"移动"处理；粘贴后剪贴板一次性失效
-        move_mode = explorer_clipboard.is_cut()
+        if move_mode is None:
+            move_mode = explorer_clipboard.is_cut()
         try:
             os.makedirs(target_dir, exist_ok=True)
         except Exception as e:
@@ -2774,17 +2780,25 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         def local_name_exists(name: str) -> bool:
             return os.path.exists(os.path.join(target_dir, name))
 
+        def retry_failed(rows):
+            self._clipboard_paste_into(target_abs, items=[items[row] for row in rows], move_mode=move_mode)
+
         # 一批粘贴 = 一个统一窗口：每个条目一行（等待 / 进行中 / 完成 / 失败），
         # 而不是逐条目、逐阶段各弹一个进度框（远端 → 本地那条路尤其明显）。
         job = self._begin_transfer_job(
             [self._clipboard_item_name(it) for it in items],
-            header=ProgressText("explorer.pasting_into", dst=target_dir))
+            header=ProgressText("explorer.pasting_into", dst=target_dir),
+            retry_failed=retry_failed if any(item[0] == 'remote' for item in items) else None)
 
         for row, it in enumerate(items):
             if cancel_all or (job is not None and job.was_canceled()):
                 cancel_all = True
                 break
             kind = it[0]
+            request = job.task_cancellation(row) if job is not None else None
+            if request is not None and request.cancelled():
+                job.finish_cancelled_row(row)
+                continue
             if job is not None:
                 job.set_active_rows([row])
             try:
@@ -2825,8 +2839,10 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     # 覆盖删除 + 大小统计 + 复制/移动都在工作线程跑，这里只跑
                     # 事件循环画进度
                     prep = self._local_executor().submit(
-                        _prepare_local_copy, src, dst, overwrite)
-                    self._wait_future_with_progress([prep], ProgressText("explorer.pasting"))
+                        request.wrap(_prepare_local_copy) if request is not None else _prepare_local_copy,
+                        src, dst, overwrite)
+                    self._wait_future_with_progress([prep], ProgressText("explorer.pasting"),
+                                                    tolerate_errors=True)
                     if not prep.done() or prep.cancelled():
                         cancel_all = True   # 批量被取消 / 面板已销毁
                         break
@@ -2861,17 +2877,22 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                             continue
                         conflict = action
                     self._download_remote_recursive(
-                        session, remote_path, dst, label=ProgressText("explorer.pasting"), conflict=conflict)
+                        session, remote_path, dst, label=ProgressText("explorer.pasting"),
+                        conflict=conflict, request=request)
                     self._finish_job_row(job, row)
                 else:
                     errors.append(f"Unknown clipboard item: {it!r}")
                     self._finish_job_row(job, row, f"Unknown clipboard item: {it!r}")
+            except (TransferCancelledError, CancelledError):
+                if job is not None:
+                    job.finish_cancelled_row(row)
             except Exception as e:
-                errors.append(f"{it}: {e}")
-                self._finish_job_row(job, row, str(e))
+                reason = str(e) or type(e).__name__
+                errors.append(f"{it}: {reason}")
+                self._finish_job_row(job, row, reason)
 
         failures = self._end_transfer_job(job)
-        if move_mode:
+        if move_mode and from_clipboard:
             # 剪切是一次性的：来源已被移走，残留的剪贴板路径已失效
             explorer_clipboard.clear()
         # 失败已经逐行写在统一窗口里了，就不再叠一个弹窗；没有窗口

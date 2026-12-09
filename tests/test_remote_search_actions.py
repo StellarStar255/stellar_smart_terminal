@@ -282,6 +282,31 @@ class TestSearchActions(_Base):
         self.assertEqual(status.pending, 0)
         self.assertEqual(status.saved, [entry.name])
 
+    def test_queued_download_cancel_and_retry_preserve_the_original_requests(self):
+        panel = self.panel
+        session = panel._session
+        failed, skipped, retried = Future(), Future(), Future()
+        session.submit.side_effect = [failed, skipped, retried]
+        status = panel._download_status
+        with tempfile.TemporaryDirectory() as folder:
+            panel._save_remote_entries(session, self.entries[:2], folder=folder)
+            _, cancel_request = list(status.tasks)
+            status._cancel_task(cancel_request)
+            self.assertTrue(skipped.cancelled())
+            failed.set_exception(EOFError())
+            with mock.patch.object(panel, '_toast_error'):
+                self.app.processEvents()
+            self.assertEqual(status.cancelled, 1)
+            self.assertFalse(status.retry.isHidden())
+            status.retry.click()
+            args = session.submit.call_args.args
+            self.assertEqual(args[1], self.entries[0])
+            self.assertEqual(args[2], folder)
+            self.assertEqual(session.submit.call_count, 3)
+            retried.set_result(str(Path(folder, self.entries[0].name)))
+            self.app.processEvents()
+            self.assertFalse(status.folder.isHidden())
+
     def test_overlapping_saves_show_queue_and_ignore_previous_session(self):
         from PyQt6.QtWidgets import QFileDialog
 

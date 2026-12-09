@@ -7,7 +7,10 @@ only transferred payload bytes extend it. No helper threads outlive a transfer.
 import os
 import selectors
 import subprocess
+import threading
 import time
+from contextvars import ContextVar
+from functools import wraps
 
 from app_logging import get_logger
 from i18n import t
@@ -18,6 +21,43 @@ logger = get_logger(__name__)
 class TransferCancelledError(RuntimeError):
     def __init__(self):
         super().__init__(t('remote.transfer_cancelled'))
+
+
+_transfer_cancellation = ContextVar('transfer_cancellation', default=None)
+
+
+class TransferCancellation:
+    """A cancellation request scoped to one worker operation."""
+
+    def __init__(self):
+        self._event = threading.Event()
+
+    def cancel(self):
+        self._event.set()
+
+    def cancelled(self):
+        return self._event.is_set()
+
+    def wrap(self, operation):
+        @wraps(operation)
+        def run(*args, **kwargs):
+            token = _transfer_cancellation.set(self)
+            try:
+                check_transfer_cancelled()
+                return operation(*args, **kwargs)
+            finally:
+                _transfer_cancellation.reset(token)
+        return run
+
+
+def transfer_cancelled():
+    request = _transfer_cancellation.get()
+    return request is not None and request.cancelled()
+
+
+def check_transfer_cancelled():
+    if transfer_cancelled():
+        raise TransferCancelledError()
 
 
 class TransferTimeoutError(TimeoutError):

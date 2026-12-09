@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 
 from file_persistence import _replace_file, publish_new_entry, rename_new_entry
 from i18n import t
+from ssh_process_io import check_transfer_cancelled
 from transfer_progress import FileProgressDialog, ProgressText, TransferProgressDialog
 from app_logging import get_logger
 import app_config
@@ -44,8 +45,10 @@ def local_download_path(parent, name):
 
 def download_directory_contents(sess, remote_dir, local_dir, cb_factory=None, on_file=None):
     """Fill a new private directory from a fresh remote listing, inside the SSH worker."""
+    check_transfer_cancelled()
     os.mkdir(local_dir)
     for entry in sess.listdir(remote_dir, use_cache=False):
+        check_transfer_cancelled()
         child = local_download_path(local_dir, entry.name)
         if os.path.lexists(child):
             raise FileExistsError(child)
@@ -120,6 +123,7 @@ def download_staged_entry(sess, entry, target, conflict="fail", cb_factory=None,
         else:
             sess.download(entry.path, incoming)
         with _download_publish_lock:
+            check_transfer_cancelled()
             if conflict == "save_as":
                 if confirmed_version is not None and download_destination_version(target) == confirmed_version:
                     _replace_file(incoming, target)
@@ -847,14 +851,16 @@ class TransferJobHost:
     _job_abort_targets: list = []      # 只读默认；开新任务时换成实例列表
 
     def _begin_transfer_job(self, names: list, header: str,
-                            title: str = "") -> Optional[TransferProgressDialog]:
+                            title: str = "", *, retry_failed=None) -> Optional[TransferProgressDialog]:
         """给一批传输开一个统一进度窗口，并接上取消 → abort 会话。"""
         self._transfer_job = None
         self._job_abort_targets = []
-        if len(names) < self._JOB_MIN_ITEMS:
+        if len(names) < self._JOB_MIN_ITEMS and retry_failed is None:
             return None
         job = TransferProgressDialog(names, parent=self, title=title,
                                      header=header)
+        if retry_failed is not None:
+            job.enable_task_actions(retry_failed)
         # 「取消」只是请求优雅停（当前文件传完再停），绝不在这里关 socket ——
         # 关了远端那个文件就留半截。用户再按一次才走强制中断。
         job.force_canceled.connect(
@@ -870,6 +876,8 @@ class TransferJobHost:
         from PyQt6 import sip
 
         self._transfer_job = None
+        if sip.isdeleted(self):
+            return {}
         self._set_transfer_chip_visible(False)
         if job is None:
             return {}
@@ -974,13 +982,24 @@ class TransferJobHost:
         return fut.result()
 
 
+    def _wait_transfer(self, session, operation, *args, label, request=None,
+                       sizes=None, live=None):
+        if request is not None:
+            operation = request.wrap(operation)
+        future = session.submit(operation, *args)
+        self._wait_future_with_progress(
+            [future], label, tolerate_errors=True, sizes=sizes, live=live,
+            abort_sessions=[session] if request is None else None)
+        return future.result()
+
     def _download_remote_recursive(self, sess, remote_path: str, local_path: str,
-                                   label: Optional[str] = None, conflict="fail"):
+                                   label: Optional[str] = None, conflict="fail", *, request=None):
         """Download on the SSH worker while the local or remote panel shows progress."""
         if label is None:
             label = ProgressText("remote.pasting_progress", dst=local_path)
-        entry = self._await_remote(sess, sess.stat, remote_path, label=label)
-        self._await_remote(sess, download_staged_entry, sess, entry, local_path, conflict, label=label)
+        entry = self._wait_transfer(sess, sess.stat, remote_path, label=label, request=request)
+        self._wait_transfer(sess, download_staged_entry, sess, entry, local_path, conflict,
+                            label=label, request=request)
 
     def _wait_future_with_progress(self, futures: list, label: str,
                                     tolerate_errors: bool = False,
