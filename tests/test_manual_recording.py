@@ -147,8 +147,10 @@ def test_stopping_another_tab_keeps_recording_and_saving_target(window):
     w._add_new_tab()
     b = w.terminal
     with patch.object(a, 'is_running', return_value=True), \
-            patch.object(b, 'stop_process'), patch.object(w, '_close_current_tab'):
+            patch.object(b, 'is_running', return_value=True), \
+            patch.object(b, 'stop_process') as stop:
         w._stop_session()
+    stop.assert_called_once_with()
     assert w._recording_terminal is a
     assert w.auto_save_timer.isActive()
     assert w.session_manager.current_session is not None
@@ -176,8 +178,8 @@ def test_stopping_process_includes_output_arriving_during_stop(window):
     w = window
     target = begin(w)
     session = w.session_manager.current_session
-    with patch.object(target, 'stop_process', side_effect=lambda: target._buffer_output('stop tail')), \
-            patch.object(w, '_close_current_tab'):
+    with patch.object(target, 'is_running', return_value=True), \
+            patch.object(target, 'stop_process', side_effect=lambda: target._buffer_output('stop tail')):
         w._stop_session()
     w.session_manager.flush()
     saved = w.session_manager.load_session(session.session_id)

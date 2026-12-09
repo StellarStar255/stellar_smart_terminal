@@ -605,6 +605,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._failed_process_start = None
         self._pending_process_start = None
         self._process_start_token = None
+        self._has_started_process = False
         # 显示路径用的历史行数缓存：异步 reflow worker 持锁期间滚动条/滚轮
         # 不必在锁上等（见 _get_history_count）
         self._history_count_cached = 0
@@ -1493,6 +1494,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     def _finish_process_start(self, request, started):
         self._pending_process_start = None
         if started:
+            self._has_started_process = True
             preset_commands = request[2]
             queued, self._startup_input = self._startup_input, []
             self._retryable_quick_commands.clear()
@@ -2512,11 +2514,11 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         return self._pending_process_start is not None
 
     def has_started(self) -> bool:
-        """该终端是否曾经真正启动过 shell（backend 已创建）。
+        """区分空白终端和曾经启动过进程的终端，即使后端已经释放。
 
         新建但未启动的空白终端返回 False，可被复用（如远程 SSH 复用空闲终端）。
         """
-        return self._backend is not None or self.is_starting()
+        return self._has_started_process or self._backend is not None or self.is_starting()
 
     def pause_timers(self):
         """暂停/降速定时器（用于窗口失活时减少开销）"""

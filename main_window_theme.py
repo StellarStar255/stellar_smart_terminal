@@ -389,6 +389,10 @@ class ThemeMixin:
             QToolBar QPushButton#stopBtn:hover {{
                 background-color: {t['danger_hover']};
             }}
+            QToolBar QPushButton#stopBtn:disabled {{
+                background-color: {t['bg_lighter']};
+                color: {t['text_dim']};
+            }}
             QToolBar QPushButton#logToggleBtn {{
                 background-color: {t['bg_lighter'] if neutral else t['accent']};
             }}

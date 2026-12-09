@@ -435,6 +435,7 @@ TRANSLATIONS = {
     # ===== 工具栏按钮 =====
     "toolbar.start": {"zh": "启动", "en": "Start", "fr": "Démarrer"},
     "toolbar.stop": {"zh": "停止", "en": "Stop", "fr": "Arrêter"},
+    "toolbar.stop_tooltip": {"zh": "停止当前终端，保留输出", "en": "Stop the current terminal and keep its output", "fr": "Arrêter le terminal actif et conserver sa sortie"},
     "toolbar.export": {"zh": "导出", "en": "Export", "fr": "Exporter"},
     "toolbar.history": {"zh": "历史", "en": "History", "fr": "Historique"},
     "toolbar.images": {"zh": "图片", "en": "Images", "fr": "Images"},

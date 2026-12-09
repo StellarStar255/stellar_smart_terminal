@@ -381,6 +381,7 @@ TRANSLATIONS = {
     "dirhistory.confirm_delete_msg": "Rimuovere questa directory dall'elenco?\n{path}",
     "toolbar.start": "Avvia",
     "toolbar.stop": "Ferma",
+    "toolbar.stop_tooltip": "Ferma il terminale corrente e conserva il suo output",
     "toolbar.export": "Esporta",
     "toolbar.history": "Cronologia",
     "toolbar.images": "Immagini",

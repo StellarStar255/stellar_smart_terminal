@@ -477,6 +477,7 @@ class ToolbarMixin:
         # 停止按钮
         self.stop_btn = QPushButton(t("toolbar.stop"))
         self.stop_btn.setObjectName("stopBtn")
+        self.stop_btn.setToolTip(t("toolbar.stop_tooltip"))
         self.stop_btn.clicked.connect(self._stop_session)
         self.stop_btn.setEnabled(False)
         toolbar.addWidget(self.stop_btn)

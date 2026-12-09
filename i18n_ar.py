@@ -381,6 +381,7 @@ TRANSLATIONS = {
     "dirhistory.confirm_delete_msg": "هل تريد إزالة هذا المجلد من القائمة؟\n{path}",
     "toolbar.start": "بدء",
     "toolbar.stop": "إيقاف",
+    "toolbar.stop_tooltip": "إيقاف الطرفية الحالية والاحتفاظ بمخرجاتها",
     "toolbar.export": "تصدير",
     "toolbar.history": "سجل الجلسات",
     "toolbar.images": "الصور",

@@ -381,6 +381,7 @@ TRANSLATIONS = {
     "dirhistory.confirm_delete_msg": "Entfernen Sie dieses Verzeichnis aus der Liste?\n{path}",
     "toolbar.start": "Starten",
     "toolbar.stop": "Stoppen",
+    "toolbar.stop_tooltip": "Aktuelles Terminal stoppen und Ausgabe behalten",
     "toolbar.export": "Exportieren",
     "toolbar.history": "Verlauf",
     "toolbar.images": "Bilder",

@@ -167,8 +167,13 @@ class TestCloseLastTab(_WindowCase):
                 self.assertEqual(timer_states, [True])
                 win.tab_widget.setCurrentIndex(1)
                 self.assertTrue(win.stop_btn.isEnabled())
+                self.assertTrue(win._stop_session_action.isEnabled())
                 win.stop_btn.click()
-                self.assertEqual(win.tab_widget.count(), 1)
+                self.assertEqual(win.tab_widget.count(), 2)
+                self.assertIs(win.terminal, term)
+                self.assertFalse(term.is_starting())
+                self.assertFalse(win.stop_btn.isEnabled())
+                self.assertFalse(win._stop_session_action.isEnabled())
             finally:
                 os.close(read_fd)
                 os.close(write_fd)
@@ -183,6 +188,47 @@ class TestCloseLastTab(_WindowCase):
             else:
                 self.fail("Cancelled startup process was not reaped")
             self.assertFalse(Path(cwd, "launched").exists())
+
+    @unittest.skipIf(os.name == "nt", "Requires a POSIX shell")
+    def test_stop_from_menu_keeps_single_tab_and_output(self):
+        from i18n import t
+
+        win = self.win
+        term = win.terminal
+        self.assertFalse(win.stop_btn.isEnabled())
+        self.assertFalse(win._stop_session_action.isEnabled())
+        self.assertEqual(win.stop_btn.toolTip(), t("toolbar.stop_tooltip"))
+        with tempfile.TemporaryDirectory() as cwd:
+            term.start_process(["/bin/sh"], cwd)
+            self._wait_for_start_result(term)
+            self.assertTrue(term.is_running())
+            term._send_text_now(
+                'i=0; while [ "$i" -lt 100 ]; do echo line-$i; i=$((i + 1)); done; echo STOP_PREVIEW\r')
+            for _ in range(100):
+                QTest.qWait(20)
+                if "STOP_PREVIEW" in [line.rstrip() for line in term.screen.display]:
+                    break
+            history_count = term._get_history_count()
+            self.assertGreater(history_count, 0)
+            self.assertIn("STOP_PREVIEW", [line.rstrip() for line in term.screen.display])
+
+            win._rebuild_menus()
+            self.assertTrue(win.stop_btn.isEnabled())
+            self.assertTrue(win._stop_session_action.isEnabled())
+            win._stop_session_action.trigger()
+
+            self.assertFalse(term.is_running())
+            self.assertTrue(term.has_started())
+            self.assertEqual(win.tab_widget.count(), 1)
+            self.assertIs(win.terminal, term)
+            self.assertIn("STOP_PREVIEW", [line.rstrip() for line in term.screen.display])
+            self.assertEqual(term._get_history_count(), history_count)
+            self.assertFalse(win.stop_btn.isEnabled())
+            self.assertFalse(win._stop_session_action.isEnabled())
+            win._stop_session()
+            self.assertEqual(win.tab_widget.count(), 1)
+            win.close_tab_btn.click()
+            self.assertEqual(win.tab_widget.count(), 0)
 
     @unittest.skipIf(os.name == "nt", "Requires a POSIX shell")
     def test_stop_split_keeps_sibling_shell_and_output(self):
@@ -200,16 +246,21 @@ class TestCloseLastTab(_WindowCase):
             right = win.terminal
             self._wait_for_start_result(right)
             self.assertIsNot(left, right)
+            self.app.setActiveWindow(win)
             left.setFocus()
             self.app.processEvents()
+            self.assertIs(self.app.focusWidget(), left)
             win.stop_btn.click()
             self.assertFalse(left.is_running())
             self.assertIn("LEFT_OUTPUT", "".join(left.screen.display))
             self.assertTrue(right.is_running())
             self.assertEqual(win.tab_terminals[0], [left, right])
+            self.assertFalse(win.stop_btn.isEnabled())
+            self.assertFalse(win._stop_session_action.isEnabled())
             right.setFocus()
             self.app.processEvents()
             self.assertTrue(win.stop_btn.isEnabled())
+            self.assertTrue(win._stop_session_action.isEnabled())
             marker = Path(cwd, "still-running")
             right._send_text_now(f"touch '{marker}'\r")
             for _ in range(100):
@@ -364,6 +415,8 @@ class TestCloseLastTab(_WindowCase):
             question.assert_not_called()
         self.assertFalse(term.is_running())
         self.assertEqual(tabs.count(), 0)
+        self.assertFalse(win.stop_btn.isEnabled())
+        self.assertFalse(win._stop_session_action.isEnabled())
         self.assertEqual(win.session_label.text(), t("status.no_open_terminal"))
         self.assertTrue(all(not tool.isEnabled() for tool in tools))
         self.assertTrue(button.isVisible())

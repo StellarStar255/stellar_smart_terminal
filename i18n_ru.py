@@ -381,6 +381,7 @@ TRANSLATIONS = {
     "dirhistory.confirm_delete_msg": "Убрать папку из списка?\n{path}",
     "toolbar.start": "Запустить",
     "toolbar.stop": "Остановить",
+    "toolbar.stop_tooltip": "Остановить текущий терминал и сохранить его вывод",
     "toolbar.export": "Экспорт",
     "toolbar.history": "История",
     "toolbar.images": "Изображения",

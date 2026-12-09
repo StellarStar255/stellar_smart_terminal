@@ -405,6 +405,7 @@ TRANSLATIONS = {
 
     "toolbar.start": "Iniciar",
     "toolbar.stop": "Detener",
+    "toolbar.stop_tooltip": "Detener el terminal actual y conservar su salida",
     "toolbar.export": "Exportar",
     "toolbar.history": "Historial",
     "toolbar.images": "Imágenes",

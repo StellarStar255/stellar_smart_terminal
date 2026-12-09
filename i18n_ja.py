@@ -405,6 +405,7 @@ TRANSLATIONS = {
 
     "toolbar.start": "起動",
     "toolbar.stop": "停止",
+    "toolbar.stop_tooltip": "現在のターミナルを停止し、出力を保持します",
     "toolbar.export": "エクスポート",
     "toolbar.history": "履歴",
     "toolbar.images": "画像",

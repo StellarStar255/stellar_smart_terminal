@@ -3425,28 +3425,20 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         QTimer.singleShot(800, enable_start_btn)
 
     def _stop_session(self):
-        """停止活动终端；多分屏保留页面，单分屏关闭标签。"""
-        if not self.terminal:
+        """停止当前终端的进程，保留窗格和输出。"""
+        terminal = self._stoppable_terminal()
+        if terminal is None:
             return
 
         session_id = self.current_session.session_id if self.current_session else None
 
-        terminal = self.terminal
         terminal.stop_process()
-        if self._recording_terminal is terminal:
-            self._stop_terminal_recording()
-
-        self._update_running_state(self._any_terminal_running())
+        self._on_terminal_ended(terminal)
         if self.session_manager.current_session is None:
             self.auto_save_timer.stop()
 
         if session_id:
             self.statusbar.showMessage(t("status.session_stopped_saved", session_id=session_id), 3000)
-
-        if len(self.tab_terminals.get(self.tab_widget.currentIndex(), [])) > 1:
-            self._on_terminal_ended(terminal)
-        else:
-            self._close_current_tab()
 
     def _any_terminal_running(self) -> bool:
         """窗口内是否还有终端在运行（跨全部标签页与分屏）。"""
@@ -3533,6 +3525,19 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         )
         dialog.exec()
 
+    def _stoppable_terminal(self):
+        terminal = self.terminal
+        if terminal is not None and (terminal.is_running() or terminal.is_starting()):
+            return terminal
+        return None
+
+    def _sync_stop_controls(self):
+        enabled = self._stoppable_terminal() is not None
+        self.stop_btn.setEnabled(enabled)
+        action = getattr(self, "_stop_session_action", None)
+        if action is not None:
+            action.setEnabled(enabled)
+
     def _sync_terminal_status(self, terminal):
         if terminal is not self.terminal or not hasattr(self, "stop_btn"):
             return
@@ -3546,7 +3551,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             key, color = "status.stopped", "#ef4444"
         self._session_status_key = key
         self.status_indicator.setStyleSheet(f"color: {color}; font-size: 16px;")
-        self.stop_btn.setEnabled(terminal.is_running() or terminal.is_starting())
+        self._sync_stop_controls()
         self._translate_session_status()
 
     def _update_running_state(self, running: bool):
@@ -3559,7 +3564,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.start_btn.setEnabled(True)
         has_tabs = self.tab_widget.count() > 0
         running = has_tabs and running
-        self.stop_btn.setEnabled(running)
+        self._sync_stop_controls()
         for button in (self.split_btn, self.split_v_btn, self.close_split_btn, self.close_tab_btn):
             button.setEnabled(has_tabs)
         # 预设选择和管理始终可用
@@ -5627,6 +5632,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self.start_btn.setText(t("toolbar.start"))
         if hasattr(self, 'stop_btn'):
             self.stop_btn.setText(t("toolbar.stop"))
+            self.stop_btn.setToolTip(t("toolbar.stop_tooltip"))
 
         # 工具栏选项组
         if hasattr(self, 'image_prefix_checkbox'):

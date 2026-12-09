@@ -381,6 +381,7 @@ TRANSLATIONS = {
     "dirhistory.confirm_delete_msg": "確定要從列表中移除此目錄嗎？\n{path}",
     "toolbar.start": "啟動",
     "toolbar.stop": "停止",
+    "toolbar.stop_tooltip": "停止目前的終端機，保留輸出",
     "toolbar.export": "匯出",
     "toolbar.history": "歷史",
     "toolbar.images": "圖片",

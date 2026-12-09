@@ -381,6 +381,7 @@ TRANSLATIONS = {
     "dirhistory.confirm_delete_msg": "Remover este diretório da lista?\n{path}",
     "toolbar.start": "Iniciar",
     "toolbar.stop": "Parar",
+    "toolbar.stop_tooltip": "Parar o terminal atual e manter a saída",
     "toolbar.export": "Exportar",
     "toolbar.history": "Histórico",
     "toolbar.images": "Imagens",

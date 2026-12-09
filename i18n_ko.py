@@ -381,6 +381,7 @@ TRANSLATIONS = {
     "dirhistory.confirm_delete_msg": "목록에서 이 디렉터리를 제거할까요?\n{path}",
     "toolbar.start": "시작",
     "toolbar.stop": "중지",
+    "toolbar.stop_tooltip": "현재 터미널을 중지하고 출력을 유지합니다",
     "toolbar.export": "내보내기",
     "toolbar.history": "기록",
     "toolbar.images": "이미지",

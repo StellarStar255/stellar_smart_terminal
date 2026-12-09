@@ -192,7 +192,9 @@ class MenusMixin:
     def _build_terminal_menu(self, menubar):
         menu = menubar.addMenu(t("menu.terminal"))
         self._shortcut_menu_action(menu, "new_session", "shortcuts.act.new_session")
-        self._own_action(menu, "menu.stop_session", self._stop_session)
+        self._stop_session_action = self._own_action(menu, "menu.stop_session", self._stop_session)
+        self._stop_session_action.setToolTip(t("toolbar.stop_tooltip"))
+        self._sync_stop_controls()
         menu.addSeparator()
         self._shortcut_menu_action(menu, "split_h", "shortcuts.act.split_h")
         self._shortcut_menu_action(menu, "split_v", "shortcuts.act.split_v")
