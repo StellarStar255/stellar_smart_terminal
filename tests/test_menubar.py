@@ -225,23 +225,52 @@ class TestMenuBar(unittest.TestCase):
         self.assertEqual(self.win.tab_widget.count(), count + 1)
         start.assert_called_once()
 
-    @unittest.skipUnless(sys.platform == 'darwin', 'macOS Command shortcuts')
-    def test_command_n_shortcuts_with_terminal_focus(self):
+    def test_creation_shortcuts_with_terminal_focus(self):
         from PyQt6.QtTest import QTest
         from terminal_widget import TerminalWidget
+        self.win.raise_()
         self.win.activateWindow()
-        self.win.terminal.setFocus()
+        self.app.setActiveWindow(self.win)
+        terminal = self.win.terminal
+        terminal.setFocus()
         self.app.processEvents()
+        self.assertIs(self.app.focusWidget(), terminal)
         count = self.win.tab_widget.count()
         with mock.patch.object(TerminalWidget, 'start_process') as start:
-            QTest.keyClick(self.win.terminal, Qt.Key.Key_N, Qt.KeyboardModifier.ControlModifier)
+            QTest.keyClick(terminal, Qt.Key.Key_N, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(self.win.tab_widget.count(), count + 1)
         start.assert_called_once()
         windows = len(self.win.detached_windows)
-        QTest.keyClick(self.win.terminal, Qt.Key.Key_N,
-                       Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        with mock.patch.object(TerminalWidget, 'start_process') as start:
+            QTest.keyClick(self.win.terminal, Qt.Key.Key_N,
+                           Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
         self.assertEqual(len(self.win.detached_windows), windows + 1)
         self.assertEqual(self.win.tab_widget.count(), count + 1)
+        start.assert_called_once()
+
+    def test_rebound_new_terminal_shortcut_with_terminal_focus(self):
+        from PyQt6.QtGui import QKeySequence
+        from PyQt6.QtTest import QTest
+        from terminal_widget import TerminalWidget
+
+        self.win.raise_()
+        self.win.activateWindow()
+        self.app.setActiveWindow(self.win)
+        terminal = self.win.terminal
+        terminal.setFocus()
+        self.app.processEvents()
+        self.assertIs(self.app.focusWidget(), terminal)
+        action = self.win.shortcut_actions['new_terminal']
+        self.addCleanup(action.setShortcuts, action.shortcuts())
+        action.setShortcut(QKeySequence('Ctrl+Alt+Y'))
+        count = self.win.tab_widget.count()
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        with mock.patch.object(TerminalWidget, 'start_process') as start:
+            QTest.keyClick(terminal, Qt.Key.Key_N, ctrl)
+            self.assertEqual(self.win.tab_widget.count(), count)
+            QTest.keyClick(terminal, Qt.Key.Key_Y, ctrl | Qt.KeyboardModifier.AltModifier)
+        self.assertEqual(self.win.tab_widget.count(), count + 1)
+        start.assert_called_once()
 
 
 class TestTerminalMenuReservedKeys(unittest.TestCase):

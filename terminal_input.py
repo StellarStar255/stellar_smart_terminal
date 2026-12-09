@@ -570,13 +570,14 @@ class TerminalInputMixin:
             key = key_event.key()
             modifiers = key_event.modifiers()
 
-            # Allow window navigation shortcuts even when rebound to a terminal key.
+            # Honor window navigation and creation bindings even on terminal keys.
             if modifiers or key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
                 actions = getattr(self.window(), 'shortcut_actions', {})
                 pressed = QKeySequence(key_event.keyCombination())
                 if key == Qt.Key.Key_Backtab:
                     pressed = QKeySequence((modifiers | Qt.KeyboardModifier.ShiftModifier) | Qt.Key.Key_Tab)
-                for action_id in ('toggle_navigator', 'focus_tab_1', 'focus_tab_2', 'focus_tab_3'):
+                for action_id in ('toggle_navigator', 'focus_tab_1', 'focus_tab_2', 'focus_tab_3',
+                                  'new_terminal', 'new_tab', 'new_window'):
                     action = actions.get(action_id)
                     if action is not None and action.shortcut() == pressed:
                         event.ignore()
