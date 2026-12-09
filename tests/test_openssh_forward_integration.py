@@ -1223,7 +1223,9 @@ def test_two_explorer_panels_edit_their_own_new_files(file_sessions, tmp_path, m
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
 @pytest.mark.parametrize('search', ['', 'file', 'folder', 'blank'], ids=['tree', 'search-file', 'search-folder', 'search-blank'])
-def test_folder_shortcut_creates_and_renames_on_server(file_sessions, tmp_path, qt_app, backend, search):
+def test_folder_shortcut_creates_and_renames_on_server(
+    file_sessions, tmp_path, qt_app, backend, search, activate_test_window,
+):
     from PyQt6.QtCore import QEvent, QPoint, Qt
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QLineEdit
@@ -1248,7 +1250,7 @@ def test_folder_shortcut_creates_and_renames_on_server(file_sessions, tmp_path, 
         panel._current_path = str(tmp_path)
         panel._stack.setCurrentWidget(panel._tree_page)
         panel.show()
-        panel.activateWindow()
+        activate_test_window(panel)
         panel._populate_tree_root()
         wait_for(lambda: panel._find_item_by_path(str(folder)) is not None)
         view = tree

@@ -39,7 +39,7 @@ def wait_for(check):
 
 
 @pytest.fixture
-def panels(tmp_path, monkeypatch, activate_navigator_host):
+def panels(tmp_path, monkeypatch, activate_test_window):
     global _APP
     monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))
     monkeypatch.setattr(MainWindow, 'CONFIG_FILE', get_config_path())
@@ -47,7 +47,7 @@ def panels(tmp_path, monkeypatch, activate_navigator_host):
     first, second = MainWindow(), MainWindow()
     for window in (first, second):
         window.show()
-    activate_navigator_host(second)
+    activate_test_window(second)
     floating = WindowNavigatorPanel()
     # Start undocked. A preceding test can leave the cursor away from the
     # default top-left position and trigger auto-hide during output assertions.
@@ -164,7 +164,7 @@ def test_real_output_pulses_then_settles_and_green_takes_priority(panels, tmp_pa
     assert not listing._pulse_timer.isActive()
 
 
-def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_path, activate_navigator_host, request):
+def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_path, activate_test_window, request):
     worker, viewed, nav, _ = panels
     tab = nav._edge_tab
     edge = 'right'
@@ -177,7 +177,7 @@ def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_pat
         notifier.close()
     request.addfinalizer(close_notifier)
     notifier.show()
-    activate_navigator_host(viewed)
+    activate_test_window(viewed)
     nav.select_window(viewed)
     tab.stow(nav.screen(), edge, nav.frameGeometry())
     program = ("import time\nwhile True:\n"
@@ -223,13 +223,13 @@ def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_pat
     wait_for(lambda: not tab._pulse_timer.isActive())
 
 
-def test_stowed_tab_updates_when_reporting_window_closes(panels, activate_navigator_host):
+def test_stowed_tab_updates_when_reporting_window_closes(panels, activate_test_window):
     worker, viewed, nav, _ = panels
     tab = nav._edge_tab
     extra = MainWindow()
     try:
         extra.show()
-        activate_navigator_host(viewed)
+        activate_test_window(viewed)
         nav.select_window(viewed)
         tab.stow(nav.screen(), 'right', nav.frameGeometry())
         worker.terminal._process_output_text('first worker')
@@ -250,11 +250,11 @@ def test_stowed_tab_updates_when_reporting_window_closes(panels, activate_naviga
 
 
 @pytest.mark.parametrize('has_replacement', [False, True])
-def test_background_stowed_tab_survives_screen_removal(panels, has_replacement, activate_navigator_host):
+def test_background_stowed_tab_survives_screen_removal(panels, has_replacement, activate_test_window):
     from PyQt6.QtCore import QObject, QRect, pyqtSignal
 
     worker, viewed, nav, _ = panels
-    activate_navigator_host(viewed)
+    activate_test_window(viewed)
     remaining = nav.screen()
 
     class RemovedScreen(QObject):

@@ -135,7 +135,7 @@ def test_floating_navigator_hands_focus_to_terminal(windows):
         nav.deleteLater()
 
 
-def test_floating_native_click_transfers_focus_only_on_release(windows, activate_navigator_host):
+def test_floating_native_click_transfers_focus_only_on_release(windows, activate_test_window):
     """Exercise the WM click-to-focus path, which QTest.mouseClick bypasses."""
     app, (source, target) = windows
     if app.platformName() == 'xcb':
@@ -158,7 +158,7 @@ def test_floating_native_click_transfers_focus_only_on_release(windows, activate
     try:
         nav.move(app.primaryScreen().availableGeometry().center())
         nav.show_floating()
-        activate_navigator_host(source)
+        activate_test_window(source)
         nav._force_refresh()
         for destination in (source, target):
             listing = nav.window_list
@@ -184,13 +184,13 @@ def test_floating_native_click_transfers_focus_only_on_release(windows, activate
             QTest.keyClicks(app.focusWidget(), 'sample')
             assert nav.search_input.text() == 'sample'
             nav.search_input.clear()
-            activate_navigator_host(source)
+            activate_test_window(source)
     finally:
         nav.close()
         nav.deleteLater()
 
 
-def test_native_list_press_keeps_terminal_key_until_release(windows, activate_navigator_host):
+def test_native_list_press_keeps_terminal_key_until_release(windows, activate_test_window):
     app, (source, target) = windows
     if app.platformName() != 'cocoa':
         pytest.skip('AppKit key-window transitions')
@@ -200,7 +200,7 @@ def test_native_list_press_keeps_terminal_key_until_release(windows, activate_na
     nav = WindowNavigatorPanel()
     try:
         nav.show_floating()
-        activate_navigator_host(source)
+        activate_test_window(source)
         nav._force_refresh()
         listing = nav.window_list
         row = next(listing.item(i) for i in range(listing.count())
@@ -225,12 +225,12 @@ def test_native_list_press_keeps_terminal_key_until_release(windows, activate_na
 
 
 @pytest.mark.parametrize('edge', ['top', 'bottom', 'left', 'right'])
-def test_stowed_floating_navigator_shows_live_markers(windows, edge, activate_navigator_host):
+def test_stowed_floating_navigator_shows_live_markers(windows, edge, activate_test_window):
     _, (host, target) = windows
     panel = WindowNavigatorPanel()
     try:
         panel.show()
-        activate_navigator_host(host)
+        activate_test_window(host)
         panel.select_window(host)
         tab = panel._edge_tab
         tab.stow(panel.screen(), edge, panel.frameGeometry())
@@ -726,13 +726,13 @@ def test_switcher_handoff_under_stationary_pointer(windows, monkeypatch, tmp_pat
         QCursor.setPos(original)
 
 
-def test_dismissed_hover_menu_waits_for_a_window_change(windows, activate_navigator_host):
+def test_dismissed_hover_menu_waits_for_a_window_change(windows, activate_test_window):
     app, (host, peer) = windows
     MainWindow._set_navigator_dock_mode('embed')
     MainWindow._set_embed_enabled_all(True)
     host._set_toolbar_window_switcher(True)
     host.nav_panel.fold_button.setChecked(True)
-    activate_navigator_host(host)
+    activate_test_window(host)
     original = QCursor.pos()
     button = host.nav_panel.window_menu_button
     try:
@@ -880,7 +880,7 @@ def test_hover_switcher_follows_repeated_window_cycles(windows, monkeypatch, tmp
 
 @pytest.mark.parametrize('from_hover', [False, True])
 @pytest.mark.parametrize('sidebar_open', [False, True])
-def test_switcher_can_expand_window_list_without_shortcut(windows, from_hover, sidebar_open, activate_navigator_host):
+def test_switcher_can_expand_window_list_without_shortcut(windows, from_hover, sidebar_open, activate_test_window):
     from i18n import t
 
     app, (host, peer) = windows
@@ -895,7 +895,7 @@ def test_switcher_can_expand_window_list_without_shortcut(windows, from_hover, s
     app.processEvents()
     assert nav.in_title_slot
     place_cursor(host.terminal.mapToGlobal(host.terminal.rect().center()))
-    activate_navigator_host(host)
+    activate_test_window(host)
     QTest.qWait(100)
     host.shortcut_actions['toggle_navigator'].setShortcut(QKeySequence())
     if from_hover:
@@ -1564,7 +1564,7 @@ def test_shortcut_settings_can_record_modified_escape(windows):
 
 
 @pytest.mark.parametrize("modifier", [None, "Alt"])
-def test_number_shortcut_follows_displayed_order_from_terminal(windows, activate_navigator_host, modifier):
+def test_number_shortcut_follows_displayed_order_from_terminal(windows, activate_test_window, modifier):
     app, (first, second) = windows
     nav = first.nav_panel
     if modifier:
@@ -1576,7 +1576,7 @@ def test_number_shortcut_follows_displayed_order_from_terminal(windows, activate
     nav._force_refresh()
     assert nav.window_list.item(0).text().startswith('1. ')
     assert nav._resolve_window(nav.window_list.item(0)) is second
-    activate_navigator_host(first)
+    activate_test_window(first)
     first.terminal.setFocus()
     app.processEvents()
     key = nav._number_shortcuts[1].key()[0]
@@ -1586,9 +1586,9 @@ def test_number_shortcut_follows_displayed_order_from_terminal(windows, activate
     assert_keyboard_reaches(second.terminal)
 
 
-def test_number_shortcut_from_floating_search(windows, activate_navigator_host):
+def test_number_shortcut_from_floating_search(windows, activate_test_window):
     app, (first, second) = windows
-    activate_navigator_host(first)
+    activate_test_window(first)
     first._open_floating_navigator(wait_for_visit=False)
     nav = MainWindow._global_window_navigator
     try:
@@ -1611,7 +1611,7 @@ def test_number_shortcut_from_floating_search(windows, activate_navigator_host):
             QTest.mouseClick(nav.search_input, Qt.MouseButton.LeftButton)
             assert QTest.qWaitForWindowActive(nav)
         else:
-            activate_navigator_host(nav)
+            activate_test_window(nav)
             nav.search_input.setFocus()
         wait_for_keyboard_focus(nav.search_input)
         app.processEvents()
@@ -1696,7 +1696,7 @@ def test_equal_window_names_keep_their_numbers(windows):
         assert nav._cached_windows == [first, second]
 
 
-def test_number_shortcuts_through_close_and_reopen(windows, activate_navigator_host):
+def test_number_shortcuts_through_close_and_reopen(windows, activate_test_window):
     app, initial = windows
     expected = list(initial)
     extra = []
@@ -1713,7 +1713,7 @@ def test_number_shortcuts_through_close_and_reopen(windows, activate_navigator_h
 
     def check_keys():
         owner = expected[-1]
-        activate_navigator_host(owner)
+        activate_test_window(owner)
         owner.terminal.setFocus()
         app.processEvents()
         for number in range(9, 0, -1):

@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.150 更新说明](docs/releases/v1.35.150.md) — 在「视图 → 字体设置」中分别选择界面、终端和编辑器字体，预览后再应用。预设菜单与选择器等宽，长列表可滚动。
+[v1.35.151 更新说明](docs/releases/v1.35.151.md) — Git 面板按顺序执行暂存和提交。远程文件浏览器支持逐项取消与重试，传输期间仍可浏览目录，粘贴遇到并发修改时会保护现有文件。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

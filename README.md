@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.150 release notes](docs/releases/v1.35.150.md) — Choose separate fonts for the interface, terminal, and editor under View → Fonts. Preview all three before applying. The preset menu follows its selector’s width and scrolls through long lists.
+[v1.35.151 release notes](docs/releases/v1.35.151.md) — The Git panel runs staging and commits in order. Remote Explorer adds per-file cancellation and retry, keeps folder browsing responsive during transfers, and protects existing files when a paste collides with another change.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

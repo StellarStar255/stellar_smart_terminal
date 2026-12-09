@@ -92,8 +92,8 @@ def _dispose_widget(app, widget):
 
 
 @pytest.fixture
-def activate_navigator_host():
-    """Start navigator interaction tests with a settled foreground terminal."""
+def activate_test_window():
+    """Wait for a test window to receive native keyboard focus."""
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication
 
