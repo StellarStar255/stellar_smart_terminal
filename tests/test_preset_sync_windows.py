@@ -107,8 +107,11 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
         with patch.object(MainWindow, '_global_window_navigator', None), \
                 patch.object(WindowNavigatorPanel, 'supports_screen_edge_hiding', return_value=True):
             app_config.update_config({'navigator_edge_auto_hide': True})
-            for query in ('auto hide', 'hide navigator', 'navigation auto hide', '贴边'):
+            for query in ('auto hide', 'hide navigator', 'navigation auto hide', 'auto hide navigetion', '贴边'):
                 self.assertIn(label, [entry.title for entry in palette._rank(query)])
+            for query in ('hide navigator', 'hide navigation', 'hide navigetion'):
+                self.assertEqual(palette._rank(query)[0].title, t('window.show_floating'))
+            self.assertNotIn(label, [entry.title for entry in palette._rank('auto hide database')])
             matches = palette._rank('hide', limit=100)
             setting = next(i for i, item in enumerate(matches) if item.title == label)
             weak_preset = next(i for i, item in enumerate(matches) if item.title == 'History Index Daily Events')

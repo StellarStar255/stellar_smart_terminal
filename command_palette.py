@@ -82,6 +82,25 @@ def _fuzzy_score(query: str, hay: str) -> int:
     return 100 + int(len(q) * 50 / span)
 
 
+def _setting_score(words, haystack, score):
+    if score >= 250:  # A literal substring can score as low as 250.
+        return max(600, score)
+    missing = [word for word in words if word not in haystack]
+    if not missing:
+        return 600
+    # With another matching keyword, accept a single mistyped letter in a
+    # longer word. Keep ordinary terminal command matching unchanged.
+    if len(missing) == 1 and len(words) > 1 and missing[0].isascii() and len(missing[0]) >= 5:
+        word = missing[0]
+        scores = [
+            550 if " ".join(candidate if part == word else part for part in words) in haystack else 500
+            for candidate in set(re.findall(r'[a-z]+', haystack))
+            if len(candidate) == len(word) and sum(a != b for a, b in zip(word, candidate)) == 1
+        ]
+        return max(scores, default=-1)
+    return -1
+
+
 def matching_commands(query, commands):
     scored = []
     words = re.findall(r'\w+', query.lower())
@@ -89,11 +108,7 @@ def matching_commands(query, commands):
         haystack = command.haystack()
         score = _fuzzy_score(query, haystack)
         if command.setting_state is not None and words:
-            # All keywords must match. Rank reordered words above a subsequence
-            # hit without burying exact presets.
-            if not all(word in haystack for word in words):
-                continue
-            score = max(score, 600)
+            score = _setting_score(words, haystack, score)
         if score >= 0:
             scored.append((score, command))
     scored.sort(key=lambda pair: (-pair[0], pair[1].title.lower()))

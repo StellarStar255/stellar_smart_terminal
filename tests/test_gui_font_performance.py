@@ -450,6 +450,33 @@ def test_independent_font_size_in_tab_menus_and_workspace_restore(windows):
     assert restored.terminal.term_font.pointSize() == 19
 
 
+def test_independent_zoom_stays_with_a_single_pane_when_dragged(windows, activate_test_window):
+    from PyQt6.QtCore import Qt
+
+    app, (source, destination) = windows
+    source._split_current_tab()
+    sibling, moving = source.tab_terminals[0]
+    target = destination.terminal
+    moving.set_independent_font_size(True)
+    moving.apply_font_size(32)
+    assert destination._move_pane_next_to(source, moving, target, Qt.Orientation.Vertical, False)
+    activate_test_window(destination)
+    moving.setFocus()
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    for key in (Qt.Key.Key_Equal, Qt.Key.Key_Minus):
+        QTest.keyClick(moving, key, ctrl)
+    app.processEvents()
+    assert moving.term_font.pointSize() == 31
+    assert target.term_font.pointSize() == destination._content_point_size
+    assert sibling.term_font.pointSize() == source._content_point_size
+
+    moving.set_independent_font_size(False)
+    QTest.keyClick(moving, Qt.Key.Key_Minus, ctrl)
+    app.processEvents()
+    assert moving.term_font.pointSize() == target.term_font.pointSize() == destination._content_point_size
+    assert destination._content_point_size == source._content_point_size - 1
+
+
 def test_git_font_matches_across_panel_open_order(windows):
     from i18n import get_language, t
 

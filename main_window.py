@@ -1357,13 +1357,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             floating = None
         floating_visible = floating is not None and floating.navigator_visible()
         yield setting('window.show_floating', navigator, floating_visible,
-                      'hide navigator floating navigator show navigator 悬浮导航 浮动导航 显示导航 隐藏导航',
+                      'hide navigator hide navigation floating navigator show navigator 悬浮导航 浮动导航 显示导航 隐藏导航',
                       self._set_palette_floating_navigator)
         if WindowNavigatorPanel.supports_screen_edge_hiding():
             enabled = (floating._edge_tab.auto_hide if floating is not None and floating._edge_tab is not None
                        else config.get('navigator_edge_auto_hide', True) is True)
             yield setting('window.edge_auto_hide', navigator, enabled,
-                          'auto hide navigation navigator auto-hide edge hide navigator navigation pane 自动隐藏 贴边 收起导航',
+                          'auto hide auto-hide edge navigation navigator pane 自动隐藏 贴边 收起导航',
                           self._set_palette_edge_auto_hide)
         yield setting('window.embed_checkbox', navigator, MainWindow._navigator_dock_mode == 'embed',
                       'embed navigator dock navigation sidebar 内嵌导航 停靠侧栏 嵌入侧栏',

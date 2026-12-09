@@ -1592,6 +1592,11 @@ def test_number_shortcut_from_floating_search(windows, activate_test_window):
     first._open_floating_navigator(wait_for_visit=False)
     nav = MainWindow._global_window_navigator
     try:
+        # Earlier tests can persist edge geometry. Keep this panel away from
+        # the edge so a synthetic click with a stationary system cursor
+        # cannot trigger auto-hide before the shortcut is delivered.
+        nav.move(nav.screen().availableGeometry().center() - nav.rect().center())
+        nav.show_floating()
         nav._force_refresh()
         number = nav._cached_windows.index(second) + 1
         nav.search_input.setText("absent-project")

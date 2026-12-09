@@ -483,7 +483,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         from window_navigator import WindowNavigatorPanel
 
         with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
-                'app_config.update_config'):
+                'app_config.update_config'), patch(
+                'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
             panel = WindowNavigatorPanel()
             self.addCleanup(panel.deleteLater)
             panel.show()
@@ -1034,7 +1035,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         from window_navigator import WindowNavigatorPanel
 
         with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
-                'app_config.update_config'):
+                'app_config.update_config'), patch(
+                'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
             panel = WindowNavigatorPanel()
             self.addCleanup(panel.deleteLater)
             panel.show()
@@ -1187,11 +1189,13 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
     def test_horizontal_edge_guide_and_handle_follow_off_center_frame(self):
         from unittest.mock import patch
+        from PyQt6.QtCore import Qt
         from window_navigator import WindowNavigatorPanel
 
         panel = WindowNavigatorPanel()
         self.addCleanup(panel.deleteLater)
-        with patch('app_config.update_config'):
+        with patch('app_config.update_config'), patch(
+                'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
             panel.show()
             tab = panel._edge_tab
             area = panel.screen().availableGeometry()
