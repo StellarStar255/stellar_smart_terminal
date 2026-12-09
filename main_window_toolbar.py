@@ -1543,8 +1543,15 @@ class ToolbarMixin:
 
     def _show_toolbar_manager(self):
         """显示工具栏管理对话框"""
+        from toolbar_manager import migrate_toolbar_order
+
         current_theme = self.THEMES.get(self.current_theme, self.THEMES["午夜黑"])
-        dialog = ToolbarManagerDialog(self.toolbar_config, current_theme, self)
+        # The open window can still be rendering an older layout. Start the
+        # editor from the shared saved settings so saving another button does
+        # not overwrite a choice made in a different window.
+        config = app_config.read_config().get("toolbar_config", self.toolbar_config)
+        migrate_toolbar_order(config)
+        dialog = ToolbarManagerDialog(config, current_theme, self)
         dialog.config_changed.connect(self._on_toolbar_config_changed)
         dialog.exec()
 

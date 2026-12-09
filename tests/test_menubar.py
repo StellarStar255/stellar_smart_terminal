@@ -103,9 +103,18 @@ class TestMenuBar(unittest.TestCase):
                 self.assertTrue(read_config()['toolbar_config']['visible_buttons']['stop_btn'])
                 older._save_config()
 
+                def edit_unrelated_setting(dialog):
+                    self.assertTrue(dialog.toggle_items['stop_btn'].isChecked())
+                    dialog.toggle_items['preset_switch_btn'].setChecked(False)
+                    dialog._apply_config()
+
+                with mock.patch.object(ToolbarManagerDialog, 'exec', new=edit_unrelated_setting):
+                    older._show_toolbar_manager()
+
                 reopened = self.mw.MainWindow()
                 windows.append(reopened)
                 self.assertTrue(reopened._toolbar_actions['stop_btn'].isVisible())
+                self.assertFalse(reopened._toolbar_actions['preset_switch_btn'].isVisible())
                 self.assertIn(reopened._stop_session_action, reopened._terminal_menu.actions())
             finally:
                 for window in windows:
