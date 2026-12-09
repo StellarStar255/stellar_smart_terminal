@@ -142,7 +142,7 @@ class TestMenuBar(unittest.TestCase):
         self.win._rebuild_menus()
         self.app.processEvents()
         self.assertEqual(len(self.win.menuBar().actions()), n_before)
-        self.assertIs(self.win._window_menu_actions, cycle)  # 应用级快捷键只建一次
+        self.assertIs(self.win._window_menu_actions, cycle)
         self.test_shortcut_actions_are_shared_not_duplicated()
 
     def test_recent_dirs_menu_lists_history(self):
@@ -335,6 +335,37 @@ class TestTerminalCreationShortcuts:
             QTest.keyClick(terminal, Qt.Key.Key_Y, ctrl | Qt.KeyboardModifier.AltModifier)
         assert window.tab_widget.count() == count + 1
         start.assert_called_once()
+
+
+def test_window_cycling_shortcuts_with_multiple_terminal_windows(activate_test_window, monkeypatch):
+    from PyQt6.QtTest import QTest
+    from main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    if app.platformName() == 'cocoa':
+        pytest.skip('Cocoa handles these shortcuts through its native key monitor')
+
+    cycles = []
+    monkeypatch.setattr(MainWindow, '_cycle_to_window',
+                        lambda window, direction: cycles.append((window, direction)))
+    with mock.patch('app_config.read_config', return_value={}):
+        windows = [MainWindow(), MainWindow()]
+    try:
+        for window in windows:
+            window.show()
+        for window in windows:
+            activate_test_window(window)
+            window.terminal.setFocus()
+            assert app.focusWidget() is window.terminal
+            ctrl = Qt.KeyboardModifier.ControlModifier
+            QTest.keyClick(window.terminal, Qt.Key.Key_QuoteLeft, ctrl)
+            QTest.keyClick(window.terminal, Qt.Key.Key_QuoteLeft, ctrl | Qt.KeyboardModifier.ShiftModifier)
+        assert cycles == [(window, direction) for window in windows for direction in (1, -1)]
+    finally:
+        for window in windows:
+            window._force_closing = True
+            window.close()
+        app.processEvents()
 
 
 class TestTerminalMenuReservedKeys(unittest.TestCase):

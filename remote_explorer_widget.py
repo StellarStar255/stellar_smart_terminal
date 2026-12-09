@@ -32,7 +32,7 @@ from PyQt6.QtWidgets import (
     QListWidget, QListWidgetItem, QTreeWidget, QTreeWidgetItem, QMenu,
     QInputDialog, QMessageBox, QStackedWidget, QFileDialog, QLineEdit,
     QApplication, QSizePolicy, QProgressBar, QProgressDialog, QStyle, QStyledItemDelegate,
-    QAbstractItemView, QDialog, QComboBox, QCheckBox, QDialogButtonBox, QStyleOptionViewItem,
+    QAbstractItemView, QDialog, QComboBox, QCheckBox, QDialogButtonBox, QScrollArea, QStyleOptionViewItem,
 )
 from PyQt6.QtCore import (Qt, pyqtSignal, QTimer, QMimeData, QUrl, QSize, QEvent, QEventLoop,
                           QRectF, QItemSelectionModel, QThreadPool, QStandardPaths)
@@ -849,6 +849,52 @@ class _ForwardRuleForm(QHBoxLayout):
                 "auto": bool(previous and previous.get("auto"))}
 
 
+class _ForwardDialogOverlay(QWidget):
+    """Keep the forwarding editor inside its Cocoa window to avoid a menu-bar handoff."""
+
+    def __init__(self, owner, dialog):
+        super().__init__(owner)
+        self._dialog = dialog
+        self._previous_focus = owner.focusWidget()
+        self.setObjectName('forwardDialogOverlay')
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setStyleSheet('QWidget#forwardDialogOverlay { background: rgba(0, 0, 0, 120); }')
+        layout = QVBoxLayout(self)
+        self._scroll = QScrollArea(self)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._scroll.setWidgetResizable(True)
+        dialog.setModal(False)
+        dialog.setParent(self._scroll, Qt.WindowType.Widget)
+        self._scroll.setWidget(dialog)
+        layout.addWidget(self._scroll, alignment=Qt.AlignmentFlag.AlignCenter)
+        owner.installEventFilter(self)
+        self._fit()
+
+    def _fit(self):
+        self.setGeometry(self.parentWidget().rect())
+        desired = self._dialog.sizeHint().expandedTo(self._dialog.minimumSize())
+        self._scroll.setFixedSize(desired.boundedTo(self.contentsRect().size() - QSize(22, 22))
+                                  .expandedTo(QSize(1, 1)))
+
+    def eventFilter(self, obj, event):
+        if obj is self.parentWidget():
+            if event.type() == QEvent.Type.Resize:
+                self._fit()
+            elif event.type() == QEvent.Type.Close and self.isVisible():
+                self._dialog.reject()
+        return super().eventFilter(obj, event)
+
+    def dismiss(self):
+        owner = self.parentWidget()
+        owner.removeEventFilter(self)
+        self.hide()
+        focus = self._previous_focus
+        if owner.isActiveWindow() and focus is not None and not sip.isdeleted(focus) and focus.isVisible():
+            focus.setFocus()
+        self.deleteLater()
+
+
 class _ForwardsDialog(QDialog):
     """端口转发管理（一台主机多条规则）。
 
@@ -1044,6 +1090,7 @@ class _ForwardsDialog(QDialog):
         del_btn.clicked.connect(self._on_delete)
         row.addWidget(del_btn)
         close_btn = QPushButton(t("remote.fwd_close"))
+        self._close_btn = close_btn
         close_btn.setObjectName("ok")
         close_btn.setDefault(True)
         close_btn.clicked.connect(self.accept)
@@ -1585,6 +1632,35 @@ class _ForwardsDialog(QDialog):
     def reject(self):
         if not self._batch_running and not self._operation_running:
             super().reject()
+
+    def event(self, event):
+        if not self.isWindow() and event.type() == QEvent.Type.ShortcutOverride:
+            # The editor shares the main window, but the main window's keys
+            # must not run while the user is entering or selecting a rule.
+            if event.modifiers() or event.key() == Qt.Key.Key_Escape:
+                event.accept()
+                return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if not self.isWindow() and event.matches(QKeySequence.StandardKey.Close):
+            self.reject()
+            return
+        super().keyPressEvent(event)
+
+    def focusNextPrevChild(self, forward):
+        if self.isWindow():
+            return super().focusNextPrevChild(forward)
+        start = self.focusWidget() or self
+        candidate = start
+        while True:
+            candidate = candidate.nextInFocusChain() if forward else candidate.previousInFocusChain()
+            if candidate is start:
+                return True
+            if (self.isAncestorOf(candidate) and candidate.isVisible() and candidate.isEnabled()
+                    and candidate.focusPolicy() & Qt.FocusPolicy.TabFocus):
+                candidate.setFocus(Qt.FocusReason.TabFocusReason if forward else Qt.FocusReason.BacktabFocusReason)
+                return True
 
     def _checked_keys(self):
         return [self.rule_key(self._list.item(i).data(_ROLE_ENTRY))
@@ -3604,8 +3680,10 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if existing is not None and not sip.isdeleted(existing):
             # A window-modal dialog leaves other terminal windows usable.
             # Reuse its editor so two copies cannot overwrite the same rules.
-            existing.raise_()
-            existing.activateWindow()
+            window = existing.window()
+            window.raise_()
+            window.activateWindow()
+            existing._close_btn.setFocus()
             return
         if not ssh_control.is_supported():
             QMessageBox.information(self, t("remote.fwd_title", host=host.alias),
@@ -3640,18 +3718,35 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 lambda: forward_diagnostics.check_forward(host, spec, target),
                 t('remote.fwd_probe_checking')),
         )
-        cocoa = QApplication.platformName() == 'cocoa'
-        if cocoa:
-            # Ending an application-modal session can make an unrelated window
-            # key before the parent, especially when their Pin states differ.
-            dlg.setWindowModality(Qt.WindowModality.WindowModal)
         _FORWARD_DIALOGS[host.alias] = dlg
+        if QApplication.platformName() == 'cocoa':
+            # A native sheet can repaint the system menu bar for a frame or
+            # two as Cocoa returns focus. Keep the editor in the same window.
+            if (not owner.isActiveWindow() and owner.isVisible() and not owner.isMinimized()
+                    and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
+                # A native popup can leave the app temporarily without a key
+                # window. Restore it on opening, before moving focus inside.
+                owner.activateWindow()
+            overlay = _ForwardDialogOverlay(owner, dlg)
+
+            def finish(_result):
+                _FORWARD_DIALOGS.pop(host.alias, None)
+                try:
+                    if not sip.isdeleted(self):
+                        self._save_forwards(host.alias, dlg.rules(), dlg.groups(), dlg.selected_group())
+                finally:
+                    overlay.dismiss()
+
+            dlg.finished.connect(finish)
+            overlay.show()
+            overlay.raise_()
+            dlg._close_btn.setFocus()
+            return
         try:
             dlg.exec()
             if sip.isdeleted(dlg):
                 return
-            if (not cocoa and owner.isVisible() and not owner.isMinimized()
-                    and not owner.isActiveWindow()
+            if (owner.isVisible() and not owner.isMinimized() and not owner.isActiveWindow()
                     and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
                 owner.raise_()
                 owner.activateWindow()

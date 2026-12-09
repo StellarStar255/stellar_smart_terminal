@@ -25,12 +25,14 @@ _RULE = {"type": "L", "bind_host": "127.0.0.1", "bind_port": "8080",
          "dest_host": "127.0.0.1", "dest_port": "80"}
 
 
-@pytest.mark.parametrize('dismiss', ['done', 'escape', 'close'])
+@pytest.mark.parametrize('dismiss', ['done', 'escape', 'close', 'shortcut'])
 def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window, monkeypatch, dismiss):
+    from types import SimpleNamespace
     from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtGui import QAction, QKeySequence
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QPushButton, QWidget
-    from remote_explorer_widget import _ForwardsDialog, RemoteExplorerPanel
+    from remote_explorer_widget import _FORWARD_DIALOGS, RemoteExplorerPanel, t
 
     app = QApplication.instance() or QApplication([])
     if app.platformName() != 'cocoa':
@@ -42,13 +44,20 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
     sibling = QWidget()
     owner = QWidget()
     owner.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+    close_window = QAction(owner)
+    close_window.setShortcut(QKeySequence.StandardKey.Close)
+    close_window.triggered.connect(owner.close)
+    owner.addAction(close_window)
     panel = RemoteExplorerPanel(theme={}, parent=owner)
+    peer_panel = RemoteExplorerPanel(theme={}, parent=sibling)
     host = HostConfig(alias='demo-relay', hostname='relay.example.invalid', user='demo', port=22)
     monkeypatch.setattr(panel, '_ensure_master_interactive', lambda _host: True)
     monkeypatch.setattr(panel, '_run_blocking', lambda _fn, _label: [])
     monkeypatch.setattr(panel, '_save_forwards', mock.Mock())
+    monkeypatch.setattr(peer_panel, '_ensure_master_interactive', mock.Mock())
 
     sibling.show()
+    owner.resize(600, 425)
     owner.show()
     activate_test_window(owner)
     native_sibling = objc.objc_object(c_void_p=int(sibling.winId())).window()
@@ -58,29 +67,64 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
     token = center.addObserverForName_object_queue_usingBlock_(
         NSWindowDidBecomeKeyNotification, native_sibling, None,
         lambda _event: sibling_activations.append(True))
-    exec_dialog = _ForwardsDialog.exec
+    native_dialogs = []
+    watchdog = QTimer()
+    watchdog.setSingleShot(True)
 
-    def run_dialog(dialog):
-        def close_dialog():
-            if dismiss == 'done':
-                QTest.mouseClick(dialog.findChild(QPushButton, 'ok'), Qt.MouseButton.LeftButton)
-            elif dismiss == 'escape':
-                QTest.keyClick(dialog, Qt.Key.Key_Escape)
-            else:
-                dialog.close()
+    def close_unexpected_sheet():
+        modal = app.activeModalWidget()
+        if modal:
+            native_dialogs.append(True)
+            modal.reject()
 
-        QTimer.singleShot(50, close_dialog)
-        return exec_dialog(dialog)
-
-    monkeypatch.setattr(_ForwardsDialog, 'exec', run_dialog)
+    watchdog.timeout.connect(close_unexpected_sheet)
     try:
-        panel._show_forwards_dialog(host)
+        if dismiss == 'done':
+            panel._session = SimpleNamespace(host_config=host)
+
+            def choose_forwarding():
+                menu = app.activePopupWidget()
+                action = next(action for action in menu.actions() if action.text() == t('remote.fwd_menu'))
+                QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
+
+            QTimer.singleShot(50, choose_forwarding)
+        watchdog.start(150)
+        if dismiss == 'done':
+            panel._show_settings_menu()
+        else:
+            panel._show_forwards_dialog(host)
+        watchdog.stop()
+        assert not native_dialogs
+        dialog = _FORWARD_DIALOGS[host.alias]
+        peer_panel._show_forwards_dialog(host)
+        assert _FORWARD_DIALOGS[host.alias] is dialog
+        peer_panel._ensure_master_interactive.assert_not_called()
         app.processEvents()
+        assert not dialog.isWindow()
+        assert NSApplication.sharedApplication().keyWindow() == native_owner
+        button = dialog.findChild(QPushButton, 'ok')
+        assert button.hasFocus()
+        for _ in range(32):
+            QTest.keyClick(app.focusWidget(), Qt.Key.Key_Tab)
+            assert dialog.isAncestorOf(app.focusWidget())
+        if dismiss == 'done':
+            button.setFocus()
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        elif dismiss == 'escape':
+            QTest.keyClick(app.focusWidget(), Qt.Key.Key_Escape)
+        elif dismiss == 'shortcut':
+            QTest.keyClick(app.focusWidget(), Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier)
+        else:
+            dialog.close()
+        app.processEvents()
+        assert owner.isVisible()
         assert NSApplication.sharedApplication().keyWindow() == native_owner
         assert not sibling_activations
+        assert host.alias not in _FORWARD_DIALOGS
         panel._save_forwards.assert_called_once()
     finally:
         center.removeObserver_(token)
+        panel._session = None
         owner.close()
         sibling.close()
 
@@ -211,6 +255,7 @@ class RemoteForwardBadgeTest(unittest.TestCase):
              mock.patch.object(ssh_control, 'is_supported', return_value=True), \
              mock.patch.object(ssh_control, 'forward_statuses', return_value=['stopped']), \
              mock.patch.object(ssh_control, 'forward_apply') as apply, \
+             mock.patch.object(QApplication, 'platformName', return_value='offscreen'), \
              mock.patch.object(a, '_ensure_master_interactive', return_value=True), \
              mock.patch.object(a, '_run_blocking', side_effect=lambda fn, _label: fn()), \
              mock.patch.object(a, '_save_forwards'), \
@@ -220,6 +265,8 @@ class RemoteForwardBadgeTest(unittest.TestCase):
                                                 mock.call(host, spec, cancel=True)])
 
     def test_same_host_reuses_open_forward_editor(self):
+        if self.app.platformName() == 'cocoa':
+            self.skipTest('Exercises the synchronous dialog on platforms without the inline editor')
         first, other = self._panel(), self._panel()
         host = self.hosts[0]
         dialogs = []
