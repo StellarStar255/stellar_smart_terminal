@@ -359,6 +359,49 @@ def test_moved_split_tab_uses_destination_zoom(windows):
     assert [term.term_font.pointSize() for term in terms] == [10, 10]
 
 
+def test_independent_split_zoom_follows_the_pane_across_windows(windows, activate_test_window):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QMenu
+
+    app, (src, dst) = windows
+    src._global_zoom_delta = 4
+    dst._global_zoom_delta = -2
+    src._apply_global_zoom()
+    dst._apply_global_zoom()
+    moving = src._add_new_tab()
+    src._split_current_tab()
+    regular, independent = src.tab_terminals[moving]
+    activate_test_window(src)
+
+    menu = QMenu(src)
+    independent.add_independent_font_size_action(menu)
+    action = menu.actions()[0]
+    assert action.isCheckable() and not action.isChecked()
+    action.trigger()
+    independent.setFocus()
+    QTest.keyClick(independent, Qt.Key.Key_Minus, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    assert independent.term_font.pointSize() == 15
+    assert regular.term_font.pointSize() == src._content_point_size == 16
+
+    regular.setFocus()
+    QTest.keyClick(regular, Qt.Key.Key_Equal, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    assert regular.term_font.pointSize() == 17
+    assert independent.term_font.pointSize() == 15
+
+    target = dst._adopt_tab_from(src, moving)
+    assert dst.tab_terminals[target] == [regular, independent]
+    assert regular.term_font.pointSize() == 10
+    assert independent.term_font.pointSize() == 15
+    restored_menu = QMenu(dst)
+    independent.add_independent_font_size_action(restored_menu)
+    assert restored_menu.actions()[0].isChecked()
+    restored_menu.actions()[0].trigger()
+    assert independent.term_font.pointSize() == 10
+    assert not independent.independent_font_size
+
+
 def test_git_font_matches_across_panel_open_order(windows):
     from i18n import get_language, t
 

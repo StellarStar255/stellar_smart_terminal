@@ -1198,6 +1198,7 @@ TRANSLATIONS = {
     "tab.numbered_split": "ペイン {n}",
 
     "ctx.terminal_output_marker": "このターミナルの出力インジケーターを表示",
+    "ctx.independent_font_size": "フォントサイズを個別に設定",
 
     "window.output_marker": "このウィンドウの出力インジケーターを表示",
 

@@ -1147,6 +1147,7 @@ TRANSLATIONS = {
     "tab.all_output_markers": "Показывать индикаторы вывода этой вкладки",
     "tab.numbered_split": "Панель {n}",
     "ctx.terminal_output_marker": "Показывать индикатор вывода этого терминала",
+    "ctx.independent_font_size": "Независимый размер шрифта",
     "window.output_marker": "Показывать индикатор вывода этого окна",
     "ctx.filter_commands": "Фильтр команд…",
     "ctx.filter_empty": "Подходящих команд нет",

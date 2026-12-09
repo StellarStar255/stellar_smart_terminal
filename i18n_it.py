@@ -1147,6 +1147,7 @@ TRANSLATIONS = {
     "tab.all_output_markers": "Mostra punti di uscita per questa scheda",
     "tab.numbered_split": "Riquadro {n}",
     "ctx.terminal_output_marker": "Mostra il punto di uscita per questo terminale",
+    "ctx.independent_font_size": "Dimensione carattere indipendente",
     "window.output_marker": "Mostra il punto di uscita per questa finestra",
     "ctx.filter_commands": "Filtra i comandi...",
     "ctx.filter_empty": "Nessun comando corrispondente",

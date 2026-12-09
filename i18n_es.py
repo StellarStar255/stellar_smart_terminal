@@ -1198,6 +1198,7 @@ TRANSLATIONS = {
     "tab.numbered_split": "Panel {n}",
 
     "ctx.terminal_output_marker": "Mostrar indicador de salida en este terminal",
+    "ctx.independent_font_size": "Tamaño de fuente independiente",
 
     "window.output_marker": "Mostrar indicador de salida en esta ventana",
 

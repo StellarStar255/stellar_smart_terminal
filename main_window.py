@@ -1303,7 +1303,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """把工具栏可点击的控件注册成可搜索命令。"""
         palette = self.command_palette
         palette.clear()
-        palette.set_context_commands(self._quick_command_palette_entries)
+        palette.set_context_commands(self._command_palette_context_entries)
         palette.set_quick_command_labels(t("palette.insert_command"), t("palette.edit_preset"))
 
         def _label_for(w, fallback: str = '') -> str:
@@ -1337,6 +1337,64 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 label = _label_for(w, fallback=btn_name)
                 tooltip = (w.toolTip() if hasattr(w, 'toolTip') else '') or None
                 palette.register(label, w.click, group=group_name, tooltip=tooltip)
+
+    def _command_palette_context_entries(self):
+        yield from self._palette_setting_entries()
+        yield from self._quick_command_palette_entries()
+
+    def _palette_setting_entries(self):
+        from command_palette import Command
+
+        def setting(label, group, enabled, keywords, apply):
+            state = t('status.enabled' if enabled else 'status.disabled')
+            return Command(t(label), lambda: apply(not enabled), group=t(group),
+                           search_text=keywords, setting_state=state)
+
+        config = app_config.read_config()
+        navigator = 'window.navigator_title'
+        floating = MainWindow._global_window_navigator
+        if floating is not None and sip.isdeleted(floating):
+            floating = None
+        floating_visible = floating is not None and floating.navigator_visible()
+        yield setting('window.show_floating', navigator, floating_visible,
+                      'hide navigator floating navigator show navigator 悬浮导航 浮动导航 显示导航 隐藏导航',
+                      self._set_palette_floating_navigator)
+        if WindowNavigatorPanel.supports_screen_edge_hiding():
+            enabled = (floating._edge_tab.auto_hide if floating is not None and floating._edge_tab is not None
+                       else config.get('navigator_edge_auto_hide', True) is True)
+            yield setting('window.edge_auto_hide', navigator, enabled,
+                          'auto hide navigation navigator auto-hide edge hide navigator navigation pane 自动隐藏 贴边 收起导航',
+                          self._set_palette_edge_auto_hide)
+        yield setting('window.embed_checkbox', navigator, MainWindow._navigator_dock_mode == 'embed',
+                      'embed navigator dock navigation sidebar 内嵌导航 停靠侧栏 嵌入侧栏',
+                      lambda enabled: MainWindow._set_navigator_dock_mode('embed' if enabled else 'float'))
+        yield setting('window.compact_display', navigator, self.nav_panel._compact_mode,
+                      'compact navigator compact navigation 简洁导航 紧凑导航', self.nav_panel._toggle_compact_mode)
+
+        explorer = getattr(self, 'explorer_panel', None)
+        yield setting('explorer.show_hidden_files', 'explorer.title',
+                      explorer.is_showing_hidden() if explorer is not None else bool(config.get('explorer_show_hidden', False)),
+                      'local explorer show hidden files hide files hide hidden files dotfiles 本地 隐藏文件 点文件',
+                      lambda enabled: self._ensure_explorer_panel().set_show_hidden(enabled))
+        remote = getattr(self, 'remote_panel', None)
+        yield setting('remote.show_hidden_files', 'remote.title',
+                      remote._show_hidden if remote is not None else bool(config.get('remote_explorer_show_hidden', True)),
+                      'remote sftp show hidden files hide files hide hidden files dotfiles 远程 隐藏文件 点文件',
+                      lambda enabled: self._ensure_remote_panel()._set_show_hidden(enabled))
+
+    def _set_palette_floating_navigator(self, visible):
+        if visible:
+            self._show_floating_navigator()
+        elif MainWindow._navigator_dock_mode == 'float':
+            self.window_nav_checkbox.setChecked(False)
+
+    @staticmethod
+    def _set_palette_edge_auto_hide(enabled):
+        nav = MainWindow._global_window_navigator
+        if nav is not None and not sip.isdeleted(nav) and nav._edge_tab is not None:
+            nav._set_edge_auto_hide(enabled)
+        else:
+            WindowNavigatorPanel._save_edge_auto_hide(enabled)
 
     def _quick_command_palette_entries(self):
         terminal = self._quick_command_terminal()
@@ -2427,7 +2485,16 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             style_file_list(view, font_size=self._file_browser_font_size)
 
     def _change_focused_zoom(self, step):
-        if not self._file_browser_has_focus(self.focusWidget()):
+        focus = self.focusWidget()
+        if not self._file_browser_has_focus(focus):
+            for terminal in self.tab_terminals.get(self.tab_widget.currentIndex(), ()):
+                if (terminal.independent_font_size and focus is not None
+                        and (focus is terminal or terminal.isAncestorOf(focus))):
+                    point_size = max(8, min(32, terminal.term_font.pointSize() + step))
+                    if point_size != terminal.term_font.pointSize():
+                        terminal.apply_font_size(point_size)
+                        self._checkpoint_workspace()
+                    return
             self._change_content_zoom(step)
             return
         size = max(8, min(36, self._file_browser_font_size + step))
@@ -2481,13 +2548,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         界面（工具栏/标签/按钮/Git 面板）字体只由 GUI Font 下拉框控制——
         文件浏览列表使用独立的跨窗口字号。"""
         target_size = self._content_point_size
-        # 1. 所有终端 (默认12pt, 范围8-32) — 始终跟随全局缩放。
+        # 1. 使用窗口字号的终端 (默认12pt, 范围8-32)。
         #    apply_font_size：字号立即生效，O(历史) 的网格 reflow 走 150ms
         #    防抖——连按 Cmd+± 时每个终端只在停手后 reflow 一次，不再每按
         #    一次就对所有分屏同步串行 reflow（满历史时曾达秒级冻结）。
         for terminals in self.tab_terminals.values():
             for term in terminals:
-                term.apply_font_size(target_size)
+                term.apply_window_font_size(target_size)
 
         # 2. 文件编辑器 — 与终端字号完全联动（同一字号、同一范围 8-32），不受 GUI 字号影响
         if hasattr(self, 'editor_area') and self.editor_area is not None:
@@ -5016,6 +5083,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         term = w.active_terminal if w.active_terminal in terms else terms[0]
                         if not term.output_marker_enabled:
                             tab['output_marker_enabled'] = False
+                        if term.independent_font_size:
+                            tab['terminal_font_size_override'] = term.term_font.pointSize()
                         if term._mouse_click_forward_enabled != w._mouse_click_forward_enabled:
                             tab['mouse_click_forward_enabled'] = term._mouse_click_forward_enabled
                     tabs.append(tab)
@@ -5287,6 +5356,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         terms = self.tab_terminals.get(0, [])
         if terms:
             terms[0].set_output_marker_enabled(entry.get('output_marker_enabled') is not False)
+            point_size = entry.get('terminal_font_size_override')
+            if type(point_size) is int and 8 <= point_size <= 32:
+                terms[0].independent_font_size = True
+                terms[0].apply_font_size(point_size)
         if terms and isinstance(forward, bool):
             terms[0].set_mouse_click_forward_enabled(forward)
         name = entry.get('name') or ''

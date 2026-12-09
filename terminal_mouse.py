@@ -356,6 +356,7 @@ class TerminalMenuMixin:
                window._new_terminal if empty else self.new_terminal_requested.emit,
                ("new_terminal", "Ctrl+N"))
         menu.addSeparator()
+        self.add_independent_font_size_action(menu)
         if not empty:
             action("ctx.rename_split", self.rename_split_requested.emit)
             scroll_menu = QMenu(t("ctx.scroll_sensitivity"), menu)
@@ -1068,6 +1069,12 @@ class TerminalMouseMixin(TerminalMenuMixin):
                 owner._checkpoint_workspace()
 
         marker.triggered.connect(toggle_marker)
+
+    def add_independent_font_size_action(self, menu, label=None):
+        action = menu.addAction(label or t('ctx.independent_font_size'))
+        action.setCheckable(True)
+        action.setChecked(self.independent_font_size)
+        action.triggered.connect(self.set_independent_font_size)
 
     def set_mouse_click_forward_enabled(self, enabled: bool):
         """设置是否把鼠标点击转发给开启鼠标上报的 TUI 程序（默认关闭）。"""

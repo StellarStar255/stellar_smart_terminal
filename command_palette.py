@@ -8,6 +8,7 @@ Command Palette
 设计原则：完全独立，不依赖具体业务；只依赖 PyQt6。
 """
 from dataclasses import dataclass
+import re
 from typing import Callable, Iterable, List, Optional
 
 from PyQt6.QtCore import Qt, QEvent, QPoint, QRect, QObject, QTimer, pyqtSignal
@@ -32,6 +33,7 @@ class Command:
     insert: Optional[Callable[[], None]] = None
     edit: Optional[Callable[[], None]] = None
     target: Optional[Callable[[], str]] = None
+    setting_state: Optional[str] = None
 
     def haystack(self) -> str:
         bits = [self.title]
@@ -82,8 +84,16 @@ def _fuzzy_score(query: str, hay: str) -> int:
 
 def matching_commands(query, commands):
     scored = []
+    words = re.findall(r'\w+', query.lower())
     for command in commands:
-        score = _fuzzy_score(query, command.haystack())
+        haystack = command.haystack()
+        score = _fuzzy_score(query, haystack)
+        if command.setting_state is not None and words:
+            # All keywords must match. Rank reordered words above a subsequence
+            # hit without burying exact presets.
+            if not all(word in haystack for word in words):
+                continue
+            score = max(score, 600)
         if score >= 0:
             scored.append((score, command))
     scored.sort(key=lambda pair: (-pair[0], pair[1].title.lower()))
@@ -404,11 +414,13 @@ class CommandPalette(QWidget):
             self.list_widget.show()
             for cmd in items:
                 label = cmd.title
+                if cmd.setting_state is not None:
+                    label = f"{cmd.setting_state} · {label}"
                 if cmd.group:
-                    label = f"{cmd.group}  ›  {cmd.title}"
+                    label = f"{cmd.group}  ›  {label}"
                 qi = QListWidgetItem(label)
-                if cmd.tooltip:
-                    qi.setToolTip(cmd.tooltip)
+                if cmd.tooltip or cmd.setting_state is not None:
+                    qi.setToolTip(cmd.tooltip or label)
                 qi.setData(Qt.ItemDataRole.UserRole, cmd)
                 self.list_widget.addItem(qi)
             self.list_widget.setCurrentRow(0)
@@ -500,8 +512,9 @@ class CommandPalette(QWidget):
         query = query.strip().lower()
         commands = [*self._commands, *self._context_commands()]
         if not query:
-            # 空 query 显示全部，按 group/title 排序
-            items = sorted(commands, key=lambda c: ((c.group or '').lower(), c.title.lower()))
+            # Preserve the shortcuts shown when the user first opens the box.
+            items = sorted((c for c in commands if c.setting_state is None),
+                           key=lambda c: ((c.group or '').lower(), c.title.lower()))
             return items[:limit]
         return matching_commands(query, commands)[:limit]
 

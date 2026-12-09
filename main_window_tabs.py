@@ -141,7 +141,7 @@ class TabSplitMixin:
             # 归属转移：务必走 _adopt_terminal（内部会摘掉原窗口的事件
             # 过滤器），否则原窗口的 active_terminal 会被本窗口的终端污染
             self._adopt_terminal(terminal)
-            terminal.apply_font_size(self._content_point_size)
+            terminal.apply_window_font_size(self._content_point_size)
 
             # 重新设置快速命令提供者，指向当前窗口的预设
             terminal.quick_commands_provider = lambda: self.presets
@@ -1607,6 +1607,7 @@ class TabSplitMixin:
         rename = menu.addAction(t("ctx.rename_split"))
         rename.triggered.connect(lambda: self._rename_split(terminal))
         terminal.add_output_marker_action(menu, t("pane.output_marker"))
+        terminal.add_independent_font_size_action(menu)
         parent = terminal.parent()
         flip = menu.addAction(t("pane.flip_orientation"))
         flip.setEnabled(isinstance(parent, QSplitter) and parent.count() > 1)
@@ -2546,8 +2547,10 @@ class TabSplitMixin:
         terminals = self.tab_terminals.get(tab_index, [])
         if len(terminals) == 1:
             terminals[0].add_output_marker_action(menu)
+            terminals[0].add_independent_font_size_action(menu)
         elif terminals:
             dots = menu.addMenu(t("tab.output_markers"))
+            sizes = menu.addMenu(t('ctx.independent_font_size'))
             all_panes = dots.addAction(t("tab.all_output_markers"))
             all_panes.setCheckable(True)
             all_panes.setChecked(any(term.output_marker_enabled for term in terminals))
@@ -2566,6 +2569,7 @@ class TabSplitMixin:
                 if term.get_split_label():
                     label += " · " + term.get_split_label().replace("&", "&&")
                 term.add_output_marker_action(dots, label)
+                term.add_independent_font_size_action(sizes, label)
         # 重命名标签页（可复用历史名称）
         rename_action = menu.addAction(t("tab.rename"))
         rename_action.triggered.connect(lambda: self._rename_tab(tab_index))

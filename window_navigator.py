@@ -1261,7 +1261,7 @@ class _NavigatorEdgeTab(QWidget):
         self._drag_settled.timeout.connect(self._check_drag_release)
         # Wayland places these top-level tools itself. Their requested Qt
         # coordinates cannot locate either the panel or its separate handle.
-        self.supports_edge_docking = not QApplication.platformName().startswith('wayland')
+        self.supports_edge_docking = WindowNavigatorPanel.supports_screen_edge_hiding()
         self.auto_hide = True
         self.wait_for_visit = False
         self.docked_screen = None
@@ -2590,6 +2590,14 @@ class WindowNavigatorPanel(QWidget):
             tab.revealed_anchor = anchor
             tab.arm()
 
+    @staticmethod
+    def supports_screen_edge_hiding():
+        return not QApplication.platformName().startswith('wayland')
+
+    @staticmethod
+    def _save_edge_auto_hide(enabled):
+        app_config.update_config({'navigator_edge_auto_hide': enabled}, description='navigator-edge-hide')
+
     def _set_edge_auto_hide(self, enabled):
         tab = self._edge_tab
         tab.auto_hide = enabled
@@ -2598,7 +2606,7 @@ class WindowNavigatorPanel(QWidget):
             tab.revealed_anchor = None
             tab.reveal()
         tab.arm()
-        app_config.update_config({'navigator_edge_auto_hide': enabled}, description='navigator-edge-hide')
+        self._save_edge_auto_hide(enabled)
 
     def _group_move_windows(self):
         """整组拖动的对象：当前列表里列出的全部窗口（内嵌面板即本屏窗口）；

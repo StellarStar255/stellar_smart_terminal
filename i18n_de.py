@@ -1147,6 +1147,7 @@ TRANSLATIONS = {
     "tab.all_output_markers": "Output Dots für diesen Tab anzeigen",
     "tab.numbered_split": "Teilfenster {n}",
     "ctx.terminal_output_marker": "Output Dot für dieses Terminal anzeigen",
+    "ctx.independent_font_size": "Unabhängige Schriftgröße",
     "window.output_marker": "Output Dot für dieses Fenster anzeigen",
     "ctx.filter_commands": "Filterbefehle...",
     "ctx.filter_empty": "Keine übereinstimmenden Befehle",

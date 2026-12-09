@@ -1240,6 +1240,7 @@ TRANSLATIONS = {
     "tab.all_output_markers": {"zh": "显示本页分屏的输出灰点", "en": "Show Output Dots for This Tab", "fr": "Afficher les points d’activité de cet onglet"},
     "tab.numbered_split": {"zh": "分屏 {n}", "en": "Split {n}", "fr": "Volet {n}"},
     "ctx.terminal_output_marker": {"zh": "显示此终端的输出灰点", "en": "Show Output Dot for This Terminal", "fr": "Afficher le point d’activité de ce terminal"},
+    "ctx.independent_font_size": {"zh": "独立字号", "en": "Independent Font Size", "fr": "Taille de police indépendante"},
     "window.output_marker": {"zh": "显示此窗口的输出灰点", "en": "Show Output Dot for This Window", "fr": "Afficher le point d’activité de cette fenêtre"},
     "ctx.filter_commands": {"zh": "筛选命令…", "en": "Filter commands…", "fr": "Filtrer les commandes…"},
     "ctx.filter_empty": {"zh": "没有匹配的命令", "en": "No matching commands", "fr": "Aucune commande correspondante"},

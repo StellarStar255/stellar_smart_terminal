@@ -1147,6 +1147,7 @@ TRANSLATIONS = {
     "tab.all_output_markers": "إظهار نقاط المخرجات لهذا التبويب",
     "tab.numbered_split": "الجزء {n}",
     "ctx.terminal_output_marker": "إظهار نقطة المخرجات لهذه الطرفية",
+    "ctx.independent_font_size": "حجم خط مستقل",
     "window.output_marker": "إظهار نقطة المخرجات لهذه النافذة",
     "ctx.filter_commands": "تصفية الأوامر…",
     "ctx.filter_empty": "لا توجد أوامر مطابقة",

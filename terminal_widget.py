@@ -706,6 +706,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self.term_font.setFixedPitch(True)
 
         self._default_term_font = QFont(self.term_font)
+        self.independent_font_size = False
 
         # 缓存 QFontMetrics（避免 paintEvent 中重复创建）
         self._font_metrics = QFontMetrics(self.term_font)
@@ -2904,6 +2905,17 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self.setFocus()
 
     # ==================== 字体缩放 ====================
+
+    def set_independent_font_size(self, enabled):
+        self.independent_font_size = enabled
+        owner = getattr(self, '_owner_window', None)
+        if owner is not None:
+            self.apply_window_font_size(owner._content_point_size)
+            owner._checkpoint_workspace()
+
+    def apply_window_font_size(self, point_size):
+        if not self.independent_font_size:
+            self.apply_font_size(point_size)
 
     def _zoom_in(self):
         """放大字体"""

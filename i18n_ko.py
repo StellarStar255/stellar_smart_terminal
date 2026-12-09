@@ -1147,6 +1147,7 @@ TRANSLATIONS = {
     "tab.all_output_markers": "이 탭에 출력 표시점 표시",
     "tab.numbered_split": "분할 창 {n}",
     "ctx.terminal_output_marker": "이 터미널에 출력 표시점 표시",
+    "ctx.independent_font_size": "독립 글꼴 크기",
     "window.output_marker": "이 창에 출력 표시점 표시",
     "ctx.filter_commands": "명령 필터…",
     "ctx.filter_empty": "일치하는 명령 없음",

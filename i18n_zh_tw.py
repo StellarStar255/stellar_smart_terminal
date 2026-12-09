@@ -1147,6 +1147,7 @@ TRANSLATIONS = {
     "tab.all_output_markers": "顯示本頁分割窗格的輸出灰點",
     "tab.numbered_split": "分割窗格 {n}",
     "ctx.terminal_output_marker": "顯示此終端機的輸出灰點",
+    "ctx.independent_font_size": "獨立字級",
     "window.output_marker": "顯示此視窗的輸出灰點",
     "ctx.filter_commands": "篩選命令…",
     "ctx.filter_empty": "沒有匹配的命令",
