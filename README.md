@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.151 release notes](docs/releases/v1.35.151.md) — The Git panel runs staging and commits in order. Remote Explorer adds per-file cancellation and retry, keeps folder browsing responsive during transfers, and protects existing files when a paste collides with another change.
+[v1.35.152 release notes](docs/releases/v1.35.152.md) — Use **Terminal → Stop Session** to stop a terminal and keep its output. Toolbar choices persist across windows, Linux terminal-creation shortcuts work while the terminal has focus, and cancelling or closing a remote paste no longer crashes the app.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
