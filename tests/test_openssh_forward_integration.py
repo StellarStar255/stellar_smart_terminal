@@ -323,6 +323,45 @@ def qt_app():
     return QApplication.instance() or QApplication([])
 
 
+def test_closing_forward_editor_keeps_real_listener_running(local_ssh, monkeypatch, qt_app, tmp_path):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QWidget
+    import app_config
+    from remote_explorer_widget import _FORWARD_DIALOGS, RemoteExplorerPanel
+
+    host = local_ssh.cfg
+    rule = local_ssh.rule()
+    monkeypatch.setattr(app_config, 'get_config_path', lambda: tmp_path / 'settings.json')
+    # The fixture launches its own current master outside the app's QoS bookkeeping.
+    monkeypatch.setattr(ssh_control, 'master_is_pre_qos', lambda _host: False)
+    window = QWidget()
+    panel = RemoteExplorerPanel(theme={}, parent=window)
+    window.resize(850, 620)
+    window.show()
+    assert panel._save_forwards(host.alias, [rule])
+    try:
+        panel._show_forwards_dialog(host)
+        editor = _FORWARD_DIALOGS[host.alias]
+        assert editor.window() is window and not editor.isWindow()
+
+        QTest.mouseClick(editor._start_btn, Qt.MouseButton.LeftButton)
+        assert ssh_control.forward_statuses(host, [rule]) == ['running']
+        QTest.mouseClick(editor._close_btn, Qt.MouseButton.LeftButton)
+        qt_app.processEvents()
+        assert host.alias not in _FORWARD_DIALOGS
+        assert window.isVisible()
+        assert panel._load_forwards(host.alias) == [rule]
+        with socket.create_connection(('127.0.0.1', int(rule['bind_port'])), timeout=3) as stream:
+            stream.sendall(b'ping')
+            assert receive(stream, 4) == b'ping'
+    finally:
+        ssh_control.forward_apply(host, rule, cancel=True)
+        panel._forget_forwards(host.alias)
+        window.close()
+        window.deleteLater()
+
+
 def test_sftp_recovery_preserves_live_ssh_terminal(local_ssh, monkeypatch, qt_app):
     from dataclasses import replace
     from PyQt6.QtCore import QEvent
