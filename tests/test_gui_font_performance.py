@@ -402,6 +402,54 @@ def test_independent_split_zoom_follows_the_pane_across_windows(windows, activat
     assert not independent.independent_font_size
 
 
+def test_independent_font_size_in_tab_menus_and_workspace_restore(windows):
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QContextMenuEvent
+    from PyQt6.QtWidgets import QMenu
+    from i18n import t
+
+    _, (source, restored) = windows
+    original = source.terminal
+    bar = source.tab_widget.tabBar()
+    label = t('ctx.independent_font_size')
+
+    def choose_single(menu, *_):
+        action = next(a for a in menu.actions() if a.text() == label)
+        assert not action.isChecked()
+        action.trigger()
+
+    with patch.object(QMenu, 'exec', choose_single):
+        source._show_tab_context_menu(bar.tabRect(0).center())
+    assert original.independent_font_size
+
+    def use_terminal_menu(menu, *_):
+        action = next(a for a in menu.actions() if a.text() == label)
+        assert action.isChecked()
+
+    with patch.object(QMenu, 'exec', use_terminal_menu):
+        original.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(5, 5)))
+    original.apply_font_size(19)
+    source._split_current_tab()
+    first, second = source.tab_terminals[0]
+
+    def choose_second_split(menu, *_):
+        submenu = next(a.menu() for a in menu.actions() if a.text() == label)
+        first_action, second_action = submenu.actions()
+        assert first_action.isChecked() and not second_action.isChecked()
+        second_action.trigger()
+
+    with patch.object(QMenu, 'exec', choose_second_split):
+        source._show_tab_context_menu(bar.tabRect(0).center())
+    assert first.independent_font_size and second.independent_font_size
+    assert first.term_font.pointSize() != second.term_font.pointSize()
+    source.active_terminal = first
+    snapshot = next(item for item in MainWindow._collect_windows_snapshot()
+                    if item['window_id'] == source._workspace_id)
+    restored._restore_tabs_from_snapshot(snapshot['tabs'], 0)
+    assert restored.terminal.independent_font_size
+    assert restored.terminal.term_font.pointSize() == 19
+
+
 def test_git_font_matches_across_panel_open_order(windows):
     from i18n import get_language, t
 

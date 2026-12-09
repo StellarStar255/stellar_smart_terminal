@@ -356,7 +356,6 @@ class TerminalMenuMixin:
                window._new_terminal if empty else self.new_terminal_requested.emit,
                ("new_terminal", "Ctrl+N"))
         menu.addSeparator()
-        self.add_independent_font_size_action(menu)
         if not empty:
             action("ctx.rename_split", self.rename_split_requested.emit)
             scroll_menu = QMenu(t("ctx.scroll_sensitivity"), menu)
@@ -375,6 +374,7 @@ class TerminalMenuMixin:
                 scroll_menu.addAction(act)
             menu.addMenu(scroll_menu)
             self.add_output_marker_action(menu)
+            terminal.add_independent_font_size_action(menu)
 
             if self._mouse_mode:
                 forward_clicks = menu.addAction(t("ctx.forward_tui_clicks"))

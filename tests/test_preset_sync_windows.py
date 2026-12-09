@@ -90,6 +90,107 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
         # B 窗口原先选着 Claude，同步后仍选 Claude
         self.assertEqual(b.preset_combo.currentText(), 'Claude')
 
+    def test_palette_finds_navigator_settings_and_changes_the_existing_preference(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        import app_config
+        from i18n import t
+        from main_window import MainWindow
+        from window_navigator import WindowNavigatorPanel
+
+        window = self.windows[0]
+        window.presets = [{'name': 'History Index Daily Events', 'commands': ['echo sample']}]
+        palette = window.command_palette
+        label = t('window.edge_auto_hide')
+        original_edge_setting = app_config.read_config().get('navigator_edge_auto_hide', True)
+        self.addCleanup(app_config.update_config, {'navigator_edge_auto_hide': original_edge_setting})
+        with patch.object(MainWindow, '_global_window_navigator', None), \
+                patch.object(WindowNavigatorPanel, 'supports_screen_edge_hiding', return_value=True):
+            app_config.update_config({'navigator_edge_auto_hide': True})
+            for query in ('auto hide', 'hide navigator', 'navigation auto hide', '贴边'):
+                self.assertIn(label, [entry.title for entry in palette._rank(query)])
+            matches = palette._rank('hide', limit=100)
+            setting = next(i for i, item in enumerate(matches) if item.title == label)
+            weak_preset = next(i for i, item in enumerate(matches) if item.title == 'History Index Daily Events')
+            self.assertLess(setting, weak_preset)
+            self.assertFalse(any(entry.setting_state for entry in palette._rank('')))
+
+            window.activateWindow()
+            QApplication.setActiveWindow(window)
+            palette.focus_search()
+            palette.line_edit.setText('贴边')
+            self.assertIn(t('window.navigator_title'), palette.list_widget.currentItem().text())
+            self.assertIn(t('status.enabled'), palette.list_widget.currentItem().text())
+            QTest.keyClick(palette.line_edit, Qt.Key.Key_Return)
+            self.assertFalse(app_config.read_config()['navigator_edge_auto_hide'])
+            self.assertEqual(palette._rank('贴边')[0].setting_state, t('status.disabled'))
+
+        with patch.object(WindowNavigatorPanel, 'supports_screen_edge_hiding', return_value=False):
+            self.assertNotIn(label, [entry.title for entry in palette._rank('贴边')])
+
+    def test_palette_distinguishes_local_and_remote_hidden_files(self):
+        import app_config
+        from i18n import t
+
+        window = self.windows[0]
+        explorer = window._ensure_explorer_panel()
+        remote = window._ensure_remote_panel()
+        self.addCleanup(app_config.update_config, {
+            'explorer_show_hidden': explorer.is_showing_hidden(),
+            'remote_explorer_show_hidden': remote._show_hidden,
+        })
+        explorer.set_show_hidden(False)
+        remote._set_show_hidden(True)
+        palette = window.command_palette
+        settings = {entry.group: entry for entry in palette._rank('隐藏文件') if entry.setting_state}
+        local = settings[t('explorer.title')]
+        remote_entry = settings[t('remote.title')]
+        self.assertEqual(local.setting_state, t('status.disabled'))
+        self.assertEqual(remote_entry.setting_state, t('status.enabled'))
+        remote_entry.run()
+        self.assertFalse(remote._show_hidden)
+        self.assertFalse(explorer.is_showing_hidden())
+        local.run()
+        self.assertTrue(explorer.is_showing_hidden())
+        self.assertFalse(remote._show_hidden)
+        config = app_config.read_config()
+        self.assertTrue(config['explorer_show_hidden'])
+        self.assertFalse(config['remote_explorer_show_hidden'])
+
+    def test_palette_floating_embed_and_compact_use_the_navigator_controls(self):
+        from i18n import t
+        from main_window import MainWindow
+
+        window = self.windows[0]
+        original_mode = MainWindow._navigator_dock_mode
+        original_enabled = window._navigator_is_enabled()
+        original_compact = window.nav_panel._compact_mode
+        palette = window.command_palette
+
+        def setting(query, key):
+            return next(entry for entry in palette._rank(query) if entry.title == t(key))
+
+        try:
+            MainWindow._set_navigator_dock_mode('embed')
+            floating = setting('floating navigator', 'window.show_floating')
+            self.assertEqual(floating.setting_state, t('status.disabled'))
+            floating.run()
+            self.assertEqual(MainWindow._navigator_dock_mode, 'float')
+            self.assertTrue(MainWindow._global_window_navigator.navigator_visible())
+            floating = setting('hide navigator', 'window.show_floating')
+            self.assertEqual(floating.setting_state, t('status.enabled'))
+            floating.run()
+            self.assertFalse(MainWindow._global_window_navigator.navigator_visible())
+
+            setting('embed navigator', 'window.embed_checkbox').run()
+            self.assertEqual(MainWindow._navigator_dock_mode, 'embed')
+            setting('compact navigator', 'window.compact_display').run()
+            self.assertEqual(window.nav_panel._compact_mode, not original_compact)
+        finally:
+            window.nav_panel._toggle_compact_mode(original_compact)
+            MainWindow._set_navigator_dock_mode(original_mode)
+            window.window_nav_checkbox.setChecked(original_enabled)
+
     def test_palette_finds_quick_commands_in_current_project_and_active_terminal(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest
