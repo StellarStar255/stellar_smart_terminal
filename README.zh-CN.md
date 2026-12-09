@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.153 更新说明](docs/releases/v1.35.153.md) — 升级后默认隐藏旧工具栏里的 **Stop**，多个窗口编辑布局时会保留新设置。修复 Linux 多窗口切换快捷键，以及 macOS 关闭端口转发面板时菜单栏闪烁的问题。
+[v1.35.153 更新说明](docs/releases/v1.35.153.md) — 升级后默认隐藏旧工具栏里的 **Stop**，多个窗口编辑布局时会保留新设置。修复 Linux 和 Windows 的多窗口切换快捷键。macOS 和 Linux 的端口转发面板在所属终端窗口内打开。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

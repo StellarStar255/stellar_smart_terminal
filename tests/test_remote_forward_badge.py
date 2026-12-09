@@ -35,12 +35,6 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
     from remote_explorer_widget import _FORWARD_DIALOGS, RemoteExplorerPanel, t
 
     app = QApplication.instance() or QApplication([])
-    if app.platformName() != 'cocoa':
-        pytest.skip('Requires the native macOS window manager')
-
-    from AppKit import NSApplication, NSNotificationCenter, NSWindowDidBecomeKeyNotification
-    import objc
-
     sibling = QWidget()
     owner = QWidget()
     owner.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
@@ -51,6 +45,7 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
     panel = RemoteExplorerPanel(theme={}, parent=owner)
     peer_panel = RemoteExplorerPanel(theme={}, parent=sibling)
     host = HostConfig(alias='demo-relay', hostname='relay.example.invalid', user='demo', port=22)
+    monkeypatch.setattr(ssh_control, 'is_supported', lambda: True)
     monkeypatch.setattr(panel, '_ensure_master_interactive', lambda _host: True)
     monkeypatch.setattr(panel, '_run_blocking', lambda _fn, _label: [])
     monkeypatch.setattr(panel, '_save_forwards', mock.Mock())
@@ -60,13 +55,14 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
     owner.resize(600, 425)
     owner.show()
     activate_test_window(owner)
-    native_sibling = objc.objc_object(c_void_p=int(sibling.winId())).window()
-    native_owner = objc.objc_object(c_void_p=int(owner.winId())).window()
-    center = NSNotificationCenter.defaultCenter()
+
     sibling_activations = []
-    token = center.addObserverForName_object_queue_usingBlock_(
-        NSWindowDidBecomeKeyNotification, native_sibling, None,
-        lambda _event: sibling_activations.append(True))
+
+    def record_focus(window):
+        if window is sibling.windowHandle():
+            sibling_activations.append(True)
+
+    app.focusWindowChanged.connect(record_focus)
     native_dialogs = []
     watchdog = QTimer()
     watchdog.setSingleShot(True)
@@ -101,7 +97,7 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
         peer_panel._ensure_master_interactive.assert_not_called()
         app.processEvents()
         assert not dialog.isWindow()
-        assert NSApplication.sharedApplication().keyWindow() == native_owner
+        assert app.activeWindow() is owner
         button = dialog.findChild(QPushButton, 'ok')
         assert button.hasFocus()
         for _ in range(32):
@@ -118,12 +114,12 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
             dialog.close()
         app.processEvents()
         assert owner.isVisible()
-        assert NSApplication.sharedApplication().keyWindow() == native_owner
+        assert app.activeWindow() is owner
         assert not sibling_activations
         assert host.alias not in _FORWARD_DIALOGS
         panel._save_forwards.assert_called_once()
     finally:
-        center.removeObserver_(token)
+        app.focusWindowChanged.disconnect(record_focus)
         panel._session = None
         owner.close()
         sibling.close()
@@ -255,37 +251,54 @@ class RemoteForwardBadgeTest(unittest.TestCase):
              mock.patch.object(ssh_control, 'is_supported', return_value=True), \
              mock.patch.object(ssh_control, 'forward_statuses', return_value=['stopped']), \
              mock.patch.object(ssh_control, 'forward_apply') as apply, \
-             mock.patch.object(QApplication, 'platformName', return_value='offscreen'), \
              mock.patch.object(a, '_ensure_master_interactive', return_value=True), \
              mock.patch.object(a, '_run_blocking', side_effect=lambda fn, _label: fn()), \
-             mock.patch.object(a, '_save_forwards'), \
-             mock.patch.object(self.rew._ForwardsDialog, 'exec', new=exercise_open_dialog):
+             mock.patch.object(a, '_save_forwards'):
             a._show_forwards_dialog(host)
+            dialog = self.rew._FORWARD_DIALOGS[host.alias]
+            try:
+                exercise_open_dialog(dialog)
+            finally:
+                dialog.accept()
         self.assertEqual(apply.call_args_list, [mock.call(host, spec, cancel=False),
                                                 mock.call(host, spec, cancel=True)])
 
     def test_same_host_reuses_open_forward_editor(self):
-        if self.app.platformName() == 'cocoa':
-            self.skipTest('Exercises the synchronous dialog on platforms without the inline editor')
         first, other = self._panel(), self._panel()
         host = self.hosts[0]
         dialogs = []
-
-        def visit(dialog):
-            dialogs.append(dialog)
-            other._show_forwards_dialog(host)
 
         with mock.patch.object(ssh_control, 'is_supported', return_value=True), \
              mock.patch.object(first, '_ensure_master_interactive', return_value=True), \
              mock.patch.object(first, '_run_blocking', return_value=['stopped']), \
              mock.patch.object(first, '_save_forwards'), \
-             mock.patch.object(other, '_ensure_master_interactive') as connect_other, \
-             mock.patch.object(self.rew._ForwardsDialog, 'exec', new=visit):
-            first._show_forwards_dialog(host)
-            first._show_forwards_dialog(host)
+             mock.patch.object(other, '_ensure_master_interactive') as connect_other:
+            for _ in range(2):
+                first._show_forwards_dialog(host)
+                dialog = self.rew._FORWARD_DIALOGS[host.alias]
+                try:
+                    dialogs.append(dialog)
+                    other._show_forwards_dialog(host)
+                    self.assertIs(self.rew._FORWARD_DIALOGS[host.alias], dialog)
+                finally:
+                    dialog.accept()
         connect_other.assert_not_called()
         self.assertEqual(len(dialogs), 2)
         self.assertIsNot(dialogs[0], dialogs[1])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows OpenSSH compatibility')
+    def test_windows_without_controlmaster_does_not_open_forward_editor(self):
+        from PyQt6.QtWidgets import QMessageBox
+
+        panel = self._panel()
+        host = self.hosts[0]
+        self.assertFalse(ssh_control.is_supported())
+        with mock.patch.object(QMessageBox, 'information') as unsupported, \
+             mock.patch.object(panel, '_ensure_master_interactive') as connect:
+            panel._show_forwards_dialog(host)
+        unsupported.assert_called_once()
+        connect.assert_not_called()
+        self.assertNotIn(host.alias, self.rew._FORWARD_DIALOGS)
 
     def test_automatic_start_and_master_drop_update_other_panel(self):
         a = self._panel()

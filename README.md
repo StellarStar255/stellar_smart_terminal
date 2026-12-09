@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.153 release notes](docs/releases/v1.35.153.md) — Upgrades hide the old **Stop** toolbar button by default and preserve newer choices across windows. Linux window-switching shortcuts work with multiple windows open, and closing Port Forwarding on macOS keeps the menu bar steady.
+[v1.35.153 release notes](docs/releases/v1.35.153.md) — Upgrades hide the old **Stop** toolbar button by default and preserve newer choices across windows. Window-switching shortcuts work with multiple windows open on Linux and Windows. Port Forwarding stays inside its terminal window on macOS and Linux.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

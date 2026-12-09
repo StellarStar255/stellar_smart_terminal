@@ -850,7 +850,7 @@ class _ForwardRuleForm(QHBoxLayout):
 
 
 class _ForwardDialogOverlay(QWidget):
-    """Keep the forwarding editor inside its Cocoa window to avoid a menu-bar handoff."""
+    """Keep the forwarding editor and its keyboard focus in the owning window."""
 
     def __init__(self, owner, dialog):
         super().__init__(owner)
@@ -3678,7 +3678,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         """端口转发管理框。规则挂在主连接上，所以先确保主连接在。"""
         existing = _FORWARD_DIALOGS.get(host.alias)
         if existing is not None and not sip.isdeleted(existing):
-            # A window-modal dialog leaves other terminal windows usable.
+            # Other terminal windows remain usable while the editor is open.
             # Reuse its editor so two copies cannot overwrite the same rules.
             window = existing.window()
             window.raise_()
@@ -3719,43 +3719,25 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 t('remote.fwd_probe_checking')),
         )
         _FORWARD_DIALOGS[host.alias] = dlg
-        if QApplication.platformName() == 'cocoa':
-            # A native sheet can repaint the system menu bar for a frame or
-            # two as Cocoa returns focus. Keep the editor in the same window.
-            if (not owner.isActiveWindow() and owner.isVisible() and not owner.isMinimized()
-                    and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
-                # A native popup can leave the app temporarily without a key
-                # window. Restore it on opening, before moving focus inside.
-                owner.activateWindow()
-            overlay = _ForwardDialogOverlay(owner, dlg)
+        if (not owner.isActiveWindow() and owner.isVisible() and not owner.isMinimized()
+                and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
+            # A native popup can leave the app temporarily without a key
+            # window. Restore it on opening, before moving focus inside.
+            owner.activateWindow()
+        overlay = _ForwardDialogOverlay(owner, dlg)
 
-            def finish(_result):
-                _FORWARD_DIALOGS.pop(host.alias, None)
-                try:
-                    if not sip.isdeleted(self):
-                        self._save_forwards(host.alias, dlg.rules(), dlg.groups(), dlg.selected_group())
-                finally:
-                    overlay.dismiss()
-
-            dlg.finished.connect(finish)
-            overlay.show()
-            overlay.raise_()
-            dlg._close_btn.setFocus()
-            return
-        try:
-            dlg.exec()
-            if sip.isdeleted(dlg):
-                return
-            if (owner.isVisible() and not owner.isMinimized() and not owner.isActiveWindow()
-                    and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
-                owner.raise_()
-                owner.activateWindow()
-            if not sip.isdeleted(self):
-                self._save_forwards(host.alias, dlg.rules(), dlg.groups(), dlg.selected_group())
-        finally:
+        def finish(_result):
             _FORWARD_DIALOGS.pop(host.alias, None)
-            if not sip.isdeleted(dlg):
-                dlg.deleteLater()
+            try:
+                if not sip.isdeleted(self):
+                    self._save_forwards(host.alias, dlg.rules(), dlg.groups(), dlg.selected_group())
+            finally:
+                overlay.dismiss()
+
+        dlg.finished.connect(finish)
+        overlay.show()
+        overlay.raise_()
+        dlg._close_btn.setFocus()
 
     def _auto_apply_forwards(self, host: HostConfig):
         """连上之后自动挂勾了「自动」的转发；失败只提示，不影响连接。"""
