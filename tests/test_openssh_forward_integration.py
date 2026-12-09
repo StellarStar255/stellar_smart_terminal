@@ -503,6 +503,80 @@ def test_remote_paste_preserves_changed_overwrite_destination(
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+@pytest.mark.parametrize('action', ['cancel', 'close'])
+def test_remote_paste_cancel_or_close_while_listing(
+        file_sessions, tmp_path, backend, action, qt_app, monkeypatch):
+    from PyQt6 import sip
+    from PyQt6.QtCore import QEvent, QTimer
+    from remote_explorer_widget import RemoteExplorerPanel
+
+    source = tmp_path / 'notes.txt'
+    source.write_text('incoming')
+    destination = tmp_path / 'target'
+    destination.mkdir()
+    target = destination / source.name
+    target.write_text('previous')
+
+    session = file_sessions[backend]
+    panel = RemoteExplorerPanel(theme={})
+    panel._session = session
+    panel._current_path = str(destination)
+    panel._resolve_paste_conflict = lambda *_: ('overwrite', False)
+    panel.show()
+    listing_started = threading.Event()
+    released = threading.Event()
+    timer = QTimer()
+    jobs = []
+    listdir = session.listdir
+
+    def wait_for_user(path, *args):
+        if path == str(destination):
+            listing_started.set()
+            assert released.wait(5)
+        return listdir(path, *args)
+
+    def interrupt():
+        if not listing_started.is_set():
+            return
+        timer.stop()
+        try:
+            job = panel._active_transfer_job()
+            jobs.append(job)
+            if job is None:
+                return
+            if action == 'cancel':
+                job.reopen()
+                job._button.click()
+            else:
+                panel.close()
+                panel.deleteLater()
+                qt_app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        finally:
+            released.set()
+
+    monkeypatch.setattr(session, 'listdir', wait_for_user)
+    timer.timeout.connect(interrupt)
+    try:
+        timer.start(5)
+        panel._clipboard_paste_into(str(destination), items=[('local', str(source))])
+        assert len(jobs) == 1 and jobs[0] is not None
+        if action == 'cancel':
+            assert jobs[0].was_canceled()
+        else:
+            assert sip.isdeleted(panel)
+            assert jobs[0].task_cancellation(0).cancelled()
+        assert target.read_text() == 'previous'
+        assert list(destination.iterdir()) == [target]
+    finally:
+        timer.stop()
+        released.set()
+        if not sip.isdeleted(panel):
+            panel.close()
+            panel.deleteLater()
+        qt_app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
 @pytest.mark.parametrize('original_link', [False, True], ids=['regular-file', 'relative-link'])
 def test_remote_paste_plain_overwrite_preserves_permissions_or_link_target(
         file_sessions, tmp_path, backend, original_link, qt_app):

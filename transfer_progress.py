@@ -13,6 +13,7 @@ QProgressDialog —— 粘 25 个文件就是几十次弹框闪烁，既看不�
 真正的中断动作（abort SSH 会话等）由调用方接信号处理。
 """
 from typing import Optional
+from weakref import finalize
 
 from PyQt6 import sip
 from PyQt6.QtWidgets import (
@@ -36,6 +37,11 @@ STATE_FAILED = "failed"
 STATE_SKIPPED = "skipped"
 
 _ROLE_ROW = Qt.ItemDataRole.UserRole
+
+
+def _cancel_transfer_requests(requests):
+    for request in requests:
+        request.cancel()
 
 
 class ProgressText:
@@ -232,12 +238,10 @@ class TransferProgressDialog(QDialog):
         self._tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._tree.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._tree.setCurrentItem(self._tree.topLevelItem(0))
-        requests = self._row_cancellations
-
-        def cancel_requests():
-            for request in requests:
-                request.cancel()
-
+        # Keep the callback outside the panel/dialog cycle so GC can call it safely.
+        # Qt can also destroy the dialog while callers still hold its wrapper.
+        cancel_requests = finalize(self, _cancel_transfer_requests, self._row_cancellations)
+        cancel_requests.atexit = False
         self.destroyed.connect(cancel_requests)
         self._sync_row_actions()
 

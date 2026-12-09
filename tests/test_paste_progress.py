@@ -9,8 +9,10 @@ explorer_common.TransferJobHost，本地 explorer 与远程 explorer 共用。
     QT_QPA_PLATFORM=offscreen python3 -m pytest tests/test_paste_progress.py
 """
 import os
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from concurrent.futures import Future
 from pathlib import Path
@@ -18,6 +20,53 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from i18n import t  # noqa: E402
+
+
+def test_transfer_dialog_cancels_requests_during_owner_cleanup():
+    # Use a subprocess so a regression in native Qt teardown reports a test
+    # failure without stopping every other test in the suite.
+    script = textwrap.dedent("""
+        import gc
+
+        from PyQt6.QtCore import QEvent
+        from PyQt6.QtWidgets import QApplication, QWidget
+        from explorer_common import TransferJobHost
+
+        app = QApplication([])
+
+        class Panel(QWidget, TransferJobHost):
+            def start(self):
+                job = self._begin_transfer_job(
+                    ['sample.txt'], 'Copy files',
+                    retry_failed=lambda rows: self.isVisible())
+                return job, job.task_cancellation(0)
+
+        # The progress dialog's retry handler can keep its owner in a cycle.
+        for complete in (True, False):
+            panel = Panel()
+            dialog, request = panel.start()
+            assert not request.cancelled()
+            if complete:
+                dialog.finish_row(0, 'Destination changed')
+                panel._end_transfer_job(dialog)
+            dialog.hide()
+            panel.close()
+            del panel, dialog
+            gc.collect()
+            assert request.cancelled()
+
+        # Qt can also destroy the owner while the operation still holds its
+        # Python references to the panel and progress dialog.
+        panel = Panel()
+        dialog, request = panel.start()
+        assert not request.cancelled()
+        panel.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert request.cancelled()
+    """)
+    subprocess.run([sys.executable, "-X", "faulthandler", "-c", script],
+                   cwd=Path(__file__).resolve().parents[1],
+                   env={**os.environ, "QT_QPA_PLATFORM": "offscreen"}, check=True, timeout=20)
 
 
 class _FakeRemoteSession:
