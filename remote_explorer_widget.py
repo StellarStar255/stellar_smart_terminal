@@ -792,6 +792,7 @@ class _MfaLoginDialog(QDialog):
 # RemoteExplorerPanel._active_forwards 的说明）
 _ACTIVE_FORWARDS: dict[str, set] = {}
 _FORWARD_PANELS = weakref.WeakSet()
+_FORWARD_DIALOGS = weakref.WeakValueDictionary()
 
 
 class _ForwardRuleDelegate(QStyledItemDelegate):
@@ -3599,6 +3600,13 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def _show_forwards_dialog(self, host: HostConfig):
         """端口转发管理框。规则挂在主连接上，所以先确保主连接在。"""
+        existing = _FORWARD_DIALOGS.get(host.alias)
+        if existing is not None and not sip.isdeleted(existing):
+            # A window-modal dialog leaves other terminal windows usable.
+            # Reuse its editor so two copies cannot overwrite the same rules.
+            existing.raise_()
+            existing.activateWindow()
+            return
         if not ssh_control.is_supported():
             QMessageBox.information(self, t("remote.fwd_title", host=host.alias),
                                     t("remote.fwd_unsupported"))
@@ -3632,16 +3640,27 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 lambda: forward_diagnostics.check_forward(host, spec, target),
                 t('remote.fwd_probe_checking')),
         )
-        dlg.exec()
-        # AppKit can promote a sibling terminal when the modal window closes.
-        if (owner.isVisible() and not owner.isMinimized()
-                and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
-            owner.raise_()
-            owner.activateWindow()
+        cocoa = QApplication.platformName() == 'cocoa'
+        if cocoa:
+            # Ending an application-modal session can make an unrelated window
+            # key before the parent, especially when their Pin states differ.
+            dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        _FORWARD_DIALOGS[host.alias] = dlg
         try:
-            self._save_forwards(host.alias, dlg.rules(), dlg.groups(), dlg.selected_group())
+            dlg.exec()
+            if sip.isdeleted(dlg):
+                return
+            if (not cocoa and owner.isVisible() and not owner.isMinimized()
+                    and not owner.isActiveWindow()
+                    and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
+                owner.raise_()
+                owner.activateWindow()
+            if not sip.isdeleted(self):
+                self._save_forwards(host.alias, dlg.rules(), dlg.groups(), dlg.selected_group())
         finally:
-            dlg.deleteLater()
+            _FORWARD_DIALOGS.pop(host.alias, None)
+            if not sip.isdeleted(dlg):
+                dlg.deleteLater()
 
     def _auto_apply_forwards(self, host: HostConfig):
         """连上之后自动挂勾了「自动」的转发；失败只提示，不影响连接。"""
