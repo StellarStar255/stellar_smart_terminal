@@ -49,6 +49,38 @@ class TestMenuBar(unittest.TestCase):
         self.assertEqual(titles, [t("menu.file"), t("menu.view"), t("menu.terminal"),
                                   t("window.menu"), t("menu.help")])
 
+    def test_stop_toolbar_visibility_defaults_to_hidden_and_can_be_restored(self):
+        from toolbar_manager import ToolbarManagerDialog
+
+        with mock.patch('app_config.read_config', return_value={}):
+            win = self.mw.MainWindow()
+        win._force_closing = True
+        self.addCleanup(win.close)
+        win.show()
+        self.assertFalse(win._toolbar_actions['stop_btn'].isVisible())
+        self.assertIn(win._stop_session_action, win._terminal_menu.actions())
+        self.assertTrue(win._toolbar_actions['preset_switch_btn'].isVisible())
+
+        partial = {'layout': 'single', 'visible_buttons': {'start_btn': True}}
+        dialog = ToolbarManagerDialog(partial, parent=win)
+        self.assertFalse(dialog.toggle_items['stop_btn'].isChecked())
+        dialog.toggle_items['stop_btn'].setChecked(True)
+        show_stop = dialog.get_config()
+        self.assertTrue(show_stop['visible_buttons']['stop_btn'])
+
+        for pinned in (True, False):
+            win._pin_toolbar_row2 = pinned
+            for config, visible in ((partial, False), (show_stop, True)):
+                with self.subTest(pinned=pinned, visible=visible):
+                    win.toolbar_config = config
+                    win._relayout_toolbars()
+                    self.app.processEvents()
+                    self.assertEqual(win._toolbar_actions['stop_btn'].isVisible(), visible)
+                    if pinned:
+                        self.assertEqual(win.stop_btn.isVisible(), visible)
+                    self.assertTrue(win._toolbar_actions['start_btn'].isVisible())
+                    self.assertIn(win._stop_session_action, win._terminal_menu.actions())
+
     def test_help_copies_only_environment_fields(self):
         from app_updater import get_current_version
         from i18n import t

@@ -417,7 +417,7 @@ class ToolbarManagerDialog(QDialog):
         ("preset_switch_btn", "切换按钮", True, "预设与控制"),
         ("manage_preset_btn", "管理按钮", True, "预设与控制"),
         ("start_btn", "启动按钮", True, "预设与控制"),
-        ("stop_btn", "停止按钮", True, "预设与控制"),
+        ("stop_btn", "停止按钮", False, "预设与控制"),
         ("command_palette", "命令搜索框", True, "预设与控制"),
 
         # 第二组：选项
@@ -482,6 +482,12 @@ class ToolbarManagerDialog(QDialog):
         self._apply_theme()
         self.setUpdatesEnabled(True)
 
+    @classmethod
+    def button_visibility(cls, config=None) -> dict:
+        """Apply saved choices over the default visibility of each button."""
+        defaults = {name: visible for name, _, visible, _ in cls.BUTTON_DEFINITIONS}
+        return defaults | ((config or {}).get("visible_buttons") or {})
+
     def _get_default_config(self) -> dict:
         """获取默认配置"""
         # 默认按钮顺序
@@ -493,7 +499,7 @@ class ToolbarManagerDialog(QDialog):
 
         return {
             "layout": "single",  # single 或 double
-            "visible_buttons": {name: visible for name, _, visible, _ in self.BUTTON_DEFINITIONS},
+            "visible_buttons": self.button_visibility(),
             "button_order": default_order,  # 分组内按钮顺序
             "group_order": self.DEFAULT_GROUPS.copy()  # 分组顺序
         }
@@ -608,7 +614,7 @@ class ToolbarManagerDialog(QDialog):
         self.group_order = merge_group_order(
             self.current_config.get("group_order", None), self.DEFAULT_GROUPS)
 
-        visible_buttons = self.current_config.get("visible_buttons", {})
+        visible_buttons = self.button_visibility(self.current_config)
 
         # 按保存的顺序显示分组
         for group_name in self.group_order:

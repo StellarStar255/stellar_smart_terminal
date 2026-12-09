@@ -1143,8 +1143,7 @@ class ToolbarMixin:
         if pinned:
             self.main_toolbar.setVisible(False)
 
-        if self.toolbar_config:
-            self._apply_toolbar_config(self.toolbar_config)
+        self._apply_toolbar_config(self.toolbar_config)
 
         # 工作目录工具栏
         self._toolbar_host.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)  # 换行
@@ -1338,10 +1337,6 @@ class ToolbarMixin:
             # 延迟更新高度：让 Qt 完成布局后再计算
             QTimer.singleShot(0, self._update_flow_toolbar_height)
             QTimer.singleShot(100, self._update_flow_toolbar_height)
-
-            # 重新应用可见性配置
-            if self.toolbar_config:
-                self._apply_toolbar_config(self.toolbar_config)
         else:
             # === 取消固定：从 flow layout 移回 main_toolbar ===
 
@@ -1396,9 +1391,7 @@ class ToolbarMixin:
             # 6. 显示 main_toolbar
             self.main_toolbar.setVisible(True)
 
-            # 重新应用可见性配置
-            if self.toolbar_config:
-                self._apply_toolbar_config(self.toolbar_config)
+        self._apply_toolbar_config(self.toolbar_config)
 
     def _set_pinned_toolbars_visible(self, visible: bool):
         """设置固定流式工具栏的可见性"""
@@ -1598,12 +1591,10 @@ class ToolbarMixin:
         else:
             self.statusbar.showMessage(t("status.toolbar_saved"), 3000)
 
-    def _apply_toolbar_config(self, config: dict):
+    def _apply_toolbar_config(self, config: dict | None):
         """应用工具栏配置"""
-        if not config:
-            return
         self.main_toolbar.collapse()
-        visible_buttons = config.get("visible_buttons", {})
+        visible_buttons = ToolbarManagerDialog.button_visibility(config)
         # Row1 按钮通过 action 控制可见性
         for btn_name, action in self._toolbar_actions.items():
             if btn_name in visible_buttons:
