@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.154 更新说明](docs/releases/v1.35.154.md) — Windows 支持本地转发、反向转发和 SOCKS5，关闭 SSH 标签后隧道仍可运行。端口转发面板可以发现远端 TCP 监听端口，SOCKS5 连通性检测也支持带方括号的 IPv6 目标。
+[v1.35.155 更新说明](docs/releases/v1.35.155.md) — 终端分屏可以使用独立字号，移到其他窗口时也会保留。命令搜索可以查找和切换导航与隐藏文件选项，并显示每项设置的作用对象和开关状态。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

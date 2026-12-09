@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.154 release notes](docs/releases/v1.35.154.md) — Windows gets local, reverse, and SOCKS5 forwarding that stays active when you close an SSH tab. The Port Forwarding panel can discover remote TCP listeners, and SOCKS5 diagnostics now support bracketed IPv6 targets.
+[v1.35.155 release notes](docs/releases/v1.35.155.md) — Give any terminal pane its own font size, even when you move it to another window. Search and toggle navigator and hidden-file settings from the command palette, with each result showing what it controls and whether it is enabled.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
