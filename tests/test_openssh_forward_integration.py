@@ -22,6 +22,7 @@ import pytest
 
 import ssh_control
 import forward_diagnostics
+import independent_forward
 from ssh_session import HostConfig
 
 pytestmark = pytest.mark.skipif(
@@ -187,6 +188,39 @@ def local_ssh(request):
                     daemon.wait(timeout=3)
                 echo.shutdown()
                 thread.join(timeout=3)
+
+
+@pytest.mark.parametrize('kind', ['L', 'R', 'D'])
+def test_independent_forward_traffic_and_ownership(local_ssh, monkeypatch, kind):
+    harness = local_ssh
+    command = independent_forward._command
+    monkeypatch.setattr(independent_forward, '_command', lambda host, executable: [
+        *command(host, executable), '-o', 'StrictHostKeyChecking=no',
+        '-o', f'UserKnownHostsFile={harness.directory / "known_hosts"}',
+        '-i', str(harness.directory / 'client_key'), '-o', 'IdentitiesOnly=yes'])
+    manager = independent_forward.TunnelManager()
+    spec = harness.rule(kind)
+    try:
+        manager.apply(harness.cfg, spec, interactive=False)
+        manager.apply(harness.cfg, spec, interactive=False)
+        assert manager.statuses(harness.cfg, [spec]) == ['running']
+        connect = (socks_connect(int(spec['bind_port']), harness.target_port) if kind == 'D' else
+                   socket.create_connection(('127.0.0.1', int(spec['bind_port'])), timeout=3))
+        with connect as stream:
+            stream.sendall(b'payload')
+            assert receive(stream, 7) == b'payload'
+        manager.apply(harness.cfg, spec, cancel=True)
+        assert manager.statuses(harness.cfg, [spec]) == ['stopped']
+        assert ssh_control.master_pid(harness.cfg)
+    finally:
+        manager.close()
+
+
+def test_real_discovery_uses_existing_master(local_ssh):
+    harness = local_ssh
+    listeners = forward_diagnostics.discover_listeners(
+        lambda command, timeout: forward_diagnostics.master_inspect(harness.cfg, command, timeout))
+    assert ('127.0.0.1', harness.target_port) in listeners
 
 
 @pytest.mark.parametrize('kind', ['L', 'R', 'D'])
@@ -438,6 +472,19 @@ def file_sessions(local_ssh, qt_app):
         sftp.disconnect()
         shell.disconnect()
         qt_app.processEvents()
+
+
+def test_remote_inspection_reuses_the_file_connection(local_ssh, file_sessions):
+    sftp, _ = file_sessions
+    port = local_ssh.target_port
+    assert ('127.0.0.1', port) in forward_diagnostics.discover_listeners(sftp.inspect)
+    reachable = forward_diagnostics._remote_tcp(local_ssh.cfg, '127.0.0.1', port, 2,
+                                                inspect=sftp.inspect)
+    unreachable = forward_diagnostics._remote_tcp(local_ssh.cfg, '127.0.0.1', free_port(), 2,
+                                                  inspect=sftp.inspect)
+    assert reachable.status == 'ok'
+    assert unreachable.status == 'failed'
+    assert sftp._sftp is not None and sftp._sftp.stat('.').st_mode
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])

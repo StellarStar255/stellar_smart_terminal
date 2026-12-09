@@ -25,6 +25,12 @@ _RULE = {"type": "L", "bind_host": "127.0.0.1", "bind_port": "8080",
          "dest_host": "127.0.0.1", "dest_port": "80"}
 
 
+@pytest.fixture(autouse=True)
+def control_master_backend(monkeypatch):
+    import independent_forward
+    monkeypatch.setattr(independent_forward, 'is_supported', lambda: False)
+
+
 @pytest.mark.parametrize('dismiss', ['done', 'escape', 'close', 'shortcut'])
 def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window, monkeypatch, dismiss):
     from types import SimpleNamespace
@@ -179,6 +185,49 @@ class RemoteForwardBadgeTest(unittest.TestCase):
             panel._populate_hosts_list()
         self.assertNotIn("🔀", self._texts(panel)["alpha"].text())
         self.assertNotIn("alpha", panel._active_forwards)   # 陈旧登记被清掉
+
+    def test_independent_auto_rule_stays_shared_across_two_windows(self):
+        import threading
+        from PyQt6.QtTest import QTest
+
+        first = self._panel()
+        second = self._panel()
+        host = self.hosts[0]
+        rule = dict(_RULE, auto=True)
+        running = []
+        calls = []
+        started = threading.Event()
+        proceed = threading.Event()
+
+        def apply(selected_host, spec, cancel=False):
+            calls.append((selected_host, spec, cancel))
+            started.set()
+            assert proceed.wait(3)
+            running.append((spec, 'running'))
+
+        for panel in (first, second):
+            panel._load_forwards = lambda _alias: [rule]
+            panel._run_blocking = lambda fn, _label: fn()
+            panel._populate_hosts_list()
+        backend = self.rew.independent_forward
+        with mock.patch.object(backend, 'is_supported', return_value=True), \
+             mock.patch.object(ssh_control, 'is_supported', return_value=False), \
+             mock.patch.object(backend.tunnels, 'rules', side_effect=lambda _host: running.copy()), \
+             mock.patch.object(backend.tunnels, 'apply', side_effect=apply):
+            first._auto_apply_forwards(host)
+            self.assertTrue(started.wait(3))
+            second._auto_apply_forwards(host)
+            proceed.set()
+            for _ in range(100):
+                if '🔀 1' in self._texts(second)['alpha'].text():
+                    break
+                QTest.qWait(10)
+            self.assertEqual(calls, [(host, rule, False)])
+            self.assertIn('🔀 1', self._texts(second)['alpha'].text())
+            running.clear()
+            for panel in (first, second):
+                panel._refresh_independent_badges()
+                self.assertNotIn('🔀', self._texts(panel)['alpha'].text())
 
     def test_forward_count_stays_at_visible_edge_during_resize_and_scroll(self):
         panel = self._panel()

@@ -41,6 +41,19 @@ def test_target_whitespace_is_normalized():
     assert diagnostics.parse_target(' example.invalid : 443 ') == ('example.invalid', 443)
 
 
+@pytest.mark.parametrize('output', [
+    'STELLAR_LISTENERS=ss\nLISTEN 0 128 127.0.0.1:7070 0.0.0.0:*\nLISTEN 0 128 [::1]:7070 [::]:*',
+    'STELLAR_LISTENERS=netstat\ntcp4 0 0 127.0.0.1.7070 *.* LISTEN\ntcp6 0 0 ::1.7070 *.* LISTEN',
+])
+def test_discovery_parses_linux_and_bsd_numeric_listeners(output):
+    assert diagnostics.discover_listeners(lambda *_: output) == [('127.0.0.1', 7070), ('::1', 7070)]
+
+
+def test_discovery_requires_port_listing_tool():
+    with pytest.raises(RuntimeError):
+        diagnostics.discover_listeners(lambda *_: 'STELLAR_LISTENERS=unavailable')
+
+
 @pytest.mark.parametrize('payload,expected', [
     ({'status': 'ok'}, 'ok'), ({'status': 'failed', 'detail': 'refused'}, 'failed'),
     ({'status': 'unknown', 'detail': 'missing_probe_tool'}, 'unknown'),

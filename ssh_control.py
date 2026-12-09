@@ -22,6 +22,7 @@ Explorer 用到的那部分一致，面板可以直接换后端。
 """
 import errno
 import hashlib
+import ipaddress
 import json
 import os
 import posixpath
@@ -813,7 +814,15 @@ def forward_args(spec: dict) -> list:
     bind = f'{_fwd_host(spec.get("bind_host"), "127.0.0.1")}:{_fwd_port(spec.get("bind_port"))}'
     if kind == "D":
         return ["-D", bind]
-    dest = f'{_fwd_host(spec.get("dest_host"), "127.0.0.1")}:{_fwd_port(spec.get("dest_port"))}'
+    host = str(spec.get('dest_host') or '127.0.0.1').strip()
+    if ':' in host:
+        host = host.removeprefix('[').removesuffix(']')
+        if not re.fullmatch(r'[A-Za-z0-9_.:%-]+', host):
+            raise ValueError(f"主机名/地址不合法: {host}")
+        host = f'[{ipaddress.IPv6Address(host)}]'
+    else:
+        host = _fwd_host(host, '127.0.0.1')
+    dest = f'{host}:{_fwd_port(spec.get("dest_port"))}'
     return [("-R" if kind == "R" else "-L"), f"{bind}:{dest}"]
 
 

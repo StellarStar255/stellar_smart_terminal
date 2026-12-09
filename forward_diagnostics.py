@@ -1,5 +1,6 @@
 """Manual, bounded TCP diagnostics. Never create forwards or authenticate again."""
 from dataclasses import dataclass
+import ipaddress
 import json
 import shlex
 import socket
@@ -38,7 +39,8 @@ def parse_target(value: str) -> tuple:
 
 
 def _connect_host(host):
-    return '127.0.0.1' if host == '0.0.0.0' else host
+    host = host.removeprefix('[').removesuffix(']')
+    return {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(host, host)
 
 
 def _tcp(host, port, timeout):
@@ -61,11 +63,29 @@ print('STELLAR_TCP_RESULT=' + json.dumps(result))
 '''
 
 
-def _remote_tcp(cfg, host, port, timeout):
+def master_inspect(cfg, command, timeout):
     ctl = ssh_control.control_path_for(cfg)
     identity = ssh_control._forward_socket_identity(ctl) if ctl else None
     if identity is None or not ssh_control.master_pid(cfg):
-        return Check('unknown', t('remote.fwd_master_gone'))
+        raise RuntimeError(t('remote.fwd_master_gone'))
+    proc = subprocess.run([
+        'ssh', '-T', '-o', f'ControlPath={ctl}', '-o', 'ControlMaster=no',
+        '-o', 'BatchMode=yes', '-o', 'ProxyCommand=false', '-o', 'ConnectTimeout=3',
+        '-o', 'ConnectionAttempts=1', '-o', 'ClearAllForwardings=yes',
+        '-o', 'RemoteCommand=none', '-o', 'LogLevel=ERROR',
+        ssh_control.ssh_target(cfg), command],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=timeout)
+    if ssh_control._forward_socket_identity(ctl) != identity:
+        raise RuntimeError(t('remote.fwd_master_gone'))
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or b'').decode('utf-8', 'replace').strip()[-500:])
+    if len(proc.stdout or b'') > 256 * 1024:
+        raise RuntimeError(t('remote.fwd_discover_large'))
+    return (proc.stdout or b'').decode('utf-8', 'replace')
+
+
+def _remote_tcp(cfg, host, port, timeout, *, inspect=None):
     arguments = ' '.join(shlex.quote(str(value)) for value in (
         '-c', _REMOTE_PROGRAM, _connect_host(host), port, timeout))
     missing = _REMOTE_PREFIX + json.dumps({'status': 'unknown', 'detail': 'missing_probe_tool'})
@@ -74,20 +94,8 @@ def _remote_tcp(cfg, host, port, timeout):
         f'elif command -v python >/dev/null 2>&1; then exec python {arguments}; '
         f'else printf "%s\\n" {shlex.quote(missing)}; fi')
     try:
-        proc = subprocess.run([
-            'ssh', '-T', '-o', f'ControlPath={ctl}', '-o', 'ControlMaster=no',
-            '-o', 'BatchMode=yes', '-o', 'ProxyCommand=false', '-o', 'ConnectTimeout=3',
-            '-o', 'ConnectionAttempts=1', '-o', 'ClearAllForwardings=yes',
-            '-o', 'RemoteCommand=none', '-o', 'LogLevel=ERROR',
-            ssh_control.ssh_target(cfg), command],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=timeout + 5)
-        if ssh_control._forward_socket_identity(ctl) != identity:
-            return Check('unknown', t('remote.fwd_master_gone'))
-        if proc.returncode != 0:
-            detail = (proc.stderr or b'').decode('utf-8', 'replace').strip()[-500:]
-            return Check('unknown', t('remote.fwd_probe_remote_unavailable', error=detail))
-        for line in reversed((proc.stdout or b'').decode('utf-8', 'replace').splitlines()):
+        output = (inspect or (lambda cmd, limit: master_inspect(cfg, cmd, limit)))(command, timeout + 5)
+        for line in reversed(output.splitlines()):
             if not line.startswith(_REMOTE_PREFIX):
                 continue
             result = json.loads(line[len(_REMOTE_PREFIX):])
@@ -98,8 +106,63 @@ def _remote_tcp(cfg, host, port, timeout):
                 detail = t('remote.fwd_probe_missing_tool')
             return Check(result['status'], detail)
         return Check('unknown', t('remote.fwd_probe_remote_unavailable', error=''))
-    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+    except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError) as exc:
         return Check('unknown', t('remote.fwd_probe_remote_unavailable', error=str(exc)[:500]))
+
+
+_LISTENERS_COMMAND = '''export LC_ALL=C
+if command -v ss >/dev/null 2>&1; then
+    printf 'STELLAR_LISTENERS=ss\\n'; ss -H -ltn | head -n 4097
+elif command -v lsof >/dev/null 2>&1; then
+    printf 'STELLAR_LISTENERS=lsof\\n'
+    lsof -nP -a -iTCP -sTCP:LISTEN -Fn | awk '/^n/' | head -n 4097
+elif command -v netstat >/dev/null 2>&1; then
+    printf 'STELLAR_LISTENERS=netstat\\n'
+    case $(uname -s) in
+        Darwin|*BSD) netstat -an -p tcp ;;
+        *) netstat -ant ;;
+    esac | awk '$1 ~ /^tcp/ && $NF == "LISTEN"' | head -n 4097
+else
+    printf 'STELLAR_LISTENERS=unavailable\\n'
+fi'''
+
+
+def discover_listeners(inspect):
+    """Read TCP listeners from this host's existing SSH command channel."""
+    output = inspect(_LISTENERS_COMMAND, 8).splitlines()
+    tool = None
+    listeners = set()
+    for line in output:
+        if line.startswith('STELLAR_LISTENERS='):
+            tool = line.partition('=')[2]
+            continue
+        fields = line.split()
+        if tool == 'ss' and len(fields) >= 5 and fields[0] == 'LISTEN':
+            endpoint = fields[3]
+            separator = ':'
+        elif tool == 'lsof' and line.startswith('n'):
+            endpoint = line[1:]
+            separator = ':'
+        elif tool == 'netstat' and len(fields) >= 6 and fields[0].startswith('tcp') and fields[-1] == 'LISTEN':
+            endpoint = fields[3]
+            separator = '.' if ':' not in endpoint or endpoint.rsplit('.', 1)[-1].isdigit() else ':'
+        else:
+            continue
+        address, _, port = endpoint.rpartition(separator)
+        address = address.removeprefix('[').removesuffix(']')
+        if not 1 <= len(port) <= 5 or not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535:
+            continue
+        if address != '*':
+            try:
+                address = str(ipaddress.ip_address(address))
+            except ValueError:
+                continue
+        listeners.add((address, int(port)))
+    if tool not in ('ss', 'netstat', 'lsof'):
+        raise RuntimeError(t('remote.fwd_discover_unavailable'))
+    if len(output) >= 4098:
+        raise RuntimeError(t('remote.fwd_discover_large'))
+    return sorted(listeners, key=lambda entry: (entry[1], entry[0]))
 
 
 def _socks(host, port, target_host, target_port, timeout):
@@ -146,7 +209,8 @@ def _socks(host, port, target_host, target_port, timeout):
         return Check('failed', str(exc)), Check('unknown', t('remote.fwd_probe_no_socks_path'))
 
 
-def check_forward(cfg, spec, target=None, timeout=3.0) -> ForwardCheck:
+def check_forward(cfg, spec, target=None, timeout=3.0, *, statuses=None,
+                  remote_tcp=None) -> ForwardCheck:
     """Check listener and destination independently; only SOCKS confirms a CONNECT path.
 
     L: listener TCP locally, destination TCP from the existing SSH master.
@@ -164,7 +228,8 @@ def check_forward(cfg, spec, target=None, timeout=3.0) -> ForwardCheck:
     else:
         target_host = str(spec.get('dest_host') or '127.0.0.1').strip()
         target_port = int(spec['dest_port'])
-    state = ssh_control.forward_statuses(cfg, [spec])[0]
+    state = (statuses or ssh_control.forward_statuses)(cfg, [spec])[0]
+    remote_tcp = remote_tcp or _remote_tcp
     listener = Check('skipped', t('remote.fwd_probe_listener_unverified'))
     if kind == 'D':
         destination = Check('skipped', t('remote.fwd_probe_listener_unverified'))
@@ -173,9 +238,9 @@ def check_forward(cfg, spec, target=None, timeout=3.0) -> ForwardCheck:
     elif kind == 'L':
         if state == 'running':
             listener = _tcp(host, port, timeout)
-        destination = _remote_tcp(cfg, target_host, target_port, timeout)
+        destination = remote_tcp(cfg, target_host, target_port, timeout)
     else:
         if state == 'running':
-            listener = _remote_tcp(cfg, host, port, timeout)
+            listener = remote_tcp(cfg, host, port, timeout)
         destination = _tcp(target_host, target_port, timeout)
     return ForwardCheck(kind, state, host, port, target_host, target_port, listener, destination)

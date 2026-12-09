@@ -15,6 +15,7 @@ import copy
 import os
 import subprocess
 import posixpath
+import re
 import shutil
 import tempfile
 import threading
@@ -47,6 +48,7 @@ from ssh_process_io import TransferCancellation, TransferCancelledError, check_t
 from transfer_progress import ElidedLabel, FileProgressDialog, ProgressText
 import explorer_clipboard
 import explorer_common
+import independent_forward
 from explorer_common import _TransferRateTracker  # 共享的测速
 from explorer_common import _BreadcrumbBar  # 与本地 Explorer 同款面包屑
 import remote_bookmarks
@@ -792,6 +794,8 @@ class _MfaLoginDialog(QDialog):
 # RemoteExplorerPanel._active_forwards 的说明）
 _ACTIVE_FORWARDS: dict[str, set] = {}
 _FORWARD_PANELS = weakref.WeakSet()
+_INDEPENDENT_AUTO_PENDING = set()
+_INDEPENDENT_AUTO_LOCK = threading.Lock()
 _FORWARD_DIALOGS = weakref.WeakValueDictionary()
 
 
@@ -909,7 +913,7 @@ class _ForwardsDialog(QDialog):
                  apply_cb=None, cancel_cb=None, active: Optional[set] = None,
                  force_cb=None, groups=None, selected_group="", save_cb=None,
                  status_cb=None, status_runner=None, probe_cb=None,
-                 active_changed=None):
+                 active_changed=None, independent=False, discover_cb=None):
         super().__init__(parent)
         self._alias = alias
         self._apply_cb = apply_cb          # (spec) -> None，抛异常表示失败
@@ -929,7 +933,7 @@ class _ForwardsDialog(QDialog):
         self._status_revision = 0
         self._status_closed = False
         self._status_timer = QTimer(self)
-        self._status_timer.setInterval(15000)
+        self._status_timer.setInterval(1000 if independent else 15000)
         self._status_timer.timeout.connect(self._start_status_refresh)
         self._status_poll_timer = QTimer(self)
         self._status_poll_timer.setInterval(100)
@@ -992,7 +996,7 @@ class _ForwardsDialog(QDialog):
         title = QLabel(t("remote.fwd_title", host=alias))
         title.setObjectName("title")
         layout.addWidget(title)
-        hint = QLabel(t("remote.fwd_hint"))
+        hint = QLabel(t("remote.fwd_independent_hint" if independent else "remote.fwd_hint"))
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -1065,6 +1069,10 @@ class _ForwardsDialog(QDialog):
         self._auto_check.stateChanged.connect(self._on_auto_toggled)
         row.addWidget(self._auto_check)
         row.addStretch(1)
+        if discover_cb is not None:
+            discover_btn = QPushButton(t('remote.fwd_discover'))
+            discover_btn.clicked.connect(lambda: self._discover_ports(discover_cb))
+            row.addWidget(discover_btn)
         refresh_btn = QPushButton(t("remote.fwd_refresh"))
         refresh_btn.clicked.connect(self._refresh_statuses)
         refresh_btn.setVisible(status_cb is not None)
@@ -1221,7 +1229,8 @@ class _ForwardsDialog(QDialog):
 
     def _apply_statuses(self, states):
         if (len(states) != self._list.count() or any(
-                state not in ('running', 'stopped', 'unknown', 'invalid') for state in states)):
+                state not in ('running', 'stopped', 'starting', 'stopping', 'unknown', 'invalid')
+                for state in states)):
             raise RuntimeError(t('remote.fwd_status_invalid'))
         before = self._active.copy()
         running_listeners = {self._listener_key(spec) for spec, state in zip(self.rules(), states)
@@ -1323,7 +1332,7 @@ class _ForwardsDialog(QDialog):
         item = self._list.currentItem()
         key = self.rule_key(item.data(_ROLE_ENTRY)) if item else None
         enabled = (item is not None and not self._operation_running and not self._batch_running
-                   and self._states.get(key) != 'invalid')
+                   and self._states.get(key) not in ('invalid', 'starting', 'stopping'))
         self._start_btn.setEnabled(enabled and key not in self._active)
         self._stop_btn.setEnabled(enabled and (key in self._active or key in self._uncertain))
         self._restart_btn.setEnabled(enabled)
@@ -1356,6 +1365,31 @@ class _ForwardsDialog(QDialog):
         self._list.setCurrentItem(self._add_item(spec))
         self._add_form.bind_port.clear()
         self._add_form.dest_port.clear()
+
+    def _discover_ports(self, discover):
+        try:
+            listeners = discover()
+        except Exception as exc:  # noqa: BLE001 — display the remote inspection error
+            QMessageBox.warning(self, t('remote.fwd_discover'), str(exc))
+            return
+        if not listeners:
+            QMessageBox.information(self, t('remote.fwd_discover'), t('remote.fwd_discover_empty'))
+            return
+        endpoints = {f'[{host}]:{port}' if ':' in host else f'{host}:{port}': (host, port)
+                     for host, port in listeners}
+        selected, accepted = QInputDialog.getItem(
+            self, t('remote.fwd_discover'), t('remote.fwd_discover_pick'),
+            list(endpoints), 0, False)
+        if accepted:
+            host, port = endpoints[selected]
+            form = self._add_form
+            form.kind.setCurrentIndex(form.kind.findData('L'))
+            form.bind_host.setText('127.0.0.1')
+            form.bind_port.setText(str(port))
+            form.dest_host.setText({'*': 'localhost', '0.0.0.0': '127.0.0.1', '::': '::1'}.get(host, host))
+            form.dest_port.setText(str(port))
+            form.bind_port.setFocus()
+            form.bind_port.selectAll()
 
     def _validate_rule(self, spec, parent, excluded_item=None):
         error = ssh_control.forward_rule_error(spec)
@@ -2368,6 +2402,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     # —— 内部信号：用于把 SSH 工作线程的结果安全派发回 UI 线程
     # （直接 QTimer.singleShot 在没有事件循环的工作线程里不会触发）
     _recovery_finished = pyqtSignal(object, str)
+    _auto_forwards_finished = pyqtSignal(object, object, object)
     _root_loaded = pyqtSignal(object, int, list)
     _root_failed = pyqtSignal(object, int, object, bool)
     _top_level_ready = pyqtSignal(list)
@@ -2457,9 +2492,19 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._apply_theme()
         self._reload_hosts()
         _FORWARD_PANELS.add(self)
+        if independent_forward.is_supported():
+            app = QApplication.instance()
+            if not app.property('stellarTunnelCleanup'):
+                app.aboutToQuit.connect(independent_forward.tunnels.close)
+                app.setProperty('stellarTunnelCleanup', True)
+            self._independent_badge_timer = QTimer(self)
+            self._independent_badge_timer.setInterval(1000)
+            self._independent_badge_timer.timeout.connect(self._refresh_independent_badges)
+            self._independent_badge_timer.start()
 
         # 内部跨线程信号 → UI 线程槽（QueuedConnection 自动应用）
         self._recovery_finished.connect(self._on_recovery_finished)
+        self._auto_forwards_finished.connect(self._report_applied_forwards)
         self._root_loaded.connect(self._on_root_loaded)
         self._root_failed.connect(self._on_root_failed)
         self._top_level_ready.connect(self._apply_top_level)
@@ -2931,6 +2976,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         `ssh -O exit`、进程重启后的陈旧登记），转发必然也没了——顺手把
         登记清掉，列表不会顶着一个假的 🔀。
         """
+        if independent_forward.is_supported():
+            return [spec for spec, state in independent_forward.tunnels.rules(host) if state == 'running']
         keys = self._active_forwards.get(host.alias)
         if not keys:
             return []
@@ -2943,7 +2990,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         known = {rule_key(s) for s in specs}
         for key in sorted(keys - known):
             kind, sep, endpoints = key.partition('|')
-            fields = endpoints.split(':')
+            fields = re.findall(r'\[[^]]+\]|[^:]+', endpoints)
             if not sep or kind not in ('-L', '-R', '-D') or len(fields) != (2 if kind == '-D' else 4):
                 continue
             spec = dict(type=kind[1:], bind_host=fields[0], bind_port=fields[1])
@@ -2962,7 +3009,15 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                         + "\n".join(ssh_control.forward_label(spec) for spec in specs)
                         if specs else "")
 
+    def _refresh_independent_badges(self):
+        for index in range(self._hosts_list.count()):
+            item = self._hosts_list.item(index)
+            self._set_forward_badge(item, self._active_forward_specs(item.data(_ROLE_ENTRY)))
+
     def _update_active_forwards(self, host, added, removed=()):
+        if independent_forward.is_supported():
+            self._broadcast_forward_badge(host.alias, self._active_forward_specs(host))
+            return
         before = self._active_forwards.get(host.alias, set())
         after = (before - set(removed)).union(added)
         if before == after:
@@ -3111,7 +3166,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             # MFA 登录：先收动态码再连，之后所有文件操作复用这条主连接
             mfa_act = menu.addAction(t("remote.mfa_login_menu"))
             mfa_act.triggered.connect(lambda checked=False, h=host: self._mfa_login(h))
-            if ssh_control.is_supported():
+            if ssh_control.is_supported() or independent_forward.is_supported():
                 fwd_act = menu.addAction(t("remote.fwd_menu"))
             if self._is_mfa_host(host.alias):
                 if (ssh_control.is_supported()
@@ -3685,11 +3740,13 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             window.activateWindow()
             existing._close_btn.setFocus()
             return
-        if not ssh_control.is_supported():
+        supports_master = ssh_control.is_supported()
+        independent = not supports_master and independent_forward.is_supported()
+        if not independent and not supports_master:
             QMessageBox.information(self, t("remote.fwd_title", host=host.alias),
                                     t("remote.fwd_unsupported"))
             return
-        if not self._ensure_master_interactive(host):
+        if not independent and not self._ensure_master_interactive(host):
             return
         active = set(self._active_forwards.get(host.alias, ()))
         # 三个回调都走 _run_blocking：`ssh -O forward` 正常几十毫秒，但主连接
@@ -3698,6 +3755,17 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return lambda spec: self._run_blocking(
                 lambda: fn(spec), t("remote.fwd_applying"))
 
+        if independent:
+            apply = independent_forward.tunnels.apply
+            statuses = independent_forward.tunnels.statuses
+            force = None
+            active = {_ForwardsDialog.rule_key(spec) for spec in self._active_forward_specs(host)}
+        else:
+            apply = ssh_control.forward_apply
+            statuses = ssh_control.forward_statuses
+            force = _bg(lambda spec: ssh_control.forward_force_apply(
+                host, spec, mfa=self._is_mfa_host(host.alias),
+                password=self.get_cached_password(host) or ""))
         groups, selected_group = self._load_forward_groups(host.alias)
         owner = self.window()
         dlg = _ForwardsDialog(
@@ -3705,18 +3773,15 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             groups=groups, selected_group=selected_group,
             save_cb=lambda rules, groups, selected: self._save_forwards(
                 host.alias, rules, groups, selected),
-            apply_cb=_bg(lambda spec: ssh_control.forward_apply(host, spec, cancel=False)),
-            cancel_cb=_bg(lambda spec: ssh_control.forward_apply(host, spec, cancel=True)),
-            force_cb=_bg(lambda spec: ssh_control.forward_force_apply(
-                host, spec, mfa=self._is_mfa_host(host.alias),
-                password=self.get_cached_password(host) or "")),
+            apply_cb=_bg(lambda spec: apply(host, spec, cancel=False)),
+            cancel_cb=_bg(lambda spec: apply(host, spec, cancel=True)),
+            force_cb=force, independent=independent,
             active=active,
             active_changed=lambda added, removed: self._update_active_forwards(host, added, removed),
-            status_cb=lambda specs: ssh_control.forward_statuses(host, specs),
+            status_cb=lambda specs: statuses(host, specs),
             status_runner=lambda fn: self._run_blocking(fn, t('remote.fwd_checking')),
-            probe_cb=lambda spec, target: self._run_blocking(
-                lambda: forward_diagnostics.check_forward(host, spec, target),
-                t('remote.fwd_probe_checking')),
+            probe_cb=lambda spec, target: self._probe_forward(host, spec, target, statuses, independent),
+            discover_cb=lambda: self._discover_forward_ports(host, independent),
         )
         _FORWARD_DIALOGS[host.alias] = dlg
         if (not owner.isActiveWindow() and owner.isVisible() and not owner.isMinimized()
@@ -3739,9 +3804,43 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         overlay.raise_()
         dlg._close_btn.setFocus()
 
+    def _forward_inspector(self, host, independent):
+        if not independent:
+            return partial(forward_diagnostics.master_inspect, host)
+        for panel in (self, *tuple(_FORWARD_PANELS)):
+            if sip.isdeleted(panel):
+                continue
+            session = panel._session
+            if (isinstance(session, SSHSession) and session.is_connected()
+                    and session.host_config.credential_key == host.credential_key):
+                return session.inspect
+
+        def disconnected(_command, _timeout):
+            raise RuntimeError(t('remote.fwd_discover_connect'))
+
+        return disconnected
+
+    def _discover_forward_ports(self, host, independent):
+        inspect = self._forward_inspector(host, independent)
+        return self._run_blocking(lambda: forward_diagnostics.discover_listeners(inspect),
+                                  t('remote.fwd_discover'))
+
+    def _probe_forward(self, host, spec, target, statuses, independent):
+        inspect = self._forward_inspector(host, independent)
+        return self._run_blocking(lambda: forward_diagnostics.check_forward(
+            host, spec, target, statuses=statuses,
+            remote_tcp=partial(forward_diagnostics._remote_tcp, inspect=inspect)),
+            t('remote.fwd_probe_checking'))
+
     def _auto_apply_forwards(self, host: HostConfig):
         """连上之后自动挂勾了「自动」的转发；失败只提示，不影响连接。"""
-        if not ssh_control.is_supported():
+        supports_master = ssh_control.is_supported()
+        if not supports_master and independent_forward.is_supported():
+            pending = [spec for spec in self._load_forwards(host.alias) if spec.get('auto')]
+            if pending:
+                self._start_independent_auto(host, pending)
+            return
+        if not supports_master:
             return
         if not ssh_control.master_socket_exists(host):
             # 主连接不在 → 之前登记的转发（上次会话留下的）必然已失效，
@@ -3774,24 +3873,46 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             except Exception as e:      # noqa: BLE001
                 self.error_occurred.emit(t("remote.fwd_master_failed", error=str(e)))
                 return
-        def _apply_all():
-            """工作线程里逐条挂；返回 (成功 key 列表, [(规则, 错误)])。"""
-            ok, failed = [], []
-            states = ssh_control.forward_statuses(host, pending)
-            for spec, state in zip(pending, states):
-                try:
-                    if state == 'invalid':
-                        raise ValueError(ssh_control.forward_rule_error(spec))
-                    if state != 'running':
-                        ssh_control.forward_apply(host, spec, cancel=False)
-                    ok.append(_ForwardsDialog.rule_key(spec))
-                    logger.info("[RemoteExplorerPanel] port forward up: %s",
-                                ssh_control.forward_label(spec))
-                except Exception as e:      # noqa: BLE001 — 端口被占等，提示即可
-                    failed.append((spec, str(e)))
-            return ok, failed
+        ok, failed = self._run_blocking(lambda: self._apply_saved_forwards(
+            host, pending, ssh_control.forward_statuses, ssh_control.forward_apply), t('remote.fwd_applying'))
+        self._report_applied_forwards(host, ok, failed)
 
-        ok, failed = self._run_blocking(_apply_all, t("remote.fwd_applying"))
+    def _start_independent_auto(self, host, pending):
+        identity = host.credential_key
+        with _INDEPENDENT_AUTO_LOCK:
+            if identity in _INDEPENDENT_AUTO_PENDING:
+                return
+            _INDEPENDENT_AUTO_PENDING.add(identity)
+
+        def start():
+            try:
+                ok, failed = self._apply_saved_forwards(host, pending, independent_forward.tunnels.statuses,
+                                                        independent_forward.tunnels.apply)
+                if not sip.isdeleted(self):
+                    self._auto_forwards_finished.emit(host, ok, failed)
+            finally:
+                with _INDEPENDENT_AUTO_LOCK:
+                    _INDEPENDENT_AUTO_PENDING.discard(identity)
+
+        threading.Thread(target=start, name='ssh-auto-forwards', daemon=True).start()
+
+    @staticmethod
+    def _apply_saved_forwards(host, pending, statuses, apply):
+        ok, failed = [], []
+        states = statuses(host, pending)
+        for spec, state in zip(pending, states):
+            try:
+                if state == 'invalid':
+                    raise ValueError(ssh_control.forward_rule_error(spec))
+                if state != 'running':
+                    apply(host, spec, cancel=False)
+                ok.append(_ForwardsDialog.rule_key(spec))
+                logger.info('[RemoteExplorerPanel] port forward up: %s', ssh_control.forward_label(spec))
+            except Exception as error:  # noqa: BLE001 — report each failed rule and continue
+                failed.append((spec, str(error)))
+        return ok, failed
+
+    def _report_applied_forwards(self, host, ok, failed):
         self._update_active_forwards(host, ok)
         for spec, err in failed:
             self.error_occurred.emit(t(
@@ -4425,7 +4546,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if self._session is not None:
             menu.addSeparator()
             alias = self._session.host_config.alias
-            if ssh_control.is_supported():
+            if ssh_control.is_supported() or independent_forward.is_supported():
                 fwd_act = menu.addAction(t("remote.fwd_menu"))
                 forward_host = self._session.host_config
             set_act = menu.addAction(t("remote.set_default_dir"))

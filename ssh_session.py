@@ -1969,6 +1969,39 @@ class SSHSession(QObject):
 
     # --- SFTP operations (run on background thread) ---
 
+    def inspect(self, command: str, timeout: float) -> str:
+        """Run a bounded inspection on the already authenticated transport."""
+        client = self._client
+        transport = client.get_transport() if client is not None else None
+        if transport is None or not transport.is_active():
+            raise RuntimeError(t('remote.fwd_discover_connect'))
+        channel = transport.open_session(timeout=min(3, timeout))
+        deadline = time.monotonic() + timeout
+        # A server can leave an exec request unanswered even with a socket timeout.
+        guard = threading.Timer(timeout, channel.close)
+        guard.daemon = True
+        guard.start()
+        output = bytearray()
+        try:
+            channel.exec_command(command)
+            while time.monotonic() < deadline:
+                if channel.recv_stderr_ready():
+                    channel.recv_stderr(8192)
+                if channel.recv_ready():
+                    output.extend(channel.recv(8192))
+                    if len(output) > 256 * 1024:
+                        raise RuntimeError(t('remote.fwd_discover_large'))
+                elif channel.exit_status_ready():
+                    if channel.recv_exit_status() == 0:
+                        return output.decode('utf-8', 'replace')
+                    break
+                else:
+                    time.sleep(0.025)
+        finally:
+            guard.cancel()
+            channel.close()
+        raise RuntimeError(t('remote.fwd_discover_unavailable'))
+
     def search_names(self, root, tokens, show_hidden, max_results, max_dirs,
                      max_depth, on_batch, should_stop, seconds=15.0):
         """Stream a server-side scan on its own exec channel (no shared SFTP/lock).

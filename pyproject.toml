@@ -75,6 +75,7 @@ py-modules = [
     "remote_conflict_dialog",
     "flow_layout",
     "forward_diagnostics",
+    "independent_forward",
     "git_manager",
     "git_widget",
     "git_repository_picker",

@@ -44,6 +44,18 @@ def checked(d, *rows):
         d._list.item(row).setCheckState(Qt.CheckState.Checked)
 
 
+def test_discovery_only_prefills_a_rule(dialogs):
+    d = dialogs(rules=[])
+    with patch('remote_explorer_widget.QInputDialog.getItem', return_value=('[::]:7070', True)):
+        d._discover_ports(lambda: [('::', 7070)])
+    assert d.rules() == []
+    assert d._add_form.spec() == {**rule(7070), 'dest_host': '::1'}
+    d._apply_cb.assert_not_called()
+    d._on_add()
+    assert d.rule_key(d.rules()[0]) == '-L|127.0.0.1:7070:[::1]:7070'
+    d._apply_cb.assert_not_called()
+
+
 def test_save_select_update_delete_named_groups(dialogs):
     save = Mock(return_value=True)
     d = dialogs(save_cb=save)

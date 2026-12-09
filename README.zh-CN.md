@@ -78,11 +78,15 @@ Automatic recording is off. Start it manually from History or File to capture on
 
 ### SSH 端口转发组合 / SSH port-forwarding groups
 
+Windows 通过系统 OpenSSH 客户端（`ssh.exe`）启动隧道。每条规则有独立的连接，关闭终端标签后会继续运行。若出现专门输入密码或动态码的 SSH 窗口，隧道运行期间请保留该窗口。各个 Stellar 窗口共享规则的运行状态，退出应用会停止这些隧道。如果 SSH 配置里已给该主机设置了转发，请使用没有预设转发的别名。macOS 和 Linux 使用已有的 ControlMaster 主连接。
+
+点击**发现远端端口**，可以查看当前 SSH 账号能看到的 TCP 监听端口。远端需要允许执行命令并提供 `ss`、`lsof` 或 `netstat`。Windows 上请先在远程文件面板连接主机。选中端口后会预填一条本地转发规则，确认地址和端口后点击**添加**，再点击**启动**。
+
 在主机的「端口转发」窗口勾选多条规则，点击「另存组合…」命名保存。之后选择组合，点击「启动勾选端口」或「停止勾选端口」即可批量操作，不影响未勾选的端口；切换组合本身不会启停端口。可拖拽规则调整顺序，组合和顺序分别按主机保存。绿色圆点表示运行状态，复选框表示组合成员。
 
 Check rules in a host’s Port Forwarding dialog and save a named group. Select it to start or stop checked ports together; selecting a group does not change running ports. Drag rules to reorder. Groups and order are saved per host.
 
-打开窗口或点击“刷新状态”时，会核对当前主连接和本机监听。成功的启停记录与该主连接绑定，应用重开后可恢复状态；无法确认的规则显示“状态待确认”。远程转发依据上述记录判断，SSH 不提供通用的远程监听列表查询。“重启”会先停止所选规则，停止失败则不继续启动；操作期间禁用重复操作，列表显示进度，失败原因可在提示中查看。恢复转发只撤销本应用在当前主连接上记录的同一条规则，不结束其他 SSH 进程，也不重建主连接。
+打开窗口或点击“刷新状态”时会核对转发状态。macOS 和 Linux 上，启停记录与当前主连接绑定，应用重开后可恢复状态；无法确认的规则显示“状态待确认”。远程转发依据上述记录判断，SSH 不提供通用的远程监听列表查询。“重启”会先停止所选规则，停止失败则不继续启动；操作期间禁用重复操作，列表显示进度，失败原因可在提示中查看。恢复转发只撤销本应用在当前主连接上记录的同一条规则，不结束其他 SSH 进程，也不重建主连接。
 
 Open the dialog or use Refresh to check the current master and local listeners. Records tied to that master restore status after reopening the app; unverifiable rules show Unknown status. Remote forwards rely on these records. Restart stops the selected rule before starting it and stops if cancellation fails. Controls are disabled during operations. Recovery never kills another SSH process or rebuilds the master.
 
@@ -90,9 +94,9 @@ Open the dialog or use Refresh to check the current master and local listeners. 
 
 While visible, the dialog checks status in the background every 15 seconds without reconnecting or changing forwards. Controls stay available, checks never overlap, and stale results are discarded. Background errors appear inline without repeated popups. Invalid rules do not block healthy ones. An explicit confirmation that a rule is already absent counts as a successful stop; other errors still abort the operation.
 
-选中规则后点击“测试连通性”，分别查看转发状态、监听连接和目标 TCP 的检测结果。本地转发从 SSH 主机检测目标，远程转发从本机检测目标；SOCKS5 需输入明确的“主机:端口”，再测试 SOCKS5 CONNECT 路径。本地/远程转发的监听与目标分别检测，TCP 可连接不代表业务或登录正常。检测复用已有主连接，不启停转发、不重新认证；远端无法执行检测时显示“无法确认”。
+选中规则后点击“测试连通性”，分别查看转发状态、监听连接和目标 TCP 的检测结果。本地转发从 SSH 主机检测目标，远程转发从本机检测目标；SOCKS5 需输入明确的“主机:端口”，再测试 SOCKS5 CONNECT 路径。本地/远程转发的监听与目标分别检测，TCP 可连接不代表业务或登录正常。远端检测复用已有 SSH 连接，不启停转发或重新认证；远端无法执行检测时显示“无法确认”。
 
-Select a rule and use Test Connection to check its state, listener, and destination TCP separately. Local forwards check the destination from the SSH host; remote forwards check it locally. SOCKS5 requires an explicit host:port and tests the CONNECT path. TCP reachability does not establish application health. The existing master is reused without starting/stopping forwards or authenticating again; unavailable remote probes are reported as unverified.
+Select a rule and use Test Connection to check its state, listener, and destination TCP separately. Local forwards check the destination from the SSH host; remote forwards check it locally. SOCKS5 requires an explicit host:port and tests the CONNECT path. TCP reachability does not establish application health. Remote probes use an existing SSH connection without starting or stopping forwards or authenticating again; unavailable remote probes are reported as unverified.
 
 ## Download / 下载安装
 
