@@ -451,8 +451,6 @@ class ToolbarMixin:
         self.manage_preset_btn.clicked.connect(self._manage_presets)
         toolbar.addWidget(self.manage_preset_btn)
 
-        toolbar.addSeparator()
-
         # 命令搜索框（Cmd+K 聚焦）。只创建不入列：它注册在「预设与控制」组的
         # 分组按钮里（默认排在 Stop 之后），位置可在工具栏布局管理器里调整
         self.command_palette = CommandPalette(t("palette.placeholder"))
@@ -483,14 +481,12 @@ class ToolbarMixin:
         toolbar.addWidget(self.stop_btn)
 
         # 记录核心控件顺序（pin 时移到 flow layout 用）
-        # None 表示分隔符位置
         self._core_toolbar_widgets = [
             self._title_color_container,
             self.preset_label,
             self._preset_combo_container,
             self.preset_switch_btn,
             self.manage_preset_btn,
-            None,  # separator
             self.start_btn,
             self.stop_btn,
         ]
@@ -1348,11 +1344,8 @@ class ToolbarMixin:
 
             # 3. 恢复核心控件到 main_toolbar
             for w in self._core_toolbar_widgets:
-                if w is None:
-                    self.main_toolbar.addSeparator()
-                else:
-                    self.main_toolbar.addWidget(w)
-                    w.show()
+                self.main_toolbar.addWidget(w)
+                w.show()
 
             # 4. 按分组顺序将所有组按钮添加回 main_toolbar
             for group_name in effective_group_order:
@@ -1444,14 +1437,9 @@ class ToolbarMixin:
 
         # 1. 先添加核心控件（title, color, preset, start/stop 等）
         for w in self._core_toolbar_widgets:
-            if w is None:
-                # 分隔符
-                sep = self._create_flow_separator()
-                self._flow_layout.addWidget(sep)
-            else:
-                w.setParent(self._pinned_flow_widget)
-                self._flow_layout.addWidget(w)
-                w.show()
+            w.setParent(self._pinned_flow_widget)
+            self._flow_layout.addWidget(w)
+            w.show()
 
         # 2. 按分组顺序添加所有组的按钮
         for group_name in effective_group_order:
@@ -1460,7 +1448,7 @@ class ToolbarMixin:
             buttons_dict = self._group_button_dicts[group_name]
             if group_name == "预设与控制":
                 # 核心按钮已在步骤1添加，只处理被跨组移入的额外按钮
-                core_names = {w.objectName() if hasattr(w, 'objectName') else '' for w in self._core_toolbar_widgets if w is not None}
+                core_names = {w.objectName() for w in self._core_toolbar_widgets}
                 extra_dict = {k: v for k, v in buttons_dict.items() if k not in core_names and v not in self._core_toolbar_widgets}
                 if not extra_dict:
                     continue
