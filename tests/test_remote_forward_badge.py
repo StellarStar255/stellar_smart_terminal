@@ -103,6 +103,11 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
         for _ in range(32):
             QTest.keyClick(app.focusWidget(), Qt.Key.Key_Tab)
             assert dialog.isAncestorOf(app.focusWidget())
+        app.processEvents()
+        assert app.activeWindow() is owner
+        # Observe the dismissal itself after the window manager has processed
+        # show/activation events from opening and reselecting the editor.
+        sibling_activations.clear()
         if dismiss == 'done':
             button.setFocus()
             QTest.mouseClick(button, Qt.MouseButton.LeftButton)
