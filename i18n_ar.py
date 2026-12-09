@@ -879,6 +879,7 @@ TRANSLATIONS = {
     "remote.fwd_discover_large": "تجاوزت قائمة المنافذ البعيدة الحد المسموح.",
     "remote.fwd_discover_empty": "لم يُرجع المضيف منافذ TCP قابلة للاستخدام.",
     "remote.fwd_discover_pick": "اختر المنفذ البعيد لإدراجه في قاعدة جديدة.",
+    "remote.fwd_host_change": "أوقف أنفاق هذا المضيف وأغلق إعادة توجيه المنافذ قبل تعديل المضيف أو إزالته.",
     "remote.fwd_type_local": "محلي ‎-L",
     "remote.fwd_type_remote": "بعيد ‎-R",
     "remote.fwd_type_socks": "SOCKS -D",

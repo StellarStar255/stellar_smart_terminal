@@ -922,6 +922,7 @@ TRANSLATIONS = {
     "remote.fwd_discover_large": "La lista de puertos remotos superó el límite de tamaño.",
     "remote.fwd_discover_empty": "El host no devolvió puertos TCP en escucha utilizables.",
     "remote.fwd_discover_pick": "Selecciona el puerto remoto para la nueva regla.",
+    "remote.fwd_host_change": "Detén los túneles de este host y cierra el reenvío de puertos antes de editarlo o eliminarlo.",
     "remote.fwd_type_local": "Local -L",
     "remote.fwd_type_remote": "Remoto -R",
     "remote.fwd_type_socks": "SOCKS -D",

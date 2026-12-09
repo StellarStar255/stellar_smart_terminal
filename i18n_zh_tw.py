@@ -879,6 +879,7 @@ TRANSLATIONS = {
     "remote.fwd_discover_large": "遠端連接埠清單超過大小上限。",
     "remote.fwd_discover_empty": "主機未傳回可用的 TCP 監聽連接埠。",
     "remote.fwd_discover_pick": "選擇要填入新規則的遠端連接埠。",
+    "remote.fwd_host_change": "請先停止這台主機的通道並關閉連接埠轉發面板，再修改或刪除主機。",
     "remote.fwd_type_local": "本地 -L",
     "remote.fwd_type_remote": "遠端 -R",
     "remote.fwd_type_socks": "SOCKS -D",

@@ -879,6 +879,7 @@ TRANSLATIONS = {
     "remote.fwd_discover_large": "L’elenco delle porte remote supera il limite di dimensione.",
     "remote.fwd_discover_empty": "L’host non ha restituito porte TCP in ascolto utilizzabili.",
     "remote.fwd_discover_pick": "Scegli la porta remota da inserire nella nuova regola.",
+    "remote.fwd_host_change": "Arresta i tunnel di questo host e chiudi l’inoltro porte prima di modificare o rimuovere l’host.",
     "remote.fwd_type_local": "Locale -L",
     "remote.fwd_type_remote": "Remoto -R",
     "remote.fwd_type_socks": "SOCKS -D",

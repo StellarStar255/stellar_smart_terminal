@@ -920,6 +920,7 @@ class _ForwardsDialog(QDialog):
         self._cancel_cb = cancel_cb
         self._force_cb = force_cb          # (spec) -> None：端口被 ssh 占着时强制释放再挂
         self._probe_cb = probe_cb
+        self._independent = independent
         rules = rules or []
         legacy_keys = {}
         for rule in rules:
@@ -1094,7 +1095,7 @@ class _ForwardsDialog(QDialog):
         self._restart_btn = QPushButton(t("remote.fwd_restart"))
         self._restart_btn.clicked.connect(self._restart_selected)
         row.addWidget(self._restart_btn)
-        del_btn = QPushButton(t("remote.fwd_delete"))
+        del_btn = self._delete_btn = QPushButton(t("remote.fwd_delete"))
         del_btn.clicked.connect(self._on_delete)
         row.addWidget(del_btn)
         close_btn = QPushButton(t("remote.fwd_close"))
@@ -1331,12 +1332,14 @@ class _ForwardsDialog(QDialog):
     def _sync_action_buttons(self):
         item = self._list.currentItem()
         key = self.rule_key(item.data(_ROLE_ENTRY)) if item else None
-        enabled = (item is not None and not self._operation_running and not self._batch_running
-                   and self._states.get(key) not in ('invalid', 'starting', 'stopping'))
+        can_change = (item is not None and not self._operation_running and not self._batch_running
+                      and self._states.get(key) not in ('starting', 'stopping'))
+        enabled = can_change and self._states.get(key) != 'invalid'
         self._start_btn.setEnabled(enabled and key not in self._active)
         self._stop_btn.setEnabled(enabled and (key in self._active or key in self._uncertain))
         self._restart_btn.setEnabled(enabled)
         self._probe_btn.setEnabled(enabled and self._probe_cb is not None)
+        self._delete_btn.setEnabled(can_change)
 
     def _sync_auto_check(self, item=None, _prev=None):
         item = item or self._list.currentItem()
@@ -1367,10 +1370,22 @@ class _ForwardsDialog(QDialog):
         self._add_form.dest_port.clear()
 
     def _discover_ports(self, discover):
+        if self._operation_running or self._batch_running:
+            return
+        self._operation_running = True
+        self.setEnabled(False)
         try:
             listeners = discover()
         except Exception as exc:  # noqa: BLE001 — display the remote inspection error
-            QMessageBox.warning(self, t('remote.fwd_discover'), str(exc))
+            if not sip.isdeleted(self):
+                QMessageBox.warning(self, t('remote.fwd_discover'), str(exc))
+            return
+        finally:
+            if not sip.isdeleted(self):
+                self._operation_running = False
+                self.setEnabled(True)
+                self._sync_action_buttons()
+        if sip.isdeleted(self):
             return
         if not listeners:
             QMessageBox.information(self, t('remote.fwd_discover'), t('remote.fwd_discover_empty'))
@@ -1444,8 +1459,9 @@ class _ForwardsDialog(QDialog):
         previous = item.data(_ROLE_ENTRY)
         old_key, new_key = self.rule_key(previous), self.rule_key(spec)
         if new_key != old_key:
-            if (old_key in self._active or (old_key in self._uncertain
-                                           and not self._has_active_alternative(previous))):
+            self._refresh_independent_rule_states()
+            if (self._states.get(old_key) in ('starting', 'stopping') or old_key in self._active
+                    or (old_key in self._uncertain and not self._has_active_alternative(previous))):
                 QMessageBox.information(parent, t("remote.fwd_edit"), t("remote.fwd_edit_stop_first"))
                 return False
             for name, members in self._groups.items():
@@ -1460,6 +1476,13 @@ class _ForwardsDialog(QDialog):
         self._sync_auto_check()
         return True
 
+    def _refresh_independent_rule_states(self):
+        # An automatic start can change a rule after the last timer refresh.
+        # The independent backend's snapshot reads the application registry only.
+        if self._independent and self._status_cb is not None:
+            self._status_revision += 1
+            self._apply_statuses(self._status_cb(self.rules()))
+
     def _on_delete(self):
         if self._batch_running or self._operation_running:
             return
@@ -1467,12 +1490,15 @@ class _ForwardsDialog(QDialog):
         if item is None:
             return
         spec = item.data(_ROLE_ENTRY)
-        if self.rule_key(spec) in self._active or self.rule_key(spec) in self._uncertain:
+        key = self.rule_key(spec)
+        self._refresh_independent_rule_states()
+        if self._states.get(key) in ('starting', 'stopping'):
+            return
+        if key in self._active or key in self._uncertain:
             # 删之前先撤掉，别留个孤儿监听；撤不掉就把规则留着（否则那个
             # 还挂在主连接上的监听就再也没人管了）
             if not self._apply_selected(True):
                 return
-        key = self.rule_key(spec)
         self._status_revision += 1
         self._list.takeItem(self._list.row(item))
         for name in self._groups:
@@ -3225,6 +3251,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         new_alias = (new_alias or "").strip()
         if not new_alias or new_alias == host.alias:
             return
+        if not self._can_change_forward_host(host):
+            return
         before = copy.copy(host)
         if self._is_memory_host(host):
             host.alias = new_alias          # 仅内存中的主机（未落 config）→ 直接改
@@ -3264,6 +3292,18 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         """该主机是否只存在于本会话内存（写盘失败退回的 _extra_hosts）而非 ~/.ssh/config。"""
         return any(h is host for h in self._extra_hosts)
 
+    def _can_change_forward_host(self, host):
+        if not independent_forward.is_supported():
+            return True
+        with _INDEPENDENT_AUTO_LOCK:
+            auto_pending = host.credential_key in _INDEPENDENT_AUTO_PENDING
+        dialog = _FORWARD_DIALOGS.get(host.alias)
+        if (auto_pending or independent_forward.tunnels.rules(host)
+                or (dialog is not None and not sip.isdeleted(dialog))):
+            QMessageBox.information(self, t('remote.fwd_menu'), t('remote.fwd_host_change'))
+            return False
+        return True
+
     def _edit_host(self, host: HostConfig):
         """编辑主机：可改 [user@]host[:port] 与别名。config 里的主机就地改写
         （保留 IdentityFile / ProxyJump 等其它设置），内存主机直接改字段。"""
@@ -3301,6 +3341,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return
         user = user.strip()
         new_alias = dlg.alias() or host.alias
+        if not self._can_change_forward_host(host):
+            return
 
         before = copy.copy(host)
         if self._is_memory_host(host):
@@ -3336,6 +3378,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QMessageBox.StandardButton.No,
         )
         if resp != QMessageBox.StandardButton.Yes:
+            return
+        if not self._can_change_forward_host(host):
             return
 
         if self._is_memory_host(host):
@@ -3748,6 +3792,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return
         if not independent and not self._ensure_master_interactive(host):
             return
+        rules = self._load_forwards(host.alias)
         active = set(self._active_forwards.get(host.alias, ()))
         # 三个回调都走 _run_blocking：`ssh -O forward` 正常几十毫秒，但主连接
         # 卡住时要等到 15s 超时，不能把 GUI 线程一起冻住
@@ -3759,7 +3804,10 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             apply = independent_forward.tunnels.apply
             statuses = independent_forward.tunnels.statuses
             force = None
-            active = {_ForwardsDialog.rule_key(spec) for spec in self._active_forward_specs(host)}
+            live = independent_forward.tunnels.rules(host)
+            saved_keys = {_ForwardsDialog.rule_key(spec) for spec in rules}
+            rules.extend(spec for spec, _state in live if _ForwardsDialog.rule_key(spec) not in saved_keys)
+            active = {_ForwardsDialog.rule_key(spec) for spec, state in live if state == 'running'}
         else:
             apply = ssh_control.forward_apply
             statuses = ssh_control.forward_statuses
@@ -3769,7 +3817,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         groups, selected_group = self._load_forward_groups(host.alias)
         owner = self.window()
         dlg = _ForwardsDialog(
-            owner, alias=host.alias, rules=self._load_forwards(host.alias),
+            owner, alias=host.alias, rules=rules,
             groups=groups, selected_group=selected_group,
             save_cb=lambda rules, groups, selected: self._save_forwards(
                 host.alias, rules, groups, selected),

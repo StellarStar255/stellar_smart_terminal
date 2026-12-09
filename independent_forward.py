@@ -2,6 +2,7 @@
 
 import atexit
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 import shutil
@@ -69,7 +70,7 @@ class TunnelManager:
     def __init__(self):
         self._tunnels = {}
         self._lock = threading.Lock()
-        self._operations = [threading.Lock() for _ in range(16)]
+        self._operations = {}
         self._closing = threading.Event()
 
     def rules(self, host):
@@ -84,11 +85,31 @@ class TunnelManager:
         return ['invalid' if ssh_control.forward_rule_error(spec)
                 else states.get(tuple(ssh_control.forward_args(spec)), 'stopped') for spec in specs]
 
+    @contextmanager
+    def _operation(self, key):
+        # Serialize changes to the same rule without holding unrelated rules
+        # behind an SSH login prompt. Retain the lock while any caller waits.
+        with self._lock:
+            lock, users = self._operations.get(key, (None, 0))
+            if lock is None:
+                lock = threading.Lock()
+            self._operations[key] = (lock, users + 1)
+        try:
+            with lock:
+                yield
+        finally:
+            with self._lock:
+                _, users = self._operations[key]
+                if users == 1:
+                    self._operations.pop(key)
+                else:
+                    self._operations[key] = (lock, users - 1)
+
     def apply(self, host, spec, *, cancel=False, executable=None, interactive=True):
         rule = tuple(ssh_control.forward_args(spec))
         identity = host.credential_key
         key = (identity, rule)
-        with self._operations[hash(identity) % len(self._operations)]:
+        with self._operation(key):
             with self._lock:
                 if self._closing.is_set():
                     return
@@ -169,7 +190,7 @@ class TunnelManager:
 
     def _watch(self, key, tunnel, process):
         process.wait()
-        with self._operations[hash(key[0]) % len(self._operations)]:
+        with self._operation(key):
             if tunnel.process is process:
                 tunnel.finish()
                 self._discard(key, tunnel)
@@ -179,7 +200,7 @@ class TunnelManager:
         with self._lock:
             tunnels = list(self._tunnels.items())
         for key, tunnel in tunnels:
-            with self._operations[hash(key[0]) % len(self._operations)]:
+            with self._operation(key):
                 tunnel.finish()
                 self._discard(key, tunnel)
 

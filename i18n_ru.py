@@ -879,6 +879,7 @@ TRANSLATIONS = {
     "remote.fwd_discover_large": "Список удалённых портов превышает допустимый размер.",
     "remote.fwd_discover_empty": "Узел не вернул доступных прослушиваемых портов TCP.",
     "remote.fwd_discover_pick": "Выберите удалённый порт для нового правила.",
+    "remote.fwd_host_change": "Остановите туннели этого узла и закройте перенаправление портов перед изменением или удалением узла.",
     "remote.fwd_type_local": "Локальный -L",
     "remote.fwd_type_remote": "Удалённый -R",
     "remote.fwd_type_socks": "SOCKS -D",

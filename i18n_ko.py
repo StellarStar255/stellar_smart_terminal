@@ -879,6 +879,7 @@ TRANSLATIONS = {
     "remote.fwd_discover_large": "원격 포트 목록이 크기 제한을 초과했습니다.",
     "remote.fwd_discover_empty": "사용 가능한 TCP 수신 포트가 없습니다.",
     "remote.fwd_discover_pick": "새 규칙에 입력할 원격 포트를 선택하세요.",
+    "remote.fwd_host_change": "호스트를 편집하거나 삭제하기 전에 이 호스트의 터널을 중지하고 포트 전달 창을 닫으세요.",
     "remote.fwd_type_local": "로컬 -L",
     "remote.fwd_type_remote": "원격 -R",
     "remote.fwd_type_socks": "SOCKS -D",

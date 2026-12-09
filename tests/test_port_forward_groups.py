@@ -56,6 +56,38 @@ def test_discovery_only_prefills_a_rule(dialogs):
     d._apply_cb.assert_not_called()
 
 
+def test_discovery_keeps_editor_open_until_remote_command_finishes(dialogs):
+    d = dialogs(rules=[])
+    d.show()
+
+    def discover():
+        d.reject()
+        assert d.isVisible()
+        return [('127.0.0.1', 7070)]
+
+    with patch('remote_explorer_widget.QInputDialog.getItem', return_value=('', False)) as choose, \
+         patch('remote_explorer_widget.QMessageBox.warning') as warn:
+        d._discover_ports(discover)
+    warn.assert_not_called()
+    choose.assert_called_once()
+    d.reject()
+    assert not d.isVisible()
+
+
+def test_cannot_edit_or_delete_a_rule_while_automatic_authentication_is_pending(dialogs):
+    spec = rule(7070)
+    status = Mock(return_value=['stopped'])
+    d = dialogs(rules=[spec], independent=True, status_cb=status)
+    item = d._list.currentItem()
+    # The backend started connecting after the last panel refresh.
+    status.return_value = ['starting']
+    d._on_delete()
+    with patch('remote_explorer_widget.QMessageBox.information'):
+        assert not d._replace_rule(item, {**spec, 'dest_port': '8080'}, d)
+    assert d.rules() == [spec]
+    d._cancel_cb.assert_not_called()
+
+
 def test_save_select_update_delete_named_groups(dialogs):
     save = Mock(return_value=True)
     d = dialogs(save_cb=save)

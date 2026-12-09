@@ -922,6 +922,7 @@ TRANSLATIONS = {
     "remote.fwd_discover_large": "リモートポートの一覧が上限を超えました。",
     "remote.fwd_discover_empty": "利用できる TCP 待ち受けポートが見つかりませんでした。",
     "remote.fwd_discover_pick": "新しいルールに入力するリモートポートを選択してください。",
+    "remote.fwd_host_change": "ホストを編集または削除する前に、このホストのトンネルを停止してポート転送を閉じてください。",
     "remote.fwd_type_local": "ローカル -L",
     "remote.fwd_type_remote": "リモート -R",
     "remote.fwd_type_socks": "SOCKS -D",

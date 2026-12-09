@@ -229,6 +229,44 @@ class RemoteForwardBadgeTest(unittest.TestCase):
                 panel._refresh_independent_badges()
                 self.assertNotIn('🔀', self._texts(panel)['alpha'].text())
 
+    def test_reopened_editor_can_stop_a_live_rule_that_was_never_saved(self):
+        panel = self._panel()
+        host = self.hosts[0]
+        panel._load_forwards = lambda _alias: []
+        panel._run_blocking = lambda fn, _label: fn()
+        panel._save_forwards = mock.Mock()
+        backend = self.rew.independent_forward
+        live = [(dict(_RULE), 'running')]
+
+        def stop(selected_host, spec, cancel=False):
+            self.assertEqual((selected_host, spec, cancel), (host, _RULE, True))
+            live.clear()
+
+        with mock.patch.object(backend, 'is_supported', return_value=True), \
+             mock.patch.object(ssh_control, 'is_supported', return_value=False), \
+             mock.patch.object(backend.tunnels, 'rules', side_effect=lambda _host: live.copy()), \
+             mock.patch.object(backend.tunnels, 'apply', side_effect=stop):
+            panel._show_forwards_dialog(host)
+            dialog = self.rew._FORWARD_DIALOGS[host.alias]
+            try:
+                self.assertEqual(dialog.rules(), [_RULE])
+                self.assertTrue(dialog._apply_selected(True))
+                self.assertFalse(live)
+            finally:
+                dialog.reject()
+
+    def test_host_rename_does_not_orphan_an_independent_tunnel(self):
+        panel = self._panel()
+        host = self.hosts[0]
+        backend = self.rew.independent_forward
+        with mock.patch.object(backend, 'is_supported', return_value=True), \
+             mock.patch.object(backend.tunnels, 'rules', return_value=[(_RULE, 'running')]), \
+             mock.patch.object(self.rew, 'rename_ssh_config_host') as rename, \
+             mock.patch.object(self.rew.QMessageBox, 'information') as advise:
+            panel._apply_host_rename(host, 'sample-alias')
+            rename.assert_not_called()
+            advise.assert_called_once()
+
     def test_forward_count_stays_at_visible_edge_during_resize_and_scroll(self):
         panel = self._panel()
         panel._hosts = [HostConfig(alias="catalog", hostname="shelf-" * 35 + "archive.invalid",

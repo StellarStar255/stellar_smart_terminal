@@ -35,7 +35,7 @@ def parse_target(value: str) -> tuple:
     if not separator or not host:
         raise ValueError(t('remote.fwd_probe_target_format'))
     ssh_control.forward_args(dict(type='L', bind_port=1, dest_host=host, dest_port=port))
-    return host.strip(), int(port)
+    return host.strip().removeprefix('[').removesuffix(']'), int(port)
 
 
 def _connect_host(host):
@@ -186,11 +186,18 @@ def _socks(host, port, target_host, target_port, timeout):
             if receive(2) != b'\x05\x00':
                 raise OSError(t('remote.fwd_probe_bad_socks'))
             greeting_ok = True
-            address = target_host.encode('ascii')
-            if len(address) > 255:
-                raise ValueError(t('remote.fwd_probe_target_format'))
-            stream.sendall(b'\x05\x01\x00\x03' + bytes([len(address)])
-                           + address + struct.pack('!H', target_port))
+            try:
+                ip = ipaddress.ip_address(target_host)
+            except ValueError:
+                ip = None
+            if ip is not None and not getattr(ip, 'scope_id', None):
+                endpoint = (b'\x01' if ip.version == 4 else b'\x04') + ip.packed
+            else:
+                address = target_host.encode('ascii')
+                if len(address) > 255:
+                    raise ValueError(t('remote.fwd_probe_target_format'))
+                endpoint = b'\x03' + bytes([len(address)]) + address
+            stream.sendall(b'\x05\x01\x00' + endpoint + struct.pack('!H', target_port))
             header = receive(4)
             if header[0] != 5 or header[2] != 0:
                 raise OSError(t('remote.fwd_probe_bad_socks'))

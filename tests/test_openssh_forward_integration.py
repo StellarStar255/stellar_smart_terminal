@@ -4,6 +4,7 @@ STELLAR_SSH_INTEGRATION=1 python -m pytest tests/test_openssh_forward_integratio
 No user SSH configuration, authorized_keys, or existing masters are modified.
 """
 import getpass
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -221,6 +222,67 @@ def test_real_discovery_uses_existing_master(local_ssh):
     listeners = forward_diagnostics.discover_listeners(
         lambda command, timeout: forward_diagnostics.master_inspect(harness.cfg, command, timeout))
     assert ('127.0.0.1', harness.target_port) in listeners
+
+
+def test_real_socks_probe_accepts_bracketed_ipv6(local_ssh):
+    class IPv6EchoServer(EchoServer):
+        address_family = socket.AF_INET6
+
+    try:
+        service = IPv6EchoServer(('::1', 0), Echo)
+    except OSError as exc:
+        pytest.skip(f'IPv6 loopback unavailable: {exc}')
+    spec = local_ssh.rule('D')
+    with service:
+        thread = threading.Thread(target=service.serve_forever, daemon=True)
+        thread.start()
+        try:
+            ssh_control.forward_apply(local_ssh.cfg, spec)
+            result = forward_diagnostics.check_forward(
+                local_ssh.cfg, spec, target=f'[::1]:{service.server_address[1]}')
+            assert result.listener.status == 'ok'
+            assert result.target.status == 'ok', result.target.detail
+        finally:
+            ssh_control.forward_apply(local_ssh.cfg, spec, cancel=True)
+            service.shutdown()
+            thread.join(timeout=3)
+
+
+def test_pending_tunnel_start_does_not_block_stopping_another_rule(local_ssh, monkeypatch):
+    harness = local_ssh
+    command = independent_forward._command
+    monkeypatch.setattr(independent_forward, '_command', lambda host, executable: [
+        *command(host, executable), '-o', 'StrictHostKeyChecking=no',
+        '-o', f'UserKnownHostsFile={harness.directory / "known_hosts"}',
+        '-i', str(harness.directory / 'client_key'), '-o', 'IdentitiesOnly=yes'])
+    manager = independent_forward.TunnelManager()
+    running, pending = harness.rule(), harness.rule('D')
+    waiting = threading.Event()
+    authenticated = threading.Event()
+    start = manager._start
+
+    def slow_auth(tunnel, host, rule, executable, interactive):
+        if rule[0] == '-D':
+            waiting.set()
+            assert authenticated.wait(5)
+        start(tunnel, host, rule, executable, interactive)
+
+    monkeypatch.setattr(manager, '_start', slow_auth)
+    manager.apply(harness.cfg, running, interactive=False)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            startup = pool.submit(manager.apply, harness.cfg, pending, interactive=False)
+            try:
+                assert waiting.wait(3)
+                stop = pool.submit(manager.apply, harness.cfg, running, cancel=True)
+                stop.result(timeout=2)
+                assert manager.statuses(harness.cfg, [running, pending]) == ['stopped', 'starting']
+            finally:
+                authenticated.set()
+            startup.result(timeout=6)
+        assert manager.statuses(harness.cfg, [running, pending]) == ['stopped', 'running']
+    finally:
+        manager.close()
 
 
 @pytest.mark.parametrize('kind', ['L', 'R', 'D'])

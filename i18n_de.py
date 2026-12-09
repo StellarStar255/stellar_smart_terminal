@@ -879,6 +879,7 @@ TRANSLATIONS = {
     "remote.fwd_discover_large": "Die Liste der Remote-Ports hat das Größenlimit überschritten.",
     "remote.fwd_discover_empty": "Der Host hat keine verwendbaren lauschenden TCP-Ports zurückgegeben.",
     "remote.fwd_discover_pick": "Wählen Sie den Remote-Port für eine neue Regel aus.",
+    "remote.fwd_host_change": "Beenden Sie die Tunnel dieses Hosts und schließen Sie die Portweiterleitung, bevor Sie den Host ändern oder entfernen.",
     "remote.fwd_type_local": "Lokal -L",
     "remote.fwd_type_remote": "Remote -R",
     "remote.fwd_type_socks": "SOCKS -D",
