@@ -35,6 +35,7 @@ TRANSLATIONS = {
     "history.recording_started": "Начата запись выбранного терминала.",
     "history.recording_saved": "Запись остановлена и сохранена в истории.",
     "remote.download_restore_failed": "Не удалось восстановить {target}. Оригинал сохранён в {backup}. Ошибка: {error}",
+    "remote.paste_destination_changed": "Место назначения {name} изменилось во время вставки. Подтвердите его снова и повторите попытку.",
     "remote.download_source_changed": "Файл {name} на сервере изменился во время скачивания. Повторите попытку.",
     "remote.drag_large_confirm": "Перед перетаскиванием будут скачаны большие файлы ({names}). Продолжить?",
     "remote.download_waiting": "В очереди: {name}",

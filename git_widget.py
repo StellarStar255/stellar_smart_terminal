@@ -3,6 +3,7 @@ Git 面板 UI 组件
 提供类似 Cursor IDE 的 Git 管理界面
 """
 import math
+from collections import deque
 from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlsplit, urlunsplit
 
 from PyQt6 import sip
@@ -2814,6 +2815,8 @@ class GitPanel(QWidget):
         self._active_workers = set()  # 在跑的后台线程，关闭时统一等待，避免被销毁时 abort
         self._fetch_running = False
         self._commit_running = False
+        self._index_operations = deque()
+        self._index_operation_running = False
         self._message_generation = None
         self._checkout_running = False
         self._stash_running = False
@@ -3739,6 +3742,7 @@ class GitPanel(QWidget):
         阻塞在 C 库里的 Python 线程不可靠，会导致整个程序无法退出。
         """
         self._shutting_down = True
+        self._index_operations.clear()
         self.cancel_detail_request()
         self._finish_message_generation(self._message_generation)
         try:
@@ -3834,16 +3838,47 @@ class GitPanel(QWidget):
     # 与后台 status 撞 index.lock 时会睡满退避梯子。文件列表刷新由
     # GitManager.status_changed 驱动，这里不必再手动刷新。
     def _on_stage_file(self, path: str):
-        self._run_git_async(lambda: self._git_manager.stage_file(path), 'stage')
+        self._queue_index_operation(lambda: self._git_manager.stage_file(path), 'stage')
 
     def _on_unstage_file(self, path: str):
-        self._run_git_async(lambda: self._git_manager.unstage_file(path), 'unstage')
+        self._queue_index_operation(lambda: self._git_manager.unstage_file(path), 'unstage')
 
     def _on_stage_all(self):
-        self._run_git_async(self._git_manager.stage_all, 'stage_all')
+        self._queue_index_operation(self._git_manager.stage_all, 'stage_all')
 
     def _on_unstage_all(self):
-        self._run_git_async(self._git_manager.unstage_all, 'unstage_all')
+        self._queue_index_operation(self._git_manager.unstage_all, 'unstage_all')
+
+    def _queue_index_operation(self, fn, kind):
+        self._index_operations.append((fn, kind, self._git_manager._repo_path))
+        self._start_index_operation()
+
+    def _start_index_operation(self):
+        if self._shutting_down or self._index_operation_running or not self._index_operations:
+            return
+        fn, kind, repository = self._index_operations.popleft()
+
+        def run():
+            return self._git_manager._repo_path == repository and fn()
+
+        self._index_operation_running = True
+        worker = _GitOpWorker(run, kind, self)
+        worker.done.connect(self._on_index_operation_done)
+        self._register_worker(worker)
+        worker.start()
+
+    def _on_index_operation_done(self, ok: bool, kind: str):
+        self._index_operation_running = False
+        if self._shutting_down:
+            return
+        if kind == 'commit':
+            self._on_commit_done(ok, kind)
+        elif not ok:
+            # A queued commit depends on the requested index changes having succeeded.
+            if any(item[1] == 'commit' for item in self._index_operations):
+                self._index_operations = deque(item for item in self._index_operations if item[1] != 'commit')
+                self._on_commit_done(False, 'commit')
+        self._start_index_operation()
 
     def _on_commit(self, message: str):
         """提交处理：仅在提交成功后才清空输入框，失败时保留用户已写的信息。
@@ -3858,11 +3893,7 @@ class GitPanel(QWidget):
         self._submitted_revision = self.commit_widget.message_input.document().revision()
         self._finish_message_generation(self._message_generation)
         self.commit_widget.set_busy('commit', True)
-        worker = _GitOpWorker(
-            lambda: self._git_manager.commit(message), 'commit', self)
-        worker.done.connect(self._on_commit_done)
-        self._register_worker(worker)
-        worker.start()
+        self._queue_index_operation(lambda: self._git_manager.commit(message), 'commit')
 
     def _on_commit_done(self, ok: bool, _kind: str):
         self._commit_running = False

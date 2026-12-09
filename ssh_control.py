@@ -36,7 +36,6 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Callable, Optional
 
@@ -1029,7 +1028,7 @@ def forward_apply(cfg: HostConfig, spec: dict, cancel: bool = False) -> str:
     return out
 
 
-class _ListingChannelUnavailable(RuntimeError):
+class _ChannelUnavailable(RuntimeError):
     pass
 
 
@@ -1055,6 +1054,8 @@ class ControlMasterSession(QObject):
             max_workers=1, thread_name_prefix=f"sshctl-{host_config.alias}")
         self._listing_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sshctl-listing")
         self._lock = threading.Lock()
+        self._listing_lock = threading.Lock()
+        self._serial_listing = threading.Event()
         self._home: Optional[str] = None
         self._alive = False
         self._listdir_cache: dict[str, tuple[float, list[RemoteEntry]]] = {}
@@ -1213,22 +1214,32 @@ class ControlMasterSession(QObject):
         return (stderr or "").strip()
 
     def _run(self, remote_cmd: str, timeout: int = CMD_TIMEOUT) -> str:
-        """跑一条远端命令，返回 stdout；非零退出抛异常。"""
-        listing = getattr(self._operation, 'listing', False)
-        with nullcontext() if listing else self._lock:
-            proc = self._spawn(remote_cmd)
+        if getattr(self._operation, 'listing', False):
+            return self._run_command(remote_cmd, timeout)
+        with self._lock:
             try:
-                out, err = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate()
-                raise RuntimeError(f"远端命令超时: {remote_cmd[:60]}")
-            finally:
-                self._reap(proc)
+                return self._run_command(remote_cmd, timeout)
+            except _ChannelUnavailable:
+                # A listing can win the final slot between two transfer
+                # commands. Rejection happens before the command runs.
+                self._serial_listing.set()
+                with self._listing_lock:
+                    return self._run_command(remote_cmd, timeout)
+
+    def _run_command(self, remote_cmd, timeout):
+        proc = self._spawn(remote_cmd)
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise RuntimeError(f"远端命令超时: {remote_cmd[:60]}")
+        finally:
+            self._reap(proc)
         if proc.returncode != 0:
             detail = (err or b'').decode('utf-8', 'replace')
-            if listing and proc.returncode == 255 and 'session open refused by peer' in detail.lower():
-                raise _ListingChannelUnavailable(detail)
+            if proc.returncode == 255 and 'session open refused by peer' in detail.lower():
+                raise _ChannelUnavailable(detail)
             msg = self._explain(detail, proc.returncode)
             raise RuntimeError(msg or f"远端命令失败 (exit {proc.returncode})")
         return (out or b"").decode("utf-8", "replace")
@@ -1259,14 +1270,15 @@ class ControlMasterSession(QObject):
             return self.listdir(path, use_cache)
 
         def browse():
-            self._operation.listing = True
-            try:
-                return list_if_current()
-            except _ListingChannelUnavailable:
-                pass  # The server has no spare channel, so queue the listing below.
-            finally:
-                del self._operation.listing
-            # An OpenSSH server can limit concurrent channels on the master.
+            with self._listing_lock:
+                if not self._serial_listing.is_set():
+                    self._operation.listing = True
+                    try:
+                        return list_if_current()
+                    except _ChannelUnavailable:
+                        self._serial_listing.set()
+                    finally:
+                        del self._operation.listing
             return self.submit(list_if_current).result()
 
         return self._submit(self._listing_executor, browse)
@@ -1337,18 +1349,19 @@ class ControlMasterSession(QObject):
                 self._listdir_cache[path] = (time.time(), entries)
         return list(entries)
 
-    def stat(self, path: str) -> RemoteEntry:
+    def stat(self, path: str, *, follow_symlinks=True) -> RemoteEntry:
         # -L 必须有：软链上 ls -ld 报的是链接本身的大小（= 目标路径的字符数），
         # 拿它当分母算进度会算错。[ -d ] / [ -e ] 本来就跟随软链，口径才一致。
         # 首行形如 "dir" / "file link" / "none"：[ -L ] 不跟随软链，把链接
         # 身份附在同一行上报（与 paramiko 后端 stat 的 is_link 口径一致）。
         q = _qpath(path)
+        ls_options = '-ldnL' if follow_symlinks else '-ldn'
         out = self._run(
             f"if [ -d {q} ]; then k=dir; "
             f"elif [ -e {q} ]; then k=file; else k=none; fi; "
             f"if [ -L {q} ]; then echo \"$k link\"; else echo \"$k\"; fi; "
-            f"LC_ALL=C ls -ldnL --time-style=+%s -- {q} 2>/dev/null || "
-            f"LC_ALL=C ls -ldnL -D '%s' -- {q} 2>/dev/null || LC_ALL=C ls -ldnL -- {q} || true")
+            f"LC_ALL=C ls {ls_options} --time-style=+%s -- {q} 2>/dev/null || "
+            f"LC_ALL=C ls {ls_options} -D '%s' -- {q} 2>/dev/null || LC_ALL=C ls {ls_options} -- {q} || true")
         lines = out.split("\n")
         head = (lines[0] or "").split()
         kind = head[0] if head else ""
@@ -1362,8 +1375,15 @@ class ControlMasterSession(QObject):
             raise RuntimeError(t("remote.download_size_unknown", name=path))
         size = parsed[0].size if parsed else 0
         mtime = parsed[0].mtime if parsed else 0.0
-        return RemoteEntry(name=name, path=path, is_dir=(kind == "dir"),
+        return RemoteEntry(name=name, path=path, is_dir=(kind == 'dir' and (follow_symlinks or not is_link)),
                            is_link=is_link, size=size, mtime=mtime)
+
+    def copy_regular_file_mode(self, source, destination):
+        src = _qpath(source)
+        dst = _qpath(destination)
+        self._run(f'if [ ! -L {src} ] && [ -f {src} ] && [ ! -L {dst} ] && [ -f {dst} ]; then '
+                  f'mode=$(stat -c %a -- {src} 2>/dev/null || stat -f %Lp {src}) || exit 1; '
+                  f'chmod "$mode" {dst}; fi')
 
     def read_file(self, path: str, max_bytes: int = 5 * 1024 * 1024) -> bytes:
         if not isinstance(max_bytes, int) or max_bytes < 0:

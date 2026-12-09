@@ -402,6 +402,145 @@ def file_sessions(local_ssh, qt_app):
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+@pytest.mark.parametrize('is_directory', [False, True], ids=['file', 'directory'])
+@pytest.mark.parametrize('name', ['文' * 83 + 'ab.txt', 'a' * 251 + '.txt'], ids=['utf8', 'ascii'])
+def test_remote_paste_keep_both_at_filename_byte_limit(file_sessions, tmp_path, backend, is_directory, name, qt_app):
+    from remote_explorer_widget import RemoteExplorerPanel
+
+    source_parent = tmp_path / 'source'
+    destination = tmp_path / 'target'
+    source_parent.mkdir()
+    destination.mkdir()
+    assert len(name.encode('utf-8')) == 255
+    source = source_parent / name
+    original = destination / name
+    if is_directory:
+        source.mkdir()
+        original.mkdir()
+        (source / 'new.txt').write_text('new')
+        (original / 'old.txt').write_text('original')
+    else:
+        source.write_text('new')
+        original.write_text('original')
+
+    panel = RemoteExplorerPanel(theme={})
+    panel._session = file_sessions[backend]
+    panel._current_path = str(destination)
+    panel._resolve_paste_conflict = lambda *_args: ('keep', False)
+    try:
+        panel._clipboard_paste_into(str(destination), items=[('local', str(source))])
+        copies = [path for path in destination.iterdir() if path != original]
+        assert len(copies) == 1
+        assert copies[0].name.endswith(' (1).txt')
+        if is_directory:
+            assert (original / 'old.txt').read_text() == 'original'
+            assert (copies[0] / 'new.txt').read_text() == 'new'
+        else:
+            assert original.read_text() == 'original'
+            assert copies[0].read_text() == 'new'
+    finally:
+        panel.close()
+        panel.deleteLater()
+        qt_app.processEvents()
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+@pytest.mark.parametrize('replace_at', ['confirmation-link', 'publication-link', 'publication-file'])
+def test_remote_paste_preserves_changed_overwrite_destination(
+        file_sessions, tmp_path, backend, replace_at, qt_app, monkeypatch):
+    from remote_explorer_widget import RemoteExplorerPanel
+
+    source_parent = tmp_path / 'source'
+    destination = tmp_path / 'target'
+    source_parent.mkdir()
+    destination.mkdir()
+    source = source_parent / 'notes.txt'
+    source.write_text('incoming payload')
+    target = destination / source.name
+    target.write_text('old target')
+    unrelated = tmp_path / 'unrelated.txt'
+    unrelated.write_text('keep this content')
+
+    panel = RemoteExplorerPanel(theme={})
+    panel._session = file_sessions[backend]
+    panel._current_path = str(destination)
+
+    def replace_target():
+        target.unlink()
+        if replace_at.endswith('link'):
+            target.symlink_to(unrelated)
+        else:
+            target.write_text('another writer updated the file')
+
+    def approve(*_args):
+        if replace_at.startswith('confirmation'):
+            replace_target()
+        return 'overwrite', False
+
+    if replace_at.startswith('publication'):
+        session = file_sessions[backend]
+        original_rename = session.rename
+
+        def rename(old, new):
+            if old == str(target):
+                replace_target()
+            return original_rename(old, new)
+
+        monkeypatch.setattr(session, 'rename', rename)
+    panel._resolve_paste_conflict = approve
+    try:
+        panel._clipboard_paste_into(str(destination), items=[('local', str(source))])
+        assert unrelated.read_text() == 'keep this content'
+        if replace_at.endswith('link'):
+            assert target.is_symlink() and target.readlink() == unrelated
+        else:
+            assert target.read_text() == 'another writer updated the file'
+        assert list(destination.iterdir()) == [target]
+    finally:
+        panel.close()
+        panel.deleteLater()
+        qt_app.processEvents()
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
+@pytest.mark.parametrize('original_link', [False, True], ids=['regular-file', 'relative-link'])
+def test_remote_paste_plain_overwrite_preserves_permissions_or_link_target(
+        file_sessions, tmp_path, backend, original_link, qt_app):
+    from remote_explorer_widget import RemoteExplorerPanel
+
+    source_parent, destination = tmp_path / 'source', tmp_path / 'target'
+    source_parent.mkdir()
+    destination.mkdir()
+    source = source_parent / 'report.txt'
+    target = destination / source.name
+    source.write_text('incoming')
+    referent = tmp_path / 'referent.txt'
+    if original_link:
+        referent.write_text('keep the referent')
+        target.symlink_to('../referent.txt')
+    else:
+        target.write_text('old')
+        target.chmod(0o640)
+    panel = RemoteExplorerPanel(theme={})
+    panel._session = file_sessions[backend]
+    panel._current_path = str(destination)
+    panel._resolve_paste_conflict = lambda *_args: ('overwrite', False)
+    try:
+        panel._clipboard_paste_into(str(destination), items=[('local', str(source))])
+        assert target.read_text() == 'incoming'
+        if original_link:
+            assert not target.is_symlink()
+            assert referent.read_text() == 'keep the referent'
+        else:
+            assert target.stat().st_mode & 0o777 == 0o640
+        assert list(destination.iterdir()) == [target]
+    finally:
+        panel.close()
+        panel.deleteLater()
+        qt_app.processEvents()
+
+
+@pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
 @pytest.mark.parametrize('direction', ['upload', 'download'])
 def test_browse_uncached_directory_during_live_transfer(file_sessions, tmp_path, backend, direction):
     from threading import Event
@@ -459,6 +598,43 @@ def test_browse_falls_back_when_server_allows_only_one_channel(file_sessions, tm
         release.set()
         transfer.result(timeout=5)
     assert [entry.name for entry in listing.result(timeout=5)] == ['read me.txt']
+
+
+@pytest.mark.parametrize('local_ssh', [1], indirect=True)
+def test_controlmaster_download_verification_waits_for_the_only_channel(
+        file_sessions, tmp_path, monkeypatch):
+    session = file_sessions[1]
+    source, target = tmp_path / 'source.bin', tmp_path / 'target.bin'
+    marker = tmp_path / 'listing-channel-open'
+    folder = tmp_path / 'directory'
+    folder.mkdir()
+    (folder / 'file.txt').touch()
+    source.write_bytes(b'transfer contents')
+    original_stat, original_listdir = session.stat, session.listdir
+    listings = []
+    stat_count = 0
+
+    def listdir(path, use_cache=True):
+        session._run(f'touch {shlex.quote(str(marker))} && sleep 2')
+        return original_listdir(path, use_cache)
+
+    def stat(path, **options):
+        nonlocal stat_count
+        stat_count += 1
+        if stat_count == 2:
+            listings.append(session.submit_listing(str(folder), False))
+            deadline = time.monotonic() + 5
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert marker.exists()
+        return original_stat(path, **options)
+
+    monkeypatch.setattr(session, 'stat', stat)
+    monkeypatch.setattr(session, 'listdir', listdir)
+    session.submit(session.download, str(source), str(target)).result(timeout=12)
+    assert target.read_bytes() == b'transfer contents'
+    assert [entry.name for entry in listings[0].result(timeout=5)] == ['file.txt']
+    assert session._serial_listing.is_set()
 
 
 @pytest.mark.parametrize('backend', [0, 1], ids=['sftp', 'controlmaster'])
@@ -520,7 +696,7 @@ def test_structural_overwrite_paste_recovers_on_failure(
         real_rename = session.rename
 
         def fail_publication(old, new):
-            if Path(old).name == 'incoming' and new == str(target):
+            if Path(old).parent.name == 'incoming' and new == str(target):
                 if outcome == 'collision':
                     target.write_bytes(b'other writer')
                 raise FileExistsError('injected publication conflict')
@@ -538,7 +714,7 @@ def test_structural_overwrite_paste_recovers_on_failure(
             assert target.read_bytes() == b'new file'
         elif outcome == 'collision':
             assert target.read_bytes() == b'other writer'
-            backups = list(target_dir.glob('.stellar-replace-*/previous/original.txt'))
+            backups = list(target_dir.glob('.stellar-replace-*/previous-*/original.txt'))
             assert len(backups) == 1
             assert backups[0].read_bytes() == b'keep directory contents'
             assert backups[0].parent.parent.stat().st_mode & 0o777 == 0o700

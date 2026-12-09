@@ -339,6 +339,35 @@ class TestSearchActions(_Base):
             status.retry.click()
             self.assertEqual(reconnected.submit.call_args.args[1:3], (self.entries[0], folder))
 
+    def test_disconnect_retries_queued_and_known_failures_without_replaying_a_saved_file(self):
+        from ssh_session import HostConfig
+
+        panel = self.panel
+        original = panel._session
+        original.host_config = HostConfig('original', 'files.example.test')
+        done, running, queued, failed, cancelled = [Future() for _ in range(5)]
+        original.submit.side_effect = [done, running, queued, failed, cancelled]
+        entries = [RemoteEntry(f'file-{index}.txt', f'/work/file-{index}.txt', False)
+                   for index in range(5)]
+        status = panel._download_status
+        with tempfile.TemporaryDirectory() as folder:
+            panel._save_remote_entries(original, entries, folder=folder)
+            self.assertTrue(running.set_running_or_notify_cancel())
+            done.set_result(str(Path(folder, entries[0].name)))
+            failed.set_exception(EOFError('connection lost'))
+            status._cancel_task(list(status.tasks)[4])
+            panel._disconnect()  # Completion signals are still queued.
+            self.assertTrue(queued.cancelled())
+
+            reconnected = mock.Mock()
+            reconnected.host_config = original.host_config
+            reconnected.submit.side_effect = [Future(), Future()]
+            panel._session = reconnected
+            status.restore_failures(reconnected)
+            status.retry.click()
+            self.assertEqual([call.args[1] for call in reconnected.submit.call_args_list], entries[2:4])
+            self.app.processEvents()
+
     def test_overlapping_saves_show_queue_and_ignore_previous_session(self):
         from PyQt6.QtWidgets import QFileDialog
 

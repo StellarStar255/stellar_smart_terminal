@@ -2096,7 +2096,7 @@ class SSHSession(QObject):
         return list(entries)
 
     @_auto_reconnect
-    def stat(self, path: str) -> RemoteEntry:
+    def stat(self, path: str, *, follow_symlinks=True) -> RemoteEntry:
         """路径元信息：is_dir/size 跟随软链（导航、进度分母要目标的），
         is_link 则按链接本身报——否则"指向目录的软链"会被当成真目录，
         粘贴覆盖时 remove_tree 递归进去把目标目录掏空。
@@ -2106,7 +2106,7 @@ class SSHSession(QObject):
         lattr = sftp.lstat(path)
         is_link = stat.S_ISLNK(lattr.st_mode or 0)
         attr = lattr
-        if is_link:
+        if is_link and follow_symlinks:
             try:
                 attr = sftp.stat(path)
             except (IOError, OSError):
@@ -2118,6 +2118,12 @@ class SSHSession(QObject):
         entry = _attr_to_entry(parent, attr)
         entry.is_link = is_link
         return entry
+
+    def copy_regular_file_mode(self, source, destination):
+        sftp = self._require()
+        mode = sftp.lstat(source).st_mode or 0
+        if stat.S_ISREG(mode) and stat.S_ISREG(sftp.lstat(destination).st_mode or 0):
+            sftp.chmod(destination, stat.S_IMODE(mode))
 
     @_auto_reconnect
     def read_file(self, path: str, max_bytes: int = 5 * 1024 * 1024) -> bytes:

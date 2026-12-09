@@ -425,6 +425,9 @@ class GitManager(QObject):
             stdin: 传给 Popen 的 stdin（如 subprocess.PIPE，用于喂 patch 等输入）
         """
         env = _git_environment()
+        if args[0] in ('status', 'diff', 'diff-files', 'diff-index', 'ls-files'):
+            # Background reads can otherwise refresh the on-disk index.
+            env['GIT_OPTIONAL_LOCKS'] = '0'
         cwd = repo_path if repo_path is not None else self._repo_path
         # Bind the subprocess to the worktree marker. Git accepts both a .git
         # directory and a gitfile here and cannot walk up into a parent repository.
@@ -519,7 +522,8 @@ class GitManager(QObject):
         按 _LOCK_RETRY_DELAYS 退避重试：git 拿不到锁即刻放弃且未做任何
         修改，重跑同一命令是安全的。
         """
-        if not (repo_path or self._repo_path):
+        repo_path = repo_path or self._repo_path
+        if not repo_path:
             return False, t("git_mgr.no_repo_path")
 
         # GUI 线程上撞锁最多立即重试一次、绝不 sleep（累计 3s 的梯子会把

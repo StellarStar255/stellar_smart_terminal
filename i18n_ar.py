@@ -35,6 +35,7 @@ TRANSLATIONS = {
     "history.recording_started": "بدأ الآن تسجيل الطرفية المحددة.",
     "history.recording_saved": "توقف التسجيل وحُفظ في السجل.",
     "remote.download_restore_failed": "تعذّرت استعادة {target}. الأصل محفوظ في {backup}. الخطأ: {error}",
+    "remote.paste_destination_changed": "تغيّرت الوجهة {name} أثناء اللصق. أكّدها مجددًا ثم أعد المحاولة.",
     "remote.download_source_changed": "تغيّر الملف البعيد {name} أثناء التنزيل. حاول مجددًا.",
     "remote.drag_large_confirm": "سيتم تنزيل هذه الملفات الكبيرة قبل سحبها ({names}). هل تريد المتابعة؟",
     "remote.download_waiting": "في قائمة الانتظار: {name}",

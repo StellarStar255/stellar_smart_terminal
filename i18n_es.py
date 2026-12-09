@@ -37,6 +37,7 @@ TRANSLATIONS = {
     "history.recording_saved": "La grabación se detuvo y se guardó en «Historial».",
 
     "remote.download_restore_failed": "No se pudo restaurar {target}. El original se conserva en {backup}. Error: {error}",
+    "remote.paste_destination_changed": "El destino {name} cambió durante el pegado. Confírmalo de nuevo e inténtalo otra vez.",
     "remote.download_source_changed": "El archivo remoto {name} cambió durante la descarga. Vuelve a intentarlo.",
     "remote.drag_large_confirm": "Estos archivos grandes se descargarán antes de arrastrarlos ({names}). ¿Quieres continuar?",
     "remote.download_waiting": "En espera: {name}",

@@ -27,6 +27,7 @@ class _FakeRemoteSession:
         self.alias = alias
         self.calls = []            # (fn_name, args)
         self._entries = list(entries)
+        self._backups = {}
         self._stat_hook = stat_hook
         self.aborted = 0
 
@@ -51,6 +52,15 @@ class _FakeRemoteSession:
 
     def rename(self, old, new):
         self.calls.append(('rename', (old, new)))
+        if os.path.basename(new).startswith('previous'):
+            self._backups[new] = next((entry for entry in self._entries
+                                       if entry.name == os.path.basename(old)), None)
+
+    def mkdir(self, path):
+        return None
+
+    def copy_regular_file_mode(self, source, destination):
+        return None
 
     def remove_tree(self, path):
         self.calls.append(('remove_tree', (path,)))
@@ -58,12 +68,14 @@ class _FakeRemoteSession:
     def invalidate_cache(self, path):
         return None
 
-    def stat(self, path):
+    def stat(self, path, *, follow_symlinks=True):
         if self._stat_hook is not None:
             self._stat_hook(path)
         from ssh_session import RemoteEntry
+        previous = self._backups.get(path)
         return RemoteEntry(name=os.path.basename(path), path=path,
-                           is_dir=False, size=4, mtime=0.0)
+                           is_dir=getattr(previous, 'is_dir', False), is_link=getattr(previous, 'is_link', False),
+                           size=getattr(previous, 'size', 4), mtime=getattr(previous, 'mtime', 0.0))
 
     def download(self, remote_path, local_path):
         os.makedirs(os.path.dirname(local_path), exist_ok=True)
@@ -386,12 +398,8 @@ class TestSkipConflict(_Base):
         self.assertEqual(self.jobs[0].final_status, ["done", "skipped", "done"])
 
 
-class TestOverwriteSkipsUselessDeletes(_Base):
-    """覆盖普通文件不该先删：上传本身就是覆盖写。
-
-    以前每个冲突文件都要 stat + remove 两趟 SSH 往返，粘 64 个就是 128 次
-    往返全花在还没开始传数据的地方（用户看到一行行「检查中」慢慢爬）。
-    """
+class TestOverwriteUsesStaging(_Base):
+    """Upload complete replacements before moving any existing remote entries."""
 
     class _Ent:
         def __init__(self, name, is_dir=False, is_link=False):
@@ -414,15 +422,12 @@ class TestOverwriteSkipsUselessDeletes(_Base):
         self._paste(panel, items)
         return dst
 
-    def test_plain_file_overwrite_does_no_stat_or_remove(self):
+    def test_plain_file_overwrite_validates_after_staging(self):
         entries = [self._Ent(f"f{i}.jsonl") for i in range(3)]
         dst = self._paste_over(entries)
         names = [n for n, _a in dst.calls]
-        self.assertNotIn("stat", names, "普通文件覆盖不用先 stat")
-        self.assertEqual([n for n in names if n.startswith("remove")], [],
-                         "普通文件覆盖不用先删——上传就是覆盖写")
-        self.assertTrue([n for n in names if n.startswith("upload")],
-                        "该传的还是要传")
+        self.assertLess(names.index('upload_with_progress'), names.index('rename'))
+        self.assertLess(names.index('rename'), names.index('remove_tree'))
 
     def test_directory_in_the_way_is_moved_only_after_upload(self):
         entries = [self._Ent("f0.jsonl", is_dir=True),
@@ -443,14 +448,6 @@ class TestOverwriteSkipsUselessDeletes(_Base):
         self._paste(panel, self._local_files(2))
         self.assertEqual(self.jobs[0].final_status, ['failed', 'failed'])
         self.assertFalse(any(name.startswith('upload') for name, _ in dst.calls))
-
-    def test_needs_staging_matrix(self):
-        cls = self.rew.RemoteExplorerPanel
-        self.assertFalse(cls._overwrite_needs_staging(self._Ent("a"), False))
-        self.assertTrue(cls._overwrite_needs_staging(self._Ent("a", is_dir=True), False))
-        self.assertTrue(cls._overwrite_needs_staging(self._Ent("a", is_link=True), False))
-        self.assertTrue(cls._overwrite_needs_staging(self._Ent("a"), True))
-        self.assertTrue(cls._overwrite_needs_staging(None, False))
 
 
 class TestSingleItemRemotePaste(_Base):

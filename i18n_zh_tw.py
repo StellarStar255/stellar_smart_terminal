@@ -35,6 +35,7 @@ TRANSLATIONS = {
     "history.recording_started": "已開始錄製選定終端機（僅從現在起）。",
     "history.recording_saved": "錄製已停止並儲存到 History。",
     "remote.download_restore_failed": "無法恢復 {target}。原內容儲存在 {backup}。錯誤：{error}",
+    "remote.paste_destination_changed": "貼上期間目標 {name} 已變更，請重新確認後再試。",
     "remote.download_source_changed": "下載期間遠端檔案 {name} 已變化，請重新下載。",
     "remote.drag_large_confirm": "拖出前需要先下載這些大型檔案（{names}）。要繼續嗎？",
     "remote.download_waiting": "等待下載 {name}",

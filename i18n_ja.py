@@ -37,6 +37,7 @@ TRANSLATIONS = {
     "history.recording_saved": "記録を停止し、「履歴」に保存しました。",
 
     "remote.download_restore_failed": "{target} を復元できませんでした。元のデータは {backup} に保存されています。エラー: {error}",
+    "remote.paste_destination_changed": "貼り付け中に貼り付け先の {name} が変更されました。再度確認してやり直してください。",
     "remote.download_source_changed": "ダウンロード中にリモートファイル {name} が変更されました。再度ダウンロードしてください。",
     "remote.drag_large_confirm": "ドラッグする前に大きなファイル（{names}）をダウンロードします。続けますか？",
     "remote.download_waiting": "待機中：{name}",

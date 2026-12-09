@@ -267,6 +267,24 @@ class TestLockContentionRetry(unittest.TestCase):
         staged, _ = self.gm.get_status()
         self.assertIn('b.txt', [f.path for f in staged])
 
+    def test_status_refresh_leaves_the_index_and_external_lock_alone(self):
+        from pathlib import Path
+
+        tracked = Path(self._tmp, 'a.txt')
+        index = Path(self._tmp, '.git', 'index')
+        before = (index.read_bytes(), index.stat().st_mtime_ns)
+        os.utime(tracked, (100, 100))
+        self.assertEqual(self.gm.get_status(), ([], []))
+        self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+
+        lock = Path(self._lock)
+        lock.write_bytes(b'')
+        (tracked.parent / 'catalog.txt').write_text('Example entry\n', encoding='utf-8')
+        _, unstaged = self.gm.get_status()
+        self.assertIn('catalog.txt', [entry.path for entry in unstaged])
+        self.assertTrue(lock.exists())
+        self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+
     def test_stage_all_fails_after_exhausting_retries(self):
         """锁一直不释放（残留的 stale lock）：重试耗尽后仍报错，不无限等。"""
         with open(os.path.join(self._tmp, 'c.txt'), 'w') as f:

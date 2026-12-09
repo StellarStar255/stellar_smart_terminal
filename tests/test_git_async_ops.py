@@ -129,6 +129,62 @@ class TestGitAsyncOps(unittest.TestCase):
         self.assertEqual(_git(self.repo, "log", "-1", "--format=%s"), "First change")
         self.assertEqual(editor.toPlainText(), "Next change")
 
+    def test_commit_waits_for_the_preceding_stage_all(self):
+        manager = self.panel.git_manager
+        real_stage_all = manager.stage_all
+        entered, release, committed = Event(), Event(), Event()
+        real_commit = manager.commit
+
+        def stage_all():
+            entered.set()
+            if not release.wait(5):
+                return False
+            return real_stage_all()
+
+        def commit(message):
+            committed.set()
+            return real_commit(message)
+
+        Path(self.repo, 'catalog.txt').write_text('Example entry\n', encoding='utf-8')
+        self.panel.commit_widget.message_input.setPlainText('Add example catalog')
+        with patch.object(manager, 'stage_all', stage_all), patch.object(manager, 'commit', commit):
+            self.panel.changes_widget.stage_all_btn.click()
+            try:
+                self.assertTrue(entered.wait(5))
+                self.panel.commit_widget.commit_btn.click()
+                self.assertTrue(self.panel._commit_running)
+                self.assertFalse(committed.wait(0.2))
+            finally:
+                release.set()
+            self._wait_workers()
+        self.assertEqual(_git(self.repo, 'log', '-1', '--format=%s'), 'Add example catalog')
+        self.assertEqual(_git(self.repo, 'show', 'HEAD:catalog.txt'), 'Example entry')
+
+    def test_failed_staging_leaves_queued_commit_draft_and_index_intact(self):
+        entered, release = Event(), Event()
+
+        def fail_stage_all():
+            entered.set()
+            release.wait(5)
+            return False
+
+        Path(self.repo, 'catalog.txt').write_text('Existing staged entry\n', encoding='utf-8')
+        _git(self.repo, 'add', 'catalog.txt')
+        head = _git(self.repo, 'rev-parse', 'HEAD')
+        editor = self.panel.commit_widget.message_input
+        editor.setPlainText('Update example catalog')
+        with patch.object(self.panel.git_manager, 'stage_all', fail_stage_all):
+            self.panel.changes_widget.stage_all_btn.click()
+            try:
+                self.assertTrue(entered.wait(5))
+                self.panel.commit_widget.commit_btn.click()
+            finally:
+                release.set()
+            self._wait_workers()
+        self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), head)
+        self.assertEqual(_git(self.repo, 'diff', '--cached', '--name-only'), 'catalog.txt')
+        self.assertEqual(editor.toPlainText(), 'Update example catalog')
+
     def test_generate_rejects_reasoning_only_then_fills_commit_message(self):
         Path(self.repo, 'a.txt').write_text('ready\n', encoding='utf-8')
         _git(self.repo, 'add', 'a.txt')

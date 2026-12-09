@@ -12,6 +12,7 @@
     QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_remote_explorer_logic -v
 """
 import os
+import posixpath
 import sys
 import tempfile
 import unittest
@@ -1404,8 +1405,10 @@ class TestClipboardPasteBatch(_Base):
         tar_calls = [a for n, a in sess.calls if n == "upload_files_tar"]
         self.assertEqual(len(tar_calls), 1, "3 个文件应合并成一条 tar 流")
         items, remote_dir = tar_calls[0][0], tar_calls[0][1]
-        self.assertEqual(os.path.dirname(remote_dir), '/dst')
-        self.assertIn('/.stellar-replace-', remote_dir)
+        self.assertEqual(posixpath.basename(remote_dir), 'incoming')
+        stage = posixpath.dirname(remote_dir)
+        self.assertEqual(posixpath.dirname(stage), '/dst')
+        self.assertTrue(posixpath.basename(stage).startswith('.stellar-replace-'))
         # 每项是 (本地路径, 归档名)，归档名取目标名（冲突改名后也对得上）
         self.assertEqual(sorted(arc for _src, arc in items),
                          ["f0.bin", "f1.bin", "f2.bin"])

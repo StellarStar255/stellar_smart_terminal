@@ -65,6 +65,7 @@ TRANSLATIONS = {
     "history.recording_started": {"zh": "已开始录制选定终端（仅从现在起）。", "en": "Recording the selected terminal from now on.", "fr": "Enregistrement du terminal sélectionné à partir de maintenant."},
     "history.recording_saved": {"zh": "录制已停止并保存到 History。", "en": "Recording stopped and saved to History.", "fr": "Enregistrement arrêté et sauvegardé dans l’historique."},
     "remote.download_restore_failed": {"zh": "无法恢复 {target}。原内容保存在 {backup}。错误：{error}", "en": "Could not restore {target}. The original is saved at {backup}. Error: {error}", "fr": "Impossible de restaurer {target}. L’original est conservé dans {backup}. Erreur : {error}"},
+    "remote.paste_destination_changed": {"zh": "粘贴期间目标 {name} 已变化，请重新确认后重试。", "en": "The destination {name} changed during paste. Please confirm it again and retry.", "fr": "La destination {name} a changé pendant le collage. Confirmez-la de nouveau et réessayez."},
     "remote.download_source_changed": {"zh": "下载期间远端文件 {name} 已变化，请重新下载。", "en": "The remote file {name} changed during download. Please retry.", "fr": "Le fichier distant {name} a changé pendant le téléchargement. Veuillez réessayer."},
     "remote.drag_large_confirm": {"zh": "拖出前需要先下载这些大文件（{names}）。继续吗？", "en": "These large files will be downloaded before dragging ({names}). Continue?", "fr": "Ces fichiers volumineux seront téléchargés avant le glisser-déposer ({names}). Continuer ?"},
     "remote.download_waiting": {"zh": "等待下载 {name}", "en": "Queued: {name}", "fr": "En attente : {name}"},

@@ -35,6 +35,7 @@ TRANSLATIONS = {
     "history.recording_started": "Aufzeichnung des ausgewählten Terminals von nun an.",
     "history.recording_saved": "Die Aufnahmen wurden gestoppt und in der Geschichte gespeichert.",
     "remote.download_restore_failed": "{target} konnte nicht wiederhergestellt werden. Das Original wird bei {backup} gespeichert. Fehler: {error}",
+    "remote.paste_destination_changed": "Das Ziel {name} wurde beim Einfügen geändert. Bitte erneut bestätigen und versuchen.",
     "remote.download_source_changed": "Die Remotedatei {name} hat sich beim Download geändert. Bitte versuchen Sie es noch einmal.",
     "remote.drag_large_confirm": "Diese großen Dateien werden vor dem Ziehen heruntergeladen ({names}). Fortfahren?",
     "remote.download_waiting": "In Warteschlange: {name}",

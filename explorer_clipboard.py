@@ -56,7 +56,18 @@ def copy_name_parts(basename: str) -> tuple[str, str, int]:
     return stem, ext, 1
 
 
-def next_free_name(basename: str, exists_fn: Callable[[str], bool]) -> str:
+def numbered_copy_name(stem: str, extension: str, number: int, *, max_utf8_bytes=None) -> str:
+    suffix = f' ({number})'
+    if max_utf8_bytes is not None:
+        budget = max_utf8_bytes - len(suffix)
+        extension_budget = budget - len(stem[:1].encode('utf-8'))
+        extension = extension.encode('utf-8')[:max(0, extension_budget)].decode('utf-8', 'ignore')
+        stem_budget = budget - len(extension.encode('utf-8'))
+        stem = stem.encode('utf-8')[:max(0, stem_budget)].decode('utf-8', 'ignore')
+    return stem + suffix + extension
+
+
+def next_free_name(basename: str, exists_fn: Callable[[str], bool], *, max_utf8_bytes=None) -> str:
     """在调用方提供的命名空间里挑下一个不冲突的名字。
 
     exists_fn(candidate_name) → 用 os.path.exists / SFTP stat 判断；
@@ -70,13 +81,15 @@ def next_free_name(basename: str, exists_fn: Callable[[str], bool]) -> str:
         return basename
     base_stem, ext, i = copy_name_parts(basename)
     while i < 10_000:
-        cand = f"{base_stem} ({i}){ext}"
+        cand = numbered_copy_name(base_stem, ext, i, max_utf8_bytes=max_utf8_bytes)
         if not exists_fn(cand):
             return cand
         i += 1
     # 兜底：极端情况返回带时间戳的名字，避免死循环
     import time as _time
-    return f"{base_stem}-{int(_time.time())}{ext}"
+    if max_utf8_bytes is None:
+        return f"{base_stem}-{int(_time.time())}{ext}"
+    return numbered_copy_name(base_stem, ext, int(_time.time()), max_utf8_bytes=max_utf8_bytes)
 
 
 _items: list[tuple] = []
