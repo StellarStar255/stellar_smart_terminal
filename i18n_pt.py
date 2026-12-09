@@ -1205,6 +1205,7 @@ TRANSLATIONS = {
     "log.clear": "Limpar",
     "status.no_open_terminal": "Sem terminais abertos",
     "terminal.backend_start_failed": "A infraestrutura do terminal não pôde iniciar o processo.",
+    "terminal.stopped_preview": "Parado · Clique em Iniciar para abrir uma nova sessão",
     "terminal.start_failure_retry": "Não foi possível iniciar o processo: {reason}. Pressione Enter para tentar novamente no mesmo diretório.",
     "status.starting": "Começando",
     "status.start_failed": "Falhou ao começar",

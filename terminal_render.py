@@ -17,12 +17,13 @@ TerminalWidget 的绘制/缓存/字符度量方法集合，纯方法搬迁：
 
 import unicodedata
 
-from PyQt6.QtCore import QRect, QTimer
+from PyQt6.QtCore import QRect, Qt, QTimer
 from PyQt6.QtGui import (
     QColor, QFontMetrics, QFontMetricsF, QPainter, QPaintEvent, QPixmap
 )
 
 from app_logging import get_logger
+from i18n import t
 
 logger = get_logger(__name__)
 
@@ -356,7 +357,9 @@ class TerminalRenderMixin:
                         painter.fillRect(x, y, width, height, self._search_highlight_color)
 
         # 光标单独绘制（因为会闪烁）
-        if self.scroll_offset == 0 and self.cursor_visible and self.hasFocus() and not self.screen.cursor.hidden:
+        stopped = self._has_started_process and not self._accepts_process_input()
+        if (not stopped and self.scroll_offset == 0 and self.cursor_visible
+                and self.hasFocus() and not self.screen.cursor.hidden):
             cx = self.screen.cursor.x
             cy = self.screen.cursor.y
 
@@ -401,6 +404,28 @@ class TerminalRenderMixin:
                 underline_y = preedit_y + preedit_height - 2
                 painter.setPen(self._preedit_underline_pen)
                 painter.drawLine(preedit_x, underline_y, preedit_x + preedit_width, underline_y)
+
+        if stopped and not self._failed_process_start:
+            self._draw_stopped_notice(painter)
+
+    def _draw_stopped_notice(self, painter):
+        margin = 24
+        padding = 8
+        available_width = self.width() - 2 * margin - 2 * padding
+        if available_width <= 0:
+            return
+        painter.setFont(self.font())
+        metrics = painter.fontMetrics()
+        text = metrics.elidedText(t("terminal.stopped_preview"), Qt.TextElideMode.ElideRight, available_width)
+        width = metrics.horizontalAdvance(text) + 2 * padding
+        top = self.PADDING + self._header_h + (20 if self.scroll_offset else 0)
+        rect = QRect(self.width() - margin - width, top, width, metrics.height() + padding)
+        background = QColor(self.bg_color)
+        background.setAlpha(255)
+        painter.fillRect(rect, background)
+        painter.setPen(self.fg_color)
+        painter.drawRect(rect.adjusted(0, 0, -1, -1))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
 
     def _rebuild_cache(self):
         """重建缓存的pixmap"""

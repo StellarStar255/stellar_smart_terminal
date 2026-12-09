@@ -1205,6 +1205,7 @@ TRANSLATIONS = {
     "log.clear": "مسح",
     "status.no_open_terminal": "لا توجد طرفيات مفتوحة",
     "terminal.backend_start_failed": "تعذّر على محرك الطرفية بدء العملية",
+    "terminal.stopped_preview": "متوقف · انقر على «بدء» لفتح جلسة جديدة",
     "terminal.start_failure_retry": "تعذّر بدء العملية: {reason}. اضغط Enter للمحاولة مجددًا في المجلد نفسه.",
     "status.starting": "جارٍ بدء التشغيل",
     "status.start_failed": "تعذّر بدء التشغيل",

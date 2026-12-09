@@ -803,8 +803,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         # 防止 sizeHint 与 term_cols/term_rows 形成反馈循环导致 resize 震荡
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
-        # 启用输入法支持（中文等）
-        self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, True)
+        # Enable composition when a process starts accepting input.
+        self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, False)
         # 声明本 widget 完全不透明，避免 Qt 在 paintEvent 前绘制父/兄弟 widget 的内容
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
 
@@ -1009,6 +1009,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         return QSize(800, 600)
 
     def _resume_cursor_if_focused(self):
+        if self._has_started_process and not self._accepts_process_input():
+            return
         if (self.cursor_timer and not self._timers_paused and self.isVisible()
                 and self.hasFocus() and not self.cursor_timer.isActive()):
             self.cursor_timer.start()
@@ -1404,6 +1406,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self._queue_startup_commands(quick_commands)
         for batch, callback in quick_batches:
             self._queue_startup_commands(batch, callback)
+        self._sync_process_input()
         self.process_start_changed.emit()
         self._try_start_process(request)
 
@@ -1495,6 +1498,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._pending_process_start = None
         if started:
             self._has_started_process = True
+            self._sync_process_input()
             preset_commands = request[2]
             queued, self._startup_input = self._startup_input, []
             self._retryable_quick_commands.clear()
@@ -1961,6 +1965,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         # （screen 侧同步复位、不改代数：下次真的收到 ?1004h 才会再同步成 True）
         self._focus_report_mode = False
         self.screen._focus_report = False
+        self._sync_process_input()
         self.session_ended.emit()
         # 关闭诊断捕获文件
         if self._debug_capture_file:
@@ -2363,6 +2368,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self._backend.on_exit = None
             self._backend.stop()
             self._backend = None
+        self._sync_process_input()
 
     def cleanup(self):
         """完整清理所有资源（在销毁前调用）"""
@@ -2512,6 +2518,30 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
     def is_starting(self) -> bool:
         return self._pending_process_start is not None
+
+    def _accepts_process_input(self) -> bool:
+        return not self._cleaned_up and (self.is_starting() or self.is_running())
+
+    def _sync_process_input(self):
+        enabled = self._accepts_process_input()
+        attribute = Qt.WidgetAttribute.WA_InputMethodEnabled
+        previous = self.testAttribute(attribute)
+        if previous != enabled:
+            self.setAttribute(attribute, enabled)
+        if enabled:
+            self._resume_cursor_if_focused()
+        else:
+            self._preedit_string = ""
+            if self.cursor_timer is not None:
+                self.cursor_timer.stop()
+        if previous != enabled and self.hasFocus() and not self._cleaned_up:
+            input_method = QApplication.inputMethod()
+            if input_method is not None:
+                if not enabled:
+                    input_method.reset()
+                input_method.update(Qt.InputMethodQuery.ImEnabled | Qt.InputMethodQuery.ImCursorRectangle)
+        if not self._cleaned_up:
+            self.update()
 
     def has_started(self) -> bool:
         """区分空白终端和曾经启动过进程的终端，即使后端已经释放。

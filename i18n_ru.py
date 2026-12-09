@@ -1205,6 +1205,7 @@ TRANSLATIONS = {
     "log.clear": "Очистить",
     "status.no_open_terminal": "Нет открытых терминалов",
     "terminal.backend_start_failed": "Терминалу не удалось запустить процесс",
+    "terminal.stopped_preview": "Остановлено · Нажмите «Запустить», чтобы открыть новый сеанс",
     "terminal.start_failure_retry": "Не удалось запустить процесс: {reason}. Нажмите Enter для повторной попытки в той же папке.",
     "status.starting": "Запуск",
     "status.start_failed": "Не удалось запустить",

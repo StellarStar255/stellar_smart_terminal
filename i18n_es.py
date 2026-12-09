@@ -1274,6 +1274,7 @@ TRANSLATIONS = {
     "status.no_open_terminal": "No hay terminales abiertos",
 
     "terminal.backend_start_failed": "El motor del terminal no pudo iniciar el proceso",
+    "terminal.stopped_preview": "Detenido · Pulsa Iniciar para abrir una nueva sesión",
     "terminal.start_failure_retry": "No se pudo iniciar el proceso: {reason}. Pulse Intro para reintentarlo en el mismo directorio.",
 
     "status.starting": "Iniciando",

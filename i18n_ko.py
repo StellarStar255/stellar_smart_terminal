@@ -1205,6 +1205,7 @@ TRANSLATIONS = {
     "log.clear": "지우기",
     "status.no_open_terminal": "열린 터미널 없음",
     "terminal.backend_start_failed": "터미널 백엔드에서 프로세스를 시작하지 못했습니다",
+    "terminal.stopped_preview": "중지됨 · 시작을 클릭하여 새 세션 열기",
     "terminal.start_failure_retry": "프로세스를 시작하지 못했습니다: {reason}. 같은 디렉터리에서 다시 시도하려면 Enter를 누르세요.",
     "status.starting": "시작 중",
     "status.start_failed": "시작 실패",

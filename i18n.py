@@ -1312,6 +1312,7 @@ TRANSLATIONS = {
     # ===== main_window.py - 底部状态栏 =====
     "status.no_open_terminal": {"zh": "无打开的终端", "en": "No open terminals", "fr": "Aucun terminal ouvert"},
     "terminal.backend_start_failed": {"zh": "终端后端未能启动进程", "en": "The terminal backend could not start the process", "fr": "Le terminal n’a pas pu lancer le processus"},
+    "terminal.stopped_preview": {"zh": "已停止 · 点击「启动」开启新会话", "en": "Stopped · Click Start to launch a new session", "fr": "Arrêté · Cliquez sur Démarrer pour ouvrir une nouvelle session"},
     "terminal.start_failure_retry": {"zh": "启动失败：{reason}。按回车在原目录重试。", "en": "Could not start the process: {reason}. Press Enter to retry in the same directory.", "fr": "Échec du démarrage : {reason}. Appuyez sur Entrée pour réessayer dans le même dossier."},
     "status.starting": {"zh": "正在启动", "en": "Starting", "fr": "Démarrage en cours"},
     "status.start_failed": {"zh": "启动失败", "en": "Failed to start", "fr": "Échec du démarrage"},

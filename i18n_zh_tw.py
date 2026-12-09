@@ -1205,6 +1205,7 @@ TRANSLATIONS = {
     "log.clear": "清空",
     "status.no_open_terminal": "無開啟的終端機",
     "terminal.backend_start_failed": "終端機後端未能啟動程序",
+    "terminal.stopped_preview": "已停止 · 點擊「啟動」開啟新會話",
     "terminal.start_failure_retry": "啟動失敗：{reason}。按回車在原目錄重試。",
     "status.starting": "正在啟動",
     "status.start_failed": "啟動失敗",

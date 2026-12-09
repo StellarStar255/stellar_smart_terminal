@@ -1205,6 +1205,7 @@ TRANSLATIONS = {
     "log.clear": "Cancella",
     "status.no_open_terminal": "Nessun terminale aperto",
     "terminal.backend_start_failed": "Il terminale backend non poteva avviare il processo",
+    "terminal.stopped_preview": "Arrestato · Fai clic su Avvia per aprire una nuova sessione",
     "terminal.start_failure_retry": "Non è possibile avviare il processo: {reason}. Premere Invio per riprovare nella stessa directory.",
     "status.starting": "Avviamento",
     "status.start_failed": "Non si può iniziare",

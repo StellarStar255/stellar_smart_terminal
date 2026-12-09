@@ -24,7 +24,7 @@ def terminal():
     _APP = QApplication.instance() or QApplication([])
     widget = TerminalWidget()
     written = []
-    widget._backend = SimpleNamespace(write=lambda data: written.append(data) or True)
+    widget._backend = SimpleNamespace(is_running=True, write=lambda data: written.append(data) or True)
     widget._ensure_clipboard_watch = lambda: None
     widget._clipboard_change_token = lambda: 7
     yield widget, written

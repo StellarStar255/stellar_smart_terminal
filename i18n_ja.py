@@ -1274,6 +1274,7 @@ TRANSLATIONS = {
     "status.no_open_terminal": "開いているターミナルはありません",
 
     "terminal.backend_start_failed": "ターミナルのバックエンドでプロセスを起動できませんでした",
+    "terminal.stopped_preview": "停止中 · 「起動」をクリックして新しいセッションを開く",
     "terminal.start_failure_retry": "プロセスを起動できませんでした：{reason}。同じディレクトリで再試行するにはEnterを押してください。",
 
     "status.starting": "起動中",

@@ -491,6 +491,9 @@ class TerminalInputMixin:
 
     def inputMethodEvent(self, event):
         """处理输入法输入（中文等）"""
+        if not self._accepts_process_input():
+            event.ignore()
+            return
         # 处理预编辑文本（正在输入的拼音字母）
         preedit_string = event.preeditString()
         if self._preedit_string != preedit_string:
@@ -505,7 +508,7 @@ class TerminalInputMixin:
 
         # 处理已确认提交的文本
         commit_string = event.commitString()
-        if commit_string and (self.is_starting() or self._backend is not None):
+        if commit_string:
             self._commit_ime_text(commit_string)
             self._preedit_string = ''
         event.accept()
@@ -514,7 +517,7 @@ class TerminalInputMixin:
         if self.is_starting():
             self._startup_input.append(lambda: self._commit_ime_text(text))
             return
-        if self._cleaned_up or self._backend is None:
+        if not self._accepts_process_input():
             return
         if self._defer_native_paste_input(lambda: self._commit_ime_text(text)):
             return
@@ -615,7 +618,7 @@ class TerminalInputMixin:
         """响应输入法查询"""
         from PyQt6.QtCore import Qt, QRect
         if query == Qt.InputMethodQuery.ImEnabled:
-            return True
+            return self._accepts_process_input()
         elif query == Qt.InputMethodQuery.ImCursorRectangle:
             # 返回光标位置，用于定位输入法候选框
             if self.screen and hasattr(self.screen, 'cursor'):
