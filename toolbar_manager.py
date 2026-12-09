@@ -485,8 +485,14 @@ class ToolbarManagerDialog(QDialog):
     @classmethod
     def button_visibility(cls, config=None) -> dict:
         """Apply saved choices over the default visibility of each button."""
+        config = config or {}
         defaults = {name: visible for name, _, visible, _ in cls.BUTTON_DEFINITIONS}
-        return defaults | ((config or {}).get("visible_buttons") or {})
+        visible = defaults | (config.get("visible_buttons") or {})
+        # Old layouts saved Stop as visible even when the user left it at
+        # the default. Only honor visibility after saving it in this dialog.
+        if config.get("stop_visibility_explicit") is not True:
+            visible["stop_btn"] = defaults["stop_btn"]
+        return visible
 
     def _get_default_config(self) -> dict:
         """获取默认配置"""
@@ -926,19 +932,7 @@ class ToolbarManagerDialog(QDialog):
 
     def _apply_config(self):
         """应用配置"""
-        # 收集按钮顺序
-        button_order = {}
-        for group_name, container in self.group_containers.items():
-            button_order[group_name] = container.button_names.copy()
-
-        config = {
-            "layout": "double" if self.double_row_radio.isChecked() else "single",
-            "visible_buttons": {name: item.isChecked() for name, item in self.toggle_items.items()},
-            "button_order": button_order,
-            "group_order": self.group_order,
-            "button_groups": self._collect_button_groups()
-        }
-        self.config_changed.emit(config)
+        self.config_changed.emit(self.get_config())
         self.accept()
 
     def get_config(self) -> dict:
@@ -951,6 +945,7 @@ class ToolbarManagerDialog(QDialog):
         return {
             "layout": "double" if self.double_row_radio.isChecked() else "single",
             "visible_buttons": {name: item.isChecked() for name, item in self.toggle_items.items()},
+            "stop_visibility_explicit": True,
             "button_order": button_order,
             "group_order": self.group_order,
             "button_groups": self._collect_button_groups()

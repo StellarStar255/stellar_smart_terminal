@@ -116,6 +116,7 @@ def _toolbar(value):
     checks = {
         'layout': lambda v: v in ('single', 'double'),
         'visible_buttons': lambda v: _mapping(v, lambda x: type(x) is bool),
+        'stop_visibility_explicit': lambda v: type(v) is bool,
         'button_order': lambda v: _mapping(v, _strings),
         'group_order': _strings,
         'button_groups': lambda v: _mapping(v, lambda x: isinstance(x, str)),

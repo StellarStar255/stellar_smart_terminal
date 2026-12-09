@@ -64,15 +64,18 @@ class TestMenuBar(unittest.TestCase):
         self.assertTrue(win._toolbar_actions['preset_switch_btn'].isVisible())
 
         partial = {'layout': 'single', 'visible_buttons': {'start_btn': True}}
-        dialog = ToolbarManagerDialog(partial, parent=win)
+        legacy = {'layout': 'single', 'visible_buttons': {'start_btn': True, 'stop_btn': True,
+                                                          'preset_switch_btn': False}}
+        dialog = ToolbarManagerDialog(legacy, parent=win)
         self.assertFalse(dialog.toggle_items['stop_btn'].isChecked())
+        self.assertFalse(dialog.toggle_items['preset_switch_btn'].isChecked())
         dialog.toggle_items['stop_btn'].setChecked(True)
         show_stop = dialog.get_config()
         self.assertTrue(show_stop['visible_buttons']['stop_btn'])
 
         for pinned in (True, False):
             win._pin_toolbar_row2 = pinned
-            for config, visible in ((partial, False), (show_stop, True)):
+            for config, visible in ((partial, False), (legacy, False), (show_stop, True)):
                 with self.subTest(pinned=pinned, visible=visible):
                     win.toolbar_config = config
                     win._relayout_toolbars()
@@ -87,13 +90,16 @@ class TestMenuBar(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from app_config import read_config
+        from toolbar_manager import ToolbarManagerDialog
 
         with tempfile.TemporaryDirectory() as directory, mock.patch(
                 'app_config.get_config_path', return_value=Path(directory) / 'settings.json'):
             windows = [self.mw.MainWindow(), self.mw.MainWindow()]
             try:
                 first, older = windows
-                first._on_toolbar_config_changed({'visible_buttons': {'stop_btn': True}})
+                dialog = ToolbarManagerDialog(parent=first)
+                dialog.toggle_items['stop_btn'].setChecked(True)
+                first._on_toolbar_config_changed(dialog.get_config())
                 self.assertTrue(read_config()['toolbar_config']['visible_buttons']['stop_btn'])
                 older._save_config()
 
