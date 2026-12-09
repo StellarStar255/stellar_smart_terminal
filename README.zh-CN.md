@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.152 更新说明](docs/releases/v1.35.152.md) — 从 **终端 → 停止会话** 可以结束终端进程并保留输出。多个窗口保存设置时会保留工具栏选择，Linux 终端获得焦点时可用快捷键新建终端，取消远程粘贴或关闭传输窗口时也不会崩溃。
+[v1.35.153 更新说明](docs/releases/v1.35.153.md) — 升级后默认隐藏旧工具栏里的 **Stop**，多个窗口编辑布局时会保留新设置。修复 Linux 多窗口切换快捷键，以及 macOS 关闭端口转发面板时菜单栏闪烁的问题。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
