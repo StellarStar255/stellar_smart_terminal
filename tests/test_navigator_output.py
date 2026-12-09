@@ -233,13 +233,17 @@ def test_stowed_tab_updates_when_reporting_window_closes(panels, activate_test_w
         nav.select_window(viewed)
         tab.stow(nav.screen(), 'right', nav.frameGeometry())
         worker.terminal._process_output_text('first worker')
+        # Model a worker that keeps producing output. Its normal idle
+        # timeout can elapse during the unrelated window's close handlers.
+        worker.terminal._activity_idle_timer.stop()
         extra.terminal._process_output_text('second worker')
         with patch('main_window.play_notify_sound'):
             extra._request_nav_attention(extra.terminal)
         assert tab._has_attention and tab._pulse_timer.isActive()
         extra._force_closing = True
         extra.close()
-        wait_for(lambda: not tab._has_attention)
+        wait_for(lambda: extra not in nav._cached_windows and not tab._has_attention)
+        assert row(nav, worker).data(NAV_OUTPUT_ROLE)
         assert tab._pulse_timer.isActive()
         worker.terminal.stop_process()
         wait_for(lambda: not tab._pulse_timer.isActive())
