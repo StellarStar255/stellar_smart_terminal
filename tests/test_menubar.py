@@ -8,6 +8,8 @@ import sys
 import unittest
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -80,6 +82,29 @@ class TestMenuBar(unittest.TestCase):
                         self.assertEqual(win.stop_btn.isVisible(), visible)
                     self.assertTrue(win._toolbar_actions['start_btn'].isVisible())
                     self.assertIn(win._stop_session_action, win._terminal_menu.actions())
+
+    def test_saving_another_window_preserves_toolbar_choice(self):
+        import tempfile
+        from pathlib import Path
+        from app_config import read_config
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch(
+                'app_config.get_config_path', return_value=Path(directory) / 'settings.json'):
+            windows = [self.mw.MainWindow(), self.mw.MainWindow()]
+            try:
+                first, older = windows
+                first._on_toolbar_config_changed({'visible_buttons': {'stop_btn': True}})
+                self.assertTrue(read_config()['toolbar_config']['visible_buttons']['stop_btn'])
+                older._save_config()
+
+                reopened = self.mw.MainWindow()
+                windows.append(reopened)
+                self.assertTrue(reopened._toolbar_actions['stop_btn'].isVisible())
+                self.assertIn(reopened._stop_session_action, reopened._terminal_menu.actions())
+            finally:
+                for window in windows:
+                    window._force_closing = True
+                    window.close()
 
     def test_help_copies_only_environment_fields(self):
         from app_updater import get_current_version
@@ -257,51 +282,58 @@ class TestMenuBar(unittest.TestCase):
         self.assertEqual(self.win.tab_widget.count(), count + 1)
         start.assert_called_once()
 
-    def test_creation_shortcuts_with_terminal_focus(self):
+
+class TestTerminalCreationShortcuts:
+    @pytest.fixture
+    def window(self, activate_test_window):
+        from main_window import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        with mock.patch('app_config.read_config', return_value={}):
+            window = MainWindow()
+        window.show()
+        try:
+            activate_test_window(window)
+            window.terminal.setFocus()
+            assert app.focusWidget() is window.terminal
+            yield window
+        finally:
+            window._force_closing = True
+            window.close()
+            window.deleteLater()
+            app.processEvents()
+
+    def test_creation_shortcuts_with_terminal_focus(self, window):
         from PyQt6.QtTest import QTest
         from terminal_widget import TerminalWidget
-        self.win.raise_()
-        self.win.activateWindow()
-        self.app.setActiveWindow(self.win)
-        terminal = self.win.terminal
-        terminal.setFocus()
-        self.app.processEvents()
-        self.assertIs(self.app.focusWidget(), terminal)
-        count = self.win.tab_widget.count()
+
+        count = window.tab_widget.count()
         with mock.patch.object(TerminalWidget, 'start_process') as start:
-            QTest.keyClick(terminal, Qt.Key.Key_N, Qt.KeyboardModifier.ControlModifier)
-        self.assertEqual(self.win.tab_widget.count(), count + 1)
+            QTest.keyClick(window.terminal, Qt.Key.Key_N, Qt.KeyboardModifier.ControlModifier)
+        assert window.tab_widget.count() == count + 1
         start.assert_called_once()
-        windows = len(self.win.detached_windows)
+        windows = len(window.detached_windows)
         with mock.patch.object(TerminalWidget, 'start_process') as start:
-            QTest.keyClick(self.win.terminal, Qt.Key.Key_N,
+            QTest.keyClick(window.terminal, Qt.Key.Key_N,
                            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
-        self.assertEqual(len(self.win.detached_windows), windows + 1)
-        self.assertEqual(self.win.tab_widget.count(), count + 1)
+        assert len(window.detached_windows) == windows + 1
+        assert window.tab_widget.count() == count + 1
         start.assert_called_once()
 
-    def test_rebound_new_terminal_shortcut_with_terminal_focus(self):
+    def test_rebound_new_terminal_shortcut_with_terminal_focus(self, window):
         from PyQt6.QtGui import QKeySequence
         from PyQt6.QtTest import QTest
         from terminal_widget import TerminalWidget
 
-        self.win.raise_()
-        self.win.activateWindow()
-        self.app.setActiveWindow(self.win)
-        terminal = self.win.terminal
-        terminal.setFocus()
-        self.app.processEvents()
-        self.assertIs(self.app.focusWidget(), terminal)
-        action = self.win.shortcut_actions['new_terminal']
-        self.addCleanup(action.setShortcuts, action.shortcuts())
-        action.setShortcut(QKeySequence('Ctrl+Alt+Y'))
-        count = self.win.tab_widget.count()
+        terminal = window.terminal
+        window.shortcut_actions['new_terminal'].setShortcut(QKeySequence('Ctrl+Alt+Y'))
+        count = window.tab_widget.count()
         ctrl = Qt.KeyboardModifier.ControlModifier
         with mock.patch.object(TerminalWidget, 'start_process') as start:
             QTest.keyClick(terminal, Qt.Key.Key_N, ctrl)
-            self.assertEqual(self.win.tab_widget.count(), count)
+            assert window.tab_widget.count() == count
             QTest.keyClick(terminal, Qt.Key.Key_Y, ctrl | Qt.KeyboardModifier.AltModifier)
-        self.assertEqual(self.win.tab_widget.count(), count + 1)
+        assert window.tab_widget.count() == count + 1
         start.assert_called_once()
 
 

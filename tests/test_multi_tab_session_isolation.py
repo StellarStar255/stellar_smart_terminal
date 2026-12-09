@@ -28,13 +28,16 @@ from PyQt6.QtWidgets import QApplication
 
 
 class _FakeTerminal:
-    """只实现 is_running 的终端替身（不建真 pty，测试快且无副作用）。"""
+    """不用真实 PTY 的终端状态替身。"""
 
     def __init__(self, running: bool):
         self._running = running
 
     def is_running(self) -> bool:
         return self._running
+
+    def is_starting(self) -> bool:
+        return False
 
 
 class TestMultiTabSessionIsolation(unittest.TestCase):

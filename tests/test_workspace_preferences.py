@@ -448,6 +448,8 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertFalse(w.current_dir_label.isVisible())
 
     def test_keyboard_overflow_skips_disabled_controls_and_escape_closes_it(self):
+        from PyQt6.QtGui import QCursor
+
         w, peer = self.windows
         peer.hide()
         w.resize(880, 700)
@@ -461,6 +463,8 @@ class TestWorkspacePreferences(unittest.TestCase):
                   and (control := bar.widgetForAction(action)) is not None and control.isHidden()]
         self.assertGreater(len(hidden), 1)
         hidden[0].setEnabled(False)
+        self.addCleanup(QCursor.setPos, QCursor.pos())
+        QCursor.setPos(bar._extension.mapToGlobal(bar._extension.rect().center()))
         bar._extension.setFocus()
         QTest.keyClick(w.windowHandle(), Qt.Key.Key_Down)
         self.app.processEvents()
@@ -469,7 +473,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertTrue(any(control is focus or control.isAncestorOf(focus) for control in hidden[1:]))
         self.assertTrue(focus.isEnabled())
         QTest.keyClick(w.windowHandle(), Qt.Key.Key_Escape)
-        self.app.processEvents()
+        QTest.qWait(bar._hover.interval() + 80)
         self.assertIsNone(bar._row)
         self.assertEqual(bar.actions(), actions)
 

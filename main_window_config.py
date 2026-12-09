@@ -468,6 +468,13 @@ class ConfigMixin:
                 shortcuts_to_save = existing_config.get('keyboard_shortcuts',
                                                         self._custom_shortcuts)
 
+            # The toolbar dialog saves this setting directly. A window that
+            # still has an older layout must preserve the saved configuration.
+            toolbar_to_save = existing_config.get('toolbar_config', self.toolbar_config)
+            if toolbar_to_save:
+                from toolbar_manager import migrate_toolbar_order
+                migrate_toolbar_order(toolbar_to_save)
+
             config = {
                 'presets': presets_to_save,
                 'last_preset_index': current_index,
@@ -482,7 +489,7 @@ class ConfigMixin:
                 'last_working_dir': last_cwd,
                 'theme': self.current_theme,  # 保存主题设置
                 'icon_tint': self._use_icon_tint,  # 保存图标蒙版设置
-                'toolbar_config': self.toolbar_config,  # 保存工具栏配置
+                'toolbar_config': toolbar_to_save,
                 'llm_configs': llm_configs_to_save,  # 保存 LLM 配置（带多窗口防覆盖）
                 'default_llm_config': default_llm_to_save,  # 保存默认 LLM 配置索引
                 'global_zoom_delta': self._global_zoom_delta,  # 保存全局缩放偏移

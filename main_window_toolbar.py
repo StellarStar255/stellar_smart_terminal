@@ -91,7 +91,9 @@ class FoldoutToolBar(QToolBar):
             elif kind in (QEvent.Type.Show, QEvent.Type.LayoutRequest):
                 self._fit_timer.start(0)
         if obj is self._extension:
-            if kind == QEvent.Type.Enter:
+            # After moving out of the pinned layout the arrow can appear under
+            # a stationary pointer without receiving a fresh Enter event.
+            if kind in (QEvent.Type.Enter, QEvent.Type.Show):
                 self._hover.start()
             elif kind in (QEvent.Type.Hide, QEvent.Type.Leave):
                 self._hover.stop()
@@ -185,10 +187,10 @@ class FoldoutToolBar(QToolBar):
             self.collapse()
 
     def collapse(self):
-        self._hover.stop()
-        self._dismiss.stop()
         if not self._expanded_actions:
             return
+        self._hover.stop()
+        self._dismiss.stop()
         self._escape.setEnabled(False)
         self._fit_timer.stop()
         focus = QApplication.focusWidget()
@@ -200,6 +202,7 @@ class FoldoutToolBar(QToolBar):
             self.addAction(action)
         self._row_action.deleteLater()
         self._layout_before_paint()
+        self._hover.stop()
         if restore_focus and self.isVisible():
             (focus if focus.isVisible() else self._extension).setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -1569,9 +1572,11 @@ class ToolbarMixin:
         new_button_groups = config.get("button_groups", {})
         button_groups_changed = old_button_groups != new_button_groups
 
+        if not app_config.update_config({"toolbar_config": config}, description="toolbar layout"):
+            self.statusbar.showMessage(t("status.config_save_failed"), 5000)
+            return
         self.toolbar_config = config
         self._apply_toolbar_config(config)
-        self._save_config()
 
         # 检查布局、按钮顺序、分组顺序或跨组分配是否变更
         if old_layout != new_layout or order_changed or group_order_changed or button_groups_changed:

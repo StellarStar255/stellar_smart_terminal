@@ -10,6 +10,7 @@ Claude Code 的选项菜单、lazygit、fzf）能响应点击——而不是被�
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -26,7 +27,7 @@ class TestMouseClickForward(unittest.TestCase):
         w = TerminalWidget()
         w.stream.feed('x\r\n' * 60)
         # 让 _send_mouse_event 不被 backend 为 None 的守卫挡掉，并捕获写出的字节
-        w._backend = object()
+        w._backend = SimpleNamespace(is_running=True, stop=lambda: None)
         w._writes = []
         w._write_to_backend = lambda data, _ws=w._writes: _ws.append(data)
         # 点击转发是 opt-in 设置（默认关闭），测试聚焦鼠标模式本身的行为
@@ -157,7 +158,9 @@ class TestMouseClickForward(unittest.TestCase):
         w = self._widget()
         w._mouse_mode = False
         w._process_output_text('\x1b[?1004h')
+        w._backend.is_running = False
         w._on_process_finished(0)
+        w._backend.is_running = True
         w.screen.cursor.y = 2
         w.screen.cursor.x = 0
         self._click(w, abs_cell=(12, 5), rel_cell=(2, 5))
