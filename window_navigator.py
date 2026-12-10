@@ -1664,7 +1664,8 @@ class _NavigatorEdgeTab(QWidget):
         self._hover_origin = None
         self._outside_since = None
         self._stow_pointer = QCursor.pos()
-        if edge in ('left', 'right') and not dropped and self.revealed_anchor != (screen, edge):
+        if (edge in ('left', 'right') and not dropped and self.revealed_anchor != (screen, edge)
+                and QApplication.platformName() != 'xcb'):
             self._tab_offset = frame.height() // 2
         self._set_docked_screen(screen)
         self.docked_edge = edge
@@ -1714,10 +1715,12 @@ class _NavigatorEdgeTab(QWidget):
         else:
             y = max(area.top(), min(frame.y(), area.bottom() - frame.height() + 1))
             span = min(frame.height(), area.height())
-            if drop_position is not None:
-                self._tab_offset = max(0, min(drop_position.y() - y, span - 1))
             length = min(self.LENGTH, span)
-            offset = max(0, min(self._tab_offset - length // 2, span - length))
+            offset = 0
+            if QApplication.platformName() != 'xcb':
+                if drop_position is not None:
+                    self._tab_offset = max(0, min(drop_position.y() - y, span - 1))
+                offset = max(0, min(self._tab_offset - length // 2, span - length))
             if self.docked_edge == 'right':
                 x = max(area.left(), area.right() - frame.width() + 1)
                 strip_x = area.right() - self.THICKNESS + 1

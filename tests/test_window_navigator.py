@@ -1000,6 +1000,47 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.app.sendPostedEvents(tab, QEnterEvent.Type.Enter)
                 self.assertEqual(panel.isVisible(), should_open)
 
+    def test_x11_side_handle_aligns_with_panel_top(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtWidgets import QApplication
+        from window_navigator import WindowNavigatorPanel, _navigator_work_area
+
+        with patch.object(QApplication, 'platformName', return_value='xcb'), patch.object(
+                QApplication, 'applicationState', return_value=Qt.ApplicationState.ApplicationActive), patch(
+                'app_config.read_config', return_value={}), patch('app_config.update_config'):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            tab = panel._edge_tab
+            screen = panel.screen()
+            area = _navigator_work_area(screen)
+            panel.resize(panel.width(), min(panel.height(), area.height() // 2))
+            for edge in ('left', 'right'):
+                for dropped in (False, True):
+                    with self.subTest(edge=edge, dropped=dropped):
+                        panel.show()
+                        frame = panel.frameGeometry()
+                        frame.moveTop(area.top() + 30)
+                        if edge == 'left':
+                            frame.moveLeft(area.left())
+                        else:
+                            frame.moveRight(area.right())
+                        panel.move(frame.topLeft())
+                        release = QPoint(getattr(area, edge)(), frame.bottom())
+                        with patch('window_navigator.QCursor.pos', return_value=release):
+                            tab.stow(screen, edge, panel.frameGeometry(), dropped=dropped)
+                        self.assertEqual(tab.geometry().top(), frame.top())
+                        self.assertEqual(getattr(tab.geometry(), edge)(), getattr(area, edge)())
+
+                        work = area.adjusted(0, 45, 0, 0)
+                        tab.place_on_edge(work)
+                        self.assertEqual(tab.geometry().top(), work.top())
+                        with patch('window_navigator.QCursor.pos', return_value=tab.geometry().center()):
+                            tab.check_edge_hover()
+                        self.assertTrue(panel.isVisible())
+                        self.assertEqual(panel.frameGeometry().top(), work.top())
+            panel.close()
+
     def test_one_point_return_after_leaving_right_edge_reveals_panel(self):
         from unittest.mock import patch
         from PyQt6.QtCore import QPoint, Qt
