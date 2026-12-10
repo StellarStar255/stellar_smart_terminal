@@ -263,6 +263,7 @@ def test_background_stowed_tab_survives_screen_removal(panels, has_replacement, 
 
     class RemovedScreen(QObject):
         availableGeometryChanged = pyqtSignal(QRect)
+        geometryChanged = pyqtSignal(QRect)
 
         def availableGeometry(self):
             return remaining.availableGeometry()

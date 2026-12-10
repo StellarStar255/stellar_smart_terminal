@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.157 release notes](docs/releases/v1.35.157.md) — Keep the floating Window Navigator visible while moving or resizing it on X11, and reopen it within the current display when the monitor layout changes.
+[v1.35.158 release notes](docs/releases/v1.35.158.md) — The floating Window Navigator stays within the screen when it hides at an edge on scaled Linux displays. Linux updates preserve your desktop launcher.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

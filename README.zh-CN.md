@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.157 更新说明](docs/releases/v1.35.157.md) — 在 X11 下移动或缩放浮动导航窗时，窗口会保持可见。切换显示器后重新打开导航窗时，窗口位置会适应当前屏幕。
+[v1.35.158 更新说明](docs/releases/v1.35.158.md) — 修复 Linux 缩放显示下浮动导航窗无法收起或把手超出屏幕的问题。Linux 更新重启时会沿用用户的桌面启动入口。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

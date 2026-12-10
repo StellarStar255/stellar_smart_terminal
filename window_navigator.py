@@ -1666,9 +1666,8 @@ class _NavigatorEdgeTab(QWidget):
         self._stow_pointer = QCursor.pos()
         if edge in ('left', 'right') and not dropped and self.revealed_anchor != (screen, edge):
             self._tab_offset = frame.height() // 2
-        self.docked_screen = screen
+        self._set_docked_screen(screen)
         self.docked_edge = edge
-        self.docked_screen.availableGeometryChanged.connect(self.place_on_edge)
         self.timer.stop()
         # Align the expanded panel only after it is off screen. Otherwise
         # an overshooting drop shows a second, snapped frame before the tab.
@@ -1680,6 +1679,21 @@ class _NavigatorEdgeTab(QWidget):
             self._stow_pointer = None
         self._show_at_edge(self)
         self._sync_hover_timer()
+
+    def _set_docked_screen(self, screen):
+        if self.docked_screen is screen:
+            return
+        if self.docked_screen is not None:
+            self.docked_screen.availableGeometryChanged.disconnect(self.place_on_edge)
+            self.docked_screen.geometryChanged.disconnect(self._dock_screen_geometry_changed)
+        self.docked_screen = screen
+        if screen is not None:
+            screen.availableGeometryChanged.connect(self.place_on_edge)
+            screen.geometryChanged.connect(self._dock_screen_geometry_changed)
+
+    def _dock_screen_geometry_changed(self):
+        if self.docked_screen is not None:
+            self.place_on_edge(self.docked_screen.availableGeometry())
 
     def place_on_edge(self, area, frame=None, *, drop_position=None):
         if self.docked_screen is None:
@@ -1722,8 +1736,7 @@ class _NavigatorEdgeTab(QWidget):
         self._stow_pointer = None
         self.hover_timer.stop()
         if self.docked_screen is not None:
-            self.docked_screen.availableGeometryChanged.disconnect(self.place_on_edge)
-            self.docked_screen = None
+            self._set_docked_screen(None)
             self.docked_edge = None
             self.hide()
 
@@ -1956,9 +1969,7 @@ class _NavigatorEdgeTab(QWidget):
         if screen is self.docked_screen:
             replacement = next((s for s in QApplication.screens() if s is not screen), None)
             if replacement:
-                screen.availableGeometryChanged.disconnect(self.place_on_edge)
-                self.docked_screen = replacement
-                replacement.availableGeometryChanged.connect(self.place_on_edge)
+                self._set_docked_screen(replacement)
                 self.place_on_edge(replacement.availableGeometry())
                 self.reveal()
             else:
