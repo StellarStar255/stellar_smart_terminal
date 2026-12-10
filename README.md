@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.161 release notes](docs/releases/v1.35.161.md) — On Linux X11, the floating Window Navigator reopens at its left or right handle when the window manager shifts it during reveal.
+[v1.35.162 release notes](docs/releases/v1.35.162.md) — Search and switch branches, publish to a chosen remote with upstream tracking, and create branches from the commit graph.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.161 更新说明](docs/releases/v1.35.161.md) — Linux X11 上，悬停展开左侧或右侧导航把手时，浮动导航窗会回到把手所在位置。
+[v1.35.162 更新说明](docs/releases/v1.35.162.md) — 搜索并切换分支，选择远程发布分支并建立上游跟踪，也可从提交图新建分支。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
