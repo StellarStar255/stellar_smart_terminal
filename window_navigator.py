@@ -1295,9 +1295,10 @@ class _NavigatorEdgeTab(QWidget):
         self.docked_edge = None
         self.revealed_anchor = None
         self._reveal_client_position = None
+        self._restore_x11_reveal = False
         self._placement_timer = QTimer(self)
         self._placement_timer.setSingleShot(True)
-        self._placement_timer.timeout.connect(lambda: self.release_moved_anchor(allow_client_position=True))
+        self._placement_timer.timeout.connect(self._finish_reveal_placement)
         self.timer = QTimer(self)
         self.timer.setInterval(32)  # Fallback for native title bars and inactive tool windows.
         self.timer.timeout.connect(self.check_pointer)
@@ -1622,6 +1623,23 @@ class _NavigatorEdgeTab(QWidget):
         self._outside_since = None
         self.arm()
 
+    def _finish_reveal_placement(self):
+        restore = self._restore_x11_reveal
+        self._restore_x11_reveal = False
+        if (restore and self.revealed_anchor and self.panel.isVisible()
+                and not self.mouse_buttons_down() and not self.panel._client_drag_active()
+                and (self.panel.pos() - self._reveal_position).manhattanLength() > 2
+                and not self._at_reveal_client_position(self.panel.pos())):
+            # Some X11 window managers place the client at the requested
+            # frame coordinates while mapping it. Move the decorated window
+            # once it is visible, after the window manager has placed it.
+            anchor = self.revealed_anchor
+            self.panel.move(self._reveal_position)
+            self.revealed_anchor = anchor
+            self.arm()
+            return
+        self.release_moved_anchor(allow_client_position=True)
+
     def _at_reveal_client_position(self, position):
         return (self._reveal_client_position is not None
                 and (position - self._reveal_client_position).manhattanLength() <= 2)
@@ -1672,6 +1690,7 @@ class _NavigatorEdgeTab(QWidget):
 
     def stow(self, screen, edge, frame, *, dropped=False):
         self._placement_timer.stop()
+        self._restore_x11_reveal = False
         self._hover_origin = None
         self._outside_since = None
         self._stow_pointer = QCursor.pos()
@@ -1766,6 +1785,7 @@ class _NavigatorEdgeTab(QWidget):
 
     def dismiss(self):
         self._placement_timer.stop()
+        self._restore_x11_reveal = False
         self._reveal_on_activate = False
         self._stop_background_checks()
         self.revealed_anchor = None
@@ -1917,6 +1937,9 @@ class _NavigatorEdgeTab(QWidget):
             if self.panel.pos() != position and not self._at_reveal_client_position(self.panel.pos()):
                 self.panel.move(position)
             self._show_at_edge(self.panel)
+            if self._reveal_client_position is not None and self.revealed_anchor:
+                self._restore_x11_reveal = True
+                self._placement_timer.start(120)
             # Stage Manager can inset a newly ordered-in window from the left edge.
             position = self._reveal_position
             if self.panel.pos() != position and not self._at_reveal_client_position(self.panel.pos()):
@@ -2590,6 +2613,7 @@ class WindowNavigatorPanel(QWidget):
             # receive only the final move, with no mouse button reported.
             if tab.revealed_anchor:
                 if dragging or not event.spontaneous() or tab._drag_sizes:
+                    tab._restore_x11_reveal = False
                     tab.release_moved_anchor()
                 elif QApplication.platformName() != 'cocoa':
                     if tab._hover_origin is not None or tab._reveal_client_position is not None:

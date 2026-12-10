@@ -159,6 +159,7 @@ def test_floating_native_click_transfers_focus_only_on_release(windows, activate
         nav.move(app.primaryScreen().availableGeometry().center())
         nav.show_floating()
         activate_test_window(source)
+        assert QTest.qWaitForWindowExposed(nav)
         nav._force_refresh()
         for destination in (source, target):
             listing = nav.window_list

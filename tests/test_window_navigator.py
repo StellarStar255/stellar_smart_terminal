@@ -1095,6 +1095,12 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.assertTrue(panel.isVisible())
                     move.assert_not_called()
                 with patch.object(QMoveEvent, 'spontaneous', return_value=True):
+                    # The WM may map the decorated window with a misplaced frame.
+                    panel.move(area.topLeft() - QPoint(0, 22))
+                    tab._placement_timer.timeout.emit()
+                self.assertEqual(panel.pos(), area.topLeft())
+                self.assertEqual(tab.revealed_anchor, (screen, 'left'))
+                with patch.object(QMoveEvent, 'spontaneous', return_value=True):
                     panel.move(area.topLeft() + QPoint(64, 32))
                     tab._placement_timer.timeout.emit()
                 self.assertIsNone(tab.revealed_anchor)

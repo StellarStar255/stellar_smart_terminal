@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.160 更新说明](docs/releases/v1.35.160.md) — Windows 上，浮动导航窗向左或向右收起时，把手会对齐导航窗上沿。
+[v1.35.161 更新说明](docs/releases/v1.35.161.md) — Linux X11 上，悬停展开左侧或右侧导航把手时，浮动导航窗会回到把手所在位置。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
