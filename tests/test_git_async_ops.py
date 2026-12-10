@@ -1249,44 +1249,47 @@ class TestGitAsyncOps(unittest.TestCase):
         note = Path(self.repo, 'a.txt')
         note.write_text('unsaved main notes\n', encoding='utf-8')
         other = GitPanel()
-        self.addCleanup(other.deleteLater)
-        self.addCleanup(other.shutdown)
-        other.set_repository(self.repo)
-        entered, release, switch_started = Event(), Event(), Event()
-        manager = self.panel.git_manager
-        run_git = manager._run_git
-        checkout = other.git_manager.try_checkout_ref
+        try:
+            other.set_repository(self.repo)
+            entered, release, switch_started = Event(), Event(), Event()
+            manager = self.panel.git_manager
+            run_git = manager._run_git
+            checkout = other.git_manager.try_checkout_ref
 
-        def delayed_discard(*args, **kwargs):
-            if args == ('checkout', '--', 'a.txt'):
-                entered.set()
-                assert release.wait(5)
-            return run_git(*args, **kwargs)
+            def delayed_discard(*args, **kwargs):
+                if args == ('checkout', '--', 'a.txt'):
+                    entered.set()
+                    assert release.wait(5)
+                return run_git(*args, **kwargs)
 
-        def record_checkout(*args, **kwargs):
-            switch_started.set()
-            return checkout(*args, **kwargs)
+            def record_checkout(*args, **kwargs):
+                switch_started.set()
+                return checkout(*args, **kwargs)
 
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
-                patch.object(manager, '_run_git', side_effect=delayed_discard), \
-                patch.object(other.git_manager, 'try_checkout_ref', side_effect=record_checkout):
-            try:
-                self.panel._on_discard_file('a.txt')
-                self.assertTrue(entered.wait(5))
-                other._on_ref_changed('local', 'field-notes')
-                self.assertFalse(switch_started.wait(0.2))
-                self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'main')
-            finally:
-                release.set()
-            self._wait_workers()
-            deadline = time.monotonic() + 5
-            while other._checkout_running and time.monotonic() < deadline:
-                self.app.processEvents()
-                time.sleep(0.01)
-        self.assertFalse(other._checkout_running)
-        self.assertTrue(switch_started.is_set())
-        self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'field-notes')
-        self.assertEqual(note.read_text(encoding='utf-8'), 'hello\n')
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
+                    patch.object(manager, '_run_git', side_effect=delayed_discard), \
+                    patch.object(other.git_manager, 'try_checkout_ref', side_effect=record_checkout):
+                try:
+                    self.panel._on_discard_file('a.txt')
+                    self.assertTrue(entered.wait(5))
+                    other._on_ref_changed('local', 'field-notes')
+                    self.assertFalse(switch_started.wait(0.2))
+                    self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'main')
+                finally:
+                    release.set()
+                self._wait_workers()
+                deadline = time.monotonic() + 5
+                while other._checkout_running and time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(0.01)
+            self.assertFalse(other._checkout_running)
+            self.assertTrue(switch_started.is_set())
+            self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'field-notes')
+            self.assertEqual(note.read_text(encoding='utf-8'), 'hello\n')
+        finally:
+            # On Windows a Git subprocess can keep the shared temporary worktree open.
+            other.shutdown()
+            other.deleteLater()
 
     def test_conflict_resolution_and_merge_commit_finish_before_checkout(self):
         from PyQt6.QtWidgets import QMessageBox
@@ -1358,6 +1361,45 @@ class TestGitAsyncOps(unittest.TestCase):
         self.assertIn(t("git.operation_head_changed"), self.git_errors)
         self.assertEqual(note.read_text(encoding='utf-8'), 'new field notes\n')
 
+    def test_discard_retry_does_not_cross_a_terminal_branch_switch(self):
+        from i18n import t
+        from PyQt6.QtWidgets import QMessageBox
+
+        _git(self.repo, 'branch', 'field-notes')
+        manager = self.panel.git_manager
+        note = Path(self.repo, 'a.txt')
+        note.write_text('unfinished notes\n', encoding='utf-8')
+        index_lock = Path(self.repo) / '.git' / 'index.lock'
+        index_lock.touch()
+        rejected, release = Event(), Event()
+        run_once = manager._run_git_once
+
+        def delay_after_lock_failure(args, *rest, **kwargs):
+            result = run_once(args, *rest, **kwargs)
+            if args == ['checkout', '--', 'a.txt'] and not result[0] and 'index.lock' in result[1]:
+                rejected.set()
+                assert release.wait(5)
+            return result
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
+                patch.object(manager, '_run_git_once', side_effect=delay_after_lock_failure):
+            try:
+                self.panel._on_discard_file('a.txt')
+                self.assertTrue(rejected.wait(5))
+                index_lock.unlink()
+                _git(self.repo, 'switch', 'field-notes')
+                note.write_text('new field notes\n', encoding='utf-8')
+            finally:
+                index_lock.unlink(missing_ok=True)
+                release.set()
+            self._wait_workers()
+
+        self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'field-notes')
+        self.assertEqual(note.read_text(encoding='utf-8'), 'new field notes\n')
+        self.assertEqual(self.git_errors, [
+            t("git_mgr.discard_failed", error=t("git.operation_head_changed")),
+        ])
+
     def test_light_refresh_updates_external_head_and_upstream(self):
         import tempfile
         from i18n import t
@@ -1417,11 +1459,34 @@ class TestGitAsyncOps(unittest.TestCase):
                             for row in self.panel.graph_widget._commits))
         self.assertEqual(self.panel.commit_widget.pull_btn.text(), '↓ ' + t("git.pull_action") + ' (1)')
 
+        _git(str(peer), 'reset', '--hard', 'HEAD^')
+        _git(str(peer), 'commit', '--allow-empty', '-m', 'Replace remote observations')
+        replacement = _git(str(peer), 'rev-parse', 'HEAD')
+        _git(str(peer), 'push', '--force-with-lease', 'origin', 'field-notes')
+        _git(self.repo, 'fetch', 'archive')
+        refresh_status()
+        self.assertTrue(any(row['hash'] == replacement and 'archive/field-notes' in row['refs']
+                            for row in self.panel.graph_widget._commits))
+        self.assertFalse(any(row['hash'] == peer_head for row in self.panel.graph_widget._commits))
+        self.assertEqual(button.text(), '↑ ' + t("git.push_action") + ' (1)')
+        self.assertEqual(self.panel.commit_widget.pull_btn.text(), '↓ ' + t("git.pull_action") + ' (1)')
+
         with patch.object(manager, 'get_log', wraps=manager.get_log) as log:
             (Path(self.repo) / 'a.txt').write_text('a working edit\n', encoding='utf-8')
             refresh_status()
             log.assert_not_called()
         self.assertEqual(self.panel.changes_widget.unstaged_layout.count(), 1)
+
+        _git(self.repo, 'reset', '--hard', replacement)
+        refresh_status()
+        self.assertTrue(any('archive/field-notes' in row['refs']
+                            for row in self.panel.graph_widget._commits))
+        _git(str(peer), 'push', 'origin', '--delete', 'field-notes')
+        _git(self.repo, 'fetch', '--prune', 'archive')
+        refresh_status()
+        self.assertFalse(any('archive/field-notes' in row['refs']
+                             for row in self.panel.graph_widget._commits))
+        self.assertEqual(button.text(), '↑ ' + t("git.push_action"))
         self.assertEqual(self.git_errors, [])
 
     def test_stash_action_never_uses_a_replaced_list_entry(self):

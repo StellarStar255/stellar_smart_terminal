@@ -221,10 +221,11 @@ class GitStatus:
     upstream: str = ""
     ahead: int = 0
     behind: int = 0
+    upstream_oid: str = ""
 
     @property
-    def ref_state(self) -> tuple[str, str, str, int, int]:
-        return self.branch, self.oid, self.upstream, self.ahead, self.behind
+    def ref_state(self) -> tuple[str, str, str, int, int, str]:
+        return self.branch, self.oid, self.upstream, self.ahead, self.behind, self.upstream_oid
 
 
 @dataclass
@@ -555,13 +556,19 @@ class GitManager(QObject):
                 if thread.isInterruptionRequested():
                     return None
                 self._operation.repository = repository
+                self._operation.expected_head = expected_head
                 try:
                     return fn()
                 finally:
+                    del self._operation.expected_head
                     del self._operation.repository
             finally:
                 lock.release()
         return None
+
+    def _operation_head_changed(self, repository) -> bool:
+        expected = getattr(self._operation, 'expected_head', None)
+        return expected not in (None, ('unknown', '')) and self.get_head_ref(repo_path=repository) != expected
 
     def _run_git(self, *args, check: bool = True, timeout: int = 30,
                  input_text: str = None, repo_path=None) -> Tuple[bool, str]:
@@ -578,8 +585,7 @@ class GitManager(QObject):
             (成功与否, 输出内容)
 
         失败输出显示为锁文件竞争（另一 git 进程正持有 index.lock 等）时
-        按 _LOCK_RETRY_DELAYS 退避重试：git 拿不到锁即刻放弃且未做任何
-        修改，重跑同一命令是安全的。
+        按 _LOCK_RETRY_DELAYS 退避重试，并在重试前重新核对当前分支。
         """
         repo_path = repo_path or self.repo_path
         if not repo_path:
@@ -590,6 +596,10 @@ class GitManager(QObject):
         delays = _lock_retry_delays()
         attempts = len(delays) + 1 if delays else 2
         for attempt in range(attempts):
+            # The HEAD query itself must not re-enter the guard.
+            if (attempt and args[0] not in ('symbolic-ref', 'describe', 'rev-parse')
+                    and self._operation_head_changed(repo_path)):
+                return False, t("git.operation_head_changed")
             ok, output = self._run_git_once(list(args), check, timeout, input_text,
                                             repo_path=repo_path)
             if ok or not check or not _is_lock_contention(output):
@@ -720,6 +730,7 @@ class GitManager(QObject):
         self.status_ok.emit()
 
         status = GitStatus([], [])
+        upstream_present = False
         records = iter(output.split('\0'))
         for record in records:
             if record.startswith('# branch.'):
@@ -731,6 +742,7 @@ class GitManager(QObject):
                 elif key == 'upstream':
                     status.upstream = value
                 elif key == 'ab':
+                    upstream_present = True
                     ahead, behind = value.split()
                     status.ahead, status.behind = int(ahead), -int(behind)
                 continue
@@ -757,6 +769,18 @@ class GitManager(QObject):
                 status.staged.append(GitFile(path=path, status=index_status, old_path=old_path))
             if worktree_status:
                 status.unstaged.append(GitFile(path=path, status=worktree_status, old_path=old_path))
+
+        # Diverging branches can change upstream tips without changing commit counts.
+        # Git omits the counts when the upstream is missing. Zero counts already tell us its tip.
+        if upstream_present:
+            if not (status.ahead or status.behind):
+                status.upstream_oid = status.oid
+            else:
+                upstream = f'{status.branch}@{{upstream}}'
+                ok, oid = self._run_git('rev-parse', '--verify', '--quiet', '--end-of-options',
+                                        upstream, repo_path=repo_path)
+                if ok:
+                    status.upstream_oid = oid.strip()
         return status
 
     def _parse_status(self, char: str) -> Optional[FileStatus]:
@@ -887,6 +911,9 @@ class GitManager(QObject):
             return False
         if not status:
             return True
+        if self._operation_head_changed(self.repo_path):
+            self.error_occurred.emit(t("git_mgr.discard_failed", error=t("git.operation_head_changed")))
+            return False
         # A staged deletion and an untracked replacement can share the same name.
         if any(line.startswith('?? ') for line in status.split('\n')):
             try:
@@ -1532,6 +1559,8 @@ class GitManager(QObject):
         delays = _lock_retry_delays()
         attempts = len(delays) + 1 if delays else 2
         for attempt in range(attempts):
+            if attempt and self._operation_head_changed(repo_path):
+                return False, t("git.operation_head_changed")
             ok, output = self._run_git_verbose_once(list(args), timeout, repo_path=repo_path)
             if ok or not _is_lock_contention(output):
                 return ok, output

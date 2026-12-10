@@ -2476,18 +2476,24 @@ class _BranchComboBox(QComboBox):
         self.activated.emit(source.row())
 
     def eventFilter(self, watched, event):
-        if watched in (self._search, self.picker) and event.type() == QEvent.Type.KeyPress:
-            key = event.key()
-            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self._accept_ref(self.picker.currentIndex())
-                return True
-            if key == Qt.Key.Key_Escape:
-                self.hidePopup()
-                return True
-            if watched is self._search and key in (Qt.Key.Key_Up, Qt.Key.Key_Down,
-                                                   Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
-                QCoreApplication.sendEvent(self.picker, event)
-                return True
+        # Qt can call the combo's own filter while the Python popup is being created or destroyed.
+        if event.type() != QEvent.Type.KeyPress:
+            return super().eventFilter(watched, event)
+        search = getattr(self, '_search', None)
+        picker = getattr(self, 'picker', None)
+        if picker is None or (watched is not search and watched is not picker):
+            return super().eventFilter(watched, event)
+        key = event.key()
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._accept_ref(picker.currentIndex())
+            return True
+        if key == Qt.Key.Key_Escape:
+            self.hidePopup()
+            return True
+        if watched is search and key in (Qt.Key.Key_Up, Qt.Key.Key_Down,
+                                         Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+            QCoreApplication.sendEvent(picker, event)
+            return True
         return super().eventFilter(watched, event)
 
 

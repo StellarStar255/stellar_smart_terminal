@@ -73,6 +73,22 @@ class TestGitPanelLazyTheme(unittest.TestCase):
             if visible:
                 self.assertGreaterEqual(label.width(), label.sizeHint().width())
 
+    def test_branch_combo_filter_handles_qt_events_without_python_popup_attributes(self):
+        from PyQt6.QtCore import QEvent, QTimerEvent, Qt
+        from PyQt6.QtGui import QKeyEvent
+        from PyQt6.QtWidgets import QComboBox
+        from git_widget import _BranchComboBox
+
+        # Qt dispatches through the subclass during its native lifecycle, even
+        # when the Python-owned popup attributes are unavailable.
+        selector = _BranchComboBox.__new__(_BranchComboBox)
+        QComboBox.__init__(selector)
+        self.addCleanup(selector.deleteLater)
+        watched = selector.view().viewport()
+        self.assertFalse(selector.eventFilter(watched, QTimerEvent(1)))
+        key_event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
+        self.assertFalse(selector.eventFilter(watched, key_event))
+
     def test_standalone_header_has_icons(self):
         from git_widget import GitHeaderWidget
         import themes
