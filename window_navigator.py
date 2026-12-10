@@ -1116,23 +1116,33 @@ class _NavigatorMoveTitle(QLabel):
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_offset = None
             panel = self.window()
+            backend = QApplication.platformName()
             # Wayland needs the serial of the initiating pointer press.
-            if not panel.windowHandle().startSystemMove() and QApplication.platformName() == 'xcb':
+            # On X11, move dockable panels ourselves so the WM cannot tile them
+            # before the navigator can hide at the edge.
+            if backend == 'xcb' and (panel._edge_tab.auto_hide or not panel.windowHandle().startSystemMove()):
                 self._drag_offset = event.globalPosition().toPoint() - panel.pos()
+            elif backend.startswith('wayland'):
+                panel.windowHandle().startSystemMove()
             event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
         if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            self.window().move(event.globalPosition().toPoint() - self._drag_offset)
+            panel = self.window()
+            panel._edge_tab.wait_for_visit = False
+            panel.move(event.globalPosition().toPoint() - self._drag_offset)
             event.accept()
             return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            dragging = self._drag_offset is not None
             self._drag_offset = None
+            if dragging:
+                self.window()._sync_floating_visibility(QApplication.applicationState())
         super().mouseReleaseEvent(event)
 
 
@@ -1171,7 +1181,8 @@ class _NavigatorResizeBorder(QWidget):
         edges = self._resize_edges(event.position().toPoint())
         if edges and event.button() == Qt.MouseButton.LeftButton:
             self.panel._edge_tab.finish_title_drag()
-            if not self.panel.windowHandle().startSystemResize(edges):
+            local_resize = QApplication.platformName() == 'xcb' and self.panel._edge_tab.auto_hide
+            if local_resize or not self.panel.windowHandle().startSystemResize(edges):
                 self._resize_drag = edges, event.globalPosition().toPoint(), self.panel.geometry()
             event.accept()
             return
@@ -1210,7 +1221,10 @@ class _NavigatorResizeBorder(QWidget):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            dragging = self._resize_drag is not None
             self._resize_drag = None
+            if dragging:
+                self.panel._sync_floating_visibility(QApplication.applicationState())
         super().mouseReleaseEvent(event)
 
 
@@ -1224,8 +1238,12 @@ class _NavigatorEdgeTab(QWidget):
 
     def __init__(self, panel):
         # A native tool owned by a hidden window can disappear with its owner.
-        super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
-                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus)
+        flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                 | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus)
+        if QApplication.platformName() == 'xcb':
+            # The handle must sit on the exact edge, outside WM placement rules.
+            flags |= Qt.WindowType.X11BypassWindowManagerHint
+        super().__init__(None, flags)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
@@ -1592,7 +1610,8 @@ class _NavigatorEdgeTab(QWidget):
         panel = self.panel
         # X11 can report button-up and the old frame while the WM is still
         # dragging. Stowing here would unmap the window under the pointer.
-        if panel._x11_focus and panel._x11_focus.grabbed:
+        if panel._client_drag_active() or (panel._x11_focus and panel._x11_focus.grabbed):
+            self._outside_since = None
             return
         edge = self.edge()
         if not edge:
@@ -2016,6 +2035,10 @@ class WindowNavigatorPanel(QWidget):
         self._theme = dict(_FALLBACK_THEME)
         self._setup_ui()
         self._resize_border = None if embedded else _NavigatorResizeBorder(self)
+        if self._resize_border is not None:
+            self._resize_border.installEventFilter(self)
+            if isinstance(self.title_label, _NavigatorMoveTitle):
+                self.title_label.installEventFilter(self)
         viewed = pin_to if pin_to is not None else QApplication.activeWindow()
         if isinstance(viewed, main_window.MainWindow):
             self.window_list.viewed_window_id = id(viewed)
@@ -2518,9 +2541,15 @@ class WindowNavigatorPanel(QWidget):
                 self._edge_tab.guard_title_drag()
             self._edge_tab.arm()
 
+    def _client_drag_active(self):
+        return ((self._resize_border is not None and self._resize_border._resize_drag is not None)
+                or getattr(getattr(self, 'title_label', None), '_drag_offset', None) is not None)
+
     def _sync_floating_visibility(self, state):
         tab = self._edge_tab
         if state != Qt.ApplicationState.ApplicationActive:
+            if self._client_drag_active():
+                return
             if self._x11_focus and self._x11_focus.grabbed:
                 self._x11_focus.deferred = True
                 return
@@ -2544,6 +2573,8 @@ class WindowNavigatorPanel(QWidget):
             tab._stow_pointer = QCursor.pos()
             tab._show_at_edge(tab)
             tab._sync_hover_timer()
+        elif self.isVisible():
+            tab.arm()
 
     def show_floating(self, *, wait_for_visit=True):
         self._edge_tab.wait_for_visit = wait_for_visit and self._edge_tab.auto_hide
@@ -3468,6 +3499,13 @@ class WindowNavigatorPanel(QWidget):
         颜色刷新失败绝不能让事件过滤器抛出异常。
         """
         try:
+            if event.type() == QEvent.Type.UngrabMouse:
+                if obj is self._resize_border and obj._resize_drag is not None:
+                    obj._resize_drag = None
+                    self._sync_floating_visibility(QApplication.applicationState())
+                elif isinstance(obj, _NavigatorMoveTitle) and obj._drag_offset is not None:
+                    obj._drag_offset = None
+                    self._sync_floating_visibility(QApplication.applicationState())
             if (self._passive_clicks and obj is self.search_input
                     and event.type() == QEvent.Type.MouseButtonPress):
                 # Change the native hint in place. QWidget.setWindowFlag would
@@ -3814,6 +3852,10 @@ class WindowNavigatorPanel(QWidget):
     def hideEvent(self, event):
         """隐藏时保存设置"""
         if self._edge_tab:
+            if self._resize_border is not None:
+                self._resize_border._resize_drag = None
+            if isinstance(getattr(self, 'title_label', None), _NavigatorMoveTitle):
+                self.title_label._drag_offset = None
             self._edge_tab.stop_title_press_monitor()
             self._edge_tab.timer.stop()
             self._edge_tab.finish_title_drag()

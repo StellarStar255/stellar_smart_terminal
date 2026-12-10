@@ -47,13 +47,18 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         from PyQt6.QtCore import QPoint, Qt
         from PyQt6.QtGui import QWindow
         from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QApplication
         from window_navigator import WindowNavigatorPanel
 
-        for backend, accepted in [('wayland', True), ('wayland', False), ('xcb', True), ('xcb', False)]:
-            with self.subTest(backend=backend, accepted=accepted), patch(
-                    'window_navigator.QApplication.platformName', return_value=backend):
+        for backend, accepted, auto_hide in [
+                ('wayland', True, True), ('wayland', False, True),
+                ('xcb', True, False), ('xcb', False, False), ('xcb', True, True)]:
+            with self.subTest(backend=backend, accepted=accepted, auto_hide=auto_hide), patch(
+                    'window_navigator.QApplication.platformName', return_value=backend), patch.object(
+                    QApplication, 'applicationState', return_value=Qt.ApplicationState.ApplicationActive):
                 panel = WindowNavigatorPanel()
                 self.addCleanup(panel.deleteLater)
+                panel._edge_tab.auto_hide = auto_hide
                 panel.move(150, 100)
                 panel.show()
                 self.app.processEvents()
@@ -69,10 +74,14 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     QTest.mouseClick(label, Qt.MouseButton.RightButton, pos=pos)
                     move.assert_not_called()
                     QTest.mousePress(label, Qt.MouseButton.LeftButton, pos=pos)
-                    move.assert_called_once()
+                    if backend == 'xcb' and auto_hide:
+                        move.assert_not_called()
+                    else:
+                        move.assert_called_once()
                     QTest.mouseMove(label, pos + delta)
                     QTest.mouseRelease(label, Qt.MouseButton.LeftButton, pos=pos)
-                self.assertEqual(panel.pos(), origin if accepted or backend == 'wayland' else origin + delta)
+                moves_locally = backend == 'xcb' and (auto_hide or not accepted)
+                self.assertEqual(panel.pos(), origin + delta if moves_locally else origin)
                 panel.hide()
 
     def test_x11_focus_grab_keeps_panel_visible_until_focus_settles(self):
@@ -523,6 +532,54 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertTrue(tab.isVisible())
             tab.reveal()
             self.assertEqual(panel.frameGeometry().size(), frame.size())
+            panel.close()
+
+    def test_x11_docked_panel_stays_visible_during_move_and_resize(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, QSize, Qt
+        from PyQt6.QtGui import QWindow
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QApplication
+        from window_navigator import WindowNavigatorPanel
+
+        active = Qt.ApplicationState.ApplicationActive
+        inactive = Qt.ApplicationState.ApplicationInactive
+        with patch.object(QApplication, 'platformName', return_value='xcb'), patch(
+                'app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
+                'app_config.update_config'), patch.object(QApplication, 'applicationState', return_value=active) as state:
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            self.app.processEvents()
+            area = panel.screen().availableGeometry()
+            tab = panel._edge_tab
+            for resize in (False, True):
+                panel.move(area.topLeft() + QPoint(0, 60))
+                tab.stow(panel.screen(), 'left', panel.frameGeometry())
+                tab.reveal()
+                before = panel.geometry()
+                origin = panel.pos()
+                target = panel._resize_border if resize else panel.title_label
+                point = panel.rect().bottomRight() - QPoint(3, 3) if resize else target.rect().center()
+                delta = QPoint(30, 25)
+                with patch.object(QWindow, 'startSystemResize', return_value=True) as native_resize:
+                    QTest.mousePress(target, Qt.MouseButton.LeftButton, pos=point)
+                    native_resize.assert_not_called()
+                    with patch.object(tab, 'mouse_buttons_down', return_value=False), patch(
+                            'window_navigator.QCursor.pos', return_value=area.bottomRight()):
+                        tab.check_pointer()
+                        state.return_value = inactive
+                        panel._sync_floating_visibility(inactive)
+                        self.assertTrue(panel.isVisible())
+                        self.assertFalse(tab.isVisible())
+                    state.return_value = active
+                    QTest.mouseMove(target, point + delta)
+                    QTest.mouseRelease(target, Qt.MouseButton.LeftButton, pos=point + delta)
+                self.assertFalse(panel._client_drag_active())
+                if resize:
+                    self.assertEqual(panel.size(), before.size() + QSize(delta.x(), delta.y()))
+                else:
+                    self.assertEqual(panel.pos(), origin + delta)
             panel.close()
 
     def test_explicit_show_waits_for_first_visit_and_edge_handle_accepts_clicks(self):
