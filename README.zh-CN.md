@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.158 更新说明](docs/releases/v1.35.158.md) — 修复 Linux 缩放显示下浮动导航窗无法收起或把手超出屏幕的问题。Linux 更新重启时会沿用用户的桌面启动入口。
+[v1.35.159 更新说明](docs/releases/v1.35.159.md) — Linux X11 上，浮动导航窗向左或向右收起时，把手会对齐导航窗上沿。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
