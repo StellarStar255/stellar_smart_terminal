@@ -1676,7 +1676,7 @@ class _NavigatorEdgeTab(QWidget):
         self._outside_since = None
         self._stow_pointer = QCursor.pos()
         if (edge in ('left', 'right') and not dropped and self.revealed_anchor != (screen, edge)
-                and QApplication.platformName() != 'xcb'):
+                and QApplication.platformName() not in ('xcb', 'windows')):
             self._tab_offset = frame.height() // 2
         self._set_docked_screen(screen)
         self.docked_edge = edge
@@ -1711,12 +1711,13 @@ class _NavigatorEdgeTab(QWidget):
         if self.docked_screen is None:
             return
         area = _navigator_work_area(self.docked_screen, area)
-        align_side_top = self.docked_edge in ('left', 'right') and QApplication.platformName() == 'xcb'
-        same_anchor = align_side_top and self.revealed_anchor == (self.docked_screen, self.docked_edge)
+        platform = QApplication.platformName()
+        x11_side = self.docked_edge in ('left', 'right') and platform == 'xcb'
+        same_anchor = x11_side and self.revealed_anchor == (self.docked_screen, self.docked_edge)
         updating_work_area = frame is None
         if frame is None:
             frame = self.panel.frameGeometry()
-        missing_frame = (align_side_top and (same_anchor or updating_work_area)
+        missing_frame = (x11_side and (same_anchor or updating_work_area)
                          and self._at_reveal_client_position(frame.topLeft())
                          and frame.topLeft() != self._reveal_position)
         if missing_frame:
@@ -1739,7 +1740,7 @@ class _NavigatorEdgeTab(QWidget):
             span = min(frame.height(), area.height())
             length = min(self.LENGTH, span)
             offset = 0
-            if not align_side_top:
+            if platform not in ('xcb', 'windows'):
                 if drop_position is not None:
                     self._tab_offset = max(0, min(drop_position.y() - y, span - 1))
                 offset = max(0, min(self._tab_offset - length // 2, span - length))
@@ -1758,7 +1759,7 @@ class _NavigatorEdgeTab(QWidget):
             self._reveal_client_position = position + inset
         else:
             self.panel.move(position)
-            self._reveal_client_position = self.panel.geometry().topLeft() if align_side_top else None
+            self._reveal_client_position = self.panel.geometry().topLeft() if x11_side else None
         self._reveal_frame_size = frame.size()
         self._reveal_position = position
         self.setGeometry(strip)

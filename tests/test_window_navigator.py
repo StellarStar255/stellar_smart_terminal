@@ -1000,13 +1000,18 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.app.sendPostedEvents(tab, QEnterEvent.Type.Enter)
                 self.assertEqual(panel.isVisible(), should_open)
 
-    def test_x11_side_handle_aligns_with_panel_top(self):
+    def test_x11_and_windows_side_handles_align_with_panel_top(self):
+        for backend in ('xcb', 'windows'):
+            with self.subTest(backend=backend):
+                self._check_side_handle_alignment(backend)
+
+    def _check_side_handle_alignment(self, backend):
         from unittest.mock import patch
         from PyQt6.QtCore import QPoint, Qt
         from PyQt6.QtWidgets import QApplication
         from window_navigator import WindowNavigatorPanel, _navigator_work_area
 
-        with patch.object(QApplication, 'platformName', return_value='xcb'), patch.object(
+        with patch.object(QApplication, 'platformName', return_value=backend), patch.object(
                 QApplication, 'applicationState', return_value=Qt.ApplicationState.ApplicationActive), patch(
                 'app_config.read_config', return_value={}), patch('app_config.update_config'):
             panel = WindowNavigatorPanel()
@@ -1039,6 +1044,13 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                             tab.check_edge_hover()
                         self.assertTrue(panel.isVisible())
                         self.assertEqual(panel.frameGeometry().top(), work.top())
+                        outside = area.bottomRight() if edge == 'left' else area.bottomLeft()
+                        with patch('window_navigator.QCursor.pos', return_value=outside):
+                            tab.check_pointer()
+                        self.assertTrue(tab.isVisible())
+                        self.assertFalse(panel.isVisible())
+                        self.assertEqual(tab.docked_edge, edge)
+                        self.assertEqual(tab.geometry().top(), work.top())
             panel.close()
 
     def test_x11_side_handle_keeps_its_anchor_while_the_frame_is_restored(self):
