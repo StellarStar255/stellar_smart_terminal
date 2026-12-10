@@ -78,5 +78,24 @@ class TestLinuxDesktopFile(unittest.TestCase):
         self.assertEqual(f.read_text(encoding='utf-8'), content)
 
 
+class TestLinuxQtPlatform(unittest.TestCase):
+    def test_profile_only_selects_xcb_on_linux_with_an_x_display(self):
+        for platform, env, config, expected in (
+            ('linux', {'DISPLAY': ':0'}, {'linux_qt_platform': 'xcb'}, 'xcb'),
+            ('linux', {'DISPLAY': ':0', 'QT_QPA_PLATFORM': 'wayland'}, {'linux_qt_platform': 'xcb'}, 'wayland'),
+            ('linux', {'WAYLAND_DISPLAY': 'wayland-0'}, {'linux_qt_platform': 'xcb'}, None),
+            ('linux', {'DISPLAY': ':0'}, {}, None),
+            ('darwin', {'DISPLAY': ':0'}, {'linux_qt_platform': 'xcb'}, None),
+        ):
+            with (
+                self.subTest(platform=platform, env=env, config=config),
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(app_mod.sys, 'platform', platform),
+                mock.patch.object(app_mod.app_config, 'read_config', return_value=config),
+            ):
+                app_mod._configure_linux_qt_platform()
+                self.assertEqual(os.environ.get('QT_QPA_PLATFORM'), expected)
+
+
 if __name__ == '__main__':
     unittest.main()

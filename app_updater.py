@@ -588,6 +588,11 @@ done
 kill -0 "$PID" 2>/dev/null && exit 1
 command -v pkexec >/dev/null 2>&1 || exit 1
 pkexec apt-get install -y "$DEB" || exit 1
+# Keep user desktop overrides, including the Qt backend selected in Exec.
+DESKTOP="${{XDG_DATA_HOME:-$HOME/.local/share}}/applications/stellar-smart-terminal.desktop"
+if [ -f "$DESKTOP" ] && command -v gio >/dev/null 2>&1; then
+  gio launch "$DESKTOP" && exit 0
+fi
 setsid "$EXE" >/dev/null 2>&1 &
 """
 

@@ -584,6 +584,14 @@ def configure_gui_thread_scheduling():
         sys.setswitchinterval(.001)
 
 
+def _configure_linux_qt_platform():
+    """Honor a profile's XWayland preference before Qt chooses a platform."""
+    if (sys.platform == 'linux' and os.environ.get('DISPLAY')
+            and not os.environ.get('QT_QPA_PLATFORM')
+            and app_config.read_config().get('linux_qt_platform') == 'xcb'):
+        os.environ['QT_QPA_PLATFORM'] = 'xcb'
+
+
 def main():
     """主函数"""
     # 尽早初始化日志系统，保证后续所有模块的 logger 输出有处可去
@@ -604,6 +612,7 @@ def main():
     cli_working_dir, qt_argv = parse_cli_args(sys.argv)
 
     # 创建应用
+    _configure_linux_qt_platform()
     app = SmartTerminalApplication(qt_argv)
 
     # 单实例：已有实例在跑就把打开请求转发过去并退出，避免起一个孤立的

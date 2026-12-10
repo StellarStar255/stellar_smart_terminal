@@ -233,7 +233,11 @@ class TestLinuxUpdaterScript(unittest.TestCase):
         self.assertIn("command -v pkexec", sh)
         # 系统授权 + apt 原地升级失败即停，不做半截安装
         self.assertIn('pkexec apt-get install -y "$DEB" || exit 1', sh)
-        # 升级成功后以独立会话重启
+        # Prefer the user desktop entry after install, with a direct fallback.
+        self.assertIn('${XDG_DATA_HOME:-$HOME/.local/share}/applications/stellar-smart-terminal.desktop', sh)
+        self.assertIn('gio launch "$DESKTOP" && exit 0', sh)
+        self.assertLess(sh.index('pkexec apt-get install'), sh.index('gio launch "$DESKTOP"'))
+        self.assertLess(sh.index('gio launch "$DESKTOP"'), sh.index('setsid "$EXE"'))
         self.assertIn('setsid "$EXE"', sh)
         self.assertIn("7777", sh)
 
