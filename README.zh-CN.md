@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.156 更新说明](docs/releases/v1.35.156.md) — 终端分屏可以使用独立字号，移到其他窗口时也会保留。命令搜索可以查找和切换导航与隐藏文件选项，并显示每项设置的作用对象和开关状态。
+[v1.35.157 更新说明](docs/releases/v1.35.157.md) — 在 X11 下移动或缩放浮动导航窗时，窗口会保持可见。切换显示器后重新打开导航窗时，窗口位置会适应当前屏幕。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

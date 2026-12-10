@@ -276,6 +276,7 @@ class TestFileListLayout(_Base):
     def test_remote_and_local_rows_render_the_same_marks_at_shared_zoom(self):
         from PyQt6.QtCore import QRect, Qt
         from PyQt6.QtGui import QImage, QPainter
+        from PyQt6.QtTest import QTest
         from PyQt6.QtWidgets import QStyleOptionViewItem
         from explorer_common import style_file_list
         from remote_explorer_widget import RemoteExplorerPanel
@@ -294,8 +295,17 @@ class TestFileListLayout(_Base):
                 (root / name).touch()
             entry = RemoteEntry(name, '/catalog/' + name, folder)
             remote._tree.addTopLevelItem(remote._make_item(entry))
-        local.set_root_path(str(root))
         local.set_show_hidden(True)
+        loaded = []
+        local.model.directoryLoaded.connect(loaded.append)
+        local.set_root_path(str(root))
+        for _ in range(100):
+            if any(os.path.normcase(os.path.realpath(path)) ==
+                   os.path.normcase(os.path.realpath(root)) for path in loaded):
+                break
+            QTest.qWait(10)
+        else:
+            self.fail(f"File system model did not load {root}")
         remote._stack.setCurrentWidget(remote._tree_page)
         for panel in (local, remote):
             panel.resize(400, 450)
@@ -326,7 +336,19 @@ class TestFileListLayout(_Base):
                                 tree.drawBranches(painter, rect, index)
                             images.append(image)
                         self.assertEqual(heights[0], heights[1])
-                        self.assertEqual(images[0], images[1])
+                        self.assertEqual(images[0].size(), images[1].size())
+                        # Qt can rasterize equivalent glyph outlines slightly differently
+                        # depending on which view first populates the font engine cache.
+                        pixels = [
+                            [image.pixel(x, y) for y in range(image.height()) for x in range(image.width())]
+                            for image in images
+                        ]
+                        ink = sum(pixel >> 24 for pixel in pixels[0])
+                        error = sum(max(abs(((a >> shift) & 255) - ((b >> shift) & 255))
+                                        for shift in (0, 8, 16, 24))
+                                    for a, b in zip(*pixels))
+                        self.assertGreater(ink, 0)
+                        self.assertLessEqual(error, ink * 0.01, f"{name}, {size}px, {background}")
                         if name.startswith('.'):
                             option = QStyleOptionViewItem()
                             remote._tree.itemDelegate().initStyleOption(option, indexes[1])
@@ -350,14 +372,17 @@ class TestFileListLayout(_Base):
         tree = p.tree_view
         for desc in (False, True):
             p.set_sort('name', desc)
+            expected_folders = sorted(['apples', 'pears'], reverse=desc)
             for _ in range(100):
                 self.app.processEvents()
                 if tree.model().rowCount(tree.rootIndex()) == 5:
-                    break
+                    folders = [tree.model().index(i, 0, tree.rootIndex()).data() for i in range(2)]
+                    if folders == expected_folders:
+                        break
                 QTest.qWait(10)
             rows = [tree.model().index(i, 0, tree.rootIndex()) for i in range(5)]
             names = [row.data(Qt.ItemDataRole.DisplayRole) for row in rows]
-            self.assertEqual(names[:2], sorted(['apples', 'pears'], reverse=desc))
+            self.assertEqual(names[:2], expected_folders)
             self.assertEqual(set(names[2:]), {'catalog.py', '.settings.json', '索引.md'})
             for row in rows:
                 option = QStyleOptionViewItem()
