@@ -1062,10 +1062,14 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
             with patch('window_navigator.QCursor.pos', return_value=outside):
                 tab.stow(screen, 'left', panel.frameGeometry())
-                tab.reveal()
                 client_position = area.topLeft() + QPoint(1, 22)
                 tab._reveal_client_position = client_position
+                with patch.object(panel, 'frameGeometry', side_effect=panel.geometry), patch.object(
+                        panel, 'move', wraps=panel.move) as move:
+                    tab.reveal()
+                    move.assert_called_once_with(client_position)
                 with patch.object(QMoveEvent, 'spontaneous', return_value=True):
+                    panel.move(area.topLeft())
                     panel.move(client_position)
                     self.assertTrue(tab._placement_timer.isActive())
                     tab._placement_timer.timeout.emit()

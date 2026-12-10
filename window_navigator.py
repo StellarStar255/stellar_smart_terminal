@@ -1909,10 +1909,15 @@ class _NavigatorEdgeTab(QWidget):
     def reveal(self):
         if self.docked_screen is not None and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
             position = self._reveal_position
+            if self._reveal_client_position is not None and self.panel.frameGeometry() == self.panel.geometry():
+                # X11 may unparent the hidden window before the next reveal.
+                # Position the client so restoring its frame keeps the intended top edge.
+                position = self._reveal_client_position
             if self.panel.pos() != position and not self._at_reveal_client_position(self.panel.pos()):
                 self.panel.move(position)
             self._show_at_edge(self.panel)
             # Stage Manager can inset a newly ordered-in window from the left edge.
+            position = self._reveal_position
             if self.panel.pos() != position and not self._at_reveal_client_position(self.panel.pos()):
                 anchor = self.revealed_anchor
                 self.panel.move(position)
