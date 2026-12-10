@@ -270,6 +270,41 @@ def test_late_hunk_result_cannot_replace_diff_of_sibling(window, tmp_path, monke
     assert git(second, 'diff', '--cached', '--name-only') == ''
 
 
+def test_checkout_waits_for_a_hunk_and_clears_the_old_diff(window, tmp_path, monkeypatch):
+    repo = tmp_path.resolve()
+    init_repo(repo)
+    git(repo, 'branch', 'review')
+    (repo / 'notes.txt').write_text('edited notes\n', encoding='utf-8')
+    window._open_git_repository(str(repo))
+    view = window.git_diff_view
+    panel = window.git_panel
+    panel.changes_widget.view_diff.emit('notes.txt', False)
+    until(lambda: view._hunk_patches and panel.header.branch_combo.findText('review') >= 0)
+
+    started, release = Event(), Event()
+    apply_patch = panel.git_manager.apply_patch
+
+    def delayed_apply(*args, **kwargs):
+        started.set()
+        return release.wait(8) and apply_patch(*args, **kwargs)
+
+    monkeypatch.setattr(panel.git_manager, 'apply_patch', delayed_apply)
+    view._apply_hunk(0)
+    try:
+        until(started.is_set)
+        selector = panel.header.branch_combo
+        selector.setCurrentIndex(selector.findText('review'))
+        assert view._gm is None
+        assert window._main_content_stack.currentWidget() is not view
+        assert panel._checkout_running
+        assert git(repo, 'branch', '--show-current') == 'main'
+    finally:
+        release.set()
+    until(lambda: not panel._checkout_running)
+    assert git(repo, 'branch', '--show-current') == 'review'
+    assert git(repo, 'diff', '--cached', '--name-only') == 'notes.txt'
+
+
 def test_stage_and_unstage_hunk_preserve_crlf_and_unicode_separator(window, tmp_path):
     repo = tmp_path.resolve()
     init_repo(repo)

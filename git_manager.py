@@ -428,6 +428,8 @@ class GitManager(QObject):
         if args[0] in ('status', 'diff', 'diff-files', 'diff-index', 'ls-files'):
             # Background reads can otherwise refresh the on-disk index.
             env['GIT_OPTIONAL_LOCKS'] = '0'
+        if args[0] in ('checkout', 'switch', 'stash'):
+            env['LC_ALL'] = 'C'  # The panel recognizes overwrite and empty-stash diagnostics.
         cwd = repo_path if repo_path is not None else self._repo_path
         # Bind the subprocess to the worktree marker. Git accepts both a .git
         # directory and a gitfile here and cannot walk up into a parent repository.
@@ -937,7 +939,7 @@ class GitManager(QObject):
 
     # ---------- Stash ----------
 
-    def stash_save(self, message: str = '') -> Tuple[bool, str]:
+    def stash_save(self, message: str = '', *, repo_path=None) -> Tuple[bool, str]:
         """贮藏当前修改（含未跟踪文件）。
 
         Args:
@@ -951,7 +953,7 @@ class GitManager(QObject):
         message = (message or '').strip()
         if message:
             args += ['-m', message]
-        success, output = self._run_git(*args)
+        success, output = self._run_git(*args, repo_path=repo_path)
         if not success:
             self.error_occurred.emit(t("git_mgr.stash_save_failed", error=output))
             return False, output
@@ -1100,7 +1102,7 @@ class GitManager(QObject):
         success, output = self._run_git('rev-parse', '--abbrev-ref', 'HEAD')
         return success and output.strip() == "HEAD"
 
-    def get_head_ref(self) -> Tuple[str, str]:
+    def get_head_ref(self, *, repo_path=None) -> Tuple[str, str]:
         """获取 HEAD 当前指向的引用
 
         Returns:
@@ -1110,44 +1112,33 @@ class GitManager(QObject):
             - ('detached', short_hash)   detached 且不匹配任何 tag
             - ('unknown',  '')           查询失败
         """
-        success, output = self._run_git('symbolic-ref', '--quiet', '--short', 'HEAD')
-        if success and output.strip():
-            return ('local', output.strip())
+        success, output = self._run_git('symbolic-ref', '--quiet', 'HEAD', repo_path=repo_path)
+        if success and output.startswith('refs/heads/'):
+            return ('local', output.rstrip('\n').removeprefix('refs/heads/'))
         # detached：先看是否正好落在某个 tag 上
-        ok, tag = self._run_git('describe', '--tags', '--exact-match', 'HEAD')
+        ok, tag = self._run_git('describe', '--tags', '--exact-match', 'HEAD', repo_path=repo_path)
         if ok and tag.strip():
             return ('tag', tag.strip())
-        ok, short = self._run_git('rev-parse', '--short', 'HEAD')
+        ok, short = self._run_git('rev-parse', '--short', 'HEAD', repo_path=repo_path)
         if ok:
             return ('detached', short.strip())
         return ('unknown', '')
 
     def get_branches(self) -> List[GitBranch]:
-        """获取所有分支
-
-        Returns:
-            分支列表
-        """
-        branches: List[GitBranch] = []
-
-        # 获取本地分支
-        success, output = self._run_git('branch', '-l')
+        """List local and remote branches, excluding symbolic remote HEADs."""
+        success, output = self._run_git(
+            'for-each-ref', '--format=%(refname)%00%(HEAD)%00%(symref)',
+            'refs/heads', 'refs/remotes')
+        branches = []
         if success:
-            for line in output.splitlines():
-                is_current = line.startswith('*')
-                name = line[2:].strip()
-                # 跳过 detached HEAD 占位行，如 "(HEAD detached at abc1234)"
-                if name and not name.startswith('('):
-                    branches.append(GitBranch(name=name, is_current=is_current, is_remote=False))
-
-        # 获取远程分支
-        success, output = self._run_git('branch', '-r')
-        if success:
-            for line in output.splitlines():
-                name = line.strip()
-                if name and '->' not in name:  # 跳过 HEAD 指向
-                    branches.append(GitBranch(name=name, is_current=False, is_remote=True))
-
+            for line in output.rstrip('\n').split('\n'):
+                if not line:
+                    continue
+                ref, current, symbolic_target = line.split('\0')
+                if ref.startswith('refs/heads/'):
+                    branches.append(GitBranch(ref.removeprefix('refs/heads/'), current == '*', False))
+                elif ref.startswith('refs/remotes/') and not symbolic_target:
+                    branches.append(GitBranch(ref.removeprefix('refs/remotes/'), False, True))
         return branches
 
     def get_tags(self) -> List[str]:
@@ -1178,32 +1169,26 @@ class GitManager(QObject):
         return True
 
     def create_branch(self, name: str, start_point: Optional[str] = None, checkout: bool = True) -> bool:
-        """创建新分支（默认从当前 HEAD 创建并切换过去）。
-
-        Args:
-            name: 新分支名
-            start_point: 起点引用（默认 = 当前 HEAD）
-            checkout: True 时使用 'checkout -b'（创建+切换），False 时只用 'branch' 创建
-
-        Returns:
-            是否成功
-        """
-        name = (name or '').strip()
-        if not name:
-            self.error_occurred.emit(t("git_mgr.create_branch_failed", error=t("git_mgr.branch_name_empty")))
-            return False
-        if checkout:
-            args = ['checkout', '-b', name]
-        else:
-            args = ['branch', name]
-        if start_point:
-            args.append(start_point)
-        success, output = self._run_git(*args)
+        """Create a branch, switching to it unless checkout is disabled."""
+        success, output = self.try_create_branch(name, start_point, checkout=checkout)
         if not success:
             self.error_occurred.emit(t("git_mgr.create_branch_failed", error=output))
-            return False
-        self.status_changed.emit()
-        return True
+        return success
+
+    def try_create_branch(self, name: str, start_point: Optional[str] = None, *,
+                          checkout: bool = True, repo_path=None) -> Tuple[bool, str]:
+        name = (name or '').strip()
+        if not name:
+            return False, t("git_mgr.branch_name_empty")
+        args = ['checkout', '-b', name] if checkout else ['branch', '--', name]
+        if start_point:
+            args.append(start_point)
+        if checkout:
+            args.append('--')
+        success, output = self._run_git(*args, repo_path=repo_path)
+        if success:
+            self.status_changed.emit()
+        return success, output
 
     def delete_branch(self, name: str, force: bool = False) -> Tuple[bool, str]:
         """删除本地分支。
@@ -1228,39 +1213,66 @@ class GitManager(QObject):
         return True, output
 
     def checkout_ref(self, kind: str, name: str) -> bool:
-        """切换到指定引用（本地分支 / 远程分支 / tag）
-
-        Args:
-            kind: 'local' | 'remote' | 'tag'
-            name: 引用名（远程分支形如 'origin/feat'；tag 为 tag 名）
-
-        Returns:
-            是否成功
-        """
-        if kind == 'local':
-            args = (name,)
-        elif kind == 'remote':
-            # origin/feat → 优先用 dwim 在本地建立跟踪分支；若已存在则直接切换
-            local_name = name.split('/', 1)[1] if '/' in name else name
-            success, output = self._run_git('checkout', local_name)
-            if success:
-                self.status_changed.emit()
-                return True
-            # 兜底：直接 checkout 远程引用（detached）
-            args = (name,)
-        elif kind == 'tag':
-            # checkout tag 会进入 detached HEAD，使用 refs/tags/ 路径避免与同名分支歧义
-            args = (f'refs/tags/{name}',)
-        else:
-            self.error_occurred.emit(t("git_mgr.checkout_failed", error=f"unknown ref kind: {kind}"))
-            return False
-
-        success, output = self._run_git('checkout', *args)
+        success, output = self.try_checkout_ref(kind, name)
         if not success:
             self.error_occurred.emit(t("git_mgr.checkout_failed", error=output))
-            return False
-        self.status_changed.emit()
-        return True
+        return success
+
+    def try_checkout_ref(self, kind: str, name: str, *, repo_path=None) -> Tuple[bool, str]:
+        """Switch refs and return Git's diagnostic to the caller."""
+        repo_path = repo_path or self._repo_path
+        if kind == 'local':
+            args = ('switch', '--no-guess', '--', name)
+        elif kind == 'remote':
+            return self._checkout_tracking_branch(name, repo_path)
+        elif kind == 'tag':
+            args = ('checkout', '--detach', f'refs/tags/{name}', '--')
+        elif kind == 'commit' and re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', name):
+            args = ('checkout', '--detach', name, '--')
+        else:
+            return False, f"unknown ref kind: {kind}"
+
+        success, output = self._run_git(*args, repo_path=repo_path)
+        if success:
+            self.status_changed.emit()
+        return success, output
+
+    def _checkout_tracking_branch(self, name: str, repo_path) -> Tuple[bool, str]:
+        upstream = f'refs/remotes/{name}'
+        success, output = self._run_git(
+            'for-each-ref', '--format=%(refname:lstrip=2)%00%(upstream)',
+            'refs/heads', repo_path=repo_path)
+        if not success:
+            return success, output
+
+        local_branches = dict(line.split('\0', 1) for line in output.split('\n') if line)
+        _, _, short_name = name.partition('/')
+        matching = [branch for branch, ref in local_branches.items() if ref == upstream]
+        if matching:
+            branch = short_name if short_name in matching else matching[0]
+            return self.try_checkout_ref('local', branch, repo_path=repo_path)
+
+        # Preserve any existing branch with a different upstream. When the short
+        # name is taken, use a local name that identifies the selected remote.
+        branch = short_name
+        if self._branch_name_taken(branch, local_branches):
+            base = name.replace('/', '-')
+            branch = base
+            suffix = 2
+            while self._branch_name_taken(branch, local_branches):
+                branch = f'{base}-{suffix}'
+                suffix += 1
+
+        success, output = self._run_git(
+            'checkout', '--track', '-b', branch, upstream, '--', repo_path=repo_path)
+        if success:
+            self.status_changed.emit()
+        return success, output
+
+    @staticmethod
+    def _branch_name_taken(name: str, branches) -> bool:
+        return any(existing == name or existing.startswith(name + '/')
+                   or name.startswith(existing + '/') for existing in branches)
 
     def get_recent_commits(self, count: int = 10) -> List[GitCommit]:
         """获取最近的提交记录
@@ -1323,30 +1335,43 @@ class GitManager(QObject):
             return t("git_mgr.err_host_unreachable", host=m.group(1).strip("'\""))
         return output
 
-    def push(self, remote: str = "origin", branch: str = None) -> bool:
-        """推送到远程仓库
+    def _sync_target(self, repo_path, remote, branch):
+        """Resolve the local ref and its upstream unless a target was supplied."""
+        ok, output = self._run_git('symbolic-ref', '--quiet', 'HEAD', repo_path=repo_path)
+        if not ok:
+            return None, output
+        local_ref = output.rstrip('\n')
+        local_branch = local_ref.removeprefix('refs/heads/')
+        if remote is None and branch is None:
+            ok, output = self._run_git(
+                'for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)',
+                local_ref, repo_path=repo_path)
+            if not ok:
+                return None, output
+            if output:
+                upstream_remote, _, upstream_ref = output.partition('\n')[0].partition('\0')
+                if upstream_remote and upstream_ref:
+                    return (upstream_remote, local_ref, upstream_ref), ''
+        local_ref = f'refs/heads/{branch or local_branch}'
+        return (remote or 'origin', local_ref, local_ref), ''
 
-        Args:
-            remote: 远程仓库名称
-            branch: 分支名，默认为当前分支
-
-        Returns:
-            是否成功
-        """
-        if self.is_detached_head():
-            self.error_occurred.emit(t("git_mgr.push_failed", error="Cannot push in detached HEAD state"))
+    def push(self, remote: str = None, branch: str = None, *, repo_path=None) -> bool:
+        """Push the current branch to its upstream, or use an explicit target."""
+        repo_path = repo_path or self.repo_path
+        target, error = self._sync_target(repo_path, remote, branch)
+        if target is None:
+            self.error_occurred.emit(t("git_mgr.push_failed", error=error or "Cannot push in detached HEAD state"))
             return False
-
-        if branch is None:
-            branch = self.get_current_branch()
-
-        success, output = self._run_git('push', remote, branch, timeout=GIT_NETWORK_TIMEOUT)
+        remote, local_ref, upstream_ref = target
+        success, output = self._run_git(
+            'push', '--', remote, f'{local_ref}:{upstream_ref}',
+            timeout=GIT_NETWORK_TIMEOUT, repo_path=repo_path)
         if not success:
             self.error_occurred.emit(t("git_mgr.push_failed", error=self._humanize_git_error(output)))
             return False
         return True
 
-    def _run_git_verbose(self, *args, timeout: int = GIT_NETWORK_TIMEOUT) -> Tuple[bool, str]:
+    def _run_git_verbose(self, *args, timeout: int = GIT_NETWORK_TIMEOUT, repo_path=None) -> Tuple[bool, str]:
         """跑 git 命令并返回 (成功, 合并输出)。
 
         push/pull 的有用信息分散在 stdout（合并摘要/diffstat）和 stderr
@@ -1356,12 +1381,13 @@ class GitManager(QObject):
         与 _run_git 同样处理锁竞争重试（pull 的 merge 阶段也要拿
         index.lock）；本函数只在后台线程调用，重试等待不冻结 UI。
         """
-        if not self._repo_path:
+        repo_path = repo_path or self._repo_path
+        if not repo_path:
             return False, t("git_mgr.no_repo_path")
         delays = _lock_retry_delays()
         attempts = len(delays) + 1 if delays else 2
         for attempt in range(attempts):
-            ok, output = self._run_git_verbose_once(list(args), timeout)
+            ok, output = self._run_git_verbose_once(list(args), timeout, repo_path=repo_path)
             if ok or not _is_lock_contention(output):
                 return ok, output
             if attempt < len(delays):
@@ -1370,10 +1396,10 @@ class GitManager(QObject):
                 time.sleep(delays[attempt])
         return ok, output
 
-    def _run_git_verbose_once(self, args: list, timeout: int) -> Tuple[bool, str]:
+    def _run_git_verbose_once(self, args: list, timeout: int, *, repo_path=None) -> Tuple[bool, str]:
         proc = None
         try:
-            proc = self._spawn_git(args)
+            proc = self._spawn_git(args, repo_path=repo_path)
             try:
                 stdout, stderr = proc.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -1395,37 +1421,26 @@ class GitManager(QObject):
             if proc is not None:
                 self._release_proc(proc)
 
-    def fetch(self, remote: str = "origin") -> bool:
-        """从远程抓取最新 refs（更新 origin/*），用于计算"落后多少条可 pull"。
-
-        只更新远程跟踪分支，不改动工作区。后台静默调用：失败（如离线）时不报错，
-        保留上次的计数即可。
-        """
-        success, _ = self._run_git('fetch', remote, '--quiet', timeout=GIT_NETWORK_TIMEOUT)
+    def fetch(self, remote: str = None) -> bool:
+        """Refresh all remote-tracking refs, or fetch just the specified remote."""
+        target = ('--', remote) if remote else ('--all',)
+        success, _ = self._run_git(
+            'fetch', '--quiet', *target, timeout=GIT_NETWORK_TIMEOUT)
         return success
 
-    def pull(self, remote: str = "origin", branch: str = None) -> bool:
-        """从远程仓库拉取
-
-        Args:
-            remote: 远程仓库名称
-            branch: 分支名，默认为当前分支
-
-        Returns:
-            是否成功
-        """
-        if self.is_detached_head():
-            self.error_occurred.emit(t("git_mgr.pull_failed", error="Cannot pull in detached HEAD state"))
+    def pull(self, remote: str = None, branch: str = None, *, repo_path=None) -> bool:
+        """Pull from the current branch's upstream, or use an explicit target."""
+        repo_path = repo_path or self.repo_path
+        target, error = self._sync_target(repo_path, remote, branch)
+        if target is None:
+            self.error_occurred.emit(t("git_mgr.pull_failed", error=error or "Cannot pull in detached HEAD state"))
             return False
-
-        if branch is None:
-            branch = self.get_current_branch()
-
-        success, output = self._run_git_verbose('pull', remote, branch, timeout=GIT_NETWORK_TIMEOUT)
+        remote, _, upstream_ref = target
+        success, output = self._run_git_verbose(
+            'pull', '--', remote, upstream_ref, timeout=GIT_NETWORK_TIMEOUT, repo_path=repo_path)
         if not success:
             self.error_occurred.emit(t("git_mgr.pull_failed", error=self._humanize_git_error(output)))
             return False
-        # 把 pull 的完整输出（进度 + fast-forward + 文件统计）抛给 UI 展示
         self.op_output.emit('pull', output)
         self.status_changed.emit()
         return True
@@ -1472,7 +1487,7 @@ class GitManager(QObject):
             if not line.strip():
                 continue
             parts = line.split(sep)
-            if len(parts) < 5:
+            if len(parts) < 5 or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', parts[0]):
                 continue
             h, parents, author, subject, refs = parts[:5]
             commits.append({

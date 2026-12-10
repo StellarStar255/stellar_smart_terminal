@@ -774,6 +774,168 @@ class TestGitAsyncOps(unittest.TestCase):
                          'feature')
         self.assertFalse(self.panel._checkout_running)
 
+    def test_switch_selector_recovers_overwritten_changes_via_stash_menu(self):
+        from i18n import t
+
+        note = Path(self.repo, 'a.txt')
+        _git(self.repo, 'checkout', '-b', 'field-notes')
+        note.write_text('field version\n', encoding='utf-8')
+        _git(self.repo, 'commit', '-am', 'Edit field notes')
+        _git(self.repo, 'checkout', 'main')
+        note.write_text('unsaved notes\n', encoding='utf-8')
+        spare = Path(self.repo, 'observations.txt')
+        spare.write_text('new observations\n', encoding='utf-8')
+        self.panel.refresh()
+        self._wait_workers()
+
+        selector = self.panel.header.branch_combo
+        self.assertEqual(selector.accessibleName(), t("git.switch_branch"))
+        selector.setCurrentIndex(selector.findText('field-notes'))
+        self._wait_workers()
+        self.assertEqual(selector.currentText(), 'main')
+        self.assertEqual(note.read_text(encoding='utf-8'), 'unsaved notes\n')
+        self.assertEqual(_git(self.repo, 'stash', 'list'), '')
+        self.assertIn("would be overwritten by checkout:", self.git_errors[-1])
+        self.assertIsNotNone(self.panel._checkout_retry)
+
+        def select_retry(menu, _pos):
+            action = next(a for a in menu.actions()
+                          if a.text() == t("git.stash_and_retry", ref="field-notes"))
+            action.trigger()
+
+        with patch('git_widget.QMenu.exec', new=select_retry), \
+                patch('git_widget.QInputDialog.getText', return_value=('Save notes', True)):
+            self.panel._on_stash_clicked()
+        self._wait_workers()
+        self.assertEqual(selector.currentText(), 'field-notes')
+        self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'field-notes')
+        self.assertEqual(note.read_text(encoding='utf-8'), 'field version\n')
+        self.assertFalse(spare.exists())
+        self.assertIn('Save notes', _git(self.repo, 'stash', 'list'))
+        self.assertIn('observations.txt', _git(self.repo, 'stash', 'show', '-u', '--name-only'))
+
+    def test_remote_checkout_and_panel_sync_follow_the_selected_upstream(self):
+        from i18n import t
+
+        origin = Path(self.repo, 'origin.git')
+        upstream = Path(self.repo, 'upstream.git')
+        _git(self.repo, 'init', '--bare', str(origin))
+        _git(self.repo, 'init', '--bare', str(upstream))
+        _git(self.repo, 'remote', 'add', 'origin', str(origin))
+        _git(self.repo, 'remote', 'add', 'upstream', str(upstream))
+        for remote in ('origin', 'upstream'):
+            _git(self.repo, 'push', remote, 'main:refs/heads/field-notes')
+        _git(self.repo, 'branch', '--track', 'field-notes', 'origin/field-notes')
+
+        def select_remote(name):
+            selector = self.panel.header.branch_combo
+            index = selector.findText(t("git.remote_branch_option", ref=name))
+            self.assertGreaterEqual(index, 0)
+            selector.setCurrentIndex(index)
+            self._wait_workers()
+
+        self.panel._on_refresh_clicked()
+        self._wait_workers()
+        select_remote('upstream/field-notes')
+        local_branch = _git(self.repo, 'branch', '--show-current')
+        self.assertEqual(local_branch, 'upstream-field-notes', self.git_errors)
+        self.assertEqual(_git(self.repo, 'rev-parse', '--abbrev-ref', '@{upstream}'),
+                         'upstream/field-notes')
+        self.assertEqual(_git(self.repo, 'config', 'branch.field-notes.remote'), 'origin')
+
+        # Different local and upstream branch names must still push to field-notes.
+        old_origin = _git(str(origin), 'rev-parse', 'refs/heads/field-notes')
+        _git(self.repo, 'commit', '--allow-empty', '-m', 'Record new observations')
+        self.panel.commit_widget.push_btn.click()
+        self._wait_workers()
+        head = _git(self.repo, 'rev-parse', 'HEAD')
+        self.assertEqual(_git(str(upstream), 'rev-parse', 'refs/heads/field-notes'), head)
+        self.assertEqual(_git(str(origin), 'rev-parse', 'refs/heads/field-notes'), old_origin)
+
+        peer = Path(self.repo, 'peer')
+        _git(self.repo, 'clone', '-b', 'field-notes', str(upstream), str(peer))
+        _git(str(peer), 'commit', '--allow-empty', '-m', 'Add peer observations')
+        _git(str(peer), 'push', 'origin', 'field-notes')
+        self.panel.commit_widget.pull_btn.click()
+        self._wait_workers()
+        self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), _git(str(peer), 'rev-parse', 'HEAD'))
+
+        select_remote('origin/field-notes')
+        self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'field-notes')
+        select_remote('upstream/field-notes')
+        self.assertEqual(_git(self.repo, 'branch', '--show-current'), local_branch)
+        self.assertEqual(self.git_errors, [])
+
+    def test_checkout_waits_for_the_preceding_stage_and_commit(self):
+        manager = self.panel.git_manager
+        _git(self.repo, 'branch', 'field-notes')
+        Path(self.repo, 'a.txt').write_text('edited notes\n', encoding='utf-8')
+        entered, release = Event(), Event()
+        stage_all = manager.stage_all
+
+        def blocked_stage():
+            entered.set()
+            return release.wait(5) and stage_all()
+
+        with patch.object(manager, 'stage_all', side_effect=blocked_stage):
+            try:
+                self.panel._on_stage_all()
+                self.assertTrue(entered.wait(5))
+                self.panel._on_commit('Save edited notes')
+                self.panel._on_ref_changed('local', 'field-notes')
+                self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'main')
+            finally:
+                release.set()
+            self._wait_workers()
+        self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'field-notes')
+        self.assertEqual(_git(self.repo, 'log', '-1', '--format=%s', 'main'), 'Save edited notes')
+        self.assertEqual(_git(self.repo, 'log', '-1', '--format=%s', 'field-notes'), 'init')
+
+    def test_commit_graph_creates_branch_at_revision_and_can_detach_at_a_tag(self):
+        from PyQt6.QtCore import QPoint
+        from PyQt6.QtGui import QContextMenuEvent
+        from i18n import t
+
+        first_commit = _git(self.repo, 'rev-parse', 'HEAD')
+        _git(self.repo, 'tag', 'first-draft')
+        Path(self.repo, 'a.txt').write_text('latest notes\n', encoding='utf-8')
+        _git(self.repo, 'commit', '-am', 'Update notes')
+        latest_commit = _git(self.repo, 'rev-parse', 'HEAD')
+        _git(self.repo, 'tag', 'main')
+        self.panel.refresh()
+        self._wait_workers()
+
+        def choose_commit_action(commit_hash, action_key):
+            canvas = self.panel.graph_widget._canvas
+            row = next(i for i, data in enumerate(canvas._rows)
+                       if data['commit']['hash'] == commit_hash)
+            pos = QPoint(8, row * canvas._row_h + 2)
+            event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pos, pos)
+
+            def select_action(menu, _pos):
+                return next(action for action in menu.actions() if action.text() == t(action_key))
+
+            with patch('git_widget.QMenu.exec', new=select_action):
+                canvas.contextMenuEvent(event)
+            self._wait_workers()
+
+        with patch('git_widget.QInputDialog.getText', return_value=('revise-draft', True)) as dialog:
+            choose_commit_action(first_commit, 'git.ctx_create_branch')
+        self.assertIn(first_commit[:7], dialog.call_args.args[2])
+        self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'revise-draft')
+        self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), first_commit)
+        self.assertEqual(_git(self.repo, 'rev-parse', 'refs/heads/main'), latest_commit)
+
+        choose_commit_action(first_commit, 'git.ctx_checkout_commit')
+        selector = self.panel.header.branch_combo
+        self.assertEqual(_git(self.repo, 'branch', '--show-current'), '')
+        self.assertEqual(selector.currentText(), t('git.detached_head', ref='first-draft'))
+        selector.setCurrentIndex(selector.findText('main'))
+        self._wait_workers()
+        self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), latest_commit)
+        self.assertEqual(selector.currentText(), 'main')
+        self.assertEqual(self.git_errors, [])
+
     def test_checkout_same_ref_is_noop(self):
         self.panel._on_ref_changed('local', 'main')  # 已在 main 上
         self.assertFalse(self.panel._checkout_running)
