@@ -484,6 +484,37 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertIs(config['navigator_edge_auto_hide'], False)
             panel.close()
 
+    def test_scaled_x11_work_area_cannot_push_auto_hide_off_screen(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QScreen
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('window_navigator.QApplication.platformName', return_value='xcb'), patch(
+                'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive), patch(
+                'app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch('app_config.update_config'):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            bounds = panel.screen().geometry()
+            reported = bounds.adjusted(0, 0, 13, 8)
+            tab = panel._edge_tab
+            with patch.object(QScreen, 'availableGeometry', return_value=reported):
+                panel.move(bounds.right() + 1 - panel.frameGeometry().width(), bounds.top() + 80)
+                self.assertEqual(tab.edge(), 'right')
+                with patch('window_navigator.QCursor.pos', return_value=bounds.topLeft()):
+                    tab.check_pointer()
+                self.assertTrue(tab.isVisible())
+                self.assertFalse(panel.isVisible())
+                self.assertEqual(tab.geometry().right(), bounds.right())
+                self.assertTrue(bounds.contains(tab.geometry()))
+                tab.place_on_edge(reported)
+                self.assertTrue(bounds.contains(tab.geometry()))
+                tab.reveal()
+                self.assertTrue(panel.isVisible())
+                self.assertEqual(panel.frameGeometry().right(), bounds.right())
+            panel.close()
+
     def test_revealed_panel_accepts_side_and_corner_resize(self):
         from unittest.mock import patch
         from PyQt6.QtCore import QPoint, Qt

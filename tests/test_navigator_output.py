@@ -267,6 +267,9 @@ def test_background_stowed_tab_survives_screen_removal(panels, has_replacement, 
         def availableGeometry(self):
             return remaining.availableGeometry()
 
+        def geometry(self):
+            return remaining.geometry()
+
     removed = RemovedScreen()
     tab = nav._edge_tab
     tab.stow(removed, 'right', nav.frameGeometry())

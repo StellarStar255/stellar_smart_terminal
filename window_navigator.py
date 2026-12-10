@@ -1149,6 +1149,15 @@ class _NavigatorMoveTitle(QLabel):
 _RESIZE_MARGIN = 8  # Client-side resize target and clearance around the native frame.
 
 
+def _navigator_work_area(screen, available=None):
+    # XWayland can report a work area extending beyond the scaled screen.
+    bounds = screen.geometry()
+    if available is None:
+        available = screen.availableGeometry()
+    area = available.intersected(bounds)
+    return bounds if area.isEmpty() else area
+
+
 class _NavigatorResizeBorder(QWidget):
     def __init__(self, panel):
         super().__init__(panel)
@@ -1446,7 +1455,7 @@ class _NavigatorEdgeTab(QWidget):
             return
         screen, frame = self.panel.screen(), self.panel.frameGeometry()
         self._drag_dock = (screen, edge, frame)
-        area = screen.availableGeometry()
+        area = _navigator_work_area(screen)
         strip = frame.intersected(area)
         if edge in ('top', 'bottom'):
             x, width = self._horizontal_panel_span(frame, area)
@@ -1541,7 +1550,7 @@ class _NavigatorEdgeTab(QWidget):
             return
         # Allow overshooting the top handle into the menu bar. The Dock can
         # occupy any of the other three edges and must keep its own hover area.
-        work = screen.availableGeometry()
+        work = _navigator_work_area(screen)
         crossed_from_work = (self.docked_edge == 'top' and work.contains(previous)
                              and pos.y() < work.top() and work.left() <= pos.x() <= work.right())
         if ((not work.contains(pos) and not crossed_from_work)
@@ -1585,7 +1594,7 @@ class _NavigatorEdgeTab(QWidget):
             return None
         if use_anchor and self.revealed_anchor and self.revealed_anchor[0] is screen:
             return self.revealed_anchor[1]
-        frame, area = self.panel.frameGeometry(), screen.availableGeometry()
+        frame, area = self.panel.frameGeometry(), _navigator_work_area(screen)
         if not frame.intersects(area):
             return None
         distances = {'top': frame.top() - area.top(), 'left': frame.left() - area.left(),
@@ -1625,7 +1634,7 @@ class _NavigatorEdgeTab(QWidget):
         # After an overshoot, keep the panel open while the pointer travels
         # back from the system edge into its title bar.
         screen = panel.screen()
-        area = screen.availableGeometry()
+        area = _navigator_work_area(screen)
         if screen.geometry().contains(pos):
             if edge == 'top':
                 pos.setY(max(pos.y(), area.top()))
@@ -1673,6 +1682,9 @@ class _NavigatorEdgeTab(QWidget):
         self._sync_hover_timer()
 
     def place_on_edge(self, area, frame=None, *, drop_position=None):
+        if self.docked_screen is None:
+            return
+        area = _navigator_work_area(self.docked_screen, area)
         if frame is None:
             frame = self.panel.frameGeometry()
         if self.docked_edge in ('top', 'bottom'):
@@ -3924,7 +3936,7 @@ class WindowNavigatorPanel(QWidget):
             return
         overlaps_screen = False
         for screen in QApplication.screens():
-            area = screen.availableGeometry()
+            area = _navigator_work_area(screen)
             bounds = screen.geometry()
             # A visible body is insufficient when the top of the panel is inaccessible.
             # Native decorations can extend beyond the work area while on screen.
@@ -3941,7 +3953,7 @@ class WindowNavigatorPanel(QWidget):
         # A disconnected display can leave a valid size with no usable position.
         screen = QApplication.primaryScreen()
         if not overlaps_screen and screen is not None:
-            area = screen.availableGeometry()
+            area = _navigator_work_area(screen)
             self.resize(min(width, area.width()), min(height, area.height()))
 
     def closeEvent(self, event):
