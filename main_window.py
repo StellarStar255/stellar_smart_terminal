@@ -57,7 +57,8 @@ from PyQt6.QtWidgets import (
 import copy
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
 from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QRect, QObject, QSignalBlocker, QThreadPool,
-                          QLibraryInfo, QTranslator, QVariantAnimation, QEasingCurve, QAbstractAnimation, QTextBoundaryFinder, pyqtSignal)
+                          QLibraryInfo, QTranslator, QVariantAnimation, QEasingCurve, QAbstractAnimation,
+                          QTextBoundaryFinder, pyqtSignal, pyqtSlot)
 from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence, QMouseEvent
 
 from terminal_mouse import TerminalTabWidget
@@ -144,6 +145,10 @@ class _QuitEventFilter(QObject):
         return True   # 已替 Qt 处理过，别再送一遍
 
 
+class _QuickCommandHostResult(QObject):
+    ready = pyqtSignal(object, object, object)
+
+
 class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                  GitPanelMixin, RemotePanelMixin, TabSplitMixin, UpdateMixin,
                  MenusMixin, QMainWindow):
@@ -151,7 +156,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     navigator_output_changed = pyqtSignal(bool)
     navigator_attention_changed = pyqtSignal(bool)
-    _quick_command_host_ready = pyqtSignal(object, object, object)
 
     # 配置文件路径（源码运行=项目目录；打包运行=平台用户数据目录，见 utils.get_data_dir）
     CONFIG_FILE = get_config_path()
@@ -294,7 +298,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """
         super().__init__()
         self._inherited_sidebar_width = sidebar_width_snapshot
-        self._quick_command_host_ready.connect(self._apply_quick_command_host)
+        self._quick_command_host_result = _QuickCommandHostResult()
+        self._quick_command_host_result.ready.connect(self._apply_quick_command_host, Qt.ConnectionType.QueuedConnection)
 
         # macOS: 确保窗口是独立的原生窗口，能被 Mission Control 识别
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
@@ -1572,7 +1577,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         preferred = getattr(terminal, "_ssh_host_config", None)
         find_ssh = self._ssh_args_under
         match_host = self._match_host_for_ssh_args
-        report = self._quick_command_host_ready
+        # The worker keeps the sender alive. Qt disconnects the window on deletion.
+        result = self._quick_command_host_result
 
         def probe():
             host = None
@@ -1585,14 +1591,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         host = match_host(args, parse_ssh_config())
             except Exception:
                 logger.debug("Could not identify the command palette SSH target", exc_info=True)
-            try:
-                report.emit(request, (terminal, backend, foreground),
-                            (host.alias or host.hostname) if host is not None else None)
-            except RuntimeError:
-                pass  # Window closed while the process snapshot was being read.
+            result.ready.emit(request, (terminal, backend, foreground),
+                              (host.alias or host.hostname) if host is not None else None)
 
         QThreadPool.globalInstance().start(probe)
 
+    @pyqtSlot(object, object, object)
     def _apply_quick_command_host(self, request, target, host):
         if request is not self._quick_command_host_request:
             return

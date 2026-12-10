@@ -390,6 +390,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.addCleanup(self.app.removeEventFilter, observer)
         button = w.nav_panel.window_menu_button
         original_actions = None
+        hover(w.terminal)
         for _ in range(3):
             w.pin_row2_checkbox.setChecked(False)
             self.app.processEvents()
@@ -448,6 +449,9 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertTrue(w.working_dir_combo.isVisible())
         w.working_dir_combo.setFocus()
         self.assertTrue(w.working_dir_combo.hasFocus())
+        # Focusing the editor can finish a pending scroll-area layout. Wait
+        # before calculating the screen coordinates of the overflow arrow.
+        hover(w.terminal)
         hover(extension)
         self.assertTrue(w.working_dir_combo.lineEdit().hasFocus())
         self.assertTrue(w.current_dir_label.isVisible())
@@ -819,19 +823,29 @@ class TestWorkspacePreferences(unittest.TestCase):
         pos = menu.actionGeometry(row).center()
         original = QCursor.pos()
         observed = []
-        def dismiss():
-            context = self.app.activePopupWidget()
-            if context and context is not menu:
+        dismissed = []
+        exec_menu = QMenu.exec
+
+        def exec_context(context, global_pos):
+            def dismiss():
                 QCursor.setPos(context.mapToGlobal(context.rect().center()))
                 QTest.qWait(70)
                 observed.append((menu.isVisible(), context.isVisible(), nav._folded_menu is menu))
                 QTest.keyClick(context, Qt.Key.Key_Escape)
+                dismissed.append(not context.isVisible())
+                if context.isVisible():
+                    context.close()  # Let the assertion report a failed Escape.
+
+            QTimer.singleShot(100, dismiss)
+            return exec_menu(context, global_pos)
+
         try:
             QCursor.setPos(menu.mapToGlobal(pos))
-            QTimer.singleShot(100, dismiss)
-            QTest.mouseClick(menu, Qt.MouseButton.RightButton, pos=pos)
+            with patch.object(QMenu, 'exec', exec_context):
+                QTest.mouseClick(menu, Qt.MouseButton.RightButton, pos=pos)
             QTest.qWait(80)
             self.assertEqual(observed, [(True, True, True)])
+            self.assertEqual(dismissed, [True])
             self.assertIs(self.app.activePopupWidget(), menu)
             self.assertTrue(menu.isVisible())
         finally:

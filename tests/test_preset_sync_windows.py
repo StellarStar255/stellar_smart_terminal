@@ -432,6 +432,27 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
             self.assertNotIn('SSH training', palette.target_label.text())
             palette._clear_and_hide()
 
+    def test_palette_ssh_probe_can_finish_after_window_is_deleted(self):
+        from PyQt6 import sip
+
+        window = self.windows[0]
+        backend = SimpleNamespace(_child_pid=21, is_running=True)
+        with patch.object(window.terminal, '_backend', backend), \
+                patch.object(window, '_quick_command_foreground_group', return_value=42), \
+                patch.object(window, '_ssh_args_under', return_value=None), \
+                patch('main_window.QThreadPool') as pool:
+            window._probe_quick_command_host()
+            start = pool.globalInstance.return_value.start
+            start.assert_called_once()
+            probe, = start.call_args.args
+
+        self.windows.remove(window)
+        window.close()
+        window.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertTrue(sip.isdeleted(window))
+        probe()
+
     def test_ssh_selection_cannot_run_or_insert_into_local_shell(self):
         window = self.windows[0]
         term = window.terminal
