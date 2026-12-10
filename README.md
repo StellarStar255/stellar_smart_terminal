@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.159 release notes](docs/releases/v1.35.159.md) — On Linux X11, the floating Window Navigator’s left and right reveal handles align with the top of the navigator window.
+[v1.35.160 release notes](docs/releases/v1.35.160.md) — On Windows, the floating Window Navigator’s left and right reveal handles align with the top of the navigator window.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
