@@ -91,10 +91,8 @@ class TestGitAsyncOps(unittest.TestCase):
                     or self.panel._checkout_running or self.panel._refresh_running
                     or self.panel._status_refresh_running
                     or self.panel._message_generation is not None
-                    or any(w.isRunning() for w in self.panel._active_workers))
+                    or self.panel._show_status_timer.isActive() or self.panel._active_workers)
             if not busy:
-                # 再抽一次事件队列，确保排队中的 done 回调执行完
-                self.app.processEvents()
                 return
             time.sleep(0.01)
         raise TimeoutError("git workers did not finish")
@@ -1481,6 +1479,16 @@ class TestGitAsyncOps(unittest.TestCase):
         refresh_status()
         self.assertTrue(any('archive/field-notes' in row['refs']
                             for row in self.panel.graph_widget._commits))
+        _git(str(peer), 'push', 'origin', 'HEAD:refs/heads/calibration')
+        _git(self.repo, 'fetch', 'archive')
+        refresh_status()
+        self.assertTrue(any('archive/calibration' in row['refs']
+                            for row in self.panel.graph_widget._commits))
+        _git(str(peer), 'push', 'origin', '--delete', 'calibration')
+        _git(self.repo, 'fetch', '--prune', 'archive')
+        refresh_status()
+        self.assertFalse(any('archive/calibration' in row['refs']
+                             for row in self.panel.graph_widget._commits))
         _git(str(peer), 'push', 'origin', '--delete', 'field-notes')
         _git(self.repo, 'fetch', '--prune', 'archive')
         refresh_status()

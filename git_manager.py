@@ -2,6 +2,7 @@
 Git 管理器后端
 提供 Git 仓库操作的核心功能
 """
+import hashlib
 import os
 import re
 import shutil
@@ -221,11 +222,11 @@ class GitStatus:
     upstream: str = ""
     ahead: int = 0
     behind: int = 0
-    upstream_oid: str = ""
+    refs_digest: bytes | None = None
 
     @property
-    def ref_state(self) -> tuple[str, str, str, int, int, str]:
-        return self.branch, self.oid, self.upstream, self.ahead, self.behind, self.upstream_oid
+    def ref_state(self) -> tuple[str, str, str, int, int, bytes | None]:
+        return self.branch, self.oid, self.upstream, self.ahead, self.behind, self.refs_digest
 
 
 @dataclass
@@ -730,7 +731,6 @@ class GitManager(QObject):
         self.status_ok.emit()
 
         status = GitStatus([], [])
-        upstream_present = False
         records = iter(output.split('\0'))
         for record in records:
             if record.startswith('# branch.'):
@@ -742,7 +742,6 @@ class GitManager(QObject):
                 elif key == 'upstream':
                     status.upstream = value
                 elif key == 'ab':
-                    upstream_present = True
                     ahead, behind = value.split()
                     status.ahead, status.behind = int(ahead), -int(behind)
                 continue
@@ -770,17 +769,13 @@ class GitManager(QObject):
             if worktree_status:
                 status.unstaged.append(GitFile(path=path, status=worktree_status, old_path=old_path))
 
-        # Diverging branches can change upstream tips without changing commit counts.
-        # Git omits the counts when the upstream is missing. Zero counts already tell us its tip.
-        if upstream_present:
-            if not (status.ahead or status.behind):
-                status.upstream_oid = status.oid
-            else:
-                upstream = f'{status.branch}@{{upstream}}'
-                ok, oid = self._run_git('rev-parse', '--verify', '--quiet', '--end-of-options',
-                                        upstream, repo_path=repo_path)
-                if ok:
-                    status.upstream_oid = oid.strip()
+        if with_branch:
+            # A graph ref can change without affecting HEAD or ahead/behind counts.
+            # Ask Git so packed refs and worktrees use the same refresh logic.
+            ok, refs = self._run_git('for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)',
+                                     repo_path=repo_path)
+            if ok:
+                status.refs_digest = hashlib.sha256(refs.encode('utf-8')).digest()
         return status
 
     def _parse_status(self, char: str) -> Optional[FileStatus]:

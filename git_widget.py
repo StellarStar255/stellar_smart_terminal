@@ -1061,9 +1061,9 @@ class _LogPageWorker(QThread):
 
 
 class _StatusWorker(QThread):
-    """后台收集轻量状态（status / ahead-behind / merge 态），供 5s 定时刷新使用。
+    """后台收集文件、引用和合并状态，供 5s 定时刷新使用。
 
-    与 _RefreshWorker 的区别：不拉 branches/tags/log，开销小一个数量级。
+    只读取引用的名称和目标，避免每次都加载提交记录。
     定时刷新原先在 UI 线程同步跑 3+ 个 git 子进程——macOS 上每个 ~2ms 无感,
     Windows 上每个 30-100ms（杀软扫描时更糟），表现为每 5 秒一次的明显卡顿。
     """
