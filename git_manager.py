@@ -1132,7 +1132,14 @@ class GitManager(QObject):
         if not success:
             active, current_target = self._run_git(
                 'show-ref', '--verify', '--hash', 'REVERT_HEAD', repo_path=repository)
-            if active and current_target.strip() == target and self.get_conflict_files(repo_path=repository):
+            if not active:
+                # Older Git cannot verify root refs with show-ref. Read the exact
+                # marker so a tag named REVERT_HEAD can never stand in for it.
+                try:
+                    current_target = (metadata / 'REVERT_HEAD').read_text(encoding='ascii')
+                except (OSError, UnicodeError):
+                    current_target = ''
+            if current_target.strip() == target and self.get_conflict_files(repo_path=repository):
                 aborted, abort_output = self._run_git('revert', '--abort', repo_path=repository)
                 if aborted:
                     # Git's conflict advice applies only while the revert is in progress.

@@ -804,7 +804,16 @@ class TestGitAsyncOps(unittest.TestCase):
         untracked = Path(self.repo, 'observations.txt')
         untracked.write_text('unsaved observations\n', encoding='utf-8')
 
-        self._confirm_history_action(self.panel._on_revert_commit, target)
+        manager = self.panel.git_manager
+        run_git = manager._run_git
+
+        def show_ref_without_root_refs(*args, **kwargs):
+            if args == ('show-ref', '--verify', '--hash', 'REVERT_HEAD'):
+                return False, 'not a valid ref'
+            return run_git(*args, **kwargs)
+
+        with patch.object(manager, '_run_git', side_effect=show_ref_without_root_refs):
+            self._confirm_history_action(self.panel._on_revert_commit, target)
 
         self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), head)
         self.assertEqual((Path(self.repo) / 'a.txt').read_text(encoding='utf-8'), 'latest revision\n')
