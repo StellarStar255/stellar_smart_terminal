@@ -452,8 +452,8 @@ class GitManager(QObject):
         if args[0] in ('status', 'diff', 'diff-files', 'diff-index', 'ls-files'):
             # Background reads can otherwise refresh the on-disk index.
             env['GIT_OPTIONAL_LOCKS'] = '0'
-        if args[0] in ('checkout', 'switch', 'stash'):
-            env['LC_ALL'] = 'C'  # The panel recognizes overwrite and empty-stash diagnostics.
+        if args[0] in ('checkout', 'switch', 'stash', 'revert'):
+            env['LC_ALL'] = 'C'  # The panel recognizes overwrite, stash and revert diagnostics.
         cwd = repo_path if repo_path is not None else self._repo_path
         # Bind the subprocess to the worktree marker. Git accepts both a .git
         # directory and a gitfile here and cannot walk up into a parent repository.
@@ -943,9 +943,9 @@ class GitManager(QObject):
 
     # ---------- 合并冲突 ----------
 
-    def get_conflict_files(self) -> List[str]:
+    def get_conflict_files(self, *, repo_path=None) -> List[str]:
         """获取当前未解决冲突的文件列表（git diff --diff-filter=U）。"""
-        success, output = self._run_git('diff', '-z', '--name-only', '--diff-filter=U')
+        success, output = self._run_git('diff', '-z', '--name-only', '--diff-filter=U', repo_path=repo_path)
         if not success:
             return []
         return [path for path in output.split('\0') if path]
@@ -1079,27 +1079,48 @@ class GitManager(QObject):
         return self._stash_op('drop', index, "git_mgr.stash_drop_failed", expected_oid)
 
     def revert_commit(self, commit_hash: str) -> bool:
-        """撤销某次提交（git revert）：生成一个新提交来抵消该提交的改动。
-
-        这是 push 之后也安全的「撤销」方式，不改写历史。
-        若产生冲突则自动 abort 并报错，避免仓库卡在冲突状态（GUI 无冲突解决界面）。
-
-        Args:
-            commit_hash: 要撤销的提交 hash
-
-        Returns:
-            是否成功
-        """
+        """Create an inverse commit and recover from conflicts started by this revert."""
         if not commit_hash:
             return False
-        success, output = self._run_git('revert', '--no-edit', commit_hash, check=False)
-        if not success:
-            # 冲突或其它失败：回滚到干净状态再报错
-            self._run_git('revert', '--abort', check=False)
-            self.error_occurred.emit(t("git_mgr.revert_failed", error=output))
+        repository = self.repo_path
+        git_dir = worktree_git_dir(repository) if repository else None
+        if not git_dir:
+            error = t("git_mgr.repo_path_missing", path=repository) if repository else t("git_mgr.no_repo_path")
+            self.error_occurred.emit(t("git_mgr.revert_failed", error=error))
             return False
+
+        metadata = Path(git_dir)
+        operation_markers = ('REVERT_HEAD', 'CHERRY_PICK_HEAD', 'MERGE_HEAD',
+                             'sequencer', 'rebase-merge', 'rebase-apply')
+        # Root refs can live in reftable instead of individual files.
+        if (any(os.path.lexists(metadata / marker) for marker in operation_markers)
+                or any(self._run_git('show-ref', '--verify', '--hash', root_ref, repo_path=repository)[0]
+                       for root_ref in ('REVERT_HEAD', 'CHERRY_PICK_HEAD'))):
+            self.error_occurred.emit(t("git_mgr.revert_failed", error=t("git_mgr.revert_in_progress")))
+            return False
+
+        ok, target = self._run_git(
+            'rev-parse', '--verify', '--end-of-options', f'{commit_hash}^{{commit}}',
+            repo_path=repository)
+        if not ok:
+            self.error_occurred.emit(t("git_mgr.revert_failed", error=target))
+            return False
+        target = target.strip()
+        success, output = self._run_git('revert', '--no-edit', target, repo_path=repository)
+        if not success:
+            active, current_target = self._run_git(
+                'show-ref', '--verify', '--hash', 'REVERT_HEAD', repo_path=repository)
+            if active and current_target.strip() == target and self.get_conflict_files(repo_path=repository):
+                aborted, abort_output = self._run_git('revert', '--abort', repo_path=repository)
+                if aborted:
+                    # Git's conflict advice applies only while the revert is in progress.
+                    diagnostic = '\n'.join(line for line in output.splitlines() if not line.startswith('hint:'))
+                    output = t("git_mgr.revert_rolled_back", error=diagnostic)
+                else:
+                    output = t("git_mgr.revert_abort_failed", error=output, abort_error=abort_output)
+            self.error_occurred.emit(t("git_mgr.revert_failed", error=output))
         self.status_changed.emit()
-        return True
+        return success
 
     def reset_to_commit(self, commit_hash: str, mode: str = 'mixed') -> bool:
         """重置当前分支到某次提交（git reset --<mode>）。
@@ -1120,12 +1141,11 @@ class GitManager(QObject):
             return False
         if mode not in ('soft', 'mixed', 'hard'):
             mode = 'mixed'
-        success, output = self._run_git('reset', f'--{mode}', commit_hash, check=False)
+        success, output = self._run_git('reset', f'--{mode}', commit_hash)
         if not success:
             self.error_occurred.emit(t("git_mgr.reset_failed", error=output))
-            return False
         self.status_changed.emit()
-        return True
+        return success
 
     def get_diff(self, path: str, staged: bool = False) -> str:
         """获取文件 diff

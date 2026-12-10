@@ -766,6 +766,212 @@ class TestGitAsyncOps(unittest.TestCase):
         # 只产生了一个新提交（init + first）
         self.assertEqual(_git(self.repo, 'rev-list', '--count', 'HEAD'), '2')
 
+    def _confirm_history_action(self, action, *args):
+        from PyQt6.QtWidgets import QMessageBox
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            action(*args)
+            self._wait_workers()
+
+    def _make_revert_conflict(self):
+        note = Path(self.repo, 'a.txt')
+        note.write_text('first revision\n', encoding='utf-8')
+        _git(self.repo, 'commit', '-am', 'Revise notes')
+        target = _git(self.repo, 'rev-parse', 'HEAD')
+        note.write_text('latest revision\n', encoding='utf-8')
+        _git(self.repo, 'commit', '-am', 'Refine notes')
+        return target, _git(self.repo, 'rev-parse', 'HEAD')
+
+    def test_revert_creates_inverse_commit_and_refreshes_graph(self):
+        note = Path(self.repo, 'a.txt')
+        note.write_text('revised notes\n', encoding='utf-8')
+        _git(self.repo, 'commit', '-am', 'Revise notes')
+        target = _git(self.repo, 'rev-parse', 'HEAD')
+
+        self._confirm_history_action(self.panel._on_revert_commit, target)
+
+        reverted = _git(self.repo, 'rev-parse', 'HEAD')
+        self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD^'), target)
+        self.assertEqual(note.read_text(encoding='utf-8'), 'hello\n')
+        self.assertEqual(self.panel.graph_widget._commits[0]['hash'], reverted)
+        self.assertEqual(self.git_errors, [])
+
+    def test_revert_aborts_its_own_conflict_and_preserves_other_edits(self):
+        journal = Path(self.repo, 'journal.txt')
+        journal.write_text('saved journal\n', encoding='utf-8')
+        _git(self.repo, 'add', 'journal.txt')
+        _git(self.repo, 'commit', '-m', 'Add journal')
+        target, head = self._make_revert_conflict()
+        journal.write_text('unsaved journal\n', encoding='utf-8')
+        untracked = Path(self.repo, 'observations.txt')
+        untracked.write_text('unsaved observations\n', encoding='utf-8')
+
+        self._confirm_history_action(self.panel._on_revert_commit, target)
+
+        self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), head)
+        self.assertEqual((Path(self.repo) / 'a.txt').read_text(encoding='utf-8'), 'latest revision\n')
+        self.assertEqual(untracked.read_text(encoding='utf-8'), 'unsaved observations\n')
+        self.assertEqual(journal.read_text(encoding='utf-8'), 'unsaved journal\n')
+        self.assertEqual(_git(self.repo, 'status', '--porcelain').splitlines(),
+                         ['M journal.txt', '?? observations.txt'])
+        self.assertFalse((Path(self.repo) / '.git' / 'REVERT_HEAD').exists())
+        self.assertIn('Revise notes', self.git_errors[-1])
+        self.assertNotIn('git revert --continue', self.git_errors[-1])
+
+    def test_revert_recovers_a_conflict_in_a_reftable_repository(self):
+        import tempfile
+        from i18n import t
+
+        alternate = tempfile.TemporaryDirectory(prefix='reftable-revert-')
+        self.addCleanup(alternate.cleanup)
+        init = subprocess.run(['git', 'init', '-b', 'main', '--ref-format=reftable', alternate.name],
+                              capture_output=True, text=True, env={**os.environ, 'LC_ALL': 'C'})
+        if init.returncode and 'unknown option' in init.stderr:
+            self.skipTest('Installed Git does not support reftable')
+        self.assertEqual(init.returncode, 0, init.stderr)
+
+        self.repo = alternate.name
+        _git(self.repo, 'config', 'user.name', 'Example')
+        _git(self.repo, 'config', 'user.email', 'example@example.invalid')
+        _git(self.repo, 'config', 'commit.gpgsign', 'false')
+        note = Path(self.repo, 'a.txt')
+        note.write_text('hello\n', encoding='utf-8')
+        _git(self.repo, 'add', 'a.txt')
+        _git(self.repo, 'commit', '-m', 'Initial notes')
+        target, head = self._make_revert_conflict()
+        _git(self.repo, 'tag', 'REVERT_HEAD')
+        self.panel.set_repository(self.repo)
+        self._wait_workers()
+
+        self._confirm_history_action(self.panel._on_revert_commit, target)
+
+        self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), head)
+        self.assertEqual(_git(self.repo, 'status', '--porcelain'), '')
+        self.assertEqual(note.read_text(encoding='utf-8'), 'latest revision\n')
+        self.assertIn(t("git_mgr.revert_rolled_back", error='').strip(), self.git_errors[-1])
+        with self.assertRaises(subprocess.CalledProcessError):
+            _git(self.repo, 'show-ref', '--verify', '--hash', 'REVERT_HEAD')
+
+    def test_revert_leaves_existing_revert_and_staged_resolution_alone(self):
+        from i18n import t
+
+        target, head = self._make_revert_conflict()
+        with self.assertRaises(subprocess.CalledProcessError):
+            _git(self.repo, 'revert', '--no-edit', target)
+        note = Path(self.repo, 'a.txt')
+        note.write_text('resolved notes\n', encoding='utf-8')
+        _git(self.repo, 'add', 'a.txt')
+        staged = _git(self.repo, 'diff', '--cached')
+
+        self._confirm_history_action(self.panel._on_revert_commit, head)
+
+        self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), head)
+        self.assertEqual(_git(self.repo, 'rev-parse', 'REVERT_HEAD'), target)
+        self.assertEqual(_git(self.repo, 'diff', '--cached'), staged)
+        self.assertIn(t("git_mgr.revert_in_progress"), self.git_errors[-1])
+
+    def test_revert_reports_abort_failure_with_the_original_conflict(self):
+        from i18n import t
+
+        target, head = self._make_revert_conflict()
+        manager = self.panel.git_manager
+        run_git = manager._run_git
+        original_errors = []
+        abort_errors = []
+        lock = Path(self.repo) / '.git' / 'index.lock'
+
+        def block_abort(*args, **kwargs):
+            if args == ('revert', '--abort'):
+                lock.touch()
+            result = run_git(*args, **kwargs)
+            if args[:2] == ('revert', '--no-edit'):
+                self.assertFalse(result[0])
+                original_errors.append(result[1])
+            if args == ('revert', '--abort'):
+                self.assertFalse(result[0])
+                abort_errors.append(result[1])
+            return result
+
+        try:
+            with patch.object(manager, '_run_git', side_effect=block_abort), \
+                    patch('git_manager._lock_retry_delays', return_value=()):
+                self._confirm_history_action(self.panel._on_revert_commit, target)
+        finally:
+            lock.unlink(missing_ok=True)
+
+        self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), head)
+        self.assertEqual(_git(self.repo, 'rev-parse', 'REVERT_HEAD'), target)
+        self.assertEqual(manager.get_conflict_files(), ['a.txt'])
+        message = self.git_errors[-1]
+        self.assertIn(original_errors[0], message)
+        self.assertIn(abort_errors[0], message)
+        self.assertIn('index.lock', abort_errors[0])
+        self.assertIn('git status', message)
+        self.assertIn(t("git_mgr.revert_failed", error=''), message)
+
+    def test_reset_reports_git_rejection_and_leaves_the_in_progress_revert(self):
+        from i18n import t
+
+        target, head = self._make_revert_conflict()
+        with self.assertRaises(subprocess.CalledProcessError):
+            _git(self.repo, 'revert', '--no-edit', target)
+        with self.assertRaises(subprocess.CalledProcessError) as direct:
+            _git(self.repo, 'reset', '--soft', target)
+        conflicts = _git(self.repo, 'ls-files', '--unmerged')
+        note = Path(self.repo, 'a.txt')
+        before = note.read_bytes()
+
+        self._confirm_history_action(self.panel._on_reset_commit, target, 'soft')
+
+        self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), head)
+        self.assertEqual(_git(self.repo, 'rev-parse', 'REVERT_HEAD'), target)
+        self.assertEqual(_git(self.repo, 'ls-files', '--unmerged'), conflicts)
+        self.assertEqual(note.read_bytes(), before)
+        self.assertEqual(self.git_errors, [t("git_mgr.reset_failed", error=direct.exception.stderr.strip())])
+
+    def test_hard_reset_reports_an_index_lock_and_keeps_local_edits(self):
+        from i18n import t
+
+        target = _git(self.repo, 'rev-parse', 'HEAD')
+        note = Path(self.repo, 'a.txt')
+        note.write_text('updated notes\n', encoding='utf-8')
+        _git(self.repo, 'commit', '-am', 'Update notes')
+        head = _git(self.repo, 'rev-parse', 'HEAD')
+        note.write_text('unsaved notes\n', encoding='utf-8')
+        lock = Path(self.repo) / '.git' / 'index.lock'
+        lock.touch()
+        try:
+            with patch('git_manager._lock_retry_delays', return_value=()):
+                self._confirm_history_action(self.panel._on_reset_commit, target, 'hard')
+            self.assertTrue(lock.exists())
+            self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), head)
+            self.assertEqual(note.read_text(encoding='utf-8'), 'unsaved notes\n')
+            self.assertIn(t("git_mgr.reset_failed", error=''), self.git_errors[-1])
+            self.assertIn('index.lock', self.git_errors[-1])
+        finally:
+            lock.unlink()
+
+    def test_successful_resets_preserve_each_modes_index_and_worktree_semantics(self):
+        target = _git(self.repo, 'rev-parse', 'HEAD')
+        note = Path(self.repo, 'a.txt')
+        note.write_text('updated notes\n', encoding='utf-8')
+        _git(self.repo, 'commit', '-am', 'Update notes')
+        source = _git(self.repo, 'rev-parse', 'HEAD')
+
+        for mode, status, content in (
+            ('soft', 'M  a.txt', 'updated notes\n'),
+            ('mixed', 'M a.txt', 'updated notes\n'),
+            ('hard', '', 'hello\n'),
+        ):
+            with self.subTest(mode=mode):
+                _git(self.repo, 'reset', '--hard', source)
+                self._confirm_history_action(self.panel._on_reset_commit, target, mode)
+                self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), target)
+                self.assertEqual(_git(self.repo, 'status', '--porcelain'), status)
+                self.assertEqual(note.read_text(encoding='utf-8'), content)
+                self.assertEqual(self.panel.graph_widget._commits[0]['hash'], target)
+        self.assertEqual(self.git_errors, [])
+
     def test_checkout_runs_in_background(self):
         _git(self.repo, 'branch', 'feature')
         self.panel._on_ref_changed('local', 'feature')
