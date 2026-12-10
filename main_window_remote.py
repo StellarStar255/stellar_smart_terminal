@@ -25,6 +25,30 @@ from window_host import host_class
 logger = get_logger(__name__)
 
 
+def _linux_processes():
+    """Read PID, parent PID and executable name directly from Linux procfs."""
+    rows = []
+    try:
+        with os.scandir("/proc") as entries:
+            for entry in entries:
+                if not entry.name.isdecimal():
+                    continue
+                try:
+                    with open(os.path.join(entry.path, "stat"), "rb") as stream:
+                        header, separator, fields = stream.read().rpartition(b") ")
+                    # The comm field can contain spaces and closing parentheses.
+                    _, opening, name = header.partition(b" (")
+                    if not separator or not opening:
+                        continue
+                    parent = int(fields.split(None, 2)[1])
+                    rows.append((int(entry.name), parent, os.fsdecode(name)))
+                except (OSError, ValueError, IndexError):
+                    continue  # A process may exit or be inaccessible during the scan.
+    except OSError:
+        pass
+    return rows
+
+
 def _ssh_process_args(pid):
     """Recover argument boundaries that ps removes from options like ProxyCommand."""
     try:
@@ -56,7 +80,7 @@ def _ssh_process_args(pid):
 
 
 class _PasteProbeRelay(QObject):
-    """粘图前的 ssh 探测（起一次 ps）在工作线程跑，结果经它回 GUI 线程。
+    """粘图前的 ssh 进程探测在工作线程跑，结果经它回 GUI 线程。
 
     它归 GUI 线程所有，工作线程 emit 就是队列投递；比 QTimer.singleShot
     （在没有事件循环的线程里永远不触发）和 invokeMethod（混入类里的槽注册
@@ -286,6 +310,10 @@ class RemotePanelMixin:
     @staticmethod
     def _list_processes():
         """Read the process tree. Fetch full arguments only for the selected SSH client."""
+        if sys.platform.startswith("linux"):
+            rows = _linux_processes()
+            if rows:
+                return rows
         import subprocess
         try:
             out = subprocess.run(['ps', '-axo', 'pid=,ppid=,comm='],

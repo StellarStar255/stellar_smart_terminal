@@ -424,10 +424,20 @@ class TestWorkspacePreferences(unittest.TestCase):
             self.assertTrue(w._pin_toolbar_row2)
             self.assertTrue(w._pinned_flow_toolbar.isVisible())
 
+        # Supply a directory label that really needs overflow, regardless of font
+        # metrics or the directory from which pytest was launched.
+        hover(w.terminal)
+        long_path = Path(self.tmp.name).joinpath(*(["workspace-with-long-directory-names"] * 4))
+        long_path.mkdir(parents=True)
+        w.working_dir_combo.setCurrentText(str(long_path))
+        w._apply_working_dir()
         w.sidebar_splitter.moveSplitter(220, 1)
-        QTest.qWait(150)
         directory = w.dir_toolbar
         extension = directory.findChild(QToolButton, "qt_toolbar_ext_button")
+        for _ in range(60):
+            if extension.isVisible() and not w.current_dir_label.isVisible():
+                break
+            QTest.qWait(20)
         self.assertTrue(extension.isVisible())
         actions = directory.actions()
         self.assertFalse(w.current_dir_label.isVisible())

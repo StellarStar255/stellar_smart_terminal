@@ -1543,10 +1543,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 pass
         return None
 
-    def _probe_quick_command_host(self):
+    def _probe_quick_command_host(self, *, retry=False):
         self._quick_command_host = None
         request = self._quick_command_host_request = object()
-        self.command_palette.refresh_current_details()
+        self._quick_command_probe_pending = False
+        if not retry:
+            self.command_palette.refresh_current_details()
         terminal = self._quick_command_terminal()
         backend = getattr(terminal, "_backend", None)
         pid = getattr(backend, "_child_pid", None)
@@ -1563,6 +1565,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             timer.setInterval(300)
             timer.timeout.connect(self._refresh_quick_command_host)
         timer.start()
+        self._quick_command_probe_pending = True
+        self._quick_command_next_probe = time.monotonic() + 1.0
 
         hosts = self._known_remote_hosts()
         preferred = getattr(terminal, "_ssh_host_config", None)
@@ -1571,28 +1575,30 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         report = self._quick_command_host_ready
 
         def probe():
+            host = None
             try:
                 args = find_ssh(pid, foreground_group=foreground)
-                if not args:
-                    return
-                host = match_host(args, hosts, preferred)
-                if host is None and not hosts:
-                    from ssh_session import parse_ssh_config
-                    host = match_host(args, parse_ssh_config())
+                if args:
+                    host = match_host(args, hosts, preferred)
+                    if host is None and not hosts:
+                        from ssh_session import parse_ssh_config
+                        host = match_host(args, parse_ssh_config())
             except Exception:
                 logger.debug("Could not identify the command palette SSH target", exc_info=True)
-                return
-            if host is not None:
-                try:
-                    report.emit(request, (terminal, backend, foreground), host.alias or host.hostname)
-                except RuntimeError:
-                    pass  # Window closed while the process snapshot was being read.
+            try:
+                report.emit(request, (terminal, backend, foreground),
+                            (host.alias or host.hostname) if host is not None else None)
+            except RuntimeError:
+                pass  # Window closed while the process snapshot was being read.
 
         QThreadPool.globalInstance().start(probe)
 
     def _apply_quick_command_host(self, request, target, host):
+        if request is not self._quick_command_host_request:
+            return
+        self._quick_command_probe_pending = False
         terminal, backend, foreground = target
-        if (request is self._quick_command_host_request and self.command_palette.popup.isVisible()
+        if (host is not None and self.command_palette.popup.isVisible()
                 and terminal is self._quick_command_terminal() and terminal._backend is backend
                 and foreground == self._quick_command_foreground_group(backend)):
             self._quick_command_host = (terminal, backend, foreground, host)
@@ -1601,6 +1607,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _refresh_quick_command_host(self):
         if not self.command_palette.popup.isVisible():
             self._quick_command_probe_target = self._quick_command_host = None
+            self._quick_command_host_request = None
             self._quick_command_host_timer.stop()
             return
         terminal = self._quick_command_terminal()
@@ -1608,6 +1615,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         foreground = self._quick_command_foreground_group(backend)
         if (terminal, backend, foreground) != self._quick_command_probe_target:
             self._probe_quick_command_host()
+        elif (foreground is not None and foreground != getattr(backend, "_child_pid", None)
+              and self._quick_command_host is None and not self._quick_command_probe_pending
+              and time.monotonic() >= self._quick_command_next_probe):
+            # A shell wrapper can take the foreground before it execs SSH.
+            self._probe_quick_command_host(retry=True)
 
     # 下拉框最多显示多少条历史目录。完整历史不受影响（仍存盘、仍可在
     # 「History」对话框里管理）——只是限制弹窗里的条目数，避免历史越攒越多

@@ -478,6 +478,7 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, 'tcgetpgrp'), 'requires POSIX PTY job control')
     def test_real_ssh_foreground_exit_does_not_send_selection_to_shell(self):
+        import shlex
         import shutil
         import time
         from pathlib import Path
@@ -516,9 +517,10 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
                 wait_for(lambda: group() == backend._child_pid)
                 palette.focus_search()
                 palette.line_edit.setText('RemoteOnly')
-                # The local proxy holds the transport open until SSH is interrupted.
-                # No network service, credentials or user SSH config are needed.
-                term.send_text("ssh -F /dev/null -o 'ProxyCommand=sleep 10' test@palette-test.invalid echo ops@gateway.invalid\r")
+                # The wrapper takes the foreground before SSH starts. The local proxy
+                # keeps the client alive without a network service or credentials.
+                command = "ssh -F /dev/null -o 'ProxyCommand=sleep 10' test@palette-test.invalid echo ops@gateway.invalid"
+                term.send_text("sh -c " + shlex.quote("sleep 1.2; exec " + command) + "\r")
                 wait_for(lambda: group() not in (None, backend._child_pid))
                 wait_for(lambda: getattr(window, '_quick_command_host', None) is not None)
                 palette.line_edit.setText('RemoteOn')
