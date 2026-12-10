@@ -13,11 +13,11 @@ from PyQt6.QtWidgets import (
     QPushButton, QComboBox, QScrollArea, QListWidget,
     QListWidgetItem, QPlainTextEdit, QSizePolicy,
     QMessageBox, QDialog, QTextEdit, QSplitter,
-    QLineEdit, QMenu, QInputDialog
+    QLineEdit, QMenu, QInputDialog, QListView, QWidgetAction
 )
 from PyQt6.QtCore import (
     Qt, pyqtSignal, QSize, QThread, QTimer, QPoint, QRect, QPointF, QRectF,
-    QCoreApplication, QEvent,
+    QCoreApplication, QEvent, QSortFilterProxyModel,
 )
 from PyQt6.QtGui import (
     QFont, QColor, QBrush, QTextCursor, QTextCharFormat, QTextBlockFormat,
@@ -200,7 +200,7 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
     return QIcon(pm)
 
 from git_manager import GitManager, GitFile, FileStatus, worktree_git_dir
-from widgets import SIDEBAR_ACTION_RIGHT_MARGIN, SIDEBAR_ACTION_SPACING, suppress_popup_flash
+from widgets import SIDEBAR_ACTION_RIGHT_MARGIN, SIDEBAR_ACTION_SPACING
 from i18n import t, get_language
 import app_config
 from app_logging import get_logger
@@ -1095,6 +1095,7 @@ class GitCommitWidget(QFrame):
         self._ahead = 0
         self._behind = 0
         self._push_busy = False
+        self._needs_publish = False
         self._pull_busy = False
         self._commit_busy = False
         self._generating = False
@@ -1186,7 +1187,6 @@ class GitCommitWidget(QFrame):
 
         # Push 按钮
         self.push_btn = QPushButton()
-        self.push_btn.setToolTip(t("git.push_tooltip"))
         self.push_btn.setStyleSheet(f"""
             QPushButton {{
                 background-color: {self.theme.get('success', '#4ade80')};
@@ -1269,12 +1269,18 @@ class GitCommitWidget(QFrame):
         self._behind = max(0, int(behind))
         self._update_sync_button_text()
 
+    def set_needs_publish(self, needs_publish: bool):
+        self._needs_publish = needs_publish
+        self._update_sync_button_text()
+
     def _update_sync_button_text(self):
         """按当前 ahead/behind 与忙碌状态刷新 Push/Pull 按钮文字。"""
         self.commit_btn.setText(t("git.committing" if self._commit_busy else "git.commit_action"))
-        push = t("git.pushing" if self._push_busy else "git.push_action")
+        push_action = "git.publish_branch" if self._needs_publish else "git.push_action"
+        push = t("git.pushing" if self._push_busy else push_action)
+        self.push_btn.setToolTip(t(push_action if self._needs_publish else "git.push_tooltip"))
         pull = t("git.pulling" if self._pull_busy else "git.pull_action")
-        if self._ahead and not self._push_busy:
+        if self._ahead and not self._push_busy and not self._needs_publish:
             push += f" ({self._ahead})"
         if self._behind and not self._pull_busy:
             pull += f" ({self._behind})"
@@ -1398,7 +1404,6 @@ class GitCommitWidget(QFrame):
         """更新语言相关的 UI 文本"""
         self.message_input.setPlaceholderText(t("git.commit_placeholder"))
         self.pull_btn.setToolTip(t("git.pull_tooltip"))
-        self.push_btn.setToolTip(t("git.push_tooltip"))
         self._update_sync_button_text()
         self.set_generating(self._generating)
         self.generate_btn.setToolTip(t("git.generate_msg_tooltip"))
@@ -2364,6 +2369,111 @@ class GitGraphWidget(QWidget):
         self._title.setText(t("git.graph_title"))
 
 
+class _BranchComboBox(QComboBox):
+    """Display HEAD while letting the user explicitly select a different ref."""
+
+    def __init__(self):
+        super().__init__()
+        self._menu = QMenu(self)
+        body = QWidget(self._menu)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(4)
+
+        self._search = QLineEdit(body)
+        self._search.setClearButtonEnabled(True)
+        self._search.installEventFilter(self)
+        layout.addWidget(self._search)
+        self._filter = QSortFilterProxyModel(self)
+        self._filter.setSourceModel(self.model())
+        self._filter.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.picker = QListView(body)
+        self.picker.setUniformItemSizes(True)
+        self.picker.setModel(self._filter)
+        self.picker.installEventFilter(self)
+        self.picker.clicked.connect(self._accept_ref)
+        layout.addWidget(self.picker)
+        self._search.textChanged.connect(self._on_filter_changed)
+        action = QWidgetAction(self._menu)
+        action.setDefaultWidget(body)
+        self._menu.addAction(action)
+        self._menu.aboutToHide.connect(super().hidePopup)
+        self.apply_language()
+
+    def apply_language(self):
+        self._search.setPlaceholderText(t("git.filter_refs"))
+        self._search.setAccessibleName(self._search.placeholderText())
+
+    def apply_picker_theme(self, theme):
+        bg = theme.get('bg_medium', '#16213e')
+        text = theme.get('text', '#eaeaea')
+        border = theme.get('border', '#3d3d5c')
+        accent = theme.get('accent', '#667eea')
+        self._menu.setStyleSheet(f"""
+            QMenu {{ background: {bg}; border: 1px solid {border}; }}
+            QLineEdit, QListView {{ background: {bg}; color: {text}; border: 1px solid {border}; }}
+            QListView {{ selection-background-color: {accent}; }}
+        """)
+
+    def showPopup(self):
+        if not self.count() or self._menu.isVisible():
+            return
+        self._search.clear()
+        current = self._filter.mapFromSource(self.model().index(self.currentIndex(), 0))
+        self.picker.setCurrentIndex(current)
+        row_height = max(self.picker.sizeHintForRow(0), self.picker.fontMetrics().height())
+        screen = self.screen().availableGeometry()
+        self.picker.setFixedWidth(min(max(260, self.width()), max(1, screen.width() - 24)))
+        self.picker.setFixedHeight(min(row_height * min(self.count(), 12) + 4,
+                                       max(row_height, screen.height() // 2)))
+        self._menu.popup(self.mapToGlobal(QPoint(0, self.height())))
+        self._search.setFocus(Qt.FocusReason.PopupFocusReason)
+        self.picker.scrollTo(current)
+
+    def hidePopup(self):
+        self._menu.hide()
+        super().hidePopup()
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Home, Qt.Key.Key_End,
+                           Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_Space,
+                           Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_F4):
+            self.showPopup()
+            event.accept()
+        else:
+            event.ignore()
+
+    def _on_filter_changed(self, text):
+        self._filter.setFilterFixedString(text.strip())
+        self.picker.setCurrentIndex(self._filter.index(0, 0))
+
+    def _accept_ref(self, index):
+        source = self._filter.mapToSource(index)
+        data = source.data(Qt.ItemDataRole.UserRole)
+        if not data or data[0] == 'detached':
+            return
+        self.hidePopup()
+        self.activated.emit(source.row())
+
+    def eventFilter(self, watched, event):
+        if watched in (self._search, self.picker) and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._accept_ref(self.picker.currentIndex())
+                return True
+            if key == Qt.Key.Key_Escape:
+                self.hidePopup()
+                return True
+            if watched is self._search and key in (Qt.Key.Key_Up, Qt.Key.Key_Down,
+                                                   Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+                QCoreApplication.sendEvent(self.picker, event)
+                return True
+        return super().eventFilter(watched, event)
+
+
 class GitHeaderWidget(QFrame):
     """Git 面板头部"""
 
@@ -2402,37 +2512,14 @@ class GitHeaderWidget(QFrame):
         # 分支选择器
         self._head_ref = ('unknown', '')
         self.branch_label = ElidedLabel(t("git.switch_branch"))
-        self.branch_combo = QComboBox()
+        self.branch_combo = _BranchComboBox()
         self.branch_combo.setToolTip(t("git.switch_branch"))
         self.branch_combo.setAccessibleName(t("git.switch_branch"))
         self.branch_label.setBuddy(self.branch_combo)
-        suppress_popup_flash(self.branch_combo)
         self.branch_combo.setMinimumWidth(120)
-        self.branch_combo.setStyleSheet(f"""
-            QComboBox {{
-                background-color: {self.theme.get('bg_medium', '#16213e')};
-                color: {self.theme.get('text', '#eaeaea')};
-                border: 1px solid {self.theme.get('border', '#3d3d5c')};
-                border-radius: 4px;
-                padding: 4px 8px;
-            }}
-            QComboBox:hover {{
-                border-color: {self.theme.get('accent', '#667eea')};
-            }}
-            QComboBox::drop-down {{
-                border: none;
-                width: 20px;
-            }}
-            QComboBox QAbstractItemView {{
-                background-color: {self.theme.get('bg_medium', '#16213e')};
-                color: {self.theme.get('text', '#eaeaea')};
-                selection-background-color: {self.theme.get('accent', '#667eea')};
-                border: 1px solid {self.theme.get('border', '#3d3d5c')};
-            }}
-        """)
-        self.branch_combo.currentIndexChanged.connect(self._on_combo_changed)
+        self.branch_combo.activated.connect(self._on_combo_changed)
         # 右键菜单：在下拉列表里右击本地分支可删除（远程/tag/当前分支不显示删除项）
-        view = self.branch_combo.view()
+        view = self.branch_combo.picker
         view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         view.customContextMenuRequested.connect(self._on_branch_combo_context_menu)
         selector = QVBoxLayout()
@@ -2587,12 +2674,11 @@ class GitHeaderWidget(QFrame):
         - tag：留给终端处理
         - 当前 HEAD 指向的本地分支：git 拒绝删除，直接不显示菜单项
         """
-        view = self.branch_combo.view()
+        view = self.branch_combo.picker
         index = view.indexAt(pos)
         if not index.isValid():
             return
-        row = index.row()
-        data = self.branch_combo.itemData(row)
+        data = index.data(Qt.ItemDataRole.UserRole)
         if not data:
             return
         kind, name = data
@@ -2657,13 +2743,8 @@ class GitHeaderWidget(QFrame):
                 border: none;
                 width: 20px;
             }}
-            QComboBox QAbstractItemView {{
-                background-color: {theme.get('bg_medium', '#16213e')};
-                color: {theme.get('text', '#eaeaea')};
-                selection-background-color: {theme.get('accent', '#667eea')};
-                border: 1px solid {theme.get('border', '#3d3d5c')};
-            }}
         """)
+        self.branch_combo.apply_picker_theme(theme)
 
         btn_style = f"""
             QPushButton {{
@@ -2690,6 +2771,7 @@ class GitHeaderWidget(QFrame):
         """更新语言相关的 UI 文本"""
         self.title_label.setText(t("git.source_control"))
         self.branch_label.setText(t("git.switch_branch"))
+        self.branch_combo.apply_language()
         self.branch_combo.setToolTip(t("git.switch_branch"))
         self.branch_combo.setAccessibleName(t("git.switch_branch"))
         self._fit_title()
@@ -2857,6 +2939,7 @@ class GitPanel(QWidget):
         self._active_workers = set()  # 在跑的后台线程，关闭时统一等待，避免被销毁时 abort
         self._fetch_running = False
         self._commit_running = False
+        self._push_preparing = False
         self._index_operations = deque()
         self._index_operation_running = False
         self._message_generation = None
@@ -3142,6 +3225,7 @@ class GitPanel(QWidget):
             self.cancel_detail_request()
             self._head_ref = ('unknown', '')   # 换仓库：旧 HEAD 缓存作废，等刷新
             self._checkout_retry = None
+            self.commit_widget.set_needs_publish(False)
             self._finish_message_generation(self._message_generation)
 
         self.body_scroll.setVisible(is_repo)
@@ -3275,6 +3359,10 @@ class GitPanel(QWidget):
         # 先缓存再更新 header：update_branches 若程序性触发 ref_changed，
         # _on_ref_changed 比对的就是这份最新值
         self._head_ref = tuple(data['head_ref'])
+        head_kind, head_name = self._head_ref
+        self.commit_widget.set_needs_publish(head_kind == 'local' and not any(
+            not branch.is_remote and branch.name == head_name and branch.upstream
+            for branch in data['branches']))
         if self._checkout_retry and self._checkout_retry.source != self._head_ref:
             self._checkout_retry = None
         self.header.update_branches(data['branches'], data['head_ref'], data['tags'])
@@ -4000,27 +4088,62 @@ class GitPanel(QWidget):
             self._refresh_all_async()
 
     def _on_push(self):
-        """推送处理（后台线程，避免网络阻塞卡死 UI）"""
-        self._run_git_op_async('push')
+        repository = self._git_manager.repo_path
+        if self._push_preparing or self._checkout_running or not repository:
+            return
+        self._push_preparing = True
+        kind, name = self._head_ref
+        expected = name if kind == 'local' else None
+
+        def prepare():
+            options = self._git_manager.prepare_push(expected, repo_path=repository)
+            return repository, options
+
+        self._run_git_async(prepare, 'prepare_push', self._on_push_prepared)
+
+    def _on_push_prepared(self, result, _kind):
+        repository, options = result or (None, None)
+        if (self._shutting_down or self._background or self._checkout_running
+                or repository != self._git_manager.repo_path or options is None):
+            self._push_preparing = False
+            self._refresh_all_async()
+            return
+
+        branch, remotes = options
+        manager = self._git_manager
+        remote = None
+        if remotes is not None:
+            default = remotes.index('origin') if 'origin' in remotes else 0
+            remote, accepted = QInputDialog.getItem(
+                self, t("git.publish_branch"), t("git.publish_select_remote", branch=branch),
+                remotes, default, False)
+            if (not accepted or remote not in remotes or self._shutting_down or self._background
+                    or self._checkout_running or repository != manager.repo_path):
+                self._push_preparing = False
+                return
+
+        self._push_preparing = False
+        self.commit_widget.set_busy('push', True)
+
+        def push():
+            if remote is not None:
+                return manager.publish_branch(branch, remote, repo_path=repository)
+            return manager.push(repo_path=repository, expected_branch=branch)
+
+        self._queue_index_operation(push, 'push', self._on_git_op_done)
 
     def _on_pull(self):
-        """拉取处理（后台线程，避免网络阻塞卡死 UI）"""
-        self._run_git_op_async('pull')
-
-    def _run_git_op_async(self, kind: str):
-        # 操作期间对应按钮已被 set_busy 禁用，足以防重复点击
-        self.commit_widget.set_busy(kind, True)
+        """Run the pull in the same queue as other Git changes."""
+        self.commit_widget.set_busy('pull', True)
         repository = self._git_manager.repo_path
-        fn = self._git_manager.push if kind == 'push' else self._git_manager.pull
-        self._queue_index_operation(lambda: fn(repo_path=repository), kind, self._on_git_op_done)
+        self._queue_index_operation(lambda: self._git_manager.pull(repo_path=repository),
+                                    'pull', self._on_git_op_done)
 
     def _on_git_op_done(self, ok: bool, kind: str):
         self.commit_widget.set_busy(kind, False)
-        if not ok:
-            # 失败信息已由 GitManager.error_occurred 弹出
-            return
-        # 成功不再弹窗打扰：push 后 ahead 计数归零、pull 后列表刷新，按钮本身就是反馈
-        self._refresh_all_async()
+        if ok or kind == 'push':
+            # A remote or upstream can change while a push is being confirmed.
+            self._refresh_all_async()
 
     # ---------- ✨ 用大模型生成提交信息 ----------
 

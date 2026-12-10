@@ -232,6 +232,7 @@ class GitBranch:
     name: str           # 分支名
     is_current: bool    # 是否为当前分支
     is_remote: bool     # 是否为远程分支
+    upstream: str = ""  # 本地分支配置的上游引用
 
 
 class GitManager(QObject):
@@ -1127,16 +1128,17 @@ class GitManager(QObject):
     def get_branches(self) -> List[GitBranch]:
         """List local and remote branches, excluding symbolic remote HEADs."""
         success, output = self._run_git(
-            'for-each-ref', '--format=%(refname)%00%(HEAD)%00%(symref)',
+            'for-each-ref', '--format=%(refname)%00%(HEAD)%00%(symref)%00%(upstream)',
             'refs/heads', 'refs/remotes')
         branches = []
         if success:
             for line in output.rstrip('\n').split('\n'):
                 if not line:
                     continue
-                ref, current, symbolic_target = line.split('\0')
+                ref, current, symbolic_target, upstream = line.split('\0')
                 if ref.startswith('refs/heads/'):
-                    branches.append(GitBranch(ref.removeprefix('refs/heads/'), current == '*', False))
+                    branches.append(GitBranch(
+                        ref.removeprefix('refs/heads/'), current == '*', False, upstream))
                 elif ref.startswith('refs/remotes/') and not symbolic_target:
                     branches.append(GitBranch(ref.removeprefix('refs/remotes/'), False, True))
         return branches
@@ -1335,41 +1337,98 @@ class GitManager(QObject):
             return t("git_mgr.err_host_unreachable", host=m.group(1).strip("'\""))
         return output
 
-    def _sync_target(self, repo_path, remote, branch):
-        """Resolve the local ref and its upstream unless a target was supplied."""
+    def _branch_for_sync(self, repo_path, expected_branch=None):
         ok, output = self._run_git('symbolic-ref', '--quiet', 'HEAD', repo_path=repo_path)
         if not ok:
             return None, output
         local_ref = output.rstrip('\n')
-        local_branch = local_ref.removeprefix('refs/heads/')
+        if expected_branch is not None and local_ref != f'refs/heads/{expected_branch}':
+            return None, t("git.push_branch_changed")
+        return local_ref, ''
+
+    def _upstream_for_ref(self, local_ref, repo_path):
+        ok, output = self._run_git(
+            'for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)',
+            local_ref, repo_path=repo_path)
+        if not ok:
+            return None, output
+        remote, _, ref = output.partition('\n')[0].partition('\0')
+        return ((remote, ref) if remote and ref else None), ''
+
+    def _sync_target(self, repo_path, remote, branch, *, expected_branch=None):
+        """Resolve the local ref and its upstream unless a target was supplied."""
+        local_ref, error = self._branch_for_sync(repo_path, expected_branch)
+        if not local_ref:
+            return None, error
         if remote is None and branch is None:
-            ok, output = self._run_git(
-                'for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)',
-                local_ref, repo_path=repo_path)
-            if not ok:
-                return None, output
-            if output:
-                upstream_remote, _, upstream_ref = output.partition('\n')[0].partition('\0')
-                if upstream_remote and upstream_ref:
-                    return (upstream_remote, local_ref, upstream_ref), ''
-        local_ref = f'refs/heads/{branch or local_branch}'
+            upstream, error = self._upstream_for_ref(local_ref, repo_path)
+            if error:
+                return None, error
+            if upstream:
+                upstream_remote, upstream_ref = upstream
+                return (upstream_remote, local_ref, upstream_ref), ''
+            if expected_branch is not None:
+                return None, t("git.push_upstream_changed")
+        if branch:
+            local_ref = f'refs/heads/{branch}'
         return (remote or 'origin', local_ref, local_ref), ''
 
-    def push(self, remote: str = None, branch: str = None, *, repo_path=None) -> bool:
+    def prepare_push(self, expected_branch=None, *, repo_path=None):
+        """Return the current branch and remotes to offer, or None for an upstream."""
+        local_ref, error = self._branch_for_sync(repo_path, expected_branch)
+        if not local_ref:
+            self._push_error(error or "Cannot push in detached HEAD state")
+            return None
+        upstream, error = self._upstream_for_ref(local_ref, repo_path)
+        if error:
+            self._push_error(error)
+            return None
+        branch = local_ref.removeprefix('refs/heads/')
+        if upstream:
+            return branch, None
+
+        ok, output = self._run_git('remote', repo_path=repo_path)
+        remotes = output.rstrip('\n').split('\n') if ok and output else []
+        if not remotes:
+            self._push_error(t("git.publish_no_remote") if ok else output)
+            return None
+        return branch, remotes
+
+    def publish_branch(self, branch: str, remote: str, *, repo_path=None) -> bool:
+        """Publish the branch named in the confirmation and set its upstream."""
+        local_ref, error = self._branch_for_sync(repo_path, branch)
+        if not local_ref:
+            return self._push_error(error or t("git.push_branch_changed"))
+        upstream, error = self._upstream_for_ref(local_ref, repo_path)
+        if error or upstream:
+            return self._push_error(error or t("git.push_upstream_changed"))
+        ok, output = self._run_git('remote', repo_path=repo_path)
+        if not ok or remote not in output.split('\n'):
+            return self._push_error(t("git.publish_remote_changed") if ok else output)
+        return self._push_ref(remote, local_ref, local_ref, repo_path, set_upstream=True)
+
+    def push(self, remote: str = None, branch: str = None, *,
+             repo_path=None, expected_branch=None) -> bool:
         """Push the current branch to its upstream, or use an explicit target."""
         repo_path = repo_path or self.repo_path
-        target, error = self._sync_target(repo_path, remote, branch)
+        target, error = self._sync_target(repo_path, remote, branch, expected_branch=expected_branch)
         if target is None:
-            self.error_occurred.emit(t("git_mgr.push_failed", error=error or "Cannot push in detached HEAD state"))
-            return False
+            return self._push_error(error or "Cannot push in detached HEAD state")
         remote, local_ref, upstream_ref = target
+        return self._push_ref(remote, local_ref, upstream_ref, repo_path)
+
+    def _push_ref(self, remote, local_ref, upstream_ref, repo_path, *, set_upstream=False) -> bool:
+        options = ('--set-upstream',) if set_upstream else ()
         success, output = self._run_git(
-            'push', '--', remote, f'{local_ref}:{upstream_ref}',
+            'push', *options, '--', remote, f'{local_ref}:{upstream_ref}',
             timeout=GIT_NETWORK_TIMEOUT, repo_path=repo_path)
         if not success:
-            self.error_occurred.emit(t("git_mgr.push_failed", error=self._humanize_git_error(output)))
-            return False
+            return self._push_error(self._humanize_git_error(output))
         return True
+
+    def _push_error(self, message: str) -> bool:
+        self.error_occurred.emit(t("git_mgr.push_failed", error=message))
+        return False
 
     def _run_git_verbose(self, *args, timeout: int = GIT_NETWORK_TIMEOUT, repo_path=None) -> Tuple[bool, str]:
         """跑 git 命令并返回 (成功, 合并输出)。

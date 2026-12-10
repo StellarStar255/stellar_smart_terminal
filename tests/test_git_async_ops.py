@@ -774,6 +774,68 @@ class TestGitAsyncOps(unittest.TestCase):
                          'feature')
         self.assertFalse(self.panel._checkout_running)
 
+    def test_branch_picker_requires_confirmation_and_filters_refs(self):
+        from PyQt6.QtCore import QPoint, QPointF, Qt
+        from PyQt6.QtGui import QWheelEvent
+        from PyQt6.QtTest import QTest
+        from git_manager import GitBranch
+        from git_widget import GitHeaderWidget
+
+        header = GitHeaderWidget()
+        self.addCleanup(header.close)
+        self.addCleanup(header.branch_combo.hidePopup)
+        branches = [GitBranch('main', True, False), GitBranch('notes/spring', False, False)]
+        branches.extend(GitBranch(f'archive/notes-{index:02}', False, False) for index in range(30))
+        branches.append(GitBranch('upstream/notes/spring', False, True))
+        header.update_branches(branches, ('local', 'main'), ['edition-one'])
+        switches = []
+        header.ref_changed.connect(lambda kind, name: switches.append((kind, name)))
+        header.show()
+        selector = header.branch_combo
+        selector.setFocus()
+        self.app.processEvents()
+
+        def wheel(widget, delta):
+            pos = QPoint(12, 12)
+            event = QWheelEvent(QPointF(pos), QPointF(widget.mapToGlobal(pos)),
+                                QPoint(), QPoint(0, delta), Qt.MouseButton.NoButton,
+                                Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+            self.app.sendEvent(widget, event)
+
+        wheel(selector, -120)
+        self.assertEqual(selector.currentText(), 'main')
+        self.assertEqual(switches, [])
+        QTest.keyClick(selector, Qt.Key.Key_Down)
+        self.assertTrue(selector.picker.isVisible())
+        bar = selector.picker.verticalScrollBar()
+        wheel(selector.picker.viewport(), -120)
+        self.app.processEvents()
+        self.assertGreater(bar.value(), 0)
+        self.assertEqual(switches, [])
+
+        QTest.keyClicks(selector._search, 'SPRING')
+        self.assertEqual(selector.picker.model().rowCount(), 2)
+        QTest.keyClick(selector._search, Qt.Key.Key_Down)
+        self.assertEqual(switches, [])
+        QTest.keyClick(selector._search, Qt.Key.Key_Return)
+        self.assertEqual(switches, [('remote', 'upstream/notes/spring')])
+        self.assertFalse(selector.picker.isVisible())
+        self.assertEqual(selector.currentText(), 'main')
+
+        QTest.mouseClick(selector, Qt.MouseButton.LeftButton, pos=selector.rect().center())
+        self.assertTrue(selector.picker.isVisible())
+        QTest.keyClicks(selector._search, 'edition-one')
+        target = selector.picker.model().index(0, 0)
+        position = selector.picker.visualRect(target).center()
+        QTest.mouseClick(selector.picker.viewport(), Qt.MouseButton.RightButton, pos=position)
+        self.assertEqual(len(switches), 1)
+        QTest.mouseClick(selector.picker.viewport(), Qt.MouseButton.LeftButton, pos=position)
+        self.assertEqual(switches[-1], ('tag', 'edition-one'))
+        selector.showPopup()
+        QTest.keyClick(selector._search, Qt.Key.Key_Escape)
+        self.assertFalse(selector.picker.isVisible())
+        self.assertEqual(len(switches), 2)
+
     def test_switch_selector_recovers_overwritten_changes_via_stash_menu(self):
         from i18n import t
 
@@ -790,7 +852,7 @@ class TestGitAsyncOps(unittest.TestCase):
 
         selector = self.panel.header.branch_combo
         self.assertEqual(selector.accessibleName(), t("git.switch_branch"))
-        selector.setCurrentIndex(selector.findText('field-notes'))
+        selector.activated.emit(selector.findText('field-notes'))
         self._wait_workers()
         self.assertEqual(selector.currentText(), 'main')
         self.assertEqual(note.read_text(encoding='utf-8'), 'unsaved notes\n')
@@ -831,7 +893,7 @@ class TestGitAsyncOps(unittest.TestCase):
             selector = self.panel.header.branch_combo
             index = selector.findText(t("git.remote_branch_option", ref=name))
             self.assertGreaterEqual(index, 0)
-            selector.setCurrentIndex(index)
+            selector.activated.emit(index)
             self._wait_workers()
 
         self.panel._on_refresh_clicked()
@@ -865,6 +927,111 @@ class TestGitAsyncOps(unittest.TestCase):
         select_remote('upstream/field-notes')
         self.assertEqual(_git(self.repo, 'branch', '--show-current'), local_branch)
         self.assertEqual(self.git_errors, [])
+
+    def test_first_push_confirms_remote_then_pushes_to_that_upstream(self):
+        from i18n import t
+
+        origin = Path(self.repo, 'origin.git')
+        archive = Path(self.repo, 'archive.git')
+        for name, path in [('origin', origin), ('archive', archive)]:
+            _git(self.repo, 'init', '--bare', str(path))
+            _git(self.repo, 'remote', 'add', name, str(path))
+        _git(self.repo, 'switch', '-c', 'field-notes')
+        self.panel.refresh()
+        self._wait_workers()
+
+        commit = self.panel.commit_widget
+        button = commit.push_btn
+        publish_label = '↑ ' + t('git.publish_branch')
+        push_label = '↑ ' + t('git.push_action')
+        self.assertEqual(button.text(), publish_label)
+
+        with patch('git_widget.QInputDialog.getItem', return_value=('origin', False)) as choose:
+            button.click()
+            self._wait_workers()
+        args = choose.call_args.args
+        self.assertIn('field-notes', args[2])
+        self.assertEqual(set(args[3]), {'origin', 'archive'})
+        self.assertEqual(args[3][args[4]], 'origin')
+        self.assertEqual(_git(str(origin), 'for-each-ref', 'refs/heads'), '')
+        self.assertEqual(_git(str(archive), 'for-each-ref', 'refs/heads'), '')
+        self.assertEqual(button.text(), publish_label)
+
+        with patch('git_widget.QInputDialog.getItem', return_value=('archive', True)):
+            button.click()
+            self._wait_workers()
+        self.assertEqual(self.git_errors, [])
+        self.assertEqual(_git(self.repo, 'config', 'branch.field-notes.remote'), 'archive')
+        self.assertEqual(_git(self.repo, 'config', 'branch.field-notes.merge'), 'refs/heads/field-notes')
+        self.assertEqual(button.text(), push_label)
+        self.assertEqual(_git(str(archive), 'rev-parse', 'refs/heads/field-notes'),
+                         _git(self.repo, 'rev-parse', 'HEAD'))
+
+        _git(self.repo, 'commit', '--allow-empty', '-m', 'Add more notes')
+        self.panel.refresh()
+        self._wait_workers()
+        self.assertEqual(button.text(), push_label + ' (1)')
+        with patch('git_widget.QInputDialog.getItem') as choose_again:
+            button.click()
+            self._wait_workers()
+        choose_again.assert_not_called()
+        self.assertEqual(_git(str(archive), 'rev-parse', 'refs/heads/field-notes'),
+                         _git(self.repo, 'rev-parse', 'HEAD'))
+        self.assertEqual(_git(str(origin), 'for-each-ref', 'refs/heads'), '')
+        self.assertEqual(button.text(), push_label)
+
+    def test_publish_does_not_push_if_head_changed_during_confirmation(self):
+        from i18n import t
+
+        remote = Path(self.repo, 'archive.git')
+        _git(self.repo, 'init', '--bare', str(remote))
+        _git(self.repo, 'remote', 'add', 'archive', str(remote))
+        _git(self.repo, 'branch', 'field-notes')
+
+        def switch_while_confirming(*args):
+            _git(self.repo, 'switch', 'field-notes')
+            return 'archive', True
+
+        with patch('git_widget.QInputDialog.getItem', side_effect=switch_while_confirming):
+            self.panel.commit_widget.push_btn.click()
+            self._wait_workers()
+        self.assertIn(t('git.push_branch_changed'), self.git_errors[-1])
+        self.assertEqual(_git(str(remote), 'for-each-ref', 'refs/heads'), '')
+        self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'field-notes')
+        self.assertEqual(self.panel.commit_widget.push_btn.text(), '↑ ' + t('git.publish_branch'))
+
+    def test_rejected_publish_keeps_the_branch_untracked(self):
+        from i18n import t
+
+        remote = Path(self.repo, 'archive.git')
+        _git(self.repo, 'init', '--bare', str(remote))
+        _git(self.repo, 'remote', 'add', 'archive', str(remote))
+        _git(self.repo, 'switch', '-c', 'field-notes')
+        _git(self.repo, 'commit', '--allow-empty', '-m', 'Published notes')
+        _git(self.repo, 'push', 'archive', 'field-notes')
+        original = _git(str(remote), 'rev-parse', 'refs/heads/field-notes')
+        _git(self.repo, 'reset', '--hard', 'main')
+        _git(self.repo, 'commit', '--allow-empty', '-m', 'Independent notes')
+        self.panel.refresh()
+        self._wait_workers()
+
+        with patch('git_widget.QInputDialog.getItem', return_value=('archive', True)):
+            self.panel.commit_widget.push_btn.click()
+            self._wait_workers()
+        self.assertTrue(self.git_errors)
+        self.assertEqual(_git(str(remote), 'rev-parse', 'refs/heads/field-notes'), original)
+        self.assertNotIn('branch.field-notes.remote', _git(self.repo, 'config', '--local', '--list'))
+        self.assertEqual(self.panel.commit_widget.push_btn.text(), '↑ ' + t('git.publish_branch'))
+
+    def test_publish_without_remote_reports_how_to_proceed(self):
+        from i18n import t
+
+        with patch('git_widget.QInputDialog.getItem') as choose:
+            self.panel.commit_widget.push_btn.click()
+            self._wait_workers()
+        choose.assert_not_called()
+        self.assertIn(t('git.publish_no_remote'), self.git_errors[-1])
+        self.assertTrue(self.panel.commit_widget.push_btn.isEnabled())
 
     def test_checkout_waits_for_the_preceding_stage_and_commit(self):
         manager = self.panel.git_manager
@@ -930,7 +1097,7 @@ class TestGitAsyncOps(unittest.TestCase):
         selector = self.panel.header.branch_combo
         self.assertEqual(_git(self.repo, 'branch', '--show-current'), '')
         self.assertEqual(selector.currentText(), t('git.detached_head', ref='first-draft'))
-        selector.setCurrentIndex(selector.findText('main'))
+        selector.activated.emit(selector.findText('main'))
         self._wait_workers()
         self.assertEqual(_git(self.repo, 'rev-parse', 'HEAD'), latest_commit)
         self.assertEqual(selector.currentText(), 'main')

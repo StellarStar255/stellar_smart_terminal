@@ -293,7 +293,7 @@ def test_checkout_waits_for_a_hunk_and_clears_the_old_diff(window, tmp_path, mon
     try:
         until(started.is_set)
         selector = panel.header.branch_combo
-        selector.setCurrentIndex(selector.findText('review'))
+        selector.activated.emit(selector.findText('review'))
         assert view._gm is None
         assert window._main_content_stack.currentWidget() is not view
         assert panel._checkout_running
