@@ -337,8 +337,8 @@ def _ensure_linux_desktop_file(icon_path: Path):
 
     - 打包(frozen)安装：.deb 已装了 /usr/share/applications 下的条目，
       再生成一个就会多出一个图标 → 直接跳过。
-    - 源码运行：用与 .deb 一致的文件名/Name 生成到 ~/.local，二者同名，
-      XDG 覆盖规则下只显示一个。
+    - 源码运行：缺少用户入口时，生成与 .deb 同名的入口。
+      保留已有用户入口，避免源码运行覆盖用户配置的启动命令。
     - 顺手删掉历史遗留的旧文件名 smart-terminal.desktop（Name=Smart
       Terminal 的那个重复项，删了会被旧版重新生成，此处一并清掉）。
     """
@@ -365,12 +365,9 @@ Categories=Development;Utility;
 StartupWMClass={_LINUX_DESKTOP_ID}
 """
     try:
-        # 只在内容变化或文件不存在时写入
-        if desktop_file.exists():
-            if desktop_file.read_text(encoding='utf-8') == content:
-                return
         desktop_dir.mkdir(parents=True, exist_ok=True)
-        desktop_file.write_text(content, encoding='utf-8')
+        with desktop_file.open('x', encoding='utf-8') as entry:
+            entry.write(content)
     except OSError:
         pass  # 静默失败，不影响应用启动
 

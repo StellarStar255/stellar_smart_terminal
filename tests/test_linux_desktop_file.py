@@ -69,6 +69,14 @@ class TestLinuxDesktopFile(unittest.TestCase):
             app_mod._ensure_linux_desktop_file(self._icon())
             self.assertEqual(f.read_text(encoding='utf-8').count("[Desktop Entry]"), 1)
 
+    def test_source_launch_preserves_existing_user_entry(self):
+        f = self.apps / "stellar-smart-terminal.desktop"
+        content = '[Desktop Entry]\nExec=/usr/bin/env QT_QPA_PLATFORM=xcb "/home/user/StellarSmartTerminal"\n'
+        f.write_text(content, encoding='utf-8')
+        with mock.patch.object(app_mod.sys, 'frozen', False, create=True):
+            app_mod._ensure_linux_desktop_file(self._icon())
+        self.assertEqual(f.read_text(encoding='utf-8'), content)
+
 
 if __name__ == '__main__':
     unittest.main()
