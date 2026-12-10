@@ -5,6 +5,7 @@ Git 面板 UI 组件
 import math
 from collections import deque
 from dataclasses import dataclass
+from weakref import ref as weak_ref
 from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlsplit, urlunsplit
 
 from PyQt6 import sip
@@ -1007,6 +1008,7 @@ class _RefreshWorker(QThread):
     def __init__(self, git_manager, log_limit: int = 150, parent=None):
         super().__init__(parent)
         self._gm = git_manager
+        self._repository = git_manager.repo_path
         # 用户在 graph 里翻页加载过更多提交时，全量刷新按已加载条数重取，
         # 避免刷新把列表缩回第一页、丢掉滚动位置。
         self._log_limit = max(150, int(log_limit))
@@ -1015,16 +1017,20 @@ class _RefreshWorker(QThread):
         data = {'ok': False}
         try:
             gm = self._gm
-            staged, unstaged = gm.get_status()
-            data['staged'] = staged
-            data['unstaged'] = unstaged
-            data['ahead'], data['behind'] = gm.get_ahead_behind()
-            data['branches'] = gm.get_branches()
-            data['tags'] = gm.get_tags()
-            data['head_ref'] = gm.get_head_ref()
-            data['commits'] = gm.get_log(limit=self._log_limit, all_branches=True)
+            status = gm.get_status_snapshot(repo_path=self._repository)
+            if status is None:
+                self.loaded.emit(data)
+                return
+            data['status'] = status
+            data['repository'] = self._repository
+            data['branches'] = gm.get_branches(repo_path=self._repository)
+            data['tags'] = gm.get_tags(repo_path=self._repository)
+            data['head_ref'] = (('local', status.branch) if status.branch != '(detached)'
+                                else gm.get_head_ref(repo_path=self._repository))
+            data['commits'] = gm.get_log(limit=self._log_limit, all_branches=True,
+                                         repo_path=self._repository)
             data['log_limit'] = self._log_limit
-            data['merging'] = gm.is_merging()
+            data['merging'] = gm.is_merging(repo_path=self._repository)
             data['ok'] = True
         except Exception:
             logger.exception("git refresh worker failed")
@@ -1036,16 +1042,18 @@ class _LogPageWorker(QThread):
     """后台取提交历史的下一页（graph 滚动到底时增量加载用）。"""
     loaded = pyqtSignal(list, int)  # (commits, skip)
 
-    def __init__(self, git_manager, skip: int, limit: int, parent=None):
+    def __init__(self, git_manager, skip: int, limit: int, ref_state, parent=None):
         super().__init__(parent)
         self._gm = git_manager
+        self.repository = git_manager.repo_path
+        self.ref_state = ref_state
         self._skip = skip
         self._limit = limit
 
     def run(self):
         try:
             commits = self._gm.get_log(limit=self._limit, all_branches=True,
-                                       skip=self._skip)
+                                       skip=self._skip, repo_path=self.repository)
         except Exception:
             logger.exception("git log page worker failed")
             commits = []
@@ -1064,15 +1072,18 @@ class _StatusWorker(QThread):
     def __init__(self, git_manager, parent=None):
         super().__init__(parent)
         self._gm = git_manager
+        self._repository = git_manager.repo_path
 
     def run(self):
         data = {'ok': False}
         try:
             gm = self._gm
-            data['staged'], data['unstaged'] = gm.get_status()
-            data['ahead'], data['behind'] = gm.get_ahead_behind()
-            data['merging'] = gm.is_merging()
-            data['ok'] = True
+            status = gm.get_status_snapshot(repo_path=self._repository)
+            if status is not None:
+                data = {
+                    'ok': True, 'repository': self._repository, 'status': status,
+                    'merging': gm.is_merging(repo_path=self._repository),
+                }
         except Exception:
             logger.exception("git status worker failed")
             data['ok'] = False
@@ -1668,28 +1679,31 @@ class GitDiffView(QWidget):
         patch = '\n'.join(self._file_header + [self._hunk_patches[hunk_index]]) + '\n'
         gm, path, staged = self._gm, self._ctx_path, self._ctx_staged
 
-        # 暂存：patch 来自 index→worktree 的 diff，正向应用到 index；
-        # 取消暂存：patch 来自 HEAD→index 的 diff，反向应用到 index。
-        # 在后台线程执行，撞上 index.lock 时不会把 GUI 冻住。
-        # 结果连同 path/staged 一起带回：done 槽必须是本对象的绑定方法（视图
-        # 销毁后由 Qt 自动断开）。以前用 lambda 捕获 path/staged——lambda 不是
-        # 接收者的方法，视图销毁后不会断开，apply_patch 慢一点回来就访问已删
-        # 的 C++ 对象抛 RuntimeError（PyQt 默认 excepthook 下直接 qFatal）。
+        # Apply the hunk against the index, then read the diff from the same worktree.
         def work():
             if not gm.apply_patch(patch, cached=True, reverse=staged):
-                return (None, gm, path, staged)
+                return None
             return (gm.get_diff(path, staged), gm, path, staged)
 
         self._hunk_busy = True
+        panel = gm.parent() if isinstance(gm, GitManager) else None
+        if isinstance(panel, GitPanel):
+            view_ref = weak_ref(self)
+
+            def done(result, kind):
+                view = view_ref()
+                if view is not None and not sip.isdeleted(view):
+                    view._on_hunk_done(result, kind)
+
+            panel._queue_index_operation(work, 'hunk', done)
+            return
+
         # 不设 parent：视图先于线程销毁时 QThread 不能被连带删除（会 abort）
         worker = _GitResultWorker(work, 'hunk')
         worker.done.connect(self._on_hunk_done)
         self._hunk_workers.add(worker)
         worker.finished.connect(self._on_hunk_worker_finished)
-        if isinstance(gm, GitManager) and isinstance(gm.parent(), GitPanel):
-            gm.parent()._register_worker(worker)
-        else:
-            worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(worker.deleteLater)
         worker.start()
 
     def _on_hunk_worker_finished(self):
@@ -2313,6 +2327,9 @@ class GitGraphWidget(QWidget):
         self._loading = False
         self._canvas.set_commits(self._commits)
 
+    def cancel_page_load(self):
+        self._loading = False
+
     def commit_count(self) -> int:
         return len(self._commits)
 
@@ -2787,10 +2804,8 @@ class GitHeaderWidget(QFrame):
 class _StashDialog(QDialog):
     """Stash 管理对话框：列出现有 stash，支持 Pop / Apply / Drop。
 
-    列表读取与三个操作全部经 GitPanel._run_git_async 在后台线程跑（以前
-    同步跑在 GUI 线程，撞上 index.lock 会睡满退避梯子把窗口冻住）；结果
-    回到 GUI 线程后就地重载列表并触发面板刷新。所有信号槽都是绑定方法：
-    对话框先于 worker 关闭时由 Qt 自动断开，不会碰已销毁的控件。
+    列表读取和写入都在后台执行。写入与同一工作区的其他操作排队，
+    并验证所选 stash 仍是同一条记录。
     """
 
     def __init__(self, panel):
@@ -2844,14 +2859,14 @@ class _StashDialog(QDialog):
             item = QListWidgetItem(
                 f"{st.ref}{branch}  {st.message}  ({st.date})", self.list_widget
             )
-            item.setData(Qt.ItemDataRole.UserRole, st.index)
+            item.setData(Qt.ItemDataRole.UserRole, (st.index, st.oid))
         has_any = bool(stashes)
         if not has_any:
             placeholder = QListWidgetItem(t("git.stash_empty"), self.list_widget)
             placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
         self._set_buttons_enabled(has_any)
 
-    def _current_index(self):
+    def _current_stash(self):
         item = self.list_widget.currentItem()
         if item is None:
             return None
@@ -2870,9 +2885,11 @@ class _StashDialog(QDialog):
     def do_op(self, op: str):
         if self._busy:
             return
-        idx = self._current_index()
-        if idx is None:
+        stash = self._current_stash()
+        if stash is None:
             return
+        idx, oid = stash
+        context = self._panel._worktree_context()
         if op == 'drop':
             reply = QMessageBox.question(
                 self,
@@ -2887,7 +2904,15 @@ class _StashDialog(QDialog):
         fn = {'drop': gm.stash_drop, 'pop': gm.stash_pop}.get(op, gm.stash_apply)
         self._busy = True
         self._set_buttons_enabled(False)
-        self._panel._run_git_async(lambda: fn(idx), f'stash_{op}', self._on_op_done)
+        dialog_ref = weak_ref(self)
+
+        def done(result, kind):
+            dialog = dialog_ref()
+            if dialog is not None and not sip.isdeleted(dialog):
+                dialog._on_op_done(result, kind)
+
+        self._panel._queue_index_operation(
+            lambda: fn(idx, expected_oid=oid), f'stash_{op}', done, context=context)
 
     def _on_op_done(self, _result, _kind: str):
         self._busy = False
@@ -2920,7 +2945,7 @@ class GitPanel(QWidget):
     # 双击文件请求查看 diff，交给主窗口在右侧大空间显示
     # (title, diff_content, file_path, staged) —— 后两项供 hunk 级暂存用
     diff_requested = pyqtSignal(str, str, str, bool)
-    checkout_started = pyqtSignal()
+    worktree_context_invalidated = pyqtSignal()
     # pull 等操作完成后，把 git 输出交给主窗口在右侧大空间显示 (title, output)
     output_requested = pyqtSignal(str, str, object)
 
@@ -2950,6 +2975,7 @@ class GitPanel(QWidget):
         # 最近一次刷新拿到的 HEAD 引用 (kind, name)：分支删除 / 引用切换的
         # 前置检查直接用它，不再在 GUI 线程起 git 子进程去问
         self._head_ref = ('unknown', '')
+        self._displayed_ref_state = None
         self._refresh_running = False   # 后台全量刷新是否进行中
         self._refresh_pending = False   # 进行中又被请求 → 跑完后补一次（合并）
         self._status_refresh_running = False  # 后台轻量状态刷新是否进行中
@@ -3224,6 +3250,10 @@ class GitPanel(QWidget):
         if self._git_manager._repo_path != prev_repo:
             self.cancel_detail_request()
             self._head_ref = ('unknown', '')   # 换仓库：旧 HEAD 缓存作废，等刷新
+            self._displayed_ref_state = None
+            self.header.update_branches([], self._head_ref)
+            self.changes_widget.update_files([], [])
+            self.graph_widget.set_commits([])
             self._checkout_retry = None
             self.commit_widget.set_needs_publish(False)
             self._finish_message_generation(self._message_generation)
@@ -3285,6 +3315,7 @@ class GitPanel(QWidget):
     def _on_revert_commit(self, commit_hash: str):
         """右键菜单：撤销某次提交（git revert，安全、不改写历史）。"""
         short = commit_hash[:7]
+        context = self._worktree_context()
         reply = QMessageBox.question(
             self,
             t("git.confirm_revert_title"),
@@ -3294,9 +3325,9 @@ class GitPanel(QWidget):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        self._run_git_async(
+        self._queue_index_operation(
             lambda: self._git_manager.revert_commit(commit_hash), 'revert',
-            self._refresh_if_ok)
+            self._refresh_if_ok, context=context)
 
     def _on_reset_commit(self, commit_hash: str, mode: str):
         """右键菜单：重置当前分支到某次提交（git reset --<mode>，会改写本地历史）。"""
@@ -3306,6 +3337,7 @@ class GitPanel(QWidget):
             'mixed': 'git.confirm_reset_mixed_msg',
             'hard': 'git.confirm_reset_hard_msg',
         }.get(mode, 'git.confirm_reset_mixed_msg')
+        context = self._worktree_context()
         reply = QMessageBox.question(
             self,
             t("git.confirm_reset_title"),
@@ -3315,9 +3347,9 @@ class GitPanel(QWidget):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        self._run_git_async(
+        self._queue_index_operation(
             lambda: self._git_manager.reset_to_commit(commit_hash, mode), 'reset',
-            self._refresh_if_ok)
+            self._refresh_if_ok, context=context)
 
     def _on_copy_commit_hash(self, commit_hash: str):
         """右键菜单：复制提交完整哈希到剪贴板。"""
@@ -3332,7 +3364,7 @@ class GitPanel(QWidget):
         if self._background or self._shutting_down or self._git_manager._repo_path is None:
             return
         self._show_status_timer.stop()
-        if self._refresh_running:
+        if self._refresh_running or self._status_refresh_running:
             self._refresh_pending = True
             return
         self._refresh_running = True
@@ -3346,37 +3378,51 @@ class GitPanel(QWidget):
 
     def _on_refresh_all_finished(self):
         self._refresh_running = False
+        self._run_pending_full_refresh()
+
+    def _on_status_refresh_finished(self):
+        self._status_refresh_running = False
+        self._run_pending_full_refresh()
+
+    def _run_pending_full_refresh(self):
         if self._refresh_pending:
             self._refresh_pending = False
             self._refresh_all_async()
+        elif self._status_stale and self.isVisible() and not self._shutting_down:
+            self._show_status_timer.start(0)
+
+    def _apply_status_snapshot(self, status, merging):
+        self.changes_widget.update_files(status.staged, status.unstaged)
+        self.commit_widget.set_ahead_behind(status.ahead, status.behind)
+        self._update_merge_banner(status.unstaged, merging=merging)
 
     def _apply_refresh(self, data: dict):
-        """在 UI 线程应用后台收集到的刷新数据。"""
-        if not data.get('ok'):
+        """Update files, branch controls and graph from a full refresh."""
+        if not data.get('ok') or data['repository'] != self._git_manager.repo_path:
             return
-        self.changes_widget.update_files(data['staged'], data['unstaged'])
-        self.commit_widget.set_ahead_behind(data['ahead'], data['behind'])
-        # 先缓存再更新 header：update_branches 若程序性触发 ref_changed，
-        # _on_ref_changed 比对的就是这份最新值
+        status = data['status']
+        previous = self._displayed_ref_state
+        self._displayed_ref_state = status.ref_state
+        if previous is not None and previous[:2] != status.ref_state[:2]:
+            self.cancel_detail_request()
+            self.worktree_context_invalidated.emit()
         self._head_ref = tuple(data['head_ref'])
-        head_kind, head_name = self._head_ref
-        self.commit_widget.set_needs_publish(head_kind == 'local' and not any(
-            not branch.is_remote and branch.name == head_name and branch.upstream
-            for branch in data['branches']))
+        self.commit_widget.set_needs_publish(self._head_ref[0] == 'local' and not status.upstream)
+        self._apply_status_snapshot(status, data['merging'])
         if self._checkout_retry and self._checkout_retry.source != self._head_ref:
             self._checkout_retry = None
         self.header.update_branches(data['branches'], data['head_ref'], data['tags'])
         limit = data.get('log_limit', 150)
         self.graph_widget.set_commits(data['commits'],
                                       has_more=len(data['commits']) >= limit)
-        self._update_merge_banner(data['unstaged'], merging=data.get('merging', False))
 
     def _on_load_more_commits(self, skip: int):
         """graph 滚动到底 → 后台取下一页提交并追加（每页 150 条）。"""
-        if self._log_page_running or self._git_manager._repo_path is None:
+        if self._log_page_running or self._git_manager.repo_path is None:
+            self.graph_widget.cancel_page_load()
             return
         self._log_page_running = True
-        worker = _LogPageWorker(self._git_manager, skip, 150, self)
+        worker = _LogPageWorker(self._git_manager, skip, 150, self._displayed_ref_state, self)
         worker.loaded.connect(self._apply_log_page)
         worker.finished.connect(
             lambda: setattr(self, '_log_page_running', False))
@@ -3385,6 +3431,11 @@ class GitPanel(QWidget):
 
     def _apply_log_page(self, commits: list, skip: int):
         """在 UI 线程把下一页提交追加进 graph。取满一页说明后面可能还有。"""
+        worker = self.sender()
+        if (worker.repository != self._git_manager.repo_path
+                or worker.ref_state != self._displayed_ref_state):
+            self.graph_widget.cancel_page_load()
+            return
         self.graph_widget.append_commits(commits, skip,
                                          has_more=len(commits) >= 150)
 
@@ -3399,24 +3450,28 @@ class GitPanel(QWidget):
         if self._shutting_down or not self.isVisible():
             self._status_stale = True
             return
-        if self._status_refresh_running or not self._git_manager._repo_path:
+        if not self._git_manager.repo_path:
             return
+        if self._status_refresh_running or self._refresh_running:
+            self._status_stale = True
+            return
+        self._status_stale = False
         self._status_refresh_running = True
         worker = _StatusWorker(self._git_manager, self)
         worker.loaded.connect(self._apply_status_refresh)
-        worker.finished.connect(
-            lambda: setattr(self, '_status_refresh_running', False))
+        worker.finished.connect(self._on_status_refresh_finished)
         self._register_worker(worker)
         worker.start()
 
     def _apply_status_refresh(self, data: dict):
-        """在 UI 线程应用轻量状态刷新的数据。"""
-        if not data.get('ok'):
+        """Refresh the graph and branch controls only when their ref state changes."""
+        if not data.get('ok') or data['repository'] != self._git_manager.repo_path:
             return
-        self.changes_widget.update_files(data['staged'], data['unstaged'])
-        self.commit_widget.set_ahead_behind(data['ahead'], data['behind'])
-        self._update_merge_banner(data['unstaged'],
-                                  merging=data.get('merging', False))
+        status = data['status']
+        if status.ref_state != self._displayed_ref_state:
+            self._refresh_all_async()
+            return
+        self._apply_status_snapshot(status, data['merging'])
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -3454,6 +3509,7 @@ class GitPanel(QWidget):
 
     def _on_abort_merge(self):
         """中止合并（git merge --abort），二次确认后执行。"""
+        context = self._worktree_context()
         reply = QMessageBox.question(
             self,
             t("git.merge_abort_confirm_title"),
@@ -3463,12 +3519,13 @@ class GitPanel(QWidget):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        self._run_git_async(self._git_manager.merge_abort, 'merge_abort',
-                            self._refresh_if_ok)
+        self._queue_index_operation(self._git_manager.merge_abort, 'merge_abort',
+                                    self._refresh_if_ok, context=context)
 
     def _on_resolve_conflict(self, path: str, side: str):
         """冲突文件右键：整体采用我方/对方版本（checkout --ours/--theirs + add）。"""
         key = "git.confirm_resolve_ours_msg" if side == 'ours' else "git.confirm_resolve_theirs_msg"
+        context = self._worktree_context()
         reply = QMessageBox.question(
             self,
             t("git.confirm_resolve_title"),
@@ -3478,13 +3535,13 @@ class GitPanel(QWidget):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        self._run_git_async(
+        self._queue_index_operation(
             lambda: self._git_manager.resolve_conflict_with(path, side), 'resolve',
-            self._refresh_if_ok)
+            self._refresh_if_ok, context=context)
 
     def _on_mark_resolved(self, path: str):
         """冲突文件右键：标记为已解决（git add，假定用户已手工编辑掉冲突标记）。"""
-        self._run_git_async(
+        self._queue_index_operation(
             lambda: self._git_manager.stage_file(path), 'stage', self._refresh_if_ok)
 
     def _on_refresh_clicked(self):
@@ -3499,7 +3556,7 @@ class GitPanel(QWidget):
         self._on_ref_changed('commit', commit_hash)
 
     def _on_create_branch(self, *, start_point=None):
-        repository = self._git_manager.repo_path
+        repository, head = self._worktree_context()
         if self._checkout_running or not repository:
             return
         prompt = (t("git.create_branch_from_commit_prompt", ref=start_point[:7])
@@ -3510,7 +3567,7 @@ class GitPanel(QWidget):
         name = text.strip()
         if ok and name and self._git_manager.repo_path == repository:
             self._start_checkout(
-                _CheckoutRequest(repository, self._head_ref, 'create_branch', name, start_point))
+                _CheckoutRequest(repository, head, 'create_branch', name, start_point))
 
     def _on_delete_branch(self, name: str):
         """右键菜单确认删除本地分支。
@@ -3534,6 +3591,7 @@ class GitPanel(QWidget):
             )
             return
 
+        context = self._worktree_context()
         reply = QMessageBox.question(
             self,
             t("git.delete_branch_title"),
@@ -3544,13 +3602,16 @@ class GitPanel(QWidget):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        self._run_git_async(
+        self._queue_index_operation(
             lambda: self._git_manager.delete_branch(name, force=False), 'delete_branch',
-            lambda res, _k: self._on_delete_branch_done(name, res, forced=False))
+            lambda res, _k: self._on_delete_branch_done(name, res, forced=False, context=context),
+            context=context)
 
-    def _on_delete_branch_done(self, name: str, result, forced: bool):
+    def _on_delete_branch_done(self, name: str, result, forced: bool, context):
         """`git branch -d/-D` 的结果回到 GUI 线程：成功刷新；未合并则二次确认后强删。"""
-        ok, output = result if isinstance(result, tuple) else (False, '')
+        if result is None:
+            return
+        ok, output = result
         if ok:
             self._refresh_all_async()
             return
@@ -3570,9 +3631,10 @@ class GitPanel(QWidget):
             )
             if force_reply != QMessageBox.StandardButton.Yes:
                 return
-            self._run_git_async(
+            self._queue_index_operation(
                 lambda: self._git_manager.delete_branch(name, force=True), 'delete_branch',
-                lambda res, _k: self._on_delete_branch_done(name, res, forced=True))
+                lambda res, _k: self._on_delete_branch_done(name, res, forced=True, context=context),
+                context=context)
             return
 
         QMessageBox.critical(
@@ -3799,7 +3861,8 @@ class GitPanel(QWidget):
         """
         if self._stash_running or self._checkout_running:
             return
-        repo_path = self._git_manager.repo_path
+        context = self._worktree_context()
+        repo_path, _ = context
         text, ok = QInputDialog.getText(
             self,
             t("git.stash_save_title"),
@@ -3815,7 +3878,7 @@ class GitPanel(QWidget):
             return
         self._stash_running = True
         self._queue_index_operation(lambda: self._git_manager.stash_save(text, repo_path=repo_path),
-                                    'stash_save', self._on_stash_save_done)
+                                    'stash_save', self._on_stash_save_done, context=context)
 
     def _on_stash_save_done(self, result, _kind: str):
         self._stash_running = False
@@ -3878,8 +3941,6 @@ class GitPanel(QWidget):
     def _worker_finished(self):
         worker = self.sender()
         self._active_workers.discard(worker)
-        if getattr(worker, '_kind', '') == 'hunk':
-            self._start_index_operation()
         if not self._active_workers:
             self.workers_idle.emit()
 
@@ -3903,14 +3964,14 @@ class GitPanel(QWidget):
         except RuntimeError:  # Qt 对象已销毁（窗口/面板已关）
             pass
         # 先放掉子进程，worker 线程随即从 communicate() 返回，wait() 几乎瞬间完成
+        for worker in self._active_workers:
+            worker.requestInterruption()
         try:
             self._git_manager.cancel_running()
         except Exception:
             logger.debug("shutdown: suppressed exception", exc_info=True)
         for worker in list(self._active_workers):
             try:
-                if isinstance(worker, _CommitMessageWorker):
-                    worker.requestInterruption()
                 if worker.isRunning() and not worker.wait(self._SHUTDOWN_WAIT_MS):
                     # 不再 terminate()：对阻塞在 Python 代码里的线程它会连 GIL
                     # 一起带走（死锁），对阻塞在 C 库里的又不可靠。等不到就让
@@ -3940,15 +4001,13 @@ class GitPanel(QWidget):
         self.header.branch_combo.setEnabled(False)
         self.body_splitter.setEnabled(False)
         self.cancel_detail_request()
-        self.checkout_started.emit()
+        self.worktree_context_invalidated.emit()
         self._finish_message_generation(self._message_generation)
 
         def checkout():
             manager = self._git_manager
             repository = request.repository
             if stash_message is not None:
-                if manager.get_head_ref(repo_path=repository) != request.source:
-                    return False, t("git.checkout_retry_head_changed")
                 success, _ = manager.stash_save(stash_message, repo_path=repository)
                 if not success:
                     return None
@@ -3957,7 +4016,9 @@ class GitPanel(QWidget):
                     request.name, request.start_point, repo_path=repository)
             return manager.try_checkout_ref(request.kind, request.name, repo_path=repository)
 
-        self._queue_index_operation(checkout, 'checkout', self._on_checkout_done)
+        expected = request.source if stash_message is not None or request.kind == 'create_branch' else None
+        self._queue_index_operation(checkout, 'checkout', self._on_checkout_done,
+                                    context=(request.repository, expected))
 
     def _on_checkout_done(self, result, _kind: str):
         request = self._checkout_request
@@ -3982,6 +4043,7 @@ class GitPanel(QWidget):
 
     def _on_discard_file(self, path: str):
         """放弃更改确认"""
+        context = self._worktree_context()
         reply = QMessageBox.question(
             self,
             t("git.confirm_discard_title"),
@@ -3990,8 +4052,8 @@ class GitPanel(QWidget):
             QMessageBox.StandardButton.No
         )
         if reply == QMessageBox.StandardButton.Yes:
-            self._run_git_async(
-                lambda: self._git_manager.discard_changes(path), 'discard')
+            self._queue_index_operation(
+                lambda: self._git_manager.discard_changes(path), 'discard', context=context)
 
     def _run_git_async(self, fn, kind: str, on_done=None):
         """在后台线程跑一个 GitManager 调用；on_done(result, kind) 在 GUI 线程收结果。
@@ -4025,24 +4087,20 @@ class GitPanel(QWidget):
     def _on_unstage_all(self):
         self._queue_index_operation(self._git_manager.unstage_all, 'unstage_all')
 
-    def _queue_index_operation(self, fn, kind, on_done=None):
-        self._index_operations.append((fn, kind, self._git_manager.repo_path, on_done))
+    def _worktree_context(self):
+        return self._git_manager.repo_path, self._head_ref
+
+    def _queue_index_operation(self, fn, kind, on_done=None, *, context=None):
+        self._index_operations.append((fn, kind, context or self._worktree_context(), on_done))
         self._start_index_operation()
 
     def _start_index_operation(self):
         if self._shutting_down or self._index_operation_running or not self._index_operations:
             return
-        if any(getattr(worker, '_kind', '') == 'hunk' for worker in self._active_workers):
-            return  # A hunk already in flight must finish before checkout changes its base.
-        fn, kind, repository, on_done = self._index_operations.popleft()
-
-        def run():
-            if self._git_manager.repo_path == repository:
-                return fn()
-            return None
-
+        fn, kind, (repository, head), on_done = self._index_operations.popleft()
         self._index_operation_running = True
-        worker = _GitResultWorker(run, kind, self)
+        worker = _GitResultWorker(
+            lambda: self._git_manager.run_worktree_operation(repository, head, fn), kind, self)
         worker.done.connect(lambda result, op: self._on_index_operation_done(result, op, on_done))
         self._register_worker(worker)
         worker.start()
@@ -4052,9 +4110,9 @@ class GitPanel(QWidget):
             return
         if on_done is not None:
             on_done(result, kind)
-        elif kind == 'commit':
+        if kind == 'commit':
             self._on_commit_done(bool(result), kind)
-        elif not result:
+        elif not result and kind in ('stage', 'stage_all', 'unstage', 'unstage_all', 'hunk'):
             # A queued commit depends on the requested index changes having succeeded.
             if any(item[1] == 'commit' for item in self._index_operations):
                 self._index_operations = deque(item for item in self._index_operations if item[1] != 'commit')
@@ -4130,7 +4188,8 @@ class GitPanel(QWidget):
                 return manager.publish_branch(branch, remote, repo_path=repository)
             return manager.push(repo_path=repository, expected_branch=branch)
 
-        self._queue_index_operation(push, 'push', self._on_git_op_done)
+        self._queue_index_operation(push, 'push', self._on_git_op_done,
+                                    context=(repository, None))
 
     def _on_pull(self):
         """Run the pull in the same queue as other Git changes."""

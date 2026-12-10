@@ -250,9 +250,14 @@ class TestPanelAsync(_AppBase):
         def fake_stage(path):
             seen['thread'] = threading.current_thread()
             return True
-        self.panel._git_manager.stage_file = fake_stage
-        self.panel.changes_widget.stage_file.emit('a.txt')
-        self._wait()
+        with tempfile.TemporaryDirectory() as folder:
+            _git(folder, 'init', '-b', 'main')
+            self.panel.set_repository(folder)
+            self._wait()
+            self.panel._git_manager.stage_file = fake_stage
+            self.panel.changes_widget.stage_file.emit('a.txt')
+            self._wait()
+            self.panel.set_repository('')
         self.assertIn('thread', seen, "stage_file 信号没有走到（可能仍直连旧的绑定方法）")
         self.assertIsNot(seen['thread'], self.main_thread, "stage_file 仍在 GUI 线程")
 

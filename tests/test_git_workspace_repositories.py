@@ -264,7 +264,7 @@ def test_late_hunk_result_cannot_replace_diff_of_sibling(window, tmp_path, monke
         until(lambda: 'green edit' in view.right_edit.toPlainText())
     finally:
         release.set()
-    until(lambda: not view._hunk_workers and not window._pending_git_panels)
+    until(lambda: not view._hunk_busy and not window._pending_git_panels)
     assert 'green edit' in view.right_edit.toPlainText()
     assert git(first, 'diff', '--cached', '--name-only') == 'notes.txt'
     assert git(second, 'diff', '--cached', '--name-only') == ''
@@ -322,7 +322,7 @@ def test_stage_and_unstage_hunk_preserve_crlf_and_unicode_separator(window, tmp_
         window.git_panel.changes_widget.view_diff.emit(path.name, staged)
         until(lambda: view._hunk_patches and view._ctx_staged == staged)
         view._apply_hunk(0)
-        until(lambda: not view._hunk_workers)
+        until(lambda: not view._hunk_busy)
         assert subprocess.check_output(['git', 'show', ':notes.txt'], cwd=repo) == expected
         assert path.read_bytes() == edited
 

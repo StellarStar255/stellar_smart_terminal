@@ -91,7 +91,7 @@ class GitPanelMixin:
         current_theme = self.THEMES.get(self.current_theme, self.THEMES["午夜黑"])
         panel = GitPanel(theme=current_theme)
         panel.diff_requested.connect(self._show_git_diff)
-        panel.checkout_started.connect(self._on_git_checkout_started)
+        panel.worktree_context_invalidated.connect(self._on_git_worktree_context_invalidated)
         panel.output_requested.connect(self._show_git_output)
         panel.workers_idle.connect(self._release_idle_git_panel)
         panel.background_notice.connect(self._show_background_git_notice)
@@ -228,7 +228,7 @@ class GitPanelMixin:
         self.git_output_view.set_output(title, output, translation)
         self._main_content_stack.setCurrentWidget(self.git_output_view)
 
-    def _on_git_checkout_started(self):
+    def _on_git_worktree_context_invalidated(self):
         if self.sender() is not self.git_panel:
             return
         self.git_diff_view.set_context(None, None, False)

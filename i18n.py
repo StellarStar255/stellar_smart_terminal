@@ -784,7 +784,21 @@ TRANSLATIONS = {
         "pt": 'Dê um nome à nova branch. Ela será criada a partir de {ref} e ativada.',
         "zh-TW": '輸入新分支名稱。程式會從 {ref} 建立分支並切換過去。',
     },
-    "git.checkout_retry_head_changed": {
+    "git.operation_stash_changed": {
+        "zh": "所选贮藏已变更。请刷新后重新选择。",
+        "en": "The selected stash changed. Refresh and select it again.",
+        "fr": "La remise sélectionnée a changé. Actualisez la liste puis sélectionnez-la à nouveau.",
+        "ja": "選択した stash が変わりました。一覧を更新して選び直してください。",
+        "es": "El stash seleccionado cambió. Actualiza la lista y vuelve a seleccionarlo.",
+        "ko": "선택한 스태시가 변경되었습니다. 목록을 새로 고친 후 다시 선택하세요.",
+        "ar": "تغيّر التخزين المؤقت المحدد. حدّث القائمة واختره مرة أخرى.",
+        "de": "Der gewählte Stash hat sich geändert. Aktualisiere die Liste und wähle ihn erneut.",
+        "it": "Lo stash selezionato è cambiato. Aggiorna l’elenco e selezionalo di nuovo.",
+        "ru": "Выбранный stash изменился. Обновите список и выберите его снова.",
+        "pt": "O stash selecionado mudou. Atualize a lista e selecione-o novamente.",
+        "zh-TW": "所選的儲藏已變更。請重新整理後再選取。",
+    },
+    "git.operation_head_changed": {
         "zh": '当前分支或提交已变更。请重新选择目标。',
         "en": 'The current branch or commit has changed. Select the target again.',
         "fr": 'La branche ou le commit actif a changé. Sélectionnez de nouveau la cible.',

@@ -15,6 +15,7 @@ from enum import Enum
 from pathlib import Path
 from dataclasses import dataclass
 from typing import List, Tuple, Optional
+from weakref import WeakValueDictionary
 from PyQt6.QtCore import (QObject, pyqtSignal, QFileSystemWatcher, QTimer,
                           QCoreApplication, QThread)
 
@@ -43,6 +44,11 @@ _LOCK_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.6)
 # diff / show 输出交给文本控件前的上限：依赖升级、生成物误提交这类大提交
 # `git show --patch` 能吐几十 MB，整段塞进 QTextEdit 会把窗口冻住几十秒。
 MAX_DIFF_CHARS = 2_000_000
+
+
+# Windows and macOS can open the same worktree in more than one Git panel.
+_WORKTREE_LOCKS = WeakValueDictionary()
+_WORKTREE_LOCKS_GUARD = threading.Lock()
 
 
 # Git hooks and shell tools can export these for their own repository.
@@ -207,6 +213,21 @@ class GitFile:
 
 
 @dataclass
+class GitStatus:
+    staged: list[GitFile]
+    unstaged: list[GitFile]
+    branch: str = ""
+    oid: str = ""
+    upstream: str = ""
+    ahead: int = 0
+    behind: int = 0
+
+    @property
+    def ref_state(self) -> tuple[str, str, str, int, int]:
+        return self.branch, self.oid, self.upstream, self.ahead, self.behind
+
+
+@dataclass
 class GitStash:
     """Git stash 条目数据类"""
     index: int          # 序号（stash@{N} 中的 N）
@@ -214,6 +235,8 @@ class GitStash:
     branch: str         # 创建 stash 时所在的分支（解析不出时为空串）
     message: str        # stash 描述
     date: str           # 相对时间，如 '2 hours ago'
+
+    oid: str = ""
 
 
 @dataclass
@@ -232,7 +255,6 @@ class GitBranch:
     name: str           # 分支名
     is_current: bool    # 是否为当前分支
     is_remote: bool     # 是否为远程分支
-    upstream: str = ""  # 本地分支配置的上游引用
 
 
 class GitManager(QObject):
@@ -247,6 +269,7 @@ class GitManager(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._repo_path: Optional[str] = None
+        self._operation = threading.local()
         self._git_dir: Optional[str] = None      # 当前仓库的 .git 目录（同仓短路用）
         self._git_found = False                  # shutil.which('git') 成功过一次就不再查
         self._watcher: Optional[QFileSystemWatcher] = None
@@ -507,6 +530,39 @@ class GitManager(QObject):
                 except Exception:
                     logger.debug("cancel_running: suppressed exception", exc_info=True)
 
+    def run_worktree_operation(self, repository, expected_head, fn):
+        """Serialize panel writes to the same worktree and pin subprocess paths."""
+        if not repository or self._repo_path != repository:
+            return None
+        key = os.path.normcase(os.path.realpath(repository))
+        with _WORKTREE_LOCKS_GUARD:
+            lock = _WORKTREE_LOCKS.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                _WORKTREE_LOCKS[key] = lock
+
+        thread = QThread.currentThread()
+        while not thread.isInterruptionRequested():
+            if not lock.acquire(timeout=0.05):
+                continue
+            try:
+                if thread.isInterruptionRequested() or self._repo_path != repository:
+                    return None
+                if expected_head not in (None, ('unknown', '')):
+                    if self.get_head_ref(repo_path=repository) != expected_head:
+                        self.error_occurred.emit(t("git.operation_head_changed"))
+                        return None
+                if thread.isInterruptionRequested():
+                    return None
+                self._operation.repository = repository
+                try:
+                    return fn()
+                finally:
+                    del self._operation.repository
+            finally:
+                lock.release()
+        return None
+
     def _run_git(self, *args, check: bool = True, timeout: int = 30,
                  input_text: str = None, repo_path=None) -> Tuple[bool, str]:
         """执行 git 命令
@@ -525,7 +581,7 @@ class GitManager(QObject):
         按 _LOCK_RETRY_DELAYS 退避重试：git 拿不到锁即刻放弃且未做任何
         修改，重跑同一命令是安全的。
         """
-        repo_path = repo_path or self._repo_path
+        repo_path = repo_path or self.repo_path
         if not repo_path:
             return False, t("git_mgr.no_repo_path")
 
@@ -645,59 +701,63 @@ class GitManager(QObject):
                 self._release_proc(proc)
 
     def get_status(self) -> Tuple[List[GitFile], List[GitFile]]:
-        """获取文件状态
+        """Return staged and unstaged files for callers that only need changes."""
+        status = self.get_status_snapshot(with_branch=False)
+        return (status.staged, status.unstaged) if status is not None else ([], [])
 
-        Returns:
-            (已暂存文件列表, 未暂存文件列表)
-        """
-        staged: List[GitFile] = []
-        unstaged: List[GitFile] = []
-
-        if not self._repo_path:
-            return staged, unstaged
-
-        success, output = self._run_git('status', '-z', '--porcelain=v1', '-uall')
+    def get_status_snapshot(self, *, with_branch=True, repo_path=None) -> GitStatus | None:
+        """Read paths, HEAD and upstream from a single machine-readable status."""
+        repo_path = repo_path or self.repo_path
+        if not repo_path:
+            return None
+        args = ['status', '-z', '--porcelain=v2', '-uall']
+        if with_branch:
+            args.extend(('--branch', '--ahead-behind'))
+        success, output = self._run_git(*args, repo_path=repo_path)
         if not success:
             self.error_occurred.emit(t("git_mgr.status_failed", error=output))
-            return staged, unstaged
-        # 真正取到状态了 → 通知监听方复位「错误去重」标记，使仓库恢复正常后
-        # 日后再出错仍能再提示一次（注意 get_status 失败时只走上面的早退，
-        # 不会到这里，所以这条只在确实成功时发）
+            return None
         self.status_ok.emit()
 
+        status = GitStatus([], [])
         records = iter(output.split('\0'))
         for record in records:
-            if len(record) < 3:
-                continue
-            index_status, worktree_status = record[:2]
-            path = record[3:]
-            # Porcelain -z puts the destination first and the source in its own record.
-            renamed = index_status in 'RC' or worktree_status in 'RC'
-            old_path = next(records, None) if renamed else None
-
-            # 合并冲突（porcelain 的 XY 组合：UU/AA/DD/AU/UA/DU/UD）：
-            # 归入"未暂存"列表并打上 is_conflict 标记，由 UI 显著提示，
-            # 不再拆成 暂存+未暂存 两条让人困惑的记录。
-            if (index_status + worktree_status) in ('UU', 'AA', 'DD', 'AU', 'UA', 'DU', 'UD'):
-                unstaged.append(GitFile(
-                    path=path, status=FileStatus.UNMERGED,
-                    old_path=old_path, is_conflict=True,
-                ))
+            if record.startswith('# branch.'):
+                key, _, value = record[len('# branch.'):].partition(' ')
+                if key == 'head':
+                    status.branch = value
+                elif key == 'oid':
+                    status.oid = value
+                elif key == 'upstream':
+                    status.upstream = value
+                elif key == 'ab':
+                    ahead, behind = value.split()
+                    status.ahead, status.behind = int(ahead), -int(behind)
                 continue
 
-            # 暂存区有变更
-            if index_status != ' ' and index_status != '?':
-                status = self._parse_status(index_status)
-                if status:
-                    staged.append(GitFile(path=path, status=status, old_path=old_path))
+            if record.startswith('? '):
+                status.unstaged.append(GitFile(path=record[2:], status=FileStatus.UNTRACKED))
+                continue
+            kind = record[:1]
+            field_count = {'1': 8, '2': 9, 'u': 10}.get(kind)
+            if field_count is None:
+                continue
+            fields = record.split(' ', field_count)
+            if len(fields) <= field_count:
+                continue
+            path = fields[field_count]
+            old_path = next(records, None) if kind == '2' else None
+            if kind == 'u':
+                status.unstaged.append(GitFile(
+                    path=path, status=FileStatus.UNMERGED, is_conflict=True))
+                continue
 
-            # 工作区有变更或未跟踪
-            if worktree_status != ' ':
-                status = self._parse_status(worktree_status)
-                if status:
-                    unstaged.append(GitFile(path=path, status=status, old_path=old_path))
-
-        return staged, unstaged
+            index_status, worktree_status = map(self._parse_status, fields[1])
+            if index_status:
+                status.staged.append(GitFile(path=path, status=index_status, old_path=old_path))
+            if worktree_status:
+                status.unstaged.append(GitFile(path=path, status=worktree_status, old_path=old_path))
+        return status
 
     def _parse_status(self, char: str) -> Optional[FileStatus]:
         """解析状态字符
@@ -832,7 +892,7 @@ class GitManager(QObject):
             try:
                 # Remove the directory entry itself, including a dangling symlink.
                 # Resolving the final component would delete the link's target.
-                root = os.path.realpath(self._repo_path)
+                root = os.path.realpath(self.repo_path)
                 full_path = os.path.join(root, path)
                 parent = os.path.realpath(os.path.dirname(full_path))
                 if os.path.commonpath((root, parent)) != root:
@@ -890,11 +950,12 @@ class GitManager(QObject):
             return []
         return [path for path in output.split('\0') if path]
 
-    def is_merging(self) -> bool:
+    def is_merging(self, *, repo_path=None) -> bool:
         """仓库是否处于合并中（.git/MERGE_HEAD 存在）。"""
-        if not self._repo_path:
+        repo_path = repo_path or self.repo_path
+        if not repo_path:
             return False
-        git_dir = worktree_git_dir(self._repo_path)
+        git_dir = worktree_git_dir(repo_path)
         if not git_dir:
             return False
         return os.path.exists(os.path.join(git_dir, 'MERGE_HEAD'))
@@ -966,16 +1027,16 @@ class GitManager(QObject):
         if not self._repo_path:
             return []
         sep = '\x1f'
-        fmt = sep.join(['%gd', '%cr', '%gs'])
+        fmt = sep.join(['%gd', '%cr', '%H', '%gs'])
         success, output = self._run_git('stash', 'list', f'--format={fmt}')
         if not success:
             return []
         stashes: List[GitStash] = []
-        for line in output.splitlines():
-            parts = line.split(sep)
-            if len(parts) < 3:
+        for line in output.split('\n'):
+            parts = line.split(sep, 3)
+            if len(parts) < 4:
                 continue
-            ref, date, subject = parts[0].strip(), parts[1].strip(), parts[2].strip()
+            ref, date, oid, subject = parts
             m = re.match(r'stash@\{(\d+)\}', ref)
             if not m:
                 continue
@@ -986,13 +1047,18 @@ class GitManager(QObject):
                 branch, message = m2.group(1).strip(), m2.group(2).strip()
             stashes.append(GitStash(
                 index=int(m.group(1)), ref=ref,
-                branch=branch, message=message, date=date,
+                branch=branch, message=message, date=date, oid=oid,
             ))
         return stashes
 
-    def _stash_op(self, op: str, index: int, error_key: str) -> bool:
+    def _stash_op(self, op: str, index: int, error_key: str, expected_oid=None) -> bool:
         """对指定 stash 执行 pop/apply/drop。"""
         ref = f'stash@{{{int(index)}}}'
+        if expected_oid is not None:
+            ok, actual = self._run_git('rev-parse', '--verify', ref)
+            if not ok or actual.strip() != expected_oid:
+                self.error_occurred.emit(t("git.operation_stash_changed"))
+                return False
         success, output = self._run_git('stash', op, ref)
         if not success:
             self.error_occurred.emit(t(error_key, error=output))
@@ -1000,17 +1066,17 @@ class GitManager(QObject):
         self.status_changed.emit()
         return True
 
-    def stash_pop(self, index: int) -> bool:
+    def stash_pop(self, index: int, *, expected_oid=None) -> bool:
         """应用并删除指定 stash（产生冲突时 git 会保留该 stash 并报错）。"""
-        return self._stash_op('pop', index, "git_mgr.stash_pop_failed")
+        return self._stash_op('pop', index, "git_mgr.stash_pop_failed", expected_oid)
 
-    def stash_apply(self, index: int) -> bool:
+    def stash_apply(self, index: int, *, expected_oid=None) -> bool:
         """应用指定 stash（保留该 stash 不删除）。"""
-        return self._stash_op('apply', index, "git_mgr.stash_apply_failed")
+        return self._stash_op('apply', index, "git_mgr.stash_apply_failed", expected_oid)
 
-    def stash_drop(self, index: int) -> bool:
+    def stash_drop(self, index: int, *, expected_oid=None) -> bool:
         """删除指定 stash（不可恢复）。"""
-        return self._stash_op('drop', index, "git_mgr.stash_drop_failed")
+        return self._stash_op('drop', index, "git_mgr.stash_drop_failed", expected_oid)
 
     def revert_commit(self, commit_hash: str) -> bool:
         """撤销某次提交（git revert）：生成一个新提交来抵消该提交的改动。
@@ -1125,31 +1191,31 @@ class GitManager(QObject):
             return ('detached', short.strip())
         return ('unknown', '')
 
-    def get_branches(self) -> List[GitBranch]:
+    def get_branches(self, *, repo_path=None) -> List[GitBranch]:
         """List local and remote branches, excluding symbolic remote HEADs."""
         success, output = self._run_git(
-            'for-each-ref', '--format=%(refname)%00%(HEAD)%00%(symref)%00%(upstream)',
-            'refs/heads', 'refs/remotes')
+            'for-each-ref', '--format=%(refname)%00%(HEAD)%00%(symref)',
+            'refs/heads', 'refs/remotes', repo_path=repo_path)
         branches = []
         if success:
             for line in output.rstrip('\n').split('\n'):
                 if not line:
                     continue
-                ref, current, symbolic_target, upstream = line.split('\0')
+                ref, current, symbolic_target = line.split('\0')
                 if ref.startswith('refs/heads/'):
                     branches.append(GitBranch(
-                        ref.removeprefix('refs/heads/'), current == '*', False, upstream))
+                        ref.removeprefix('refs/heads/'), current == '*', False))
                 elif ref.startswith('refs/remotes/') and not symbolic_target:
                     branches.append(GitBranch(ref.removeprefix('refs/remotes/'), False, True))
         return branches
 
-    def get_tags(self) -> List[str]:
+    def get_tags(self, *, repo_path=None) -> List[str]:
         """获取所有 tag 名
 
         Returns:
             tag 名列表（按 creatordate 倒序）
         """
-        success, output = self._run_git('tag', '--list', '--sort=-creatordate')
+        success, output = self._run_git('tag', '--list', '--sort=-creatordate', repo_path=repo_path)
         if not success:
             return []
         return [line.strip() for line in output.splitlines() if line.strip()]
@@ -1222,7 +1288,7 @@ class GitManager(QObject):
 
     def try_checkout_ref(self, kind: str, name: str, *, repo_path=None) -> Tuple[bool, str]:
         """Switch refs and return Git's diagnostic to the caller."""
-        repo_path = repo_path or self._repo_path
+        repo_path = repo_path or self.repo_path
         if kind == 'local':
             args = ('switch', '--no-guess', '--', name)
         elif kind == 'remote':
@@ -1310,7 +1376,7 @@ class GitManager(QObject):
     @property
     def repo_path(self) -> Optional[str]:
         """获取仓库路径"""
-        return self._repo_path
+        return getattr(self._operation, 'repository', self._repo_path)
 
     def is_valid_repo(self) -> bool:
         """检查是否为有效的 Git 仓库"""
@@ -1440,7 +1506,7 @@ class GitManager(QObject):
         与 _run_git 同样处理锁竞争重试（pull 的 merge 阶段也要拿
         index.lock）；本函数只在后台线程调用，重试等待不冻结 UI。
         """
-        repo_path = repo_path or self._repo_path
+        repo_path = repo_path or self.repo_path
         if not repo_path:
             return False, t("git_mgr.no_repo_path")
         delays = _lock_retry_delays()
@@ -1523,13 +1589,14 @@ class GitManager(QObject):
         return (0, 0)
 
     def get_log(self, limit: int = 150, all_branches: bool = True,
-                skip: int = 0) -> List[dict]:
+                skip: int = 0, *, repo_path=None) -> List[dict]:
         """获取提交历史（含父提交，用于画 graph）。
 
         返回 [{hash, short, parents:[...], author, subject, refs:[...]}, ...]，
         按 --date-order 排列（新→旧）。skip>0 时跳过前 N 条（graph 增量翻页用）。
         """
-        if not self._repo_path:
+        repo_path = repo_path or self.repo_path
+        if not repo_path:
             return []
         sep = '\x1f'
         fmt = sep.join(['%H', '%P', '%an', '%s', '%D'])
@@ -1538,7 +1605,7 @@ class GitManager(QObject):
             args.append(f'--skip={skip}')
         if all_branches:
             args.insert(1, '--all')
-        ok, out = self._run_git(*args, check=False)
+        ok, out = self._run_git(*args, check=False, repo_path=repo_path)
         if not ok:
             return []
         commits: List[dict] = []

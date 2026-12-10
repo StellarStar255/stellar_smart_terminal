@@ -87,7 +87,9 @@ class TestGitAsyncOps(unittest.TestCase):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.app.processEvents()
-            busy = (self.panel._commit_running or self.panel._checkout_running
+            busy = (self.panel._index_operation_running or self.panel._commit_running
+                    or self.panel._checkout_running or self.panel._refresh_running
+                    or self.panel._status_refresh_running
                     or self.panel._message_generation is not None
                     or any(w.isRunning() for w in self.panel._active_workers))
             if not busy:
@@ -1032,6 +1034,208 @@ class TestGitAsyncOps(unittest.TestCase):
         choose.assert_not_called()
         self.assertIn(t('git.publish_no_remote'), self.git_errors[-1])
         self.assertTrue(self.panel.commit_widget.push_btn.isEnabled())
+
+    def test_discard_finishes_before_checkout_in_another_panel(self):
+        from PyQt6.QtWidgets import QMessageBox
+        from git_widget import GitPanel
+
+        _git(self.repo, 'branch', 'field-notes')
+        note = Path(self.repo, 'a.txt')
+        note.write_text('unsaved main notes\n', encoding='utf-8')
+        other = GitPanel()
+        self.addCleanup(other.deleteLater)
+        self.addCleanup(other.shutdown)
+        other.set_repository(self.repo)
+        entered, release, switch_started = Event(), Event(), Event()
+        manager = self.panel.git_manager
+        run_git = manager._run_git
+        checkout = other.git_manager.try_checkout_ref
+
+        def delayed_discard(*args, **kwargs):
+            if args == ('checkout', '--', 'a.txt'):
+                entered.set()
+                assert release.wait(5)
+            return run_git(*args, **kwargs)
+
+        def record_checkout(*args, **kwargs):
+            switch_started.set()
+            return checkout(*args, **kwargs)
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
+                patch.object(manager, '_run_git', side_effect=delayed_discard), \
+                patch.object(other.git_manager, 'try_checkout_ref', side_effect=record_checkout):
+            try:
+                self.panel._on_discard_file('a.txt')
+                self.assertTrue(entered.wait(5))
+                other._on_ref_changed('local', 'field-notes')
+                self.assertFalse(switch_started.wait(0.2))
+                self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'main')
+            finally:
+                release.set()
+            self._wait_workers()
+            deadline = time.monotonic() + 5
+            while other._checkout_running and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(0.01)
+        self.assertFalse(other._checkout_running)
+        self.assertTrue(switch_started.is_set())
+        self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'field-notes')
+        self.assertEqual(note.read_text(encoding='utf-8'), 'hello\n')
+
+    def test_conflict_resolution_and_merge_commit_finish_before_checkout(self):
+        from PyQt6.QtWidgets import QMessageBox
+
+        note = Path(self.repo, 'a.txt')
+        _git(self.repo, 'branch', 'field-notes')
+        _git(self.repo, 'switch', '-c', 'incoming')
+        note.write_text('incoming notes\n', encoding='utf-8')
+        _git(self.repo, 'commit', '-am', 'Add incoming notes')
+        _git(self.repo, 'switch', 'main')
+        note.write_text('main notes\n', encoding='utf-8')
+        _git(self.repo, 'commit', '-am', 'Add main notes')
+        with self.assertRaises(subprocess.CalledProcessError):
+            _git(self.repo, 'merge', 'incoming')
+        self.panel.refresh()
+        self._wait_workers()
+
+        manager = self.panel.git_manager
+        run_git = manager._run_git
+        entered, release = Event(), Event()
+
+        def delayed_stage(*args, **kwargs):
+            if args == ('add', '--', 'a.txt'):
+                entered.set()
+                assert release.wait(5)
+            return run_git(*args, **kwargs)
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
+                patch.object(manager, '_run_git', side_effect=delayed_stage):
+            try:
+                self.panel._on_resolve_conflict('a.txt', 'theirs')
+                self.assertTrue(entered.wait(5))
+                self.panel._on_commit('Merge incoming notes')
+                self.panel._on_ref_changed('local', 'field-notes')
+                self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'main')
+            finally:
+                release.set()
+            self._wait_workers()
+
+        self.assertEqual(_git(self.repo, 'branch', '--show-current'), 'field-notes')
+        self.assertEqual(_git(self.repo, 'show', 'refs/heads/main:a.txt'), 'incoming notes')
+        self.assertEqual(_git(self.repo, 'log', '-1', '--format=%s', 'refs/heads/main'),
+                         'Merge incoming notes')
+        self.assertEqual(note.read_text(encoding='utf-8'), 'hello\n')
+        self.assertEqual(self.git_errors, [])
+
+    def test_queued_discard_rechecks_head_after_external_switch(self):
+        from i18n import t
+        from PyQt6.QtWidgets import QMessageBox
+
+        _git(self.repo, 'branch', 'field-notes')
+        entered, release = Event(), Event()
+        note = Path(self.repo, 'a.txt')
+
+        def wait_for_release():
+            entered.set()
+            return release.wait(5)
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            try:
+                self.panel._queue_index_operation(wait_for_release, 'test')
+                self.assertTrue(entered.wait(5))
+                self.panel._on_discard_file('a.txt')
+                _git(self.repo, 'switch', 'field-notes')
+                note.write_text('new field notes\n', encoding='utf-8')
+            finally:
+                release.set()
+            self._wait_workers()
+        self.assertIn(t("git.operation_head_changed"), self.git_errors)
+        self.assertEqual(note.read_text(encoding='utf-8'), 'new field notes\n')
+
+    def test_light_refresh_updates_external_head_and_upstream(self):
+        import tempfile
+        from i18n import t
+
+        remote_dir = tempfile.TemporaryDirectory(prefix='external_git_remote_')
+        self.addCleanup(remote_dir.cleanup)
+        remote = Path(remote_dir.name, 'archive.git')
+        _git(self.repo, 'init', '--bare', str(remote))
+        _git(self.repo, 'remote', 'add', 'archive', str(remote))
+        _git(self.repo, 'push', '-u', 'archive', 'main')
+        _git(self.repo, 'branch', 'field-notes')
+        self.panel.show()
+        manager = self.panel.git_manager
+        manager._stop_watching()
+        self.panel.refresh()
+        self._wait_workers()
+        button = self.panel.commit_widget.push_btn
+        selector = self.panel.header.branch_combo
+        invalidations = []
+        self.panel.worktree_context_invalidated.connect(lambda: invalidations.append(True))
+
+        def refresh_status():
+            self.panel._refresh_status()
+            self._wait_workers()
+
+        self.assertEqual(button.text(), '↑ ' + t("git.push_action"))
+        _git(self.repo, 'switch', 'field-notes')
+        refresh_status()
+        self.assertEqual(selector.currentText(), 'field-notes')
+        self.assertEqual(button.text(), '↑ ' + t("git.publish_branch"))
+        self.assertTrue(any('HEAD -> field-notes' in row['refs']
+                            for row in self.panel.graph_widget._commits))
+
+        self.assertEqual(len(invalidations), 1)
+        _git(self.repo, 'push', '-u', 'archive', 'field-notes')
+        refresh_status()
+        self.assertEqual(button.text(), '↑ ' + t("git.push_action"))
+        self.assertTrue(any('archive/field-notes' in row['refs']
+                            for row in self.panel.graph_widget._commits))
+
+        self.assertEqual(len(invalidations), 1)
+        _git(self.repo, 'config', 'status.aheadBehind', 'false')
+        _git(self.repo, 'commit', '--allow-empty', '-m', 'Collect next observations')
+        new_head = _git(self.repo, 'rev-parse', 'HEAD')
+        refresh_status()
+        self.assertEqual(self.panel.graph_widget._commits[0]['hash'], new_head)
+        self.assertEqual(button.text(), '↑ ' + t("git.push_action") + ' (1)')
+
+        peer = Path(remote_dir.name, 'peer')
+        _git(self.repo, 'clone', '-b', 'field-notes', str(remote), str(peer))
+        _git(str(peer), 'commit', '--allow-empty', '-m', 'Add remote observations')
+        _git(str(peer), 'push', 'origin', 'field-notes')
+        _git(self.repo, 'fetch', 'archive')
+        refresh_status()
+        peer_head = _git(str(peer), 'rev-parse', 'HEAD')
+        self.assertTrue(any(row['hash'] == peer_head and 'archive/field-notes' in row['refs']
+                            for row in self.panel.graph_widget._commits))
+        self.assertEqual(self.panel.commit_widget.pull_btn.text(), '↓ ' + t("git.pull_action") + ' (1)')
+
+        with patch.object(manager, 'get_log', wraps=manager.get_log) as log:
+            (Path(self.repo) / 'a.txt').write_text('a working edit\n', encoding='utf-8')
+            refresh_status()
+            log.assert_not_called()
+        self.assertEqual(self.panel.changes_widget.unstaged_layout.count(), 1)
+        self.assertEqual(self.git_errors, [])
+
+    def test_stash_action_never_uses_a_replaced_list_entry(self):
+        from git_widget import _StashDialog
+        from i18n import t
+
+        note = Path(self.repo, 'a.txt')
+        note.write_text('first observations\n', encoding='utf-8')
+        _git(self.repo, 'stash', 'push', '-m', 'First notes')
+        dialog = _StashDialog(self.panel)
+        self._wait_workers()
+        dialog.list_widget.setCurrentRow(0)
+
+        note.write_text('next observations\n', encoding='utf-8')
+        _git(self.repo, 'stash', 'push', '-m', 'Next notes')
+        dialog.do_op('pop')
+        self._wait_workers()
+        self.assertIn(t("git.operation_stash_changed"), self.git_errors)
+        self.assertEqual(note.read_text(encoding='utf-8'), 'hello\n')
+        self.assertEqual(len(_git(self.repo, 'stash', 'list').splitlines()), 2)
 
     def test_checkout_waits_for_the_preceding_stage_and_commit(self):
         manager = self.panel.git_manager
