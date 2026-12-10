@@ -1294,9 +1294,10 @@ class _NavigatorEdgeTab(QWidget):
         self.docked_screen = None
         self.docked_edge = None
         self.revealed_anchor = None
+        self._reveal_client_position = None
         self._placement_timer = QTimer(self)
         self._placement_timer.setSingleShot(True)
-        self._placement_timer.timeout.connect(self.release_moved_anchor)
+        self._placement_timer.timeout.connect(lambda: self.release_moved_anchor(allow_client_position=True))
         self.timer = QTimer(self)
         self.timer.setInterval(32)  # Fallback for native title bars and inactive tool windows.
         self.timer.timeout.connect(self.check_pointer)
@@ -1608,12 +1609,22 @@ class _NavigatorEdgeTab(QWidget):
         else:
             self.timer.stop()
 
-    def release_moved_anchor(self):
-        if self.revealed_anchor and (self.panel.pos() - self._reveal_position).manhattanLength() > 2:
-            self.revealed_anchor = None
-            self._hover_origin = None
-            self._outside_since = None
-            self.arm()
+    def release_moved_anchor(self, *, allow_client_position=False):
+        if not self.revealed_anchor:
+            return
+        position = self.panel.pos()
+        if (position - self._reveal_position).manhattanLength() <= 2:
+            return
+        if allow_client_position and self._at_reveal_client_position(position):
+            return
+        self.revealed_anchor = None
+        self._hover_origin = None
+        self._outside_since = None
+        self.arm()
+
+    def _at_reveal_client_position(self, position):
+        return (self._reveal_client_position is not None
+                and (position - self._reveal_client_position).manhattanLength() <= 2)
 
     def check_pointer(self):
         panel = self.panel
@@ -1700,8 +1711,16 @@ class _NavigatorEdgeTab(QWidget):
         if self.docked_screen is None:
             return
         area = _navigator_work_area(self.docked_screen, area)
+        align_side_top = self.docked_edge in ('left', 'right') and QApplication.platformName() == 'xcb'
+        same_anchor = align_side_top and self.revealed_anchor == (self.docked_screen, self.docked_edge)
+        updating_work_area = frame is None
         if frame is None:
             frame = self.panel.frameGeometry()
+        missing_frame = (align_side_top and (same_anchor or updating_work_area)
+                         and self._at_reveal_client_position(frame.topLeft())
+                         and frame.topLeft() != self._reveal_position)
+        if missing_frame:
+            frame = QRect(self._reveal_position, self._reveal_frame_size)
         if self.docked_edge in ('top', 'bottom'):
             x, width = self._horizontal_panel_span(frame, area)
             length = min(self.LENGTH, width)
@@ -1713,11 +1732,14 @@ class _NavigatorEdgeTab(QWidget):
                 y = strip_y = area.top()
             strip = QRect(strip_x, strip_y, length, self.THICKNESS)
         else:
-            y = max(area.top(), min(frame.y(), area.bottom() - frame.height() + 1))
+            y = frame.y()
+            if same_anchor:
+                y = self._reveal_position.y()
+            y = max(area.top(), min(y, area.bottom() - frame.height() + 1))
             span = min(frame.height(), area.height())
             length = min(self.LENGTH, span)
             offset = 0
-            if QApplication.platformName() != 'xcb':
+            if not align_side_top:
                 if drop_position is not None:
                     self._tab_offset = max(0, min(drop_position.y() - y, span - 1))
                 offset = max(0, min(self._tab_offset - length // 2, span - length))
@@ -1727,8 +1749,18 @@ class _NavigatorEdgeTab(QWidget):
             else:
                 x = strip_x = area.left()
             strip = QRect(strip_x, y + offset, self.THICKNESS, length)
-        self._reveal_position = QPoint(x, y)
-        self.panel.move(self._reveal_position)
+        position = QPoint(x, y)
+        if missing_frame:
+            # While these coordinates describe the client, preserve the frame inset.
+            inset = self._reveal_client_position - self._reveal_position
+            if position != self._reveal_position:
+                self.panel.move(position + inset)
+            self._reveal_client_position = position + inset
+        else:
+            self.panel.move(position)
+            self._reveal_client_position = self.panel.geometry().topLeft() if align_side_top else None
+        self._reveal_frame_size = frame.size()
+        self._reveal_position = position
         self.setGeometry(strip)
 
     def dismiss(self):
@@ -1877,11 +1909,11 @@ class _NavigatorEdgeTab(QWidget):
     def reveal(self):
         if self.docked_screen is not None and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
             position = self._reveal_position
-            if self.panel.pos() != position:
+            if self.panel.pos() != position and not self._at_reveal_client_position(self.panel.pos()):
                 self.panel.move(position)
             self._show_at_edge(self.panel)
             # Stage Manager can inset a newly ordered-in window from the left edge.
-            if self.panel.pos() != position:
+            if self.panel.pos() != position and not self._at_reveal_client_position(self.panel.pos()):
                 anchor = self.revealed_anchor
                 self.panel.move(position)
                 self.revealed_anchor = anchor
@@ -2554,9 +2586,9 @@ class WindowNavigatorPanel(QWidget):
                 if dragging or not event.spontaneous() or tab._drag_sizes:
                     tab.release_moved_anchor()
                 elif QApplication.platformName() != 'cocoa':
-                    if tab._hover_origin is not None:
-                        # X11 can briefly report (0, 0) while the WM reparents
-                        # the revealed window, before reporting its decorated frame.
+                    if tab._hover_origin is not None or tab._reveal_client_position is not None:
+                        # X11 may report the client position before the WM
+                        # restores the decorated frame of the revealed window.
                         tab._placement_timer.start(120)
                     else:
                         tab.release_moved_anchor()

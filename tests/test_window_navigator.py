@@ -1041,6 +1041,50 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                         self.assertEqual(panel.frameGeometry().top(), work.top())
             panel.close()
 
+    def test_x11_side_handle_keeps_its_anchor_while_the_frame_is_restored(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtGui import QMoveEvent
+        from PyQt6.QtWidgets import QApplication
+        from window_navigator import WindowNavigatorPanel, _navigator_work_area
+
+        with patch.object(QApplication, 'platformName', return_value='xcb'), patch.object(
+                QApplication, 'applicationState', return_value=Qt.ApplicationState.ApplicationActive), patch(
+                'app_config.read_config', return_value={}), patch('app_config.update_config'):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            tab = panel._edge_tab
+            screen = panel.screen()
+            area = _navigator_work_area(screen)
+            outside = area.bottomRight()
+            panel.move(area.topLeft())
+
+            with patch('window_navigator.QCursor.pos', return_value=outside):
+                tab.stow(screen, 'left', panel.frameGeometry())
+                tab.reveal()
+                client_position = area.topLeft() + QPoint(1, 22)
+                tab._reveal_client_position = client_position
+                with patch.object(QMoveEvent, 'spontaneous', return_value=True):
+                    panel.move(client_position)
+                    self.assertTrue(tab._placement_timer.isActive())
+                    tab._placement_timer.timeout.emit()
+                self.assertEqual(tab.revealed_anchor, (screen, 'left'))
+
+                with patch.object(panel, 'move', wraps=panel.move) as move:
+                    tab.check_pointer()
+                    self.assertEqual(tab.docked_edge, 'left')
+                    self.assertEqual(tab.geometry().top(), area.top())
+                    tab.reveal()
+                    self.assertTrue(panel.isVisible())
+                    move.assert_not_called()
+                with patch.object(QMoveEvent, 'spontaneous', return_value=True):
+                    panel.move(area.topLeft() + QPoint(64, 32))
+                    tab._placement_timer.timeout.emit()
+                self.assertIsNone(tab.revealed_anchor)
+                self.assertIsNone(tab.edge())
+            panel.close()
+
     def test_one_point_return_after_leaving_right_edge_reveals_panel(self):
         from unittest.mock import patch
         from PyQt6.QtCore import QPoint, Qt
