@@ -3833,7 +3833,11 @@ class WindowNavigatorPanel(QWidget):
             }
             # 内嵌模式下 self.x()/y() 是控件在父布局里的坐标，没有意义，不写几何
             if not self._embedded:
-                patch['navigator_geometry'] = [self.x(), self.y(), self.width(), self.height()]
+                position = self.pos()
+                if QApplication.platformName().startswith('wayland') and self.screen():
+                    # Wayland does not expose global top-level window positions.
+                    position = self.screen().availableGeometry().topLeft()
+                patch['navigator_geometry'] = [position.x(), position.y(), self.width(), self.height()]
             app_config.update_config(patch, description='navigator')
         except Exception:
             logger.debug("_save_navigator_config: suppressed exception", exc_info=True)
@@ -3864,16 +3868,39 @@ class WindowNavigatorPanel(QWidget):
                 self._compact_mode = bool(config.get('navigator_compact', True))
                 # 恢复窗口位置和大小（仅浮动模式）
                 geo = config.get('navigator_geometry')
-                if not self._embedded and geo and len(geo) == 4:
-                    x, y, w, h = geo
-                    # 确保窗口在某块显示器上露得出来（以前只看主屏：放在
-                    # 左侧副屏的导航窗每次启动都被拉回主屏）
-                    from utils import rect_visible_on_any_screen
-                    self.resize(max(w, 200), max(h, 150))
-                    if rect_visible_on_any_screen(x, y, self.width(), self.height()):
-                        self.move(x, y)
+                if not self._embedded:
+                    self._restore_floating_geometry(geo)
         except Exception:
             logger.debug("_load_navigator_config: suppressed exception", exc_info=True)
+
+    def _restore_floating_geometry(self, geometry):
+        if (not isinstance(geometry, list) or len(geometry) != 4
+                or any(type(value) is not int for value in geometry)):
+            return
+        x, y, width, height = geometry
+        if width <= 0 or height <= 0:
+            return
+        overlaps_screen = False
+        for screen in QApplication.screens():
+            area = screen.availableGeometry()
+            bounds = screen.geometry()
+            # A visible body is insufficient when the top of the panel is inaccessible.
+            # Native decorations can extend beyond the work area while on screen.
+            if not (bounds.left() <= x <= area.right() - 39
+                    and bounds.top() <= y <= area.bottom() - 39):
+                overlaps_screen |= (x <= area.right() and x + width > area.left()
+                                    and y <= area.bottom() and y + height > area.top())
+                continue
+            self.resize(min(width, area.width()), min(height, area.height()))
+            if not QApplication.platformName().startswith('wayland'):
+                self.move(max(area.left(), min(x, area.right() + 1 - self.width())),
+                          max(area.top(), min(y, area.bottom() + 1 - self.height())))
+            return
+        # A disconnected display can leave a valid size with no usable position.
+        screen = QApplication.primaryScreen()
+        if not overlaps_screen and screen is not None:
+            area = screen.availableGeometry()
+            self.resize(min(width, area.width()), min(height, area.height()))
 
     def closeEvent(self, event):
         """关闭时保存设置、停止定时器并发送关闭信号"""

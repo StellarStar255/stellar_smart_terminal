@@ -697,6 +697,17 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertTrue(tab.isVisible())
             panel.close()
 
+    def test_floating_geometry_with_inaccessible_top_keeps_default_size(self):
+        from unittest.mock import patch
+        from window_navigator import WindowNavigatorPanel
+
+        area = self.app.primaryScreen().availableGeometry()
+        saved = [area.left(), area.top() - 114, 1854, 1002]
+        with patch('app_config.read_config', return_value={'navigator_geometry': saved}):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            self.assertEqual((panel.width(), panel.height()), (250, 300))
+
     def test_wayland_restored_coordinates_do_not_stow_a_compositor_placed_panel(self):
         from unittest.mock import patch
         from PyQt6.QtCore import Qt
