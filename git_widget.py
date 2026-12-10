@@ -2433,7 +2433,8 @@ class _BranchComboBox(QComboBox):
         """)
 
     def showPopup(self):
-        if not self.count() or self._menu.isVisible():
+        menu = getattr(self, '_menu', None)
+        if menu is None or sip.isdeleted(menu) or not self.count() or menu.isVisible():
             return
         self._search.clear()
         current = self._filter.mapFromSource(self.model().index(self.currentIndex(), 0))
@@ -2443,12 +2444,15 @@ class _BranchComboBox(QComboBox):
         self.picker.setFixedWidth(min(max(260, self.width()), max(1, screen.width() - 24)))
         self.picker.setFixedHeight(min(row_height * min(self.count(), 12) + 4,
                                        max(row_height, screen.height() // 2)))
-        self._menu.popup(self.mapToGlobal(QPoint(0, self.height())))
+        menu.popup(self.mapToGlobal(QPoint(0, self.height())))
         self._search.setFocus(Qt.FocusReason.PopupFocusReason)
         self.picker.scrollTo(current)
 
     def hidePopup(self):
-        self._menu.hide()
+        # QComboBox calls this when its parent hides, including during teardown.
+        menu = getattr(self, '_menu', None)
+        if menu is not None and not sip.isdeleted(menu):
+            menu.hide()
         super().hidePopup()
 
     def wheelEvent(self, event):

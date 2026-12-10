@@ -88,6 +88,20 @@ class TestGitPanelLazyTheme(unittest.TestCase):
         self.assertFalse(selector.eventFilter(watched, QTimerEvent(1)))
         key_event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
         self.assertFalse(selector.eventFilter(watched, key_event))
+        selector.addItem('main')
+        selector.showPopup()
+        selector.hidePopup()
+
+    def test_branch_combo_can_hide_after_qt_deletes_menu(self):
+        from PyQt6 import sip
+        from git_widget import _BranchComboBox
+
+        selector = _BranchComboBox()
+        self.addCleanup(selector.deleteLater)
+        selector.addItem('main')
+        sip.delete(selector._menu)
+        selector.showPopup()
+        selector.hidePopup()
 
     def test_standalone_header_has_icons(self):
         from git_widget import GitHeaderWidget
