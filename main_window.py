@@ -80,6 +80,7 @@ from main_window_tabs import TabSplitMixin  # 标签页与分屏（从 main_wind
 from main_window_menus import MenusMixin  # 原生菜单栏（从 main_window 拆出）
 import themes  # 主题配色表（纯数据，从 main_window 拆出）
 from i18n import get_language, set_language, t
+from local_command_categories import category_name, category_names
 from utils import (get_config_path, list_notify_sounds, play_notify_sound,
                    rect_visible_on_any_screen)
 import app_config
@@ -332,6 +333,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.command_history = []
         self.presets = []  # 预设命令列表
         self.local_presets = []  # 本地快速命令列表（目录级别）
+        self.local_command_categories = []
         self.current_theme = "午夜黑"  # 当前主题名称（初装默认：Midnight Black）
         self._use_icon_tint = False  # 是否给图标添加主题色蒙版
         self._global_zoom_delta = 0  # 全局缩放偏移量（相对于默认字体大小）
@@ -1470,7 +1472,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 name = preset.get("name")
                 target._execute_commands(displayed, on_delivered=lambda: remember_local_command(cwd, name, displayed))
 
+        category = category_name(preset.get("category")) if cwd is not None else ""
         return Command(title=title, run=run, group=group, search_text="\n".join(displayed),
+                       category=category,
                        insert=(lambda: self._insert_palette_preset(terminal, displayed, is_current)) if terminal else None,
                        edit=lambda: self._edit_palette_preset(preset, cwd),
                        target=lambda: (self._quick_command_target_label(terminal) if target_is_current()
@@ -6591,26 +6595,33 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _edit_presets_dialog(self, *, local=False, auto_add=False, selected_row=None):
         cwd = self._window_cwd
         presets = self.local_presets if local else self.presets
+        categories = self.local_command_categories if local else None
         title = t("msg.manage_local_commands") if local else None
         theme = self.THEMES.get(self.current_theme, self.THEMES["午夜黑"])
         dialog = PresetDialog(presets, self, auto_add=auto_add, title=title, theme=theme,
-                              selected_row=selected_row)
+                              selected_row=selected_row, categories=categories)
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
             updated = dialog.get_presets()
+            updated_categories = dialog.categories
         finally:
             dialog.deleteLater()
 
         if not local:
             self._apply_edited_presets(updated)
         elif self._window_cwd == cwd:
+            if self.local_presets is not presets or self.local_command_categories is not categories:
+                self.statusbar.showMessage(t("preset.local_presets_changed"), 5000)
+                return
             self.local_presets = updated
+            self.local_command_categories = updated_categories
             if self._save_local_commands():
                 self.statusbar.showMessage(t("status.local_preset_saved"), 3000)
                 self._broadcast_local_commands_reload()
             else:
                 self.local_presets = presets
+                self.local_command_categories = categories
 
     def _apply_edited_presets(self, presets: list):
         """预设管理框确认后：本窗口采用新列表、落盘，并同步到其它窗口。"""
@@ -6658,6 +6669,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _load_local_commands(self):
         """加载本地命令配置"""
         self.local_presets = []
+        self.local_command_categories = []
         config_path = self._get_local_commands_path()
 
         if not config_path.exists():
@@ -6672,6 +6684,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 presets = data.get('presets', [])
                 if isinstance(presets, list):
                     self.local_presets = presets
+                    self.local_command_categories = category_names(data.get("categories"), presets)
         except json.JSONDecodeError:
             self.statusbar.showMessage(t("status.local_config_format_error"), 3000)
             self.local_presets = []

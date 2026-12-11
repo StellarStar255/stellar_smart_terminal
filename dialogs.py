@@ -11,8 +11,8 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-    QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QPlainTextEdit, QProxyStyle, QPushButton, QScrollArea, QStyle,
+    QFormLayout, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProxyStyle, QPushButton, QScrollArea, QStyle,
     QSizePolicy, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 )
 from PyQt6.QtCore import QEvent, QLineF, Qt, QTimer, pyqtSignal
@@ -20,6 +20,7 @@ from PyQt6.QtGui import QColor, QCursor, QFont, QKeySequence, QPainter, QPen, QP
 
 from config_schema import DEFAULT_NUMBER_MODIFIER, NUMBER_MODIFIERS
 from i18n import t
+from local_command_categories import category_name, category_names
 import local_ai_cli
 import proxy_settings
 import themes
@@ -209,10 +210,13 @@ class PresetDialog(QDialog):
     """预设命令管理对话框"""
 
     def __init__(self, presets: list, parent=None, auto_add: bool = False, title: str = None,
-                 theme: dict = None, *, selected_row: int | None = None):
+                 theme: dict = None, *, selected_row: int | None = None, categories: list | None = None):
         super().__init__(parent)
         self._theme = _theme_palette(theme)
         self.presets = [p.copy() for p in presets]  # 深拷贝
+        self.categories = None if categories is None else category_names(categories, self.presets)
+        if self.categories is not None:
+            self._normalize_preset_categories(self.presets)
         self._auto_add = auto_add
         self.setWindowTitle(title or t("preset.manage_title"))
         self.setMinimumSize(600, 450)
@@ -305,6 +309,25 @@ class PresetDialog(QDialog):
         self.name_edit.textChanged.connect(self._on_name_changed)
         name_layout.addWidget(self.name_edit)
         right_layout.addLayout(name_layout)
+        if self.categories is not None:
+            category_layout = QHBoxLayout()
+            category_label = QLabel(t("preset.category"))
+            self.category_combo = QComboBox()
+            category_label.setBuddy(self.category_combo)
+            self.category_combo.setAccessibleName(category_label.text())
+            self.category_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            self.category_combo.currentIndexChanged.connect(self._assign_category)
+            category_layout.addWidget(category_label)
+            category_layout.addWidget(self.category_combo, 1)
+            category_button = QPushButton(t("preset.manage_categories"))
+            category_menu = QMenu(category_button)
+            category_menu.addAction(t("preset.new_category"), lambda: self._edit_category())
+            self.rename_category_action = category_menu.addAction(
+                t("preset.rename_category"), self._rename_category)
+            self.remove_category_action = category_menu.addAction(t("preset.remove_category"), self._remove_category)
+            category_button.setMenu(category_menu)
+            category_layout.addWidget(category_button)
+            right_layout.addLayout(category_layout)
         self.pin_checkbox = QCheckBox(t("preset.pin_quick_command"))
         self.pin_checkbox.setEnabled(False)
         self.pin_checkbox.clicked.connect(lambda checked: self._set_preset_flag("pinned", checked))
@@ -356,6 +379,7 @@ class PresetDialog(QDialog):
 
         # 填充列表
         self._populate_list()
+        self._refresh_categories()
 
     def _apply_style(self):
         c = self._theme
@@ -367,7 +391,7 @@ class PresetDialog(QDialog):
             QLabel, QCheckBox {{
                 color: {c['text_dim']};
             }}
-            QLineEdit, QPlainTextEdit {{
+            QLineEdit, QPlainTextEdit, QComboBox {{
                 background-color: {c['bg_medium']};
                 border: 1px solid {c['border']};
                 border-radius: 4px;
@@ -376,6 +400,11 @@ class PresetDialog(QDialog):
             }}
             QLineEdit:focus, QPlainTextEdit:focus {{
                 border-color: {c['accent']};
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: {c['bg_medium']};
+                color: {c['text']};
+                selection-background-color: {c['accent']};
             }}
             QListWidget {{
                 background-color: {c['bg_medium']};
@@ -421,13 +450,105 @@ class PresetDialog(QDialog):
             }}
         """)
 
-    @staticmethod
-    def _set_preset_item_name(item, preset):
+    def _set_preset_item_name(self, item, preset):
         name = preset.get('name', t("preset.unnamed"))
         # 名称中的换行也只影响显示，不修改保存或导出的原始名称。
         prefix = '★  ' if preset.get('pinned') is True else ''
-        item.setText(prefix + ' '.join(name.splitlines()))
-        item.setToolTip(name)
+        category = category_name(preset.get("category")) if self.categories is not None else ""
+        suffix = f"  ·  {category}" if category else ""
+        item.setText(prefix + ' '.join(name.splitlines()) + suffix)
+        item.setToolTip(name + suffix)
+
+    def _selected_preset(self):
+        item = self.preset_list.currentItem()
+        return self._get_preset_by_id(item.data(Qt.ItemDataRole.UserRole)) if item else None
+
+    def _normalize_preset_categories(self, presets):
+        canonical = {name.casefold(): name for name in self.categories}
+        for preset in presets:
+            name = category_name(preset.pop("category", None))
+            if name:
+                preset["category"] = canonical[name.casefold()]
+
+    def _refresh_categories(self):
+        if self.categories is None:
+            return
+        preset = self._selected_preset()
+        selected = category_name(preset.get("category")) if preset else ""
+        combo = self.category_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(t("preset.no_category"), "")
+        for name in self.categories:
+            combo.addItem(name, name)
+        key = (selected or "").casefold()
+        combo.setCurrentIndex(next((i for i, name in enumerate(self.categories, 1)
+                                    if name.casefold() == key), 0))
+        combo.blockSignals(False)
+        combo.setEnabled(preset is not None)
+        self.rename_category_action.setEnabled(bool(self.categories))
+        self.remove_category_action.setEnabled(bool(self.categories))
+
+    def _assign_category(self, _index):
+        preset = self._selected_preset()
+        if preset is None:
+            return
+        name = self.category_combo.currentData()
+        if name:
+            preset["category"] = name
+        else:
+            preset.pop("category", None)
+        self._set_preset_item_name(self.preset_list.currentItem(), preset)
+
+    def _edit_category(self, previous=""):
+        title = t("preset.rename_category" if previous else "preset.new_category")
+        value, accepted = QInputDialog.getText(self, title, t("preset.category"), text=previous)
+        name = category_name(value)
+        if not accepted or not name or name == previous:
+            return
+        if any(existing != previous and existing.casefold() == name.casefold() for existing in self.categories):
+            QMessageBox.information(self, title, t("preset.category_exists"))
+            return
+        if previous:
+            self._replace_category(previous, name)
+        else:
+            self.categories.append(name)
+            self._refresh_categories()
+
+    def _choose_category(self, title):
+        if not self.categories:
+            return ""
+        selected = max(0, self.category_combo.currentIndex() - 1)
+        name, accepted = QInputDialog.getItem(
+            self, title, t("preset.category"), self.categories, selected, False)
+        return name if accepted else ""
+
+    def _rename_category(self):
+        name = self._choose_category(t("preset.rename_category"))
+        if name:
+            self._edit_category(name)
+
+    def _remove_category(self):
+        name = self._choose_category(t("preset.remove_category"))
+        if name:
+            self._replace_category(name, "")
+
+    def _replace_category(self, previous, name):
+        index = self.categories.index(previous)
+        if name:
+            self.categories[index] = name
+        else:
+            self.categories.pop(index)
+        for row in range(self.preset_list.count()):
+            item = self.preset_list.item(row)
+            preset = self._get_preset_by_id(item.data(Qt.ItemDataRole.UserRole))
+            if category_name(preset.get("category")).casefold() == previous.casefold():
+                if name:
+                    preset["category"] = name
+                else:
+                    preset.pop("category", None)
+                self._set_preset_item_name(item, preset)
+        self._refresh_categories()
 
     def _populate_list(self):
         self.preset_list.clear()
@@ -442,6 +563,7 @@ class PresetDialog(QDialog):
     def _on_selection_changed(self, row):
         if self._closing:
             return
+        self._refresh_categories()
         if 0 <= row < self.preset_list.count():
             item = self.preset_list.item(row)
             pid = item.data(Qt.ItemDataRole.UserRole) if item else None
@@ -537,12 +659,6 @@ class PresetDialog(QDialog):
         pid = item.data(Qt.ItemDataRole.UserRole) if item else None
         preset = self._get_preset_by_id(pid) if pid else None
         if preset:
-            # 确保当前编辑已同步到 preset
-            preset['name'] = self.name_edit.text()
-            text = self.commands_edit.toPlainText()
-            commands = [line for line in text.split('\n') if line.strip()]
-            preset['commands'] = commands
-            # 更新列表显示
             self._set_preset_item_name(item, preset)
         else:
             QMessageBox.warning(self, t("preset.cannot_save"), t("preset.select_first"))
@@ -563,13 +679,18 @@ class PresetDialog(QDialog):
 
     def _copy_json(self):
         """复制当前列表（包括尚未关闭管理框的编辑），不携带内部 ID。"""
-        QApplication.clipboard().setText(json.dumps(
-            {"presets": self.get_presets()}, ensure_ascii=False, indent=2))
+        data = {"presets": self.get_presets()}
+        if self.categories:
+            data["categories"] = self.categories
+        QApplication.clipboard().setText(json.dumps(data, ensure_ascii=False, indent=2))
         self.transfer_status.setText(t("preset.json_copied", n=len(self.presets)))
 
     @staticmethod
     def _parse_presets_json(text):
-        data = json.loads(text)
+        return PresetDialog._validate_imported_presets(json.loads(text))
+
+    @staticmethod
+    def _validate_imported_presets(data):
         presets = data.get('presets') if isinstance(data, dict) else data
         if not isinstance(presets, list):
             raise ValueError(t("preset.json_structure_error"))
@@ -605,11 +726,17 @@ class PresetDialog(QDialog):
     def _apply_json_import(self, text, dialog):
         # 先验证全部条目；错误时保留输入和现有列表，让用户直接修正。
         try:
-            imported = self._parse_presets_json(text)
+            data = json.loads(text)
+            imported = self._validate_imported_presets(data)
         except (ValueError, RecursionError) as exc:
             QMessageBox.warning(dialog, t("preset.json_import_error"), str(exc))
             return
         existing = self.get_presets()
+        if self.categories is not None:
+            categories = data.get("categories") if isinstance(data, dict) else None
+            # Keep the imported category order, including empty categories.
+            self.categories = category_names(self.categories + category_names(categories, imported), [])
+            self._normalize_preset_categories(imported)
         added = 0
         for preset in imported:
             if preset in existing:
@@ -623,25 +750,15 @@ class PresetDialog(QDialog):
         if added:
             self._populate_list()
             self.preset_list.setCurrentRow(len(self.presets) - added)
+        self._refresh_categories()
         self.transfer_status.setText(t(
             "preset.json_imported", n=added, skipped=len(imported) - added))
         dialog.accept()
 
     def accept(self):
-        """重写 accept 方法，确保当前编辑在关闭前被保存"""
-        # 设置关闭标志，阻止信号处理
+        # Edits are already synchronized by the field signals. Re-reading the
+        # command editor here would split untouched multi-line command entries.
         self._closing = True
-
-        # 先保存当前正在编辑的预设
-        row = self.preset_list.currentRow()
-        item = self.preset_list.item(row) if row >= 0 else None
-        pid = item.data(Qt.ItemDataRole.UserRole) if item else None
-        preset = self._get_preset_by_id(pid) if pid else None
-        if preset:
-            preset['name'] = self.name_edit.text()
-            text = self.commands_edit.toPlainText()
-            commands = [line for line in text.split('\n') if line.strip()]
-            preset['commands'] = commands
         super().accept()
 
     def get_presets(self):

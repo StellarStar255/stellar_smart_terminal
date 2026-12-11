@@ -66,6 +66,35 @@ class PresetJsonTransferTest(unittest.TestCase):
             self.assertEqual(PresetDialog._parse_presets_json(json.dumps(payload)), self.source)
         self.assertEqual(PresetDialog._parse_presets_json('[]'), [])
 
+    def test_local_categories_round_trip_and_remove_without_rewriting_commands(self):
+        commands = ['printf "apple\npear"', 'echo pear']
+        source = [{'name': 'Inspect fruit', 'commands': commands}]
+        manager = PresetDialog(source, categories=[])
+        self.addCleanup(manager.deleteLater)
+        with patch('dialogs.QInputDialog.getText', return_value=('Orchard', True)):
+            manager._edit_category()
+        manager.category_combo.setCurrentIndex(manager.category_combo.findData('Orchard'))
+        with patch('dialogs.QInputDialog.getItem', return_value=('Orchard', True)), \
+                patch('dialogs.QInputDialog.getText', return_value=('Fruit trees', True)):
+            manager.rename_category_action.trigger()
+        with patch('dialogs.QInputDialog.getText', return_value=('Empty greenhouse', True)):
+            manager._edit_category()
+        manager.name_edit.setText('Fruit')
+        manager.accept()
+        self.assertEqual(manager.get_presets(), [
+            {'name': 'Fruit', 'commands': commands, 'category': 'Fruit trees'}])
+        self.assertNotIn('category', source[0])
+        manager.copy_json_btn.click()
+        reloaded = PresetDialog([], categories=[])
+        self.addCleanup(reloaded.deleteLater)
+        reloaded._apply_json_import(self.app.clipboard().text(), QDialog(reloaded))
+        self.assertEqual(reloaded.get_presets(), manager.get_presets())
+        self.assertEqual(reloaded.categories, ['Fruit trees', 'Empty greenhouse'])
+        with patch('dialogs.QInputDialog.getItem', return_value=('Fruit trees', True)):
+            reloaded.remove_category_action.trigger()
+        self.assertEqual(reloaded.categories, ['Empty greenhouse'])
+        self.assertEqual(reloaded.get_presets(), [{'name': 'Fruit', 'commands': commands}])
+
     def test_confirmation_is_saved_per_preset(self):
         self.manager.confirm_checkbox.click()
         self.manager._add_preset()

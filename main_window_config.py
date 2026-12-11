@@ -753,6 +753,8 @@ class ConfigMixin:
             "presets": self.local_presets,
             "updated_at": datetime.now().isoformat()
         }
+        if self.local_command_categories:
+            data["categories"] = self.local_command_categories
 
         try:
             # 原子写：直写会先 truncate，写一半崩溃/磁盘满会留下半截 JSON

@@ -34,6 +34,7 @@ class Command:
     edit: Optional[Callable[[], None]] = None
     target: Optional[Callable[[], str]] = None
     setting_state: Optional[str] = None
+    category: str = ""
 
     def haystack(self) -> str:
         bits = [self.title]
@@ -41,6 +42,8 @@ class Command:
             bits.append(self.group)
         if self.tooltip:
             bits.append(self.tooltip)
+        if self.category:
+            bits.append(self.category)
         if self.search_text:
             bits.append(self.search_text)
         return " · ".join(bits).lower()
@@ -431,6 +434,8 @@ class CommandPalette(QWidget):
                 label = cmd.title
                 if cmd.setting_state is not None:
                     label = f"{cmd.setting_state} · {label}"
+                if cmd.category:
+                    label = f"{cmd.category}  ›  {label}"
                 if cmd.group:
                     label = f"{cmd.group}  ›  {label}"
                 qi = QListWidgetItem(label)

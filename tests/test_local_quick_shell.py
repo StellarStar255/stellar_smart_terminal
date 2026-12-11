@@ -239,13 +239,14 @@ class TestLocalQuickShell(unittest.TestCase):
         self.w._execute_commands.assert_called_once_with(['git status'])
         self.assertFalse(submenu.isVisible())
 
-    def _open_project_menu_with_keyboard(self):
+    def _open_project_menu_with_keyboard(self, presets=None):
         self.w.show()
         self.w.activateWindow()
         self.assertTrue(QTest.qWaitForWindowActive(self.w))
-        self.w.local_quick_commands_provider = lambda: [
-            {'name': 'Other', 'commands': ['echo other']},
-            {'name': '中文', 'commands': ['echo selected']}]
+        if presets is None:
+            presets = [{'name': 'Other', 'commands': ['echo other']},
+                       {'name': '中文', 'commands': ['echo selected']}]
+        self.w.local_quick_commands_provider = lambda: presets
         self.w._quick_command_search = {'local': True}
         self.w._add_quick_command_menu(
             self.menu, QPoint(30, 30), 'ctx.local_quick_commands',
@@ -258,6 +259,55 @@ class TestLocalQuickShell(unittest.TestCase):
         self.app.processEvents()
         self.assertIs(self.app.focusWidget(), action.menu().search_box)
         return action.menu()
+
+    def test_local_categories_expand_in_place_and_search_across_collapsed_groups(self):
+        menu = self._open_project_menu_with_keyboard([
+            {'name': 'Overview', 'commands': ['echo overview'], 'category': 'Orchard', 'pinned': True},
+            {'name': 'Notes', 'commands': ['echo notes']},
+            {'name': 'Inspect apples', 'commands': ['echo cultivar'], 'category': 'Orchard'},
+            {'name': 'Inspect herbs', 'commands': ['echo basil'], 'category': 'Greenhouse'},
+        ])
+        listing = menu.command_list
+
+        def labels():
+            return [listing.item(i).text() for i in range(listing.count())]
+
+        self.assertEqual(labels(), ['★  Overview', 'Notes', '▸  Orchard', '▸  Greenhouse'])
+        QTest.keyClick(menu.search_box, Qt.Key.Key_Down)
+        QTest.keyClick(menu.search_box, Qt.Key.Key_Down)
+        QTest.keyClick(menu.search_box, Qt.Key.Key_Return)
+        self.assertTrue(menu.isVisible())
+        self.assertEqual(labels()[2:4], ['▾  Orchard', '     Inspect apples'])
+        self.w._execute_commands.assert_not_called()
+        header = listing.visualItemRect(listing.item(2)).center()
+        QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=header)
+        self.assertEqual(labels()[2:], ['▸  Orchard', '▸  Greenhouse'])
+        QTest.keyClicks(self.app.focusWidget(), 'Greenhouse')
+        self.assertEqual(labels(), ['Inspect herbs  ·  Greenhouse'])
+        menu.search_box.setText('cultivar')
+        self.assertEqual(labels(), ['Inspect apples  ·  Orchard'])
+        menu.search_box.setText('Inspect apples')
+        QTest.keyClick(menu.search_box, Qt.Key.Key_Return)
+        self.assertFalse(menu.isVisible())
+        self.w._execute_commands.assert_called_once_with(['echo cultivar'])
+
+    def test_local_categories_run_a_nested_command_with_search_hidden(self):
+        menu = self._open_project_menu_with_keyboard([
+            {'name': 'Inspect apples', 'commands': ['echo apples'], 'category': 'Orchard'},
+            {'name': 'Inspect pears', 'commands': ['echo pears'], 'category': 'Orchard'},
+        ])
+        menu.search_toggle.trigger()
+        listing = menu.command_list
+        header = listing.visualItemRect(listing.item(0)).center()
+        QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=header)
+        self.assertTrue(menu.isVisible())
+        self.assertFalse(menu.search_box.isVisible())
+        self.w._execute_commands.assert_not_called()
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Down)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Down)
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Return)
+        self.assertFalse(menu.isVisible())
+        self.w._execute_commands.assert_called_once_with(['echo pears'])
 
     def test_hover_moves_selection_and_keyboard_uses_highlighted_command(self):
         menu = self._open_project_menu_with_keyboard()

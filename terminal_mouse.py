@@ -26,7 +26,7 @@ import time
 from collections import Counter
 from difflib import SequenceMatcher
 
-from PyQt6.QtCore import QPoint, QTimer, QUrl, Qt
+from PyQt6.QtCore import QPoint, QTimer, QUrl, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QAction, QActionGroup, QColor, QCursor, QPainter, QDesktopServices, QDragEnterEvent, QDropEvent, QKeySequence, QMouseEvent
 )
@@ -38,6 +38,7 @@ from command_palette import Command, CommandSearchEdit, matching_commands
 from recent_commands import forget_local_command, recent_local_presets
 from dialogs import confirm_preset_run
 from i18n import t
+from local_command_categories import category_name
 
 
 class _TerminalContextMenu(QMenu):
@@ -164,6 +165,9 @@ class _FrequentCommandRow(QWidget):
 
 
 class _QuickCommandList(QListWidget):
+    category_role = Qt.ItemDataRole.UserRole + 1
+    keyboard_activated = pyqtSignal(QListWidgetItem)
+
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
         item = self.itemAt(event.position().toPoint())
@@ -187,7 +191,7 @@ class _QuickCommandList(QListWidget):
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             item = self.currentItem()
             if item is not None:
-                self.itemActivated.emit(item)
+                self.keyboard_activated.emit(item)
             event.accept()
             return
         super().keyPressEvent(event)
@@ -532,9 +536,11 @@ class TerminalMenuMixin:
                         self._execute_commands(cmds)
 
                 command = Command(title, run,
-                                  group=group, search_text="\n".join(commands))
+                                  group=group, search_text="\n".join(commands),
+                                  category=category_name(preset.get("category")) if local else "")
             label = f"★  {command.title}" if preset.get('pinned') is True else command.title
             action = QAction(label, menu)
+            action.setProperty("pinned", preset.get("pinned") is True)
             menu.insertAction(footer, action)
             has_commands = True
             action.setData(command)
@@ -588,6 +594,8 @@ class TerminalMenuMixin:
         """)
         entries = []
         labels = {}
+        top_level = []
+        grouped = {}
         widest = font.horizontalAdvance(menu.title())
         for action in preset_actions:
             menu.removeAction(action)
@@ -596,27 +604,63 @@ class TerminalMenuMixin:
             label = " ".join(action.text().splitlines())
             labels[id(entry)] = label
             widest = max(widest, font.horizontalAdvance(label))
+            if entry.category and not action.property("pinned"):
+                grouped.setdefault(entry.category.casefold(), []).append(entry)
+                widest = max(widest, font.horizontalAdvance("     " + label))
+            else:
+                top_level.append(entry)
 
-        def populate(query):
+        owner = getattr(self, '_owner_window', None) or self.window()
+        category_labels = {entry.category.casefold(): entry.category for entry in entries if entry.category}
+        preferred = {name.casefold(): name for name in getattr(owner, "local_command_categories", [])}
+        category_labels.update(preferred)
+        category_order = [key for key in dict.fromkeys((*preferred, *grouped)) if key in grouped]
+        for key in category_order:
+            widest = max(widest, font.horizontalAdvance(f"▸  {category_labels[key]}"))
+        expanded = set()
+
+        def add_command(entry, prefix="", show_category=False):
+            label = labels[id(entry)]
+            if show_category and entry.category:
+                label += f"  ·  {category_labels[entry.category.casefold()]}"
+            item = QListWidgetItem(prefix + label)
+            item.setData(Qt.ItemDataRole.UserRole, entry)
+            if font.horizontalAdvance(prefix + label) + 48 > width_limit:
+                item.setToolTip(label)
+            commands.addItem(item)
+
+        def populate(query, selected_category=None):
             if menu.activeAction() in menu.footer_actions:
                 menu.setActiveAction(menu.search_action)
             commands.clear()
-            matches = matching_commands(query, entries) if query.strip() else entries
-            for entry in matches:
-                label = labels[id(entry)]
-                item = QListWidgetItem(label)
-                item.setData(Qt.ItemDataRole.UserRole, entry)
-                if font.horizontalAdvance(label) + 48 > width_limit:
-                    item.setToolTip(label)
-                commands.addItem(item)
-            if matches:
-                commands.setCurrentRow(0)
+            selected_row = 0
+            if query.strip():
+                for entry in matching_commands(query, entries):
+                    add_command(entry, show_category=True)
             else:
-                empty = QListWidgetItem(t("ctx.filter_empty"))
-                empty.setFlags(Qt.ItemFlag.NoItemFlags)
-                commands.addItem(empty)
+                for entry in top_level:
+                    add_command(entry)
+                for key in category_order:
+                    if key == selected_category:
+                        selected_row = commands.count()
+                    opened = key in expanded
+                    name = category_labels[key]
+                    item = QListWidgetItem(f"{'▾' if opened else '▸'}  {name}")
+                    item.setData(commands.category_role, key)
+                    state = t("ctx.category_expanded" if opened else "ctx.category_collapsed", name=name)
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, state)
+                    item.setToolTip(name)
+                    commands.addItem(item)
+                    if opened:
+                        for entry in grouped[key]:
+                            add_command(entry, prefix="     ")
+            if commands.count():
+                commands.setCurrentRow(selected_row)
+            else:
+                item = QListWidgetItem(t("ctx.filter_empty"))
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+                commands.addItem(item)
 
-        owner = getattr(self, '_owner_window', None) or self.window()
         preferences = getattr(owner, '_quick_command_search', {})
         enabled = preferences.get(scope) is True
         toggle = menu.addAction(t("ctx.show_command_search"))
@@ -633,7 +677,6 @@ class TerminalMenuMixin:
         menu.insertAction(separator, search_action)
         menu.search_action = search_action
         menu.search_box = search
-        search.textChanged.connect(populate)
         populate("")
         footer_width = max(font.horizontalAdvance(action.text()) +
                            (font.horizontalAdvance("✓") + 8 if action.isCheckable() else 0)
@@ -646,7 +689,7 @@ class TerminalMenuMixin:
             bounds = available
         menu.popup_bounds = bounds.adjusted(0, 8, 0, -8)
         # Command labels are single-line items with identical padding.
-        list_height = commands.count() * commands.sizeHintForRow(0)
+        initial_list_height = commands.count() * commands.sizeHintForRow(0)
         controls = {}
         for show_search in (True, False):
             search_action.setVisible(show_search)
@@ -655,12 +698,31 @@ class TerminalMenuMixin:
         if max(controls.values()) + row_height > menu.popup_bounds.height():
             menu.popup_bounds = available.adjusted(0, 8, 0, -8)
         # The separator gains vertical padding once a list precedes it.
-        heights = {state: min(list_height, max(row_height, menu.popup_bounds.height() - height - 12))
-                   for state, height in controls.items()}
+        height_limits = {state: max(row_height, menu.popup_bounds.height() - height - 12)
+                         for state, height in controls.items()}
+
+        def set_list_height(show_search):
+            list_height = initial_list_height
+            if category_order:
+                list_height = commands.count() * commands.sizeHintForRow(0)
+            commands.setFixedHeight(min(list_height, height_limits[show_search]))
+
+        def refresh_list(query, selected_category=None):
+            previous_scroll = commands.verticalScrollBar().value()
+            populate(query, selected_category)
+            if category_order:
+                set_list_height(toggle.isChecked())
+                menu.resize(menu.sizeHint())
+                menu.fit_vertical_position()
+                if selected_category is not None:
+                    commands.verticalScrollBar().setValue(previous_scroll)
+                    commands.scrollToItem(commands.currentItem())
+
+        search.textChanged.connect(refresh_list)
         search_action.setVisible(enabled)
         search.setVisible(enabled)
         commands.setMinimumWidth(width)
-        commands.setFixedHeight(heights[enabled])
+        set_list_height(enabled)
         commands.setCurrentRow(0)
         scroll_action = QWidgetAction(menu)
         scroll_action.setDefaultWidget(commands)
@@ -682,7 +744,7 @@ class TerminalMenuMixin:
                 checkpoint()
             search.clear()
             # Resize first so changing action visibility lays out the new list height.
-            commands.setFixedHeight(heights[checked])
+            set_list_height(checked)
             search_action.setVisible(checked)
             search.setVisible(checked)
             if menu.isVisible():
@@ -697,14 +759,22 @@ class TerminalMenuMixin:
         toggle.toggled.connect(toggle_search)
 
         def activate(item):
+            if not menu.isVisible():
+                return
+            category = item.data(commands.category_role)
+            if category is not None:
+                expanded.symmetric_difference_update((category,))
+                refresh_list("", category)
+                (search if search_action.isVisible() else commands).setFocus()
+                return
             entry = item.data(Qt.ItemDataRole.UserRole)
-            if menu.isVisible() and entry is not None:
+            if entry is not None:
                 menu.close()
                 menu.parentWidget().close()
                 entry.run()
 
         commands.itemClicked.connect(activate)
-        commands.itemActivated.connect(activate)
+        commands.keyboard_activated.connect(activate)
 
 class TerminalTabWidget(TerminalMenuMixin, QTabWidget):
     def __init__(self, parent=None):

@@ -602,6 +602,36 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
         self.assertEqual(self._names(b), ['zsh'])
         self.assertEqual(b.preset_combo.currentIndex(), 0)
 
+    def test_local_categories_save_reload_and_stay_in_the_current_project(self):
+        from PyQt6.QtWidgets import QDialog
+        from dialogs import PresetDialog
+
+        first, second = self.windows
+        presets = [{'name': 'Count seedlings', 'commands': ['echo seedlings']}]
+
+        def edit(dialog):
+            with patch('dialogs.QInputDialog.getText', return_value=('Nursery', True)):
+                dialog._edit_category()
+            dialog.category_combo.setCurrentIndex(dialog.category_combo.findData('Nursery'))
+            dialog.accept()
+            return QDialog.DialogCode.Accepted
+
+        with TemporaryDirectory() as project, TemporaryDirectory() as other_project, \
+                patch.object(first, '_window_cwd', project), patch.object(second, '_window_cwd', project), \
+                patch.object(PresetDialog, 'exec', edit):
+            first.local_presets = presets
+            first._manage_local_presets()
+            self.assertEqual(first.local_command_categories, ['Nursery'])
+            self.assertEqual(second.local_command_categories, ['Nursery'])
+            self.assertEqual(second.local_presets, [{**presets[0], 'category': 'Nursery'}])
+            with patch.object(second, '_window_cwd', other_project):
+                second._load_local_commands()
+                self.assertEqual(second.local_command_categories, [])
+                self.assertEqual(second.local_presets, [])
+            second._load_local_commands()
+            self.assertEqual(second.local_presets, first.local_presets)
+            self.assertEqual(second.local_command_categories, first.local_command_categories)
+
     def test_selection_syncs_both_directions_without_restarting_sessions(self):
         import app_config
         a, b = self.windows
