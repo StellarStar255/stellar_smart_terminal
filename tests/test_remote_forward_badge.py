@@ -82,7 +82,7 @@ def test_forwarding_can_move_between_settings_and_toolbar(monkeypatch, tmp_path)
 @pytest.mark.parametrize('dismiss', ['done', 'escape', 'close', 'shortcut', 'toolbar'])
 def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window, monkeypatch, dismiss):
     from types import SimpleNamespace
-    from PyQt6.QtCore import QRect, QTimer, Qt
+    from PyQt6.QtCore import QEvent, QObject, QRect, QTimer, Qt
     from PyQt6.QtGui import QAction, QKeySequence
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QPushButton, QWidget
@@ -91,6 +91,7 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
     app = QApplication.instance() or QApplication([])
     sibling = QWidget()
     owner = QWidget()
+    owner.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
     owner.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
     close_window = QAction(owner)
     close_window.setShortcut(QKeySequence.StandardKey.Close)
@@ -118,6 +119,17 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
 
     app.focusWindowChanged.connect(record_focus)
     native_dialogs = []
+    opening_events = []
+
+    class OpeningWatcher(QObject):
+        def eventFilter(self, widget, event):
+            if isinstance(widget, QPushButton) and event.type() == QEvent.Type.Show and widget.isWindow():
+                opening_events.append(widget.text())
+            elif widget is owner and event.type() == QEvent.Type.WindowDeactivate:
+                opening_events.append('owner lost activation')
+            return False
+
+    opening_watcher = OpeningWatcher()
     watchdog = QTimer()
     watchdog.setSingleShot(True)
 
@@ -150,7 +162,13 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
         if dismiss == 'done':
             panel._show_settings_menu()
         elif dismiss == 'toolbar':
-            QTest.mouseClick(panel._forward_btn, Qt.MouseButton.LeftButton)
+            app.installEventFilter(opening_watcher)
+            try:
+                QTest.mouseClick(panel._forward_btn, Qt.MouseButton.LeftButton)
+                app.processEvents()
+            finally:
+                app.removeEventFilter(opening_watcher)
+            assert not opening_events
         else:
             panel._show_forwards_dialog(host)
         watchdog.stop()
