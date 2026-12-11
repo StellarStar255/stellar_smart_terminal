@@ -4006,34 +4006,56 @@ class WindowNavigatorPanel(QWidget):
         app = QApplication.instance()
         request = object()
         app._navigator_activation_request = request
-        if window.isMinimized():
-            source = app.activeWindow()
-            viewed = source._viewed_window() if isinstance(source, WindowNavigatorPanel) else source
-            window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
-            if QApplication.platformName() == 'cocoa':
-                # Deliver the restore before activating. Cocoa can briefly
-                # hand focus from the floating navigator to its viewed window.
-                deadline = time.monotonic() + 0.4
-
-                def activate_restored():
-                    if (app._navigator_activation_request is not request
-                            or sip.isdeleted(window) or not window.isVisible() or window.isMinimized()
-                            or app.activeWindow() not in (None, source, viewed, window)
-                            or app.applicationState() != Qt.ApplicationState.ApplicationActive
-                            or app.activeModalWidget() is not None):
-                        return
-                    if app.activeWindow() is window and app.focusWindow() is window.windowHandle():
-                        return
-                    window.raise_()
-                    window.activateWindow()
-                    if time.monotonic() < deadline:
-                        QTimer.singleShot(40, activate_restored)
-
-                QTimer.singleShot(0, activate_restored)
+        if QApplication.platformName() == 'cocoa':
+            native = window._native_ns_window()
+            if window.isMinimized() or (native is not None and native.isMiniaturized()):
+                WindowNavigatorPanel._activate_after_dock_restore(app, window, request)
                 return
+        if window.isMinimized():
+            window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
         if app.focusWindow() is not window.windowHandle() or app.activeWindow() is not window:
             window.raise_()
             window.activateWindow()
+
+    @staticmethod
+    def _activate_after_dock_restore(app, window, request):
+        # Qt can report WindowMinimized before AppKit has finished sending the
+        # window to the Dock. Restoring at that point can be undone by AppKit.
+        wait_for_dock = time.monotonic() + 0.65
+        deadline = wait_for_dock + 1
+        source = app.activeWindow()
+        viewed = source._viewed_window() if isinstance(source, WindowNavigatorPanel) else source
+        restored = False
+
+        def activate_restored():
+            nonlocal restored
+            if (app._navigator_activation_request is not request
+                    or sip.isdeleted(window) or not window.isVisible()
+                    or app.activeWindow() not in (None, source, viewed, window)
+                    or app.applicationState() != Qt.ApplicationState.ApplicationActive
+                    or app.activeModalWidget() is not None):
+                return
+            native = window._native_ns_window()
+            in_dock = native is not None and native.isMiniaturized()
+            if restored and (window.isMinimized() or in_dock):
+                return
+            if window.isMinimized():
+                if in_dock or native is None or time.monotonic() >= wait_for_dock:
+                    # Clear the minimized bit without losing the original zoom.
+                    window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
+            elif in_dock:
+                # A late native minimize can leave Qt's state already cleared.
+                native.deminiaturize_(None)
+            elif native is None or native.isVisible():
+                restored = True
+                if app.activeWindow() is window and app.focusWindow() is window.windowHandle():
+                    return
+                window.raise_()
+                window.activateWindow()
+            if time.monotonic() < deadline:
+                QTimer.singleShot(40, activate_restored)
+
+        QTimer.singleShot(0, activate_restored)
 
     def _viewed_window(self):
         ref = self._window_refs.get(self.window_list.viewed_window_id)

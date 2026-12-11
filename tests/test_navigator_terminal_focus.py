@@ -2,7 +2,7 @@
 import os
 import sys
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -10,7 +10,7 @@ import pytest
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from PyQt6.QtGui import QCursor, QEnterEvent, QKeySequence
 from PyQt6.QtTest import QSignalSpy, QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QWidget
 from main_window import MainWindow
 from window_navigator import WindowNavigatorPanel
 
@@ -90,6 +90,65 @@ def test_arrow_shortcut_activates_window_during_minimize_transition(windows, act
         assert app.activeWindow() is second
         assert second._native_ns_window().isKeyWindow()
         assert not second.isMinimized()
+
+
+@pytest.mark.parametrize("qt_still_minimized", [True, False])
+def test_arrow_shortcut_waits_for_appkit_minimize(qt_still_minimized, monkeypatch):
+    global _APP
+    _APP = QApplication.instance() or QApplication([])
+    target = QWidget()
+    request = object()
+    app = Mock(_navigator_activation_request=request)
+    app.applicationState.return_value = Qt.ApplicationState.ApplicationActive
+    app.activeModalWidget.return_value = None
+    timers = []
+    monkeypatch.setattr(QTimer, 'singleShot', lambda _delay, callback: timers.append(callback))
+    native = Mock()
+    native.isVisible.return_value = True
+    native.isMiniaturized.return_value = False
+    state = Mock(return_value=True)
+    maximized = Qt.WindowState.WindowMaximized
+    set_state = Mock()
+    activate = Mock()
+    monkeypatch.setattr(target, 'isVisible', lambda: True)
+    monkeypatch.setattr(target, 'isMinimized', state)
+    monkeypatch.setattr(target, 'windowState', lambda: maximized | Qt.WindowState.WindowMinimized)
+    monkeypatch.setattr(target, 'setWindowState', set_state)
+    monkeypatch.setattr(target, 'raise_', Mock())
+    monkeypatch.setattr(target, 'activateWindow', activate)
+    monkeypatch.setattr(target, '_native_ns_window', lambda: native, raising=False)
+
+    WindowNavigatorPanel._activate_after_dock_restore(app, target, request)
+    timers.pop(0)()
+    set_state.assert_not_called()
+    activate.assert_not_called()
+
+    state.return_value = qt_still_minimized
+    native.isVisible.return_value = False
+    native.isMiniaturized.return_value = True
+    timers.pop(0)()
+    activate.assert_not_called()
+    if qt_still_minimized:
+        set_state.assert_called_once_with(maximized)
+        native.deminiaturize_.assert_not_called()
+    else:
+        set_state.assert_not_called()
+        native.deminiaturize_.assert_called_once_with(None)
+
+    state.return_value = False
+    native.isMiniaturized.return_value = False
+    timers.pop(0)()
+    activate.assert_not_called()
+    native.isVisible.return_value = True
+    timers.pop(0)()
+    activate.assert_called_once_with()
+
+    # A later user minimize must not be undone by the earlier activation.
+    state.return_value = True
+    native.isMiniaturized.return_value = True
+    timers.pop(0)()
+    assert not timers
+    activate.assert_called_once_with()
 
 
 @pytest.mark.parametrize("sort_mode", ["manual", "name"])

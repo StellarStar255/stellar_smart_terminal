@@ -1349,6 +1349,8 @@ class TestWorkspacePreferences(unittest.TestCase):
             NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         first.raise_()
         first.activateWindow()
+        if self.app.platformName() == 'cocoa':
+            self.assertTrue(QTest.qWaitForWindowActive(first))
         self.app.processEvents()
         floating = WindowNavigatorPanel()
         self.navs.append(floating)
