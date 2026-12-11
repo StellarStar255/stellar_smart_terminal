@@ -12,7 +12,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
 from PyQt6.QtGui import QCursor, QHelpEvent, QMouseEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMenu, QToolButton
+from PyQt6.QtWidgets import QApplication, QMenu, QStyle, QToolButton
 from main_window import MainWindow
 from terminal_mouse import _FrequentCommandMenu
 from recent_commands import forget_local_command, recent_local_presets, remember_local_command
@@ -100,6 +100,9 @@ class RecentLocalCommandTests(unittest.TestCase):
                 QTest.keyClick(parent, Qt.Key.Key_Right)
                 menu = action.menu()
                 self.assertTrue(QTest.qWaitForWindowExposed(menu))
+                for popup in (parent, menu):
+                    self.assertEqual(popup.style().styleHint(QStyle.StyleHint.SH_Menu_FlashTriggeredItem,
+                                                            None, popup), 0)
                 pointer = QCursor.pos()
 
                 def move(point):

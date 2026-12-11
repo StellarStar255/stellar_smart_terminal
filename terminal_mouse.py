@@ -41,11 +41,13 @@ from recent_commands import forget_local_command, recent_local_presets
 from dialogs import confirm_preset_run
 from i18n import t
 from local_command_categories import category_name
+from widgets import suppress_popup_flash
 
 
 class _TerminalPopupMenu(QMenu):
     def __init__(self, *args):
         super().__init__(*args)
+        suppress_popup_flash(self)
         # The corner pixels must let the window beneath the popup show through.
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setStyleSheet("""

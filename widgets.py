@@ -476,8 +476,8 @@ class _NoPopupFlashStyle(QProxyStyle):
 _no_popup_flash_style = None
 
 
-def suppress_popup_flash(combo):
-    """让 combo 关闭下拉列表时不做“选中项闪烁”，点击外部/选中项后列表立即隐藏。
+def suppress_popup_flash(widget):
+    """关闭菜单或下拉列表的选中项闪烁。
 
     实现是给控件挂一个共享的 _NoPopupFlashStyle（不带 base 的 QProxyStyle 会自己
     创建一份平台默认样式，与应用当前样式一致）。设置了样式表时 Qt 会自动用
@@ -498,7 +498,7 @@ def suppress_popup_flash(combo):
         if app is not None:
             # 生命周期跟随 QApplication，避免被 Python GC 提前回收
             style.setParent(app)
-    combo.setStyle(style)
+    widget.setStyle(style)
 
 
 class QuietPopupComboBox(QComboBox):
