@@ -19,7 +19,7 @@ from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, Q
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
-    QStyleOptionViewItem, QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget, QWIDGETSIZE_MAX,
+    QStyleOptionViewItem, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget, QWIDGETSIZE_MAX,
 )
 
 import app_config
@@ -350,22 +350,66 @@ class NavListWidget(QListWidget):
         p.end()
 
 
+class _NavigatorNameTip(QLabel):
+    def __init__(self, parent):
+        super().__init__(parent, flags=Qt.WindowType.ToolTip
+                         | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setContentsMargins(12, 8, 12, 8)
+        self._theme = _FALLBACK_THEME
+
+    def apply_theme(self, theme):
+        self._theme = theme
+        self.setStyleSheet(f"QLabel {{ background: transparent; color: {theme['text']}; }}")
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(QColor(self._theme['bg_light']))
+        painter.setPen(QColor(self._theme['border']))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9)
+        painter.end()
+        super().paintEvent(event)
+
+
 class NoHighlightDelegate(QStyledItemDelegate):
     """自定义 delegate，禁用默认的选中高亮，使用 item 的背景色"""
 
     def __init__(self, parent):
         super().__init__(parent)
         self._tooltip_key = None
+        self._name_tip = None
 
     def clear_clipped_tooltip(self):
-        if self._tooltip_key is not None:
-            if QToolTip.text() == self._tooltip_key[1]:
-                QToolTip.hideText()
-            self._tooltip_key = None
+        if self._name_tip is not None:
+            self._name_tip.hide()
+        self._tooltip_key = None
+
+    def _show_name_tip(self, view, text, list_rect, row):
+        if self._name_tip is None:
+            self._name_tip = _NavigatorNameTip(view)
+        tip = self._name_tip
+        tip.apply_theme(view.ghost_theme or _FALLBACK_THEME)
+        tip.setText(text)
+        screen = QApplication.screenAt(row.center()) or view.screen()
+        bounds = screen.availableGeometry()
+        tip.setWordWrap(False)
+        width = min(tip.sizeHint().width(), bounds.width(), 440)
+        tip.setWordWrap(True)
+        tip.resize(width, tip.heightForWidth(width))
+        position = self._tooltip_position(list_rect, row, tip.size(), bounds)
+        if position is None:
+            tip.hide()
+            return
+        tip.move(position)
+        tip.show()
 
     @staticmethod
     def _tooltip_position(list_rect, row_rect, size, screen):
-        gap = 6
+        gap = 9
         max_x = screen.right() + 1 - size.width()
         max_y = screen.bottom() + 1 - size.height()
         y = max(screen.top(), min(row_rect.center().y() - size.height() // 2, max_y))
@@ -414,20 +458,7 @@ class NoHighlightDelegate(QStyledItemDelegate):
                     if self._tooltip_key != key:
                         self._tooltip_key = key
                         row = row_rect.translated(origin)
-                        QToolTip.showText(row.center(), item.toolTip(), viewport, opt.rect)
-                        # Qt offsets and clamps showText's anchor. Place the rendered
-                        # label using its actual themed size before the next paint.
-                        for tip in QApplication.topLevelWidgets():
-                            if (tip.windowType() == Qt.WindowType.ToolTip and isinstance(tip, QLabel)
-                                    and tip.isVisible() and tip.text() == item.toolTip()):
-                                screen = QApplication.screenAt(row.center()) or viewport.screen()
-                                position = self._tooltip_position(
-                                    list_rect, row, tip.size(), screen.availableGeometry())
-                                if position is None:
-                                    tip.hide()
-                                else:
-                                    tip.move(position)
-                                break
+                        self._show_name_tip(view, item.toolTip(), list_rect, row)
                     return
         self.clear_clipped_tooltip()
 
@@ -3202,6 +3233,8 @@ class WindowNavigatorPanel(QWidget):
             return
         self._theme = theme
         self._apply_style()
+        self.window_list.itemDelegate().clear_clipped_tooltip()
+        self._queue_hover_refresh()
         # 列表项的文字色/淡化底色是按主题算出来的画刷，不吃 QSS：
         # 切主题后必须重算，否则浅色列表里留着深色主题算出的深底
         try:
@@ -3450,7 +3483,8 @@ class WindowNavigatorPanel(QWidget):
                     hints.append(escape(folder))
                 shortcut = getattr(self, "_number_shortcuts", {}).get(idx)
                 if shortcut and shortcut.isEnabled():
-                    hints.append(escape(shortcut.key().toString(QKeySequence.SequenceFormat.NativeText)))
+                    keys = escape(shortcut.key().toString(QKeySequence.SequenceFormat.NativeText))
+                    hints.append(f'<small>{keys}</small>')
                 if hints:
                     item.setToolTip("<qt>" + "<br>".join(hints) + "</qt>")
                 wid = id(window)
@@ -3578,6 +3612,8 @@ class WindowNavigatorPanel(QWidget):
                 and viewport.visibleRegion().contains(local)):
             self.window_list.itemDelegate().show_clipped_tooltip(
                 self.window_list, self.window_list.itemAt(local))
+        else:
+            self.window_list.itemDelegate().clear_clipped_tooltip()
 
     def eventFilter(self, obj, event):
         """事件过滤器，处理鼠标离开列表
@@ -3617,6 +3653,8 @@ class WindowNavigatorPanel(QWidget):
                     self.window_list.itemDelegate().show_clipped_tooltip(
                         self.window_list, self.window_list.itemAt(event.pos()))
                     return True
+                elif event.type() == QEvent.Type.MouseButtonPress:
+                    self.window_list.itemDelegate().clear_clipped_tooltip()
                 elif event.type() == QEvent.Type.Paint:
                     # The parent splitter can clip a fixed-size viewport without resizing it.
                     visible = obj.visibleRegion().boundingRect()

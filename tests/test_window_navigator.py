@@ -320,7 +320,6 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             from PyQt6.QtCore import QEvent, Qt
             from PyQt6.QtCore import QPoint, QPointF
             from PyQt6.QtGui import QHelpEvent, QMouseEvent
-            from PyQt6.QtWidgets import QToolTip
             # A wide child view can still be clipped by its floating parent.
             nav._edge_tab.auto_hide = False
             nav.move(20, 20)
@@ -342,7 +341,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertTrue(item.toolTip())
                 view.itemDelegate().clear_clipped_tooltip()
                 event = QHelpEvent(QEvent.Type.ToolTip, pt, view.viewport().mapToGlobal(pt))
-                with patch.object(QToolTip, 'showText') as show:
+                with patch.object(view.itemDelegate(), '_show_name_tip') as show:
                     self.app.sendEvent(view.viewport(), event)
                     self.assertEqual(show.called, clipped, (width, scroll, view.horizontalScrollBar().value(),
                                                             view.viewport().visibleRegion().boundingRect(), item.text()))
@@ -379,13 +378,19 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                                    QPointF(view.viewport().mapToGlobal(pos)), Qt.MouseButton.NoButton,
                                    Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
                 self.app.sendEvent(view.viewport(), move)
-            self.assertEqual(QToolTip.text(), '<qt>' + os.path.basename(windows[0]._window_cwd) + '</qt>')
+            tip = view.itemDelegate()._name_tip
+            self.assertTrue(tip.isVisible())
+            self.assertEqual(tip.text(), '<qt>' + os.path.basename(windows[0]._window_cwd) + '</qt>')
+            self.assertTrue(tip.windowFlags() & Qt.WindowType.WindowTransparentForInput)
+            image = tip.grab().toImage()
+            self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+            self.assertGreater(image.pixelColor(image.width() // 2, image.height() // 2).alpha(), 0)
             from PyQt6.QtCore import QRect
-            tip = next(w for w in self.app.topLevelWidgets()
-                       if w.isVisible() and w.windowType() == Qt.WindowType.ToolTip)
             visible = view.viewport().visibleRegion().boundingRect()
             list_bounds = QRect(view.viewport().mapToGlobal(visible.topLeft()), visible.size())
             self.assertFalse(tip.frameGeometry().intersects(list_bounds))
+            view.hide()
+            self.assertFalse(tip.isVisible())
             nav.deleteLater()
         finally:
             from PyQt6.QtCore import QEvent
