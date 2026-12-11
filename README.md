@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.167 release notes](docs/releases/v1.35.167.md) — Cascade quick-command categories, pin Port Forwarding to the Remote toolbar, and use ⌘⇧ with the arrow keys to switch windows and tabs on macOS.
+[v1.35.168 release notes](docs/releases/v1.35.168.md) — Cascade quick-command categories, pin Port Forwarding to the Remote toolbar, and use ⌘⇧ with the arrow keys to switch windows and tabs on macOS.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
