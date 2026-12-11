@@ -82,11 +82,11 @@ def test_forwarding_can_move_between_settings_and_toolbar(monkeypatch, tmp_path)
 @pytest.mark.parametrize('dismiss', ['done', 'escape', 'close', 'shortcut', 'toolbar'])
 def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window, monkeypatch, dismiss):
     from types import SimpleNamespace
-    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtCore import QRect, QTimer, Qt
     from PyQt6.QtGui import QAction, QKeySequence
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QPushButton, QWidget
-    from remote_explorer_widget import _FORWARD_DIALOGS, RemoteExplorerPanel, t
+    from remote_explorer_widget import _FORWARD_DIALOGS, _ForwardDialogOverlay, RemoteExplorerPanel, t
 
     app = QApplication.instance() or QApplication([])
     sibling = QWidget()
@@ -144,6 +144,8 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
             panel._sync_forward_toolbar()
             panel._show_tree_view()
             assert panel._forward_btn.isVisible()
+        corner = QRect(owner.width() - 12, 3, 8, 8)
+        before_opening = owner.grab(corner).toImage()
         watchdog.start(150)
         if dismiss == 'done':
             panel._show_settings_menu()
@@ -154,6 +156,8 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
         watchdog.stop()
         assert not native_dialogs
         dialog = _FORWARD_DIALOGS[host.alias]
+        assert owner.grab(corner).toImage() == before_opening
+        assert isinstance(owner.childAt(corner.center()), _ForwardDialogOverlay)
         peer_panel._show_forwards_dialog(host)
         assert _FORWARD_DIALOGS[host.alias] is dialog
         peer_panel._ensure_master_interactive.assert_not_called()

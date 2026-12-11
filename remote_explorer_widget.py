@@ -863,7 +863,7 @@ class _ForwardDialogOverlay(QWidget):
         self._previous_focus = owner.focusWidget()
         self.setObjectName('forwardDialogOverlay')
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.setStyleSheet('QWidget#forwardDialogOverlay { background: rgba(0, 0, 0, 120); }')
+        self.setStyleSheet('QWidget#forwardDialogOverlay { background: transparent; }')
         layout = QVBoxLayout(self)
         self._scroll = QScrollArea(self)
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
