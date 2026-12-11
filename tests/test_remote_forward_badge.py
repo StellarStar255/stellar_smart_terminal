@@ -102,7 +102,7 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
     host = HostConfig(alias='demo-relay', hostname='relay.example.invalid', user='demo', port=22)
     monkeypatch.setattr(ssh_control, 'is_supported', lambda: True)
     monkeypatch.setattr(panel, '_ensure_master_interactive', lambda _host: True)
-    monkeypatch.setattr(panel, '_run_blocking', lambda _fn, _label: [])
+    monkeypatch.setattr(panel, '_run_blocking', lambda _fn, _label, **_kwargs: [])
     monkeypatch.setattr(panel, '_save_forwards', mock.Mock())
     monkeypatch.setattr(peer_panel, '_ensure_master_interactive', mock.Mock())
 
@@ -216,12 +216,13 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
 
 @pytest.mark.parametrize('step_name, show_progress', [
     ('check', False), ('connect', True), ('check', True), ('riders', True), ('refresh', True),
+    ('statuses', False), ('statuses', True), ('statuses-error', True),
 ])
 def test_toolbar_prepares_forwarding_without_flashing_a_progress_window(
         monkeypatch, step_name, show_progress):
     import threading
     from types import SimpleNamespace
-    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtCore import QEvent, QObject, QTimer, Qt
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QMainWindow, QProgressDialog
     import remote_explorer_widget as remote
@@ -237,6 +238,15 @@ def test_toolbar_prepares_forwarding_without_flashing_a_progress_window(
     ready = threading.Event()
     status_messages = []
     owner.statusBar().messageChanged.connect(status_messages.append)
+    first_frames = []
+
+    class EditorWatcher(QObject):
+        def eventFilter(self, widget, event):
+            if isinstance(widget, remote._ForwardsDialog) and event.type() == QEvent.Type.Show:
+                first_frames.append([widget._list.item(i).text() for i in range(widget._list.count())])
+            return False
+
+    watcher = EditorWatcher()
     progress_dialog = mock.Mock(wraps=QProgressDialog)
     monkeypatch.setattr(remote, 'QProgressDialog', progress_dialog)
 
@@ -244,6 +254,13 @@ def test_toolbar_prepares_forwarding_without_flashing_a_progress_window(
         assert ready.wait(5)
         if step_name == 'riders':
             return []
+
+    def read_statuses(_host, specs):
+        assert specs == [_RULE]
+        assert ready.wait(5)
+        if step_name == 'statuses-error':
+            raise RuntimeError('Simulated status failure')
+        return ['running']
 
     def click_again():
         panel._show_forwards_dialog(host)
@@ -254,9 +271,16 @@ def test_toolbar_prepares_forwarding_without_flashing_a_progress_window(
     monkeypatch.setattr(ssh_control, 'master_is_pre_qos', lambda _host: step_name in ('riders', 'refresh'))
     monkeypatch.setattr(ssh_control, 'master_riders', lambda _host: [])
     monkeypatch.setattr(ssh_control, 'forward_statuses', lambda _host, _specs: [])
-    step = {'connect': 'ensure_master', 'check': 'master_is_pre_qos',
-            'riders': 'master_riders', 'refresh': 'refresh_master'}
-    monkeypatch.setattr(ssh_control, step[step_name], prepare_master)
+    if step_name.startswith('statuses'):
+        prepare_master = mock.Mock(side_effect=read_statuses)
+        monkeypatch.setattr(ssh_control, 'forward_statuses', prepare_master)
+        monkeypatch.setattr(panel, '_load_forwards', lambda _alias: [dict(_RULE)])
+    else:
+        step = {'connect': 'ensure_master', 'check': 'master_is_pre_qos',
+                'riders': 'master_riders', 'refresh': 'refresh_master'}
+        monkeypatch.setattr(ssh_control, step[step_name], prepare_master)
+    warning = mock.Mock()
+    monkeypatch.setattr(remote.QMessageBox, 'warning', warning)
     monkeypatch.setattr(panel, 'get_cached_password', lambda _host: '')
     monkeypatch.setattr(panel, '_is_mfa_host', lambda _alias: False)
     monkeypatch.setattr(panel, '_save_forwards', mock.Mock())
@@ -266,11 +290,13 @@ def test_toolbar_prepares_forwarding_without_flashing_a_progress_window(
     owner.resize(780, 530)
     owner.show()
     app.processEvents()
+    app.installEventFilter(watcher)
     try:
         QTimer.singleShot(50, click_again)
         QTimer.singleShot(700 if show_progress else 150, ready.set)
         QTest.mouseClick(panel._forward_btn, Qt.MouseButton.LeftButton)
         progress_dialog.assert_not_called()
+        warning.assert_not_called()
         if show_progress:
             assert len(status_messages) == 2
             assert status_messages[0] and status_messages[1] == ''
@@ -281,8 +307,13 @@ def test_toolbar_prepares_forwarding_without_flashing_a_progress_window(
         dialog = remote._FORWARD_DIALOGS[host.alias]
         assert dialog.isVisible()
         assert dialog.window() is owner
+        assert len(first_frames) == 1
+        if step_name.startswith('statuses'):
+            state = 'unknown' if step_name == 'statuses-error' else 'running'
+            assert first_frames[0][0].endswith(remote.t(f'remote.fwd_state_{state}'))
         dialog.reject()
     finally:
+        app.removeEventFilter(watcher)
         panel._session = None
         owner.close()
         owner.deleteLater()
@@ -385,7 +416,7 @@ class RemoteForwardBadgeTest(unittest.TestCase):
         panel = self._panel()
         host = self.hosts[0]
         panel._load_forwards = lambda _alias: []
-        panel._run_blocking = lambda fn, _label: fn()
+        panel._run_blocking = lambda fn, _label, **_kwargs: fn()
         panel._save_forwards = mock.Mock()
         backend = self.rew.independent_forward
         live = [(dict(_RULE), 'running')]
@@ -496,7 +527,7 @@ class RemoteForwardBadgeTest(unittest.TestCase):
              mock.patch.object(ssh_control, 'forward_statuses', return_value=['stopped']), \
              mock.patch.object(ssh_control, 'forward_apply') as apply, \
              mock.patch.object(a, '_ensure_master_interactive', return_value=True), \
-             mock.patch.object(a, '_run_blocking', side_effect=lambda fn, _label: fn()), \
+             mock.patch.object(a, '_run_blocking', side_effect=lambda fn, _label, **_kwargs: fn()), \
              mock.patch.object(a, '_save_forwards'):
             a._show_forwards_dialog(host)
             dialog = self.rew._FORWARD_DIALOGS[host.alias]
