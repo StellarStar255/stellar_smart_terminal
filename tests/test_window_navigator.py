@@ -200,7 +200,17 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.assertLess(panel.fold_button.geometry().right(), panel.window_menu_button.x())
                     self.assertLess(panel.window_menu_button.geometry().right(), panel.group_move_grip.x())
 
+        panel.maximize_all_btn.show()
+        panel.setFixedWidth(200)
+        panel.apply_gui_font_scale(2)
+        self.app.processEvents()
+        maximize = panel.maximize_all_btn
+        self.assertEqual(maximize.visibleRegion().boundingRect(), maximize.rect())
+        self.assertLess(panel.window_menu_button.geometry().right(), maximize.x())
+        self.assertLess(maximize.geometry().right(), panel.group_move_grip.x())
+
     def test_navigator_options_fit_across_sidebar_sizes(self):
+        from PyQt6.QtCore import QPoint
         from PyQt6.QtWidgets import QCheckBox
         from i18n import get_language, set_language, SUPPORTED_LANGUAGES, t
         from window_navigator import WindowNavigatorPanel
@@ -215,7 +225,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         panel.show()
         height = panel.full_height_checkbox
         self.assertCountEqual(panel.findChildren(QCheckBox), [panel.embed_checkbox, height])
-        controls = (panel.embed_checkbox, height, panel.maximize_all_btn, panel.settings_btn)
+        controls = (panel.embed_checkbox, height, panel.settings_btn)
         for language in SUPPORTED_LANGUAGES:
             set_language(language)
             panel.apply_language()
@@ -231,8 +241,12 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                             self.assertLessEqual(abs(box.geometry().center().y()
                                                      - controls[0].geometry().center().y()), 1)
                         self.assertLess(panel.embed_checkbox.geometry().right(), height.x())
-                        self.assertLess(height.geometry().right(), panel.maximize_all_btn.x())
-                        self.assertLess(panel.maximize_all_btn.geometry().right(), panel.settings_btn.x())
+                        self.assertLess(height.geometry().right(), panel.settings_btn.x())
+                        maximize = panel.maximize_all_btn
+                        self.assertEqual(maximize.visibleRegion().boundingRect(), maximize.rect())
+                        self.assertLess(panel.fold_button.geometry().right(), maximize.x())
+                        self.assertLess(maximize.geometry().right(), panel.group_move_grip.x())
+                        self.assertLess(maximize.geometry().bottom(), panel.search_input.mapTo(panel, QPoint()).y())
                         self.assertEqual(panel.maximize_all_btn.accessibleName(), t("window.maximize_all"))
                         listing = panel.window_list
                         hint = listing.drag_hint_label

@@ -2239,6 +2239,15 @@ class WindowNavigatorPanel(QWidget):
             title_row.addWidget(self.title_label, 1 if movable else 0)
             if not movable:
                 title_row.addStretch()
+        self.maximize_all_btn = QPushButton()
+        self.maximize_all_btn.setFixedSize(28, 24)
+        self.maximize_all_btn.setIconSize(QSize(16, 16))
+        self.maximize_all_btn.setAccessibleName(t("window.maximize_all"))
+        self.maximize_all_btn.setToolTip(t("window.maximize_all"))
+        self.maximize_all_btn.clicked.connect(self._maximize_all_windows)
+        self.maximize_all_btn.hide()
+        title_row.addWidget(self.maximize_all_btn)
+
         self.group_move_grip = GroupMoveGrip(self._group_move_windows)
         self.group_move_grip.setToolTip(t("window.group_move_tooltip"))
         self.group_move_grip.moved.connect(self._force_refresh)
@@ -2329,15 +2338,6 @@ class WindowNavigatorPanel(QWidget):
         # 主窗口 findChildren 的缩放遍历里，需由主窗口显式下发，否则同一 GUI Font 下
         # 列表字号不跟着控制栏一起变大，看着偏小。见 apply_gui_font_scale()。
         self._gui_font_scale = 1.0
-
-        self.maximize_all_btn = QPushButton()
-        self.maximize_all_btn.setFixedSize(28, 24)
-        self.maximize_all_btn.setIconSize(QSize(16, 16))
-        self.maximize_all_btn.setAccessibleName(t("window.maximize_all"))
-        self.maximize_all_btn.setToolTip(t("window.maximize_all"))
-        self.maximize_all_btn.clicked.connect(self._maximize_all_windows)
-        self.maximize_all_btn.hide()
-        self._options_row.addWidget(self.maximize_all_btn)
 
         # 设置按钮（小齿轮）：与导航选项同在一行，靠最右。
         # 用矢量绘制的齿轮图标（_make_git_tool_icon），避免 macOS 上 ⚙ 字形被渲染成
@@ -2556,6 +2556,8 @@ class WindowNavigatorPanel(QWidget):
         margins = self.layout().contentsMargins()
         available = (self.width() - margins.left() - margins.right() - self.group_move_grip.width()
                      - self._header_row.spacing() * (3 if self.fold_button.isChecked() else 2))
+        if not self.maximize_all_btn.isHidden():
+            available -= self.maximize_all_btn.width() + self._header_row.spacing()
         mode = next((i for i, width in enumerate(self._header_widths) if width <= available),
                     len(self._header_widths))
         if mode == self._header_mode:
@@ -2620,8 +2622,6 @@ class WindowNavigatorPanel(QWidget):
         margins = self.layout().contentsMargins()
         available = (self.width() - margins.left() - margins.right() - self._options_row.contentsMargins().right()
                      - self.settings_btn.width() - 3 * self._options_row.spacing())
-        if not self.maximize_all_btn.isHidden():
-            available -= self.maximize_all_btn.width() + self._options_row.spacing()
         left, right, _ = next((labels for labels in self._option_labels if labels[2] <= available),
                               self._option_labels[-1])
         if self.embed_checkbox.text() != left:
@@ -2904,7 +2904,7 @@ class WindowNavigatorPanel(QWidget):
             return
         for nav in {self, *main_window.MainWindow._iter_navigators()}:
             nav.maximize_all_btn.setVisible(enabled)
-            nav._fit_option_labels()
+            nav._fit_header_actions()
 
     def _show_settings_menu(self):
         """弹出设置菜单：排序、刷新和窗口操作。"""
@@ -4103,7 +4103,7 @@ class WindowNavigatorPanel(QWidget):
             config = app_config.read_config()
             if config:
                 self.maximize_all_btn.setVisible(config.get('navigator_show_maximize_button') is True)
-                self._fit_option_labels()
+                self._fit_header_actions()
                 if self._edge_tab:
                     self._edge_tab.auto_hide = config.get('navigator_edge_auto_hide', True) is True
                 aliases = config.get('navigator_folder_aliases', {})

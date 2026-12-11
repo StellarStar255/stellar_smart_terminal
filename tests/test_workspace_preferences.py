@@ -1363,6 +1363,8 @@ class TestWorkspacePreferences(unittest.TestCase):
                 self.assertTrue(app_config.read_config()['navigator_show_maximize_button'])
                 self.assertTrue(all(not panel.maximize_all_btn.isHidden() for panel in panels))
                 self.app.processEvents()
+                self.assertLess(floating.maximize_all_btn.geometry().right(), floating.group_move_grip.x())
+                self.assertLess(floating.maximize_all_btn.geometry().bottom(), floating.search_input.y())
                 QTest.mouseClick(floating.maximize_all_btn, Qt.MouseButton.LeftButton)
                 for _ in range(160):
                     if first.isMaximized() and second.isMaximized():
