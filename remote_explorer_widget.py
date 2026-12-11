@@ -3668,10 +3668,22 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return fut.result()
         dlg = None
         status = None
+        status_timer = None
+        status_shown = False
         if inline:
             status = self.window().findChild(QStatusBar)
             if status is not None:
-                status.showMessage(label)
+                def show_status():
+                    nonlocal status_shown
+                    if not fut.done() and not sip.isdeleted(status):
+                        status_shown = True
+                        status.showMessage(label)
+
+                # Brief connection checks should leave the status bar alone.
+                status_timer = QTimer()
+                status_timer.setSingleShot(True)
+                status_timer.timeout.connect(show_status)
+                status_timer.start(500)
         else:
             dlg = QProgressDialog(label, "", 0, 0, self)
             dlg.setCancelButton(None)
@@ -3687,8 +3699,10 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if dlg is not None and not sip.isdeleted(dlg):
                 dlg.close()
                 dlg.deleteLater()
-            if status is not None and not sip.isdeleted(status) and status.currentMessage() == label:
-                status.clearMessage()
+            if status_timer is not None:
+                status_timer.stop()
+                if status_shown and not sip.isdeleted(status) and status.currentMessage() == label:
+                    status.clearMessage()
         return fut.result()
 
     def _ensure_master_interactive(self, host: HostConfig) -> bool:
