@@ -886,28 +886,29 @@ class TerminalMenuMixin:
         width = min(width_limit, max(240, widest + 48, footer_width + 32))
         # Measure the fixed controls before inserting the scrollable list.
         # QMenu caches QWidgetAction rectangles while a popup is open.
-        bounds = self.window().frameGeometry().intersected(available)
-        if bounds.isEmpty():
-            bounds = available
-        menu.popup_bounds = bounds.adjusted(0, 8, 0, -8)
-        # Command labels are single-line items with identical padding.
-        initial_list_height = commands.count() * commands.sizeHintForRow(0)
+        menu.popup_bounds = available.adjusted(0, 8, 0, -8)
         controls = {}
         for show_search in (True, False):
             search_action.setVisible(show_search)
             controls[show_search] = menu.sizeHint().height()
-        # A mostly off-screen window may expose less than one row plus the footer.
-        if max(controls.values()) + row_height > menu.popup_bounds.height():
-            menu.popup_bounds = available.adjusted(0, 8, 0, -8)
         # The separator gains vertical padding once a list precedes it.
         height_limits = {state: max(row_height, menu.popup_bounds.height() - height - 12)
                          for state, height in controls.items()}
 
+        def measure_list_height(limit):
+            height = 2 * commands.frameWidth()
+            # The category chevron and font fallback can change a row's height.
+            for row in range(commands.count()):
+                height += commands.sizeHintForRow(row)
+                if height >= limit:
+                    return limit
+            return height
+
+        initial_list_height = measure_list_height(max(height_limits.values()))
+
         def set_list_height(show_search):
-            list_height = initial_list_height
-            if category_order:
-                list_height = commands.count() * commands.sizeHintForRow(0)
-            height = min(list_height, height_limits[show_search])
+            limit = height_limits[show_search]
+            height = measure_list_height(limit) if category_order else min(initial_list_height, limit)
             if commands.minimumHeight() != height:
                 commands.setFixedHeight(height)
                 if menu.command_list_action is not None:
