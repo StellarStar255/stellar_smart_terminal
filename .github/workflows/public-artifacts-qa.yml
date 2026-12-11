@@ -1,0 +1,26 @@
+name: Verify public release assets
+on:
+  push:
+    branches: [qa/v1.35.168-public-artifacts]
+permissions:
+  contents: read
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and verify published assets
+        run: |
+          set -eu
+          gh release view --json tagName,isDraft,isPrerelease,assets > release.json
+          jq -e '.tagName == "v1.35.168" and (.isDraft|not) and (.isPrerelease|not) and (.assets|length) == 5' release.json
+          (
+            jq -r '.assets[] | [.name, .url, .size, .digest] | @tsv' release.json
+          ) | while IFS=$'\t' read -r name url size digest; do
+            curl --fail --silent --show-error --location --retry 2 --max-time 90 --output "$name" "$url"
+            test "$(stat -c %s "$name")" -eq "$size"
+            printf '%s  %s\n' "${digest#sha256:}" "$name" | sha256sum -c -
+          done
