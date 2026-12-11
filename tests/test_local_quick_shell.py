@@ -254,9 +254,20 @@ class TestLocalQuickShell(unittest.TestCase):
             self.w.manage_local_presets_requested, 'ctx.manage_local_presets')
         self.menu.popup(QPoint(30, 30))
         action = self.menu.actions()[0]
+        if self.app.platformName() == 'xcb':
+            # X11 needs the root to be mapped before handing the popup grab
+            # over to a keyboard-opened submenu.
+            self.assertTrue(QTest.qWaitForWindowExposed(self.menu))
+            self._move_to_menu_point(self.menu, self.menu.actionGeometry(action).center())
         self.menu.setActiveAction(action)
         QTest.keyClick(self.menu, Qt.Key.Key_Right)
         self.app.processEvents()
+        if self.app.platformName() == 'xcb':
+            for _ in range(60):
+                if self.app.activePopupWidget() is action.menu():
+                    break
+                QTest.qWait(10)
+            self.assertIs(self.app.activePopupWidget(), action.menu())
         self.assertIs(self.app.focusWidget(), action.menu().search_box)
         return action.menu()
 
@@ -291,7 +302,8 @@ class TestLocalQuickShell(unittest.TestCase):
         self.assertEqual(labels()[2:], ['Orchard', 'Greenhouse'])
         self.w._execute_commands.assert_not_called()
         QTest.keyClick(child.command_list, Qt.Key.Key_Left)
-        self.app.processEvents()
+        if self.app.platformName() == 'xcb':
+            self.app.processEvents()
         self.assertIs(self.app.activePopupWidget(), menu)
         self.assertIs(self.app.focusWidget(), menu.search_box)
         QTest.keyClicks(menu.search_box, 'Greenhouse')
@@ -430,11 +442,17 @@ class TestLocalQuickShell(unittest.TestCase):
                 parent_point = listing.visualItemRect(listing.item(0)).center()
                 child_point = pointer.pos.return_value
                 pointer.pos.return_value = listing.viewport().mapToGlobal(parent_point)
-                QTest.qWait(35)
+                for _ in range(20):
+                    if listing.currentRow() == 0:
+                        break
+                    QTest.qWait(5)
                 self.assertEqual(listing.currentRow(), 0)
                 self.assertIs(self.app.activePopupWidget(), child)
                 pointer.pos.return_value = child_point
-                QTest.qWait(35)
+                for _ in range(20):
+                    if listing.currentRow() == 1:
+                        break
+                    QTest.qWait(5)
                 self.assertEqual(listing.currentRow(), 1)
                 child = hover_row(2)
                 self.assertEqual(child.command_list.item(0).text(), 'Inspect seeds')

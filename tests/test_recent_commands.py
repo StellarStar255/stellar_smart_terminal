@@ -96,10 +96,20 @@ class RecentLocalCommandTests(unittest.TestCase):
             def exercise(parent, pos):
                 parent.popup(pos)
                 action = next(a for a in parent.actions() if a.text() == t('ctx.recent_commands'))
+                if app.platformName() == 'xcb':
+                    self.assertTrue(QTest.qWaitForWindowExposed(parent))
+                    QCursor.setPos(parent.mapToGlobal(parent.actionGeometry(action).center()))
+                    QTest.qWait(25)
                 parent.setActiveAction(action)
                 QTest.keyClick(parent, Qt.Key.Key_Right)
                 menu = action.menu()
                 self.assertTrue(QTest.qWaitForWindowExposed(menu))
+                if app.platformName() == 'xcb':
+                    for _ in range(60):
+                        if app.activePopupWidget() is menu:
+                            break
+                        QTest.qWait(10)
+                    self.assertIs(app.activePopupWidget(), menu)
                 for popup in (parent, menu):
                     self.assertEqual(popup.style().styleHint(QStyle.StyleHint.SH_Menu_FlashTriggeredItem,
                                                             None, popup), 0)
