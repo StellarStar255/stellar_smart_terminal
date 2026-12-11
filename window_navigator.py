@@ -356,6 +356,7 @@ class _NavigatorNameTip(QLabel):
                          | Qt.WindowType.WindowTransparentForInput
                          | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setTextFormat(Qt.TextFormat.RichText)
         self.setContentsMargins(12, 8, 12, 8)
@@ -409,6 +410,8 @@ class NoHighlightDelegate(QStyledItemDelegate):
 
     @staticmethod
     def _tooltip_position(list_rect, row_rect, size, screen):
+        if size.isEmpty() or size.width() > screen.width() or size.height() > screen.height():
+            return None
         gap = 9
         max_x = screen.right() + 1 - size.width()
         max_y = screen.bottom() + 1 - size.height()
@@ -3226,6 +3229,7 @@ class WindowNavigatorPanel(QWidget):
                 # 所有关键词都必须匹配
                 item.setHidden(not all(kw in item_text for kw in keywords))
         self.window_list.sync_pulse()
+        self._queue_hover_refresh()
 
     def apply_theme(self, theme: dict):
         """应用主题配色（themes.THEMES 的一项）并重刷所有子控件样式。"""
@@ -3521,7 +3525,6 @@ class WindowNavigatorPanel(QWidget):
                 self._update_item_colors(current_item)
 
         self._filter_window_list(self.search_input.text())
-        self._queue_hover_refresh()
         if self._embedded:
             self.window_menu_button.sync_marker()
             self.window_list_rebuilt.emit()
@@ -3601,7 +3604,8 @@ class WindowNavigatorPanel(QWidget):
         self._update_all_item_colors()
 
     def _queue_hover_refresh(self):
-        if self.window_list.viewport().underMouse():
+        if (self.window_list.viewport().underMouse()
+                or self.window_list.itemDelegate()._tooltip_key is not None):
             self._hover_layout_timer.start(0)
 
     def _refresh_hover_tooltip(self):

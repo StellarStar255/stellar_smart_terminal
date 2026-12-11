@@ -295,6 +295,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertTrue(row.contains(tip) if listing == screen else not listing.intersects(tip))
         self.assertIsNone(NoHighlightDelegate._tooltip_position(
             screen, row, QSize(270, row.height() + 1), screen))
+        listing = QRect(-800, 140, 220, 430)
+        for size in (QSize(270, screen.height() + 1), QSize(screen.width() + 1, 26)):
+            self.assertIsNone(NoHighlightDelegate._tooltip_position(listing, row, size, screen))
 
     def test_navigator_lists_visible_main_windows(self):
         import main_window
@@ -382,6 +385,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertTrue(tip.isVisible())
             self.assertEqual(tip.text(), '<qt>' + os.path.basename(windows[0]._window_cwd) + '</qt>')
             self.assertTrue(tip.windowFlags() & Qt.WindowType.WindowTransparentForInput)
+            self.assertTrue(tip.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
             image = tip.grab().toImage()
             self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
             self.assertGreater(image.pixelColor(image.width() // 2, image.height() // 2).alpha(), 0)
@@ -389,6 +393,10 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             visible = view.viewport().visibleRegion().boundingRect()
             list_bounds = QRect(view.viewport().mapToGlobal(visible.topLeft()), visible.size())
             self.assertFalse(tip.frameGeometry().intersects(list_bounds))
+            # Filtering can remove a row without moving the cursor.
+            nav.search_input.setText('no matching window')
+            self.app.processEvents()
+            self.assertFalse(tip.isVisible())
             view.hide()
             self.assertFalse(tip.isVisible())
             nav.deleteLater()
