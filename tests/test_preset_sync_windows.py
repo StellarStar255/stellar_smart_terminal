@@ -686,7 +686,7 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
 
         window = self.windows[0]
         terminal = window.terminal
-        preset = {'name': 'Count bulbs', 'commands': ['echo crocus >> received'], 'category': 'Garden'}
+        preset = {'name': 'Count bulbs', 'commands': ['echo crocus>>received'], 'category': 'Garden'}
         shell = [get_default_shell()] if sys.platform == 'win32' else ['/bin/sh', '-i']
 
         def open_category(parent, point):
