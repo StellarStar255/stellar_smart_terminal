@@ -704,8 +704,8 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
             QTest.keyClick(listing, Qt.Key.Key_Return)
             self.assertFalse(menu.isVisible())
 
-        with TemporaryDirectory() as project, patch.object(window, '_window_cwd', project), \
-                patch.object(window, '_quick_command_search', {'local': False}):
+        with TemporaryDirectory() as project, patch.object(window, '_quick_command_search', {'local': False}):
+            window._on_directory_completion_submitted(project)
             window.local_presets = [preset]
             window.local_command_categories = ['Garden']
             self.assertTrue(window._save_local_commands())
@@ -714,6 +714,7 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
                 window.raise_()
                 window.activateWindow()
                 self.assertTrue(QTest.qWaitForWindowActive(window))
+                terminal.setFocus()
                 terminal.start_process(shell, cwd=project)
                 for _ in range(100):
                     if terminal.is_running():
@@ -727,7 +728,8 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
                     if received.is_file() and recent_local_presets(project, window.local_presets) == [preset]:
                         break
                     QTest.qWait(20)
-                self.assertTrue(received.is_file(), '\n'.join(terminal.screen.display))
+                self.assertTrue(received.is_file(), f'{window.statusbar.currentMessage()}\n' +
+                                '\n'.join(terminal.screen.display))
                 self.assertEqual(received.read_text().splitlines(), ['crocus'])
                 self.assertEqual(recent_local_presets(project, window.local_presets), [preset])
             finally:

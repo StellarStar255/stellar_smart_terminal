@@ -240,6 +240,7 @@ if IS_WINDOWS:
     PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016
     EXTENDED_STARTUPINFO_PRESENT = 0x00080000
     CREATE_UNICODE_ENVIRONMENT = 0x00000400
+    STARTF_USESTDHANDLES = 0x00000100
     STILL_ACTIVE = 259
     WAIT_TIMEOUT = 0x00000102
     INFINITE = 0xFFFFFFFF
@@ -530,6 +531,9 @@ if IS_WINDOWS:
                 # 7. 创建进程
                 si = STARTUPINFOEX()
                 si.cb = ctypes.sizeof(STARTUPINFOEX)
+                # Let ConPTY supply the child's standard handles even when the
+                # terminal itself was launched with redirected standard I/O.
+                si.dwFlags = STARTF_USESTDHANDLES
                 si.lpAttributeList = ctypes.cast(attr_list_buf, ctypes.c_void_p).value
 
                 pi = PROCESS_INFORMATION()
