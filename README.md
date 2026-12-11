@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.170 release notes](docs/releases/v1.35.170.md) — Keep hover tooltips steady, show an optional Maximize All Windows button when it’s useful, and restore maximized windows reliably from the macOS Dock.
+[v1.35.171 release notes](docs/releases/v1.35.171.md) — Keep hover tooltips steady, show an optional Maximize All Windows button when it’s useful, and restore maximized windows reliably from the macOS Dock.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

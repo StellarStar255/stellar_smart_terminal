@@ -268,8 +268,11 @@ def test_toolbar_prepares_forwarding_without_flashing_a_progress_window(
     prepare_master = mock.Mock(side_effect=prepare)
     monkeypatch.setattr(ssh_control, 'is_supported', lambda: True)
     monkeypatch.setattr(ssh_control, 'master_socket_exists', lambda _host: step_name != 'connect')
+    # Keep every SSH operation local to this test so only the selected step is slow.
+    monkeypatch.setattr(ssh_control, 'ensure_master', lambda _host, **_kwargs: 'demo-socket')
     monkeypatch.setattr(ssh_control, 'master_is_pre_qos', lambda _host: step_name in ('riders', 'refresh'))
     monkeypatch.setattr(ssh_control, 'master_riders', lambda _host: [])
+    monkeypatch.setattr(ssh_control, 'refresh_master', lambda _host, **_kwargs: 'demo-socket')
     monkeypatch.setattr(ssh_control, 'forward_statuses', lambda _host, _specs: [])
     if step_name.startswith('statuses'):
         prepare_master = mock.Mock(side_effect=read_statuses)
