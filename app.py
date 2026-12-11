@@ -36,10 +36,10 @@ def setup_qt_plugin_path():
 
 setup_qt_plugin_path()
 
-from PyQt6.QtWidgets import QApplication, QDialog, QWidget
+from PyQt6.QtWidgets import QAbstractItemView, QApplication, QDialog, QMenu, QTabBar, QWidget
 from content_fonts import apply_interface_font
 from PyQt6.QtGui import QPalette, QColor, QIcon, QPixmap
-from PyQt6.QtCore import Qt, QSize, QObject, QEvent, QTimer
+from PyQt6.QtCore import Qt, QSize, QObject, QEvent, QPoint, QRect, QTimer
 
 
 class DialogCloseShortcutFilter(QObject):
@@ -61,6 +61,71 @@ class DialogCloseShortcutFilter(QObject):
                 w.close()
                 return True
         return super().eventFilter(obj, event)
+
+
+class HoverToolTipPlacement(QObject):
+    """Keep Qt's hover tooltip outside the control or item that opened it."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self._anchor = QRect()
+        self._request_finished = QTimer(self)
+        self._request_finished.setSingleShot(True)
+        self._request_finished.timeout.connect(self._clear_anchor)
+
+    def _clear_anchor(self):
+        self._anchor = QRect()
+
+    @staticmethod
+    def _hover_rect(widget, pos):
+        parent = widget.parentWidget()
+        if isinstance(widget, QTabBar):
+            rect = widget.tabRect(widget.tabAt(pos))
+        elif isinstance(widget, QMenu):
+            action = widget.actionAt(pos)
+            rect = widget.actionGeometry(action) if action is not None else QRect()
+        elif isinstance(parent, QAbstractItemView) and parent.viewport() is widget:
+            rect = parent.visualRect(parent.indexAt(pos))
+        elif widget.toolTip():
+            rect = widget.rect()
+        else:
+            return QRect()
+        rect = rect.intersected(widget.visibleRegion().boundingRect())
+        if rect.contains(pos):
+            return rect.translated(widget.mapToGlobal(QPoint()))
+        return QRect()
+
+    @staticmethod
+    def _move_tooltip(tip, anchor):
+        frame = tip.frameGeometry()
+        if not frame.intersects(anchor):
+            return
+        screen = QApplication.screenAt(anchor.center()) or tip.screen()
+        bounds = screen.availableGeometry()
+        gap = 4
+        # Keep Qt's alignment along the other axis, including at a screen edge.
+        x = max(bounds.left(), min(frame.x(), bounds.right() + 1 - frame.width()))
+        y = max(bounds.top(), min(frame.y(), bounds.bottom() + 1 - frame.height()))
+        for position in (QPoint(x, anchor.bottom() + 1 + gap),
+                         QPoint(x, anchor.top() - frame.height() - gap),
+                         QPoint(anchor.right() + 1 + gap, y),
+                         QPoint(anchor.left() - frame.width() - gap, y)):
+            if bounds.contains(QRect(position, frame.size())):
+                tip.move(tip.pos() + position - frame.topLeft())
+                return
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if kind == QEvent.Type.ToolTip and isinstance(obj, QWidget):
+            self._anchor = self._hover_rect(obj, event.pos())
+            self._request_finished.start(0)
+        elif (not self._anchor.isEmpty()
+              and kind in (QEvent.Type.Show, QEvent.Type.Move, QEvent.Type.Resize)
+              and isinstance(obj, QWidget) and obj.inherits("QTipLabel")
+              and (kind == QEvent.Type.Show or obj.isVisible())):
+            self._move_tooltip(obj, self._anchor)
+        return False
+
 
 from app_logging import setup_logging, get_logger
 from main_window import MainWindow
@@ -286,6 +351,10 @@ def install_sigint_handler(app: QApplication, notify=None, rearm_window: float =
 
 def setup_app_style(app: QApplication):
     """设置应用程序样式"""
+    if not hasattr(app, '_hover_tooltip_placement'):
+        app._hover_tooltip_placement = HoverToolTipPlacement(app)
+        app.installEventFilter(app._hover_tooltip_placement)
+
     # 深色主题
     palette = QPalette()
     palette.setColor(QPalette.ColorRole.Window, QColor("#1a1a2e"))
