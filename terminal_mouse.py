@@ -43,7 +43,33 @@ from i18n import t
 from local_command_categories import category_name
 
 
-class _TerminalContextMenu(QMenu):
+class _TerminalPopupMenu(QMenu):
+    def __init__(self, *args):
+        super().__init__(*args)
+        # The corner pixels must let the window beneath the popup show through.
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setStyleSheet("""
+            QMenu {
+                background-color: #2d2d44;
+                color: #eaeaea;
+                border: 1px solid #3d3d5c;
+                border-radius: 10px;
+                padding: 4px;
+            }
+            QMenu::item {
+                padding: 6px 20px 6px 4px;
+                border-radius: 3px;
+            }
+            QMenu::item:selected {
+                background-color: #667eea;
+            }
+            QMenu::item:disabled {
+                color: #666;
+            }
+        """)
+
+
+class _TerminalContextMenu(_TerminalPopupMenu):
     """Keep cascading menus responsive while a child popup owns mouse events."""
     def __init__(self, parent):
         super().__init__(parent)
@@ -77,7 +103,7 @@ class _TerminalContextMenu(QMenu):
             self.setActiveAction(action)
 
 
-class _FrequentCommandMenu(QMenu):
+class _FrequentCommandMenu(_TerminalPopupMenu):
     hovered_row = None
 
     def show_remove_at(self, point):
@@ -252,7 +278,7 @@ class _QuickCommandFilter(CommandSearchEdit):
             super().keyPressEvent(event)
 
 
-class _QuickCommandMenu(QMenu):
+class _QuickCommandMenu(_TerminalPopupMenu):
     command_list = None
     command_list_action = None
     search_toggle = None
@@ -522,25 +548,6 @@ class TerminalMenuMixin:
         # 使用窗口作为父对象，确保菜单与正确的顶级窗口关联
         menu = _TerminalContextMenu(window if window else self)
         menu.setToolTipsVisible(True)
-        menu.setStyleSheet("""
-            QMenu {
-                background-color: #2d2d44;
-                color: #eaeaea;
-                border: 1px solid #3d3d5c;
-                border-radius: 4px;
-                padding: 4px;
-            }
-            QMenu::item {
-                padding: 6px 20px 6px 4px;
-                border-radius: 3px;
-            }
-            QMenu::item:selected {
-                background-color: #667eea;
-            }
-            QMenu::item:disabled {
-                color: #666;
-            }
-        """)
 
         empty = terminal is None
 
@@ -558,8 +565,7 @@ class TerminalMenuMixin:
         menu.addSeparator()
         if not empty:
             action("ctx.rename_split", self.rename_split_requested.emit)
-            scroll_menu = QMenu(t("ctx.scroll_sensitivity"), menu)
-            scroll_menu.setStyleSheet(menu.styleSheet())
+            scroll_menu = _TerminalPopupMenu(t("ctx.scroll_sensitivity"), menu)
             cur_sens = self.scroll_sensitivity()
             sens_group = QActionGroup(scroll_menu)
             sens_group.setExclusive(True)
@@ -699,7 +705,6 @@ class TerminalMenuMixin:
     def _add_quick_command_menu(self, parent, popup_pos, title, populate,
                                 add_requested, manage_requested, manage_title):
         menu = _QuickCommandMenu(t(title), parent)
-        menu.setStyleSheet(parent.styleSheet())
         menu.addAction(t("ctx.add_command"), getattr(add_requested, "emit", add_requested))
         menu.addAction(t(manage_title), getattr(manage_requested, "emit", manage_requested))
 
@@ -981,7 +986,6 @@ class TerminalMenuMixin:
                 return
             key = item.data(commands.category_role)
             child = _CommandCategoryMenu(category_labels[key], menu)
-            child.setStyleSheet(menu.styleSheet())
             child.popup_bounds = menu.popup_bounds
             listing = self._make_quick_command_list(child)
             listing.setUniformItemSizes(True)
