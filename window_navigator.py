@@ -2128,6 +2128,7 @@ class WindowNavigatorPanel(QWidget):
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
             self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
             self._toggle_action = None
+            self._cycle_shortcut_actions = ()
             self.setWindowTitle(t("window.navigator_title"))
             self.setMinimumSize(200, 150)
             self.resize(250, 300)
@@ -2255,7 +2256,7 @@ class WindowNavigatorPanel(QWidget):
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
         self.search_input.setClearButtonEnabled(True)
-        if self._passive_clicks:
+        if not self._embedded:
             self.search_input.installEventFilter(self)
         self.search_input.textChanged.connect(self._filter_window_list)
         layout.addWidget(self.search_input)
@@ -3647,6 +3648,19 @@ class WindowNavigatorPanel(QWidget):
                     handle.setFlag(Qt.WindowType.WindowDoesNotAcceptFocus, False)
                     handle.requestActivate()
                     self.search_input.setFocus(Qt.FocusReason.MouseFocusReason)
+            if (not self._embedded and obj is self.search_input
+                    and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)):
+                sequence = QKeySequence(event.keyCombination())
+                action = next((action for action in self._cycle_shortcut_actions
+                               if not sip.isdeleted(action) and action.isEnabled()
+                               and action.shortcut() == sequence), None)
+                if action is not None:
+                    # Run window cycling from KeyPress so the search box
+                    # finishes its shortcut override before focus moves.
+                    event.accept()
+                    if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
+                        action.trigger()
+                    return True
             if obj is self._toolbar_viewport and event.type() == QEvent.Type.Resize:
                 self._fit_title_switcher_width()
             if obj == self.window_list.viewport():
@@ -3926,6 +3940,47 @@ class WindowNavigatorPanel(QWidget):
         QTimer.singleShot(80, do_close)
 
     @staticmethod
+    def _activate_window(window):
+        app = QApplication.instance()
+        request = object()
+        app._navigator_activation_request = request
+        if window.isMinimized():
+            source = app.activeWindow()
+            viewed = source._viewed_window() if isinstance(source, WindowNavigatorPanel) else source
+            window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
+            if QApplication.platformName() == 'cocoa':
+                # Deliver the restore before activating. Cocoa can briefly
+                # hand focus from the floating navigator to its viewed window.
+                deadline = time.monotonic() + 0.4
+
+                def activate_restored():
+                    if (app._navigator_activation_request is not request
+                            or sip.isdeleted(window) or not window.isVisible() or window.isMinimized()
+                            or app.activeWindow() not in (None, source, viewed, window)
+                            or app.applicationState() != Qt.ApplicationState.ApplicationActive
+                            or app.activeModalWidget() is not None):
+                        return
+                    if app.activeWindow() is window and app.focusWindow() is window.windowHandle():
+                        return
+                    window.raise_()
+                    window.activateWindow()
+                    if time.monotonic() < deadline:
+                        QTimer.singleShot(40, activate_restored)
+
+                QTimer.singleShot(0, activate_restored)
+                return
+        if app.focusWindow() is not window.windowHandle() or app.activeWindow() is not window:
+            window.raise_()
+            window.activateWindow()
+
+    def _viewed_window(self):
+        ref = self._window_refs.get(self.window_list.viewed_window_id)
+        window = ref() if ref is not None else None
+        if window is not None and not sip.isdeleted(window):
+            return window
+        return None
+
+    @staticmethod
     def _focus_window_terminal(window):
         """导航是明确的输入目标切换：优先恢复目标窗口当前页的活跃终端。"""
         if sip.isdeleted(window) or not window.isEnabled():
@@ -3942,17 +3997,12 @@ class WindowNavigatorPanel(QWidget):
         generation = self._focus_switch_generation
         if window is not None and not sip.isdeleted(window):
             try:
-                # 先恢复最小化窗口，再激活和设置其输入目标。
-                if window.isMinimized():
-                    window.showNormal()
                 nav = getattr(window, 'nav_panel', None)
                 if nav is not None and nav.window_menu_button.isVisible():
                     # Raising an overlapping window can issue an enter with a
                     # stationary pointer. Keep keyboard input in its terminal.
                     nav.window_menu_button.block_hover_under_cursor()
-                if QApplication.focusWindow() is not window.windowHandle():
-                    window.raise_()
-                    window.activateWindow()
+                self._activate_window(window)
                 self.window_switch_requested.emit(window)
                 self._focus_window_terminal(window)
                 nav_ref, window_ref = weakref.ref(self), weakref.ref(window)
@@ -4111,14 +4161,16 @@ class WindowNavigatorPanel(QWidget):
         if target_id is None:
             return
         if not self._embedded:
-            # The floating tool is its own shortcut context. Share exactly one
-            # main window's action so rebinding and menu rebuilds stay in sync.
+            # Share the viewed window's actions so live rebinding also
+            # applies while the floating navigator has keyboard focus.
             action = window.shortcut_actions['toggle_navigator']
             if action is not self._toggle_action:
                 if self._toggle_action is not None and not sip.isdeleted(self._toggle_action):
                     self.removeAction(self._toggle_action)
                 self.addAction(action)
                 self._toggle_action = action
+            self._cycle_shortcut_actions = (window.shortcut_actions['prev_window'],
+                                            window.shortcut_actions['next_window'])
             self.apply_gui_font_scale(window._current_gui_font_scale())
         if self.window_list.viewed_window_id != target_id:
             self.window_list.viewed_window_id = target_id

@@ -9,7 +9,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import pytest
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from PyQt6.QtGui import QCursor, QEnterEvent, QKeySequence
-from PyQt6.QtTest import QTest
+from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtWidgets import QApplication
 from main_window import MainWindow
 from window_navigator import WindowNavigatorPanel
@@ -17,13 +17,16 @@ from window_navigator import WindowNavigatorPanel
 _APP = None
 
 
-def press_cmd_shift_arrow(window, key):
+def press_cmd_shift_arrow(widget, key):
     if QApplication.platformName() != "cocoa":
-        QTest.keyClick(window.terminal, key, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        QTest.keyClick(widget, key, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
         return
+    import objc
     from AppKit import (NSApp, NSEvent, NSEventModifierFlagCommand, NSEventModifierFlagShift,
                         NSEventTypeKeyDown, NSEventTypeKeyUp)
 
+    view = objc.objc_object(c_void_p=int(widget.window().winId()))
+    window_number = view.window().windowNumber()
     char, code = {
         Qt.Key.Key_Up: ("\uf700", 126), Qt.Key.Key_Down: ("\uf701", 125),
         Qt.Key.Key_Left: ("\uf702", 123), Qt.Key.Key_Right: ("\uf703", 124),
@@ -31,7 +34,7 @@ def press_cmd_shift_arrow(window, key):
     for kind in (NSEventTypeKeyDown, NSEventTypeKeyUp):
         event = NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
             kind, (0, 0), NSEventModifierFlagCommand | NSEventModifierFlagShift,
-            0, window._native_ns_window().windowNumber(), None, char, char, False, code)
+            0, window_number, None, char, char, False, code)
         NSApp.postEvent_atStart_(event, False)
     QTest.qWait(30)
 
@@ -46,16 +49,47 @@ def test_cmd_shift_arrows_cycle_windows_from_terminal(windows, activate_test_win
             activate_test_window(window)
             window.terminal.setFocus()
             wait_for_keyboard_focus(window.terminal)
-        press_cmd_shift_arrow(second, Qt.Key.Key_Up)
+        press_cmd_shift_arrow(second.terminal, Qt.Key.Key_Up)
         wait_for_keyboard_focus(first.terminal)
-        press_cmd_shift_arrow(first, Qt.Key.Key_Up)
+        press_cmd_shift_arrow(first.terminal, Qt.Key.Key_Up)
         wait_for_keyboard_focus(third.terminal)
-        press_cmd_shift_arrow(third, Qt.Key.Key_Down)
+        press_cmd_shift_arrow(third.terminal, Qt.Key.Key_Down)
         wait_for_keyboard_focus(first.terminal)
     finally:
         third._force_closing = True
         third.close()
         third.deleteLater()
+
+
+def test_arrow_shortcut_activates_window_during_minimize_transition(windows, activate_test_window):
+    app, (first, second) = windows
+    if app.platformName() != "cocoa":
+        pytest.skip("Cocoa Dock transition")
+    for window in (first, second):
+        activate_test_window(window)
+        window.terminal.setFocus()
+        wait_for_keyboard_focus(window.terminal)
+
+    shortcut = QSignalSpy(first.shortcut_actions["next_window"].triggered)
+    for attempt in range(4):
+        second.showMinimized()
+        assert second.isMinimized()
+        first.raise_()
+        first.activateWindow()
+        assert QTest.qWaitForWindowActive(first)
+        wait_for_keyboard_focus(first.terminal)
+        assert first._native_ns_window().isKeyWindow()
+        assert second in first.nav_panel._ordered_main_windows(app)
+        press_cmd_shift_arrow(first.terminal, Qt.Key.Key_Down)
+        assert len(shortcut) == attempt + 1
+        assert QTest.qWaitForWindowActive(second, 2000), (
+            attempt + 1, second.isMinimized(), second._native_ns_window().isVisible(),
+            second._native_ns_window().isMiniaturized(),
+        )
+        wait_for_keyboard_focus(second.terminal)
+        assert app.activeWindow() is second
+        assert second._native_ns_window().isKeyWindow()
+        assert not second.isMinimized()
 
 
 @pytest.mark.parametrize("sort_mode", ["manual", "name"])
@@ -93,7 +127,7 @@ def test_arrow_shortcuts_follow_floating_navigator_order(windows, activate_test_
             (Qt.Key.Key_Up, fourth),
             (Qt.Key.Key_Up, second),
         ):
-            press_cmd_shift_arrow(current, key)
+            press_cmd_shift_arrow(current.terminal, key)
             wait_for_keyboard_focus(target.terminal)
             assert app.activeWindow() is target
             assert nav._resolve_window(nav.window_list.currentItem()) is target
@@ -116,7 +150,7 @@ def test_cmd_shift_horizontal_arrows_cycle_terminal_tabs(windows, activate_test_
     window.tab_widget.setCurrentIndex(1)
     window.terminal.setFocus()
     for key, index in ((Qt.Key.Key_Left, 0), (Qt.Key.Key_Left, 2), (Qt.Key.Key_Right, 0)):
-        press_cmd_shift_arrow(window, key)
+        press_cmd_shift_arrow(window.terminal, key)
         for _ in range(40):
             if window.tab_widget.currentIndex() == index:
                 break
@@ -221,29 +255,40 @@ def test_cross_window_click_uses_active_split_not_first_terminal(windows):
     assert not first.hasFocus()
 
 
-def test_minimized_window_is_restored_before_focus(windows):
+@pytest.mark.parametrize("maximized", [False, True])
+def test_minimized_window_is_restored_before_focus(windows, maximized):
     app, (a, b) = windows
+    if maximized:
+        b.showMaximized()
+        app.processEvents()
+        assert b.isMaximized()
     b.showMinimized()
+    assert b.isMinimized()
     app.processEvents()
     a.nav_panel._switch_to_window(b)
     # macOS delivers activation after the Dock restoration animation.
     assert QTest.qWaitForWindowActive(b)
     assert not b.isMinimized()
+    assert b.isMaximized() is maximized
     assert_keyboard_reaches(b.terminal)
 
 
-def test_floating_navigator_hands_focus_to_terminal(windows):
-    app, (a, b) = windows
-    nav = WindowNavigatorPanel()
+def test_floating_navigator_hands_focus_to_terminal(windows, activate_test_window):
+    _, (a, b) = windows
+    activate_test_window(a)
+    a._open_floating_navigator(wait_for_visit=False)
+    nav = MainWindow._global_window_navigator
     try:
-        nav.show()
-        app.processEvents()
-        nav.window_list.setFocus()
+        nav.move(a.screen().availableGeometry().center() - nav.rect().center())
+        nav.show_floating()
+        assert QTest.qWaitForWindowExposed(nav)
+        switched = QSignalSpy(nav.window_switch_requested)
         click_window(nav, b)
+        assert len(switched) == 1 and switched[0][0] is b
+        wait_for_keyboard_focus(b.terminal)
         assert_keyboard_reaches(b.terminal)
     finally:
         nav.close()
-        nav.deleteLater()
 
 
 def test_floating_native_click_transfers_focus_only_on_release(windows, activate_test_window):
@@ -1711,46 +1756,89 @@ def test_number_shortcut_follows_displayed_order_from_terminal(windows, activate
     assert_keyboard_reaches(second.terminal)
 
 
+def focus_floating_search(nav, activate_test_window):
+    # Keep the panel away from restored screen edges during the click.
+    nav.move(nav.screen().availableGeometry().center() - nav.rect().center())
+    nav.show_floating()
+    if QApplication.platformName() == 'cocoa':
+        # A nonactivating panel takes text focus through the search field.
+        import objc
+        from AppKit import NSApp, NSEvent, NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp
+        view = objc.objc_object(c_void_p=int(nav.winId()))
+        pos = nav.search_input.mapTo(nav, nav.search_input.rect().center())
+        point = view.convertPoint_toView_((pos.x(), pos.y()), None)
+        for kind in (NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp):
+            event = NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_(
+                kind, point, 0, 1, view.window().windowNumber(), None, 1, 1, 1.0)
+            NSApp.sendEvent_(event)
+    elif nav._passive_clicks:
+        QTest.mouseClick(nav.search_input, Qt.MouseButton.LeftButton)
+        assert QTest.qWaitForWindowActive(nav)
+    else:
+        activate_test_window(nav)
+        nav.search_input.setFocus()
+    wait_for_keyboard_focus(nav.search_input)
+
+
 def test_number_shortcut_from_floating_search(windows, activate_test_window):
-    app, (first, second) = windows
+    _, (first, second) = windows
     activate_test_window(first)
     first._open_floating_navigator(wait_for_visit=False)
     nav = MainWindow._global_window_navigator
     try:
-        # Earlier tests can persist edge geometry. Keep this panel away from
-        # the edge so a synthetic click with a stationary system cursor
-        # cannot trigger auto-hide before the shortcut is delivered.
-        nav.move(nav.screen().availableGeometry().center() - nav.rect().center())
-        nav.show_floating()
         nav._force_refresh()
         number = nav._cached_windows.index(second) + 1
         nav.search_input.setText("absent-project")
-        if app.platformName() == 'cocoa':
-            # A nonactivating panel takes text focus through the search field.
-            import objc
-            from AppKit import NSApp, NSEvent, NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp
-            view = objc.objc_object(c_void_p=int(nav.winId()))
-            pos = nav.search_input.mapTo(nav, nav.search_input.rect().center())
-            point = view.convertPoint_toView_((pos.x(), pos.y()), None)
-            for kind in (NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp):
-                event = NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_(
-                    kind, point, 0, 1, view.window().windowNumber(), None, 1, 1, 1.0)
-                NSApp.sendEvent_(event)
-        elif nav._passive_clicks:
-            # Clicking search lets the normally nonactivating tool accept keyboard focus.
-            QTest.mouseClick(nav.search_input, Qt.MouseButton.LeftButton)
-            assert QTest.qWaitForWindowActive(nav)
-        else:
-            activate_test_window(nav)
-            nav.search_input.setFocus()
-        wait_for_keyboard_focus(nav.search_input)
-        app.processEvents()
+        focus_floating_search(nav, activate_test_window)
         key = nav._number_shortcuts[number].key()[0]
         QTest.keyClick(nav.search_input, key.key(), key.keyboardModifiers())
         wait_for_keyboard_focus(second.terminal)
         assert_keyboard_reaches(second.terminal)
         nav._switch_by_number(9)
         assert_keyboard_reaches(second.terminal)
+    finally:
+        nav.close()
+
+
+@pytest.mark.parametrize("minimized", [False, True])
+def test_cycle_shortcuts_from_floating_search_follow_viewed_window_and_live_bindings(
+    windows, activate_test_window, minimized,
+):
+    _, (first, second) = windows
+    for window in (first, second):
+        activate_test_window(window)
+        window.terminal.setFocus()
+        wait_for_keyboard_focus(window.terminal)
+    previous = second.shortcut_actions["prev_window"]
+    if sys.platform != "darwin":
+        previous.setShortcut(QKeySequence("F6"))
+    second._open_floating_navigator(wait_for_visit=False)
+    nav = MainWindow._global_window_navigator
+    try:
+        nav._sort_mode = "manual"
+        nav._persisted_order = [first._workspace_id, second._workspace_id]
+        nav._force_refresh()
+        if minimized:
+            first.showMinimized()
+            assert first.isMinimized()
+        focus_floating_search(nav, activate_test_window)
+        QTest.keyClicks(nav.search_input, "fictional")
+        switched = QSignalSpy(previous.triggered)
+        if sys.platform == "darwin":
+            press_cmd_shift_arrow(nav.search_input, Qt.Key.Key_Up)
+        else:
+            QTest.keyClick(nav.search_input, Qt.Key.Key_F6)
+        assert len(switched) == 1
+        wait_for_keyboard_focus(first.terminal)
+        assert not first.isMinimized()
+        assert nav.window_list.viewed_window_id == id(first)
+
+        focus_floating_search(nav, activate_test_window)
+        first.shortcut_actions["next_window"].setShortcut(QKeySequence("F7"))
+        QTest.keyClick(nav.search_input, Qt.Key.Key_F7)
+        wait_for_keyboard_focus(second.terminal)
+        assert nav.window_list.viewed_window_id == id(second)
+        assert nav.search_input.text() == "fictional"
     finally:
         nav.close()
 

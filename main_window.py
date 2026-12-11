@@ -2066,6 +2066,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return
         hover = _WindowSwitchHover.current
         current = hover.panel.window() if hover and not sip.isdeleted(hover.panel) else app.activeWindow()
+        if isinstance(current, WindowNavigatorPanel):
+            current = current._viewed_window()
         cur = wins.index(current) if current in wins else next(
             (i for i, w in enumerate(wins) if w.isActiveWindow()), 0)
         target = wins[(cur + direction) % len(wins)]
@@ -2073,10 +2075,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return
         if hover:
             hover.follow(target)
-        if target.isMinimized():
-            target.showNormal()
-        target.raise_()
-        target.activateWindow()
+        WindowNavigatorPanel._activate_window(target)
         if hover:
             app.setActiveWindow(target)
             hover.refresh()
