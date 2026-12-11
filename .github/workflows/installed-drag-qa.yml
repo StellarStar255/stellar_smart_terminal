@@ -1,0 +1,77 @@
+name: Repeat installed Windows drag verification
+
+on:
+  push:
+    branches: [qa/v1.35.169-installed-drag]
+
+permissions:
+  contents: read
+
+jobs:
+  installed-drag:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build the release executable
+        shell: cmd
+        run: build.bat
+      - name: Build and install the Windows installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc /DMyAppVersion=1.35.169 installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = (Get-ChildItem dist/*-windows-x64-setup.exe -ErrorAction Stop).FullName
+          $location = Join-Path $env:RUNNER_TEMP "stellar-installed"
+          $result = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$location`"" -PassThru -Wait
+          if ($result.ExitCode -ne 0) { throw "Installer exit code $($result.ExitCode)" }
+      - name: Repeat the release drag check with band diagnostics
+        shell: pwsh
+        run: |
+          python -m pip install pywinauto pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $diagnostic = Join-Path $env:RUNNER_TEMP "inspect_drag.py"
+          @'
+          from itertools import groupby
+          import sys
+          import check_windows_installed_drag as check
+
+          compare = check.band_moved
+          last = None
+
+          def diagnose(before, baseline, after):
+              global last
+              edge, color = before
+              highlighted = [
+                  (index, found == color and found != background)
+                  for index, (found, background) in enumerate(zip(after, baseline))
+              ]
+              spans = []
+              for matches, group in groupby(highlighted, lambda row: row[1]):
+                  if matches:
+                      indexes = [index for index, _ in group]
+                      spans.append((indexes[0], indexes[-1]))
+              last = {"prior_edge": edge, "prior_color": color, "current_spans": spans,
+                      "current_edge_color": after[edge], "baseline_edge_color": baseline[edge]}
+              return compare(before, baseline, after)
+
+          check.band_moved = diagnose
+          try:
+              check.main(sys.argv[1])
+          except Exception:
+              print(f"Last band probe: {last}", flush=True)
+              raise
+          '@ | Set-Content -Path $diagnostic -Encoding UTF8
+          $env:PYTHONPATH = Join-Path (Get-Location) "scripts"
+          $app = Join-Path $env:RUNNER_TEMP "stellar-installed\StellarSmartTerminal.exe"
+          $failed = 0
+          foreach ($trial in 1..12) {
+            Write-Host "Installed drag trial $trial/12"
+            python -u $diagnostic $app
+            if ($LASTEXITCODE -ne 0) { $failed++ }
+          }
+          if ($failed -ne 0) { throw "$failed of 12 installed drag trials failed" }
