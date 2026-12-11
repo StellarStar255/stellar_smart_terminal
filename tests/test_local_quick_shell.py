@@ -260,6 +260,14 @@ class TestLocalQuickShell(unittest.TestCase):
         self.assertIs(self.app.focusWidget(), action.menu().search_box)
         return action.menu()
 
+    def _move_to_menu_point(self, menu, point):
+        if self.app.platformName() == 'xcb':
+            # Synchronize the X11 pointer with QTest's injected coordinates.
+            QCursor.setPos(menu.mapToGlobal(point))
+            QTest.qWait(25)
+        QTest.mouseMove(menu.windowHandle(), point)
+        self.app.processEvents()
+
     def test_local_categories_open_a_submenu_and_search_across_groups(self):
         menu = self._open_project_menu_with_keyboard([
             {'name': 'Overview', 'commands': ['echo overview'], 'category': 'Orchard', 'pinned': True},
@@ -283,6 +291,7 @@ class TestLocalQuickShell(unittest.TestCase):
         self.assertEqual(labels()[2:], ['Orchard', 'Greenhouse'])
         self.w._execute_commands.assert_not_called()
         QTest.keyClick(child.command_list, Qt.Key.Key_Left)
+        self.app.processEvents()
         self.assertIs(self.app.activePopupWidget(), menu)
         self.assertIs(self.app.focusWidget(), menu.search_box)
         QTest.keyClicks(menu.search_box, 'Greenhouse')
@@ -475,12 +484,12 @@ class TestLocalQuickShell(unittest.TestCase):
         self.assertTrue(QTest.qWaitForWindowExposed(menu))
         for row in (0, 1):
             point = listing.visualItemRect(listing.item(row)).center()
-            QTest.mouseMove(menu.windowHandle(), listing.viewport().mapTo(menu, point))
+            self._move_to_menu_point(menu, listing.viewport().mapTo(menu, point))
         for action in menu.footer_actions:
-            QTest.mouseMove(menu.windowHandle(), menu.actionGeometry(action).center())
+            self._move_to_menu_point(menu, menu.actionGeometry(action).center())
             self.assertIs(menu.activeAction(), action)
             self.assertEqual(listing.selectedItems(), [])
-        QTest.mouseMove(menu.windowHandle(), listing.viewport().mapTo(menu, point))
+        self._move_to_menu_point(menu, listing.viewport().mapTo(menu, point))
         self.assertNotIn(menu.activeAction(), menu.footer_actions)
         self.assertEqual(listing.selectedItems(), [listing.item(1)])
         self.w._execute_commands.assert_not_called()
@@ -491,7 +500,7 @@ class TestLocalQuickShell(unittest.TestCase):
 
     def test_typing_from_footer_returns_activation_to_filtered_result(self):
         menu = self._open_project_menu_with_keyboard()
-        QTest.mouseMove(menu.windowHandle(), menu.actionGeometry(menu.footer_actions[1]).center())
+        self._move_to_menu_point(menu, menu.actionGeometry(menu.footer_actions[1]).center())
         self.assertIs(menu.activeAction(), menu.footer_actions[1])
         QTest.keyClicks(self.app.focusWidget(), 'other')
         self.assertEqual(menu.search_box.text(), 'other')
@@ -502,7 +511,7 @@ class TestLocalQuickShell(unittest.TestCase):
 
     def test_up_from_first_footer_selects_last_command(self):
         menu = self._open_project_menu_with_keyboard()
-        QTest.mouseMove(menu.windowHandle(), menu.actionGeometry(menu.footer_actions[0]).center())
+        self._move_to_menu_point(menu, menu.actionGeometry(menu.footer_actions[0]).center())
         QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Up)
         self.assertNotIn(menu.activeAction(), menu.footer_actions)
         self.assertEqual(menu.command_list.currentRow(), 1)
@@ -512,8 +521,9 @@ class TestLocalQuickShell(unittest.TestCase):
     def test_keyboard_activation_after_hiding_search(self):
         menu = self._open_project_menu_with_keyboard()
         point = menu.actionGeometry(menu.search_toggle).center()
-        QTest.mouseMove(menu.windowHandle(), point)
+        self._move_to_menu_point(menu, point)
         QTest.mouseClick(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=point)
+        self.app.processEvents()
         self.assertFalse(menu.search_box.isVisible())
         self.assertEqual(menu.command_list.selectedItems(), [menu.command_list.item(0)])
         QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Return)
