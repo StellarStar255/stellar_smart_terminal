@@ -32,10 +32,10 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QPushButton,
     QListWidget, QListWidgetItem, QTreeWidget, QTreeWidgetItem, QMenu,
     QInputDialog, QMessageBox, QStackedWidget, QFileDialog, QLineEdit,
-    QApplication, QSizePolicy, QProgressBar, QProgressDialog, QStyle, QStyledItemDelegate,
+    QApplication, QSizePolicy, QProgressBar, QProgressDialog, QStatusBar, QStyle, QStyledItemDelegate,
     QAbstractItemView, QDialog, QComboBox, QCheckBox, QDialogButtonBox, QScrollArea, QStyleOptionViewItem,
 )
-from PyQt6.QtCore import (Qt, pyqtSignal, QTimer, QMimeData, QUrl, QSize, QEvent, QEventLoop,
+from PyQt6.QtCore import (Qt, pyqtSignal, QTimer, QMimeData, QUrl, QSize, QEvent, QEventLoop, QMetaObject,
                           QRectF, QItemSelectionModel, QThreadPool, QStandardPaths)
 from PyQt6.QtGui import (QAction, QActionGroup, QCursor, QDrag, QShortcut,
                          QKeySequence, QDesktopServices, QIcon, QPainter,
@@ -797,6 +797,7 @@ _FORWARD_PANELS = weakref.WeakSet()
 _INDEPENDENT_AUTO_PENDING = set()
 _INDEPENDENT_AUTO_LOCK = threading.Lock()
 _FORWARD_DIALOGS = weakref.WeakValueDictionary()
+_FORWARD_DIALOGS_OPENING: set[str] = set()
 
 
 class _ForwardRuleDelegate(QStyledItemDelegate):
@@ -3659,28 +3660,34 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         return app_config.update_config_with(_apply, description='remote-forwards')
 
-    def _run_blocking(self, fn, label: str):
-        """在后台线程跑 fn，同时转一个不可取消的小进度框保持界面响应；
-        返回 fn 的结果，异常原样抛出。"""
-        import concurrent.futures
-        from PyQt6.QtCore import QEventLoop
-        fut = concurrent.futures.ThreadPoolExecutor(max_workers=1).submit(fn)
-        dlg = QProgressDialog(label, "", 0, 0, self)
-        dlg.setCancelButton(None)
-        dlg.setWindowModality(Qt.WindowModality.WindowModal)
-        dlg.setMinimumDuration(300)
-        loop = QEventLoop(self)
-        timer = QTimer(self)
-        timer.setInterval(80)
-        timer.timeout.connect(lambda: fut.done() and loop.quit())
-        timer.start()
+    def _run_blocking(self, fn, label: str, *, inline=False):
+        """Run work off the GUI thread and keep processing Qt events while waiting."""
+        fut = ThreadPoolExecutor(max_workers=1).submit(fn)
+        if fut.done():
+            return fut.result()
+        dlg = None
+        status = None
+        if inline:
+            status = self.window().findChild(QStatusBar)
+            if status is not None:
+                status.showMessage(label)
+        else:
+            dlg = QProgressDialog(label, "", 0, 0, self)
+            dlg.setCancelButton(None)
+            dlg.setWindowModality(Qt.WindowModality.WindowModal)
+            dlg.setMinimumDuration(300)
+        loop = QEventLoop()
+        fut.add_done_callback(lambda _future: QMetaObject.invokeMethod(
+            loop, 'quit', Qt.ConnectionType.QueuedConnection))
         try:
             if not fut.done():
                 loop.exec()
         finally:
-            timer.stop()
-            dlg.close()
-            dlg.deleteLater()
+            if dlg is not None and not sip.isdeleted(dlg):
+                dlg.close()
+                dlg.deleteLater()
+            if status is not None and not sip.isdeleted(status) and status.currentMessage() == label:
+                status.clearMessage()
         return fut.result()
 
     def _ensure_master_interactive(self, host: HostConfig) -> bool:
@@ -3690,14 +3697,20 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         先试密钥 / agent，不行就用面板里缓存过的密码，再不行弹框要一次密码。
         """
         if ssh_control.master_socket_exists(host):
-            if (self._is_mfa_host(host.alias)
-                    and ssh_control.master_is_pre_qos(host)):
+            pre_qos = self._run_blocking(
+                lambda: ssh_control.master_is_pre_qos(host),
+                t("remote.fwd_checking"), inline=True)
+            if sip.isdeleted(self):
+                return False
+            if not pre_qos:
+                return True
+            if self._is_mfa_host(host.alias):
                 # MFA 主连接不能静默重建（要重输动态码），但它挂着低优先级
                 # DSCP、转发慢——问用户要不要现在重登换成交互档。
                 if self._offer_mfa_qos_relogin(host):
                     return False   # 用户选了重登：断开重连流程接管，别再开转发框
                 return True        # 用户不重登：照旧用（慢的）主连接
-            self._refresh_pre_qos_master(host)   # 非 MFA：静默重建
+            self._refresh_pre_qos_master(host, pre_qos=pre_qos, inline=True)
             return True
         if self._is_mfa_host(host.alias):
             QMessageBox.information(self, t("remote.fwd_title", host=host.alias),
@@ -3708,11 +3721,15 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             try:
                 self._run_blocking(
                     lambda pw=password: ssh_control.ensure_master(host, password=pw),
-                    t("remote.fwd_connecting_master", host=host.alias))
+                    t("remote.fwd_connecting_master", host=host.alias), inline=True)
+                if sip.isdeleted(self):
+                    return False
                 if password:
                     self.prime_cached_password(host, password)
                 return True
             except ssh_control.NeedsPassword:
+                if sip.isdeleted(self):
+                    return False
                 if attempt == 1:
                     break
                 pw, ok = QInputDialog.getText(
@@ -3723,8 +3740,9 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     return False
                 password = pw
             except Exception as e:      # noqa: BLE001 — 报给用户
-                QMessageBox.warning(self, t("remote.fwd_title", host=host.alias),
-                                    t("remote.fwd_master_failed", error=str(e)))
+                if not sip.isdeleted(self):
+                    QMessageBox.warning(self, t("remote.fwd_title", host=host.alias),
+                                        t("remote.fwd_master_failed", error=str(e)))
                 return False
         QMessageBox.warning(self, t("remote.fwd_title", host=host.alias),
                             t("remote.fwd_master_failed", error=t("remote.fwd_auth_failed")))
@@ -3745,18 +3763,27 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._mfa_login(host, allow_reuse=False)
         return True
 
-    def _refresh_pre_qos_master(self, host: HostConfig) -> bool:
+    def _refresh_pre_qos_master(self, host: HostConfig, *, pre_qos=None, inline=False) -> bool:
         """升级后还活着的老主连接（修复前建的，低优先级标记）→ 非 MFA 主机
         静默关掉重建，让挂上去的转发真正提速。MFA 主机重建要重输码，不动，
         用户「退出主连接」再登一次即可。返回是否已换成新主连接（本来就是
         新的也算 True）。"""
-        if not ssh_control.master_is_pre_qos(host):
+        if pre_qos is None:
+            pre_qos = ssh_control.master_is_pre_qos(host)
+        if not pre_qos:
             return True
         if self._is_mfa_host(host.alias):
             return False
         # 重建 = `-O exit` + 新建：搭在这条主连接上的终端标签（本窗口和别的
         # 窗口都算）会一起被掐断。有人搭车就不动，提示一次让用户自己挑时机。
-        riders = ssh_control.master_riders(host)
+        if inline:
+            riders = self._run_blocking(
+                lambda: ssh_control.master_riders(host),
+                t("remote.fwd_checking"), inline=True)
+            if sip.isdeleted(self):
+                return False
+        else:
+            riders = ssh_control.master_riders(host)
         if riders:
             notified = getattr(self, '_pre_qos_notified', None)
             if notified is None:
@@ -3770,20 +3797,23 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                                            host=host.alias, n=len(riders)))
             return False
         try:
+            password = self.get_cached_password(host) or ""
             self._run_blocking(
-                lambda: ssh_control.refresh_master(
-                    host, password=self.get_cached_password(host) or ""),
-                t("remote.fwd_refreshing_master", host=host.alias))
+                lambda: ssh_control.refresh_master(host, password=password),
+                t("remote.fwd_refreshing_master", host=host.alias), inline=inline)
         except Exception as e:      # noqa: BLE001 — 重建失败就保留旧的
             logger.info("[RemoteExplorerPanel] refresh master for %s failed: %s",
                         host.alias, e)
             return False
         # 老主连接上挂的转发随它一起没了：清登记，让用户/自动挂载重新挂
-        self._forget_forwards(host.alias)
+        if not sip.isdeleted(self):
+            self._forget_forwards(host.alias)
         return True
 
     def _show_forwards_dialog(self, host: HostConfig):
         """端口转发管理框。规则挂在主连接上，所以先确保主连接在。"""
+        if host.alias in _FORWARD_DIALOGS_OPENING:
+            return
         existing = _FORWARD_DIALOGS.get(host.alias)
         if existing is not None and not sip.isdeleted(existing):
             # Other terminal windows remain usable while the editor is open.
@@ -3799,8 +3829,18 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QMessageBox.information(self, t("remote.fwd_title", host=host.alias),
                                     t("remote.fwd_unsupported"))
             return
-        if not independent and not self._ensure_master_interactive(host):
-            return
+        if not independent:
+            session = self._session
+            was_visible = self.isVisible()
+            _FORWARD_DIALOGS_OPENING.add(host.alias)
+            try:
+                if not self._ensure_master_interactive(host):
+                    return
+            finally:
+                _FORWARD_DIALOGS_OPENING.discard(host.alias)
+            if (sip.isdeleted(self) or self._session is not session
+                    or (was_visible and not self.isVisible())):
+                return
         rules = self._load_forwards(host.alias)
         active = set(self._active_forwards.get(host.alias, ()))
         # 三个回调都走 _run_blocking：`ssh -O forward` 正常几十毫秒，但主连接

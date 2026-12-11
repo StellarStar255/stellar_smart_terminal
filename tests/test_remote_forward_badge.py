@@ -192,6 +192,75 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
         sibling.close()
 
 
+@pytest.mark.parametrize('slow_step', ['connect', 'check', 'riders', 'refresh'])
+def test_toolbar_prepares_forwarding_without_flashing_a_progress_window(
+        monkeypatch, slow_step):
+    import threading
+    from types import SimpleNamespace
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QMainWindow, QProgressDialog
+    import remote_explorer_widget as remote
+
+    app = QApplication.instance() or QApplication([])
+    owner = QMainWindow()
+    owner.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+    owner.statusBar()
+    panel = remote.RemoteExplorerPanel(theme={}, parent=owner)
+    owner.setCentralWidget(panel)
+    host = HostConfig(alias='demo-relay', hostname='relay.example.invalid', user='demo', port=22)
+    panel._session = SimpleNamespace(host_config=host)
+    ready = threading.Event()
+    in_progress = []
+    progress_dialog = mock.Mock(wraps=QProgressDialog)
+    monkeypatch.setattr(remote, 'QProgressDialog', progress_dialog)
+
+    def prepare(_host, **_kwargs):
+        assert ready.wait(5)
+        if slow_step == 'riders':
+            return []
+
+    def click_again():
+        in_progress.append(bool(owner.statusBar().currentMessage()))
+        if in_progress[-1]:
+            panel._show_forwards_dialog(host)
+
+    prepare_master = mock.Mock(side_effect=prepare)
+    monkeypatch.setattr(ssh_control, 'is_supported', lambda: True)
+    monkeypatch.setattr(ssh_control, 'master_socket_exists', lambda _host: slow_step != 'connect')
+    monkeypatch.setattr(ssh_control, 'master_is_pre_qos', lambda _host: slow_step in ('riders', 'refresh'))
+    monkeypatch.setattr(ssh_control, 'master_riders', lambda _host: [])
+    monkeypatch.setattr(ssh_control, 'forward_statuses', lambda _host, _specs: [])
+    step = {'connect': 'ensure_master', 'check': 'master_is_pre_qos',
+            'riders': 'master_riders', 'refresh': 'refresh_master'}
+    monkeypatch.setattr(ssh_control, step[slow_step], prepare_master)
+    monkeypatch.setattr(panel, 'get_cached_password', lambda _host: '')
+    monkeypatch.setattr(panel, '_is_mfa_host', lambda _alias: False)
+    monkeypatch.setattr(panel, '_save_forwards', mock.Mock())
+    panel._forward_on_toolbar = True
+    panel._sync_forward_toolbar()
+    panel._show_tree_view()
+    owner.resize(780, 530)
+    owner.show()
+    app.processEvents()
+    try:
+        QTimer.singleShot(350, click_again)
+        QTimer.singleShot(450, ready.set)
+        QTest.mouseClick(panel._forward_btn, Qt.MouseButton.LeftButton)
+        progress_dialog.assert_not_called()
+        assert in_progress == [True]
+        assert owner.statusBar().currentMessage() == ''
+        prepare_master.assert_called_once()
+        dialog = remote._FORWARD_DIALOGS[host.alias]
+        assert dialog.isVisible()
+        assert dialog.window() is owner
+        dialog.reject()
+    finally:
+        panel._session = None
+        owner.close()
+        owner.deleteLater()
+
+
 class RemoteForwardBadgeTest(unittest.TestCase):
 
     @classmethod
