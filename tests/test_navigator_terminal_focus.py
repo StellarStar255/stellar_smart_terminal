@@ -58,6 +58,55 @@ def test_cmd_shift_arrows_cycle_windows_from_terminal(windows, activate_test_win
         third.deleteLater()
 
 
+@pytest.mark.parametrize("sort_mode", ["manual", "name"])
+def test_arrow_shortcuts_follow_floating_navigator_order(windows, activate_test_window, monkeypatch, sort_mode):
+    app, (first, second) = windows
+    third, fourth = MainWindow(), MainWindow()
+    nav = None
+    try:
+        for window, title in zip((first, second, third, fourth), ("Alpha", "Bravo", "Delta", "Charlie")):
+            window.setWindowTitle(title)
+            window.show()
+            if sys.platform != "darwin":
+                window.shortcut_actions["next_window"].setShortcut(QKeySequence("Ctrl+Shift+Down"))
+                window.shortcut_actions["prev_window"].setShortcut(QKeySequence("Ctrl+Shift+Up"))
+                window.shortcut_actions["opacity_down"].setShortcut(QKeySequence())
+                window.shortcut_actions["opacity_up"].setShortcut(QKeySequence())
+        second._open_floating_navigator(wait_for_visit=False)
+        nav = MainWindow._global_window_navigator
+        monkeypatch.setattr(nav, "_save_navigator_config", lambda: None)
+        displayed = (first, second, fourth, third)
+        nav._sort_mode = sort_mode
+        nav._persisted_order = [w._workspace_id for w in displayed] if sort_mode == "manual" else []
+        nav._broadcast_sort_state()
+        assert [nav._resolve_window(nav.window_list.item(i)) for i in range(nav.window_list.count())] == list(displayed)
+        for window in (first, third, fourth, second):
+            activate_test_window(window)
+            window.terminal.setFocus()
+            wait_for_keyboard_focus(window.terminal)
+        current = second
+        for key, target in (
+            (Qt.Key.Key_Down, fourth),
+            (Qt.Key.Key_Down, third),
+            (Qt.Key.Key_Down, first),
+            (Qt.Key.Key_Up, third),
+            (Qt.Key.Key_Up, fourth),
+            (Qt.Key.Key_Up, second),
+        ):
+            press_cmd_shift_arrow(current, key)
+            wait_for_keyboard_focus(target.terminal)
+            assert app.activeWindow() is target
+            assert nav._resolve_window(nav.window_list.currentItem()) is target
+            current = target
+    finally:
+        if nav is not None:
+            nav.close()
+        for window in (third, fourth):
+            window._force_closing = True
+            window.close()
+            window.deleteLater()
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS default tab shortcuts")
 def test_cmd_shift_horizontal_arrows_cycle_terminal_tabs(windows, activate_test_window):
     _, (window, other) = windows

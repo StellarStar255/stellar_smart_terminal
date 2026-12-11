@@ -2050,23 +2050,20 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     @classmethod
     def _cycle_windows(cls, direction):
-        """在所有可见 MainWindow 之间按稳定顺序（创建时间）循环切换。
-
-        direction: +1 下一个 / -1 上一个。由 NSEvent 监听器（Cmd+`）或菜单触发，
-        绕开 macOS 原生 Cmd+` 的间歇性失灵。
-        """
-        from PyQt6.QtWidgets import QApplication
+        """Cycle through all visible main windows in global navigator order."""
         app = QApplication.instance()
         if not app:
             return
-        wins = [w for w in app.topLevelWidgets()
-                if isinstance(w, MainWindow) and not sip.isdeleted(w) and w.isVisible()]
-        if len(wins) < 2:
+        navigators = cls._iter_navigators()
+        if not navigators:
             return
         try:
-            wins.sort(key=lambda w: w.get_created_time())
-        except Exception:
-            logger.debug("_cycle_windows: suppressed exception", exc_info=True)
+            wins = navigators[0]._ordered_main_windows(app)
+        except RuntimeError:
+            logger.debug("Window closed while resolving cycle order", exc_info=True)
+            return
+        if len(wins) < 2:
+            return
         hover = _WindowSwitchHover.current
         current = hover.panel.window() if hover and not sip.isdeleted(hover.panel) else app.activeWindow()
         cur = wins.index(current) if current in wins else next(

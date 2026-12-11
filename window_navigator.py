@@ -3395,13 +3395,38 @@ class WindowNavigatorPanel(QWidget):
         if 1 <= number <= len(self._cached_windows):
             self._switch_to_window(self._cached_windows[number - 1])
 
+    def _ordered_main_windows(self, app):
+        """Return the global navigator order before search and screen filtering."""
+        windows = self._visible_main_windows(app)
+        if self._sort_mode == 'time':
+            windows.sort(key=lambda w: (w.get_created_time(), w._workspace_id))
+        elif self._sort_mode == 'name':
+            windows.sort(key=lambda w: (self._folder_aliases.get(self._folder_key(w)) or w.windowTitle(),
+                                        w.get_created_time(), w._workspace_id))
+        elif self._sort_mode == 'manual':
+            order = self._persisted_order or self._manual_order
+            ranks = {key: idx for idx, key in enumerate(order)}
+
+            def manual_sort_key(window):
+                key = window._workspace_id if self._persisted_order else id(window)
+                # Unranked windows follow creation order, independent of activation.
+                return ranks.get(key, len(order)), window.get_created_time(), window._workspace_id
+
+            windows.sort(key=manual_sort_key)
+        return windows
+
     def _refresh_window_list(self):
         """刷新窗口列表（优化：只在变化时更新）"""
         app = QApplication.instance()
         if not app:
             return
 
-        windows = self._visible_main_windows(app)
+        try:
+            windows = self._ordered_main_windows(app)
+        except Exception:
+            # A window can disappear while its sort key is read.
+            self._last_window_info = None
+            return
 
         # 给新出现的窗口挂标题/销毁信号（每窗口只挂一次），把变化即时推过来；
         # 接收方是本面板，面板销毁时 Qt 自动断开这些连接
@@ -3416,29 +3441,6 @@ class WindowNavigatorPanel(QWidget):
                 self._hooked_windows.add(w)
             except Exception:
                 logger.debug("_refresh_window_list: suppressed exception", exc_info=True)
-
-        # 根据排序模式排序（包一层 try：window 可能在 sort key 取值时被销毁）
-        try:
-            if self._sort_mode == 'time':
-                windows.sort(key=lambda w: (w.get_created_time(), w._workspace_id))
-            elif self._sort_mode == 'name':
-                windows.sort(key=lambda w: (self._folder_aliases.get(self._folder_key(w)) or w.windowTitle(),
-                                            w.get_created_time(), w._workspace_id))
-            elif self._sort_mode == 'manual':
-                # 手动排序：按保存的顺序排列，新窗口放到末尾
-                order = self._persisted_order or self._manual_order
-                ranks = {key: idx for idx, key in enumerate(order)}
-
-                def manual_sort_key(window):
-                    key = window._workspace_id if self._persisted_order else id(window)
-                    # Unranked windows follow creation order, independent of activation.
-                    return ranks.get(key, len(order)), window.get_created_time(), window._workspace_id
-
-                windows.sort(key=manual_sort_key)
-        except Exception:
-            # 排序过程中有窗口被删除，重置缓存并下次再刷
-            self._last_window_info = None
-            return
 
         # 检查是否有变化（标题/颜色/所在屏幕——窗口跨屏挪动也要重建，
         # 因为钉死的内嵌面板只显示本屏窗口）
