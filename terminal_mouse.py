@@ -253,11 +253,15 @@ class _QuickCommandList(QListWidget):
 
 
 class _CommandCategoryDelegate(QStyledItemDelegate):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._arrow = parent.style().standardIcon(QStyle.StandardPixmap.SP_ArrowRight)
+
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
         if index.data(_QuickCommandList.category_role) is not None:
             option.features |= QStyleOptionViewItem.ViewItemFeature.HasDecoration
-            option.icon = self.parent().style().standardIcon(QStyle.StandardPixmap.SP_ArrowRight)
+            option.icon = self._arrow
             option.decorationPosition = QStyleOptionViewItem.Position.Right
             option.decorationSize = QSize(12, 12)
 
@@ -822,6 +826,8 @@ class TerminalMenuMixin:
             else:
                 top_level.append(entry)
                 widest = max(widest, font.horizontalAdvance(label))
+            # The list now owns the command entry. Discard the temporary menu action.
+            action.deleteLater()
 
         owner = getattr(self, '_owner_window', None) or self.window()
         category_labels = {entry.category.casefold(): entry.category for entry in entries if entry.category}

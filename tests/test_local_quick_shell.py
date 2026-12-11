@@ -688,6 +688,8 @@ class TestLocalQuickShell(unittest.TestCase):
             self.assertEqual([listing.item(i).text() for i in range(4)],
                              ['★  Command 3', '★  Command 9', 'Command 0', 'Command 1'])
             self.assertEqual(listing.count(), len(presets))
+            self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.assertFalse(any(action.data() is not None for action in submenu.findChildren(QAction)))
             scrollbar = listing.verticalScrollBar()
             self.assertGreater(scrollbar.maximum(), 0)
             footer = [add_action, manage_action, submenu.search_toggle]
