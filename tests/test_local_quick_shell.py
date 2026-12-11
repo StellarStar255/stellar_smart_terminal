@@ -429,6 +429,27 @@ class TestLocalQuickShell(unittest.TestCase):
                 self.assertEqual(listing.currentRow(), 1)
                 child = hover_row(2)
                 self.assertEqual(child.command_list.item(0).text(), 'Inspect seeds')
+                last = listing.visualItemRect(listing.item(2))
+                separator_point = listing.viewport().mapToGlobal(last.bottomLeft() + QPoint(20, 2))
+                self.assertIsNone(listing.item_at_pointer(separator_point))
+                pointer.pos.return_value = separator_point
+                QTest.qWait(200)
+                self.assertIs(self.app.activePopupWidget(), child)
+
+                footer = menu.actionGeometry(menu.footer_actions[0]).center()
+                pointer.pos.return_value = menu.mapToGlobal(footer)
+                QTest.qWait(200)
+                self.assertIs(self.app.activePopupWidget(), menu)
+
+                center = listing.viewport().mapToGlobal(last.center())
+                for point in (center, separator_point):
+                    pointer.pos.return_value = point
+                    QTest.mouseMove(menu.windowHandle(), menu.mapFromGlobal(point))
+                    QTest.qWait(10)
+                QTest.qWait(200)
+                child = self.app.activePopupWidget()
+                self.assertIsInstance(child, _CommandCategoryMenu)
+                self.assertEqual(child.command_list.item(0).text(), 'Inspect seeds')
                 action = next(a for a in root.actions() if a.text() == t('ctx.open_current_dir'))
                 pointer.pos.return_value = root.mapToGlobal(root.actionGeometry(action).center())
                 QTest.qWait(400)

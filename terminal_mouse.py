@@ -516,6 +516,29 @@ class _CommandCategoryCascade(QObject):
                 self.cancel_switch()
         return False
 
+    def item_at_pointer(self, pointer):
+        commands = self.menu.command_list
+        item = commands.item_at_pointer(pointer)
+        if item is not None:
+            return item
+        # Treat the small divider below the highlighted last category as
+        # part of its hover area, without covering any footer action.
+        current = commands.currentItem()
+        if current is None or commands.row(current) != commands.count() - 1:
+            return None
+        if current.data(commands.category_role) is None:
+            return None
+        viewport = commands.viewport()
+        row_rect = commands.visualItemRect(current)
+        point = viewport.mapFromGlobal(pointer)
+        if not viewport.rect().contains(row_rect):
+            return None
+        if not (row_rect.left() <= point.x() <= row_rect.right()
+                and viewport.height() <= point.y() <= row_rect.bottom() + 8):
+            return None
+        action = self.menu.actionAt(self.menu.mapFromGlobal(pointer))
+        return current if action is None or action.isSeparator() else None
+
     def track_pointer(self, pointer):
         if pointer == self.pointer:
             return
@@ -530,7 +553,7 @@ class _CommandCategoryCascade(QObject):
             self.cancel_switch()
             return
         commands = self.menu.command_list
-        item = commands.item_at_pointer(pointer)
+        item = self.item_at_pointer(pointer)
         if item is not None:
             commands.highlight_item(item)
         else:
@@ -552,15 +575,14 @@ class _CommandCategoryCascade(QObject):
         item = self.pending
         self.pending = None
         pointer = QCursor.pos()
-        commands = self.menu.command_list
-        current = commands.item_at_pointer(pointer)
+        current = self.item_at_pointer(pointer)
         if not self.menu.frameGeometry().contains(pointer):
             self.track_pointer(pointer)
             return
         if self.popup is not None and (current is self.row or self.popup.frameGeometry().contains(pointer)):
             self.track_pointer(pointer)
             return
-        category = current is not None and current.data(commands.category_role) is not None
+        category = current is not None and current.data(_QuickCommandList.category_role) is not None
         if (current if category else None) is not item:
             self.track_pointer(pointer)
             return
