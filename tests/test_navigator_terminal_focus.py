@@ -17,6 +17,25 @@ from window_navigator import WindowNavigatorPanel
 _APP = None
 
 
+def press_cmd_shift_arrow(window, key):
+    if QApplication.platformName() != "cocoa":
+        QTest.keyClick(window.terminal, key, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        return
+    from AppKit import (NSApp, NSEvent, NSEventModifierFlagCommand, NSEventModifierFlagShift,
+                        NSEventTypeKeyDown, NSEventTypeKeyUp)
+
+    char, code = {
+        Qt.Key.Key_Up: ("\uf700", 126), Qt.Key.Key_Down: ("\uf701", 125),
+        Qt.Key.Key_Left: ("\uf702", 123), Qt.Key.Key_Right: ("\uf703", 124),
+    }[key]
+    for kind in (NSEventTypeKeyDown, NSEventTypeKeyUp):
+        event = NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+            kind, (0, 0), NSEventModifierFlagCommand | NSEventModifierFlagShift,
+            0, window._native_ns_window().windowNumber(), None, char, char, False, code)
+        NSApp.postEvent_atStart_(event, False)
+    QTest.qWait(30)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS default window shortcuts")
 def test_cmd_shift_arrows_cycle_windows_from_terminal(windows, activate_test_window):
     _, (first, second) = windows
@@ -27,12 +46,11 @@ def test_cmd_shift_arrows_cycle_windows_from_terminal(windows, activate_test_win
             activate_test_window(window)
             window.terminal.setFocus()
             wait_for_keyboard_focus(window.terminal)
-        modifiers = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
-        QTest.keyClick(second.terminal, Qt.Key.Key_Up, modifiers)
+        press_cmd_shift_arrow(second, Qt.Key.Key_Up)
         wait_for_keyboard_focus(first.terminal)
-        QTest.keyClick(first.terminal, Qt.Key.Key_Up, modifiers)
+        press_cmd_shift_arrow(first, Qt.Key.Key_Up)
         wait_for_keyboard_focus(third.terminal)
-        QTest.keyClick(third.terminal, Qt.Key.Key_Down, modifiers)
+        press_cmd_shift_arrow(third, Qt.Key.Key_Down)
         wait_for_keyboard_focus(first.terminal)
     finally:
         third._force_closing = True
@@ -48,9 +66,12 @@ def test_cmd_shift_horizontal_arrows_cycle_terminal_tabs(windows, activate_test_
     activate_test_window(window)
     window.tab_widget.setCurrentIndex(1)
     window.terminal.setFocus()
-    modifiers = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
     for key, index in ((Qt.Key.Key_Left, 0), (Qt.Key.Key_Left, 2), (Qt.Key.Key_Right, 0)):
-        QTest.keyClick(window.terminal, key, modifiers)
+        press_cmd_shift_arrow(window, key)
+        for _ in range(40):
+            if window.tab_widget.currentIndex() == index:
+                break
+            QTest.qWait(10)
         assert window.tab_widget.currentIndex() == index
         assert QApplication.activeWindow() is window
         assert other.tab_widget.count() == 1

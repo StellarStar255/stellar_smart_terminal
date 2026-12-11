@@ -777,6 +777,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
     def test_saved_opacity_binding_takes_priority_over_new_window_default(self):
         import app_config
         from PyQt6.QtGui import QKeySequence
+        from dialogs import ShortcutSettingsDialog
 
         app_config.update_config({"keyboard_shortcuts": {"opacity_up": "Ctrl+Shift+Up"}})
         restored = self.MW()
@@ -785,6 +786,16 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertTrue(restored.shortcut_actions["prev_window"].shortcut().isEmpty())
         self.assertEqual(restored.shortcut_actions["next_window"].shortcut(), QKeySequence("Ctrl+Shift+Down"))
         self.assertTrue(restored.shortcut_actions["opacity_down"].shortcut().isEmpty())
+
+        def clear_opacity(dialog):
+            self.assertEqual(dialog.get_shortcuts()["prev_window"], "")
+            dialog._on_captured("opacity_up", "")
+            return dialog.DialogCode.Accepted
+
+        with patch.object(ShortcutSettingsDialog, "exec", clear_opacity):
+            restored._show_shortcut_settings()
+        self.assertEqual(restored.shortcut_actions["prev_window"].shortcut(), QKeySequence("Ctrl+Shift+Up"))
+        self.assertNotIn("prev_window", app_config.read_config().get("keyboard_shortcuts", {}))
 
     def test_open_shortcut_sheet_tracks_disabled_and_restored_number_keys(self):
         from dialogs import ShortcutSettingsDialog

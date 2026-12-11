@@ -2172,9 +2172,15 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return
         result = dialog.get_shortcuts()  # {action_id: seq}
         # 只把和默认值不同的项记成覆盖，保持配置精简、默认值可随版本演进
-        overrides = {action_id: result[action_id]
-                     for action_id, default, _, _ in self._SHORTCUT_SPECS
-                     if result.get(action_id, default) != default}
+        overrides = {}
+        for action_id, default, _, _ in self._SHORTCUT_SPECS:
+            sequence = result.get(action_id, default)
+            if sequence == default:
+                continue
+            # A default hidden by a conflict is different from an explicit clear.
+            if not (sequence or current[action_id] or action_id in self._custom_shortcuts):
+                continue
+            overrides[action_id] = sequence
         focus = QApplication.focusWidget()
         for window in QApplication.topLevelWidgets():
             if not isinstance(window, MainWindow) or not hasattr(window, "shortcut_actions"):
