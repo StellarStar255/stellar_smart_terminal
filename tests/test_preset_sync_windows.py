@@ -619,6 +619,8 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
         with TemporaryDirectory() as project, TemporaryDirectory() as other_project, \
                 patch.object(first, '_window_cwd', project), patch.object(second, '_window_cwd', project), \
                 patch.object(PresetDialog, 'exec', edit):
+            first._load_local_commands()
+            second._load_local_commands()
             first.local_presets = presets
             first._manage_local_presets()
             self.assertEqual(first.local_command_categories, ['Nursery'])
@@ -679,10 +681,11 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
         from pathlib import Path
         from PyQt6.QtCore import QPoint, Qt
         from PyQt6.QtTest import QTest
-        from PyQt6.QtWidgets import QMenu
+        from PyQt6.QtWidgets import QApplication, QMenu
         from dialogs import get_default_shell
         from i18n import t
         from recent_commands import recent_local_presets
+        from terminal_mouse import _CommandCategoryMenu
 
         window = self.windows[0]
         terminal = window.terminal
@@ -698,11 +701,13 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
             menu = action.menu()
             self.assertTrue(QTest.qWaitForWindowExposed(menu))
             listing = menu.command_list
-            QTest.keyClick(listing, Qt.Key.Key_Return)
+            QTest.keyClick(listing, Qt.Key.Key_Right)
+            child = QApplication.activePopupWidget()
+            self.assertIsInstance(child, _CommandCategoryMenu)
             self.assertTrue(menu.isVisible())
-            QTest.keyClick(listing, Qt.Key.Key_Down)
-            QTest.keyClick(listing, Qt.Key.Key_Return)
+            QTest.keyClick(child.command_list, Qt.Key.Key_Return)
             self.assertFalse(menu.isVisible())
+            self.assertFalse(parent.isVisible())
 
         with TemporaryDirectory() as project, patch.object(window, '_quick_command_search', {'local': False}):
             window._on_directory_completion_submitted(project)

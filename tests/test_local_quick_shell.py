@@ -10,7 +10,7 @@ from PyQt6.QtCore import QEvent, QPoint, Qt
 from PyQt6.QtGui import QAction, QContextMenuEvent, QCursor, QInputMethodEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu
-from terminal_mouse import _QuickCommandMenu
+from terminal_mouse import _CommandCategoryMenu, _QuickCommandMenu
 from terminal_widget import TerminalWidget
 
 
@@ -260,7 +260,7 @@ class TestLocalQuickShell(unittest.TestCase):
         self.assertIs(self.app.focusWidget(), action.menu().search_box)
         return action.menu()
 
-    def test_local_categories_expand_in_place_and_search_across_collapsed_groups(self):
+    def test_local_categories_open_a_submenu_and_search_across_groups(self):
         menu = self._open_project_menu_with_keyboard([
             {'name': 'Overview', 'commands': ['echo overview'], 'category': 'Orchard', 'pinned': True},
             {'name': 'Notes', 'commands': ['echo notes']},
@@ -272,17 +272,20 @@ class TestLocalQuickShell(unittest.TestCase):
         def labels():
             return [listing.item(i).text() for i in range(listing.count())]
 
-        self.assertEqual(labels(), ['★  Overview', 'Notes', '▸  Orchard', '▸  Greenhouse'])
+        self.assertEqual(labels(), ['★  Overview', 'Notes', 'Orchard', 'Greenhouse'])
         QTest.keyClick(menu.search_box, Qt.Key.Key_Down)
         QTest.keyClick(menu.search_box, Qt.Key.Key_Down)
-        QTest.keyClick(menu.search_box, Qt.Key.Key_Return)
+        QTest.keyClick(menu.search_box, Qt.Key.Key_Right)
+        child = self.app.activePopupWidget()
+        self.assertIsInstance(child, _CommandCategoryMenu)
         self.assertTrue(menu.isVisible())
-        self.assertEqual(labels()[2:4], ['▾  Orchard', '     Inspect apples'])
+        self.assertEqual(child.command_list.item(0).text(), 'Inspect apples')
+        self.assertEqual(labels()[2:], ['Orchard', 'Greenhouse'])
         self.w._execute_commands.assert_not_called()
-        header = listing.visualItemRect(listing.item(2)).center()
-        QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=header)
-        self.assertEqual(labels()[2:], ['▸  Orchard', '▸  Greenhouse'])
-        QTest.keyClicks(self.app.focusWidget(), 'Greenhouse')
+        QTest.keyClick(child.command_list, Qt.Key.Key_Left)
+        self.assertIs(self.app.activePopupWidget(), menu)
+        self.assertIs(self.app.focusWidget(), menu.search_box)
+        QTest.keyClicks(menu.search_box, 'Greenhouse')
         self.assertEqual(labels(), ['Inspect herbs  ·  Greenhouse'])
         menu.search_box.setText('cultivar')
         self.assertEqual(labels(), ['Inspect apples  ·  Orchard'])
@@ -303,10 +306,13 @@ class TestLocalQuickShell(unittest.TestCase):
         self.assertTrue(menu.isVisible())
         self.assertFalse(menu.search_box.isVisible())
         self.w._execute_commands.assert_not_called()
-        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Down)
-        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Down)
-        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Return)
+        child = self.app.activePopupWidget()
+        self.assertIsInstance(child, _CommandCategoryMenu)
+        QTest.keyClick(child.command_list, Qt.Key.Key_Down)
+        QTest.keyClick(child.command_list, Qt.Key.Key_Down)
+        QTest.keyClick(child.command_list, Qt.Key.Key_Return)
         self.assertFalse(menu.isVisible())
+        self.assertFalse(self.menu.isVisible())
         self.w._execute_commands.assert_called_once_with(['echo pears'])
 
     def test_large_category_keeps_the_footer_and_last_command_reachable(self):
@@ -317,55 +323,90 @@ class TestLocalQuickShell(unittest.TestCase):
         self.assertEqual(listing.count(), 1)
         self.app.processEvents()
         menu.move(menu.x(), menu.popup_bounds.bottom() - menu.height() + 1)
-        collapsed_height = menu.height()
+        parent_geometry = menu.geometry()
         QTest.keyClick(menu.search_box, Qt.Key.Key_Return)
-        self.app.processEvents()
-        self.assertTrue(menu.isVisible())
-        self.assertEqual(listing.count(), 121)
-        self.assertGreater(menu.height(), collapsed_height)
-        self.assertEqual(listing.geometry(), menu.actionGeometry(menu.command_list_action))
-        self.assertGreater(listing.verticalScrollBar().maximum(), 0)
-        self.assertLessEqual(menu.geometry().bottom(), menu.popup_bounds.bottom())
+        child = self.app.activePopupWidget()
+        self.assertIsInstance(child, _CommandCategoryMenu)
+        self.assertEqual(menu.geometry(), parent_geometry)
+        self.assertEqual(listing.count(), 1)
+        child_list = child.command_list
+        self.assertEqual(child_list.count(), 120)
+        self.assertEqual(child_list.geometry(), child.actionGeometry(child.command_list_action))
+        self.assertGreater(child_list.verticalScrollBar().maximum(), 0)
+        self.assertLessEqual(child.geometry().bottom(), menu.popup_bounds.bottom())
         for action in menu.footer_actions:
             self.assertTrue(menu.rect().contains(menu.actionGeometry(action)))
 
-        menu.search_box.setText('packet-119')
-        self.assertEqual(listing.count(), 1)
-        menu.search_box.clear()
-        self.assertEqual(listing.count(), 121)
-        menu.search_toggle.trigger()
-        self.assertFalse(menu.search_box.isVisible())
-        listing.scrollToBottom()
+        child_list.scrollToBottom()
         self.app.processEvents()
-        last = listing.visualItemRect(listing.item(120)).center()
-        self.assertTrue(listing.viewport().rect().contains(last))
+        last = child_list.visualItemRect(child_list.item(119)).center()
+        self.assertTrue(child_list.viewport().rect().contains(last))
         self.w._execute_commands.assert_not_called()
-        QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=last)
+        QTest.mouseClick(child_list.viewport(), Qt.MouseButton.LeftButton, pos=last)
         self.w._execute_commands.assert_called_once_with(['echo packet-119'])
 
-    def test_double_click_on_category_does_not_run_the_command_moved_under_it(self):
-        menu = self._open_project_menu_with_keyboard([
-            {'name': f'Crate {i:03}', 'commands': [f'echo crate-{i}'], 'category': 'Warehouse'}
-            for i in range(50)
-        ])
-        listing = menu.command_list
-        menu.move(menu.x(), menu.popup_bounds.bottom() - menu.height() + 1)
-        viewport = listing.viewport()
-        header = listing.visualItemRect(listing.item(0)).center()
-        click_position = viewport.mapToGlobal(header)
-        QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=header)
-        self.app.processEvents()
-        self.assertEqual(listing.count(), 51)
-        new_position = viewport.mapFromGlobal(click_position)
-        self.assertIsNotNone(listing.itemAt(new_position))
-        self.assertNotEqual(listing.itemAt(new_position), listing.item(0))
-        QTest.mouseDClick(viewport, Qt.MouseButton.LeftButton, pos=new_position)
-        QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=new_position)
-        self.assertTrue(menu.isVisible())
-        self.w._execute_commands.assert_not_called()
-        target = listing.itemAt(new_position).data(Qt.ItemDataRole.UserRole)
-        QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=new_position)
-        self.w._execute_commands.assert_called_once_with([target.search_text])
+    def test_hover_opens_category_on_either_side_and_switches_without_executing(self):
+        from i18n import t
+
+        self.w.local_quick_commands_provider = lambda: [
+            {'name': 'Inspect crates', 'commands': ['echo crates'], 'category': 'Warehouse'},
+            {'name': 'Inspect seeds', 'commands': ['echo seeds'], 'category': 'Greenhouse'},
+        ]
+        self.w.resize(600, 400)
+        self.w.show()
+        self.w.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(self.w))
+        bounds = self.w.windowHandle().screen().availableGeometry()
+        pointer = Mock()
+        pointer.pos.return_value = QCursor.pos()
+
+        def browse(root, pos):
+            root.popup(pos)
+            local = next(a for a in root.actions() if a.text() == t('ctx.local_quick_commands'))
+            menu = local.menu()
+            try:
+                def hover_local_menu():
+                    pointer.pos.return_value = root.mapToGlobal(root.actionGeometry(local).center())
+                    QTest.qWait(450)
+                    self.assertTrue(menu.isVisible())
+                    return menu.command_list
+
+                listing = hover_local_menu()
+
+                def hover_row(row):
+                    point = listing.visualItemRect(listing.item(row)).center()
+                    pointer.pos.return_value = listing.viewport().mapToGlobal(point)
+                    QTest.qWait(300)
+                    popup = self.app.activePopupWidget()
+                    self.assertIsInstance(popup, _CommandCategoryMenu)
+                    return popup
+
+                child = hover_row(0)
+                self.assertEqual(child.x() > menu.x(), pos.x() == bounds.left() + 8)
+                self.assertTrue(bounds.contains(child.geometry()))
+                pointer.pos.return_value = child.mapToGlobal(child.rect().center())
+                QTest.qWait(300)
+                self.assertIs(self.app.activePopupWidget(), child)
+                child = hover_row(1)
+                self.assertEqual(child.command_list.item(0).text(), 'Inspect seeds')
+                action = next(a for a in root.actions() if a.text() == t('ctx.open_current_dir'))
+                pointer.pos.return_value = root.mapToGlobal(root.actionGeometry(action).center())
+                QTest.qWait(400)
+                self.assertTrue(root.isVisible())
+                self.assertFalse(menu.isVisible())
+                self.assertIs(self.app.activePopupWidget(), root)
+                hover_local_menu()
+                child = hover_row(1)
+                QTest.keyClick(child.command_list, Qt.Key.Key_Escape)
+                self.assertIs(self.app.activePopupWidget(), menu)
+                self.w._execute_commands.assert_not_called()
+            finally:
+                root.close()
+
+        with patch.object(QMenu, 'exec', browse), patch('terminal_mouse.QCursor', pointer):
+            for x in (bounds.left() + 8, bounds.right() - 8):
+                with self.subTest(x=x):
+                    self.w._show_terminal_menu(QPoint(x, bounds.top() + 40), self.w)
 
     def test_hover_moves_selection_and_keyboard_uses_highlighted_command(self):
         menu = self._open_project_menu_with_keyboard()

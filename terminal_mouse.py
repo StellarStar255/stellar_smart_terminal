@@ -26,14 +26,15 @@ import time
 from collections import Counter
 from difflib import SequenceMatcher
 
-from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QTimer, QUrl, Qt, pyqtSignal
+from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QSize, QTimer, QUrl, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QAction, QActionEvent, QActionGroup, QColor, QCursor, QPainter, QDesktopServices,
     QDragEnterEvent, QDropEvent, QKeySequence, QMouseEvent
 )
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QMenu, QPushButton, QStyle, QTabWidget, QToolButton, QToolTip, QWidget, QWidgetAction,
+    QMenu, QPushButton, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTabWidget,
+    QToolButton, QToolTip, QWidget, QWidgetAction,
 )
 from command_palette import Command, CommandSearchEdit, matching_commands
 from recent_commands import forget_local_command, recent_local_presets
@@ -67,11 +68,10 @@ class _TerminalContextMenu(QMenu):
         if not self.rect().contains(point):
             return
         popup = QApplication.activePopupWidget()
-        if popup is not self:
-            if not isinstance(popup, QMenu) or popup.parentWidget() is not self:
+        while popup is not self:
+            if not isinstance(popup, QMenu) or popup.frameGeometry().contains(pointer):
                 return
-            if popup.frameGeometry().contains(pointer):
-                return
+            popup = popup.parentWidget()
         action = self.actionAt(point)
         if action is not None and action.isEnabled() and not action.isSeparator():
             self.setActiveAction(action)
@@ -179,27 +179,6 @@ class _FrequentCommandRow(QWidget):
 class _QuickCommandList(QListWidget):
     category_role = Qt.ItemDataRole.UserRole + 1
     keyboard_activated = pyqtSignal(QListWidgetItem)
-    _discard_double_click_release = False
-
-    def mousePressEvent(self, event):
-        self._discard_double_click_release = False
-        super().mousePressEvent(event)
-
-    def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            # Expanding a category on the first click can put a command under
-            # the same screen position before the second click arrives.
-            self._discard_double_click_release = True
-            event.accept()
-            return
-        super().mouseDoubleClickEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        if self._discard_double_click_release and event.button() == Qt.MouseButton.LeftButton:
-            self._discard_double_click_release = False
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
 
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
@@ -210,6 +189,10 @@ class _QuickCommandList(QListWidget):
                 menu.setActiveAction(menu.command_list_action)
             self.setCurrentItem(item)
 
+    def current_category(self):
+        item = self.currentItem()
+        return item.data(self.category_role) if item is not None else None
+
     def keyPressEvent(self, event):
         # Let the enclosing menu handle submenu navigation and dismissal.
         key = event.key()
@@ -217,12 +200,17 @@ class _QuickCommandList(QListWidget):
         if menu.activeAction() in menu.footer_actions:
             event.ignore()
             return
+        item = self.currentItem()
+        if key == Qt.Key.Key_Right and self.current_category() is not None:
+            self.keyboard_activated.emit(item)
+            event.accept()
+            return
         if (key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Escape)
-                or (key == Qt.Key.Key_Down and self.currentRow() in (-1, self.count() - 1))):
+                or (menu.footer_actions and key == Qt.Key.Key_Down
+                    and self.currentRow() in (-1, self.count() - 1))):
             event.ignore()
             return
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            item = self.currentItem()
             if item is not None:
                 self.keyboard_activated.emit(item)
             event.accept()
@@ -230,13 +218,28 @@ class _QuickCommandList(QListWidget):
         super().keyPressEvent(event)
 
 
+class _CommandCategoryDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if index.data(_QuickCommandList.category_role) is not None:
+            option.features |= QStyleOptionViewItem.ViewItemFeature.HasDecoration
+            option.icon = self.parent().style().standardIcon(QStyle.StandardPixmap.SP_ArrowRight)
+            option.decorationPosition = QStyleOptionViewItem.Position.Right
+            option.decorationSize = QSize(12, 12)
+
+
 class _QuickCommandFilter(CommandSearchEdit):
     def keyPressEvent(self, event):
         if self.composing:
             super().keyPressEvent(event)
             event.accept()
-        elif event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.parentWidget().command_list.keyPressEvent(event)
+            return
+        commands = self.parentWidget().command_list
+        key = event.key()
+        if (key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                or (key == Qt.Key.Key_Right and not self.text()
+                    and commands.current_category() is not None)):
+            commands.keyPressEvent(event)
         else:
             super().keyPressEvent(event)
 
@@ -245,6 +248,7 @@ class _QuickCommandMenu(QMenu):
     command_list = None
     command_list_action = None
     search_toggle = None
+    search_action = None
 
     footer_actions = ()
     popup_bounds = None
@@ -287,7 +291,10 @@ class _QuickCommandMenu(QMenu):
         super().showEvent(event)
         if self.command_list is not None:
             self.fit_vertical_position()
-            (self.search_box if self.search_action.isVisible() else self.command_list).setFocus()
+            focus = self.command_list
+            if self.search_action is not None and self.search_action.isVisible():
+                focus = self.search_box
+            focus.setFocus()
 
     def mouseReleaseEvent(self, event):
         if (self.search_toggle is not None and event.button() == Qt.MouseButton.LeftButton
@@ -313,7 +320,7 @@ class _QuickCommandMenu(QMenu):
                 self.close()
                 self.parentWidget().close()
             return
-        if (self.command_list is not None and self.search_action.isVisible()
+        if (self.command_list is not None and self.search_action is not None and self.search_action.isVisible()
                 and event.text() and event.text().isprintable()):
             self.search_box.setFocus()
             self.search_box.keyPressEvent(event)
@@ -329,6 +336,119 @@ class _QuickCommandMenu(QMenu):
             if event.key() == Qt.Key.Key_Down:
                 self.setActiveAction(self.command_list_action)
         super().keyPressEvent(event)
+
+
+class _CommandCategoryMenu(_QuickCommandMenu):
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Escape):
+            self.close()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class _CommandCategoryCascade:
+    """Anchor category popups to list rows, which are inside a single QWidgetAction."""
+
+    def __init__(self, menu, available, open_category):
+        self.menu = menu
+        self.available = available
+        self.open_category = open_category
+        self.popup = None
+        self.row = None
+        self.timer = QTimer(menu, interval=50)
+        self.timer.timeout.connect(self.follow_pointer)
+        menu.aboutToShow.connect(self.start)
+        menu.aboutToHide.connect(self.stop)
+        menu.command_list.verticalScrollBar().valueChanged.connect(self.reset)
+        self.start()
+
+    def start(self):
+        self.reset()
+        self.timer.start()
+
+    def reset(self, _scroll_position=None):
+        if self.popup is not None:
+            self.popup.close()
+        self.pointer = QCursor.pos()
+        self.pending = None
+        self.pending_since = 0
+
+    def stop(self):
+        self.timer.stop()
+        self.reset()
+
+    def follow_pointer(self):
+        pointer = QCursor.pos()
+        commands = self.menu.command_list
+        if pointer != self.pointer:
+            self.pointer = pointer
+            self.pending = None
+            if self.popup is not None and self.popup.frameGeometry().contains(pointer):
+                return
+            if not self.menu.frameGeometry().contains(pointer):
+                return
+            viewport = commands.viewport()
+            point = viewport.mapFromGlobal(pointer)
+            item = commands.itemAt(point) if viewport.rect().contains(point) else None
+            if item is not self.row or self.popup is None:
+                self.pending = pointer, item
+                self.pending_since = time.monotonic()
+        if self.pending is None or time.monotonic() - self.pending_since < 0.16:
+            return
+        pointer, item = self.pending
+        self.pending = None
+        if item is not None and item.data(commands.category_role) is not None:
+            self.open_category(item, False)
+        elif self.popup is not None:
+            self.popup.close()
+            if item is not None:
+                commands.setCurrentItem(item)
+            else:
+                action = self.menu.actionAt(self.menu.mapFromGlobal(pointer))
+                if action in self.menu.footer_actions:
+                    self.menu.setActiveAction(action)
+
+    def show(self, item, child, keyboard):
+        if self.popup is not None:
+            self.popup.close()
+        commands = self.menu.command_list
+        self.menu.setActiveAction(self.menu.command_list_action)
+        commands.setCurrentItem(item)
+        commands.scrollToItem(item)
+        self.popup = child
+        self.row = item
+        self.pending = None
+        self.pointer = QCursor.pos()
+
+        def clear():
+            self.popup = self.row = None
+            child.deleteLater()
+
+        child.aboutToHide.connect(clear)
+        frame = self.menu.frameGeometry()
+        left = frame.left() - self.available.left()
+        right = self.available.right() - frame.right()
+        width = child.sizeHint().width()
+        # Continue away from the context menu to keep the previous level reachable.
+        parent_frame = self.menu.parentWidget().frameGeometry()
+        open_right = frame.center().x() >= parent_frame.center().x()
+        room = right if open_right else left
+        opposite = left if open_right else right
+        if room < min(width, 180) and opposite > room:
+            open_right = not open_right
+            room = opposite
+        if room < width:
+            # Retain a readable strip even on very narrow displays.
+            child.command_list.setMinimumWidth(0)
+            child.setFixedWidth(max(min(width, 120), room))
+            width = child.width()
+        x = frame.right() + 1 if open_right else frame.left() - width
+        x = max(self.available.left(), min(x, self.available.right() - width + 1))
+        anchor = commands.viewport().mapToGlobal(commands.visualItemRect(item).topLeft())
+        child.popup(QPoint(x, anchor.y()))
+        if keyboard:
+            child.command_list.setCurrentRow(0)
 
 
 def _history_gesture(method):
@@ -589,18 +709,8 @@ class TerminalMenuMixin:
         if has_commands:
             menu.insertSeparator(footer)
 
-    def _fit_quick_command_menu(self, menu, popup_pos, scope="global"):
-        screen = QApplication.screenAt(popup_pos) or QApplication.primaryScreen()
-        available = screen.availableGeometry()
-        font = menu.fontMetrics()
-        row_height = font.height() + 12
-        width_limit = min(460, available.width() // 2)
-        actions = menu.actions()
-        separator = next((action for action in actions if action.isSeparator()), None)
-        if separator is None:
-            return
-        preset_actions = actions[:actions.index(separator)]
-
+    @staticmethod
+    def _make_quick_command_list(menu):
         # Keep scrolling inside the list instead of using QMenu's edge arrows.
         commands = _QuickCommandList(menu)
         commands.setAccessibleName(menu.title())
@@ -633,6 +743,21 @@ class TerminalMenuMixin:
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
         """)
+        return commands
+
+    def _fit_quick_command_menu(self, menu, popup_pos, scope="global"):
+        screen = QApplication.screenAt(popup_pos) or QApplication.primaryScreen()
+        available = screen.availableGeometry()
+        font = menu.fontMetrics()
+        row_height = font.height() + 12
+        width_limit = min(460, available.width() // 2)
+        actions = menu.actions()
+        separator = next((action for action in actions if action.isSeparator()), None)
+        if separator is None:
+            return
+        preset_actions = actions[:actions.index(separator)]
+
+        commands = self._make_quick_command_list(menu)
         entries = []
         labels = {}
         top_level = []
@@ -644,59 +769,52 @@ class TerminalMenuMixin:
             entries.append(entry)
             label = " ".join(action.text().splitlines())
             labels[id(entry)] = label
-            widest = max(widest, font.horizontalAdvance(label))
             if entry.category and not action.property("pinned"):
                 grouped.setdefault(entry.category.casefold(), []).append(entry)
-                widest = max(widest, font.horizontalAdvance("     " + label))
             else:
                 top_level.append(entry)
+                widest = max(widest, font.horizontalAdvance(label))
 
         owner = getattr(self, '_owner_window', None) or self.window()
         category_labels = {entry.category.casefold(): entry.category for entry in entries if entry.category}
         preferred = {name.casefold(): name for name in getattr(owner, "local_command_categories", [])}
         category_labels.update(preferred)
         category_order = [key for key in dict.fromkeys((*preferred, *grouped)) if key in grouped]
-        for key in category_order:
-            widest = max(widest, font.horizontalAdvance(f"▸  {category_labels[key]}"))
-        expanded = set()
+        if category_order:
+            commands.setItemDelegate(_CommandCategoryDelegate(commands))
+            widest = max(widest, max(font.horizontalAdvance(category_labels[key]) + 16
+                                     for key in category_order))
 
-        def add_command(entry, prefix="", show_category=False):
+        def add_command(listing, entry, show_category=False):
             label = labels[id(entry)]
-            if show_category and entry.category:
-                label += f"  ·  {category_labels[entry.category.casefold()]}"
-            item = QListWidgetItem(prefix + label)
+            category = entry.category if show_category else ""
+            if category:
+                label += f"  ·  {category_labels[category.casefold()]}"
+            item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, entry)
-            if font.horizontalAdvance(prefix + label) + 48 > width_limit:
+            if category or listing is not commands or font.horizontalAdvance(label) + 48 > width_limit:
                 item.setToolTip(label)
-            commands.addItem(item)
+            listing.addItem(item)
 
-        def populate(query, selected_category=None):
+        def populate(query):
             if menu.activeAction() in menu.footer_actions:
                 menu.setActiveAction(menu.search_action)
             commands.clear()
-            selected_row = 0
             if query.strip():
                 for entry in matching_commands(query, entries):
-                    add_command(entry, show_category=True)
+                    add_command(commands, entry, show_category=True)
             else:
                 for entry in top_level:
-                    add_command(entry)
+                    add_command(commands, entry)
                 for key in category_order:
-                    if key == selected_category:
-                        selected_row = commands.count()
-                    opened = key in expanded
                     name = category_labels[key]
-                    item = QListWidgetItem(f"{'▾' if opened else '▸'}  {name}")
+                    item = QListWidgetItem(name)
                     item.setData(commands.category_role, key)
-                    state = t("ctx.category_expanded" if opened else "ctx.category_collapsed", name=name)
-                    item.setData(Qt.ItemDataRole.AccessibleTextRole, state)
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, name)
                     item.setToolTip(name)
                     commands.addItem(item)
-                    if opened:
-                        for entry in grouped[key]:
-                            add_command(entry, prefix="     ")
             if commands.count():
-                commands.setCurrentRow(selected_row)
+                commands.setCurrentRow(0)
             else:
                 item = QListWidgetItem(t("ctx.filter_empty"))
                 item.setFlags(Qt.ItemFlag.NoItemFlags)
@@ -754,16 +872,16 @@ class TerminalMenuMixin:
                     event = QActionEvent(QEvent.Type.ActionChanged, menu.command_list_action)
                     QCoreApplication.sendEvent(menu, event)
 
-        def refresh_list(query, selected_category=None):
-            previous_scroll = commands.verticalScrollBar().value()
-            populate(query, selected_category)
+        cascade = None
+
+        def refresh_list(query):
+            if cascade is not None:
+                cascade.reset()
+            populate(query)
             if category_order:
                 set_list_height(toggle.isChecked())
                 menu.resize(menu.sizeHint())
                 menu.fit_vertical_position()
-                if selected_category is not None:
-                    commands.verticalScrollBar().setValue(previous_scroll)
-                    commands.scrollToItem(commands.currentItem())
 
         search.textChanged.connect(refresh_list)
         search_action.setVisible(enabled)
@@ -805,23 +923,54 @@ class TerminalMenuMixin:
 
         toggle.toggled.connect(toggle_search)
 
-        def activate(item):
-            if not menu.isVisible():
-                return
-            category = item.data(commands.category_role)
-            if category is not None:
-                expanded.symmetric_difference_update((category,))
-                refresh_list("", category)
-                (search if search_action.isVisible() else commands).setFocus()
-                return
+        def run_command(item):
             entry = item.data(Qt.ItemDataRole.UserRole)
             if entry is not None:
+                if cascade is not None:
+                    cascade.reset()
                 menu.close()
                 menu.parentWidget().close()
                 entry.run()
 
+        def open_category(item, keyboard):
+            if cascade.popup is not None and item is cascade.row:
+                return
+            key = item.data(commands.category_role)
+            child = _CommandCategoryMenu(category_labels[key], menu)
+            child.setStyleSheet(menu.styleSheet())
+            child.popup_bounds = menu.popup_bounds
+            listing = self._make_quick_command_list(child)
+            for entry in grouped[key]:
+                add_command(listing, entry)
+            widest_label = max(font.horizontalAdvance(listing.item(i).text())
+                               for i in range(listing.count()))
+            listing.setMinimumWidth(min(width_limit, max(180, widest_label + 48)))
+            item_height = listing.sizeHintForRow(0)
+            listing.setFixedHeight(min(item_height * listing.count(),
+                                       max(item_height, child.popup_bounds.height() - 12)))
+            action = QWidgetAction(child)
+            action.setDefaultWidget(listing)
+            child.addAction(action)
+            child.command_list = listing
+            child.command_list_action = action
+            listing.itemClicked.connect(run_command)
+            listing.keyboard_activated.connect(run_command)
+            cascade.show(item, child, keyboard)
+
+        if category_order:
+            cascade = _CommandCategoryCascade(menu, available, open_category)
+
+        def activate(item, keyboard=False):
+            if not menu.isVisible():
+                return
+            if item.data(commands.category_role) is not None:
+                open_category(item, keyboard)
+            else:
+                run_command(item)
+
         commands.itemClicked.connect(activate)
-        commands.keyboard_activated.connect(activate)
+        commands.keyboard_activated.connect(lambda item: activate(item, True))
+
 
 class TerminalTabWidget(TerminalMenuMixin, QTabWidget):
     def __init__(self, parent=None):
