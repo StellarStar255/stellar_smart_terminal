@@ -2664,10 +2664,10 @@ class WindowNavigatorPanel(QWidget):
         elif self.isVisible():
             tab.arm()
 
-    def show_floating(self, *, wait_for_visit=True):
+    def show_floating(self, *, wait_for_visit=True, restore_position=False):
         self._edge_tab.wait_for_visit = wait_for_visit and self._edge_tab.auto_hide
         # Stage Manager may inset a restored tool window while ordering it in.
-        position = (self.pos() if not wait_for_visit and self._edge_tab.auto_hide
+        position = (self.pos() if (restore_position or not wait_for_visit) and self._edge_tab.auto_hide
                     and self.testAttribute(Qt.WidgetAttribute.WA_Moved) else None)
         self.show()
         if self.isVisible():

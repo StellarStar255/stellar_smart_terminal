@@ -6159,7 +6159,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if MainWindow._navigator_dock_mode == 'embed':
             MainWindow._set_embed_enabled_all(True)
         else:
-            self._open_floating_navigator(wait_for_visit=False)
+            self._open_floating_navigator(restore_position=True)
             MainWindow._sync_nav_checkbox_state(True)
 
     def _on_window_nav_changed(self, state):
@@ -6260,7 +6260,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if nav is not None and sip.isdeleted(nav):
             MainWindow._global_window_navigator = None
 
-    def _open_floating_navigator(self, *, wait_for_visit=True):
+    def _open_floating_navigator(self, *, wait_for_visit=True, restore_position=False):
         nav = MainWindow._global_window_navigator
         if nav is None or sip.isdeleted(nav):
             nav = WindowNavigatorPanel()
@@ -6271,7 +6271,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             nav.apply_theme(self.THEMES.get(self.current_theme))
         nav.bind_number_shortcuts(nav, self._window_number_modifier, self._active_action_shortcuts())
         nav.select_window(self)
-        nav.show_floating(wait_for_visit=wait_for_visit)
+        nav.show_floating(wait_for_visit=wait_for_visit, restore_position=restore_position)
 
     def _show_floating_navigator(self):
         if MainWindow._navigator_dock_mode != 'float':

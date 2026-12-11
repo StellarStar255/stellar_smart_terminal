@@ -1437,7 +1437,7 @@ def test_startup_restores_float_and_quit_preserves_explicit_choice(windows, monk
 
 
 @pytest.mark.parametrize('edge', ['left', 'right'])
-def test_startup_stows_restored_edge_without_first_mouse_visit(windows, monkeypatch, edge):
+def test_startup_shows_restored_edge_until_first_mouse_visit(windows, monkeypatch, edge):
     _, (w, _) = windows
     area = w.screen().availableGeometry()
     x = area.left() if edge == 'left' else area.right() - 319
@@ -1456,10 +1456,18 @@ def test_startup_stows_restored_edge_without_first_mouse_visit(windows, monkeypa
         monkeypatch.setattr(WindowNavigatorPanel, 'raise_', raise_with_inset)
     w._saved_navigator_enabled = True
     with patch('app_config.read_config', return_value=config), patch('app_config.update_config'), patch(
-            'window_navigator.QCursor.pos', return_value=area.topLeft()):
+            'window_navigator.QCursor.pos', return_value=area.center()) as pointer:
         w._restore_navigator_on_startup()
         nav = MainWindow._global_window_navigator
         try:
+            QTest.qWait(350)
+            assert nav.isVisible()
+            assert nav._edge_tab.edge() == edge
+            assert not nav._edge_tab.isVisible()
+            assert w.window_nav_checkbox.isChecked()
+            pointer.return_value = nav.frameGeometry().center()
+            nav._edge_tab.check_pointer()
+            pointer.return_value = area.center()
             for _ in range(40):
                 if nav._edge_tab.isVisible():
                     break
