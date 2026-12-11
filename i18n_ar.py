@@ -265,6 +265,7 @@ TRANSLATIONS = {
     "window.show_floating": "إظهار مستعرض النوافذ العائم",
     "window.edge_auto_hide": "إخفاء تلقائي عند حافة الشاشة",
     "window.maximize_all": "تكبير كل النوافذ",
+    "window.show_maximize_button": "إظهار زر تكبير كل النوافذ",
     "window.refresh": "تحديث",
     "window.folder_alias": "تعيين اسم بديل للمجلد…",
     "window.folder_alias_prompt": "{folder}\nالاسم في المستعرض (اتركه فارغًا لاستعادة الاسم الافتراضي)",

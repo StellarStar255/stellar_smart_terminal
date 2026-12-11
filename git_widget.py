@@ -127,6 +127,12 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
         p.drawPolyline(QPointF(s * .12, s * .62), QPointF(s * .12, s * .18), QPointF(s * .66, s * .18))
         p.drawRoundedRect(QRectF(s * .32, s * .36, s * .54, s * .45), s * .05, s * .05)
 
+    elif kind == 'maximize_all':
+        p.drawPolyline(QPointF(s * .13, s * .62), QPointF(s * .13, s * .17), QPointF(s * .60, s * .17))
+        p.drawRoundedRect(QRectF(s * .33, s * .38, s * .54, s * .45), s * .05, s * .05)
+        p.drawLine(QPointF(s * .57, s * .65), QPointF(s * .87, s * .17))
+        p.drawPolyline(QPointF(s * .71, s * .17), QPointF(s * .87, s * .17), QPointF(s * .87, s * .33))
+
     elif kind == 'list':
         # 三条横线：列表 / 返回主机列表
         m = s * 0.26

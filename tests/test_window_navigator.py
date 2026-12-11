@@ -211,10 +211,11 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         panel.set_folded(False)
         self.addCleanup(panel.deleteLater)
         panel.window_list.show_drag_hint(True)
+        panel.maximize_all_btn.show()
         panel.show()
         height = panel.full_height_checkbox
         self.assertCountEqual(panel.findChildren(QCheckBox), [panel.embed_checkbox, height])
-        controls = (panel.embed_checkbox, height, panel.settings_btn)
+        controls = (panel.embed_checkbox, height, panel.maximize_all_btn, panel.settings_btn)
         for language in SUPPORTED_LANGUAGES:
             set_language(language)
             panel.apply_language()
@@ -230,7 +231,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                             self.assertLessEqual(abs(box.geometry().center().y()
                                                      - controls[0].geometry().center().y()), 1)
                         self.assertLess(panel.embed_checkbox.geometry().right(), height.x())
-                        self.assertLess(height.geometry().right(), panel.settings_btn.x())
+                        self.assertLess(height.geometry().right(), panel.maximize_all_btn.x())
+                        self.assertLess(panel.maximize_all_btn.geometry().right(), panel.settings_btn.x())
+                        self.assertEqual(panel.maximize_all_btn.accessibleName(), t("window.maximize_all"))
                         listing = panel.window_list
                         hint = listing.drag_hint_label
                         self.assertEqual(hint.y(), listing.viewport().geometry().bottom() + 1)

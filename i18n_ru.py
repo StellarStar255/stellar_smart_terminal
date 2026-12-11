@@ -265,6 +265,7 @@ TRANSLATIONS = {
     "window.show_floating": "Показать плавающий навигатор окон",
     "window.edge_auto_hide": "Автоматически скрывать у края экрана",
     "window.maximize_all": "Развернуть все окна",
+    "window.show_maximize_button": "Показывать кнопку «Развернуть все окна»",
     "window.refresh": "Обновить",
     "window.folder_alias": "Задать псевдоним папки…",
     "window.folder_alias_prompt": "{folder}\nНазвание в навигаторе (оставьте пустым, чтобы вернуть исходное)",

@@ -265,6 +265,7 @@ TRANSLATIONS = {
     "window.show_floating": "떠 있는 창 탐색기 표시",
     "window.edge_auto_hide": "화면 가장자리에서 자동 숨기기",
     "window.maximize_all": "모든 창 최대화",
+    "window.show_maximize_button": "모든 창 최대화 버튼 표시",
     "window.refresh": "새로 고침",
     "window.folder_alias": "폴더 별칭 설정…",
     "window.folder_alias_prompt": "{folder}\n탐색기에 표시할 이름(비워 두면 기본 이름 복원)",

@@ -265,6 +265,7 @@ TRANSLATIONS = {
     "window.show_floating": "顯示懸浮視窗導航",
     "window.edge_auto_hide": "自動貼邊隱藏",
     "window.maximize_all": "最大化所有視窗",
+    "window.show_maximize_button": "顯示「最大化所有視窗」按鈕",
     "window.refresh": "重新整理",
     "window.folder_alias": "設定資料夾別名…",
     "window.folder_alias_prompt": "{folder}\n導航顯示名稱（留空恢復預設名稱）",

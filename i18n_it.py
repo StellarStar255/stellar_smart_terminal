@@ -265,6 +265,7 @@ TRANSLATIONS = {
     "window.show_floating": "Mostra navigatore finestre mobile",
     "window.edge_auto_hide": "Nascondi automaticamente al bordo dello schermo",
     "window.maximize_all": "Massimizza tutte le finestre",
+    "window.show_maximize_button": "Mostra il pulsante per massimizzare tutte le finestre",
     "window.refresh": "Aggiorna",
     "window.folder_alias": "Imposta alias cartella…",
     "window.folder_alias_prompt": "{folder}\nNome del navigatore (lasciare vuoto per ripristinare il default)",

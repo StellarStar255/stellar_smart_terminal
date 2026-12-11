@@ -2330,6 +2330,15 @@ class WindowNavigatorPanel(QWidget):
         # 列表字号不跟着控制栏一起变大，看着偏小。见 apply_gui_font_scale()。
         self._gui_font_scale = 1.0
 
+        self.maximize_all_btn = QPushButton()
+        self.maximize_all_btn.setFixedSize(28, 24)
+        self.maximize_all_btn.setIconSize(QSize(16, 16))
+        self.maximize_all_btn.setAccessibleName(t("window.maximize_all"))
+        self.maximize_all_btn.setToolTip(t("window.maximize_all"))
+        self.maximize_all_btn.clicked.connect(self._maximize_all_windows)
+        self.maximize_all_btn.hide()
+        self._options_row.addWidget(self.maximize_all_btn)
+
         # 设置按钮（小齿轮）：与导航选项同在一行，靠最右。
         # 用矢量绘制的齿轮图标（_make_git_tool_icon），避免 macOS 上 ⚙ 字形被渲染成
         # 彩色 emoji / 小点，保证清晰统一。
@@ -2580,6 +2589,8 @@ class WindowNavigatorPanel(QWidget):
             self.title_label.setText(t("window.navigator_list_title"))
         self.group_move_grip.setToolTip(t("window.group_move_tooltip"))
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
+        self.maximize_all_btn.setAccessibleName(t("window.maximize_all"))
+        self.maximize_all_btn.setToolTip(t("window.maximize_all"))
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
         self.window_list._fit_drag_hint()
         self._measure_option_labels()
@@ -2609,6 +2620,8 @@ class WindowNavigatorPanel(QWidget):
         margins = self.layout().contentsMargins()
         available = (self.width() - margins.left() - margins.right() - self._options_row.contentsMargins().right()
                      - self.settings_btn.width() - 3 * self._options_row.spacing())
+        if not self.maximize_all_btn.isHidden():
+            available -= self.maximize_all_btn.width() + self._options_row.spacing()
         left, right, _ = next((labels for labels in self._option_labels if labels[2] <= available),
                               self._option_labels[-1])
         if self.embed_checkbox.text() != left:
@@ -2884,6 +2897,15 @@ class WindowNavigatorPanel(QWidget):
         # Let the settings menu close before resizing its host window.
         QTimer.singleShot(0, maximize_next)
 
+    def _set_maximize_button_visible(self, enabled):
+        if not app_config.update_config({'navigator_show_maximize_button': enabled},
+                                        description='navigator-maximize-button'):
+            QMessageBox.warning(self, t('msg.save_failed'), t('status.config_save_failed'))
+            return
+        for nav in {self, *main_window.MainWindow._iter_navigators()}:
+            nav.maximize_all_btn.setVisible(enabled)
+            nav._fit_option_labels()
+
     def _show_settings_menu(self):
         """弹出设置菜单：排序、刷新和窗口操作。"""
         menu = QMenu(self)
@@ -2926,6 +2948,10 @@ class WindowNavigatorPanel(QWidget):
             auto_hide.setCheckable(True)
             auto_hide.setChecked(self._edge_tab.auto_hide)
             auto_hide.triggered.connect(self._set_edge_auto_hide)
+        show_maximize = menu.addAction(t("window.show_maximize_button"))
+        show_maximize.setCheckable(True)
+        show_maximize.setChecked(not self.maximize_all_btn.isHidden())
+        show_maximize.triggered.connect(self._set_maximize_button_visible)
         menu.addSeparator()
         refresh_act = menu.addAction(t("window.refresh"))
         refresh_act.triggered.connect(self._force_refresh)
@@ -3357,7 +3383,8 @@ class WindowNavigatorPanel(QWidget):
         self._embed_icon = _make_git_tool_icon("sidebar", icon_color, 14)
         self._measure_option_labels()
         self.settings_btn.setIcon(_make_git_tool_icon('gear', icon_color, 16))
-        self.settings_btn.setStyleSheet(f"""
+        self.maximize_all_btn.setIcon(_make_git_tool_icon('maximize_all', icon_color, 16))
+        button_style = f"""
             QPushButton {{
                 background-color: {th['bg_lighter']};
                 border: none;
@@ -3366,7 +3393,9 @@ class WindowNavigatorPanel(QWidget):
             QPushButton:hover {{
                 background-color: {th['bg_hover']};
             }}
-        """)
+        """
+        self.settings_btn.setStyleSheet(button_style)
+        self.maximize_all_btn.setStyleSheet(button_style)
 
         self.window_list.drag_hint_label.setStyleSheet(
             f"color: {th['accent']}; font-size: {self._sf(10)}px; border: none;")
@@ -4073,6 +4102,8 @@ class WindowNavigatorPanel(QWidget):
         try:
             config = app_config.read_config()
             if config:
+                self.maximize_all_btn.setVisible(config.get('navigator_show_maximize_button') is True)
+                self._fit_option_labels()
                 if self._edge_tab:
                     self._edge_tab.auto_hide = config.get('navigator_edge_auto_hide', True) is True
                 aliases = config.get('navigator_folder_aliases', {})

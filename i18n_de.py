@@ -265,6 +265,7 @@ TRANSLATIONS = {
     "window.show_floating": "Schwebenden Fensternavigator anzeigen",
     "window.edge_auto_hide": "Am Bildschirmrand automatisch ausblenden",
     "window.maximize_all": "Alle Fenster maximieren",
+    "window.show_maximize_button": "Schaltfläche „Alle Fenster maximieren“ anzeigen",
     "window.refresh": "Aktualisieren",
     "window.folder_alias": "Ordneralias festlegen…",
     "window.folder_alias_prompt": "{folder}\nNavigatorname (leave blank, um den Standard wiederherzustellen)",

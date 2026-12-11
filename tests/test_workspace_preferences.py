@@ -1340,6 +1340,43 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertEqual(a._quick_command_search, {'global': True})
         self.assertEqual(b._quick_command_search, {})
 
+    def test_maximize_button_preference_and_action(self):
+        from i18n import t
+
+        first, second = self.windows
+        floating = WindowNavigatorPanel()
+        self.navs.append(floating)
+        with patch.object(MainWindow, '_global_window_navigator', floating):
+            floating.move(first.screen().availableGeometry().center() - floating.rect().center())
+            floating.show_floating()
+            panels = (floating, first.nav_panel, second.nav_panel)
+            self.assertTrue(all(panel.maximize_all_btn.isHidden() for panel in panels))
+
+            def toggle_from_gear(menu, _position):
+                action = next(action for action in menu.actions() if action.text() == t('window.show_maximize_button'))
+                self.assertTrue(action.isCheckable())
+                self.assertEqual(action.isChecked(), not floating.maximize_all_btn.isHidden())
+                action.trigger()
+
+            with patch.object(QMenu, 'exec', toggle_from_gear):
+                floating.settings_btn.click()
+                self.assertTrue(app_config.read_config()['navigator_show_maximize_button'])
+                self.assertTrue(all(not panel.maximize_all_btn.isHidden() for panel in panels))
+                self.app.processEvents()
+                QTest.mouseClick(floating.maximize_all_btn, Qt.MouseButton.LeftButton)
+                for _ in range(160):
+                    if first.isMaximized() and second.isMaximized():
+                        break
+                    QTest.qWait(15)
+                self.assertTrue(first.isMaximized() and second.isMaximized())
+
+                restored = WindowNavigatorPanel()
+                self.navs.append(restored)
+                self.assertFalse(restored.maximize_all_btn.isHidden())
+                second.nav_panel.settings_btn.click()
+                self.assertFalse(app_config.read_config()['navigator_show_maximize_button'])
+                self.assertTrue(all(panel.maximize_all_btn.isHidden() for panel in panels))
+
     def test_sort_order_and_options_survive_new_panel_and_window_ids(self):
         from i18n import t
 

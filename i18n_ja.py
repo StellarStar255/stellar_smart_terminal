@@ -285,6 +285,7 @@ TRANSLATIONS = {
     "window.show_floating": "フローティングウィンドウナビゲーターを表示",
     "window.edge_auto_hide": "画面の端で自動的に隠す",
     "window.maximize_all": "すべてのウィンドウを最大化",
+    "window.show_maximize_button": "「すべてのウィンドウを最大化」ボタンを表示",
     "window.refresh": "更新",
     "window.folder_alias": "フォルダーの別名を設定…",
     "window.folder_alias_prompt": "{folder}\nナビゲーターでの表示名（空欄で既定の名前に戻す）",

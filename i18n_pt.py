@@ -265,6 +265,7 @@ TRANSLATIONS = {
     "window.show_floating": "Mostrar navegador de janelas flutuante",
     "window.edge_auto_hide": "Ocultar automaticamente na borda da tela",
     "window.maximize_all": "Maximizar todas as janelas",
+    "window.show_maximize_button": "Mostrar botão para maximizar todas as janelas",
     "window.refresh": "Atualizar",
     "window.folder_alias": "Definir apelido da pasta…",
     "window.folder_alias_prompt": "{folder}\nNome do navegador (deixe em branco para restaurar o padrão)",

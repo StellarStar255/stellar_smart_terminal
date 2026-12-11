@@ -285,6 +285,7 @@ TRANSLATIONS = {
     "window.show_floating": "Mostrar el navegador de ventanas flotante",
     "window.edge_auto_hide": "Ocultar automáticamente en el borde de la pantalla",
     "window.maximize_all": "Maximizar todas las ventanas",
+    "window.show_maximize_button": "Mostrar el botón para maximizar todas las ventanas",
     "window.refresh": "Actualizar",
     "window.folder_alias": "Asignar alias a la carpeta…",
     "window.folder_alias_prompt": "{folder}\nNombre en el navegador (déjelo vacío para restaurar el original)",

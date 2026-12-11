@@ -311,6 +311,7 @@ TRANSLATIONS = {
     "window.show_floating": {"zh": "显示悬浮窗口导航", "en": "Show Floating Window Navigator", "fr": "Afficher le navigateur de fenêtres flottant"},
     "window.edge_auto_hide": {"zh": "自动贴边隐藏", "en": "Auto-hide at Screen Edge", "fr": "Masquer automatiquement au bord de l’écran"},
     "window.maximize_all": {"zh": "最大化所有窗口", "en": "Maximize All Windows", "fr": "Agrandir toutes les fenêtres"},
+    "window.show_maximize_button": {"zh": "显示「最大化所有窗口」按钮", "en": "Show Maximize All Windows button", "fr": "Afficher le bouton Agrandir toutes les fenêtres"},
     "window.refresh": {"zh": "刷新", "en": "Refresh", "fr": "Actualiser"},
     "window.folder_alias": {"zh": "设置文件夹别名…", "en": "Set Folder Alias…", "fr": "Définir l’alias du dossier…"},
     "window.folder_alias_prompt": {"zh": "{folder}\n导航显示名称（留空恢复默认名称）", "en": "{folder}\nNavigator name (leave blank to restore the default)", "fr": "{folder}\nNom dans le navigateur (laisser vide pour rétablir le nom par défaut)"},
