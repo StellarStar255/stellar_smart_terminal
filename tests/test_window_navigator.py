@@ -1596,11 +1596,13 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             main_window.MainWindow() for _ in range(5)]
         floating = main_window.WindowNavigatorPanel()
         try:
-            normal.show()
+            normal.showNormal()
             minimized.showMinimized()
             fullscreen.showFullScreen()
-            closing.show()
+            closing.showNormal()
             closing._closing_in_progress = True
+            # Earlier tests can save "open maximized" as the startup state.
+            hidden.hide()
             floating.show()
             if self.app.platformName() == "cocoa":
                 QTest.qWait(1000)  # Allow the native fullscreen Space transition to settle.

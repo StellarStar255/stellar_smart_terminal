@@ -2849,11 +2849,11 @@ class WindowNavigatorPanel(QWidget):
                     and not getattr(window, '_closing_in_progress', False)
                     and not getattr(window, '_force_closing', False)):
                 native = window._native_ns_window()
-                if native is not None and native.isMiniaturized():
+                if window.isMinimized() or (native is not None and native.isMiniaturized()):
                     if time.monotonic() < deadline:
                         QTimer.singleShot(32, lambda: maximize_after_restore(window, deadline))
                         return
-                elif not window.isMinimized():
+                elif not window.isMaximized() or (native is not None and not native.isZoomed()):
                     _maximize_for_batch(window)
             QTimer.singleShot(32, maximize_next)
 
@@ -2870,9 +2870,9 @@ class WindowNavigatorPanel(QWidget):
                 if window.isMaximized() and not window.isMinimized():
                     continue
                 if QApplication.platformName() == 'cocoa' and window.isMinimized():
-                    # Cocoa completes Dock restoration after Qt clears WindowMinimized.
-                    # Zooming during that transition can be undone by the native resize.
-                    window.showNormal()
+                    # Wait for both Qt and AppKit to finish restoring from
+                    # the Dock. Preserve the zoom if the window had it.
+                    window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
                     deadline = time.monotonic() + 3
                     QTimer.singleShot(32, lambda: maximize_after_restore(window, deadline))
                     return

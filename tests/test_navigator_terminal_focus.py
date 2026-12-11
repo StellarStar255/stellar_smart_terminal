@@ -273,6 +273,37 @@ def test_minimized_window_is_restored_before_focus(windows, maximized):
     assert_keyboard_reaches(b.terminal)
 
 
+def test_maximize_all_restores_zoom_during_dock_transition(windows, activate_test_window):
+    app, (first, second) = windows
+    if app.platformName() != "cocoa":
+        pytest.skip("Cocoa Dock transition")
+    activate_test_window(first)
+    for window in (first, second):
+        window.showNormal()
+        area = window.screen().availableGeometry()
+        window.setGeometry(area.adjusted(55, 60, -100, -110))
+    second.showMaximized()
+    second.showMinimized()
+    assert second.isMinimized() and second.isMaximized()
+    states = QSignalSpy(second.windowHandle().windowStateChanged)
+    first.nav_panel._maximize_all_windows()
+
+    def filled(window):
+        native = window._native_ns_window()
+        return (window.isMaximized() and not window.isMinimized()
+                and native.isZoomed() and not native.isMiniaturized()
+                and window.frameGeometry() == window.screen().availableGeometry())
+
+    for _ in range(300):
+        if all(filled(window) for window in (first, second)):
+            break
+        QTest.qWait(15)
+    # A late Dock or zoom animation must not undo the resulting geometry.
+    QTest.qWait(400)
+    assert all(filled(window) for window in (first, second))
+    assert all(change[0] != Qt.WindowState.WindowNoState for change in states)
+
+
 def test_floating_navigator_hands_focus_to_terminal(windows, activate_test_window):
     _, (a, b) = windows
     activate_test_window(a)
