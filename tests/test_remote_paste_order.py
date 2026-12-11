@@ -130,12 +130,15 @@ def test_legacy_completion_cannot_claim_a_new_identified_request(remote):
 
 def test_same_file_pasted_twice_keeps_independent_options(remote):
     widget, written, uploads = remote
+    widget._PASTE_DRAIN_MAX_ACTIONS = 1
     widget._deliver_media_path('/tmp/a.png', prefix='@', suffix=' ')
     widget._deliver_media_path('/tmp/a.png', prefix='', suffix='')
     assert len(uploads) == 1
     complete(widget, uploads[0], '/remote/a.png')
+    wait_for(lambda: len(uploads) >= 2)
     assert len(uploads) == 2
     complete(widget, uploads[1], '/remote/a.png')
+    wait_for(lambda: len(written) >= 2)
     assert written == [b'@/remote/a.png ', b'/remote/a.png']
 
 
