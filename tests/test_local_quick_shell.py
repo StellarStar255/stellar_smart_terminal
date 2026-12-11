@@ -349,7 +349,9 @@ class TestLocalQuickShell(unittest.TestCase):
         from i18n import t
 
         self.w.local_quick_commands_provider = lambda: [
+            {'name': 'Review stock', 'commands': ['echo stock']},
             {'name': 'Inspect crates', 'commands': ['echo crates'], 'category': 'Warehouse'},
+            {'name': 'Label crates', 'commands': ['echo labels'], 'category': 'Warehouse'},
             {'name': 'Inspect seeds', 'commands': ['echo seeds'], 'category': 'Greenhouse'},
         ]
         self.w.resize(600, 400)
@@ -374,20 +376,39 @@ class TestLocalQuickShell(unittest.TestCase):
                 listing = hover_local_menu()
 
                 def hover_row(row):
-                    point = listing.visualItemRect(listing.item(row)).center()
-                    pointer.pos.return_value = listing.viewport().mapToGlobal(point)
-                    QTest.qWait(300)
+                    center = listing.visualItemRect(listing.item(row)).center()
+                    for offset in range(-60, 61, 20):
+                        point = center + QPoint(offset, 0)
+                        pointer.pos.return_value = listing.viewport().mapToGlobal(point)
+                        popup = self.app.activePopupWidget()
+                        QTest.mouseMove(popup.windowHandle(), popup.mapFromGlobal(pointer.pos.return_value))
+                        QTest.qWait(20)
+                    self.assertEqual(listing.currentRow(), row)
                     popup = self.app.activePopupWidget()
                     self.assertIsInstance(popup, _CommandCategoryMenu)
                     return popup
 
-                child = hover_row(0)
+                child = hover_row(1)
                 self.assertEqual(child.x() > menu.x(), pos.x() == bounds.left() + 8)
                 self.assertTrue(bounds.contains(child.geometry()))
-                pointer.pos.return_value = child.mapToGlobal(child.rect().center())
-                QTest.qWait(300)
+                child_list = child.command_list
+                for row in (0, 1, 0, 1):
+                    point = child_list.visualItemRect(child_list.item(row)).center()
+                    pointer.pos.return_value = child_list.viewport().mapToGlobal(point)
+                    QTest.mouseMove(child.windowHandle(), child.mapFromGlobal(pointer.pos.return_value))
+                    self.assertEqual(child_list.currentRow(), row)
                 self.assertIs(self.app.activePopupWidget(), child)
-                child = hover_row(1)
+                # A popup grab may deliver no mouse event to the parent list.
+                parent_point = listing.visualItemRect(listing.item(0)).center()
+                child_point = pointer.pos.return_value
+                pointer.pos.return_value = listing.viewport().mapToGlobal(parent_point)
+                QTest.qWait(35)
+                self.assertEqual(listing.currentRow(), 0)
+                self.assertIs(self.app.activePopupWidget(), child)
+                pointer.pos.return_value = child_point
+                QTest.qWait(35)
+                self.assertEqual(listing.currentRow(), 1)
+                child = hover_row(2)
                 self.assertEqual(child.command_list.item(0).text(), 'Inspect seeds')
                 action = next(a for a in root.actions() if a.text() == t('ctx.open_current_dir'))
                 pointer.pos.return_value = root.mapToGlobal(root.actionGeometry(action).center())
@@ -396,7 +417,7 @@ class TestLocalQuickShell(unittest.TestCase):
                 self.assertFalse(menu.isVisible())
                 self.assertIs(self.app.activePopupWidget(), root)
                 hover_local_menu()
-                child = hover_row(1)
+                child = hover_row(2)
                 QTest.keyClick(child.command_list, Qt.Key.Key_Escape)
                 self.assertIs(self.app.activePopupWidget(), menu)
                 self.w._execute_commands.assert_not_called()

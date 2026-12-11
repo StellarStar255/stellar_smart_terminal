@@ -26,7 +26,7 @@ import time
 from collections import Counter
 from difflib import SequenceMatcher
 
-from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QSize, QTimer, QUrl, Qt, pyqtSignal
+from PyQt6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QSize, QTimer, QUrl, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QAction, QActionEvent, QActionGroup, QColor, QCursor, QPainter, QDesktopServices,
     QDragEnterEvent, QDropEvent, QKeySequence, QMouseEvent
@@ -180,14 +180,22 @@ class _QuickCommandList(QListWidget):
     category_role = Qt.ItemDataRole.UserRole + 1
     keyboard_activated = pyqtSignal(QListWidgetItem)
 
-    def mouseMoveEvent(self, event):
-        super().mouseMoveEvent(event)
-        item = self.itemAt(event.position().toPoint())
+    def item_at_pointer(self, pointer):
+        viewport = self.viewport()
+        point = viewport.mapFromGlobal(pointer)
+        return self.itemAt(point) if viewport.rect().contains(point) else None
+
+    def highlight_item(self, item):
         if item is not None and item.flags() & Qt.ItemFlag.ItemIsSelectable:
             menu = self.parentWidget()
             if menu.activeAction() in menu.footer_actions:
                 menu.setActiveAction(menu.command_list_action)
-            self.setCurrentItem(item)
+            if self.currentItem() is not item:
+                self.setCurrentItem(item)
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        self.highlight_item(self.itemAt(event.position().toPoint()))
 
     def current_category(self):
         item = self.currentItem()
@@ -257,7 +265,9 @@ class _QuickCommandMenu(QMenu):
         bounds = self.popup_bounds
         if bounds is not None:
             bottom_limit = bounds.bottom() - self.height() + 1
-            self.move(self.x(), max(bounds.top(), min(self.y(), bottom_limit)))
+            y = max(bounds.top(), min(self.y(), bottom_limit))
+            if y != self.y():
+                self.move(self.x(), y)
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -347,17 +357,22 @@ class _CommandCategoryMenu(_QuickCommandMenu):
         super().keyPressEvent(event)
 
 
-class _CommandCategoryCascade:
-    """Anchor category popups to list rows, which are inside a single QWidgetAction."""
+class _CommandCategoryCascade(QObject):
+    """Anchor category popups to rows inside a QWidgetAction."""
 
     def __init__(self, menu, available, open_category):
+        super().__init__(menu)
         self.menu = menu
         self.available = available
         self.open_category = open_category
         self.popup = None
         self.row = None
-        self.timer = QTimer(menu, interval=50)
-        self.timer.timeout.connect(self.follow_pointer)
+        self.pending = None
+        self.switch_timer = QTimer(self, interval=75, singleShot=True)
+        self.switch_timer.timeout.connect(self.switch_category)
+        # A popup grab can keep the parent from receiving native mouse moves.
+        self.pointer_timer = QTimer(self, interval=16, timerType=Qt.TimerType.PreciseTimer)
+        self.pointer_timer.timeout.connect(lambda: self.track_pointer(QCursor.pos()))
         menu.aboutToShow.connect(self.start)
         menu.aboutToHide.connect(self.stop)
         menu.command_list.verticalScrollBar().valueChanged.connect(self.reset)
@@ -365,49 +380,73 @@ class _CommandCategoryCascade:
 
     def start(self):
         self.reset()
-        self.timer.start()
+        QApplication.instance().installEventFilter(self)
 
-    def reset(self, _scroll_position=None):
+    def cancel_switch(self):
+        self.switch_timer.stop()
+        self.pending = None
+
+    def reset(self):
+        self.cancel_switch()
         if self.popup is not None:
             self.popup.close()
         self.pointer = QCursor.pos()
-        self.pending = None
-        self.pending_since = 0
 
     def stop(self):
-        self.timer.stop()
+        QApplication.instance().removeEventFilter(self)
         self.reset()
 
-    def follow_pointer(self):
-        pointer = QCursor.pos()
-        commands = self.menu.command_list
-        if pointer != self.pointer:
-            self.pointer = pointer
-            self.pending = None
-            if self.popup is not None and self.popup.frameGeometry().contains(pointer):
-                return
-            if not self.menu.frameGeometry().contains(pointer):
-                return
-            viewport = commands.viewport()
-            point = viewport.mapFromGlobal(pointer)
-            item = commands.itemAt(point) if viewport.rect().contains(point) else None
-            if item is not self.row or self.popup is None:
-                self.pending = pointer, item
-                self.pending_since = time.monotonic()
-        if self.pending is None or time.monotonic() - self.pending_since < 0.16:
+    def eventFilter(self, watched, event):
+        event_type = event.type()
+        if event_type not in (QEvent.Type.MouseMove, QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress):
+            return False
+        active = QApplication.activePopupWidget()
+        if isinstance(watched, QWidget) and active is not None and active in (self.menu, self.popup):
+            if event_type == QEvent.Type.MouseMove:
+                self.track_pointer(event.globalPosition().toPoint())
+            else:
+                self.cancel_switch()
+        return False
+
+    def track_pointer(self, pointer):
+        if pointer == self.pointer:
             return
-        pointer, item = self.pending
+        self.pointer = pointer
+        if self.popup is not None and self.popup.frameGeometry().contains(pointer):
+            self.cancel_switch()
+            self.menu.command_list.highlight_item(self.row)
+            listing = self.popup.command_list
+            listing.highlight_item(listing.item_at_pointer(pointer))
+            return
+        if not self.menu.frameGeometry().contains(pointer):
+            self.cancel_switch()
+            return
+        commands = self.menu.command_list
+        item = commands.item_at_pointer(pointer)
+        if item is not None:
+            commands.highlight_item(item)
+        else:
+            action = self.menu.actionAt(self.menu.mapFromGlobal(pointer))
+            if action in self.menu.footer_actions:
+                self.menu.setActiveAction(action)
+        category = item is not None and item.data(commands.category_role) is not None
+        same_category = self.popup is not None and item is self.row
+        if same_category or (self.popup is None and not category):
+            self.cancel_switch()
+            return
+        target = item if category else None
+        # Moving within one row must keep its original hover deadline.
+        if not self.switch_timer.isActive() or self.pending is not target:
+            self.pending = target
+            self.switch_timer.start()
+
+    def switch_category(self):
+        item = self.pending
         self.pending = None
-        if item is not None and item.data(commands.category_role) is not None:
+        if item is not None:
             self.open_category(item, False)
         elif self.popup is not None:
             self.popup.close()
-            if item is not None:
-                commands.setCurrentItem(item)
-            else:
-                action = self.menu.actionAt(self.menu.mapFromGlobal(pointer))
-                if action in self.menu.footer_actions:
-                    self.menu.setActiveAction(action)
 
     def show(self, item, child, keyboard):
         if self.popup is not None:
@@ -418,10 +457,10 @@ class _CommandCategoryCascade:
         commands.scrollToItem(item)
         self.popup = child
         self.row = item
-        self.pending = None
-        self.pointer = QCursor.pos()
+        self.cancel_switch()
 
         def clear():
+            self.pointer_timer.stop()
             self.popup = self.row = None
             child.deleteLater()
 
@@ -429,7 +468,8 @@ class _CommandCategoryCascade:
         frame = self.menu.frameGeometry()
         left = frame.left() - self.available.left()
         right = self.available.right() - frame.right()
-        width = child.sizeHint().width()
+        size = child.sizeHint()
+        width = size.width()
         # Continue away from the context menu to keep the previous level reachable.
         parent_frame = self.menu.parentWidget().frameGeometry()
         open_right = frame.center().x() >= parent_frame.center().x()
@@ -446,7 +486,10 @@ class _CommandCategoryCascade:
         x = frame.right() + 1 if open_right else frame.left() - width
         x = max(self.available.left(), min(x, self.available.right() - width + 1))
         anchor = commands.viewport().mapToGlobal(commands.visualItemRect(item).topLeft())
-        child.popup(QPoint(x, anchor.y()))
+        bounds = child.popup_bounds
+        y = max(bounds.top(), min(anchor.y(), bounds.bottom() - size.height() + 1))
+        child.popup(QPoint(x, y))
+        self.pointer_timer.start()
         if keyboard:
             child.command_list.setCurrentRow(0)
 
@@ -940,11 +983,13 @@ class TerminalMenuMixin:
             child.setStyleSheet(menu.styleSheet())
             child.popup_bounds = menu.popup_bounds
             listing = self._make_quick_command_list(child)
+            listing.setUniformItemSizes(True)
+            width = 180
             for entry in grouped[key]:
                 add_command(listing, entry)
-            widest_label = max(font.horizontalAdvance(listing.item(i).text())
-                               for i in range(listing.count()))
-            listing.setMinimumWidth(min(width_limit, max(180, widest_label + 48)))
+                if width < width_limit:
+                    width = max(width, font.horizontalAdvance(labels[id(entry)]) + 48)
+            listing.setMinimumWidth(min(width_limit, width))
             item_height = listing.sizeHintForRow(0)
             listing.setFixedHeight(min(item_height * listing.count(),
                                        max(item_height, child.popup_bounds.height() - 12)))
