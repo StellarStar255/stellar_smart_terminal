@@ -315,17 +315,28 @@ def test_cross_window_click_uses_active_split_not_first_terminal(windows):
 
 
 @pytest.mark.parametrize("maximized", [False, True])
-def test_minimized_window_is_restored_before_focus(windows, maximized):
+def test_minimized_window_is_restored_before_focus(windows, maximized, activate_test_window):
     app, (a, b) = windows
+    activate_test_window(b)
     if maximized:
         b.showMaximized()
         app.processEvents()
         assert b.isMaximized()
     b.showMinimized()
     assert b.isMinimized()
-    app.processEvents()
+    activate_test_window(a)
     a.nav_panel._switch_to_window(b)
-    # macOS delivers activation after the Dock restoration animation.
+    if app.platformName() == 'cocoa':
+        # WindowActive can still report the state from before minimization.
+        for _ in range(200):
+            native = b._native_ns_window()
+            if not b.isMinimized() and native.isVisible() and not native.isMiniaturized():
+                break
+            QTest.qWait(15)
+        assert not native.isMiniaturized() and native.isVisible(), (
+            b.windowState(), native.isMiniaturized(), native.isVisible(),
+            app.applicationState(), app.activeWindow(),
+        )
     assert QTest.qWaitForWindowActive(b)
     assert not b.isMinimized()
     assert b.isMaximized() is maximized
@@ -347,19 +358,25 @@ def test_maximize_all_restores_zoom_during_dock_transition(windows, activate_tes
     states = QSignalSpy(second.windowHandle().windowStateChanged)
     first.nav_panel._maximize_all_windows()
 
-    def filled(window):
+    def snapshot(window):
         native = window._native_ns_window()
-        return (window.isMaximized() and not window.isMinimized()
-                and native.isZoomed() and not native.isMiniaturized()
-                and window.frameGeometry() == window.screen().availableGeometry())
+        area = window.screen().availableGeometry()
+        return (window.windowState(), native.isZoomed(), native.isMiniaturized(),
+                window.frameGeometry(), area)
+
+    def filled(state):
+        flags, zoomed, miniaturized, frame, area = state
+        return (bool(flags & Qt.WindowState.WindowMaximized) and not flags & Qt.WindowState.WindowMinimized
+                and zoomed and not miniaturized and frame == area)
 
     for _ in range(300):
-        if all(filled(window) for window in (first, second)):
+        if all(filled(snapshot(window)) for window in (first, second)):
             break
         QTest.qWait(15)
     # A late Dock or zoom animation must not undo the resulting geometry.
     QTest.qWait(400)
-    assert all(filled(window) for window in (first, second))
+    final_states = [snapshot(window) for window in (first, second)]
+    assert all(map(filled, final_states)), final_states
     assert all(change[0] != Qt.WindowState.WindowNoState for change in states)
 
 

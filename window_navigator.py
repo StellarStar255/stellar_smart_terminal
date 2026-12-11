@@ -86,6 +86,39 @@ def _maximize_for_batch(window):
     window.showMaximized()
 
 
+def _restore_from_dock(window, request_is_current, finished):
+    # Qt sets its minimized bit before AppKit finishes moving the window to
+    # the Dock. An earlier restore can be undone by that pending transition.
+    wait_for_dock = time.monotonic() + 0.65
+    deadline = wait_for_dock + 2
+
+    def check():
+        if not request_is_current():
+            return
+        if (sip.isdeleted(window) or not window.isVisible()
+                or getattr(window, '_closing_in_progress', False)
+                or getattr(window, '_force_closing', False)):
+            finished(False)
+            return
+        native = window._native_ns_window()
+        in_dock = native is not None and native.isMiniaturized()
+        if window.isMinimized():
+            if in_dock or native is None or time.monotonic() >= wait_for_dock:
+                window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
+        elif in_dock:
+            # AppKit can finish minimizing after Qt has cleared the bit.
+            native.deminiaturize_(None)
+        elif native is None or native.isVisible():
+            finished(True)
+            return
+        if time.monotonic() < deadline:
+            QTimer.singleShot(40, check)
+        else:
+            finished(False)
+
+    QTimer.singleShot(0, check)
+
+
 def _output_pulse_alpha(seed, elapsed):
     # Separate the starting phase and period so simultaneous output can drift apart.
     phase = (seed & 0xffff) / 65536
@@ -2852,58 +2885,84 @@ class WindowNavigatorPanel(QWidget):
 
     @staticmethod
     def _can_maximize(window):
-        return not window.isFullScreen() and (window.isMinimized() or not window.isMaximized())
+        if window.isFullScreen():
+            return False
+        if window.isMinimized() or not window.isMaximized():
+            return True
+        if QApplication.platformName() == 'cocoa':
+            native = window._native_ns_window()
+            return native is not None and (native.isMiniaturized() or not native.isZoomed())
+        return False
 
     def _maximize_all_windows(self):
         app = QApplication.instance()
         windows = self._visible_main_windows(app)
         active = app.activeWindow()
         targets = iter(sorted(windows, key=lambda w: w is not active))
+        cocoa = QApplication.platformName() == 'cocoa'
         # A second request from any navigator supersedes the previous batch.
         batch = object()
         app._navigator_maximize_batch = batch
 
-        def maximize_after_restore(window, deadline):
-            if app._navigator_maximize_batch is not batch:
-                return
-            if (not sip.isdeleted(window) and window.isVisible() and not window.isFullScreen()
+        def is_current():
+            return app._navigator_maximize_batch is batch
+
+        def available(window):
+            return (not sip.isdeleted(window) and window.isVisible()
                     and not getattr(window, '_closing_in_progress', False)
-                    and not getattr(window, '_force_closing', False)):
-                native = window._native_ns_window()
-                if window.isMinimized() or (native is not None and native.isMiniaturized()):
-                    if time.monotonic() < deadline:
-                        QTimer.singleShot(32, lambda: maximize_after_restore(window, deadline))
-                        return
-                elif not window.isMaximized() or (native is not None and not native.isZoomed()):
-                    _maximize_for_batch(window)
-            QTimer.singleShot(32, maximize_next)
+                    and not getattr(window, '_force_closing', False)
+                    and not window.isFullScreen())
 
         def maximize_next():
-            if app._navigator_maximize_batch is not batch:
+            if not is_current():
                 return
             for window in targets:
-                if (sip.isdeleted(window) or not window.isVisible()
-                        or getattr(window, '_closing_in_progress', False)
-                        or getattr(window, '_force_closing', False)
-                        or window.isFullScreen()):
+                if not available(window):
                     continue
                 cancel_pending_placement(window)
                 if not self._can_maximize(window):
                     continue
-                if QApplication.platformName() == 'cocoa' and window.isMinimized():
-                    # Wait for both Qt and AppKit to finish restoring from
-                    # the Dock. Preserve the zoom if the window had it.
-                    window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
-                    deadline = time.monotonic() + 3
-                    QTimer.singleShot(32, lambda: maximize_after_restore(window, deadline))
-                    return
-                _maximize_for_batch(window)
+                if cocoa and window.isMaximized() and not window.isMinimized():
+                    native = window._native_ns_window()
+                    if native is not None and native.isVisible() and not native.isMiniaturized():
+                        native.zoom_(None)
+                elif not cocoa or not window.isMinimized():
+                    _maximize_for_batch(window)
                 # Give Qt time to dispatch input, layout and paint between windows.
                 QTimer.singleShot(32, maximize_next)
                 return
 
+        def start_batch():
+            if not is_current():
+                return
+            if not cocoa:
+                maximize_next()
+                return
+            docked = []
+            for window in windows:
+                if available(window):
+                    native = window._native_ns_window()
+                    if window.isMinimized() or (native is not None and native.isMiniaturized()):
+                        cancel_pending_placement(window)
+                        docked.append(window)
+            if not docked:
+                maximize_next()
+                return
+
+            def restore_next(_restored=True):
+                if not is_current():
+                    return
+                if docked:
+                    _restore_from_dock(docked.pop(), is_current, restore_next)
+                else:
+                    # Restoring from the Dock can change the available screen
+                    # area. Let that update arrive before zooming any window.
+                    QTimer.singleShot(160, maximize_next)
+
+            restore_next()
+
         # Let the settings menu close before resizing its host window.
-        QTimer.singleShot(0, maximize_next)
+        QTimer.singleShot(0, start_batch)
 
     def _set_maximize_button_visible(self, enabled):
         if not app_config.update_config({'navigator_show_maximize_button': enabled},
@@ -4019,43 +4078,40 @@ class WindowNavigatorPanel(QWidget):
 
     @staticmethod
     def _activate_after_dock_restore(app, window, request):
-        # Qt can report WindowMinimized before AppKit has finished sending the
-        # window to the Dock. Restoring at that point can be undone by AppKit.
-        wait_for_dock = time.monotonic() + 0.65
-        deadline = wait_for_dock + 1
         source = app.activeWindow()
         viewed = source._viewed_window() if isinstance(source, WindowNavigatorPanel) else source
-        restored = False
 
-        def activate_restored():
-            nonlocal restored
-            if (app._navigator_activation_request is not request
-                    or sip.isdeleted(window) or not window.isVisible()
-                    or app.activeWindow() not in (None, source, viewed, window)
-                    or app.applicationState() != Qt.ApplicationState.ApplicationActive
-                    or app.activeModalWidget() is not None):
+        def request_is_current():
+            active = app.activeWindow()
+            # A still-active minimized window can hand focus back to another
+            # terminal while the Dock animation is in progress.
+            source_matches = active in (None, source, viewed, window) or (
+                source is window and isinstance(active, main_window.MainWindow))
+            return (app._navigator_activation_request is request and source_matches
+                    and app.applicationState() == Qt.ApplicationState.ApplicationActive
+                    and app.activeModalWidget() is None)
+
+        def activate(window_restored):
+            if not window_restored:
                 return
-            native = window._native_ns_window()
-            in_dock = native is not None and native.isMiniaturized()
-            if restored and (window.isMinimized() or in_dock):
-                return
-            if window.isMinimized():
-                if in_dock or native is None or time.monotonic() >= wait_for_dock:
-                    # Clear the minimized bit without losing the original zoom.
-                    window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
-            elif in_dock:
-                # A late native minimize can leave Qt's state already cleared.
-                native.deminiaturize_(None)
-            elif native is None or native.isVisible():
-                restored = True
-                if app.activeWindow() is window and app.focusWindow() is window.windowHandle():
+            deadline = time.monotonic() + 0.4
+
+            def focus_restored_window():
+                if (not request_is_current() or sip.isdeleted(window)
+                        or not window.isVisible() or window.isMinimized()):
                     return
-                window.raise_()
-                window.activateWindow()
-            if time.monotonic() < deadline:
-                QTimer.singleShot(40, activate_restored)
+                native = window._native_ns_window()
+                if native is not None and (native.isMiniaturized() or not native.isVisible()):
+                    return
+                if app.activeWindow() is not window or app.focusWindow() is not window.windowHandle():
+                    window.raise_()
+                    window.activateWindow()
+                    if time.monotonic() < deadline:
+                        QTimer.singleShot(40, focus_restored_window)
 
-        QTimer.singleShot(0, activate_restored)
+            focus_restored_window()
+
+        _restore_from_dock(window, request_is_current, activate)
 
     def _viewed_window(self):
         ref = self._window_refs.get(self.window_list.viewed_window_id)

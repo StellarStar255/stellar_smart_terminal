@@ -442,6 +442,8 @@ def test_pulse_tracks_reordered_row_font_size_and_scroll(panels):
     listing.setFixedHeight(160)
     _APP.processEvents()
     first.terminal._process_output_text('working')
+    # Keep the output active while checking row geometry and scrolling.
+    first.terminal._activity_idle_timer.stop()
     item = row(nav, first)
     src = listing.row(item)
     dst = listing.count() if src == 0 else 0

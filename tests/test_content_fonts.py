@@ -96,7 +96,7 @@ def test_content_font_preview_and_window_lifecycle(tmp_path, monkeypatch):
 
 def test_preview_fits_after_resizing_and_shares_interface_font(tmp_path, monkeypatch):
     from PyQt6.QtGui import QFontInfo
-    from PyQt6.QtWidgets import QLabel
+    from PyQt6.QtWidgets import QBoxLayout, QLabel
 
     global _app
     _app = QApplication.instance() or QApplication([])
@@ -120,12 +120,24 @@ def test_preview_fits_after_resizing_and_shares_interface_font(tmp_path, monkeyp
             assert view.viewport().rect().contains(view.visualRect(last).center())
         dialog.interface.hidePopup()
         header = menus.parentWidget()
+
+        def preview_inset_matches():
+            stacked = dialog._panes.direction() == QBoxLayout.Direction.TopToBottom
+            frame_left = dialog.preview.x() if stacked else dialog._pane_rule.geometry().right() + 1
+            return code.x() + code.contentsRect().left() == frame_left + dialog.preview.PADDING
+
         # The platform may clamp the dialog to its available desktop. Verify
         # the visible samples and their insets in whichever layout fits.
         for width in (1600, 480, 1600, 480):
             dialog.resize(width, dialog.height())
             dialog.interface.setCurrentIndex(min(1, dialog.interface.count() - 1))
-            QTest.qWait(50)
+            for _ in range(100):
+                _app.processEvents()
+                if (not dialog._preview_layout_timer.isActive() and preview_inset_matches()
+                        and not code.geometry().intersects(dialog.preview.geometry())):
+                    break
+                QTest.qWait(10)
+            assert not dialog._preview_layout_timer.isActive()
             assert header.height() == header.sizeHint().height()
             assert header.y() <= 2
             assert QFontInfo(filename.font()).family() == QFontInfo(menus.font()).family()
@@ -134,12 +146,7 @@ def test_preview_fits_after_resizing_and_shares_interface_font(tmp_path, monkeyp
             assert code.height() >= code.sizeHint().height()
             assert dialog.preview.width() >= 16 * dialog.preview.char_width + 2 * dialog.preview.PADDING
             assert not code.geometry().intersects(dialog.preview.geometry())
-            stacked = code.y() > dialog.preview.geometry().bottom()
-            text_left = code.x() + code.contentsRect().left()
-            if stacked:
-                assert text_left == dialog.preview.x() + dialog.preview.PADDING
-            else:
-                assert text_left == dialog._pane_rule.geometry().right() + 1 + dialog.preview.PADDING
+            assert preview_inset_matches()
     finally:
         dialog.preview.cleanup()
         dialog.close()
