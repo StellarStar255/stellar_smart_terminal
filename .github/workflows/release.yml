@@ -156,7 +156,8 @@ jobs:
             tests/test_remote_forward_badge.py tests/test_local_quick_shell.py \
             tests/test_recent_commands.py
           .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
-            tests/test_navigator_terminal_focus.py -k 'cmd_shift or startup_shows_restored_edge'
+            tests/test_navigator_terminal_focus.py \
+            -k 'cmd_shift or startup_shows_restored_edge or arrow_shortcut or cycle_shortcuts_from_floating_search or minimized_window_is_restored'
 
       - name: Zip app bundle
         if: startsWith(github.ref, 'refs/tags/')
@@ -234,7 +235,8 @@ jobs:
             tests/test_remote_forward_badge.py tests/test_local_quick_shell.py ^
             tests/test_recent_commands.py || exit /b 1
           .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread ^
-            tests/test_navigator_terminal_focus.py -k startup_shows_restored_edge
+            tests/test_navigator_terminal_focus.py ^
+            -k "startup_shows_restored_edge or arrow_shortcuts_follow_floating or cycle_shortcuts_from_floating_search or minimized_window_is_restored"
 
       - name: Zip onedir
         if: startsWith(github.ref, 'refs/tags/')
@@ -343,7 +345,8 @@ jobs:
               tests/test_remote_forward_badge.py tests/test_local_quick_shell.py \
               tests/test_recent_commands.py
             .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
-              tests/test_navigator_terminal_focus.py -k startup_shows_restored_edge
+              tests/test_navigator_terminal_focus.py \
+              -k "startup_shows_restored_edge or arrow_shortcuts_follow_floating or cycle_shortcuts_from_floating_search or minimized_window_is_restored"
           '
 
       - name: Check installed .deb drag selection and system clipboard

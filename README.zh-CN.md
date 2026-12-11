@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.168 更新说明](docs/releases/v1.35.168.md) — 快速命令分类以级联菜单展开，端口转发可固定到远程工具栏，macOS 可用 ⌘⇧ 加方向键切换窗口和标签页。
+[v1.35.169 更新说明](docs/releases/v1.35.169.md) — 按导航器顺序切换窗口，在浮动导航器的搜索框里使用切换快捷键，并在恢复最小化窗口时保留原有窗口大小和键盘焦点。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
