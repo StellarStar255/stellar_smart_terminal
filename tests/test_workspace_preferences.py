@@ -1344,11 +1344,18 @@ class TestWorkspacePreferences(unittest.TestCase):
         from i18n import t
 
         first, second = self.windows
+        if self.app.platformName() == 'cocoa':
+            from AppKit import NSApplication
+            NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        first.raise_()
+        first.activateWindow()
+        self.app.processEvents()
         floating = WindowNavigatorPanel()
         self.navs.append(floating)
         with patch.object(MainWindow, '_global_window_navigator', floating):
             floating.move(first.screen().availableGeometry().center() - floating.rect().center())
             floating.show_floating()
+            self.assertTrue(QTest.qWaitForWindowExposed(floating))
             panels = (floating, first.nav_panel, second.nav_panel)
             self.assertTrue(all(panel.maximize_all_btn.isHidden() for panel in panels))
 

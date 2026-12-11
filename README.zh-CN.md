@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.169 更新说明](docs/releases/v1.35.169.md) — 按导航器顺序切换窗口，在浮动导航器的搜索框里使用切换快捷键，并在恢复最小化窗口时保留原有窗口大小和键盘焦点。
+[v1.35.170 更新说明](docs/releases/v1.35.170.md) — 修复悬停提示闪烁，窗口导航器可按需显示一键最大化按钮，并改善 macOS 上从 Dock 批量恢复最大化窗口的表现。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

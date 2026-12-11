@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.169 release notes](docs/releases/v1.35.169.md) — Switch windows in Navigator order, use shortcuts from the floating search box, and restore minimized windows with their previous size and keyboard focus.
+[v1.35.170 release notes](docs/releases/v1.35.170.md) — Keep hover tooltips steady, show an optional Maximize All Windows button when it’s useful, and restore maximized windows reliably from the macOS Dock.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

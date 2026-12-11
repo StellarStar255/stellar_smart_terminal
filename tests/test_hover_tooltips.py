@@ -7,7 +7,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QEvent, QPoint, QRect
-from PyQt6.QtGui import QCursor, QHelpEvent
+from PyQt6.QtGui import QHelpEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QListWidget, QMenu, QPushButton, QTabBar, QToolTip, QVBoxLayout, QWidget
 
@@ -18,14 +18,16 @@ _APP = None
 
 
 @pytest.mark.parametrize("target", ["button", "tab", "list item", "menu item"])
-def test_hover_tooltip_clears_its_target(target, activate_test_window):
+def test_hover_tooltip_clears_its_target(target):
     global _APP
     _APP = QApplication.instance() or QApplication([])
     placement = HoverToolTipPlacement(_APP)
     _APP.installEventFilter(placement)
 
     host = QWidget()
+    host.setWindowTitle("Hover tooltip test")
     host.resize(290, 180)
+    host.move(host.screen().availableGeometry().center() - host.rect().center())
     hint = f"Description for this {target}"
     layout = QVBoxLayout(host)
     if target == "button":
@@ -49,10 +51,9 @@ def test_hover_tooltip_clears_its_target(target, activate_test_window):
         control.addAction("Choose folder").setToolTip(hint)
     if target != "menu item":
         layout.addWidget(control)
-    host.show()
-    activate_test_window(host)
-    original = QCursor.pos()
     try:
+        host.show()
+        assert QTest.qWaitForWindowExposed(host)
         if target == "button":
             receiver, area = control, control.rect()
         elif target == "tab":
@@ -67,7 +68,6 @@ def test_hover_tooltip_clears_its_target(target, activate_test_window):
             receiver, area = control, control.actionGeometry(action)
         point = QPoint(area.center().x(), area.top() + 2)
         global_pos = receiver.mapToGlobal(point)
-        QCursor.setPos(global_pos)
         QApplication.sendEvent(receiver, QHelpEvent(QEvent.Type.ToolTip, point, global_pos))
         QTest.qWait(25)
         tip = next(widget for widget in _APP.topLevelWidgets()
@@ -76,7 +76,6 @@ def test_hover_tooltip_clears_its_target(target, activate_test_window):
         assert not tip.frameGeometry().intersects(QRect(receiver.mapToGlobal(area.topLeft()), area.size()))
     finally:
         QToolTip.hideText()
-        QCursor.setPos(original)
         if target == "menu item":
             control.close()
         host.close()
