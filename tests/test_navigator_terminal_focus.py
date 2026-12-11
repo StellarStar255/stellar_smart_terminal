@@ -7,8 +7,8 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
-from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer
-from PyQt6.QtGui import QCursor, QKeySequence
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
+from PyQt6.QtGui import QCursor, QEnterEvent, QKeySequence
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 from main_window import MainWindow
@@ -1499,8 +1499,9 @@ def test_startup_restores_float_and_quit_preserves_explicit_choice(windows, monk
 
 
 @pytest.mark.parametrize('edge', ['left', 'right'])
-def test_startup_shows_restored_edge_until_first_mouse_visit(windows, monkeypatch, edge):
+def test_startup_shows_restored_edge_until_first_mouse_visit(windows, monkeypatch, edge, activate_test_window):
     _, (w, _) = windows
+    activate_test_window(w)
     area = w.screen().availableGeometry()
     x = area.left() if edge == 'left' else area.right() - 319
     config = {'navigator_geometry': [x, area.center().y() - 100, 320, 200],
@@ -1522,6 +1523,10 @@ def test_startup_shows_restored_edge_until_first_mouse_visit(windows, monkeypatc
         w._restore_navigator_on_startup()
         nav = MainWindow._global_window_navigator
         try:
+            # Cocoa can defer a tool window until the launching window becomes active.
+            activate_test_window(w)
+            stale_enter = QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(area.center()))
+            QApplication.sendEvent(nav, stale_enter)
             QTest.qWait(350)
             assert nav.isVisible()
             assert nav._edge_tab.edge() == edge

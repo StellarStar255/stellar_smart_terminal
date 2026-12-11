@@ -2711,7 +2711,9 @@ class WindowNavigatorPanel(QWidget):
 
     def enterEvent(self, event):
         super().enterEvent(event)
-        if self._edge_tab:
+        # A native enter from the first placement can arrive after the window
+        # manager has moved the navigator back to its restored position.
+        if self._edge_tab and self.frameGeometry().contains(QCursor.pos()):
             self._edge_tab.wait_for_visit = False
 
     def leaveEvent(self, event):
