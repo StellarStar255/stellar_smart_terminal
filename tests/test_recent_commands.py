@@ -151,7 +151,12 @@ class RecentLocalCommandTests(unittest.TestCase):
                         self.assertEqual(hint.text(), command)
                         self.assertTrue(hint.windowFlags() & Qt.WindowType.WindowTransparentForInput)
                         self.assertIs(app.activePopupWidget(), menu)
-                        self.assertTrue(menu.screen().availableGeometry().contains(hint.geometry()))
+                        screen = menu.screen().availableGeometry()
+                        self.assertTrue(screen.contains(hint.geometry()))
+                        if command == long_command:
+                            self.assertEqual(hint.width(), min(520, screen.width() - 8))
+                        else:
+                            self.assertEqual(hint.width(), hint.sizeHint().width())
                         start = extra.mapTo(menu, extra.rect().center())
                         for offset in (-8, 0, 8):
                             move(start + QPoint(offset, 0))

@@ -120,7 +120,6 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
                           | Qt.WindowType.WindowDoesNotAcceptFocus)
             hint.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
             hint.setTextFormat(Qt.TextFormat.PlainText)
-            hint.setWordWrap(True)
             hint.setStyleSheet("""
                 QLabel {
                     background: #2d2d44;
@@ -135,7 +134,10 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
             return
         hint.setText(command)
         bounds = self.screen().availableGeometry().adjusted(4, 4, -4, -4)
-        width = min(hint.sizeHint().width(), bounds.width(), 460)
+        # Measure the text before Qt picks a default wrapping width.
+        hint.setWordWrap(False)
+        width = min(hint.sizeHint().width(), bounds.width(), 520)
+        hint.setWordWrap(True)
         height = min(hint.heightForWidth(width), bounds.height())
         hint.resize(width, height)
         top = label.mapToGlobal(QPoint(0, 0))
