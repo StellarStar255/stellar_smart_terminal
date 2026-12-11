@@ -3922,9 +3922,10 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         )
         _FORWARD_DIALOGS[host.alias] = dlg
         if (not owner.isActiveWindow() and owner.isVisible() and not owner.isMinimized()
+                and QApplication.activeWindow() is None
                 and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
             # A native popup can leave the app temporarily without a key
-            # window. Restore it on opening, before moving focus inside.
+            # window. Restore the owner only if no other window took focus.
             owner.activateWindow()
         overlay = _ForwardDialogOverlay(owner, dlg)
 

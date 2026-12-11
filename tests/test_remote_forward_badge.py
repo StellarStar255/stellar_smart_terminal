@@ -319,6 +319,64 @@ def test_toolbar_prepares_forwarding_without_flashing_a_progress_window(
         owner.deleteLater()
 
 
+def test_slow_forward_open_keeps_the_window_selected_during_the_wait(
+        activate_test_window, monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QWidget
+    import remote_explorer_widget as remote
+
+    app = QApplication.instance() or QApplication([])
+    owner, other = QWidget(), QWidget()
+    panel = remote.RemoteExplorerPanel(theme={}, parent=owner)
+    host = HostConfig(alias='demo-relay', hostname='relay.example.invalid', user='demo', port=22)
+    panel._session = SimpleNamespace(host_config=host)
+    panel._forward_on_toolbar = True
+    panel._show_tree_view()
+    released = Event()
+    switched = []
+
+    def read_statuses(_host, _rules):
+        assert released.wait(5)
+        return ['running']
+
+    def switch_window():
+        try:
+            activate_test_window(other)
+            switched.append(app.activeWindow() is other)
+        except AssertionError as exc:
+            switched.append(exc)
+        finally:
+            released.set()
+
+    monkeypatch.setattr(ssh_control, 'is_supported', lambda: True)
+    monkeypatch.setattr(ssh_control, 'forward_statuses', read_statuses)
+    monkeypatch.setattr(panel, '_ensure_master_interactive', lambda _host: True)
+    monkeypatch.setattr(panel, '_load_forwards', lambda _alias: [dict(_RULE)])
+    monkeypatch.setattr(panel, '_save_forwards', mock.Mock())
+    panel._sync_forward_toolbar()
+    other.show()
+    owner.resize(780, 530)
+    owner.show()
+    try:
+        activate_test_window(owner)
+        QTimer.singleShot(75, switch_window)
+        QTest.mouseClick(panel._forward_btn, Qt.MouseButton.LeftButton)
+        app.processEvents()
+        assert switched == [True]
+        assert app.activeWindow() is other
+        dialog = remote._FORWARD_DIALOGS[host.alias]
+        assert dialog.isVisible() and dialog.window() is owner
+    finally:
+        panel._session = None
+        owner.close()
+        other.close()
+        owner.deleteLater()
+        other.deleteLater()
+
+
 class RemoteForwardBadgeTest(unittest.TestCase):
 
     @classmethod
