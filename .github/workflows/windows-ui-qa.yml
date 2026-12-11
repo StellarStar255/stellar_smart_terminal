@@ -1,0 +1,28 @@
+name: Windows UI verification
+on:
+  push:
+    branches: [qa/v1.35.168-windows-ui]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt pytest pytest-timeout
+      - name: Offscreen regression
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q tests/test_local_quick_shell.py tests/test_recent_commands.py tests/test_remote_forward_badge.py --timeout=40 --timeout-method=thread --tb=short
+      - name: Windows interaction regression
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -m pytest -q tests/test_remote_forward_badge.py tests/test_local_quick_shell.py tests/test_recent_commands.py --timeout=40 --timeout-method=thread --tb=short
+      - name: Windows navigator restoration
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -m pytest -q tests/test_navigator_terminal_focus.py -k startup_shows_restored_edge --timeout=40 --timeout-method=thread --tb=short

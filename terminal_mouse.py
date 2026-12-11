@@ -1011,7 +1011,7 @@ class TerminalMenuMixin:
         # Keep the command width capped but make room for localized footer
         # labels and the checkmark when the screen has enough space.
         width = max(min(width_limit, max(240, widest + 48)),
-                    min(available.width() // 2, footer_width + 36))
+                    min(available.width() - 12, footer_width + 36))
         # Measure the fixed controls before inserting the scrollable list.
         # QMenu caches QWidgetAction rectangles while a popup is open.
         menu.popup_bounds = available.adjusted(0, 8, 0, -8)
