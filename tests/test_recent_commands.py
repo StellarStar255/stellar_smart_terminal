@@ -12,7 +12,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
 from PyQt6.QtGui import QCursor, QHelpEvent, QMouseEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMenu, QToolButton, QToolTip
+from PyQt6.QtWidgets import QApplication, QMenu, QToolButton
 from main_window import MainWindow
 from terminal_mouse import _FrequentCommandMenu
 from recent_commands import forget_local_command, recent_local_presets, remember_local_command
@@ -126,11 +126,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                     button = row.findChild(QToolButton)
                     rows = [action.defaultWidget() for action in menu.actions()]
                     def assert_tooltip_dismissed():
-                        for _ in range(24):
-                            if not QToolTip.isVisible():
-                                return
-                            QTest.qWait(50)
-                        self.assertFalse(QToolTip.isVisible(), QToolTip.text())
+                        self.assertTrue(menu.command_hint is None or not menu.command_hint.isVisible())
 
                     def request_tooltip(widget, point):
                         move(widget.mapTo(menu, point))
@@ -141,15 +137,29 @@ class RecentLocalCommandTests(unittest.TestCase):
                         app.processEvents()
 
                     request_tooltip(rows[0], rows[0].rect().center())
-                    self.assertFalse(QToolTip.isVisible(), QToolTip.text())
+                    assert_tooltip_dismissed()
                     request_tooltip(row, row.rect().center())
-                    self.assertEqual(QToolTip.text(), presets[1]['commands'][0])
+                    self.assertTrue(menu.command_hint.isVisible())
+                    self.assertEqual(menu.command_hint.text(), presets[1]['commands'][0])
                     request_tooltip(button, button.rect().center())
                     assert_tooltip_dismissed()
                     self.assertNotEqual(rows[2].action.text(), long_command)
                     for extra, command in zip(rows[2:], (long_command, 'echo morning\necho evening')):
                         request_tooltip(extra, extra.rect().center())
-                        self.assertEqual(QToolTip.text(), command)
+                        hint = menu.command_hint
+                        self.assertTrue(hint.isVisible())
+                        self.assertEqual(hint.text(), command)
+                        self.assertTrue(hint.windowFlags() & Qt.WindowType.WindowTransparentForInput)
+                        self.assertIs(app.activePopupWidget(), menu)
+                        self.assertTrue(menu.screen().availableGeometry().contains(hint.geometry()))
+                        start = extra.mapTo(menu, extra.rect().center())
+                        for offset in (-8, 0, 8):
+                            move(start + QPoint(offset, 0))
+                            QTest.qWait(30)
+                            self.assertTrue(hint.isVisible())
+                            self.assertFalse(hint.geometry().contains(pointer))
+                        QTest.qWait(420)
+                        self.assertTrue(hint.isVisible())
                     request_tooltip(rows[0], rows[0].rect().center())
                     assert_tooltip_dismissed()
                     bounds = [widget.geometry() for widget in rows]

@@ -34,7 +34,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QMenu, QPushButton, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTabWidget,
-    QToolButton, QToolTip, QWidget, QWidgetAction,
+    QToolButton, QWidget, QWidgetAction,
 )
 from command_palette import Command, CommandSearchEdit, matching_commands
 from recent_commands import forget_local_command, recent_local_presets
@@ -105,11 +105,67 @@ class _TerminalContextMenu(_TerminalPopupMenu):
 
 class _FrequentCommandMenu(_TerminalPopupMenu):
     hovered_row = None
+    command_hint = None
+
+    def show_command_hint(self, label):
+        if not self.isVisible() or not label.rect().contains(label.mapFromGlobal(QCursor.pos())):
+            return
+        command = label.toolTip()
+        if not command:
+            self.hide_command_hint()
+            return
+        if self.command_hint is None:
+            hint = QLabel(self, flags=Qt.WindowType.ToolTip
+                          | Qt.WindowType.WindowTransparentForInput
+                          | Qt.WindowType.WindowDoesNotAcceptFocus)
+            hint.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            hint.setTextFormat(Qt.TextFormat.PlainText)
+            hint.setWordWrap(True)
+            hint.setStyleSheet("""
+                QLabel {
+                    background: #2d2d44;
+                    color: #f0f0f5;
+                    border: 1px solid #3d3d5c;
+                    padding: 6px 8px;
+                }
+            """)
+            self.command_hint = hint
+        hint = self.command_hint
+        if hint.isVisible() and hint.text() == command:
+            return
+        hint.setText(command)
+        bounds = self.screen().availableGeometry().adjusted(4, 4, -4, -4)
+        width = min(hint.sizeHint().width(), bounds.width(), 460)
+        height = min(hint.heightForWidth(width), bounds.height())
+        hint.resize(width, height)
+        top = label.mapToGlobal(QPoint(0, 0))
+        # Keep the pointer clear of the hint even when opening at a screen edge.
+        below = max(self.frameGeometry().bottom() + 5, top.y() + label.height() + 4)
+        above = min(self.frameGeometry().top(), top.y()) - height - 4
+        if below + height - 1 <= bounds.bottom():
+            y = below
+        elif above >= bounds.top():
+            y = above
+        else:
+            row_bottom = top.y() + label.height() + 4
+            space_above = top.y() - bounds.top() - 4
+            space_below = bounds.bottom() - row_bottom + 1
+            y = row_bottom if space_below >= space_above else max(bounds.top(), top.y() - height - 4)
+            hint.resize(width, min(height, max(space_above, space_below)))
+        x = max(bounds.left(), min(top.x(), bounds.right() - width + 1))
+        hint.move(x, y)
+        hint.show()
+
+    def hide_command_hint(self):
+        if self.command_hint is not None:
+            self.command_hint.hide()
 
     def show_remove_at(self, point):
         action = self.actionAt(point)
         row = action.defaultWidget() if isinstance(action, QWidgetAction) else None
         if row is self.hovered_row:
+            if row is not None and not row.command_label.geometry().contains(row.mapFrom(self, point)):
+                self.hide_command_hint()
             return
         self.clear_hover()
         self.hovered_row = row
@@ -117,6 +173,7 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
             row.remove_button.show()
 
     def clear_hover(self):
+        self.hide_command_hint()
         if self.hovered_row is not None:
             self.hovered_row.remove_button.hide()
             self.hovered_row = None
@@ -126,8 +183,13 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event):
-        self.clear_hover()
+        if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            self.clear_hover()
         super().leaveEvent(event)
+
+    def hideEvent(self, event):
+        self.clear_hover()
+        super().hideEvent(event)
 
 
 class _FrequentCommandRow(QWidget):
@@ -141,6 +203,7 @@ class _FrequentCommandRow(QWidget):
         layout.setContentsMargins(6, 0, 3, 0)
         layout.setSpacing(6)
         text = QLabel(label)
+        self.command_label = text
         text.setTextFormat(Qt.TextFormat.PlainText)
         text.setMouseTracking(True)
         if label.strip() != command.strip():
@@ -172,17 +235,20 @@ class _FrequentCommandRow(QWidget):
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.ToolTip:
-            # The command tip belongs to the label, not the whole popup row.
-            QToolTip.showText(event.globalPos(), watched.toolTip(), watched, watched.rect())
+            self.parentWidget().show_command_hint(watched)
             return True
-        if event.type() == QEvent.Type.Enter and watched is self.remove_button:
-            QToolTip.hideText()
+        if (event.type() == QEvent.Type.Enter and watched is self.remove_button
+                and watched.rect().contains(watched.mapFromGlobal(QCursor.pos()))):
+            self.parentWidget().hide_command_hint()
         return super().eventFilter(watched, event)
 
     def enterEvent(self, event):
         super().enterEvent(event)
-        menu = self.parentWidget()
-        menu.show_remove_at(self.mapTo(menu, event.position().toPoint()))
+        # Showing a tooltip window can deliver a queued Enter for another row.
+        pointer = self.mapFromGlobal(QCursor.pos())
+        if self.rect().contains(pointer):
+            menu = self.parentWidget()
+            menu.show_remove_at(self.mapTo(menu, pointer))
 
     def mouseReleaseEvent(self, event):
         menu = self.parentWidget()
