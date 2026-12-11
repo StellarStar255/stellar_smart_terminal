@@ -221,8 +221,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         panel.set_folded(False)
         self.addCleanup(panel.deleteLater)
         panel.window_list.show_drag_hint(True)
-        panel.maximize_all_btn.show()
         panel.show()
+        panel.maximize_all_btn.show()
         height = panel.full_height_checkbox
         self.assertCountEqual(panel.findChildren(QCheckBox), [panel.embed_checkbox, height])
         controls = (panel.embed_checkbox, height, panel.settings_btn)

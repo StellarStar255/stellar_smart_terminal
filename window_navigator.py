@@ -2143,6 +2143,7 @@ class WindowNavigatorPanel(QWidget):
         self._folder_aliases = {}
         # 快速关闭：勾选后右键"强制关闭"跳过确认弹窗
         self._quick_close = False
+        self._show_maximize_button = False
         # 手动排序的窗口顺序（存储窗口ID）
         self._manual_order = []
         self._persisted_order = []  # 工作区窗口 ID，跨重启稳定
@@ -2156,6 +2157,9 @@ class WindowNavigatorPanel(QWidget):
 
         self._theme = dict(_FALLBACK_THEME)
         self._setup_ui()
+        self._maximize_button_timer = QTimer(self)
+        self._maximize_button_timer.setSingleShot(True)
+        self._maximize_button_timer.timeout.connect(self._sync_maximize_button)
         self._resize_border = None if embedded else _NavigatorResizeBorder(self)
         if self._resize_border is not None:
             self._resize_border.installEventFilter(self)
@@ -2846,6 +2850,10 @@ class WindowNavigatorPanel(QWidget):
                 continue  # 窗口已被删除/不稳定，跳过
         return windows
 
+    @staticmethod
+    def _can_maximize(window):
+        return not window.isFullScreen() and (window.isMinimized() or not window.isMaximized())
+
     def _maximize_all_windows(self):
         app = QApplication.instance()
         windows = self._visible_main_windows(app)
@@ -2880,7 +2888,7 @@ class WindowNavigatorPanel(QWidget):
                         or window.isFullScreen()):
                     continue
                 cancel_pending_placement(window)
-                if window.isMaximized() and not window.isMinimized():
+                if not self._can_maximize(window):
                     continue
                 if QApplication.platformName() == 'cocoa' and window.isMinimized():
                     # Wait for both Qt and AppKit to finish restoring from
@@ -2903,8 +2911,24 @@ class WindowNavigatorPanel(QWidget):
             QMessageBox.warning(self, t('msg.save_failed'), t('status.config_save_failed'))
             return
         for nav in {self, *main_window.MainWindow._iter_navigators()}:
-            nav.maximize_all_btn.setVisible(enabled)
-            nav._fit_header_actions()
+            nav._show_maximize_button = enabled
+            for window in nav._hooked_windows:
+                if not sip.isdeleted(window):
+                    if enabled:
+                        window.installEventFilter(nav)
+                    else:
+                        window.removeEventFilter(nav)
+            nav._sync_maximize_button()
+
+    def _sync_maximize_button(self, windows=None):
+        show = False
+        if self._show_maximize_button:
+            if windows is None:
+                windows = self._visible_main_windows(QApplication.instance())
+            show = any(self._can_maximize(window) for window in windows)
+        if show == self.maximize_all_btn.isHidden():
+            self.maximize_all_btn.setVisible(show)
+            self._fit_header_actions()
 
     def _show_settings_menu(self):
         """弹出设置菜单：排序、刷新和窗口操作。"""
@@ -2950,7 +2974,7 @@ class WindowNavigatorPanel(QWidget):
             auto_hide.triggered.connect(self._set_edge_auto_hide)
         show_maximize = menu.addAction(t("window.show_maximize_button"))
         show_maximize.setCheckable(True)
-        show_maximize.setChecked(not self.maximize_all_btn.isHidden())
+        show_maximize.setChecked(self._show_maximize_button)
         show_maximize.triggered.connect(self._set_maximize_button_visible)
         menu.addSeparator()
         refresh_act = menu.addAction(t("window.refresh"))
@@ -3468,6 +3492,8 @@ class WindowNavigatorPanel(QWidget):
                 w.navigator_attention_changed.connect(self._update_status_row)
                 w.windowTitleChanged.connect(self._check_and_refresh)
                 w.destroyed.connect(self._on_hooked_window_destroyed)
+                if self._show_maximize_button:
+                    w.installEventFilter(self)
                 self._hooked_windows.add(w)
             except Exception:
                 logger.debug("_refresh_window_list: suppressed exception", exc_info=True)
@@ -3480,6 +3506,7 @@ class WindowNavigatorPanel(QWidget):
             # 窗口在遍历过程中被删除，重新刷新
             self._last_window_info = None
             return
+        self._sync_maximize_button(windows)
         if current_info == self._last_window_info:
             return  # 没有变化，跳过更新
 
@@ -3661,6 +3688,12 @@ class WindowNavigatorPanel(QWidget):
         颜色刷新失败绝不能让事件过滤器抛出异常。
         """
         try:
+            if (self._show_maximize_button
+                    and event.type() in (QEvent.Type.WindowStateChange, QEvent.Type.Show,
+                                         QEvent.Type.Hide, QEvent.Type.Close)
+                    and isinstance(obj, main_window.MainWindow)):
+                # Read the final QWidget state after the current window event.
+                self._maximize_button_timer.start(0)
             if event.type() == QEvent.Type.UngrabMouse:
                 if obj is self._resize_border and obj._resize_drag is not None:
                     obj._resize_drag = None
@@ -4102,8 +4135,8 @@ class WindowNavigatorPanel(QWidget):
         try:
             config = app_config.read_config()
             if config:
-                self.maximize_all_btn.setVisible(config.get('navigator_show_maximize_button') is True)
-                self._fit_header_actions()
+                self._show_maximize_button = config.get('navigator_show_maximize_button') is True
+                self._sync_maximize_button()
                 if self._edge_tab:
                     self._edge_tab.auto_hide = config.get('navigator_edge_auto_hide', True) is True
                 aliases = config.get('navigator_folder_aliases', {})

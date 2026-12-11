@@ -1355,8 +1355,15 @@ class TestWorkspacePreferences(unittest.TestCase):
             def toggle_from_gear(menu, _position):
                 action = next(action for action in menu.actions() if action.text() == t('window.show_maximize_button'))
                 self.assertTrue(action.isCheckable())
-                self.assertEqual(action.isChecked(), not floating.maximize_all_btn.isHidden())
+                self.assertEqual(action.isChecked(), app_config.read_config().get('navigator_show_maximize_button', False))
                 action.trigger()
+
+            def expect_button(visible):
+                for _ in range(160):
+                    if all(panel.maximize_all_btn.isHidden() == (not visible) for panel in panels):
+                        return
+                    QTest.qWait(15)
+                self.assertEqual([not panel.maximize_all_btn.isHidden() for panel in panels], [visible] * len(panels))
 
             with patch.object(QMenu, 'exec', toggle_from_gear):
                 floating.settings_btn.click()
@@ -1371,10 +1378,22 @@ class TestWorkspacePreferences(unittest.TestCase):
                         break
                     QTest.qWait(15)
                 self.assertTrue(first.isMaximized() and second.isMaximized())
+                expect_button(False)
 
                 restored = WindowNavigatorPanel()
                 self.navs.append(restored)
-                self.assertFalse(restored.maximize_all_btn.isHidden())
+                self.assertTrue(restored.maximize_all_btn.isHidden())
+                self.assertTrue(restored._show_maximize_button)
+
+                second.showMinimized()
+                expect_button(True)
+                second.showNormal()
+                expect_button(True)
+                second.hide()
+                expect_button(False)
+                second.show()
+                expect_button(True)
+
                 second.nav_panel.settings_btn.click()
                 self.assertFalse(app_config.read_config()['navigator_show_maximize_button'])
                 self.assertTrue(all(panel.maximize_all_btn.isHidden() for panel in panels))
