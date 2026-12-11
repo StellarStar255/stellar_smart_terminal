@@ -503,7 +503,15 @@ class _CommandCategoryCascade(QObject):
         active = QApplication.activePopupWidget()
         if isinstance(watched, QWidget) and active is not None and active in (self.menu, self.popup):
             if event_type == QEvent.Type.MouseMove:
-                self.track_pointer(event.globalPosition().toPoint())
+                pointer = event.globalPosition().toPoint()
+                if self.popup is not None:
+                    # A move queued before the popup grabbed the mouse can
+                    # arrive after it opens, with an outdated global position.
+                    current = QCursor.pos()
+                    if (current - pointer).manhattanLength() > 2:
+                        self.track_pointer(current)
+                        return True
+                self.track_pointer(pointer)
             else:
                 self.cancel_switch()
         return False
@@ -543,6 +551,19 @@ class _CommandCategoryCascade(QObject):
     def switch_category(self):
         item = self.pending
         self.pending = None
+        pointer = QCursor.pos()
+        commands = self.menu.command_list
+        current = commands.item_at_pointer(pointer)
+        if not self.menu.frameGeometry().contains(pointer):
+            self.track_pointer(pointer)
+            return
+        if self.popup is not None and (current is self.row or self.popup.frameGeometry().contains(pointer)):
+            self.track_pointer(pointer)
+            return
+        category = current is not None and current.data(commands.category_role) is not None
+        if (current if category else None) is not item:
+            self.track_pointer(pointer)
+            return
         if item is not None:
             self.open_category(item, False)
         elif self.popup is not None:
@@ -589,9 +610,10 @@ class _CommandCategoryCascade(QObject):
         bounds = child.popup_bounds
         y = max(bounds.top(), min(anchor.y(), bounds.bottom() - size.height() + 1))
         child.popup(QPoint(x, y))
-        self.pointer_timer.start()
-        if keyboard:
-            child.command_list.setCurrentRow(0)
+        if self.popup is child and child.isVisible():
+            self.pointer_timer.start()
+            if keyboard:
+                child.command_list.setCurrentRow(0)
 
 
 def _history_gesture(method):

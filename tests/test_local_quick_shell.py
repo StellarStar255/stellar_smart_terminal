@@ -6,11 +6,11 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PyQt6.QtCore import QEvent, QPoint, Qt
-from PyQt6.QtGui import QAction, QContextMenuEvent, QCursor, QInputMethodEvent
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtGui import QAction, QContextMenuEvent, QCursor, QInputMethodEvent, QMouseEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu
-from terminal_mouse import _CommandCategoryMenu, _QuickCommandMenu
+from terminal_mouse import _CommandCategoryCascade, _CommandCategoryMenu, _QuickCommandMenu
 from terminal_widget import TerminalWidget
 
 
@@ -391,6 +391,25 @@ class TestLocalQuickShell(unittest.TestCase):
                 child = hover_row(1)
                 self.assertEqual(child.x() > menu.x(), pos.x() == bounds.left() + 8)
                 self.assertTrue(bounds.contains(child.geometry()))
+                # Cocoa can deliver a queued move from a different row as
+                # the new popup takes the mouse grab. The cursor has not moved.
+                stale = listing.visualItemRect(listing.item(0)).center()
+                stale_global = listing.viewport().mapToGlobal(stale)
+                self.app.sendEvent(child, QMouseEvent(
+                    QEvent.Type.MouseMove, QPointF(child.mapFromGlobal(stale_global)),
+                    QPointF(stale_global), Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier))
+                self.assertEqual(listing.currentRow(), 1)
+                QTest.qWait(200)
+                self.assertIs(self.app.activePopupWidget(), child)
+                # Also cover a pointer return just before a scheduled close.
+                cascade = menu.findChild(_CommandCategoryCascade)
+                cascade.track_pointer(stale_global)
+                self.assertTrue(cascade.switch_timer.isActive())
+                cascade.switch_timer.stop()
+                cascade.switch_category()
+                self.assertIs(self.app.activePopupWidget(), child)
+                self.assertEqual(listing.currentRow(), 1)
                 child_list = child.command_list
                 for row in (0, 1, 0, 1):
                     point = child_list.visualItemRect(child_list.item(row)).center()
