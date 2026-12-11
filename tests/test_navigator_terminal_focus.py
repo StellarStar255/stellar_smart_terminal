@@ -1,5 +1,6 @@
 """Clicking a navigator hands keyboard input to the destination's active pane."""
 import os
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -14,6 +15,46 @@ from main_window import MainWindow
 from window_navigator import WindowNavigatorPanel
 
 _APP = None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS default window shortcuts")
+def test_cmd_shift_arrows_cycle_windows_from_terminal(windows, activate_test_window):
+    _, (first, second) = windows
+    third = MainWindow()
+    try:
+        third.show()
+        for window in (first, third, second):
+            activate_test_window(window)
+            window.terminal.setFocus()
+            wait_for_keyboard_focus(window.terminal)
+        modifiers = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+        QTest.keyClick(second.terminal, Qt.Key.Key_Up, modifiers)
+        wait_for_keyboard_focus(first.terminal)
+        QTest.keyClick(first.terminal, Qt.Key.Key_Up, modifiers)
+        wait_for_keyboard_focus(third.terminal)
+        QTest.keyClick(third.terminal, Qt.Key.Key_Down, modifiers)
+        wait_for_keyboard_focus(first.terminal)
+    finally:
+        third._force_closing = True
+        third.close()
+        third.deleteLater()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS default tab shortcuts")
+def test_cmd_shift_horizontal_arrows_cycle_terminal_tabs(windows, activate_test_window):
+    _, (window, other) = windows
+    window._add_new_tab()
+    window._add_new_tab()
+    activate_test_window(window)
+    window.tab_widget.setCurrentIndex(1)
+    window.terminal.setFocus()
+    modifiers = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+    for key, index in ((Qt.Key.Key_Left, 0), (Qt.Key.Key_Left, 2), (Qt.Key.Key_Right, 0)):
+        QTest.keyClick(window.terminal, key, modifiers)
+        assert window.tab_widget.currentIndex() == index
+        assert QApplication.activeWindow() is window
+        assert other.tab_widget.count() == 1
+        wait_for_keyboard_focus(window.terminal)
 
 
 @pytest.fixture

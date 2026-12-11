@@ -752,12 +752,17 @@ class DirectoryNewWindowTest(unittest.TestCase):
             scroll.ensureWidgetVisible(capture)
             capture.click()
             QTest.keyClick(capture, Qt.Key.Key_F8)
+            capture = dialog._buttons["next_window"]
+            scroll.ensureWidgetVisible(capture)
+            capture.click()
+            QTest.keyClick(capture, Qt.Key.Key_F9)
             button.click()
 
         QTimer.singleShot(50, save)
         self.win._show_shortcut_settings()
         self.assertEqual(observed, [(True, True, True)])
         self.assertEqual(app_config.read_config()["keyboard_shortcuts"]["focus_tab_2"], "F8")
+        self.assertEqual(app_config.read_config()["keyboard_shortcuts"]["next_window"], "F9")
         self.assertEqual(app_config.read_config()["window_number_modifier"], "Ctrl+Alt")
         fresh = self.MW()
         self.win.detached_windows.append(fresh)
@@ -766,6 +771,20 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 self.assertEqual(shortcut.key(), QKeySequence(f"Ctrl+Alt+{number}"))
                 self.assertTrue(shortcut.isEnabled())
             self.assertEqual(window.shortcut_actions["focus_tab_2"].shortcut(), QKeySequence("F8"))
+            self.assertEqual(window.shortcut_actions["next_window"].shortcut(), QKeySequence("F9"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS window shortcuts")
+    def test_saved_opacity_binding_takes_priority_over_new_window_default(self):
+        import app_config
+        from PyQt6.QtGui import QKeySequence
+
+        app_config.update_config({"keyboard_shortcuts": {"opacity_up": "Ctrl+Shift+Up"}})
+        restored = self.MW()
+        self.win.detached_windows.append(restored)
+        self.assertEqual(restored.shortcut_actions["opacity_up"].shortcut(), QKeySequence("Ctrl+Shift+Up"))
+        self.assertTrue(restored.shortcut_actions["prev_window"].shortcut().isEmpty())
+        self.assertEqual(restored.shortcut_actions["next_window"].shortcut(), QKeySequence("Ctrl+Shift+Down"))
+        self.assertTrue(restored.shortcut_actions["opacity_down"].shortcut().isEmpty())
 
     def test_open_shortcut_sheet_tracks_disabled_and_restored_number_keys(self):
         from dialogs import ShortcutSettingsDialog

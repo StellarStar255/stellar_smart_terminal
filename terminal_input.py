@@ -268,7 +268,7 @@ class TerminalInputMixin:
                 event.accept()
                 return
             # Cmd+Down / Cmd+Up：跳到历史最底部/最顶部（与 macOS「跳到文末/文首」习惯一致；
-            # 排除 Shift——Ctrl+Shift+Up/Down 是窗口级的不透明度快捷键）
+            # 排除 Shift，为窗口级的切换快捷键留出组合键）
             if ((modifiers & Qt.KeyboardModifier.ControlModifier)
                     and not (modifiers & (Qt.KeyboardModifier.ShiftModifier
                                           | Qt.KeyboardModifier.AltModifier
@@ -580,6 +580,7 @@ class TerminalInputMixin:
                 if key == Qt.Key.Key_Backtab:
                     pressed = QKeySequence((modifiers | Qt.KeyboardModifier.ShiftModifier) | Qt.Key.Key_Tab)
                 for action_id in ('toggle_navigator', 'focus_tab_1', 'focus_tab_2', 'focus_tab_3',
+                                  'prev_window', 'next_window', 'prev_tab', 'next_tab',
                                   'new_terminal', 'new_tab', 'new_window'):
                     action = actions.get(action_id)
                     if action is not None and action.shortcut() == pressed:

@@ -1893,8 +1893,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("new_session",     "",               "shortcuts.act.new_session",     "_start_session"),
         ("new_tab",         "Ctrl+T",         "shortcuts.act.new_tab",         "_new_terminal"),
         ("close_tab",       "Ctrl+W",         "shortcuts.act.close_tab",       "_close_tab_or_window"),
-        ("next_tab",        "Ctrl+Tab",       "shortcuts.act.next_tab",        "_next_tab"),
-        ("prev_tab",        "Ctrl+Shift+Tab", "shortcuts.act.prev_tab",        "_prev_tab"),
+        ("next_tab", "Ctrl+Shift+Right" if sys.platform == "darwin" else "Ctrl+Tab", "shortcuts.act.next_tab", "_next_tab"),
+        ("prev_tab", "Ctrl+Shift+Left" if sys.platform == "darwin" else "Ctrl+Shift+Tab", "shortcuts.act.prev_tab", "_prev_tab"),
+        ("prev_window", "Ctrl+Shift+Up" if sys.platform == "darwin" else "", "window.prev_window", "_cycle_to_previous_window"),
+        ("next_window", "Ctrl+Shift+Down" if sys.platform == "darwin" else "", "window.next_window", "_cycle_to_next_window"),
         ("focus_tab_1", "Alt+1" if sys.platform == "darwin" else "", "shortcuts.act.focus_tab_1", "_focus_tab_1"),
         ("focus_tab_2", "Alt+2" if sys.platform == "darwin" else "", "shortcuts.act.focus_tab_2", "_focus_tab_2"),
         ("focus_tab_3", "Alt+3" if sys.platform == "darwin" else "", "shortcuts.act.focus_tab_3", "_focus_tab_3"),
@@ -1910,8 +1912,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("refresh",         "Ctrl+R",         "shortcuts.act.refresh",         "_refresh_explorer_panel"),
         ("zoom_in",         "Ctrl+=",         "shortcuts.act.zoom_in",         "_global_zoom_in"),
         ("zoom_out",        "Ctrl+-",         "shortcuts.act.zoom_out",        "_global_zoom_out"),
-        ("opacity_up",      "Ctrl+Shift+Up",  "shortcuts.act.opacity_up",      "_opacity_increase"),
-        ("opacity_down",    "Ctrl+Shift+Down","shortcuts.act.opacity_down",    "_opacity_decrease"),
+        ("opacity_up",   "" if sys.platform == "darwin" else "Ctrl+Shift+Up", "shortcuts.act.opacity_up", "_opacity_increase"),
+        ("opacity_down", "" if sys.platform == "darwin" else "Ctrl+Shift+Down", "shortcuts.act.opacity_down", "_opacity_decrease"),
         # 注意：别用 Ctrl+/ —— 会与编辑器的注释切换同键位，构成歧义快捷键
         ("cheatsheet",      "Ctrl+Shift+/",   "shortcuts.act.cheatsheet",      "_show_shortcut_cheatsheet"),
     ]
@@ -1922,7 +1924,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         for action_id, default_seq, _label_key, slot_name in self._SHORTCUT_SPECS:
             seq = self._effective_shortcut(action_id, default_seq)
             action = QAction(self)
-            if action_id == "toggle_navigator":
+            if action_id in ("toggle_navigator", "prev_window", "next_window"):
                 action.setAutoRepeat(False)
             if seq:  # 允许用户把某项清空（seq == ""）
                 action.setShortcut(QKeySequence(seq))
@@ -2040,6 +2042,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """菜单点击入口：委托给类级的窗口循环实现。"""
         MainWindow._cycle_windows(direction)
 
+    def _cycle_to_previous_window(self):
+        self._cycle_to_window(-1)
+
+    def _cycle_to_next_window(self):
+        self._cycle_to_window(1)
+
     @classmethod
     def _cycle_windows(cls, direction):
         """在所有可见 MainWindow 之间按稳定顺序（创建时间）循环切换。
@@ -2137,8 +2145,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _effective_shortcut(self, action_id, default_seq):
         """返回某操作当前生效的键序列（用户覆盖优先，否则默认）。"""
         overrides = self._custom_shortcuts or {}
-        # A saved binding may predate the new positional tab defaults.
-        if action_id.startswith("focus_tab_") and action_id not in overrides and default_seq:
+        # Explicit shortcuts saved before these defaults take priority.
+        new_navigation_default = sys.platform == "darwin" and action_id in (
+            "prev_window", "next_window", "prev_tab", "next_tab")
+        if ((action_id.startswith("focus_tab_") or new_navigation_default)
+                and action_id not in overrides and default_seq):
             if any(QKeySequence(seq) == QKeySequence(default_seq) for seq in overrides.values()):
                 return ""
         return overrides.get(action_id, default_seq)
