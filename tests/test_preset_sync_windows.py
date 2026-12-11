@@ -632,6 +632,107 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
             self.assertEqual(second.local_presets, first.local_presets)
             self.assertEqual(second.local_command_categories, first.local_command_categories)
 
+    def test_local_category_edits_keep_the_project_consistent_on_conflict_or_write_failure(self):
+        from PyQt6.QtWidgets import QDialog
+        from dialogs import PresetDialog
+        from i18n import t
+
+        first, second = self.windows
+        initial = [{'name': 'Count seeds', 'commands': ['echo seeds'], 'category': 'Nursery'}]
+        updated = [{**initial[0], 'category': 'Garden'}]
+        with TemporaryDirectory() as project, patch.object(first, '_window_cwd', project), \
+                patch.object(second, '_window_cwd', project):
+            first.local_presets = initial
+            first.local_command_categories = ['Nursery']
+            self.assertTrue(first._save_local_commands())
+            second._load_local_commands()
+
+            def accept_stale_dialog(dialog):
+                dialog.category_combo.setCurrentIndex(0)
+                second.local_presets = updated
+                second.local_command_categories = ['Garden']
+                self.assertTrue(second._save_local_commands())
+                second._broadcast_local_commands_reload()
+                dialog.accept()
+                return QDialog.DialogCode.Accepted
+
+            with patch.object(PresetDialog, 'exec', accept_stale_dialog):
+                first._manage_local_presets()
+            self.assertEqual(first.statusbar.currentMessage(), t('preset.local_presets_changed'))
+            self.assertEqual(first.local_presets, updated)
+            self.assertEqual(first.local_command_categories, ['Garden'])
+            stored = first._get_local_commands_path().read_bytes()
+
+            def accept_without_category(dialog):
+                dialog.category_combo.setCurrentIndex(0)
+                dialog.accept()
+                return QDialog.DialogCode.Accepted
+
+            with patch.object(PresetDialog, 'exec', accept_without_category), \
+                    patch('main_window_config.atomic_write_json', return_value=False):
+                first._manage_local_presets()
+            self.assertEqual(first.local_presets, updated)
+            self.assertEqual(first.local_command_categories, ['Garden'])
+            self.assertEqual(first._get_local_commands_path().read_bytes(), stored)
+
+    def test_categorized_project_command_reaches_the_real_shell_and_frequency_list(self):
+        from pathlib import Path
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QMenu
+        from dialogs import get_default_shell
+        from i18n import t
+        from recent_commands import recent_local_presets
+
+        window = self.windows[0]
+        terminal = window.terminal
+        preset = {'name': 'Count bulbs', 'commands': ['echo crocus >> received'], 'category': 'Garden'}
+        shell = [get_default_shell()] if sys.platform == 'win32' else ['/bin/sh', '-i']
+
+        def open_category(parent, point):
+            parent.popup(point)
+            action = next(action for action in parent.actions()
+                          if action.text() == t('ctx.local_quick_commands'))
+            parent.setActiveAction(action)
+            QTest.keyClick(parent, Qt.Key.Key_Right)
+            menu = action.menu()
+            self.assertTrue(QTest.qWaitForWindowExposed(menu))
+            listing = menu.command_list
+            QTest.keyClick(listing, Qt.Key.Key_Return)
+            self.assertTrue(menu.isVisible())
+            QTest.keyClick(listing, Qt.Key.Key_Down)
+            QTest.keyClick(listing, Qt.Key.Key_Return)
+            self.assertFalse(menu.isVisible())
+
+        with TemporaryDirectory() as project, patch.object(window, '_window_cwd', project), \
+                patch.object(window, '_quick_command_search', {'local': False}):
+            window.local_presets = [preset]
+            window.local_command_categories = ['Garden']
+            self.assertTrue(window._save_local_commands())
+            window._load_local_commands()
+            try:
+                window.raise_()
+                window.activateWindow()
+                self.assertTrue(QTest.qWaitForWindowActive(window))
+                terminal.start_process(shell, cwd=project)
+                for _ in range(100):
+                    if terminal.is_running():
+                        break
+                    QTest.qWait(20)
+                self.assertTrue(terminal.is_running())
+                with patch.object(QMenu, 'exec', open_category):
+                    terminal._show_terminal_menu(terminal.mapToGlobal(QPoint(20, 20)), terminal)
+                received = Path(project) / 'received'
+                for _ in range(150):
+                    if received.is_file() and recent_local_presets(project, window.local_presets) == [preset]:
+                        break
+                    QTest.qWait(20)
+                self.assertTrue(received.is_file(), '\n'.join(terminal.screen.display))
+                self.assertEqual(received.read_text().splitlines(), ['crocus'])
+                self.assertEqual(recent_local_presets(project, window.local_presets), [preset])
+            finally:
+                terminal.stop_process()
+
     def test_selection_syncs_both_directions_without_restarting_sessions(self):
         import app_config
         a, b = self.windows

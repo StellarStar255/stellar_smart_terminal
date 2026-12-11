@@ -26,13 +26,14 @@ import time
 from collections import Counter
 from difflib import SequenceMatcher
 
-from PyQt6.QtCore import QPoint, QTimer, QUrl, Qt, pyqtSignal
+from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QTimer, QUrl, Qt, pyqtSignal
 from PyQt6.QtGui import (
-    QAction, QActionGroup, QColor, QCursor, QPainter, QDesktopServices, QDragEnterEvent, QDropEvent, QKeySequence, QMouseEvent
+    QAction, QActionEvent, QActionGroup, QColor, QCursor, QPainter, QDesktopServices,
+    QDragEnterEvent, QDropEvent, QKeySequence, QMouseEvent
 )
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QMenu, QPushButton, QStyle, QTabWidget, QToolButton, QWidget, QWidgetAction,
+    QMenu, QPushButton, QStyle, QTabWidget, QToolButton, QToolTip, QWidget, QWidgetAction,
 )
 from command_palette import Command, CommandSearchEdit, matching_commands
 from recent_commands import forget_local_command, recent_local_presets
@@ -118,6 +119,7 @@ class _FrequentCommandRow(QWidget):
         text.setMouseTracking(True)
         if label.strip() != command.strip():
             text.setToolTip(command)
+        text.installEventFilter(self)
         text.setStyleSheet("color: #eaeaea; background: transparent;")
         layout.addWidget(text, 1)
         remove = QToolButton()
@@ -137,9 +139,19 @@ class _FrequentCommandRow(QWidget):
         policy.setRetainSizeWhenHidden(True)
         remove.setSizePolicy(policy)
         self.remove_button = remove
+        remove.installEventFilter(self)
         remove.hide()
         remove.clicked.connect(forget)
         layout.addWidget(remove)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.ToolTip:
+            # The command tip belongs to the label, not the whole popup row.
+            QToolTip.showText(event.globalPos(), watched.toolTip(), watched, watched.rect())
+            return True
+        if event.type() == QEvent.Type.Enter and watched is self.remove_button:
+            QToolTip.hideText()
+        return super().eventFilter(watched, event)
 
     def enterEvent(self, event):
         super().enterEvent(event)
@@ -167,6 +179,27 @@ class _FrequentCommandRow(QWidget):
 class _QuickCommandList(QListWidget):
     category_role = Qt.ItemDataRole.UserRole + 1
     keyboard_activated = pyqtSignal(QListWidgetItem)
+    _discard_double_click_release = False
+
+    def mousePressEvent(self, event):
+        self._discard_double_click_release = False
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            # Expanding a category on the first click can put a command under
+            # the same screen position before the second click arrives.
+            self._discard_double_click_release = True
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._discard_double_click_release and event.button() == Qt.MouseButton.LeftButton:
+            self._discard_double_click_release = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
@@ -486,7 +519,15 @@ class TerminalMenuMixin:
                 action = QWidgetAction(menu)
                 label = metrics.elidedText(entry.title, Qt.TextElideMode.ElideMiddle, label_width)
                 action.setText(label.replace("&", "&&"))
-                action.triggered.connect(entry.run)
+
+                def run(_checked=False, entry=entry):
+                    menu.close()
+                    parent = menu.parentWidget()
+                    if isinstance(parent, QMenu):
+                        parent.close()
+                    entry.run()
+
+                action.triggered.connect(run)
                 action.setDefaultWidget(_FrequentCommandRow(action, label, entry.title, entry.search_text, forget))
                 menu.addAction(action)
         if not menu.actions():
@@ -705,7 +746,13 @@ class TerminalMenuMixin:
             list_height = initial_list_height
             if category_order:
                 list_height = commands.count() * commands.sizeHintForRow(0)
-            commands.setFixedHeight(min(list_height, height_limits[show_search]))
+            height = min(list_height, height_limits[show_search])
+            if commands.minimumHeight() != height:
+                commands.setFixedHeight(height)
+                if menu.command_list_action is not None:
+                    # QMenu caches action rectangles independently of the widget's size.
+                    event = QActionEvent(QEvent.Type.ActionChanged, menu.command_list_action)
+                    QCoreApplication.sendEvent(menu, event)
 
         def refresh_list(query, selected_category=None):
             previous_scroll = commands.verticalScrollBar().value()

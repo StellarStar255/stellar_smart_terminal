@@ -309,6 +309,64 @@ class TestLocalQuickShell(unittest.TestCase):
         self.assertFalse(menu.isVisible())
         self.w._execute_commands.assert_called_once_with(['echo pears'])
 
+    def test_large_category_keeps_the_footer_and_last_command_reachable(self):
+        presets = [{'name': f'Seed packet {i:03}', 'commands': [f'echo packet-{i}'],
+                    'category': 'Seed library'} for i in range(120)]
+        menu = self._open_project_menu_with_keyboard(presets)
+        listing = menu.command_list
+        self.assertEqual(listing.count(), 1)
+        self.app.processEvents()
+        menu.move(menu.x(), menu.popup_bounds.bottom() - menu.height() + 1)
+        collapsed_height = menu.height()
+        QTest.keyClick(menu.search_box, Qt.Key.Key_Return)
+        self.app.processEvents()
+        self.assertTrue(menu.isVisible())
+        self.assertEqual(listing.count(), 121)
+        self.assertGreater(menu.height(), collapsed_height)
+        self.assertEqual(listing.geometry(), menu.actionGeometry(menu.command_list_action))
+        self.assertGreater(listing.verticalScrollBar().maximum(), 0)
+        self.assertLessEqual(menu.geometry().bottom(), menu.popup_bounds.bottom())
+        for action in menu.footer_actions:
+            self.assertTrue(menu.rect().contains(menu.actionGeometry(action)))
+
+        menu.search_box.setText('packet-119')
+        self.assertEqual(listing.count(), 1)
+        menu.search_box.clear()
+        self.assertEqual(listing.count(), 121)
+        menu.search_toggle.trigger()
+        self.assertFalse(menu.search_box.isVisible())
+        listing.scrollToBottom()
+        self.app.processEvents()
+        last = listing.visualItemRect(listing.item(120)).center()
+        self.assertTrue(listing.viewport().rect().contains(last))
+        self.w._execute_commands.assert_not_called()
+        QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=last)
+        self.w._execute_commands.assert_called_once_with(['echo packet-119'])
+
+    def test_double_click_on_category_does_not_run_the_command_moved_under_it(self):
+        menu = self._open_project_menu_with_keyboard([
+            {'name': f'Crate {i:03}', 'commands': [f'echo crate-{i}'], 'category': 'Warehouse'}
+            for i in range(50)
+        ])
+        listing = menu.command_list
+        menu.move(menu.x(), menu.popup_bounds.bottom() - menu.height() + 1)
+        viewport = listing.viewport()
+        header = listing.visualItemRect(listing.item(0)).center()
+        click_position = viewport.mapToGlobal(header)
+        QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=header)
+        self.app.processEvents()
+        self.assertEqual(listing.count(), 51)
+        new_position = viewport.mapFromGlobal(click_position)
+        self.assertIsNotNone(listing.itemAt(new_position))
+        self.assertNotEqual(listing.itemAt(new_position), listing.item(0))
+        QTest.mouseDClick(viewport, Qt.MouseButton.LeftButton, pos=new_position)
+        QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=new_position)
+        self.assertTrue(menu.isVisible())
+        self.w._execute_commands.assert_not_called()
+        target = listing.itemAt(new_position).data(Qt.ItemDataRole.UserRole)
+        QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=new_position)
+        self.w._execute_commands.assert_called_once_with([target.search_text])
+
     def test_hover_moves_selection_and_keyboard_uses_highlighted_command(self):
         menu = self._open_project_menu_with_keyboard()
         listing = menu.command_list

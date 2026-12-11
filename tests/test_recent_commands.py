@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PyQt6.QtCore import QEvent, QPoint, Qt
-from PyQt6.QtGui import QCursor, QHelpEvent
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtGui import QCursor, QHelpEvent, QMouseEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMenu, QToolButton, QToolTip
 from main_window import MainWindow
@@ -100,23 +100,27 @@ class RecentLocalCommandTests(unittest.TestCase):
                 QTest.keyClick(parent, Qt.Key.Key_Right)
                 menu = action.menu()
                 self.assertTrue(QTest.qWaitForWindowExposed(menu))
+                pointer = QCursor.pos()
 
                 def move(point):
-                    # QWindow's synthetic move does not update the cursor polled
-                    # by the cascading menu. Keep both inputs at the same row.
-                    QCursor.setPos(menu.mapToGlobal(point))
-                    QTest.mouseMove(menu.windowHandle(), point)
+                    # Deliver hover and the position polled by the menu from
+                    # the same event, independent of native cursor warps.
+                    nonlocal pointer
+                    pointer = menu.mapToGlobal(point)
+                    event = QMouseEvent(QEvent.Type.MouseMove, QPointF(point), QPointF(pointer),
+                                        Qt.MouseButton.NoButton, app.mouseButtons(), Qt.KeyboardModifier.NoModifier)
+                    app.sendEvent(menu, event)
                     app.processEvents()
 
                 def click(widget):
                     row = widget.parentWidget() if isinstance(widget, QToolButton) else widget
                     move(row.mapTo(menu, row.rect().center()))
-                    app.processEvents()
-                    point = widget.mapTo(menu, widget.rect().center())
-                    move(point)
-                    QTest.mouseClick(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=point)
+                    move(widget.mapTo(menu, widget.rect().center()))
+                    QTest.mouseClick(widget, Qt.MouseButton.LeftButton, pos=widget.rect().center())
                     app.processEvents()
 
+                cursor = patch('terminal_mouse.QCursor.pos', side_effect=lambda: pointer)
+                cursor.start()
                 try:
                     row = menu.actions()[1].defaultWidget()
                     button = row.findChild(QToolButton)
@@ -169,12 +173,12 @@ class RecentLocalCommandTests(unittest.TestCase):
 
                     move(cross)
                     assert_transparent_button()
-                    for press, release in ((cross, label), (label, cross)):
-                        QTest.mousePress(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=press)
-                        if press == cross:
+                    for target, press, release in ((button, cross, label), (row, label, cross)):
+                        QTest.mousePress(target, Qt.MouseButton.LeftButton, pos=target.mapFrom(menu, press))
+                        if target is button:
                             assert_transparent_button()
                         move(release)
-                        QTest.mouseRelease(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=release)
+                        QTest.mouseRelease(target, Qt.MouseButton.LeftButton, pos=target.mapFrom(menu, release))
                         self.assertTrue(menu.isVisible())
                         self.assertEqual(recent_local_presets(directory, presets), presets)
                         execute.assert_not_called()
@@ -194,7 +198,9 @@ class RecentLocalCommandTests(unittest.TestCase):
                                 move(first.mapTo(menu, first.rect().center()))
                                 self.assertFalse(replacement.remove_button.isVisible())
                                 move(cross)
-                            QTest.mouseClick(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=cross)
+                            button_at_pointer = replacement.remove_button
+                            QTest.mouseClick(button_at_pointer, Qt.MouseButton.LeftButton,
+                                             pos=button_at_pointer.mapFrom(menu, cross))
                             app.processEvents()
                             execute.assert_not_called()
                             self.assertTrue(menu.isVisible())
@@ -214,6 +220,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                     execute.assert_called_once()
                     menu.close()
                 finally:
+                    cursor.stop()
                     parent.close()
 
             try:
