@@ -875,6 +875,7 @@ TRANSLATIONS = {
     "remote.mfa_login_menu": "🔑 다단계 인증 로그인…",
     "remote.mfa_forget": "다단계 인증 로그인 사용 중지",
     "remote.fwd_menu": "🔀 포트 전달…",
+    "remote.fwd_show_in_toolbar": "도구 모음에 포트 전달 표시",
     "remote.fwd_title": "🔀 포트 전달 — {host}",
     "remote.fwd_active_tip": "활성 포트 전달({n}개):",
     "remote.fwd_hint": "포트 전달은 이 호스트의 지속적인 주 연결을 사용합니다. 일회용 코드가 필요한 호스트에서도 규칙 추가·제거 시 재인증하지 않습니다. ‘자동’ 규칙은 다음 연결 때 시작됩니다.",

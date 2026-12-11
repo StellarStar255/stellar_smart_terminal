@@ -875,6 +875,7 @@ TRANSLATIONS = {
     "remote.mfa_login_menu": "🔑 MFA Login...",
     "remote.mfa_forget": "Smettere di usare MFA login",
     "remote.fwd_menu": "🔀 Inoltro porte…",
+    "remote.fwd_show_in_toolbar": "Mostra inoltro porte nella barra degli strumenti",
     "remote.fwd_title": "🔀 Inoltro porte — {host}",
     "remote.fwd_active_tip": "Inoltri porte attivi ({n}):",
     "remote.fwd_hint": "Gli inoltri usano la connessione SSH principale già aperta. Puoi aggiungerli o rimuoverli senza ripetere l’accesso, anche per gli host che richiedono un codice monouso. Le regole contrassegnate con «auto» si avviano alla prossima connessione.",

@@ -918,6 +918,7 @@ TRANSLATIONS = {
     "remote.mfa_login_menu": "🔑 Iniciar sesión con MFA…",
     "remote.mfa_forget": "Dejar de usar el acceso con MFA",
     "remote.fwd_menu": "🔀 Reenvío de puertos…",
+    "remote.fwd_show_in_toolbar": "Mostrar reenvío de puertos en la barra de herramientas",
     "remote.fwd_title": "🔀 Reenvío de puertos — {host}",
     "remote.fwd_active_tip": "Reenvíos activos ({n}):",
     "remote.fwd_hint": "Los reenvíos reutilizan la conexión maestra persistente del host. Añadir o quitar reglas no requiere otra autenticación, incluso con código de un solo uso. Las reglas marcadas como «auto» se inician en la siguiente conexión.",

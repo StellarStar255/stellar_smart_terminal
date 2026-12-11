@@ -1205,6 +1205,7 @@ TRANSLATIONS = {
     "remote.mfa_forget": {"zh": "不再按 MFA 方式登录", "en": "Stop using MFA login", "fr": "Ne plus utiliser la connexion MFA"},
     # --- 端口转发（挂在 ssh 主连接上） ---
     "remote.fwd_menu": {"zh": "🔀 端口转发…", "en": "🔀 Port Forwarding…", "fr": "🔀 Redirection de ports…"},
+    "remote.fwd_show_in_toolbar": {"zh": "在工具栏显示端口转发", "en": "Show Port Forwarding in Toolbar", "fr": "Afficher la redirection de ports dans la barre d’outils"},
     "remote.fwd_title": {"zh": "🔀 端口转发 — {host}", "en": "🔀 Port Forwarding — {host}", "fr": "🔀 Redirection de ports — {host}"},
     "remote.fwd_active_tip": {"zh": "端口转发生效中（{n} 条）：", "en": "Port forwarding active ({n}):", "fr": "Redirections actives ({n}) :"},
     "remote.fwd_hint": {"zh": "转发挂在这台主机的常驻主连接上，随时加/撤都不用重新认证（要动态码的堡垒机也一样）。勾「自动」的规则会在下次连上时自动挂起。", "en": "Forwards attach to this host's persistent master connection, so adding or removing one never re-authenticates — even on hosts that require a one-time code. Rules marked \"auto\" come up on the next connect.", "fr": "Les redirections utilisent la connexion maître persistante de cet hôte ; leur ajout ou suppression ne nécessite donc pas de nouvelle authentification, même avec un code à usage unique. Les règles « auto » démarrent à la prochaine connexion."},

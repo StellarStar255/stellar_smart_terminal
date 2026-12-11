@@ -875,6 +875,7 @@ TRANSLATIONS = {
     "remote.mfa_login_menu": "🔑 MFA Login ...",
     "remote.mfa_forget": "Stoppen Sie mit MFA Login",
     "remote.fwd_menu": "🔀 Portweiterleitung…",
+    "remote.fwd_show_in_toolbar": "Portweiterleitung in der Symbolleiste anzeigen",
     "remote.fwd_title": "🔀 Portweiterleitung — {host}",
     "remote.fwd_active_tip": "Aktive Portweiterleitungen ({n}):",
     "remote.fwd_hint": "Weiterleitungen nutzen die bestehende SSH-Steuerverbindung. Beim Hinzufügen oder Entfernen ist keine weitere Anmeldung nötig, auch bei Hosts mit Einmalcode. Mit „auto“ markierte Regeln starten bei der nächsten Verbindung.",

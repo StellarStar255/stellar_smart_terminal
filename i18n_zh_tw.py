@@ -875,6 +875,7 @@ TRANSLATIONS = {
     "remote.mfa_login_menu": "🔑 MFA 登入…",
     "remote.mfa_forget": "不再按 MFA 方式登入",
     "remote.fwd_menu": "🔀 埠轉發…",
+    "remote.fwd_show_in_toolbar": "在工具列顯示埠轉發",
     "remote.fwd_title": "🔀 埠轉發 — {host}",
     "remote.fwd_active_tip": "埠轉發生效中（{n} 條）：",
     "remote.fwd_hint": "轉發掛在這臺主機的常駐主連線上，隨時加/撤都不用重新認證（要動態碼的堡壘機也一樣）。勾「自動」的規則會在下次連上時自動掛起。",

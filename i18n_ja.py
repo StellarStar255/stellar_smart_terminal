@@ -918,6 +918,7 @@ TRANSLATIONS = {
     "remote.mfa_login_menu": "🔑 MFAログイン…",
     "remote.mfa_forget": "MFAログインの使用を停止",
     "remote.fwd_menu": "🔀 ポート転送…",
+    "remote.fwd_show_in_toolbar": "ツールバーにポート転送を表示",
     "remote.fwd_title": "🔀 ポート転送 — {host}",
     "remote.fwd_active_tip": "有効なポート転送（{n} 件）：",
     "remote.fwd_hint": "転送はこのホストの常設マスター接続を利用します。ワンタイムコードが必要なホストでも、ルールの追加・削除時の再認証は不要です。「自動」のルールは次回接続時に起動します。",

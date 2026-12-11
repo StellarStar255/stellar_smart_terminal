@@ -31,7 +31,55 @@ def control_master_backend(monkeypatch):
     monkeypatch.setattr(independent_forward, 'is_supported', lambda: False)
 
 
-@pytest.mark.parametrize('dismiss', ['done', 'escape', 'close', 'shortcut'])
+def test_forwarding_can_move_between_settings_and_toolbar(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QMenu
+    import app_config
+    from i18n import t
+    from remote_explorer_widget import RemoteExplorerPanel
+
+    monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(ssh_control, 'is_supported', lambda: True)
+    app = QApplication.instance() or QApplication([])
+    panel, peer = RemoteExplorerPanel(theme={}), RemoteExplorerPanel(theme={})
+    host = HostConfig(alias='demo-relay', hostname='relay.example.invalid', user='demo', port=22)
+    panel._session = SimpleNamespace(host_config=host)
+    open_dialog = mock.Mock()
+    monkeypatch.setattr(panel, '_show_forwards_dialog', open_dialog)
+
+    def toggle(expected):
+        def choose(menu, _pos):
+            actions = {action.text(): action for action in menu.actions()}
+            assert (t('remote.fwd_menu') in actions) is not expected
+            action = actions[t('remote.fwd_show_in_toolbar')]
+            assert action.isChecked() is expected
+            action.trigger()
+        with mock.patch.object(QMenu, 'exec', choose):
+            panel._show_settings_menu()
+
+    reopened = None
+    try:
+        assert panel._forward_btn.isHidden() and peer._forward_btn.isHidden()
+        toggle(False)
+        assert not panel._forward_btn.isHidden() and not peer._forward_btn.isHidden()
+        assert app_config.read_config()[panel.CONFIG_KEY_FORWARD_TOOLBAR] is True
+        panel._forward_btn.click()
+        open_dialog.assert_called_once_with(host)
+        reopened = RemoteExplorerPanel(theme={})
+        assert not reopened._forward_btn.isHidden()
+        toggle(True)
+        assert all(p._forward_btn.isHidden() for p in (panel, peer, reopened))
+        assert app_config.read_config()[panel.CONFIG_KEY_FORWARD_TOOLBAR] is False
+    finally:
+        panel._session = None
+        for widget in (panel, peer, reopened):
+            if widget is not None:
+                widget.close()
+                widget.deleteLater()
+        app.processEvents()
+
+
+@pytest.mark.parametrize('dismiss', ['done', 'escape', 'close', 'shortcut', 'toolbar'])
 def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window, monkeypatch, dismiss):
     from types import SimpleNamespace
     from PyQt6.QtCore import QTimer, Qt
@@ -90,9 +138,17 @@ def test_forward_dialog_dismissal_does_not_activate_sibling(activate_test_window
                 QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
 
             QTimer.singleShot(50, choose_forwarding)
+        if dismiss == 'toolbar':
+            panel._session = SimpleNamespace(host_config=host)
+            panel._forward_on_toolbar = True
+            panel._sync_forward_toolbar()
+            panel._show_tree_view()
+            assert panel._forward_btn.isVisible()
         watchdog.start(150)
         if dismiss == 'done':
             panel._show_settings_menu()
+        elif dismiss == 'toolbar':
+            QTest.mouseClick(panel._forward_btn, Qt.MouseButton.LeftButton)
         else:
             panel._show_forwards_dialog(host)
         watchdog.stop()

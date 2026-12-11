@@ -2507,6 +2507,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._pending_edit: Optional[tuple[str, str, bool]] = None  # root, created path, started with tree focus
         # 是否显示隐藏文件（以点开头），从配置读取，默认显示
         self._show_hidden = self._load_show_hidden()
+        self._forward_on_toolbar = app_config.read_config().get(self.CONFIG_KEY_FORWARD_TOOLBAR) is True
         # 排序方式（默认按名称升序，文件夹始终置顶），从配置读取
         self._sort_key, self._sort_desc = self._load_sort()
         # 主机列表排序模式（manual/alias/host），从配置读取
@@ -2749,8 +2750,14 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._path_edit.hide()                      # 默认显示面包屑
         pb_layout.addWidget(self._path_edit, 1)
 
-        # 视图设置按钮（齿轮）：弹出菜单，含"显示隐藏文件"开关
-        # 放在最右侧，避免干扰路径栏左侧的常用导航按钮
+        # 可选的端口转发入口放在齿轮旁，与左侧的路径导航按钮分开。
+        self._forward_btn = QPushButton("🔀")
+        self._forward_btn.setFixedSize(26, 26)
+        self._forward_btn.setToolTip(t("remote.fwd_menu"))
+        self._forward_btn.setAccessibleName(t("remote.fwd_menu"))
+        self._forward_btn.clicked.connect(self._open_toolbar_forwards)
+        pb_layout.addWidget(self._forward_btn)
+        self._sync_forward_toolbar()
         self._settings_btn = QPushButton()
         self._settings_btn.setFixedSize(26, 26)
         self._settings_btn.setIconSize(QSize(16, 16))
@@ -2952,6 +2959,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._bookmark_btn.setToolTip(t("remote.bookmarks_tooltip"))
         self._settings_btn.setToolTip(t("remote.settings_tooltip"))
         self._search_edit.setPlaceholderText(t("search.placeholder"))
+        self._forward_btn.setToolTip(t("remote.fwd_menu"))
+        self._forward_btn.setAccessibleName(t("remote.fwd_menu"))
         self._empty_hint.setText(t("remote.no_hosts"))
         # 重建主机列表（条目文本本身是别名+真实地址，不用国际化）
         if self._session is None:
@@ -4370,6 +4379,24 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
     # ---- 隐藏文件显示开关（持久化到共享配置） ----
 
     CONFIG_KEY_SHOW_HIDDEN = 'remote_explorer_show_hidden'
+    CONFIG_KEY_FORWARD_TOOLBAR = 'remote_explorer_forward_on_toolbar'
+
+    def _sync_forward_toolbar(self):
+        self._forward_btn.setVisible(self._forward_on_toolbar and (
+            ssh_control.is_supported() or independent_forward.is_supported()))
+
+    def _set_forward_on_toolbar(self, enabled):
+        if app_config.update_config({self.CONFIG_KEY_FORWARD_TOOLBAR: enabled},
+                                    description='remote-forward-toolbar'):
+            for panel in tuple(_FORWARD_PANELS):
+                if not sip.isdeleted(panel):
+                    panel._forward_on_toolbar = enabled
+                    panel._sync_forward_toolbar()
+
+    def _open_toolbar_forwards(self):
+        session = self._session
+        if session is not None and self._connecting_session is None:
+            self._show_forwards_dialog(session.host_config)
 
     def _load_show_hidden(self) -> bool:
         cfg = app_config.read_config()
@@ -4595,8 +4622,13 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             menu.addSeparator()
             alias = self._session.host_config.alias
             if ssh_control.is_supported() or independent_forward.is_supported():
-                fwd_act = menu.addAction(t("remote.fwd_menu"))
-                forward_host = self._session.host_config
+                if not self._forward_on_toolbar:
+                    fwd_act = menu.addAction(t("remote.fwd_menu"))
+                    forward_host = self._session.host_config
+                pin_forward = menu.addAction(t("remote.fwd_show_in_toolbar"))
+                pin_forward.setCheckable(True)
+                pin_forward.setChecked(self._forward_on_toolbar)
+                pin_forward.toggled.connect(self._set_forward_on_toolbar)
             set_act = menu.addAction(t("remote.set_default_dir"))
             set_act.triggered.connect(self._set_current_as_default_dir)
             current_default = self._get_default_dir(alias)

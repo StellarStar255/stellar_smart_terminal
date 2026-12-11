@@ -875,6 +875,7 @@ TRANSLATIONS = {
     "remote.mfa_login_menu": "🔑 MFA Login...",
     "remote.mfa_forget": "Pare de usar o login MFA",
     "remote.fwd_menu": "🔀 Encaminhamento de portas…",
+    "remote.fwd_show_in_toolbar": "Mostrar encaminhamento de portas na barra de ferramentas",
     "remote.fwd_title": "🔀 Encaminhamento de portas — {host}",
     "remote.fwd_active_tip": "Encaminhamentos de portas ativos ({n}):",
     "remote.fwd_hint": "Os encaminhamentos usam a conexão SSH principal já aberta. Você pode adicionar ou remover encaminhamentos sem autenticar novamente, mesmo em hosts que exigem um código de uso único. As regras marcadas como “auto” serão iniciadas na próxima conexão.",
