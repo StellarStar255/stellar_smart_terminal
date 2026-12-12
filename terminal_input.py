@@ -971,6 +971,7 @@ class TerminalInputMixin:
         path_text = (prefix + path if prefix else self._quote_pasted_path(path)) + suffix
         if self._write_paste(path_text.encode('utf-8')):
             self.input_buffer += path_text
+            self._remember_paste_image(local_path)
             self.image_pasted.emit(local_path)
 
     @staticmethod

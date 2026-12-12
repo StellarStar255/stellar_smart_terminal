@@ -839,7 +839,6 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._image_save_finished.connect(self._on_image_save_finished)
         self._paste_thumbnails = []
         self._thumbnail_ready.connect(self._accept_thumbnail)
-        self.image_pasted.connect(self._remember_paste_image)
         self._clipboard_text_ready.connect(self._start_next_clipboard_probe, Qt.ConnectionType.QueuedConnection)
 
         # API 服务器输出监听（只有启用时才发射 raw_output_received 信号）
