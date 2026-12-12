@@ -1009,3 +1009,30 @@ def test_edge_click_follows_priority_across_windows(panels, activate_test_window
         wait_for(lambda: term.hasFocus())
         assert term._owner_window.terminal is term
     assert not tab._has_attention
+
+
+def test_early_idle_timeout_preserves_progress_and_pending_command(panels):
+    worker, viewed, nav, _ = panels
+    nav.select_window(viewed)
+    tab = nav._edge_tab
+    tab.stow(nav.screen(), 'right', nav.frameGeometry())
+    term = worker.terminal
+    changes = QSignalSpy(term.output_active_changed)
+    finished = QSignalSpy(term.attention_requested)
+    term._pending_user_command = True
+    with patch('main_window.play_notify_sound'):
+        for n in range(5):
+            term._process_output_text(f'\rProcessed {n} items')
+            assert tab._pulse_timer.isActive()
+            # Deliver an obsolete timeout after the deadline has moved.
+            term._activity_idle_timer.stop()
+            term._activity_idle_timer.timeout.emit()
+            assert term._activity_idle_timer.isActive()
+            assert tab._pulse_timer.isActive()
+            assert term._pending_user_command
+            assert not finished
+        wait_for(lambda: bool(finished))
+    assert list(changes) == [[True], [False]]
+    assert len(finished) == 1
+    assert not tab._pulse_timer.isActive()
+    assert tab._has_attention == 1

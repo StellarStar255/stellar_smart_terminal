@@ -780,7 +780,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         # 真正停下来才触发。响铃（BEL）则即时触发（见 _on_output）。
         self._activity_idle_timer = QTimer()
         self._activity_idle_timer.setSingleShot(True)
-        self._activity_idle_timer.timeout.connect(self._on_activity_settled)
+        self._activity_idle_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._activity_idle_timer.timeout.connect(self._check_activity_deadline)
+        self._activity_deadline_ns = 0
         # AutoConnection：同线程发射→直连；读取线程发射→自动排队到 GUI 线程，
         # 保证 _activity_idle_timer.start() 始终在 GUI 线程执行。
         self._output_activity.connect(self._on_output_activity)
@@ -1835,6 +1837,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
                 or (source is not None and source is not self._output_cancelled)
                 or (self._backend is not None and not getattr(self._backend, 'is_running', True))):
             return
+        self._activity_deadline_ns = time.monotonic_ns() + self._ACTIVITY_IDLE_MS * 1_000_000
         if not self._had_output_activity:
             self._had_output_activity = True
             self.output_active_changed.emit(True)
@@ -1909,7 +1912,18 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             return None
         return '\n'.join(matched)
 
+    def _check_activity_deadline(self):
+        """A timer wakeup alone does not establish that output has stopped."""
+        if self._cleaned_up or not self._had_output_activity:
+            return
+        remaining = self._activity_deadline_ns - time.monotonic_ns()
+        if remaining > 0:
+            self._activity_idle_timer.start((remaining + 999_999) // 1_000_000)
+            return
+        self._on_activity_settled()
+
     def _end_output_activity(self):
+        self._activity_deadline_ns = 0
         self._activity_bytes = 0
         if self._had_output_activity:
             self._had_output_activity = False
