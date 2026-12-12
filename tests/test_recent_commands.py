@@ -43,6 +43,18 @@ class RecentLocalCommandTests(unittest.TestCase):
                 self.assertEqual(palette._rank("")[0].title, "编目21")
                 self.assertEqual(palette._rank("")[1].title, "编目22")
                 self.assertEqual(palette._rank("书架 编目")[1].title, "编目23")
+                palette.show()
+                palette.activateWindow()
+                palette.focus_search()
+                palette.line_edit.setText("书架 编目")
+                palette._refresh_popup(force_show=True)
+                self.assertEqual(palette.list_widget.count(), 24)
+                for _ in range(20):
+                    QTest.keyClick(palette.line_edit, Qt.Key.Key_Down)
+                self.assertEqual(palette.list_widget.currentRow(), 20)
+                QTest.keyClick(palette.line_edit, Qt.Key.Key_Escape)
+                self.assertFalse(palette.popup.isVisible())
+                palette.close()
             finally:
                 palette.deleteLater()
 

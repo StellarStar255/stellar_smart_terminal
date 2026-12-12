@@ -33,6 +33,17 @@ _PREVIEW_MAX_ENTRIES = 20
 _PAGE_CHARS = 20_000
 
 
+def _select_match(editor, text, start, size):
+    # Qt uses UTF-16 positions and folds CRLF into a single block separator.
+    def position(index):
+        return len(text[:index].replace("\r\n", "\n").encode("utf-16-le", "surrogatepass")) // 2
+
+    cursor = editor.textCursor()
+    cursor.setPosition(position(start))
+    cursor.setPosition(position(start + size), QTextCursor.MoveMode.KeepAnchor)
+    editor.setTextCursor(cursor)
+
+
 def _build_preview_text(session: Session) -> str:
     """生成左侧预览文本（纯逻辑，供后台线程调用）"""
     lines = [
@@ -610,7 +621,8 @@ class HistoryDialog(QDialog):
             text = self._hits[self.table.currentRow()]["snippet"]
         self.preview.setPlainText(text)
         if self._search_mode:
-            self.preview.find(self.search_input.text().strip())
+            hit = self._hits[self.table.currentRow()]
+            _select_match(self.preview, text, hit["snippet_offset"], hit["match_length"])
         self.view_btn.setEnabled(True)
         self.export_btn.setEnabled(True)
         if getattr(self, "_open_when_ready", False):
@@ -878,14 +890,7 @@ class SessionDetailDialog(QDialog):
         self.page_buttons[1].setEnabled(end < len(self._text))
         self.position.setText(f"{self._start + 1 if page else 0}–{end} / {len(self._text)}")
         if size:
-            cursor = self.content.textCursor()
-            # Qt measures positions in UTF-16 units and collapses CRLF.
-            def position(index):
-                prefix = page[:index - self._start].replace("\r\n", "\n")
-                return len(prefix.encode("utf-16-le")) // 2
-            cursor.setPosition(position(offset))
-            cursor.setPosition(position(offset + size), QTextCursor.MoveMode.KeepAnchor)
-            self.content.setTextCursor(cursor)
+            _select_match(self.content, page, offset - self._start, size)
             self.content.centerCursor()
 
     def _find(self, direction):

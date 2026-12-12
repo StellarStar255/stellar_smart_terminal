@@ -161,6 +161,9 @@ jobs:
           .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py
           .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
             tests/test_workspace_preferences.py -k maximize_button
+          for round in 1 2 3; do
+            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_history_search.py tests/test_history_dialog_perf.py tests/test_preset_sync_windows.py::PresetSyncAcrossWindowsTest::test_history_insert_waits_for_enter tests/test_workspace_preferences.py::TestWorkspacePreferences::test_same_folder_compact_navigation_preserves_rows tests/test_workspace_preferences.py::TestWorkspacePreferences::test_tab_switch_updates_other_navigators_before_polling tests/test_workspace_restore.py::TestWorkspaceRestore::test_checkpoint_deadline_survives_continuous_switches tests/test_recent_commands.py::RecentLocalCommandTests::test_palette_category_and_usage || exit 1
+          done
 
       - name: Zip app bundle
         if: startsWith(github.ref, 'refs/tags/')
@@ -242,7 +245,10 @@ jobs:
             -k "startup_shows_restored_edge or arrow_shortcuts_follow_floating or cycle_shortcuts_from_floating_search or minimized_window_is_restored" || exit /b 1
           .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py || exit /b 1
           .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread ^
-            tests/test_workspace_preferences.py -k maximize_button
+            tests/test_workspace_preferences.py -k maximize_button || exit /b 1
+          for %%i in (1 2 3) do (
+            .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_history_search.py tests/test_history_dialog_perf.py tests/test_preset_sync_windows.py::PresetSyncAcrossWindowsTest::test_history_insert_waits_for_enter tests/test_workspace_preferences.py::TestWorkspacePreferences::test_same_folder_compact_navigation_preserves_rows tests/test_workspace_preferences.py::TestWorkspacePreferences::test_tab_switch_updates_other_navigators_before_polling tests/test_workspace_restore.py::TestWorkspaceRestore::test_checkpoint_deadline_survives_continuous_switches tests/test_recent_commands.py::RecentLocalCommandTests::test_palette_category_and_usage || exit /b 1
+          )
 
       - name: Zip onedir
         if: startsWith(github.ref, 'refs/tags/')
@@ -356,6 +362,9 @@ jobs:
             .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py
             .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
               tests/test_workspace_preferences.py -k maximize_button
+            for round in 1 2 3; do
+              .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_history_search.py tests/test_history_dialog_perf.py tests/test_preset_sync_windows.py::PresetSyncAcrossWindowsTest::test_history_insert_waits_for_enter tests/test_workspace_preferences.py::TestWorkspacePreferences::test_same_folder_compact_navigation_preserves_rows tests/test_workspace_preferences.py::TestWorkspacePreferences::test_tab_switch_updates_other_navigators_before_polling tests/test_workspace_restore.py::TestWorkspaceRestore::test_checkpoint_deadline_survives_continuous_switches tests/test_recent_commands.py::RecentLocalCommandTests::test_palette_category_and_usage || exit 1
+            done
           '
 
       - name: Check installed .deb drag selection and system clipboard

@@ -162,9 +162,31 @@ class TestHistoryDialogSearchMode(unittest.TestCase):
         dlg.filters["command"].clear()
         self.assertEqual(dlg.table.rowCount(), 1)
 
+    def test_adjacent_hits_highlight_the_selected_occurrence(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        _write_session(self._tmp.name, "orchard", [("output", "🌿 pear  tree / PEAR  TREE")])
+        dlg = self.dlg
+        dlg.show()
+        QTest.keyClicks(dlg.search_input, "pear  tree")
+        QTest.keyClick(dlg.search_input, Qt.Key.Key_Return)
+        for _ in range(300):
+            if dlg.table.rowCount() == 2 and dlg._search_mode:
+                break
+            QTest.qWait(10)
+        self.assertEqual(dlg.table.rowCount(), 2)
+        dlg.table.setCurrentCell(0, 0)
+        QTest.keyClick(dlg.table, Qt.Key.Key_Down)
+        for _ in range(300):
+            if dlg.current_session:
+                break
+            QTest.qWait(10)
+        self.assertEqual(dlg.preview.textCursor().selectedText(), "PEAR  TREE")
+
     def test_late_match_and_reader(self):
         from PyQt6.QtTest import QTest
         from history_dialog import SessionDetailDialog
+        from PyQt6.QtCore import Qt
         _write_session(self._tmp.name, "atlas", [
             ("input", "echo flower"), ("output", "a" * 530000 + "🌱\r\n花朵" + "b" * 22000 + "花朵")])
         hits = self.sm.search_sessions("花", filters={"start_time": "2026"})
@@ -179,11 +201,12 @@ class TestHistoryDialogSearchMode(unittest.TestCase):
             self.assertEqual(reader.content.textCursor().selectedText(), "花")
             first = reader._offset
             self.assertGreater(first, 530000)
-            reader._find(1)
+            reader.show()
+            QTest.keyClick(reader.find_input, Qt.Key.Key_Return)
             self.assertGreater(reader._offset, first)
             reader._find(-1)
             self.assertEqual(reader._offset, first)
-            reader._page(-1)
+            QTest.mouseClick(reader.page_buttons[-1], Qt.MouseButton.LeftButton)
             self.assertLess(reader._offset, first)
             self.assertLessEqual(len(reader.content.toPlainText()), 20000)
         finally:

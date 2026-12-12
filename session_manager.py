@@ -487,10 +487,14 @@ class SessionManager:
                 text = strip_ansi(raw)
                 for match in pattern.finditer(text):
                     i = match.start()
-                    snippet = text[max(0, i - 40):match.end() + 60]
+                    start = max(0, i - 40)
+                    snippet = text[start:match.end() + 60]
+                    # Preserve repeated spaces and character indices in the preview.
+                    snippet = snippet.replace("\r", " ").replace("\n", " ")
                     results.append({
                         'session_id': sid, 'command': command, 'start_time': start_time,
-                        'entry_type': entry['type'], 'snippet': ' '.join(snippet.split()),
+                        'entry_type': entry['type'], 'snippet': snippet,
+                        'snippet_offset': i - start, 'match_length': len(match.group()),
                         'entry_index': index, 'offset': i,
                     })
                     hits += 1
