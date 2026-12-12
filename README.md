@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.174 release notes](docs/releases/v1.35.174.md) — Search commands by category in any word order, jump to matches in long recordings, and keep workspace snapshots up to date while switching tabs.
+[v1.35.175 release notes](docs/releases/v1.35.175.md) — Search commands by category in any word order, jump to matches in long recordings, and keep workspace snapshots up to date while switching tabs.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

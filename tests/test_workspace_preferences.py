@@ -370,7 +370,16 @@ class TestWorkspacePreferences(unittest.TestCase):
                 QTest.qWait(5)
             self.assertEqual(QCursor.pos(), target)
             QTest.mouseMove(w.windowHandle(), w.mapFromGlobal(target))
-            QTest.qWait(400)
+            if widget is w.terminal:
+                # Popup dismissal and toolbar polling are separate events.
+                # Wait for both rows to settle, including a poll delayed by the popup.
+                for _ in range(75):
+                    QTest.qWait(20)
+                    if (not w.main_toolbar._dismiss.isActive()
+                            and not w.dir_toolbar._dismiss.isActive()):
+                        break
+            else:
+                QTest.qWait(400)
 
         bar = w.main_toolbar
         # Sample what actually gets painted, including the first hover frame.
