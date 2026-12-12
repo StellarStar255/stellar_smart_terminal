@@ -794,12 +794,15 @@ class DetachableTabBar(QTabBar):
             color.setAlphaF(0.72 + 0.28 * math.cos(math.pi * time.monotonic()))
             painter.setPen(Qt.PenStyle.NoPen)
             output = set(self.output_tabs())
+            viewport = self.rect()
             for idx in range(self.count()):
+                tab = self.tabRect(idx)
+                if not viewport.intersects(tab):
+                    continue
                 badge = self.badge_color(idx) if self.badge_color else None
                 pulse = idx in output and idx != self.currentIndex() and not badge
                 if not self.isTabVisible(idx) or not (badge or pulse):
                     continue
-                tab = self.tabRect(idx)
                 option = QStyleOptionTab()
                 self.initStyleOption(option, idx)
                 label = self.style().subElementRect(QStyle.SubElement.SE_TabBarTabText, option, self)

@@ -23,6 +23,29 @@ class RecentLocalCommandTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_palette_category_and_usage(self):
+        from command_palette import Command, CommandPalette
+        from recent_commands import palette_usage
+        from app_config import read_config
+        with tempfile.TemporaryDirectory() as root:
+            presets = [{"name": f"编目{i}", "commands": [f"echo {i}"]} for i in range(24)]
+            for index in (21, 23, 23, 22, 21):
+                preset = presets[index]
+                remember_local_command(root, preset["name"], preset["commands"])
+            usage = palette_usage(read_config(), root, presets)
+            palette = CommandPalette()
+            palette._commands = [Command(p["name"], lambda: None, category="书架",
+                                         usage=usage.get(id(p), (0, 0))) for p in presets]
+            try:
+                for query in ("书架 编目", "编目 书架", "书架", ""):
+                    self.assertEqual(len(palette._rank(query)), 24)
+                self.assertEqual(palette._rank("书架 编目")[0].title, "编目21")
+                self.assertEqual(palette._rank("")[0].title, "编目21")
+                self.assertEqual(palette._rank("")[1].title, "编目22")
+                self.assertEqual(palette._rank("书架 编目")[1].title, "编目23")
+            finally:
+                palette.deleteLater()
+
     def test_recent_order_and_limit_survive_a_fresh_process(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STELLAR_DATA_DIR=folder):
             presets = [{'name': str(i), 'commands': ['echo ' + str(i)]} for i in range(23)]

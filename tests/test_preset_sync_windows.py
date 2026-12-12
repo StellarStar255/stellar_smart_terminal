@@ -73,6 +73,35 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
             entry.run()
             execute.assert_called_once_with(preset['commands'])
 
+    @unittest.skipUnless(os.name == "posix", "requires a POSIX shell")
+    def test_history_insert_waits_for_enter(self):
+        from history_dialog import HistoryDialog
+        from pathlib import Path
+        from PyQt6.QtTest import QTest
+        window = self.windows[0]
+        term = window.terminal
+        with TemporaryDirectory() as root:
+            try:
+                term.start_process(["/bin/sh", "-i"], cwd=root)
+                for _ in range(150):
+                    if term.is_running():
+                        break
+                    QTest.qWait(20)
+                dialog = HistoryDialog(window.session_manager, window)
+                dialog._insert_line("echo tulip > garden")
+                QTest.qWait(300)
+                path = Path(root, "garden")
+                self.assertFalse(path.exists())
+                term.send_text("\r")
+                for _ in range(150):
+                    if path.exists():
+                        break
+                    QTest.qWait(20)
+                self.assertEqual(path.read_text().strip(), "tulip")
+                dialog.deleteLater()
+            finally:
+                term.stop_process()
+
     def test_new_preset_shows_up_in_other_window(self):
         a, b = self.windows
         self.assertEqual(b.preset_combo.currentText(), 'Claude')

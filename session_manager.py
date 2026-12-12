@@ -181,6 +181,7 @@ class SessionManager:
         # list_sessions 摘要缓存：文件名 -> ((mtime_ns, size), summary)。
         # 会话文件单个可达 10MB，摘要只需 5 个字段；不缓存的话每次打开
         # 历史对话框都要整文件 json.load 一遍所有会话。
+        self.unreadable_sessions = ()
         self._summary_cache: Dict[str, tuple] = {}
 
     @staticmethod
@@ -371,31 +372,46 @@ class SessionManager:
             json.dump(data, stream, ensure_ascii=False, separators=(',', ':'))
         return file_path
 
+    def _read_record(self, path):
+        """Validate each file independently before exposing it to the UI."""
+        try:
+            with path.open(encoding="utf-8") as stream:
+                data = json.load(stream)
+            if (not isinstance(data, dict) or data.get("session_id") != path.stem
+                    or not self._validate_session_id(path.stem)
+                    or not all(isinstance(data.get(k), str) for k in ("command", "start_time"))
+                    or not isinstance(data.get("working_directory", ""), str)
+                    or not isinstance(data.get("end_time") or "", str)
+                    or not isinstance(data.get("entries", []), list)):
+                return None
+            for entry in data.get("entries", []):
+                if (not isinstance(entry, dict) or not isinstance(entry.get("type"), str)
+                        or not isinstance(entry.get("content", ""), str)
+                        or not isinstance(entry.get("timestamp", ""), str)
+                        or not isinstance(entry.get("files", []), list)
+                        or not all(isinstance(f, str) for f in entry.get("files", []))):
+                    return None
+            return data
+        except (OSError, ValueError, RecursionError):
+            return None
+
     def load_session(self, session_id: str) -> Optional[Session]:
-        """加载指定会话"""
         if not self._validate_session_id(session_id):
             return None
-
-        file_path = self.sessions_dir / f"{session_id}.json"
-        if not file_path.exists():
-            return None
-
-        try:
-            with open(file_path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            return Session.from_dict(data)
-        except (json.JSONDecodeError, KeyError, TypeError):
-            return None
+        data = self._read_record(self.sessions_dir / f"{session_id}.json")
+        return Session.from_dict(data) if data else None
 
     def list_sessions(self) -> List[Dict[str, Any]]:
         """列出所有会话（摘要信息）；按 (mtime, size) 缓存，未变的文件不重新解析"""
         sessions = []
+        unreadable = []
         seen = set()
         for file_path in sorted(self.sessions_dir.glob("*.json"), reverse=True):
             name = file_path.name
             try:
                 st = file_path.stat()
             except OSError:
+                unreadable.append(name)
                 continue
             seen.add(name)
             stamp = (st.st_mtime_ns, st.st_size)
@@ -403,30 +419,35 @@ class SessionManager:
             if cached is not None and cached[0] == stamp:
                 sessions.append(dict(cached[1]))
                 continue
-            try:
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                summary = {
-                    'session_id': data['session_id'],
-                    'start_time': data['start_time'],
-                    'end_time': data.get('end_time', 'N/A'),
-                    'command': data['command'],
-                    'working_directory': data.get('working_directory', ''),
-                    'entry_count': len(data.get('entries', []))
-                }
-            except (json.JSONDecodeError, KeyError):
+            data = self._read_record(file_path)
+            if data is None:
+                unreadable.append(name)
                 continue
+            summary = {
+                'session_id': data['session_id'],
+                'start_time': data['start_time'],
+                'end_time': data.get('end_time', 'N/A'),
+                'command': data['command'],
+                'working_directory': data.get('working_directory', ''),
+                'entry_count': len(data.get('entries', []))
+            }
             self._summary_cache[name] = (stamp, summary)
             sessions.append(dict(summary))
         # 文件已删除的缓存条目一并清掉
         for name in list(self._summary_cache):
             if name not in seen:
                 del self._summary_cache[name]
+        self.unreadable_sessions = tuple(unreadable)
         return sessions
+
+    @staticmethod
+    def matches_filters(record, filters):
+        return all(value.casefold() in record.get(key, "").casefold()
+                   for key, value in (filters or {}).items())
 
     def search_sessions(self, query: str, max_results: int = 200,
                         per_session_limit: int = 3,
-                        cancel_check=None) -> List[Dict[str, Any]]:
+                        cancel_check=None, filters=None) -> List[Dict[str, Any]]:
         """在全部历史会话的输入/输出里搜关键词（大小写不敏感子串）。
 
         - 匹配在 strip_ansi 之后的文本上进行：终端原始输出里的颜色转义会把
@@ -438,47 +459,43 @@ class SessionManager:
         返回 [{'session_id','command','start_time','entry_type','snippet'}...]
         """
         from utils import strip_ansi
-        q = (query or '').strip().lower()
+        q = (query or '').strip()
         if not q:
             return []
+        pattern = re.compile(re.escape(q), re.I)
         results: List[Dict[str, Any]] = []
         for file_path in sorted(self.sessions_dir.glob("*.json"), reverse=True):
             if len(results) >= max_results:
                 break
             if cancel_check is not None and cancel_check():
                 break
-            try:
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-            except (OSError, json.JSONDecodeError):
+            data = self._read_record(file_path)
+            if data is None or not self.matches_filters(data, filters):
                 continue
             sid = data.get('session_id', '')
             command = data.get('command', '')
             start_time = data.get('start_time', '')
             hits = 0
-            for entry in data.get('entries', []):
+            for index, entry in enumerate(data.get('entries', [])):
+                if cancel_check and cancel_check():
+                    return results
                 if hits >= per_session_limit or len(results) >= max_results:
                     break
                 raw = entry.get('content', '') or ''
                 if not raw:
                     continue
                 text = strip_ansi(raw)
-                low = text.lower()
-                i = low.find(q)
-                if i < 0:
-                    continue
-                # 命中片段：前 40 / 后 60 字符，压成单行
-                start = max(0, i - 40)
-                snippet = text[start:i + len(q) + 60]
-                snippet = ' '.join(snippet.split())
-                results.append({
-                    'session_id': sid,
-                    'command': command,
-                    'start_time': start_time,
-                    'entry_type': entry.get('type', ''),
-                    'snippet': snippet,
-                })
-                hits += 1
+                for match in pattern.finditer(text):
+                    i = match.start()
+                    snippet = text[max(0, i - 40):match.end() + 60]
+                    results.append({
+                        'session_id': sid, 'command': command, 'start_time': start_time,
+                        'entry_type': entry['type'], 'snippet': ' '.join(snippet.split()),
+                        'entry_index': index, 'offset': i,
+                    })
+                    hits += 1
+                    if hits >= per_session_limit or len(results) >= max_results:
+                        break
         return results
 
     def delete_session(self, session_id: str) -> bool:

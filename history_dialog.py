@@ -2,13 +2,16 @@
 历史记录对话框
 显示和管理历史会话
 """
+import re
+
 from PyQt6.QtWidgets import (
+    QPlainTextEdit,
     QDialog, QVBoxLayout, QHBoxLayout, QTableWidget,
     QTableWidgetItem, QPushButton, QLabel, QLineEdit, QMessageBox,
     QHeaderView, QTextEdit, QSplitter, QWidget, QSizePolicy
 )
 from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QFont
+from PyQt6.QtGui import QFont, QKeySequence, QShortcut, QTextCursor
 
 from session_manager import SessionManager, Session
 from exporter import export_session
@@ -26,10 +29,8 @@ _PREVIEW_SNIPPET_CHARS = 200
 _PREVIEW_STRIP_SLICE = 4096
 _PREVIEW_MAX_ENTRIES = 20
 
-# 详情对话框的截断上限：QTextEdit 塞多兆文本本身就会卡死界面，
-# 详情用于快速目检，完整内容走导出
-_DETAIL_ENTRY_CAP = 20_000
-_DETAIL_TOTAL_CAP = 500_000
+# Keep Qt layout bounded even for a single multi-megabyte output.
+_PAGE_CHARS = 20_000
 
 
 def _build_preview_text(session: Session) -> str:
@@ -63,33 +64,22 @@ def _build_preview_text(session: Session) -> str:
     return '\n'.join(lines)
 
 
-def _build_detail_text(session: Session) -> str:
-    """生成详情对话框正文，带单条/总量截断（纯逻辑，可单测）"""
-    lines = []
-    total = 0
-    for i, entry in enumerate(session.entries):
-        entry_type = "═══ INPUT ═══" if entry.type == 'input' else "─── OUTPUT ───"
-        raw = entry.content
-        omitted = len(raw) - _DETAIL_ENTRY_CAP
-        if omitted > 0:
-            content = (strip_ansi(raw[:_DETAIL_ENTRY_CAP]) + '\n'
-                       + t("session_detail.entry_truncated", n=omitted))
-        else:
-            content = strip_ansi(raw)
-
-        lines.append(f"\n{entry_type} [{i + 1}] {entry.timestamp}")
-        lines.append(content)
-
+def _build_detail_text(session, hit=None):
+    """Format off the UI thread and translate an entry offset into a document offset."""
+    parts = []
+    length = target = 0
+    for index, entry in enumerate(session.entries):
+        label = "═══ INPUT ═══" if entry.type == "input" else "─── OUTPUT ───"
+        header = f"\n{label} [{index + 1}] {entry.timestamp}\n"
+        if hit and index == hit["entry_index"]:
+            target = length + len(header) + hit["offset"]
+        body = strip_ansi(entry.content)
+        files = ""
         if entry.files:
-            lines.append("\n📎 " + t("session_detail.files_label",
-                                     files=', '.join(entry.files)))
-
-        total += len(content)
-        if total >= _DETAIL_TOTAL_CAP and i + 1 < len(session.entries):
-            lines.append(t("session_detail.entries_omitted",
-                           n=len(session.entries) - i - 1))
-            break
-    return '\n'.join(lines)
+            files = "\n📎 " + t("session_detail.files_label", files=", ".join(entry.files))
+        parts.extend((header, body, files))
+        length += len(header) + len(body) + len(files)
+    return "".join(parts), target
 
 
 class _SessionListWorker(QThread):
@@ -140,9 +130,10 @@ class _SessionSearchWorker(QThread):
     """
     done = pyqtSignal(int, list)  # (seq, results)
 
-    def __init__(self, manager: SessionManager, query: str, seq: int):
+    def __init__(self, manager: SessionManager, query: str, seq: int, filters=None):
         super().__init__()
         self._manager = manager
+        self._filters = filters
         self._query = query
         self._seq = seq
         self._cancelled = False
@@ -153,7 +144,7 @@ class _SessionSearchWorker(QThread):
     def run(self):
         try:
             results = self._manager.search_sessions(
-                self._query, cancel_check=lambda: self._cancelled)
+                self._query, filters=self._filters, cancel_check=lambda: self._cancelled)
         except Exception:
             results = []
         self.done.emit(self._seq, results)
@@ -170,17 +161,22 @@ class HistoryDialog(QDialog):
         self.recording_btn.setText(t("history.stop_recording" if recording else "history.start_recording"))
         self.recording_status.setText(t("history.recording_active" if recording else "history.recording_off"))
         if stopped:
-            self._load_sessions()
+            self._refresh()
 
     def __init__(self, session_manager: SessionManager, parent=None):
         super().__init__(parent)
         self.session_manager = session_manager
+        self._target = parent._quick_command_terminal() if hasattr(parent, "_quick_command_terminal") else None
+        self._target_current = parent._quick_command_target_guard(self._target) if self._target else None
         self.current_session: Session = None
         self._list_worker = None
+        self._preview_worker = None
+        self._pending_preview = None
         self._reload_pending = False
         self._sessions_cache = []   # 最近一次加载的会话摘要（退出搜索时恢复列表）
         self._search_mode = False
         self._search_seq = 0
+        self._hits = []
         self._search_worker = None
 
         self._setup_ui()
@@ -232,7 +228,7 @@ class HistoryDialog(QDialog):
             QPushButton#deleteBtn:hover {
                 background-color: #c82333;
             }
-            QTextEdit {
+            QTextEdit, QPlainTextEdit, QLineEdit {
                 background-color: #16213e;
                 color: #eaeaea;
                 border: none;
@@ -285,12 +281,15 @@ class HistoryDialog(QDialog):
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText(t("history.search_placeholder"))
         self.search_input.setClearButtonEnabled(True)
+        self.search_input.setMaxLength(_PAGE_CHARS - 400)
         self.search_input.setStyleSheet(
             "QLineEdit { background-color: #2d2d44; color: #eaeaea; border: none;"
             " border-radius: 5px; padding: 8px; }")
         self.search_input.textChanged.connect(self._on_search_text_changed)
+        self.search_input.returnPressed.connect(self._run_search)
         search_row.addWidget(self.search_input, 1)
         self.search_hits_label = QLabel("")
+        self.search_hits_label.setToolTip(t("history.search_limit"))
         self.search_hits_label.setStyleSheet("color: #888;")
         search_row.addWidget(self.search_hits_label)
         left_layout.addLayout(search_row)
@@ -299,7 +298,22 @@ class HistoryDialog(QDialog):
         self._search_debounce.setInterval(400)
         self._search_debounce.timeout.connect(self._run_search)
 
+        filters = QHBoxLayout()
+        self.filters = {}
+        for key, title in (("start_time", "history.col_start_time"),
+                           ("working_directory", "history.col_source"),
+                           ("command", "history.col_command")):
+            field = QLineEdit()
+            field.setPlaceholderText(t(title))
+            field.setClearButtonEnabled(True)
+            field.textChanged.connect(lambda: self._on_search_text_changed(self.search_input.text()))
+            self.filters[key] = field
+            filters.addWidget(field)
+        left_layout.addLayout(filters)
         self.table = QTableWidget()
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.doubleClicked.connect(self._open_selected)
+        self.table.setWordWrap(False)
         self.table.setColumnCount(5)
         self.table.setHorizontalHeaderLabels([
             t("history.col_session_id"), t("history.col_command"),
@@ -365,10 +379,13 @@ class HistoryDialog(QDialog):
 
         # 关闭按钮
         close_layout = QHBoxLayout()
+        self.warning = QLabel()
+        self.warning.setStyleSheet("color: #ffcd76;")
+        close_layout.addWidget(self.warning)
         close_layout.addStretch()
 
         refresh_btn = QPushButton(t("history.refresh"))
-        refresh_btn.clicked.connect(self._load_sessions)
+        refresh_btn.clicked.connect(self._refresh)
         close_layout.addWidget(refresh_btn)
 
         close_btn = QPushButton(t("history.close"))
@@ -376,6 +393,17 @@ class HistoryDialog(QDialog):
         close_layout.addWidget(close_btn)
 
         layout.addLayout(close_layout)
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
+
+    def _refresh(self):
+        self._load_sessions()
+        if self.search_input.text().strip():
+            self._on_search_text_changed(self.search_input.text())
+
+    def _filters(self):
+        return {key: field.text().strip() for key, field in self.filters.items()
+                if field.text().strip()}
 
     def _load_sessions(self):
         """加载会话列表（后台线程读盘，完成后回 GUI 线程填表）"""
@@ -407,13 +435,18 @@ class HistoryDialog(QDialog):
             # 加载期间又有删除/刷新请求，用新数据再跑一轮
             self._reload_pending = False
             self._load_sessions()
+        invalid = getattr(self.session_manager, "unreadable_sessions", ())
+        self.warning.setText(t("history.unreadable", count=len(invalid)) if invalid else "")
+        self.warning.setToolTip("\n".join(invalid[:20]))
         self._sessions_cache = list(sessions)
         # 搜索模式下不去覆盖搜索结果表格，缓存留待退出搜索时恢复
-        if self._search_mode:
+        if self.search_input.text().strip():
             return
         self._populate_session_rows(sessions)
 
     def _populate_session_rows(self, sessions):
+        filters = self._filters()
+        sessions = [row for row in sessions if SessionManager.matches_filters(row, filters)]
         # 记住当前选中的会话，重建后恢复
         selected_id = self._row_session_id(self.table.currentRow())
 
@@ -456,18 +489,26 @@ class HistoryDialog(QDialog):
             self._search_debounce.stop()
             self._exit_search_mode()
             return
+        self._search_seq += 1
+        if self._search_worker:
+            self._search_worker.cancel()
+            self._search_worker = None
+        self.table.setRowCount(0)
+        self.preview.clear()
+        self.search_hits_label.setText(t("history.search_running"))
         self._search_debounce.start()
 
     def _run_search(self):
+        self._search_debounce.stop()
         query = self.search_input.text().strip()
-        if len(query) < 2:
+        if not query:
             return
         self._search_seq += 1
         # 旧扫描尽快退出（结果也会因 seq 不匹配被丢弃）
         if self._search_worker is not None:
             self._search_worker.cancel()
         self.search_hits_label.setText(t("history.search_running"))
-        worker = _SessionSearchWorker(self.session_manager, query, self._search_seq)
+        worker = _SessionSearchWorker(self.session_manager, query, self._search_seq, self._filters())
         self._search_worker = worker
         _ACTIVE_WORKERS.add(worker)
         worker.done.connect(self._on_search_done)
@@ -480,6 +521,7 @@ class HistoryDialog(QDialog):
             return  # 已有更新的搜索/已清空 → 丢弃过期结果
         self._search_worker = None
         self._search_mode = True
+        self._hits = results
         self.search_hits_label.setText(t("history.search_hits", count=len(results)))
         self.table.setUpdatesEnabled(False)
         try:
@@ -512,9 +554,8 @@ class HistoryDialog(QDialog):
             self._search_worker.cancel()
             self._search_worker = None
         self.search_hits_label.setText("")
-        if not self._search_mode:
-            return
         self._search_mode = False
+        self._hits = []
         self._populate_session_rows(self._sessions_cache)
 
     def _on_selection_changed(self):
@@ -529,6 +570,9 @@ class HistoryDialog(QDialog):
         self.export_btn.setEnabled(False)
         self.current_session = None
 
+        self.preview.clear()
+        self._pending_preview = None
+        self._open_when_ready = False
         if has_selection:
             session_id = self._row_session_id(self.table.currentRow())
             if session_id:
@@ -537,7 +581,12 @@ class HistoryDialog(QDialog):
     def _preview_session(self, session_id: str):
         """预览会话：后台线程整文件解析 + 生成文本，完成后回填"""
         self.preview.setPlainText(t("history.preview_loading"))
+        # A fast arrow-key repeat must not launch dozens of concurrent JSON reads.
+        if self._preview_worker is not None:
+            self._pending_preview = session_id
+            return
         worker = _SessionPreviewWorker(self.session_manager, session_id)
+        self._preview_worker = worker
         _ACTIVE_WORKERS.add(worker)
         worker.loaded.connect(self._on_preview_loaded)
         worker.finished.connect(
@@ -545,16 +594,34 @@ class HistoryDialog(QDialog):
         worker.start()
 
     def _on_preview_loaded(self, session_id: str, session, text: str):
+        self._preview_worker = None
+        pending, self._pending_preview = self._pending_preview, None
+        if pending and pending != session_id:
+            self._preview_session(pending)
+            return
         # 到达时选中已经变了 → 丢弃过期结果（快速换行选择时 latest-wins）
-        if self._row_session_id(self.table.currentRow()) != session_id:
+        if not self.table.selectedItems() or self._row_session_id(self.table.currentRow()) != session_id:
             return
         if session is None:
             self.preview.setPlainText("")
             return
         self.current_session = session
+        if self._search_mode:
+            text = self._hits[self.table.currentRow()]["snippet"]
         self.preview.setPlainText(text)
+        if self._search_mode:
+            self.preview.find(self.search_input.text().strip())
         self.view_btn.setEnabled(True)
         self.export_btn.setEnabled(True)
+        if getattr(self, "_open_when_ready", False):
+            self._open_when_ready = False
+            self._view_session()
+
+    def _open_selected(self):
+        if self.current_session:
+            self._view_session()
+        elif self._preview_worker:
+            self._open_when_ready = True
 
     def _view_session(self):
         """查看会话详情"""
@@ -562,8 +629,24 @@ class HistoryDialog(QDialog):
             return
 
         # 创建详情对话框
-        dialog = SessionDetailDialog(self.current_session, self)
+        hit = self._hits[self.table.currentRow()] if self._search_mode else None
+        dialog = SessionDetailDialog(self.current_session, self, self.search_input.text().strip(), hit)
+        if hasattr(self.parent(), "_insert_palette_preset"):
+            dialog.insert_requested.connect(self._insert_line)
         dialog.exec()
+        dialog.deleteLater()
+
+    def _insert_line(self, line):
+        window = self.parent()
+        terminal = self._target
+        if self._target_current and not self._target_current():
+            QMessageBox.information(self, t("palette.insert_command"), t("palette.selection_changed"))
+            return
+        if terminal is None or not terminal.is_running():
+            QMessageBox.information(self, t("palette.insert_command"), t("palette.insert_needs_terminal"))
+            return
+        self.accept()
+        window._insert_palette_preset(terminal, [line], self._target_current)
 
     def _export_session(self):
         """导出会话"""
@@ -622,10 +705,23 @@ class HistoryDialog(QDialog):
                 QMessageBox.critical(self, t("history.delete_failed_title"), t("history.delete_failed_msg"))
 
 
+class _ReaderWorker(QThread):
+    ready = pyqtSignal(object, int)
+
+    def __init__(self, session, hit):
+        super().__init__()
+        self.session, self.hit = session, hit
+
+    def run(self):
+        self.ready.emit(*_build_detail_text(self.session, self.hit))
+
+
 class SessionDetailDialog(QDialog):
     """会话详情对话框"""
 
-    def __init__(self, session: Session, parent=None):
+    insert_requested = pyqtSignal(str)
+
+    def __init__(self, session: Session, parent=None, query="", hit=None):
         super().__init__(parent)
         self.session = session
 
@@ -636,13 +732,13 @@ class SessionDetailDialog(QDialog):
             QDialog {
                 background-color: #1a1a2e;
             }
-            QTextEdit {
+            QTextEdit, QPlainTextEdit, QLineEdit {
                 background-color: #16213e;
                 color: #eaeaea;
                 border: none;
                 font-family: Monaco, Consolas, monospace;
                 font-size: 13px;
-                padding: 15px;
+                padding: 8px;
             }
             QLabel {
                 color: #eaeaea;
@@ -677,14 +773,61 @@ class SessionDetailDialog(QDialog):
         info_label.setStyleSheet("background-color: #16213e; padding: 15px; border-radius: 5px;")
         layout.addWidget(info_label)
 
-        # 内容（单条/总量截断，超长会话完整内容走导出）
-        self.content = QTextEdit()
+        self._text = ""
+        self._offset = self._start = 0
+        controls = QHBoxLayout()
+        self.find_input = QLineEdit(query)
+        self.find_input.setEnabled(False)
+        self.find_input.setMaxLength(_PAGE_CHARS - 400)
+        self.find_input.setPlaceholderText(t("window.search_placeholder"))
+        controls.addWidget(self.find_input, 1)
+        self.find_input.returnPressed.connect(lambda: self._find(1))
+        QShortcut(QKeySequence.StandardKey.Find, self, self._focus_find)
+        QShortcut(QKeySequence.StandardKey.FindNext, self, lambda: self._find(1))
+        QShortcut(QKeySequence.StandardKey.FindPrevious, self, lambda: self._find(-1))
+        self._find_timer = QTimer(self)
+        self._find_timer.setSingleShot(True)
+        self._find_timer.timeout.connect(self._scan_step)
+        self.find_input.textChanged.connect(self._find_timer.stop)
+        for direction, symbol, key in ((-1, "↑", "editor.search_prev_tooltip"),
+                                       (1, "↓", "editor.search_next_tooltip")):
+            button = QPushButton(symbol)
+            button.setToolTip(t(key))
+            button.setAccessibleName(t(key))
+            button.clicked.connect(lambda _, d=direction: self._find(d))
+            controls.addWidget(button)
+        self.position = QLabel()
+        controls.addWidget(self.position)
+        self.page_buttons = {}
+        for direction, symbol, key in ((-1, "◀", "history.prev_page"), (1, "▶", "history.next_page")):
+            button = QPushButton(symbol)
+            button.setToolTip(t(key))
+            button.setAccessibleName(t(key))
+            button.setEnabled(False)
+            self.page_buttons[direction] = button
+            button.clicked.connect(lambda _, d=direction: self._page(d))
+            controls.addWidget(button)
+        layout.addLayout(controls)
+        self.content = QPlainTextEdit()
         self.content.setReadOnly(True)
-        self.content.setPlainText(_build_detail_text(session))
+        self.content.setPlainText(t("history.preview_loading"))
         layout.addWidget(self.content)
+        worker = _ReaderWorker(session, hit)
+        _ACTIVE_WORKERS.add(worker)
+        worker.ready.connect(self._loaded)
+        worker.finished.connect(lambda: (_ACTIVE_WORKERS.discard(worker), worker.deleteLater()))
+        worker.start()
 
         # 关闭按钮
         btn_layout = QHBoxLayout()
+        copy = QPushButton(t("explorer.copy"))
+        copy.clicked.connect(self.content.copy)
+        btn_layout.addWidget(copy)
+        self.insert = QPushButton(t("palette.insert_command"))
+        self.insert.setEnabled(False)
+        self.content.selectionChanged.connect(self._update_insert)
+        self.insert.clicked.connect(self._insert)
+        btn_layout.addWidget(self.insert)
         btn_layout.addStretch()
 
         close_btn = QPushButton(t("session_detail.close"))
@@ -692,3 +835,95 @@ class SessionDetailDialog(QDialog):
         btn_layout.addWidget(close_btn)
 
         layout.addLayout(btn_layout)
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
+
+    def _focus_find(self):
+        self.find_input.setFocus()
+        self.find_input.selectAll()
+
+    def _update_insert(self):
+        text = self.content.textCursor().selectedText()
+        self.insert.setEnabled(bool(text.strip()) and all(c.isprintable() for c in text))
+
+    def _insert(self):
+        line = self.content.textCursor().selectedText()
+        if self.insert.isEnabled():
+            self.accept()
+            self.insert_requested.emit(line)
+
+    def _loaded(self, text, target):
+        self._text = text
+        self.find_input.setEnabled(True)
+        query = self.find_input.text().strip()
+        if query and not re.compile(re.escape(query), re.I).match(text, target):
+            self._show_range(0, 0)
+            self._find(1)
+        else:
+            self._show_range(target, len(query))
+
+    def _page(self, direction):
+        start = self._start + direction * _PAGE_CHARS
+        if start < len(self._text):
+            self._show_range(max(0, start), 0)
+
+    def _show_range(self, offset, size):
+        self._find_timer.stop()
+        self._offset = offset
+        self._start = max(0, offset - (400 if size else 0))
+        end = min(len(self._text), max(self._start + _PAGE_CHARS, offset + size))
+        page = self._text[self._start:end]
+        self.content.setPlainText(page)
+        self.page_buttons[-1].setEnabled(self._start > 0)
+        self.page_buttons[1].setEnabled(end < len(self._text))
+        self.position.setText(f"{self._start + 1 if page else 0}–{end} / {len(self._text)}")
+        if size:
+            cursor = self.content.textCursor()
+            # Qt measures positions in UTF-16 units and collapses CRLF.
+            def position(index):
+                prefix = page[:index - self._start].replace("\r\n", "\n")
+                return len(prefix.encode("utf-16-le")) // 2
+            cursor.setPosition(position(offset))
+            cursor.setPosition(position(offset + size), QTextCursor.MoveMode.KeepAnchor)
+            self.content.setTextCursor(cursor)
+            self.content.centerCursor()
+
+    def _find(self, direction):
+        query = self.find_input.text().strip()
+        if not query:
+            return
+        # Search in bounded slices, including matches crossing a slice boundary.
+        # Yield to input between slices, even on a 50 MB recording.
+        length = len(self._text)
+        split = min(length, self._offset + (1 if direction > 0 else 0))
+        self._find_timer.stop()
+        self._ranges = [(0, split), (split, length)]
+        if direction < 0:
+            self._ranges.reverse()
+        self._direction = direction
+        self._pattern = re.compile(re.escape(query if direction > 0 else query[::-1]), re.I)
+        self._scan_step()
+
+    def _scan_step(self):
+        size = len(self.find_input.text().strip())
+        while self._ranges:
+            lo, hi = self._ranges.pop()
+            if hi <= lo:
+                continue
+            if self._direction > 0:
+                stop = min(hi, lo + 131072)
+                self._ranges.append((stop, hi))
+                match = self._pattern.search(self._text, lo, stop + size - 1)
+                index = match.start() if match else -1
+            else:
+                start = max(lo, hi - 131072)
+                self._ranges.append((lo, start))
+                end = min(len(self._text), hi + size - 1)
+                match = self._pattern.search(self._text[start:end][::-1])
+                index = end - match.end() if match else -1
+            if index >= 0:
+                self._show_range(index, size)
+            else:
+                self._find_timer.start(0)
+            return
+        self.position.setText(t("history.search_hits", count=0))

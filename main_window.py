@@ -1346,10 +1346,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 palette.register(label, w.click, group=group_name, tooltip=tooltip)
 
     def _command_palette_context_entries(self):
-        yield from self._palette_setting_entries()
-        yield from self._quick_command_palette_entries()
+        config = app_config.read_config()
+        yield from self._palette_setting_entries(config)
+        yield from self._quick_command_palette_entries(config)
 
-    def _palette_setting_entries(self):
+    def _palette_setting_entries(self, config=None):
         from command_palette import Command
 
         def setting(label, group, enabled, keywords, apply):
@@ -1357,7 +1358,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return Command(t(label), lambda: apply(not enabled), group=t(group),
                            search_text=keywords, setting_state=state)
 
-        config = app_config.read_config()
+        if config is None:
+            config = app_config.read_config()
         navigator = 'window.navigator_title'
         floating = MainWindow._global_window_navigator
         if floating is not None and sip.isdeleted(floating):
@@ -1403,11 +1405,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         else:
             WindowNavigatorPanel._save_edge_auto_hide(enabled)
 
-    def _quick_command_palette_entries(self):
+    def _quick_command_palette_entries(self, config=None):
+        from recent_commands import palette_usage
         terminal = self._quick_command_terminal()
         if terminal is None:
             return
         target_is_current = self._quick_command_target_guard(terminal)
+        usage = palette_usage(config if config is not None else app_config.read_config(),
+                              self._window_cwd, self.local_presets)
         for presets, group, cwd in (
             (self.presets, t("palette.quick_commands_global"), None),
             (self.local_presets, t("ctx.local_quick_commands"), self._window_cwd),
@@ -1417,6 +1422,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                     continue
                 entry = self._quick_command_entry(terminal, preset, cwd, group, target_is_current)
                 if entry is not None:
+                    if cwd:
+                        entry.usage = usage.get(id(preset), (0, 0))
                     yield entry
 
     def _quick_command_target_guard(self, terminal):
@@ -5163,14 +5170,18 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """限流刷新工作区快照（2s 合并窗口）。标签增删/切换等结构变化时调用。"""
         if self._closing_in_progress or not self.isVisible():
             return
-        timer = getattr(self, '_ws_checkpoint_timer', None)
+        # One snapshot covers every window. Keep the first deadline even
+        # when tab changes arrive faster than the checkpoint interval.
+        app = QApplication.instance()
+        timer = getattr(app, '_ws_checkpoint_timer', None)
         if timer is None:
-            timer = QTimer(self)
+            timer = QTimer(app)
             timer.setSingleShot(True)
             timer.setInterval(2000)
-            timer.timeout.connect(self._write_workspace_snapshot)
-            self._ws_checkpoint_timer = timer
-        timer.start()
+            timer.timeout.connect(MainWindow._write_workspace_snapshot)
+            app._ws_checkpoint_timer = timer
+        if not timer.isActive():
+            timer.start()
 
     @classmethod
     @contextmanager

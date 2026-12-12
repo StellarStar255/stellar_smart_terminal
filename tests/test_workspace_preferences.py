@@ -1030,6 +1030,27 @@ class TestWorkspacePreferences(unittest.TestCase):
         label.set_window_name(name)
         self.assertFalse(tip.isVisible())
 
+    def test_same_folder_compact_navigation_preserves_rows(self):
+        window, other = self.windows
+        window.working_dir_combo.setCurrentText(self.tmp.name)
+        window._apply_working_dir()
+        nav = other.nav_panel
+        nav._toggle_compact_mode(True)
+        first = window.tab_widget.currentIndex()
+        window._add_new_tab(tab_name="Botany", tab_cwd=self.tmp.name)
+        listing = nav.window_list
+
+        def row():
+            return next(listing.item(i) for i in range(listing.count())
+                        if listing.item(i).data(Qt.ItemDataRole.UserRole) == id(window))
+
+        original = row()
+        window.tab_widget.setCurrentIndex(first)
+        self.assertIs(row(), original)
+        nav._toggle_compact_mode(False)
+        window.tab_widget.setCurrentIndex(first + 1)
+        self.assertIn("Botany", row().text())
+
     def test_tab_switch_updates_other_navigators_before_polling(self):
         w, other = self.windows
         paths = [Path(self.tmp.name, name) for name in ('ceramics', 'paintings')]

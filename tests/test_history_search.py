@@ -146,6 +146,49 @@ class TestHistoryDialogSearchMode(unittest.TestCase):
         self.assertEqual(dlg.table.columnCount(), 5)
         self.assertEqual(dlg._row_session_id(0), 'sess1')
 
+    def test_short_query_and_filters(self):
+        from PyQt6.QtTest import QTest
+        dlg = self.dlg
+        dlg.search_input.setText("needle")
+        dlg._run_search()
+        dlg.search_input.setText("花")
+        self.assertEqual(dlg.table.rowCount(), 0)
+        QTest.qWait(650)
+        self.assertTrue(dlg._search_mode)
+        self.assertEqual(dlg.table.rowCount(), 0)
+        dlg.search_input.clear()
+        dlg.filters["command"].setText("absent")
+        self.assertEqual(dlg.table.rowCount(), 0)
+        dlg.filters["command"].clear()
+        self.assertEqual(dlg.table.rowCount(), 1)
+
+    def test_late_match_and_reader(self):
+        from PyQt6.QtTest import QTest
+        from history_dialog import SessionDetailDialog
+        _write_session(self._tmp.name, "atlas", [
+            ("input", "echo flower"), ("output", "a" * 530000 + "🌱\r\n花朵" + "b" * 22000 + "花朵")])
+        hits = self.sm.search_sessions("花", filters={"start_time": "2026"})
+        self.assertEqual(len(hits), 2)
+        self.assertFalse(self.sm.search_sessions("花", filters={"working_directory": "other"}))
+        reader = SessionDetailDialog(self.sm.load_session("atlas"), query="花", hit=hits[0])
+        try:
+            for _ in range(300):
+                if reader._text:
+                    break
+                QTest.qWait(10)
+            self.assertEqual(reader.content.textCursor().selectedText(), "花")
+            first = reader._offset
+            self.assertGreater(first, 530000)
+            reader._find(1)
+            self.assertGreater(reader._offset, first)
+            reader._find(-1)
+            self.assertEqual(reader._offset, first)
+            reader._page(-1)
+            self.assertLess(reader._offset, first)
+            self.assertLessEqual(len(reader.content.toPlainText()), 20000)
+        finally:
+            reader.deleteLater()
+
     def test_stale_results_dropped(self):
         dlg = self.dlg
         dlg.search_input.setText('needle')
@@ -155,6 +198,17 @@ class TestHistoryDialogSearchMode(unittest.TestCase):
                                          'start_time': 't', 'entry_type': 'o',
                                          'snippet': 's'}])
         self.assertFalse(dlg._search_mode)
+
+
+def test_isolated_invalid_records(tmp_path):
+    manager = SessionManager()
+    manager.sessions_dir = tmp_path
+    _write_session(tmp_path, "atlas", [("output", "orchid")])
+    for i, raw in enumerate([b'[]', b'null', b'\xff', b'{"entries":[null]}']):
+        (tmp_path / f"bad{i}.json").write_bytes(raw)
+    assert [row["session_id"] for row in manager.list_sessions()] == ["atlas"]
+    assert len(manager.search_sessions("orchid")) == 1
+    assert len(manager.unreadable_sessions) == 4
 
 
 if __name__ == '__main__':

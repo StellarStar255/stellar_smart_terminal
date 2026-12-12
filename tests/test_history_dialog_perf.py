@@ -3,7 +3,7 @@
     QT_QPA_PLATFORM=offscreen python3 -m pytest tests/test_history_dialog_perf.py -v
 
 覆盖：预览文本片段截断（strip_ansi 不整份处理超长条目）、
-详情文本单条/总量截断标记、列表与预览的后台加载 + latest-wins。
+详情文本跨页定位、列表与预览的后台加载 + latest-wins。
 """
 import json
 import os
@@ -52,25 +52,21 @@ class TestPreviewBuilder(unittest.TestCase):
 
 
 class TestDetailBuilder(unittest.TestCase):
-    def test_oversized_entry_truncated_with_marker(self):
-        omitted = 12345
-        s = _session([_entry('a' * (hd._DETAIL_ENTRY_CAP + omitted))])
-        text = hd._build_detail_text(s)
-        self.assertLess(len(text), hd._DETAIL_ENTRY_CAP + 2000)
-        self.assertIn(str(omitted), text)  # entry_truncated n=omitted
+    def test_oversized_entry_keeps_tail_and_offset(self):
+        prefix = "a" * (hd._PAGE_CHARS + 12345)
+        session = _session([_entry(prefix + "iris")])
+        text, offset = hd._build_detail_text(session, {"entry_index": 0, "offset": len(prefix)})
+        self.assertEqual(text[offset:], "iris")
 
-    def test_total_cap_stops_and_marks_remaining(self):
-        n_entries = 30
-        per = hd._DETAIL_TOTAL_CAP // 25  # 25 条到达总量上限
-        s = _session([_entry('a' * per) for _ in range(n_entries)])
-        text = hd._build_detail_text(s)
-        self.assertEqual(text.count('─── OUTPUT ───'), 25)
-        self.assertIn('5', text.splitlines()[-1])  # entries_omitted n=5
+    def test_late_entries_remain_readable(self):
+        session = _session([_entry("a" * hd._PAGE_CHARS) for _ in range(30)])
+        text, _ = hd._build_detail_text(session)
+        self.assertEqual(text.count("─── OUTPUT ───"), 30)
 
     def test_small_session_complete(self):
         s = _session([_entry('one'), _entry('two', type='input',
                                             files=['f.txt'])])
-        text = hd._build_detail_text(s)
+        text, _ = hd._build_detail_text(s)
         self.assertIn('one', text)
         self.assertIn('two', text)
         self.assertIn('f.txt', text)

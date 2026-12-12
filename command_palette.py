@@ -35,6 +35,7 @@ class Command:
     target: Optional[Callable[[], str]] = None
     setting_state: Optional[str] = None
     category: str = ""
+    usage: tuple[int, int] = (0, 0)
 
     def haystack(self) -> str:
         bits = [self.title]
@@ -107,14 +108,17 @@ def _setting_score(words, haystack, score):
 def matching_commands(query, commands):
     scored = []
     words = re.findall(r'\w+', query.lower())
+    terms = query.lower().split()
     for command in commands:
         haystack = command.haystack()
         score = _fuzzy_score(query, haystack)
         if command.setting_state is not None and words:
             score = _setting_score(words, haystack, score)
+        elif len(terms) > 1 and all(term in haystack for term in terms):
+            score = max(score, 240)
         if score >= 0:
             scored.append((score, command))
-    scored.sort(key=lambda pair: (-pair[0], pair[1].title.lower()))
+    scored.sort(key=lambda pair: (-pair[0], -pair[1].usage[0], -pair[1].usage[1], pair[1].title.lower()))
     return [command for _, command in scored]
 
 
@@ -522,19 +526,19 @@ class CommandPalette(QWidget):
         height = 320
         if not self.details.isHidden():
             rows_height = sum(self.list_widget.sizeHintForRow(row)
-                              for row in range(self.list_widget.count()))
+                              for row in range(min(12, self.list_widget.count())))
             target_extra = max(0, self.target_label.heightForWidth(width - 20)
                                - self.target_label.sizeHint().height())
             height = min(height, rows_height + self.details.sizeHint().height() + target_extra + 8)
         self.popup.setGeometry(bl.x(), bl.y(), width, height)
 
-    def _rank(self, query: str, limit: int = 12) -> List[Command]:
+    def _rank(self, query: str, limit: Optional[int] = None) -> List[Command]:
         query = query.strip().lower()
         commands = [*self._commands, *self._context_commands()]
         if not query:
-            # Preserve the shortcuts shown when the user first opens the box.
+            # Most recently delivered project commands first.
             items = sorted((c for c in commands if c.setting_state is None),
-                           key=lambda c: ((c.group or '').lower(), c.title.lower()))
+                           key=lambda c: (-c.usage[1], (c.group or '').lower(), c.title.lower()))
             return items[:limit]
         return matching_commands(query, commands)[:limit]
 

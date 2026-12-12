@@ -208,6 +208,23 @@ class TestWorkspaceRestore(unittest.TestCase):
         # 无快照时返回 False（app.py 据此走工作区恢复）
         self.assertFalse(main_window.MainWindow.restore_windows_after_update(w))
 
+    def test_checkpoint_deadline_survives_continuous_switches(self):
+        from PyQt6.QtTest import QTest
+        w = self.w
+        w._checkpoint_workspace()
+        timer = self.app._ws_checkpoint_timer
+        timer.stop()
+        old_interval = timer.interval()
+        try:
+            timer.setInterval(100)
+            for _ in range(10):
+                w._checkpoint_workspace()
+                QTest.qWait(25)
+            self.assertTrue(self._read_cfg()["workspace_snapshot"]["windows"])
+        finally:
+            timer.stop()
+            timer.setInterval(old_interval)
+
     def test_checkpoint_writes_snapshot(self):
         w = self.w
         w._write_workspace_snapshot()

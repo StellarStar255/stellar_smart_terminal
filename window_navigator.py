@@ -151,8 +151,15 @@ def _window_screen_key(w):
         return None
 
 
-def _window_list_info(windows):
-    return [(id(w), w.windowTitle(), w.get_window_color(), _window_screen_key(w), getattr(w, "_window_cwd", None)) for w in windows]
+def _window_list_info(windows, compact):
+    # A compact row with a working directory uses that directory (or its
+    # alias) for both label and tooltip. Tab title changes cannot affect it.
+    rows = []
+    for window in windows:
+        cwd = getattr(window, "_window_cwd", None)
+        title = None if compact and cwd else window.windowTitle()
+        rows.append((id(window), title, window.get_window_color(), _window_screen_key(window), cwd))
+    return rows
 
 
 def _shows_output_marker(item, viewed_window_id):
@@ -3316,7 +3323,7 @@ class WindowNavigatorPanel(QWidget):
 
         # 检查窗口标题/颜色/所在屏幕是否变化
         try:
-            current_info = _window_list_info(self._cached_windows)
+            current_info = _window_list_info(self._cached_windows, self._compact_mode)
         except Exception:
             # 窗口在遍历过程中被删除
             self._refresh_window_list()
@@ -3560,7 +3567,7 @@ class WindowNavigatorPanel(QWidget):
         # 检查是否有变化（标题/颜色/所在屏幕——窗口跨屏挪动也要重建，
         # 因为钉死的内嵌面板只显示本屏窗口）
         try:
-            current_info = _window_list_info(windows)
+            current_info = _window_list_info(windows, self._compact_mode)
         except Exception:
             # 窗口在遍历过程中被删除，重新刷新
             self._last_window_info = None

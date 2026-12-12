@@ -34,7 +34,7 @@ def remember_local_command(directory, name, commands):
         if not isinstance(by_directory, dict):
             by_directory = config['recent_local_commands'] = {}
         counts = _usage_counts(by_directory.get(directory))
-        counts[key] = counts.get(key, 0) + 1
+        counts[key] = counts.pop(key, 0) + 1
         by_directory[directory] = counts
 
     update_config_with(update, description='recent local quick command')
@@ -71,3 +71,18 @@ def recent_local_presets(directory, presets):
     # Stable sorting keeps equally used commands in local preset order.
     ranked = sorted((key for key in current if key in counts), key=counts.__getitem__, reverse=True)
     return [current[key] for key in ranked[:20]]
+
+def palette_usage(config, directory, presets):
+    """Return frequency and last-use order without storing command text."""
+    history = config.get('recent_local_commands')
+    if not directory or not isinstance(history, dict):
+        return {}
+    counts = _usage_counts(history.get(_directory_key(directory)))
+    order = {key: i for i, key in enumerate(counts, 1)}
+    result = {}
+    for preset in presets:
+        if isinstance(preset, dict) and isinstance(preset.get('commands'), list):
+            key = _preset_key(preset.get('name'), preset['commands'])
+            if key in counts:
+                result[id(preset)] = (counts[key], order[key])
+    return result
