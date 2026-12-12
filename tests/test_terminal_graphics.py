@@ -7,7 +7,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 from PyQt6.QtCore import QBuffer, QIODevice
-from PyQt6.QtGui import QImage, QPainter
+from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtWidgets import QApplication
 
 from terminal_graphics import Placement
@@ -110,3 +110,44 @@ def test_resize_during_chunked_upload_retains_image_for_repositioning(terminal):
     send(command('m=0', payload[32:]))
     assert not screen.graphics.images
     assert not screen.graphics.placements
+
+
+def test_pasted_preview_tracks_placeholder_and_preserves_file(terminal, tmp_path):
+    from PyQt6.QtTest import QTest
+    from unittest.mock import Mock
+
+    terminal.resize(800, 540)
+    terminal.show()
+    QTest.qWait(180)
+    backend = Mock(is_running=True)
+    terminal._backend = backend
+    terminal._process_output_text('\x1b[?2004h')
+    sample = tmp_path / 'sample.png'
+    marker = '\x1b[3;3H[Image\x1b[4;3H#1]\x1b[7;1H› [Image #1]'
+    for color in ('#d52115', '#165db3'):
+        image = QImage(4096, 2100, QImage.Format.Format_RGB32)
+        image.fill(QColor(color))
+        assert image.save(str(sample))
+        original = sample.read_bytes()
+        terminal._paste_file_paths([str(sample)])
+        expected = terminal._quote_pasted_path(str(sample)).encode()
+        backend.write.assert_called_with(b'\x1b[200~' + expected + b' \x1b[201~')
+        terminal._process_output_text(marker)
+        x, width = terminal._col_tile(2, 6)
+        y, height = terminal._row_tile(2, 3)
+
+        def center():
+            frame = terminal.grab().toImage()
+            ratio = frame.devicePixelRatio()
+            return frame.pixelColor(int((x + width / 2) * ratio), int((y + height / 2) * ratio)).name()
+
+        for _ in range(150):
+            if center() == color:
+                break
+            QTest.qWait(20)
+        assert center() == color
+        assert sample.read_bytes() == original
+        terminal._process_output_text('\x1b[2J\x1b[7;1H› ')
+        assert center() != color
+        assert not terminal._paste_thumbnails
+    terminal._backend = None

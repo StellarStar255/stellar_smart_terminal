@@ -159,6 +159,8 @@ jobs:
             tests/test_navigator_terminal_focus.py \
             -k 'cmd_shift or startup_shows_restored_edge or arrow_shortcut or cycle_shortcuts_from_floating_search or minimized_window_is_restored or maximize_all_restores'
           .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py
+          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py
+          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does"
           .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
             tests/test_workspace_preferences.py -k maximize_button
           for round in 1 2 3; do
@@ -244,6 +246,8 @@ jobs:
             tests/test_navigator_terminal_focus.py ^
             -k "startup_shows_restored_edge or arrow_shortcuts_follow_floating or cycle_shortcuts_from_floating_search or minimized_window_is_restored" || exit /b 1
           .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py || exit /b 1
+          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py || exit /b 1
+          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does" || exit /b 1
           .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread ^
             tests/test_workspace_preferences.py -k maximize_button || exit /b 1
           for %%i in (1 2 3) do (
@@ -360,6 +364,8 @@ jobs:
               tests/test_navigator_terminal_focus.py \
               -k "startup_shows_restored_edge or arrow_shortcuts_follow_floating or cycle_shortcuts_from_floating_search or minimized_window_is_restored"
             .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py
+            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py
+            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does"
             .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
               tests/test_workspace_preferences.py -k maximize_button
             for round in 1 2 3; do

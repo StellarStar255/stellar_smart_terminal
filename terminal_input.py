@@ -148,6 +148,13 @@ def _save_paste_image(request):
                 _remove_paste_file(path)
 
 
+@dataclass(eq=False)
+class _PasteThumbnail:
+    path: str | None
+    image: object = None
+    seen: bool = False
+
+
 class TerminalInputMixin:
     """TerminalWidget 的键盘/输入法/粘贴方法集合（见模块 docstring）"""
 
@@ -1060,6 +1067,35 @@ class TerminalInputMixin:
                 cls._clipboard_executor = ThreadPoolExecutor(
                     max_workers=2, thread_name_prefix='clipboard')
             return cls._clipboard_executor
+
+    def _remember_paste_image(self, path):
+        if (not self._is_bracketed_paste_enabled() or len(self._paste_thumbnails) >= 16
+                or Path(path).suffix.lower() not in self._IMAGE_EXTENSIONS):
+            return
+        self._paste_thumbnails.append(_PasteThumbnail(path))
+
+    def _load_thumbnail(self, entry):
+        from terminal_graphics import read_paste_thumbnail
+        path, entry.path = entry.path, None
+        try:
+            future = self._get_clipboard_executor().submit(read_paste_thumbnail, path)
+        except RuntimeError:
+            return
+
+        def ready(result):
+            try:
+                image = result.result()
+                if image is not None:
+                    self._thumbnail_ready.emit(entry, image)
+            except (OSError, RuntimeError):
+                pass
+
+        future.add_done_callback(ready)
+
+    def _accept_thumbnail(self, entry, image):
+        if not self._cleaned_up and entry in self._paste_thumbnails:
+            entry.image = image
+            self.update()
 
     def _queue_image_save(self, source=None, image=None):
         request = _ImageSaveRequest(source, image, self._image_save_candidates(), self._backend,

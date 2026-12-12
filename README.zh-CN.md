@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.175 更新说明](docs/releases/v1.35.175.md) — 分类和命令名可换序搜索，长会话可直接定位命中内容，连续切换标签时也能及时保存工作区。
+[v1.35.176 更新说明](docs/releases/v1.35.176.md) — 粘贴到 Codex 的大截图也能预览，点击提醒点可直达对应分屏，插拔显示器时贴边手柄跟随原本同屏的窗口。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

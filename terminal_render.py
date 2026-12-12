@@ -208,13 +208,34 @@ class TerminalRenderMixin:
 
     def _draw_terminal_graphics(self, painter):
         graphics = self.screen.graphics
-        if not graphics.placements:
+        local = []
+        if self._paste_thumbnails:
+            from terminal_graphics import paste_preview_slots
+            for number, slot in paste_preview_slots(self.screen, self._paste_thumbnails):
+                if any(p.column == slot.column and p.row == slot.row for p in graphics.placements.values()):
+                    continue
+                entry = self._paste_thumbnails[number - 1]
+                if entry.path is not None:
+                    self._load_thumbnail(entry)
+                if entry.image is not None:
+                    local.append((slot, entry.image))
+        if not graphics.placements and not local:
             return
         painter.save()
         x, width = self._col_tile(0, self.screen.columns)
         y, height = self._row_tile(0, self.screen.lines)
         painter.setClipRect(QRect(x, y, width, height))
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        for slot, image in local:
+            x, width = self._col_tile(slot.column, slot.columns)
+            y, height = self._row_tile(slot.row, slot.rows)
+            box = QRect(x, y, width, height)
+            cell = self.screen.buffer[slot.row][slot.column]
+            painter.fillRect(box, self._get_char_color(cell.bg, is_bg=True))
+            dest = QRect(image.rect())
+            dest.setSize(image.size().scaled(box.size(), Qt.AspectRatioMode.KeepAspectRatio))
+            dest.moveCenter(box.center())
+            painter.drawImage(dest, image)
         for image_id, placement in graphics.placements.items():
             x, width = self._col_tile(placement.column, placement.columns)
             y, height = self._row_tile(placement.row, placement.rows)

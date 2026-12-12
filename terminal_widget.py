@@ -394,6 +394,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     remote_upload_done = pyqtSignal(str, str)
     _remote_paste_finished = pyqtSignal(object, str)
     _image_save_finished = pyqtSignal(object, object)
+    _thumbnail_ready = pyqtSignal(object, object)
     _clipboard_text_ready = pyqtSignal()
     raw_output_received = pyqtSignal(str)  # 原始输出信号（用于 OpenAI API 服务器）
     close_tab_requested = pyqtSignal()  # 请求关闭当前标签页 (Cmd+W)
@@ -836,6 +837,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self.remote_upload_done.connect(self._on_remote_upload_done)
         self._remote_paste_finished.connect(self._on_remote_paste_finished)
         self._image_save_finished.connect(self._on_image_save_finished)
+        self._paste_thumbnails = []
+        self._thumbnail_ready.connect(self._accept_thumbnail)
+        self.image_pasted.connect(self._remember_paste_image)
         self._clipboard_text_ready.connect(self._start_next_clipboard_probe, Qt.ConnectionType.QueuedConnection)
 
         # API 服务器输出监听（只有启用时才发射 raw_output_received 信号）
@@ -1303,6 +1307,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         # 用户提交了命令（回车/换行）→ 此后第一次输出停顿才视为"执行完毕"。
         # 自动应答（设备属性、光标位置上报等）不含换行，不会误触发；
         # 这样 claude code 等 TUI 闲置时的周期性重绘不会再点亮导航绿点。
+        if ok and self._paste_thumbnails and data in (b'\r', b'\n', b'\x03', b'\x15'):
+            self._paste_thumbnails.clear()
         if ok and (b'\r' in data or b'\n' in data):
             self._pending_user_command = True
         return ok
@@ -1969,6 +1975,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if self._cleaned_up:
             return
         self._cancel_clipboard_probes()
+        self._paste_thumbnails.clear()
         self._activity_idle_timer.stop()
         self._end_output_activity()
         self._pending_user_command = False
@@ -2365,6 +2372,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._pending_process_start = None
         self._process_start_token = None
         self._output_cancelled.set()
+        self._paste_thumbnails.clear()
         self._activity_idle_timer.stop()
         self._end_output_activity()
         self._pending_user_command = False

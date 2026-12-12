@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+import re
 from collections import OrderedDict
 from dataclasses import dataclass
 
@@ -133,3 +134,58 @@ class TerminalGraphics:
     def _number(fields, key):
         value = fields.get(key, '')
         return int(value) if value.isascii() and value.isdecimal() and len(value) <= 10 else 0
+
+
+def read_paste_thumbnail(path):
+    """Read only a file explicitly pasted by the user. Never use a path from PTY output."""
+    from pathlib import Path
+    from PyQt6.QtCore import Qt, QSize
+    from PyQt6.QtGui import QImageReader
+
+    source = Path(path)
+    if not source.is_file() or source.stat().st_size > 64 * 1024 * 1024:
+        return None
+    reader = QImageReader(str(source))
+    if bytes(reader.format()) not in (b'png', b'jpeg', b'webp', b'bmp', b'gif'):
+        return None
+    size = reader.size()
+    if not size.isValid() or size.isEmpty() or size.width() * size.height() > 48 * 1024 * 1024:
+        return None
+    reader.setAutoTransform(True)
+    reader.setScaledSize(size.scaled(QSize(192, 192), Qt.AspectRatioMode.KeepAspectRatio))
+    image = reader.read()
+    return None if image.isNull() else image
+
+
+def paste_preview_slots(screen, entries):
+    """Match wrapped attachment labels immediately above the live input only."""
+    cursor = screen.cursor.y
+    rows = {}
+    for y in range(max(0, cursor - 10), min(screen.lines, cursor + 2)):
+        row = screen.buffer.get(y, {})
+        # Preserve cell offsets, including the second cell of wide glyphs.
+        rows[y] = ''.join((row[x].data or ' ') if x in row else ' '
+                          for x in range(min(screen.columns, max(row, default=-1) + 1)))
+    prompt = next((y for y in reversed(rows) if rows[y].lstrip().startswith('›')), None)
+    if prompt is None:
+        return
+    composer = ' '.join(text for y, text in rows.items() if y >= prompt)
+    # Retire removed attachments, but leave queued pastes alone until echoed.
+    for i, entry in enumerate(entries):
+        if f'[Image #{i + 1}]' in composer:
+            entry.seen = True
+        elif entry.seen and cursor == prompt:
+            del entries[i:]
+            break
+    for y, text in rows.items():
+        if y + 2 >= prompt:
+            break
+        x = text.find('[Image')
+        while x >= 0:
+            label = rows[y + 1][x:x + 6].strip()
+            match = re.fullmatch(r'#([1-9][0-9]?)\]', label)
+            if match:
+                number = int(match[1])
+                if number <= len(entries) and f'[Image #{number}]' in composer:
+                    yield number, Placement(x, y, 6, 3)
+            x = text.find('[Image', x + 6)
