@@ -230,6 +230,8 @@ TRANSLATIONS = {
     "menu.about_text": "Stellar Smart Terminal v{version}\n\nAI 코딩 도우미를 위한 스마트 터미널입니다.\n{url}",
     "window.next_window": "다음 창",
     "window.prev_window": "이전 창",
+    "window.task_summary": "출력 중  {output}\n입력 대기  {waiting}\n완료  {done}\n오류 알림  {alert}",
+    "window.next_task": "색상 점을 클릭하여 다음 작업으로 이동",
     "window.navigator_title": "창 탐색기",
     "window.navigator_list_title": "터미널 창 목록",
     "window.settings_btn": "⚙ 설정",

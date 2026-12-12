@@ -230,6 +230,8 @@ TRANSLATIONS = {
     "menu.about_text": "Stellar Smart Terminal V{version}\n\nUn terminale intelligente costruito per gli assistenti di codifica AI.\n{url}",
     "window.next_window": "Finestra successiva",
     "window.prev_window": "Finestra precedente",
+    "window.task_summary": "Output in corso  {output}\nIn attesa di input  {waiting}\nCompletate  {done}\nAvvisi di errore  {alert}",
+    "window.next_task": "Fai clic sul punto colorato per passare alla prossima attività",
     "window.navigator_title": "Navigatore finestre",
     "window.navigator_list_title": "Elenco finestre del terminale",
     "window.settings_btn": "⚙ Impostazioni",

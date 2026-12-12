@@ -230,6 +230,8 @@ TRANSLATIONS = {
     "menu.about_text": "Stellar Smart Terminal v{version}\n\nطرفية ذكية مصممة لمساعدي البرمجة بالذكاء الاصطناعي.\n{url}",
     "window.next_window": "النافذة التالية",
     "window.prev_window": "النافذة السابقة",
+    "window.task_summary": "إخراج نشط  {output}\nبانتظار الإدخال  {waiting}\nمكتملة  {done}\nتنبيهات الأخطاء  {alert}",
+    "window.next_task": "انقر على النقطة الملونة للانتقال إلى المهمة التالية",
     "window.navigator_title": "مستعرض النوافذ",
     "window.navigator_list_title": "قائمة نوافذ الطرفية",
     "window.settings_btn": "⚙ الإعدادات",

@@ -704,7 +704,7 @@ class TabSplitMixin:
         # 映射已就绪，手动触发一次 tab 切换回调，让目录栏/导航面板同步到新当前 tab
         current = self.tab_widget.currentIndex()
         if current >= 0:
-            self._on_tab_changed(current)
+            self._on_tab_changed(current, acknowledge=False)
 
         else:
             self.active_terminal = None
@@ -1029,8 +1029,12 @@ class TabSplitMixin:
             terminal._cache_valid = False
             terminal._cache_pixmap = None
 
-        # 从标签页移除（但不销毁内容）
-        self.tab_widget.removeTab(index)
+        # Do not acknowledge an unrelated pane through the pre-removal mapping.
+        previous = self.tab_widget.blockSignals(True)
+        try:
+            self.tab_widget.removeTab(index)
+        finally:
+            self.tab_widget.blockSignals(previous)
 
         # 清理映射
         for mapping in (self.tab_splitters, self.tab_terminals,
@@ -1045,7 +1049,7 @@ class TabSplitMixin:
         # 让残留窗口的 Directory 输入框与 Current 标签都回到真正的当前标签目录。
         cur_idx = self.tab_widget.currentIndex()
         if cur_idx >= 0:
-            self._on_tab_changed(cur_idx)
+            self._on_tab_changed(cur_idx, acknowledge=False)
 
         # 如果没有存储的工作目录，尝试从终端获取或使用窗口默认值
         if not tab_cwd:
@@ -2032,22 +2036,23 @@ class TabSplitMixin:
         if hasattr(self, 'openai_server_manager'):
             self.openai_server_manager.remap_indices(old_to_new)
 
-    def _on_tab_changed(self, index):
+    def _on_tab_changed(self, index, *, acknowledge=True):
         """标签页切换时的回调"""
-        # 切到别的 tab 也算"已查看"，清除提醒小标
-        if self.isActiveWindow():
-            self._clear_nav_attention()
-        # 标签页徽章：切到即视为已查看，挂起的 等确认/已完成 回落为运行状态点
-        self._clear_tab_pending_badge(index)
         terminals = self.tab_terminals.get(index, [])
         if terminals:
-            # 设置第一个终端为活动终端
-            self.active_terminal = terminals[0]
-            terminals[0].setFocus()
+            # A task jump can target a split other than the first one.
+            jump = self._nav_jump_terminal
+            selected = jump if jump in terminals else terminals[0]
+            self.active_terminal = selected
+            selected.setFocus()
+            if acknowledge and self.isActiveWindow() and jump is None:
+                self._acknowledge_view(selected)
+            if acknowledge:
+                self._clear_tab_pending_badge(index)
             # 更新状态栏 - 检查是否有任何终端在运行
             any_running = any(t.is_running() for t in terminals)
             self._update_running_state(any_running)
-            self._sync_terminal_status(terminals[0])
+            self._sync_terminal_status(selected)
             self._update_stats()
 
         # 同步导航面板到当前标签页的工作目录

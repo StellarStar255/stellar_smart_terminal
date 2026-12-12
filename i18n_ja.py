@@ -248,6 +248,8 @@ TRANSLATIONS = {
 
     "window.next_window": "次のウィンドウ",
     "window.prev_window": "前のウィンドウ",
+    "window.task_summary": "出力中  {output}\n入力待ち  {waiting}\n完了  {done}\nエラー通知  {alert}",
+    "window.next_task": "色付きの点をクリックして次のタスクへ移動",
     "window.navigator_title": "ウィンドウナビゲーター",
     "window.navigator_list_title": "ターミナルウィンドウ一覧",
     "window.settings_btn": "⚙ 設定",

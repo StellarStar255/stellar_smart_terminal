@@ -276,6 +276,8 @@ TRANSLATIONS = {
     "menu.about_text": {"zh": "Stellar Smart Terminal v{version}\n\n面向 AI 编程助手的智能终端。\n{url}", "en": "Stellar Smart Terminal v{version}\n\nA smart terminal built for AI coding assistants.\n{url}", "fr": "Stellar Smart Terminal v{version}\n\nUn terminal intelligent conçu pour les assistants de programmation IA.\n{url}"},
     "window.next_window": {"zh": "下一个窗口", "en": "Next Window", "fr": "Fenêtre suivante"},
     "window.prev_window": {"zh": "上一个窗口", "en": "Previous Window", "fr": "Fenêtre précédente"},
+    "window.task_summary": {"zh": "正在输出  {output}\n等待确认  {waiting}\n执行完成  {done}\n错误提醒  {alert}", "en": "Producing output  {output}\nWaiting for input  {waiting}\nCompleted  {done}\nError alerts  {alert}", "fr": "Sortie en cours  {output}\nEn attente de saisie  {waiting}\nTerminées  {done}\nAlertes d’erreur  {alert}"},
+    "window.next_task": {"zh": "点击彩色提醒点，定位下一项", "en": "Click the colored dot to visit the next task", "fr": "Cliquez sur le point coloré pour passer à la tâche suivante"},
     "window.navigator_title": {"zh": "窗口导航", "en": "Window Navigator", "fr": "Navigateur de fenêtres"},
     "window.navigator_list_title": {"zh": "终端窗口列表", "en": "Terminal Window List", "fr": "Liste des fenêtres de terminal"},
     "window.settings_btn": {"zh": "⚙ 设置", "en": "⚙ Settings", "fr": "⚙ Paramètres"},

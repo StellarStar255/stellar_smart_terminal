@@ -68,7 +68,7 @@ from exporter import export_session
 from history_dialog import HistoryDialog
 # openai_server（OpenAIServerManager）在 __init__ 里惰性导入：只有建窗口才用到
 from git_widget import GitDiffView, GitOutputView
-from window_navigator import WindowNavigatorPanel, _WindowSwitchHover
+from window_navigator import NAV_PRIORITY, WindowNavigatorPanel, _WindowSwitchHover
 from main_window_update import UpdateMixin  # 应用内更新流程（从 main_window 拆出）
 from main_window_theme import ThemeMixin  # 主题/配色（从 main_window 拆出）
 from main_window_toolbar import ToolbarMixin, ToolbarScrollArea  # 工具栏搭建/布局（从 main_window 拆出）
@@ -157,6 +157,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     navigator_output_changed = pyqtSignal(bool)
     navigator_attention_changed = pyqtSignal(bool)
+    navigator_tasks_changed = pyqtSignal()
 
     # 配置文件路径（源码运行=项目目录；打包运行=平台用户数据目录，见 utils.get_data_dir）
     CONFIG_FILE = get_config_path()
@@ -619,8 +620,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if event.type() == QEvent.Type.ActivationChange:
             if self.isActiveWindow():
                 self._flush_window_appearance()
-                # 用户切到本窗口 → 视为已查看，清除导航提醒小标
-                self._clear_nav_attention()
+                # Restoring a window only exposes its current pane.
+                if self._nav_jump_terminal is None:
+                    self._acknowledge_view(self._current_active_terminal())
                 # 窗口激活时恢复定时器
                 if hasattr(self, '_log_timer') and self._log_timer:
                     self._schedule_log_flush()
@@ -3088,7 +3090,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.window_output_marker_enabled = True
         self._nav_output_terms = weakref.WeakSet()
         self._nav_attention = False             # 导航面板"需要注意"标记
-        self._nav_attention_terms = weakref.WeakSet()
+        self._nav_attention_terms = weakref.WeakKeyDictionary()
+        self._nav_kind = None
+        self._nav_jump_terminal = None
         self._nav_nonterminal_attention = False
 
     def _track_detached_window(self, win):
@@ -3120,7 +3124,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         'split_vertical_requested', 'move_split_left_requested',
         'move_split_up_requested', 'rename_split_requested',
         'pane_drag_requested', 'split_label_committed', 'pane_menu_requested',
-        'attention_requested', 'interaction_requested', 'output_active_changed',
+        'attention_requested', 'interaction_requested', 'output_active_changed', 'attention_reset',
         'alert_matched', 'scrollback_pressure_changed',
     )
 
@@ -3152,6 +3156,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             'split_label_committed': self._remember_split_name,
             'pane_menu_requested': lambda pos, t=terminal: self._show_pane_menu(t, pos),
             'output_active_changed': lambda active, term=terminal: self._set_nav_output(term, active),
+            'attention_reset': lambda t=terminal: self._acknowledge_terminal(t),
             'attention_requested': lambda t=terminal: self._on_terminal_attention(t),
             'interaction_requested': lambda t=terminal: self._on_terminal_interaction(t),
             'alert_matched': lambda pat, t=terminal: self._on_terminal_alert(t, pat),
@@ -3253,6 +3258,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._set_nav_output(terminal, True)
         terminal._owner_window = self
         terminal.installEventFilter(self)
+        if old is not None and old is not self and not sip.isdeleted(old):
+            kind = old._nav_attention_terms.get(terminal)
+            if kind:
+                # The target tab mapping may still be under construction.
+                pending = getattr(terminal, '_tab_pending', None)
+                old._acknowledge_terminal(terminal)
+                terminal._tab_pending = pending
+                self._request_nav_attention(terminal, kind, notify=False)
 
     def _owns_terminal(self, terminal) -> bool:
         """terminal 是否归本窗口所有（跨窗口串台的统一判据）。"""
@@ -3301,6 +3314,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             # （旧窗口未摘除），也不会把别窗口的终端记成自己的活动终端。
             if isinstance(obj, TerminalWidget) and self._owns_terminal(obj):
                 self.active_terminal = obj
+                if event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason):
+                    self._acknowledge_terminal(obj)
                 self._sync_terminal_status(obj)
         elif event.type() == QEvent.Type.MouseButtonPress:
             # 点击终端时「确定性」触发弹簧。focusChanged 在终端已持有键盘焦点时
@@ -3308,20 +3323,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             # 持焦），仅靠 focusChanged 会导致点了也不展宽。这里按点击目标侧补一次
             # 重排；若该侧已展开则内部提前返回，不产生多余动画。
             if isinstance(obj, TerminalWidget):
+                self._acknowledge_terminal(obj)
                 self._spring_to_side_on_click('terminal')
                 # 再在终端内部的分屏里把被点的那个窗格展宽
                 self._spring_expand_inner(obj)
         elif event.type() == QEvent.Type.KeyPress:
             # 按键只确认当前终端的提醒，其他分屏或 Git 的提醒继续保留。
-            if obj in self._nav_attention_terms:
-                self._nav_attention_terms.discard(obj)
-                if not self._nav_attention_terms and not self._nav_nonterminal_attention:
-                    self._clear_nav_attention()
-            # 标签页徽章：在该终端按键 = 已响应，挂起的橙/绿点回落
             if isinstance(obj, TerminalWidget):
-                _idx = self._find_tab_of_terminal(obj)
-                if _idx is not None:
-                    self._clear_tab_pending_badge(_idx)
+                self._acknowledge_terminal(obj)
         return super().eventFilter(obj, event)
 
     def _shift_held(self):
@@ -7089,53 +7098,43 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if self.isActiveWindow() and terminal is self.active_terminal:
             return
         self._request_nav_attention(terminal)
-        # 标签页徽章：完成（绿点）
-        self._set_tab_pending_badge(terminal, 'done')
 
     def _on_terminal_interaction(self, terminal):
         """某个终端正在等待用户操作（响铃 / 确认框 / y/n 询问）。
 
         与"执行完毕"不同：哪怕是当前激活窗口里正在看的活动终端，也点亮导航
-        绿点（用户要求：每次需要指令都提示一次，避免错过）。用户在该终端
+        橙点（用户要求：每次需要指令都提示一次，避免错过）。用户在该终端
         按键响应后由 eventFilter 清除。
         """
         if not self._can_receive_terminal_alert(terminal):
             return
-        self._request_nav_attention(terminal)
-        # 标签页徽章：等待确认（橙点）
-        self._set_tab_pending_badge(terminal, 'waiting')
+        self._request_nav_attention(terminal, 'waiting')
 
     def _on_terminal_alert(self, terminal, pattern: str):
-        """输出命中提醒规则（Traceback/FAILED 等）：橙点 + 导航提醒 + 状态栏。
+        """输出命中提醒规则（Traceback/FAILED 等）：红点 + 导航提醒 + 状态栏。
 
         与 interaction 同级对待——事故比"等确认"更需要人来看。终端侧已做
         30s 静默去重，这里无需再防抖。
         """
         if not self._can_receive_terminal_alert(terminal):
             return
-        self._request_nav_attention(terminal)
-        self._set_tab_pending_badge(terminal, 'waiting')
+        self._request_nav_attention(terminal, 'alert')
         try:
             self.statusbar.showMessage(
                 t("alert.output_matched", pattern=pattern), 6000)
         except Exception:
             logger.debug("_on_terminal_alert: suppressed exception", exc_info=True)
 
-    # ---------- 标签页状态徽章（运行中/等确认/已完成） ----------
-    # 多标签同时跑 claude 时一眼定位：灰点=会话运行中，橙点=等你确认
-    # （BEL/询问），绿点=已完成（输出停顿）。切到该标签或在其终端按键即
-    # 视为已查看，回落到运行状态点。
-
-    # 只保留瞬态提醒徽章；常驻的「运行中」灰点没有信息量（会话几乎总在跑），
-    # 用户点名去掉（2026-08-04）。
+    # 后台标签显示尚未查看的最高优先级提醒。正在输出的呼吸点只在导航器显示。
     _TAB_BADGE_COLORS = {
+        'alert': '#ef4444',
         'waiting': '#f59e0b',
         'done': '#22c55e',
     }
 
     def _tab_badge_color(self, idx):
         page = self.tab_widget.widget(idx)
-        pending = self._TAB_BADGE_COLORS.get(getattr(page, '_badge_pending', None))
+        pending = self._TAB_BADGE_COLORS.get(self._tab_pending_kind(idx))
         level = getattr(page, '_scrollback_level', 0)
         return pending or {1: '#e0a83a', 2: '#e0524c'}.get(level)
 
@@ -7145,24 +7144,30 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 return idx
         return None
 
+    def _tab_pending_kind(self, idx):
+        if idx == self.tab_widget.currentIndex():
+            return None
+        kinds = (getattr(term, '_tab_pending', None)
+                 for term in self.tab_terminals.get(idx, ()))
+        return max(filter(None, kinds), key=NAV_PRIORITY.get, default=None)
+
     def _set_tab_pending_badge(self, terminal, state):
-        """给终端所在标签页挂起 waiting/done 徽章并刷新。"""
+        """Session-end markers do not generate a second navigator notification."""
         idx = self._find_tab_of_terminal(terminal)
-        if idx is None or idx == self.tab_widget.currentIndex():
-            return
-        page = self.tab_widget.widget(idx)
-        if page is not None:
-            page._badge_pending = state
-        self._refresh_tab_badge(idx)
+        if idx is not None and idx != self.tab_widget.currentIndex():
+            terminal._tab_pending = self._nav_attention_terms.get(terminal, state) if state else None
+            self._refresh_tab_badge(idx)
 
     def _clear_tab_pending_badge(self, idx):
-        """用户已查看（切到该标签/按键）：清挂起态，图标清空。"""
-        page = self.tab_widget.widget(idx)
-        if page is not None and getattr(page, '_badge_pending', None) is not None:
-            page._badge_pending = None
+        for terminal in self.tab_terminals.get(idx, ()):
+            if idx != self.tab_widget.currentIndex() or terminal is self.active_terminal:
+                terminal._tab_pending = None
         self._refresh_tab_badge(idx)
 
     def _refresh_tab_badge(self, idx):
+        page = self.tab_widget.widget(idx)
+        if page is not None:
+            page._badge_pending = self._tab_pending_kind(idx)
         bar = self.detachable_tab_bar
         bar.update(bar.tabRect(idx))
 
@@ -7185,6 +7190,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _set_nav_output(self, terminal, active):
         was_active = self.has_nav_output
+        previous_count = len(self._nav_output_terms)
         if active and terminal.output_marker_enabled:
             self._nav_output_terms.add(terminal)
         else:
@@ -7192,38 +7198,69 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.detachable_tab_bar.output_changed(bool(self._nav_output_terms))
         if was_active != self.has_nav_output:
             self.navigator_output_changed.emit(self.has_nav_output)
+        elif self.has_nav_output and len(self._nav_output_terms) != previous_count:
+            self.navigator_tasks_changed.emit()
 
-    def _request_nav_attention(self, source=None):
-        """点亮本窗口的导航绿点（后台任务完成提醒的通用入口）。
-
-        终端命令结束之外的来源（如 Git 面板生成提交信息完成）也可调用。
-        「前台时是否不打扰」的判断由各来源自行决定后再调用——终端"执行完毕"
-        要求「不是正在看的活动终端」，"等待操作"则无条件点亮，Git 生成要求
-        「窗口不在前台」。在来源终端按键会确认该终端的提醒，最后一个来源确认后
-        熄灭绿点。非终端来源传 None，由切窗口或切 tab 统一清除。
-        """
+    def _request_nav_attention(self, source=None, kind="done", *, notify=True):
+        """Track each pane separately. Moving a task must not replay its sound."""
         if source is None:
+            if self._nav_nonterminal_attention:
+                return
             self._nav_nonterminal_attention = True
         else:
-            self._nav_attention_terms.add(source)
-        if self._nav_attention:
-            return  # 已经在提醒，避免重复刷新
-        self._nav_attention = True
-        # 完成提示音：每个提醒「点亮」时响一次（dedup 守卫保证不会连环响）。
-        # 声音内容由设置里的「完成提示音」决定，'' 表示静音。
-        try:
-            play_notify_sound(self._notify_sound)
-        except Exception:
-            logger.debug("_request_nav_attention: suppressed exception", exc_info=True)
-        self.navigator_attention_changed.emit(True)
+            if NAV_PRIORITY.get(self._nav_attention_terms.get(source), 0) >= NAV_PRIORITY[kind]:
+                self._set_tab_pending_badge(source, self._nav_attention_terms[source])
+                return
+            self._nav_attention_terms[source] = kind
+            self._set_tab_pending_badge(source, kind)
+        self._sync_nav_attention(notify)
+
+    def _sync_nav_attention(self, notify=False):
+        was_active = self._nav_attention
+        self._nav_kind = max(self._nav_attention_terms.values(),
+                             key=NAV_PRIORITY.get,
+                             default="done" if self._nav_nonterminal_attention else None)
+        self._nav_attention = bool(self._nav_kind)
+        if was_active == self._nav_attention:
+            self.navigator_tasks_changed.emit()
+            return
+        if notify and self._nav_attention:
+            try:
+                play_notify_sound(self._notify_sound)
+            except Exception:
+                logger.debug("Could not play notification sound", exc_info=True)
+        self.navigator_attention_changed.emit(self._nav_attention)
+
+    def _acknowledge_window_notice(self):
+        if self._nav_nonterminal_attention:
+            self._nav_nonterminal_attention = False
+            self._sync_nav_attention()
+
+    def _acknowledge_view(self, terminal):
+        if terminal is not None and terminal in self._nav_attention_terms:
+            if not sip.isdeleted(terminal) and terminal.isVisible():
+                self._acknowledge_terminal(terminal)
+        else:
+            self._acknowledge_window_notice()
+
+    def _acknowledge_terminal(self, terminal):
+        if not self._nav_attention_terms and not getattr(terminal, '_tab_pending', None):
+            return
+        had_alert = self._nav_attention_terms.pop(terminal, None) is not None
+        if had_alert or getattr(terminal, '_tab_pending', None):
+            terminal._tab_pending = None
+            idx = self._find_tab_of_terminal(terminal)
+            if idx is not None:
+                self._refresh_tab_badge(idx)
+        if had_alert:
+            self._sync_nav_attention()
 
     def _clear_nav_attention(self):
-        """清除本窗口的导航提醒小标（用户已查看）"""
+        for terminal in self._nav_attention_terms:
+            terminal._tab_pending = None
         self._nav_attention_terms.clear()
         self._nav_nonterminal_attention = False
-        if self._nav_attention:
-            self._nav_attention = False
-            self.navigator_attention_changed.emit(False)
+        self._sync_nav_attention()
 
     def _show_openai_server_dialog(self, tab_index: int):
         """显示 OpenAI 服务器配置对话框"""

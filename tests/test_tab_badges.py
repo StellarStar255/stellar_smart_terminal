@@ -51,9 +51,8 @@ class TestTabBadges(unittest.TestCase):
         self.idx = 0
         self.term = w.tab_terminals[self.idx][0]
         # 清干净挂起态
-        page = w.tab_widget.widget(self.idx)
-        page._badge_pending = None
-        w._refresh_tab_badge(self.idx)
+        w._clear_nav_attention()
+        w._clear_tab_pending_badge(self.idx)
 
     def test_find_tab_of_terminal(self):
         self.assertEqual(self.w._find_tab_of_terminal(self.term), self.idx)

@@ -230,6 +230,8 @@ TRANSLATIONS = {
     "menu.about_text": "Stellar Smart Terminal v{version}\n\n面向 AI 程式設計助手的智慧終端機。\n{url}",
     "window.next_window": "下一個視窗",
     "window.prev_window": "上一個視窗",
+    "window.task_summary": "正在輸出  {output}\n等待確認  {waiting}\n執行完成  {done}\n錯誤提醒  {alert}",
+    "window.next_task": "點選彩色提示點，前往下一項",
     "window.navigator_title": "視窗導航",
     "window.navigator_list_title": "終端機視窗列表",
     "window.settings_btn": "⚙ 設定",

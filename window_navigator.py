@@ -1,7 +1,7 @@
 """窗口快速导航面板（从 main_window.py 拆出）。
 
 永远置顶的小窗口：列出所有打开的 Stellar 主窗口，支持切换 / 重命名 / 关闭，
-并用绿点显示"执行完毕"提醒。与 MainWindow 是双向关系——MainWindow 实例化
+并显示输出、等待操作、完成和错误提醒。与 MainWindow 是双向关系——MainWindow 实例化
 本面板，本面板反向调用 MainWindow 的静态方法与类型判断。为打破 import 环，
 这里对 MainWindow 用延迟模块引用（只在方法内访问 main_window.MainWindow）。
 """
@@ -35,7 +35,9 @@ from app_logging import get_logger
 logger = get_logger(__name__)
 
 
-# 导航条目的「执行完毕」提醒标记角色（绿点）
+# Zero means idle. A higher priority wins when several panes need attention.
+NAV_PRIORITY = {"done": 1, "waiting": 2, "alert": 3}
+NAV_COLORS = {1: "#2ecc71", 2: "#f59e0b", 3: "#ef4444"}
 NAV_ATTENTION_ROLE = Qt.ItemDataRole.UserRole + 1
 NAV_OUTPUT_ROLE = Qt.ItemDataRole.UserRole + 2
 _NAV_PULSE_ROLE = Qt.ItemDataRole.UserRole + 3
@@ -542,7 +544,7 @@ def _paint_window_marker(painter, center, item, listing):
 
 
 def _paint_status_dot(painter, center, listing, attention, seed):
-    color = QColor('#2ecc71')
+    color = QColor(NAV_COLORS.get(attention, '#2ecc71'))
     if not attention:
         color = QColor(listing.output_color)
         color.setAlphaF(_output_pulse_alpha(seed, time.monotonic() - _PULSE_EPOCH))
@@ -625,9 +627,9 @@ class _WindowSwitchButton(QToolButton):
                 item = listing.item(row)
                 if item.data(Qt.ItemDataRole.UserRole) == listing.viewed_window_id:
                     continue
-                if item.data(NAV_ATTENTION_ROLE):
-                    marker = (True, None)
-                    break
+                priority = item.data(NAV_ATTENTION_ROLE) or 0
+                if priority and (marker is None or priority > marker[0]):
+                    marker = (priority, None)
                 if marker is None and item.data(NAV_OUTPUT_ROLE):
                     marker = (False, item.data(_NAV_PULSE_ROLE))
         if marker != self._marker:
@@ -1335,6 +1337,7 @@ class _NavigatorEdgeTab(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(t("window.navigator_title"))
         self.setToolTip(self.accessibleName())
+        self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)
         panel.destroyed.connect(self._dispose)
         self.panel = panel
         self._has_attention = False
@@ -1654,7 +1657,19 @@ class _NavigatorEdgeTab(QWidget):
                                      margin if edge == 'top' else 0)
         return target.contains(pos)
 
+    def _in_marker_slot(self, point, attention):
+        # Leave the central 20 px for opening the panel. Include the approach
+        # margin so hover-to-open does not remove the button before a click.
+        delta = QPointF(point) - self._marker_center(attention)
+        if self.docked_edge in ('left', 'right'):
+            return abs(delta.y()) <= 10 and abs(delta.x()) <= self.width() / 2 + self.HOVER_MARGIN
+        return abs(delta.x()) <= 10 and abs(delta.y()) <= self.height() / 2 + self.HOVER_MARGIN
+
     def _hover_reveal(self, pos):
+        point = self.mapFromGlobal(pos)
+        if ((self._has_attention and self._in_marker_slot(point, True))
+                or (self._output_seed is not None and self._in_marker_slot(point, False))):
+            return
         # Showing a handle under the stationary release point sends an enter event.
         if self._stow_pointer is not None and (pos - self._stow_pointer).manhattanLength() < 4:
             return
@@ -2037,15 +2052,27 @@ class _NavigatorEdgeTab(QWidget):
         if not self.isVisible():
             return
         listing = self.panel.window_list
-        attention = False
+        counts = dict(output=0, waiting=0, done=0, alert=0)
+        attention = 0
         seed = None
-        for row in range(listing.count()):
-            item = listing.item(row)
-            attention = attention or bool(item.data(NAV_ATTENTION_ROLE))
-            if seed is None and _shows_output_marker(item, listing.viewed_window_id):
-                seed = item.data(_NAV_PULSE_ROLE)
-            if attention and seed is not None:
-                break
+        for item, window in self.panel._listed_windows():
+            attention = max(attention, item.data(NAV_ATTENTION_ROLE) or 0)
+            for kind in window._nav_attention_terms.values():
+                counts[kind] += 1
+            if window._nav_nonterminal_attention:
+                counts["done"] += 1
+            if window.has_nav_output:
+                # An alerted pane counts once. Other panes can still pulse.
+                running = sum(term not in window._nav_attention_terms for term in window._nav_output_terms)
+                counts["output"] += running
+                if running and seed is None and id(window) != listing.viewed_window_id:
+                    seed = item.data(_NAV_PULSE_ROLE)
+        hint = t("window.task_summary", **counts)
+        if attention:
+            hint += "\n\n" + t("window.next_task")
+        if self.toolTip() != hint:
+            self.setToolTip(hint)
+            self.setAccessibleDescription(hint)
         if (attention, seed) != (self._has_attention, self._output_seed):
             self._has_attention, self._output_seed = attention, seed
             self.update()
@@ -2082,7 +2109,7 @@ class _NavigatorEdgeTab(QWidget):
                               False, self._output_seed)
         if self._has_attention:
             _paint_status_dot(painter, self._marker_center(True), self.panel.window_list,
-                              True, None)
+                              self._has_attention, None)
 
         painter.translate(self.width() / 2, self.height() / 2)
         painter.save()
@@ -2123,6 +2150,17 @@ class _NavigatorEdgeTab(QWidget):
         self.check_edge_hover()
 
     def mousePressEvent(self, event):
+        jump = (event.button() == Qt.MouseButton.LeftButton and self._has_attention
+                and self._in_marker_slot(event.position(), True))
+        if jump and not QApplication.activeModalWidget():
+            if (QApplication.platformName() == 'cocoa'
+                    and QApplication.applicationState() == Qt.ApplicationState.ApplicationInactive):
+                from AppKit import NSApplication
+                NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+            self._stow_pointer = QCursor.pos()
+            self.panel._jump_to_task()
+            event.accept()
+            return
         if (QApplication.platformName() == 'cocoa' and self.isVisible()
                 and QApplication.applicationState() == Qt.ApplicationState.ApplicationInactive):
             from AppKit import NSApplication
@@ -2627,7 +2665,7 @@ class WindowNavigatorPanel(QWidget):
         if not self._embedded:
             self.setWindowTitle(t("window.navigator_title"))
             self._edge_tab.setAccessibleName(t("window.navigator_title"))
-            self._edge_tab.setToolTip(self._edge_tab.accessibleName())
+            self._edge_tab.sync_markers()
             self._edge_tab.update()
         if self._embedded:
             self._refresh_header_actions()
@@ -3556,6 +3594,7 @@ class WindowNavigatorPanel(QWidget):
             try:
                 w.navigator_output_changed.connect(self._update_status_row)
                 w.navigator_attention_changed.connect(self._update_status_row)
+                w.navigator_tasks_changed.connect(self._update_status_row)
                 w.windowTitleChanged.connect(self._check_and_refresh)
                 w.destroyed.connect(self._on_hooked_window_destroyed)
                 if self._show_maximize_button:
@@ -3621,7 +3660,7 @@ class WindowNavigatorPanel(QWidget):
                 wid = id(window)
                 # 只把 id（Python int）塞进 UserRole；真正的对象通过 weakref 解
                 item.setData(Qt.ItemDataRole.UserRole, wid)
-                item.setData(NAV_ATTENTION_ROLE, bool(getattr(window, '_nav_attention', False)))
+                item.setData(NAV_ATTENTION_ROLE, NAV_PRIORITY.get(window._nav_kind, 0))
                 item.setData(NAV_OUTPUT_ROLE, window.has_nav_output)
                 item.setData(_NAV_PULSE_ROLE, hash(window._workspace_id) & 0xffffffff)
                 new_refs[wid] = _weakref.ref(window)
@@ -3666,7 +3705,7 @@ class WindowNavigatorPanel(QWidget):
             item = self.window_list.item(row)
             if item.data(Qt.ItemDataRole.UserRole) == wid:
                 item.setData(NAV_OUTPUT_ROLE, window.has_nav_output)
-                item.setData(NAV_ATTENTION_ROLE, window._nav_attention)
+                item.setData(NAV_ATTENTION_ROLE, NAV_PRIORITY.get(window._nav_kind, 0))
                 self.window_list.sync_pulse()
                 if self._embedded:
                     self.window_menu_button.sync_marker()
@@ -4137,6 +4176,52 @@ class WindowNavigatorPanel(QWidget):
         terminal = getattr(window, 'terminal', None)
         if terminal is not None and not sip.isdeleted(terminal) and terminal.isVisible():
             terminal.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _listed_windows(self):
+        # A text filter hides rows but does not dismiss their tasks.
+        for row in range(self.window_list.count()):
+            item = self.window_list.item(row)
+            ref = self._window_refs.get(item.data(Qt.ItemDataRole.UserRole))
+            window = ref() if ref else None
+            if window is None or sip.isdeleted(window) or window._closing_in_progress:
+                continue
+            yield item, window
+
+    def _pending_tasks(self):
+        # Tie-break in navigator order, then in notification arrival order.
+        for _, window in self._listed_windows():
+            for terminal, kind in list(window._nav_attention_terms.items()):
+                if window._can_receive_terminal_alert(terminal):
+                    yield kind, window, terminal
+            if window._nav_nonterminal_attention:
+                yield "done", window, None
+
+    def _jump_to_task(self):
+        if QApplication.activeModalWidget() or QApplication.activePopupWidget():
+            return
+        task = max(self._pending_tasks(), key=lambda t: NAV_PRIORITY[t[0]], default=None)
+        if task is None:
+            self._refresh_window_list()
+            return
+        _, window, terminal = task
+        if terminal is None:
+            self._switch_to_window(window)
+            window._acknowledge_window_notice()
+            return
+        index = window._find_tab_of_terminal(terminal)
+        if index is None:
+            return
+        window._nav_jump_terminal = terminal
+        try:
+            window._hide_git_diff()
+            window.tab_widget.setCurrentIndex(index)
+            window.active_terminal = terminal
+            terminal.setFocus(Qt.FocusReason.OtherFocusReason)
+            self._switch_to_window(window)
+            if window.isActiveWindow() and terminal.hasFocus():
+                window._acknowledge_terminal(terminal)
+        finally:
+            window._nav_jump_terminal = None
 
     def _switch_to_window(self, window):
         """切换窗口并交还终端输入焦点，覆盖鼠标事件末尾的列表焦点恢复。"""

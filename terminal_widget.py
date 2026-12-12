@@ -419,6 +419,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     interaction_requested = pyqtSignal()  # 终端响铃（BEL）：程序正在等待用户操作（如 Claude 确认提示）
     alert_matched = pyqtSignal(str)  # 输出命中提醒规则（参数=命中的模式文本）
     output_active_changed = pyqtSignal(bool)
+    attention_reset = pyqtSignal()
     _output_activity = pyqtSignal(int, object)  # 一批输出已处理（参数=字节数）：在 GUI 线程重置空闲计时器
     _refresh_requested = pyqtSignal()
     _history_grew = pyqtSignal(int)  # feed 新增历史行数：读取线程 marshal 回 GUI 线程做回滚位置补偿
@@ -1397,6 +1398,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             # "退出 → 再启动"都泄漏一个 fd（旧实例从未被清理）
             self.stop_process()
 
+        self.attention_reset.emit()
         self._startup_input.clear()
         self._retryable_quick_commands.clear()
         self._failed_process_start = None
@@ -1917,7 +1919,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         """输出停顿超过阈值：疑似本轮命令/Claude 执行完毕 → 请求导航提醒。
 
         若屏幕上出现等待操作的交互提示（确认框 / y/n 询问），发
-        interaction_requested——该信号即使在活动终端也会点亮导航绿点，且不依赖
+        interaction_requested——该信号即使在活动终端也会点亮导航橙点，且不依赖
         _pending_user_command（Claude 跑到一半弹确认框时并没有新的用户回车）。
         否则按"执行完毕"处理：是否真正打标由 MainWindow 决定（正在看的活动
         终端不打扰）。只在确有一定量输出后才上报，过滤掉纯按键回显这类微小活动。
@@ -2375,6 +2377,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         """完整清理所有资源（在销毁前调用）"""
         # 标记已清理：Qt 可能在控件销毁前仍投递排队中的鼠标事件，
         # 事件处理器据此提前返回，避免访问已置 None 的定时器导致闪退。
+        if not self._cleaned_up:
+            self.attention_reset.emit()
         self._cleaned_up = True
         self._is_selecting = False
         self._output_cancelled.set()

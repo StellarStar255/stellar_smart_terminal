@@ -9,9 +9,9 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import pytest
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QModelIndex, QPoint, Qt
-from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QColor, QHelpEvent
 from PyQt6.QtTest import QSignalSpy, QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QToolTip
 
 from main_window import MainWindow
 from utils import get_config_path
@@ -841,3 +841,171 @@ def test_output_pulse_belongs_to_window_across_navigators(panels):
     for nav in (embedded, floating):
         assert samples(nav, first) == first_frames
         assert samples(nav, second) == second_frames
+
+
+def test_pending_alert_moves_with_pane_and_clears_on_close(panels):
+    first, second, floating, embedded = panels
+    first._add_new_tab(tab_name='Botany')
+    moving = first.terminal
+    with patch('main_window.play_notify_sound') as sound:
+        moving._process_output_text('review\a')
+        assert first._nav_attention
+        assert second._move_pane_next_to(first, moving, second.terminal, Qt.Orientation.Horizontal, False)
+        for nav in (floating, embedded):
+            assert not row(nav, first).data(NAV_ATTENTION_ROLE)
+            assert row(nav, second).data(NAV_ATTENTION_ROLE)
+        assert sound.call_count == 1
+        moving.cleanup()
+        for nav in (floating, embedded):
+            assert not row(nav, second).data(NAV_ATTENTION_ROLE)
+
+
+def test_closing_background_tab_drops_only_its_own_alert(panels):
+    window, _, nav, _ = panels
+    first = window.terminal
+    window._add_new_tab(tab_name='Orchard')
+    second = window.terminal
+    with patch('main_window.play_notify_sound'):
+        first._process_output_text('first\a')
+        second._process_output_text('second\a')
+        window._close_tab(0)
+        assert list(window._nav_attention_terms) == [second]
+        window._close_tab(0)
+        assert not row(nav, window).data(NAV_ATTENTION_ROLE)
+
+
+def test_marker_priority_and_color_fall_back_per_task(panels):
+    window, viewed, nav, embedded = panels
+    tab = nav._edge_tab
+    nav.select_window(viewed)
+    embedded.select_window(viewed)
+    tab.stow(nav.screen(), 'right', nav.frameGeometry())
+    done = window.terminal
+    window._add_new_tab(tab_name='Seedlings')
+    waiting = window.terminal
+    window._add_new_tab(tab_name='Ferns')
+    alert = window.terminal
+
+    def check(level, color):
+        for panel in (nav, embedded):
+            assert row(panel, window).data(NAV_ATTENTION_ROLE) == level
+        image = tab.grab().toImage()
+        assert image.pixelColor((tab._marker_center(True) * image.devicePixelRatio()).toPoint()) == QColor(color)
+
+    with patch('main_window.play_notify_sound') as sound:
+        window._on_terminal_attention(done)
+        check(1, '#2ecc71')
+        window._on_terminal_interaction(waiting)
+        check(2, '#f59e0b')
+        window._on_terminal_alert(alert, 'sample')
+        window._on_terminal_attention(alert)
+        check(3, '#ef4444')
+        QTest.keyClick(alert, Qt.Key.Key_Shift)
+        check(2, '#f59e0b')
+        QTest.keyClick(waiting, Qt.Key.Key_Shift)
+        check(1, '#2ecc71')
+        sound.assert_called_once()
+
+
+@pytest.mark.parametrize('edge', ['left', 'right', 'top', 'bottom'])
+def test_edge_click_follows_priority_to_exact_pane(panels, activate_test_window, edge):
+    window, other, panel, _ = panels
+    window._split_current_tab()
+    left, right = window.tab_terminals[window.tab_widget.currentIndex()]
+    window._add_new_tab(tab_name='Garden')
+    done = window.terminal
+    activate_test_window(other)
+    panel.select_window(other)
+    tab = panel._edge_tab
+    tab.stow(panel.screen(), edge, panel.frameGeometry())
+    with patch('main_window.play_notify_sound'):
+        window._request_nav_attention(done)
+        window._on_terminal_interaction(left)
+        window._on_terminal_alert(right, 'example')
+    for term, remaining in [(right, 2), (left, 1), (done, 0)]:
+        point = tab._marker_center(True).toPoint()
+        tab._hover_reveal(tab.mapToGlobal(point))
+        assert tab.isVisible()
+        QTest.mouseClick(tab, Qt.MouseButton.LeftButton, pos=point)
+        wait_for(lambda: term.hasFocus())
+        assert window.terminal is term
+        assert len(window._nav_attention_terms) == remaining
+        assert term not in window._nav_attention_terms
+    assert not tab._has_attention
+    QTest.mouseClick(tab, Qt.MouseButton.LeftButton)
+    wait_for(panel.isVisible)
+
+
+def test_switching_tabs_does_not_clear_unvisited_tasks(panels, activate_test_window):
+    window, other, nav, _ = panels
+    window._split_current_tab()
+    first, second = window.tab_terminals[0]
+    window._add_new_tab(tab_name='Fixtures')
+    window._add_new_tab(tab_name='Review')
+    activate_test_window(other)
+    with patch('main_window.play_notify_sound'):
+        window._on_terminal_alert(second, 'example')
+        window._on_terminal_interaction(first)
+        window._on_terminal_attention(second)
+    assert window._tab_badge_color(0) == '#ef4444'
+    activate_test_window(window)
+    assert row(nav, window).data(NAV_ATTENTION_ROLE) == 3
+    window.tab_widget.setCurrentIndex(1)
+    assert len(window._nav_attention_terms) == 2
+    window.tab_widget.setCurrentIndex(0)
+    assert list(window._nav_attention_terms) == [second]
+    QTest.mouseClick(second, Qt.MouseButton.LeftButton)
+    assert not row(nav, window).data(NAV_ATTENTION_ROLE)
+
+
+def test_edge_overview_counts_panes_and_respects_output_settings(panels, activate_test_window):
+    from i18n import t
+    window, viewed, panel, _ = panels
+    first = window.terminal
+    window._add_new_tab(tab_name='Catalog')
+    second = window.terminal
+    activate_test_window(viewed)
+    panel.select_window(viewed)
+    tab = panel._edge_tab
+    tab.stow(panel.screen(), 'right', panel.frameGeometry())
+    first._process_output_text('iris')
+    second._process_output_text('lily')
+    assert tab.toolTip() == t('window.task_summary', output=2, done=0, alert=0, waiting=0)
+    tab._hover_reveal(tab.mapToGlobal(tab._marker_center(False).toPoint()))
+    assert tab.isVisible()
+    with patch('main_window.play_notify_sound'):
+        window._on_terminal_interaction(first)
+    assert tab.toolTip().startswith(t('window.task_summary', output=1, done=0, alert=0, waiting=1))
+    assert tab._pulse_timer.isActive()
+    assert t('window.next_task') in tab.toolTip()
+    point = tab._marker_center(True).toPoint()
+    try:
+        QApplication.sendEvent(tab, QHelpEvent(QEvent.Type.ToolTip, point, tab.mapToGlobal(point)))
+        wait_for(lambda: QToolTip.isVisible() and QToolTip.text() == tab.toolTip())
+        assert tab.isVisible() and not panel.isVisible()
+    finally:
+        QToolTip.hideText()
+    window.set_window_output_marker_enabled(False)
+    assert not tab._pulse_timer.isActive()
+    assert tab.toolTip().startswith(t('window.task_summary', output=0, done=0, alert=0, waiting=1))
+    assert tab.accessibleDescription() == tab.toolTip()
+
+
+def test_edge_click_follows_priority_across_windows(panels, activate_test_window):
+    first, second, panel, _ = panels
+    done, error = first.terminal, second.terminal
+    first._add_new_tab(tab_name='Draft')
+    second._add_new_tab(tab_name='Preview')
+    activate_test_window(first)
+    panel.select_window(first)
+    tab = panel._edge_tab
+    tab.stow(panel.screen(), 'right', panel.frameGeometry())
+    with patch('main_window.play_notify_sound'):
+        first._request_nav_attention(done)
+        second._on_terminal_alert(error, 'example')
+    for term, priority in [(error, 3), (done, 1)]:
+        assert tab._has_attention == priority
+        QTest.mouseClick(tab, Qt.MouseButton.LeftButton, pos=tab._marker_center(True).toPoint())
+        wait_for(lambda: term.hasFocus())
+        assert term._owner_window.terminal is term
+    assert not tab._has_attention

@@ -230,6 +230,8 @@ TRANSLATIONS = {
     "menu.about_text": "Stellar Smart Terminal v{version}\n\nТерминал для работы с ИИ-помощниками программиста.\n{url}",
     "window.next_window": "Следующее окно",
     "window.prev_window": "Предыдущее окно",
+    "window.task_summary": "Идёт вывод  {output}\nОжидают ввода  {waiting}\nЗавершено  {done}\nОшибки  {alert}",
+    "window.next_task": "Нажмите цветную точку, чтобы перейти к следующей задаче",
     "window.navigator_title": "Навигатор окон",
     "window.navigator_list_title": "Список окон терминала",
     "window.settings_btn": "⚙ Настройки",
