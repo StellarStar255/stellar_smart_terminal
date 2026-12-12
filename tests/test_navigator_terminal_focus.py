@@ -511,6 +511,13 @@ def test_stowed_floating_navigator_shows_live_markers(windows, edge, activate_te
             return tuple(image.pixelColor((tab._marker_center(attention) * scale).toPoint()).name()
                          for attention in (False, True))
 
+        green = tab._marker_center(True)
+        pulse = tab._marker_center(False)
+        if edge in ('left', 'right'):
+            assert green.y() < tab.height() / 2 < pulse.y()
+        else:
+            assert pulse.x() < tab.width() / 2 < green.x()
+
         idle = dot_colors()
         host._set_nav_output(host.terminal, True)
         assert dot_colors() == idle

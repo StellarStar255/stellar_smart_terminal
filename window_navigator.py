@@ -2027,7 +2027,7 @@ class _NavigatorEdgeTab(QWidget):
         center = QRectF(self.rect()).center()
         if self.docked_edge in ('top', 'bottom'):
             return center + QPointF(offset, 0)
-        return center + QPointF(0, offset)
+        return center + QPointF(0, -offset)
 
     def _update_output_dot(self):
         center = self._marker_center(False)
