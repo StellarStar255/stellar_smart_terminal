@@ -1374,6 +1374,7 @@ class _NavigatorEdgeTab(QWidget):
         self._screen_settle.setSingleShot(True)
         self._screen_settle.timeout.connect(self._settle_screen)
         self.docked_edge = None
+        self.side_handle = None  # (edge, release height relative to the frame)
         self.revealed_anchor = None
         self._reveal_client_position = None
         self._restore_x11_reveal = False
@@ -1788,9 +1789,8 @@ class _NavigatorEdgeTab(QWidget):
         self._hover_origin = None
         self._outside_since = None
         self._stow_pointer = QCursor.pos()
-        if (edge in ('left', 'right') and not dropped and self.revealed_anchor != (screen, edge)
-                and QApplication.platformName() not in ('xcb', 'windows')):
-            self._tab_offset = frame.height() // 2
+        if self.side_handle and self.side_handle[0] != edge:
+            self.side_handle = None
         self._screen_settle.stop()
         self._companion = None
         self._set_docked_screen(screen)
@@ -1860,8 +1860,10 @@ class _NavigatorEdgeTab(QWidget):
             offset = 0
             if platform not in ('xcb', 'windows'):
                 if drop_position is not None:
-                    self._tab_offset = max(0, min(drop_position.y() - y, span - 1))
-                offset = max(0, min(self._tab_offset - length // 2, span - length))
+                    self.side_handle = (self.docked_edge, max(0, min(drop_position.y() - y, span - 1)))
+                # Without a recorded drop, align with the title row on first stow.
+                if self.side_handle:
+                    offset = max(0, min(self.side_handle[1] - length // 2, span - length))
             if self.docked_edge == 'right':
                 x = max(area.left(), area.right() - frame.width() + 1)
                 strip_x = area.right() - self.THICKNESS + 1
@@ -4351,6 +4353,7 @@ class WindowNavigatorPanel(QWidget):
                 if QApplication.platformName().startswith('wayland') and self.screen():
                     # Wayland does not expose global top-level window positions.
                     position = self.screen().availableGeometry().topLeft()
+                patch['navigator_side_handle'] = self._edge_tab.side_handle
                 patch['navigator_geometry'] = [position.x(), position.y(), self.width(), self.height()]
             app_config.update_config(patch, description='navigator')
         except Exception:
@@ -4386,6 +4389,10 @@ class WindowNavigatorPanel(QWidget):
                 geo = config.get('navigator_geometry')
                 if not self._embedded:
                     self._restore_floating_geometry(geo)
+                    handle = config.get('navigator_side_handle')
+                    if (isinstance(handle, (list, tuple)) and len(handle) == 2
+                            and handle[0] in ('left', 'right') and type(handle[1]) is int and handle[1] >= 0):
+                        self._edge_tab.side_handle = tuple(handle)
         except Exception:
             logger.debug("_load_navigator_config: suppressed exception", exc_info=True)
 

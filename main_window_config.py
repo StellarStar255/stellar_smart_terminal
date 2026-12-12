@@ -532,6 +532,7 @@ class ConfigMixin:
             nav = host_class(self)._global_window_navigator
             if nav is not None and not sip.isdeleted(nav):
                 config['navigator_geometry'] = [nav.x(), nav.y(), nav.width(), nav.height()]
+                config['navigator_side_handle'] = nav._edge_tab.side_handle
                 config['navigator_font_size'] = nav._font_size
             else:
                 # 导航面板已关闭，保留之前已落盘的几何 / 字号

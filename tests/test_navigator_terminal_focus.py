@@ -1740,6 +1740,7 @@ def test_startup_shows_restored_edge_until_first_mouse_visit(windows, monkeypatc
             assert nav._edge_tab.edge() == edge
             assert not nav._edge_tab.isVisible()
             assert w.window_nav_checkbox.isChecked()
+            panel_top = nav.frameGeometry().top()
             pointer.return_value = nav.frameGeometry().center()
             nav._edge_tab.check_pointer()
             pointer.return_value = area.center()
@@ -1749,6 +1750,7 @@ def test_startup_shows_restored_edge_until_first_mouse_visit(windows, monkeypatc
                 QTest.qWait(50)
             assert nav._edge_tab.isVisible()
             assert nav._edge_tab.docked_edge == edge
+            assert nav._edge_tab.y() == panel_top
             assert not nav.isVisible()
             assert w.window_nav_checkbox.isChecked()
         finally:

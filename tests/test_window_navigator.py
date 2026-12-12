@@ -1464,6 +1464,55 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.assertEqual(panel.frameGeometry().left(), frame.left())
             panel.close()
 
+    def test_side_handle_height_survives_restart(self):
+        import json
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from window_navigator import WindowNavigatorPanel
+
+        for edge in ('left', 'right'):
+            config = {}
+            with self.subTest(edge=edge), patch('app_config.read_config', return_value=config), patch(
+                    'app_config.update_config', side_effect=lambda values, **_: config.update(values)), patch(
+                    'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
+                panel = WindowNavigatorPanel()
+                self.addCleanup(panel.deleteLater)
+                panel.resize(340, 360)
+                panel.show()
+                area = panel.screen().availableGeometry()
+                frame = panel.frameGeometry()
+                frame.moveTop(area.top() + 60)
+                if edge == 'left':
+                    frame.moveLeft(area.left())
+                else:
+                    frame.moveRight(area.right())
+                panel.move(frame.topLeft())
+                release = QPoint(getattr(area, edge)(), frame.top() + 90)
+                with patch('window_navigator.QCursor.pos', return_value=release):
+                    panel._edge_tab.stow(panel.screen(), edge, frame, dropped=True)
+                original = panel._edge_tab.geometry()
+                panel.close()
+                config.update(json.loads(json.dumps(config)))
+                for legacy in (False, True):
+                    if legacy:
+                        config.pop('navigator_side_handle', None)
+                    restored = WindowNavigatorPanel()
+                    self.addCleanup(restored.deleteLater)
+                    restored.show_floating(restore_position=True)
+                    tab = restored._edge_tab
+                    self.assertEqual(tab.edge(), edge)
+                    top = restored.frameGeometry().top()
+                    outside = area.bottomRight() if edge == 'left' else area.bottomLeft()
+                    with patch('window_navigator.QCursor.pos', return_value=restored.frameGeometry().center()) as cursor:
+                        tab.check_pointer()
+                        cursor.return_value = outside
+                        tab.check_pointer()
+                    self.assertEqual(tab.docked_edge, edge)
+                    self.assertEqual(tab.y(), top if legacy else original.top())
+                    tab.reveal()
+                    self.assertEqual(restored.frameGeometry().top(), top)
+                    restored.close()
+
     def test_corner_drop_centers_handle_on_panel_and_preserves_side_drop_height(self):
         from unittest.mock import patch
         from window_navigator import WindowNavigatorPanel
