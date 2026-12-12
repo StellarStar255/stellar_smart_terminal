@@ -27,7 +27,7 @@ from git_widget import _make_git_tool_icon
 from widgets import SIDEBAR_ACTION_RIGHT_MARGIN, SIDEBAR_ACTION_SPACING
 from i18n import t
 from main_window_theme import menu_qss
-from themes import readable_on_light
+from themes import readable_on_light, waiting_input_color
 from window_group_move import (GroupMoveGrip, cancel_pending_placement, move_window_to_point,
                                move_windows_to_screen)
 from app_logging import get_logger
@@ -37,7 +37,7 @@ logger = get_logger(__name__)
 
 # Zero means idle. A higher priority wins when several panes need attention.
 NAV_PRIORITY = {"done": 1, "waiting": 2, "alert": 3}
-NAV_COLORS = {1: "#2ecc71", 2: "#f59e0b", 3: "#ef4444"}
+NAV_COLORS = {1: "#2ecc71", 3: "#ef4444"}
 NAV_ATTENTION_ROLE = Qt.ItemDataRole.UserRole + 1
 NAV_OUTPUT_ROLE = Qt.ItemDataRole.UserRole + 2
 _NAV_PULSE_ROLE = Qt.ItemDataRole.UserRole + 3
@@ -198,6 +198,7 @@ class NavListWidget(QListWidget):
         self.thumbnail_provider = None  # wid → QPixmap：拖影里显示的窗口缩略图（面板提供）
 
         self.viewed_window_id = None
+        self.waiting_color = waiting_input_color({})
         self.output_color = QColor('#a6b9d2')
         self._pulse_window = None
         self._pulse_region = QRegion()
@@ -544,8 +545,11 @@ def _paint_window_marker(painter, center, item, listing):
 
 
 def _paint_status_dot(painter, center, listing, attention, seed):
-    color = QColor(NAV_COLORS.get(attention, '#2ecc71'))
-    if not attention:
+    if attention == NAV_PRIORITY['waiting']:
+        color = QColor(listing.waiting_color)
+    elif attention:
+        color = QColor(NAV_COLORS[attention])
+    else:
         color = QColor(listing.output_color)
         color.setAlphaF(_output_pulse_alpha(seed, time.monotonic() - _PULSE_EPOCH))
     painter.save()
@@ -3521,6 +3525,7 @@ class WindowNavigatorPanel(QWidget):
                 f"color: {th['accent']}; font-weight: bold; font-size: {self._sf(13)}px;")
         self.group_move_grip.set_colors(th['text_dim'], th['accent'])
         self.window_list.indicator_color = QColor(th['accent'])
+        self.window_list.waiting_color = waiting_input_color(th)
         self.window_list.output_color = QColor('#486581' if th.get('is_light_theme') else '#a6b9d2')
         self.window_list.ghost_theme = dict(th)
 

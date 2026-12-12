@@ -208,6 +208,11 @@ def is_light(theme: dict) -> bool:
     return bool(theme.get('is_light_theme'))
 
 
+def waiting_input_color(theme: dict) -> str:
+    """Shared by terminal tabs and all window navigator markers."""
+    return '#0369a1' if is_light(theme) else '#38bdf8'
+
+
 def _rel_luminance(r: float, g: float, b: float) -> float:
     """WCAG 相对亮度（分量为 0～1）。"""
     def ch(v):

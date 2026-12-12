@@ -8,7 +8,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QModelIndex, QPoint, Qt
+from PyQt6.QtCore import QEvent, QModelIndex, QPoint, QPointF, Qt
 from PyQt6.QtGui import QColor, QHelpEvent
 from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtWidgets import QApplication, QToolTip
@@ -874,6 +874,43 @@ def test_closing_background_tab_drops_only_its_own_alert(panels):
         assert not row(nav, window).data(NAV_ATTENTION_ROLE)
 
 
+def test_waiting_marker_tracks_theme_across_views(panels):
+    source, host, nav, embedded = panels
+    waiting = source.terminal
+    source._add_new_tab(tab_name='Garden')
+    with patch('main_window.play_notify_sound'):
+        source._on_terminal_interaction(waiting)
+    embedded.select_window(host)
+    embedded.set_folded(True)
+    tab = nav._edge_tab
+    tab.stow(nav.screen(), 'right', nav.frameGeometry())
+
+    def pixel(widget, point):
+        image = widget.grab().toImage()
+        return image.pixelColor((QPointF(point) * image.devicePixelRatio()).toPoint()).name()
+
+    for theme, expected in (('暗夜紫', '#38bdf8'), ('浅色', '#0369a1'), ('午夜黑', '#38bdf8')):
+        source._apply_theme_to_all_windows(theme)
+        embedded.apply_theme(source.THEMES[theme])
+        _APP.processEvents()
+        assert source._tab_badge_color(0) == expected
+        assert pixel(tab, tab._marker_center(True)) == expected
+        listing = nav.window_list
+        rect = listing.visualItemRect(row(nav, source))
+        x = min(rect.right(), listing.viewport().rect().right()) - 14
+        assert pixel(listing.viewport(), QPoint(x, rect.center().y())) == expected
+        button = embedded.window_menu_button
+        assert pixel(button, button._dot_rect().center()) == expected
+        button.click()
+        menu = embedded._folded_menu
+        try:
+            action = next(a for a in menu.actions() if a.data() == id(source))
+            rect = menu.actionGeometry(action)
+            assert pixel(menu, QPoint(rect.right() - 14, rect.center().y())) == expected
+        finally:
+            menu.close()
+
+
 def test_marker_priority_and_color_fall_back_per_task(panels):
     window, viewed, nav, embedded = panels
     tab = nav._edge_tab
@@ -896,12 +933,12 @@ def test_marker_priority_and_color_fall_back_per_task(panels):
         window._on_terminal_attention(done)
         check(1, '#2ecc71')
         window._on_terminal_interaction(waiting)
-        check(2, '#f59e0b')
+        check(2, '#38bdf8')
         window._on_terminal_alert(alert, 'sample')
         window._on_terminal_attention(alert)
         check(3, '#ef4444')
         QTest.keyClick(alert, Qt.Key.Key_Shift)
-        check(2, '#f59e0b')
+        check(2, '#38bdf8')
         QTest.keyClick(waiting, Qt.Key.Key_Shift)
         check(1, '#2ecc71')
         sound.assert_called_once()

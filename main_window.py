@@ -7128,13 +7128,15 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     # 后台标签显示尚未查看的最高优先级提醒。正在输出的呼吸点只在导航器显示。
     _TAB_BADGE_COLORS = {
         'alert': '#ef4444',
-        'waiting': '#f59e0b',
         'done': '#22c55e',
     }
 
     def _tab_badge_color(self, idx):
         page = self.tab_widget.widget(idx)
-        pending = self._TAB_BADGE_COLORS.get(self._tab_pending_kind(idx))
+        kind = self._tab_pending_kind(idx)
+        if kind == 'waiting':
+            return themes.waiting_input_color(self.THEMES.get(self.current_theme, {}))
+        pending = self._TAB_BADGE_COLORS.get(kind)
         level = getattr(page, '_scrollback_level', 0)
         return pending or {1: '#e0a83a', 2: '#e0524c'}.get(level)
 

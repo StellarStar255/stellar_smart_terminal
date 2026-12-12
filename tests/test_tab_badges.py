@@ -86,7 +86,7 @@ class TestTabBadges(unittest.TestCase):
         self.term.is_running = lambda: True
         try:
             w._set_tab_pending_badge(self.term, 'waiting')
-            self.assertEqual(w._tab_badge_color(self.idx), "#f59e0b")
+            self.assertEqual(w._tab_badge_color(self.idx), "#38bdf8")
             w._clear_tab_pending_badge(self.idx)
             self.assertIsNone(w._tab_badge_color(self.idx))
         finally:
