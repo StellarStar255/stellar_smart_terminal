@@ -1036,3 +1036,53 @@ def test_early_idle_timeout_preserves_progress_and_pending_command(panels):
     assert len(finished) == 1
     assert not tab._pulse_timer.isActive()
     assert tab._has_attention == 1
+
+
+@pytest.mark.parametrize('edge', ['left', 'right', 'top', 'bottom'])
+def test_stowed_handle_follows_delayed_display_migration(panels, edge):
+    from PyQt6.QtCore import QObject, QRect, pyqtSignal
+
+    class Display(QObject):
+        availableGeometryChanged = pyqtSignal(QRect)
+        geometryChanged = pyqtSignal(QRect)
+
+        def __init__(self, area):
+            super().__init__()
+            self.area = area
+
+        def availableGeometry(self):
+            return self.area
+
+        geometry = availableGeometry
+
+    worker, viewed, nav, _ = panels
+    nav.select_window(viewed)
+    home = nav.screen()
+    other = Display(QRect(-1800, -100, 1800, 1200))
+    third = Display(QRect(2800, 0, 1600, 900))
+    tab = nav._edge_tab
+    tab.stow(home, edge, nav.frameGeometry())
+    worker.terminal._process_output_text('progress')
+    try:
+        with patch.object(QApplication, 'screens', return_value=[home, other, third]), \
+                patch.object(viewed, 'screen', return_value=home) as location:
+            tab._screen_added(other)
+            # The system moves the window after the screen-added notification.
+            location.return_value = other
+            wait_for(lambda: tab.docked_screen is other)
+            assert other.geometry().contains(tab.geometry())
+            assert other.geometry().contains(tab._reveal_position)
+            assert tab.docked_edge == edge and not nav.isVisible()
+            assert tab._pulse_timer.isActive()
+            location.return_value = third
+            tab.screen_removed(other)
+            assert tab.docked_screen is third
+            assert third.geometry().contains(tab.geometry())
+            assert not nav.isVisible()
+            # A deliberate drop on a separate screen must cancel pending retries.
+            tab.stow(home, edge, nav.frameGeometry(), dropped=True)
+            tab._screen_added(other)
+            QTest.qWait(400)
+            assert tab.docked_screen is home
+    finally:
+        tab.dismiss()

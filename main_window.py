@@ -3259,7 +3259,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         terminal._owner_window = self
         terminal.installEventFilter(self)
         if old is not None and old is not self and not sip.isdeleted(old):
-            kind = old._nav_attention_terms.get(terminal)
+            kind = getattr(old, '_nav_attention_terms', {}).get(terminal)
             if kind:
                 # The target tab mapping may still be under construction.
                 pending = getattr(terminal, '_tab_pending', None)

@@ -1369,6 +1369,10 @@ class _NavigatorEdgeTab(QWidget):
         self.auto_hide = True
         self.wait_for_visit = False
         self.docked_screen = None
+        self._companion = None
+        self._screen_settle = QTimer(self)
+        self._screen_settle.setSingleShot(True)
+        self._screen_settle.timeout.connect(self._settle_screen)
         self.docked_edge = None
         self.revealed_anchor = None
         self._reveal_client_position = None
@@ -1397,6 +1401,7 @@ class _NavigatorEdgeTab(QWidget):
         app = QApplication.instance()
         app.screenRemoved.connect(self.screen_removed)
         app.screenAdded.connect(self._screen_added)
+        app.primaryScreenChanged.connect(self._queue_screen_check)
         app.applicationStateChanged.connect(panel._sync_floating_visibility)
         if QApplication.platformName() == 'cocoa':
             try:
@@ -1786,7 +1791,10 @@ class _NavigatorEdgeTab(QWidget):
         if (edge in ('left', 'right') and not dropped and self.revealed_anchor != (screen, edge)
                 and QApplication.platformName() not in ('xcb', 'windows')):
             self._tab_offset = frame.height() // 2
+        self._screen_settle.stop()
+        self._companion = None
         self._set_docked_screen(screen)
+        self._remember_companion(self.panel._viewed_window())
         self.docked_edge = edge
         self.timer.stop()
         # Align the expanded panel only after it is off screen. Otherwise
@@ -1803,7 +1811,7 @@ class _NavigatorEdgeTab(QWidget):
     def _set_docked_screen(self, screen):
         if self.docked_screen is screen:
             return
-        if self.docked_screen is not None:
+        if self.docked_screen is not None and not sip.isdeleted(self.docked_screen):
             self.docked_screen.availableGeometryChanged.disconnect(self.place_on_edge)
             self.docked_screen.geometryChanged.disconnect(self._dock_screen_geometry_changed)
         self.docked_screen = screen
@@ -1814,11 +1822,13 @@ class _NavigatorEdgeTab(QWidget):
     def _dock_screen_geometry_changed(self):
         if self.docked_screen is not None:
             self.place_on_edge(self.docked_screen.availableGeometry())
+            self._queue_screen_check()
 
     def place_on_edge(self, area, frame=None, *, drop_position=None):
         if self.docked_screen is None:
             return
         area = _navigator_work_area(self.docked_screen, area)
+        self._dock_area = QRect(area)
         platform = QApplication.platformName()
         x11_side = self.docked_edge in ('left', 'right') and platform == 'xcb'
         same_anchor = x11_side and self.revealed_anchor == (self.docked_screen, self.docked_edge)
@@ -1873,6 +1883,8 @@ class _NavigatorEdgeTab(QWidget):
         self.setGeometry(strip)
 
     def dismiss(self):
+        self._screen_settle.stop()
+        self._companion = None
         self._placement_timer.stop()
         self._restore_x11_reveal = False
         self._reveal_on_activate = False
@@ -2125,21 +2137,65 @@ class _NavigatorEdgeTab(QWidget):
         painter.setPen(QPen(QColor(theme['text']), 1.4))
         painter.drawRoundedRect(QRectF(-4, -2, 11, 8), 1.7, 1.7)
 
+    def _remember_companion(self, window):
+        # Only follow a terminal that shared the handle's display before hotplug.
+        if (self.docked_screen is not None and window is not None
+                and window.screen() is self.docked_screen and not self._screen_settle.isActive()):
+            self._companion = weakref.ref(window)
+
+    def _companion_screen(self, screens):
+        window = self._companion() if self._companion else None
+        if window is not None and not sip.isdeleted(window) and not window._closing_in_progress:
+            screen = window.screen()
+            if screen in screens:
+                return screen
+        return None
+
+    def _queue_screen_check(self):
+        if self.docked_screen is not None:
+            # The OS can migrate application windows after sending the display event.
+            self._screen_settle.start(250)
+
+    def _move_stowed_handle(self, screen):
+        frame = QRect(self._reveal_position, self._reveal_frame_size)
+        area = _navigator_work_area(screen)
+        frame.translate(area.topLeft() - self._dock_area.topLeft())
+        self._set_docked_screen(screen)
+        self.revealed_anchor = None
+        self._stow_pointer = QCursor.pos()
+        self.place_on_edge(area, frame)
+
+    def _settle_screen(self):
+        screens = QApplication.screens()
+        if self.docked_screen is None or not screens:
+            return
+        target = self._companion_screen(screens)
+        if target is None:
+            target = self.docked_screen if self.docked_screen in screens else screens[0]
+        if target is not self.docked_screen:
+            self._move_stowed_handle(target)
+        else:
+            # The compositor may have moved the tool independently of its panel.
+            self.place_on_edge(target.availableGeometry())
+        self.sync_background_visibility()
+        if self._screen_settle.interval() == 250:
+            self._screen_settle.start(1250)
+
     def _screen_added(self, screen):
+        self._queue_screen_check()
         self.sync_background_visibility()
 
     def screen_removed(self, screen):
         if self._drag_dock and self._drag_dock[0] is screen:
             self._set_drop_target(None)
         if screen is self.docked_screen:
-            replacement = next((s for s in QApplication.screens() if s is not screen), None)
-            if replacement:
-                self._set_docked_screen(replacement)
-                self.place_on_edge(replacement.availableGeometry())
-                self.reveal()
+            remaining = [s for s in QApplication.screens() if s is not screen]
+            if remaining:
+                self._move_stowed_handle(self._companion_screen(remaining) or remaining[0])
             else:
                 self.dismiss()
                 self.panel.show()
+        self._queue_screen_check()
         if self.revealed_anchor and self.revealed_anchor[0] is screen:
             self.revealed_anchor = None
             self.arm()
@@ -4395,6 +4451,7 @@ class WindowNavigatorPanel(QWidget):
         if target_id is None:
             return
         if not self._embedded:
+            self._edge_tab._remember_companion(window)
             # Share the viewed window's actions so live rebinding also
             # applies while the floating navigator has keyboard focus.
             action = window.shortcut_actions['toggle_navigator']
