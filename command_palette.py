@@ -12,7 +12,7 @@ import re
 from typing import Callable, Iterable, List, Optional
 
 from PyQt6.QtCore import Qt, QEvent, QPoint, QRect, QObject, QTimer, pyqtSignal
-from PyQt6.QtGui import QKeyEvent, QKeySequence
+from PyQt6.QtGui import QCursor, QKeyEvent, QKeySequence
 from PyQt6.QtWidgets import (
     QWidget, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QLabel,
     QHBoxLayout, QFrame, QApplication, QPushButton, QSizePolicy, QStyle, QStyleOptionFrame
@@ -260,7 +260,7 @@ class CommandPalette(QWidget):
 
         self.list_widget = QListWidget(self.popup)
         self.list_widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        # 开启鼠标追踪，鼠标移动才会发 itemEntered，让高亮跟随光标
+        self._keyboard_pointer = None
         self.list_widget.setMouseTracking(True)
         self.list_widget.viewport().setMouseTracking(True)
         # 只保留「当前项」一个高亮：去掉单独的 :hover，避免出现蓝+灰两个高亮不同步。
@@ -282,8 +282,8 @@ class CommandPalette(QWidget):
         """)
         self.list_widget.itemActivated.connect(self._on_item_activated)
         self.list_widget.itemClicked.connect(self._on_item_activated)
-        # 鼠标移到某项 → 让它成为当前项，单一高亮自然跟随光标
-        self.list_widget.itemEntered.connect(self.list_widget.setCurrentItem)
+        # itemEntered can also fire when keyboard scrolling moves a row
+        # under a stationary cursor. Only pointer movement should select it.
         # 兜底：非激活的 Tool 窗口在 macOS 上未必持续收到 MouseMove，但 HoverMove 一定到
         # （灰色 :hover 能显示即证明）。用视口的 HoverMove 直接驱动当前项，保证跟随。
         self.list_widget.viewport().installEventFilter(self)
@@ -576,6 +576,10 @@ class CommandPalette(QWidget):
         # 列表视口的 hover：让光标所在项成为当前项，高亮自然跟随鼠标。
         if obj is viewport:
             if ev.type() in (QEvent.Type.HoverMove, QEvent.Type.MouseMove):
+                if self._keyboard_pointer is not None:
+                    if QCursor.pos() == self._keyboard_pointer:
+                        return False
+                    self._keyboard_pointer = None
                 it = self.list_widget.itemAt(ev.position().toPoint())
                 if it is not None:
                     self.list_widget.setCurrentItem(it)
@@ -605,6 +609,7 @@ class CommandPalette(QWidget):
                 if self.line_edit.composing:
                     return False
                 if key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                    self._keyboard_pointer = QCursor.pos()
                     if not self.popup.isVisible():
                         self._refresh_popup()
                     row = self.list_widget.currentRow()

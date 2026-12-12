@@ -44,13 +44,18 @@ class RecentLocalCommandTests(unittest.TestCase):
                 self.assertEqual(palette._rank("")[1].title, "编目22")
                 self.assertEqual(palette._rank("书架 编目")[1].title, "编目23")
                 palette.show()
+                self.assertTrue(QTest.qWaitForWindowExposed(palette))
                 palette.activateWindow()
                 palette.focus_search()
                 palette.line_edit.setText("书架 编目")
                 palette._refresh_popup(force_show=True)
+                self.assertTrue(QTest.qWaitForWindowExposed(palette.popup))
                 self.assertEqual(palette.list_widget.count(), 24)
-                for _ in range(20):
+                for row in range(1, 21):
                     QTest.keyClick(palette.line_edit, Qt.Key.Key_Down)
+                    # Scrolling can move a new item under a stationary pointer.
+                    palette.list_widget.itemEntered.emit(palette.list_widget.item(row - 1))
+                    self.assertEqual(palette.list_widget.currentRow(), row)
                 self.assertEqual(palette.list_widget.currentRow(), 20)
                 QTest.keyClick(palette.line_edit, Qt.Key.Key_Escape)
                 self.assertFalse(palette.popup.isVisible())
