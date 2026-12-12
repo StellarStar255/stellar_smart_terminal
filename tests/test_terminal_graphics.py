@@ -92,3 +92,21 @@ def test_ignores_invalid_data_and_file_transmission(terminal):
     controls = 'a=T,f=100,i=1,c=2,r=2'
     terminal._process_output_text(command(controls, '%%%') + command(controls + ',t=f', red_png()))
     assert not terminal.screen.graphics.images
+
+
+def test_resize_during_chunked_upload_retains_image_for_repositioning(terminal):
+    payload = red_png()
+    screen = terminal.screen
+    send = terminal._process_output_text
+    send(command('a=T,t=d,f=100,i=27,c=2,r=3,m=1', payload[:32]))
+    screen.resize(columns=screen.columns + 2)
+    send(command('m=0', payload[32:]))
+    send(command('a=d,d=i,i=27') + '\x1b[6;4H' + command('a=p,i=27,c=3,r=2'))
+    assert screen.graphics.placements == {27: Placement(3, 5, 3, 2)}
+
+    # A real screen reset still cancels the unfinished transmission.
+    send(command('a=T,t=d,f=100,i=28,c=2,r=3,m=1', payload[:32]))
+    screen.reset()
+    send(command('m=0', payload[32:]))
+    assert not screen.graphics.images
+    assert not screen.graphics.placements

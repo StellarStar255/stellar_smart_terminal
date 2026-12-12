@@ -537,7 +537,9 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         new_columns = columns if columns is not None else self.columns
         if new_lines == self.lines and new_columns == self.columns:
             return
-        self.graphics.clear_placements()
+        # A resize invalidates cell positions, but the sender can still finish
+        # the current PNG and place it again by ID without retransmitting it.
+        self.graphics.clear_placements(keep_transfer=True)
 
         if self._in_alt_screen:
             if self._saved_main_buffer is not None:

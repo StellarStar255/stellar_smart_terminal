@@ -35,9 +35,10 @@ class TerminalGraphics:
         self.images.clear()
         self._cache_bytes = 0
 
-    def clear_placements(self):
+    def clear_placements(self, *, keep_transfer=False):
         self.placements.clear()
-        self._transfer = None
+        if not keep_transfer:
+            self._transfer = None
 
     def handle(self, command, column, row):
         controls, separator, payload = command.partition(';')
