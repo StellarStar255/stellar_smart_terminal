@@ -238,6 +238,14 @@ class MenusMixin:
 
     # ---------- 窗口 ----------
 
+    def _sync_window_menu_shortcuts(self):
+        # Backtick bindings belong to the menu. A saved action using the
+        # same key must be its only owner, or Qt rejects both shortcuts.
+        assigned = [QKeySequence(value) for value in (self._custom_shortcuts or {}).values()]
+        for action, key in zip(self._window_menu_actions, ("Ctrl+`", "Ctrl+Shift+`")):
+            sequence = QKeySequence(key)
+            action.setShortcut(QKeySequence() if sequence in assigned else sequence)
+
     def _build_window_menu(self, menubar):
         """原生「窗口」菜单：可点击的「下一个/上一个窗口」，并展示 Cmd+` / Cmd+Shift+`。
 
@@ -253,15 +261,14 @@ class MenusMixin:
             # Each window owns a menu. Limit the shortcut to the focused window
             # so the identical actions in other windows cannot also match.
             next_action = QAction(self)
-            next_action.setShortcut(QKeySequence("Ctrl+`"))  # macOS 上 Qt 自动映射为 Cmd+`
             next_action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
             next_action.triggered.connect(lambda: self._cycle_to_window(1))
             prev_action = QAction(self)
-            prev_action.setShortcut(QKeySequence("Ctrl+Shift+`"))  # Cmd+Shift+`
             prev_action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
             prev_action.triggered.connect(lambda: self._cycle_to_window(-1))
             actions = (next_action, prev_action)
             self._window_menu_actions = actions  # 防 GC
+        self._sync_window_menu_shortcuts()
         next_action, prev_action = actions
         next_action.setText(t("window.next_window"))
         prev_action.setText(t("window.prev_window"))

@@ -1906,10 +1906,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("new_session",     "",               "shortcuts.act.new_session",     "_start_session"),
         ("new_tab",         "Ctrl+T",         "shortcuts.act.new_tab",         "_new_terminal"),
         ("close_tab",       "Ctrl+W",         "shortcuts.act.close_tab",       "_close_tab_or_window"),
-        ("next_tab", "Ctrl+Shift+Right" if sys.platform == "darwin" else "Ctrl+Tab", "shortcuts.act.next_tab", "_next_tab"),
-        ("prev_tab", "Ctrl+Shift+Left" if sys.platform == "darwin" else "Ctrl+Shift+Tab", "shortcuts.act.prev_tab", "_prev_tab"),
-        ("prev_window", "Ctrl+Shift+Up" if sys.platform == "darwin" else "", "window.prev_window", "_cycle_to_previous_window"),
-        ("next_window", "Ctrl+Shift+Down" if sys.platform == "darwin" else "", "window.next_window", "_cycle_to_next_window"),
+        ("next_tab", "Ctrl+Shift+Right", "shortcuts.act.next_tab", "_next_tab"),
+        ("prev_tab", "Ctrl+Shift+Left", "shortcuts.act.prev_tab", "_prev_tab"),
+        ("prev_window", "Ctrl+Shift+Up", "window.prev_window", "_cycle_to_previous_window"),
+        ("next_window", "Ctrl+Shift+Down", "window.next_window", "_cycle_to_next_window"),
         ("focus_tab_1", "Alt+1" if sys.platform == "darwin" else "", "shortcuts.act.focus_tab_1", "_focus_tab_1"),
         ("focus_tab_2", "Alt+2" if sys.platform == "darwin" else "", "shortcuts.act.focus_tab_2", "_focus_tab_2"),
         ("focus_tab_3", "Alt+3" if sys.platform == "darwin" else "", "shortcuts.act.focus_tab_3", "_focus_tab_3"),
@@ -1925,8 +1925,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("refresh",         "Ctrl+R",         "shortcuts.act.refresh",         "_refresh_explorer_panel"),
         ("zoom_in",         "Ctrl+=",         "shortcuts.act.zoom_in",         "_global_zoom_in"),
         ("zoom_out",        "Ctrl+-",         "shortcuts.act.zoom_out",        "_global_zoom_out"),
-        ("opacity_up",   "" if sys.platform == "darwin" else "Ctrl+Shift+Up", "shortcuts.act.opacity_up", "_opacity_increase"),
-        ("opacity_down", "" if sys.platform == "darwin" else "Ctrl+Shift+Down", "shortcuts.act.opacity_down", "_opacity_decrease"),
+        ("opacity_up",   "" if sys.platform == "darwin" else "Ctrl+Shift+PgUp", "shortcuts.act.opacity_up", "_opacity_increase"),
+        ("opacity_down", "" if sys.platform == "darwin" else "Ctrl+Shift+PgDown", "shortcuts.act.opacity_down", "_opacity_decrease"),
         # 注意：别用 Ctrl+/ —— 会与编辑器的注释切换同键位，构成歧义快捷键
         ("cheatsheet",      "Ctrl+Shift+/",   "shortcuts.act.cheatsheet",      "_show_shortcut_cheatsheet"),
     ]
@@ -1941,12 +1941,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """设置快捷键（数据驱动，可在「键盘快捷键」设置里自定义）"""
         self.shortcut_actions = {}
         for action_id, default_seq, _label_key, slot_name in self._SHORTCUT_SPECS:
-            seq = self._effective_shortcut(action_id, default_seq)
             action = QAction(self)
             if action_id in ("toggle_navigator", "prev_window", "next_window"):
                 action.setAutoRepeat(False)
-            if seq:  # 允许用户把某项清空（seq == ""）
-                action.setShortcut(QKeySequence(seq))
+            action.setShortcuts(self._shortcut_keys(action_id, default_seq))
             if action_id == "close_tab":
                 # Ctrl+W 用窗口级上下文，避免在子控件里被吞掉
                 action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
@@ -2143,6 +2141,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                                 window._next_tab()
                             return None
                     if flags & int(NSEventModifierFlagCommand):
+                        window = QApplication.activeWindow()
+                        if isinstance(window, cls):
+                            index = 1 if flags & int(NSEventModifierFlagShift) else 0
+                            if window._window_menu_actions[index].shortcut().isEmpty():
+                                return event
                         # Cmd+` 切到上一个、Cmd+Shift+` 切到下一个（与系统原生方向一致）
                         direction = 1 if (flags & int(NSEventModifierFlagShift)) else -1
                         cls._cycle_windows(direction)
@@ -2161,17 +2164,34 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """返回某操作当前生效的键序列（用户覆盖优先，否则默认）。"""
         overrides = self._custom_shortcuts or {}
         # Explicit shortcuts saved before these defaults take priority.
-        new_navigation_default = sys.platform == "darwin" and action_id in (
-            "prev_window", "next_window", "prev_tab", "next_tab")
+        new_navigation_default = action_id in (
+            "prev_window", "next_window", "prev_tab", "next_tab", "opacity_up", "opacity_down")
         if ((action_id.startswith("focus_tab_") or new_navigation_default)
                 and action_id not in overrides and default_seq):
             if any(QKeySequence(seq) == QKeySequence(default_seq) for seq in overrides.values()):
                 return ""
         return overrides.get(action_id, default_seq)
 
+    _TAB_ALIASES = {} if sys.platform == "darwin" else {
+        "next_tab": "Ctrl+Tab", "prev_tab": "Ctrl+Shift+Tab",
+    }
+
+    def _shortcut_keys(self, action_id, default):
+        primary = self._effective_shortcut(action_id, default)
+        keys = [QKeySequence(primary)] if primary else []
+        # Keep the old Tab binding even when an existing override occupies
+        # the new arrow. Rebinding or clearing the action replaces both keys.
+        alias = self._TAB_ALIASES.get(action_id)
+        overrides = self._custom_shortcuts or {}
+        if alias and action_id not in overrides:
+            key = QKeySequence(alias)
+            if not any(QKeySequence(value) == key for value in overrides.values()):
+                keys.append(key)
+        return keys
+
     def _active_action_shortcuts(self):
-        return [self._effective_shortcut(action_id, default)
-                for action_id, default, _, _ in self._SHORTCUT_SPECS]
+        return [key.toString() for action_id, default, _, _ in self._SHORTCUT_SPECS
+                for key in self._shortcut_keys(action_id, default)]
 
     def _show_shortcut_settings(self):
         """打开「键盘快捷键」自定义对话框，保存后即时生效。"""
@@ -2204,8 +2224,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             window._window_number_modifier = dialog.number_combo.currentData()
             window.nav_panel.bind_number_shortcuts(window, window._window_number_modifier, window._active_action_shortcuts())
             for action_id, default, _, _ in self._SHORTCUT_SPECS:
-                seq = window._effective_shortcut(action_id, default)
-                window.shortcut_actions[action_id].setShortcut(QKeySequence(seq))
+                window.shortcut_actions[action_id].setShortcuts(window._shortcut_keys(action_id, default))
+            window._sync_window_menu_shortcuts()
             window._on_folder_shortcut_focus_changed(None, focus)
             window._sync_focused_zoom_shortcuts(None, focus)
             sheet = getattr(window, "_cheatsheet_dialog", None)
@@ -2228,16 +2248,16 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         global_rows = []
         for action_id, default_seq, label_key, _slot in self._SHORTCUT_SPECS:
-            seq = self._effective_shortcut(action_id, default_seq)
-            global_rows.append((nat(seq) if seq else t("shortcuts.unset"), t(label_key)))
+            keys = self._shortcut_keys(action_id, default_seq)
+            label = " / ".join(nat(key.toString()) for key in keys)
+            global_rows.append((label or t("shortcuts.unset"), t(label_key)))
         for number, shortcut in self.nav_panel._number_shortcuts.items():
             if shortcut.isEnabled():
                 global_rows.append((nat(shortcut.key().toString()), f"{t('window.navigator_title')} · {number}"))
-        global_rows += [
-            (nat("Ctrl+K"), t("shortcuts.sc.cmd_search")),
-            (nat("Ctrl+`") + " / " + nat("Ctrl+Shift+`"),
-             t("window.next_window") + " / " + t("window.prev_window")),
-        ]
+        global_rows.append((nat("Ctrl+K"), t("shortcuts.sc.cmd_search")))
+        for action in self._window_menu_actions:
+            if not action.shortcut().isEmpty():
+                global_rows.append((nat(action.shortcut().toString()), action.text()))
 
         # 终端键位（terminal_widget.keyPressEvent；SIGINT 是物理 Ctrl，故用 Meta 渲染）
         sigint = nat("Meta+C") if sys.platform == "darwin" else nat("Ctrl+C")

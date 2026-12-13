@@ -39,7 +39,6 @@ def press_cmd_shift_arrow(widget, key):
     QTest.qWait(30)
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS default window shortcuts")
 def test_cmd_shift_arrows_cycle_windows_from_terminal(windows, activate_test_window):
     _, (first, second) = windows
     third = MainWindow()
@@ -160,11 +159,6 @@ def test_arrow_shortcuts_follow_floating_navigator_order(windows, activate_test_
         for window, title in zip((first, second, third, fourth), ("Alpha", "Bravo", "Delta", "Charlie")):
             window.setWindowTitle(title)
             window.show()
-            if sys.platform != "darwin":
-                window.shortcut_actions["next_window"].setShortcut(QKeySequence("Ctrl+Shift+Down"))
-                window.shortcut_actions["prev_window"].setShortcut(QKeySequence("Ctrl+Shift+Up"))
-                window.shortcut_actions["opacity_down"].setShortcut(QKeySequence())
-                window.shortcut_actions["opacity_up"].setShortcut(QKeySequence())
         second._open_floating_navigator(wait_for_visit=False)
         nav = MainWindow._global_window_navigator
         monkeypatch.setattr(nav, "_save_navigator_config", lambda: None)
@@ -200,7 +194,6 @@ def test_arrow_shortcuts_follow_floating_navigator_order(windows, activate_test_
             window.deleteLater()
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS default tab shortcuts")
 def test_cmd_shift_horizontal_arrows_cycle_terminal_tabs(windows, activate_test_window):
     _, (window, other) = windows
     window._add_new_tab()
@@ -218,6 +211,69 @@ def test_cmd_shift_horizontal_arrows_cycle_terminal_tabs(windows, activate_test_
         assert QApplication.activeWindow() is window
         assert other.tab_widget.count() == 1
         wait_for_keyboard_focus(window.terminal)
+
+
+def test_navigation_tab_aliases_and_opacity(windows, activate_test_window, monkeypatch):
+    from dialogs import ShortcutSettingsDialog
+    _, (window, other) = windows
+    if sys.platform == "darwin":
+        # Exercise the other platforms' bindings through Qt on Mac, too.
+        assert not MainWindow._TAB_ALIASES
+        monkeypatch.setattr(MainWindow, "_TAB_ALIASES", {"next_tab": "Ctrl+Tab", "prev_tab": "Ctrl+Shift+Tab"})
+        opacity = {"opacity_up": "Ctrl+Shift+PgUp", "opacity_down": "Ctrl+Shift+PgDown"}
+        monkeypatch.setattr(MainWindow, "_SHORTCUT_SPECS", [
+            (action, opacity.get(action, seq), label, slot)
+            for action, seq, label, slot in MainWindow._SHORTCUT_SPECS
+        ])
+
+    def apply(overrides):
+        def change(dialog):
+            dialog._reset_all()
+            for action, key in overrides.items():
+                dialog._on_captured(action, key)
+            return dialog.DialogCode.Accepted
+
+        with patch.object(ShortcutSettingsDialog, "exec", change), patch.object(window, "_save_config"):
+            window._show_shortcut_settings()
+
+    try:
+        if sys.platform == "darwin":
+            apply({})
+        window._add_new_tab()
+        window._add_new_tab()
+        activate_test_window(window)
+        window.tab_widget.setCurrentIndex(0)
+        window.terminal.setFocus()
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        both = ctrl | Qt.KeyboardModifier.ShiftModifier
+        for key, mods, index in ((Qt.Key.Key_Tab, ctrl, 1), (Qt.Key.Key_Right, both, 2),
+                                 (Qt.Key.Key_Backtab, both, 1), (Qt.Key.Key_Left, both, 0)):
+            QTest.keyClick(window.terminal, key, mods)
+            assert window.tab_widget.currentIndex() == index
+            wait_for_keyboard_focus(window.terminal)
+        with patch.object(window, "_save_config_debounced"), patch.object(window, "_apply_opacity_to_all_windows"):
+            window._window_opacity = 80
+            QTest.keyClick(window.terminal, Qt.Key.Key_PageDown, both)
+            assert window._window_opacity == 75
+            QTest.keyClick(window.terminal, Qt.Key.Key_PageUp, both)
+            assert window._window_opacity == 80
+
+        apply({"focus_tab_2": "Ctrl+Tab", "prev_tab": "", "new_session": "Ctrl+`"})
+        for win in (window, other):
+            assert win._window_menu_actions[0].shortcut().isEmpty()
+            assert win.shortcut_actions["next_tab"].shortcuts() == [QKeySequence("Ctrl+Shift+Right")]
+            assert not win.shortcut_actions["prev_tab"].shortcuts()
+        window.tab_widget.setCurrentIndex(2)
+        QTest.keyClick(window.terminal, Qt.Key.Key_Tab, ctrl)
+        assert window.tab_widget.currentIndex() == 1
+        apply({})
+        assert window._window_menu_actions[0].shortcut() == QKeySequence("Ctrl+`")
+        QTest.keyClick(window.terminal, Qt.Key.Key_Tab, ctrl)
+        assert window.tab_widget.currentIndex() == 2
+    finally:
+        if sys.platform == "darwin":
+            monkeypatch.undo()
+        apply({})
 
 
 @pytest.fixture
@@ -1489,6 +1545,11 @@ def test_fold_button_shows_live_shortcut_only_in_tooltip(windows, tmp_path, monk
 
 
 def prepare_shortcut(window):
+    if QApplication.platformName() == 'offscreen':
+        # A pointer left over the folded navigator opens its popup on show.
+        QCursor.setPos(window.terminal.mapToGlobal(window.terminal.rect().center()))
+        QTest.mouseMove(window.terminal, window.terminal.rect().center())
+        QTest.qWait(30)
     action = window.shortcut_actions['toggle_navigator']
     assert action in window._view_menu.actions()
     assert not action.autoRepeat()
@@ -1931,8 +1992,6 @@ def test_cycle_shortcuts_from_floating_search_follow_viewed_window_and_live_bind
         window.terminal.setFocus()
         wait_for_keyboard_focus(window.terminal)
     previous = second.shortcut_actions["prev_window"]
-    if sys.platform != "darwin":
-        previous.setShortcut(QKeySequence("F6"))
     second._open_floating_navigator(wait_for_visit=False)
     nav = MainWindow._global_window_navigator
     try:
@@ -1945,10 +2004,7 @@ def test_cycle_shortcuts_from_floating_search_follow_viewed_window_and_live_bind
         focus_floating_search(nav, activate_test_window)
         QTest.keyClicks(nav.search_input, "fictional")
         switched = QSignalSpy(previous.triggered)
-        if sys.platform == "darwin":
-            press_cmd_shift_arrow(nav.search_input, Qt.Key.Key_Up)
-        else:
-            QTest.keyClick(nav.search_input, Qt.Key.Key_F6)
+        press_cmd_shift_arrow(nav.search_input, Qt.Key.Key_Up)
         assert len(switched) == 1
         wait_for_keyboard_focus(first.terminal)
         assert not first.isMinimized()

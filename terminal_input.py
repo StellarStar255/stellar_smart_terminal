@@ -591,7 +591,7 @@ class TerminalInputMixin:
                                   'prev_window', 'next_window', 'prev_tab', 'next_tab',
                                   'new_terminal', 'new_tab', 'new_window', 'live_search', 'reopen_tab'):
                     action = actions.get(action_id)
-                    if action is not None and action.shortcut() == pressed:
+                    if action is not None and pressed in action.shortcuts():
                         event.ignore()
                         return False
 

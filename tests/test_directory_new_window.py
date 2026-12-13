@@ -773,7 +773,6 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertEqual(window.shortcut_actions["focus_tab_2"].shortcut(), QKeySequence("F8"))
             self.assertEqual(window.shortcut_actions["next_window"].shortcut(), QKeySequence("F9"))
 
-    @unittest.skipUnless(sys.platform == "darwin", "macOS window shortcuts")
     def test_saved_opacity_binding_takes_priority_over_new_window_default(self):
         import app_config
         from PyQt6.QtGui import QKeySequence
@@ -785,7 +784,8 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(restored.shortcut_actions["opacity_up"].shortcut(), QKeySequence("Ctrl+Shift+Up"))
         self.assertTrue(restored.shortcut_actions["prev_window"].shortcut().isEmpty())
         self.assertEqual(restored.shortcut_actions["next_window"].shortcut(), QKeySequence("Ctrl+Shift+Down"))
-        self.assertTrue(restored.shortcut_actions["opacity_down"].shortcut().isEmpty())
+        expected = "" if sys.platform == "darwin" else "Ctrl+Shift+PgDown"
+        self.assertEqual(restored.shortcut_actions["opacity_down"].shortcut(), QKeySequence(expected))
 
         def clear_opacity(dialog):
             self.assertEqual(dialog.get_shortcuts()["prev_window"], "")
