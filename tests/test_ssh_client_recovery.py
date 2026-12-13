@@ -71,11 +71,13 @@ def test_client_recovers_on_native_terminal(tmp_path, monkeypatch):
     term = TerminalWidget()
     term.show()
 
+    exits = []
+
     def wait(condition):
         deadline = time.monotonic() + 12
         while not condition() and time.monotonic() < deadline:
             QTest.qWait(25)
-        assert condition(), (len(commands), recovery.message, recovery.tail[-500:])
+        assert condition(), (len(commands), recovery.message, recovery.tail[-500:], exits)
 
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
@@ -85,6 +87,13 @@ def test_client_recovers_on_native_terminal(tmp_path, monkeypatch):
         worker.start()
         host = HostConfig('demo@localhost', '127.0.0.1', user='demo', port=listener.getsockname()[1])
         recovery = ssh_recovery.SSHRecovery(term, host, None, True, True)
+        finished = recovery.finished
+
+        def record_exit(status):
+            exits.append((status, recovery.tail[-180:]))
+            return finished(status)
+
+        monkeypatch.setattr(recovery, 'finished', record_exit)
         try:
             recovery.launch()
             wait(lambda: recovery.connected)

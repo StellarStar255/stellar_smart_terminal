@@ -340,8 +340,9 @@ def test_new_terminal_from_remote_keeps_project_commands(host, tmp_path, monkeyp
         window.deleteLater()
 
 
-def test_crlf_transport_diagnostic_followed_by_close_notice(pane):
+@pytest.mark.parametrize('reset', [b'', b'\x1b[?25h\x1b[?9001l\x1b[?1004l'])
+def test_crlf_transport_diagnostic_followed_by_close_notice(pane, reset):
     recovery = pane._ssh_recovery
     pane._backend.on_output(sr._READY)
-    pane._backend.end(b'Connection to studio closed by remote host.\r\r\nConnection to studio closed.\r\r\n')
+    pane._backend.end(b'Connection to studio closed by remote host.\r\r\nConnection to studio closed.\r\r\n' + reset)
     assert recovery.timer.isActive()

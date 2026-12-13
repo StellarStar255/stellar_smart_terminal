@@ -14,6 +14,7 @@ import app_config
 from i18n import t
 from ssh_session import ssh_terminal_args
 from terminal_backend import remote_env_export_prefix
+from utils import strip_ansi
 
 _KEY = "remote_terminal_recovery"
 _DELAYS = (2, 5, 10, 20, 30)
@@ -191,8 +192,10 @@ class SSHRecovery(QFrame):
         elif status == 255:
             # OpenSSH may append a neutral close notice after its diagnostic.
             # Ignore earlier remote program output, even when it mentions a network error.
-            # A PTY may translate OpenSSH CRLF to CR CR LF.
-            lines = [line.strip() for line in tail.splitlines() if line.strip()]
+            # ConPTY can append cursor/colour resets after the last message.
+            # Normalize CR CR LF and strip controls before picking the last line.
+            plain = strip_ansi(tail.decode('utf-8', 'replace').replace('\r', '\n')).encode()
+            lines = [line.strip() for line in plain.splitlines() if line.strip()]
             if lines and re.fullmatch(rb'(?:Shared )?[Cc]onnection to .+ closed\.', lines[-1]):
                 lines.pop()
             diagnostic = lines[-1] if lines else b''
