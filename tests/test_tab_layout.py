@@ -131,7 +131,7 @@ def test_layout_shortcuts_with_terminal_focus(window, activate_test_window):
     win.terminal.setFocus()
     modifiers = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
     QTest.keyClick(win.terminal, Qt.Key.Key_T, modifiers)
-    QTest.qWait(50)
+    wait_layout(win)
     assert win.tab_widget.count() == 2
     assert win.tab_widget.tabText(1) == 'Pine'
     assert len(starts) == 1
