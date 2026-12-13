@@ -185,14 +185,14 @@ def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_pat
     start_output_process(worker.terminal, program, cwd=str(tmp_path))
     wait_for(tab._pulse_timer.isActive)
 
-    def pixel(attention):
+    def pixel():
         image = tab.grab().toImage()
-        point = (tab._marker_center(attention) * image.devicePixelRatio()).toPoint()
+        point = (tab._marker_center() * image.devicePixelRatio()).toPoint()
         return image.pixelColor(point)
 
     samples = []
     for _ in range(12):
-        samples.append(pixel(False).blue())
+        samples.append(pixel().blue())
         QTest.qWait(100)
     assert max(samples) - min(samples) >= 12
     assert not nav.window_list._pulse_timer.isActive()
@@ -200,11 +200,11 @@ def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_pat
     with patch('main_window.play_notify_sound'):
         notifier._request_nav_attention(notifier.terminal)
     for edge in ('top', 'left', 'bottom', 'right') * 3:
-        assert pixel(True) == QColor('#2ecc71')
+        assert pixel() == QColor('#2ecc71')
         tab.reveal()
         assert nav.isVisible() and not tab._pulse_timer.isActive()
         tab.stow(nav.screen(), edge, nav.frameGeometry())
-        assert tab.isVisible() and tab._pulse_timer.isActive()
+        assert tab.isVisible() and not tab._pulse_timer.isActive()
 
     nav._sync_floating_visibility(Qt.ApplicationState.ApplicationInactive)
     assert not tab.isVisible() and not tab._pulse_timer.isActive()
@@ -212,7 +212,7 @@ def test_stowed_tab_tracks_live_output_across_visibility_changes(panels, tmp_pat
     worker.set_window_output_marker_enabled(False)
     nav._sync_floating_visibility(Qt.ApplicationState.ApplicationActive)
     assert tab.isVisible() and not tab._pulse_timer.isActive()
-    assert pixel(True) != QColor('#2ecc71')
+    assert pixel() != QColor('#2ecc71')
     worker.set_window_output_marker_enabled(True)
     assert tab._pulse_timer.isActive()
     nav.select_window(worker)
@@ -239,7 +239,7 @@ def test_stowed_tab_updates_when_reporting_window_closes(panels, activate_test_w
         extra.terminal._process_output_text('second worker')
         with patch('main_window.play_notify_sound'):
             extra._request_nav_attention(extra.terminal)
-        assert tab._has_attention and tab._pulse_timer.isActive()
+        assert tab._has_attention and not tab._pulse_timer.isActive()
         extra._force_closing = True
         extra.close()
         wait_for(lambda: extra not in nav._cached_windows and not tab._has_attention)
@@ -894,7 +894,7 @@ def test_waiting_marker_tracks_theme_across_views(panels):
         embedded.apply_theme(source.THEMES[theme])
         _APP.processEvents()
         assert source._tab_badge_color(0) == expected
-        assert pixel(tab, tab._marker_center(True)) == expected
+        assert pixel(tab, tab._marker_center()) == expected
         listing = nav.window_list
         rect = listing.visualItemRect(row(nav, source))
         x = min(rect.right(), listing.viewport().rect().right()) - 14
@@ -927,7 +927,7 @@ def test_marker_priority_and_color_fall_back_per_task(panels):
         for panel in (nav, embedded):
             assert row(panel, window).data(NAV_ATTENTION_ROLE) == level
         image = tab.grab().toImage()
-        assert image.pixelColor((tab._marker_center(True) * image.devicePixelRatio()).toPoint()) == QColor(color)
+        assert image.pixelColor((tab._marker_center() * image.devicePixelRatio()).toPoint()) == QColor(color)
 
     with patch('main_window.play_notify_sound') as sound:
         window._on_terminal_attention(done)
@@ -960,7 +960,7 @@ def test_edge_click_follows_priority_to_exact_pane(panels, activate_test_window,
         window._on_terminal_interaction(left)
         window._on_terminal_alert(right, 'example')
     for term, remaining in [(right, 2), (left, 1), (done, 0)]:
-        point = tab._marker_center(True).toPoint()
+        point = tab._marker_center().toPoint()
         tab._hover_reveal(tab.mapToGlobal(point))
         assert tab.isVisible()
         QTest.mouseClick(tab, Qt.MouseButton.LeftButton, pos=point)
@@ -1008,14 +1008,14 @@ def test_edge_overview_counts_panes_and_respects_output_settings(panels, activat
     first._process_output_text('iris')
     second._process_output_text('lily')
     assert tab.toolTip() == t('window.task_summary', output=2, done=0, alert=0, waiting=0)
-    tab._hover_reveal(tab.mapToGlobal(tab._marker_center(False).toPoint()))
+    tab._hover_reveal(tab.mapToGlobal(tab._marker_center().toPoint()))
     assert tab.isVisible()
     with patch('main_window.play_notify_sound'):
         window._on_terminal_interaction(first)
     assert tab.toolTip().startswith(t('window.task_summary', output=1, done=0, alert=0, waiting=1))
-    assert tab._pulse_timer.isActive()
+    assert not tab._pulse_timer.isActive()
     assert t('window.next_task') in tab.toolTip()
-    point = tab._marker_center(True).toPoint()
+    point = tab._marker_center().toPoint()
     try:
         QApplication.sendEvent(tab, QHelpEvent(QEvent.Type.ToolTip, point, tab.mapToGlobal(point)))
         wait_for(lambda: QToolTip.isVisible() and QToolTip.text() == tab.toolTip())
@@ -1026,6 +1026,27 @@ def test_edge_overview_counts_panes_and_respects_output_settings(panels, activat
     assert not tab._pulse_timer.isActive()
     assert tab.toolTip().startswith(t('window.task_summary', output=0, done=0, alert=0, waiting=1))
     assert tab.accessibleDescription() == tab.toolTip()
+
+
+def test_single_marker_does_not_restore_ended_output_or_keep_old_click_target(panels):
+    worker, host, panel, _ = panels
+    panel.select_window(host)
+    tab = panel._edge_tab
+    tab.stow(panel.screen(), 'right', panel.frameGeometry())
+    worker._set_nav_output(worker.terminal, True)
+    assert tab._pulse_timer.isActive()
+    with patch('main_window.play_notify_sound'):
+        host._request_nav_attention(host.terminal)
+        worker._set_nav_output(worker.terminal, False)
+        host._clear_nav_attention()
+        assert not tab._has_attention and not tab._pulse_timer.isActive()
+        host._request_nav_attention(host.terminal)
+    assert tab._has_attention
+    old_point = QPoint(tab.width() // 2, tab.height() // 2 - 20)
+    with patch.object(panel, '_jump_to_task') as jump:
+        QTest.mouseClick(tab, Qt.MouseButton.LeftButton, pos=old_point)
+        jump.assert_not_called()
+        assert panel.isVisible()
 
 
 def test_edge_click_follows_priority_across_windows(panels, activate_test_window):
@@ -1042,7 +1063,7 @@ def test_edge_click_follows_priority_across_windows(panels, activate_test_window
         second._on_terminal_alert(error, 'example')
     for term, priority in [(error, 3), (done, 1)]:
         assert tab._has_attention == priority
-        QTest.mouseClick(tab, Qt.MouseButton.LeftButton, pos=tab._marker_center(True).toPoint())
+        QTest.mouseClick(tab, Qt.MouseButton.LeftButton, pos=tab._marker_center().toPoint())
         wait_for(lambda: term.hasFocus())
         assert term._owner_window.terminal is term
     assert not tab._has_attention

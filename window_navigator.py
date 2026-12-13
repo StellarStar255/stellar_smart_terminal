@@ -1667,18 +1667,17 @@ class _NavigatorEdgeTab(QWidget):
                                      margin if edge == 'top' else 0)
         return target.contains(pos)
 
-    def _in_marker_slot(self, point, attention):
+    def _in_marker_slot(self, point):
         # Leave the central 20 px for opening the panel. Include the approach
         # margin so hover-to-open does not remove the button before a click.
-        delta = QPointF(point) - self._marker_center(attention)
+        delta = QPointF(point) - self._marker_center()
         if self.docked_edge in ('left', 'right'):
             return abs(delta.y()) <= 10 and abs(delta.x()) <= self.width() / 2 + self.HOVER_MARGIN
         return abs(delta.x()) <= 10 and abs(delta.y()) <= self.height() / 2 + self.HOVER_MARGIN
 
     def _hover_reveal(self, pos):
         point = self.mapFromGlobal(pos)
-        if ((self._has_attention and self._in_marker_slot(point, True))
-                or (self._output_seed is not None and self._in_marker_slot(point, False))):
+        if (self._has_attention or self._output_seed is not None) and self._in_marker_slot(point):
             return
         # Showing a handle under the stationary release point sends an enter event.
         if self._stow_pointer is not None and (pos - self._stow_pointer).manhattanLength() < 4:
@@ -2055,15 +2054,15 @@ class _NavigatorEdgeTab(QWidget):
                 self.revealed_anchor = anchor
                 self.arm()
 
-    def _marker_center(self, attention):
-        offset = 20 if attention else -20
+    def _marker_center(self):
+        # All states share the former output position. Avoid the central icon.
         center = QRectF(self.rect()).center()
         if self.docked_edge in ('top', 'bottom'):
-            return center + QPointF(offset, 0)
-        return center + QPointF(0, -offset)
+            return center + QPointF(-20, 0)
+        return center + QPointF(0, 20)
 
     def _update_output_dot(self):
-        center = self._marker_center(False)
+        center = self._marker_center()
         self.update(QRectF(center - QPointF(5, 5), center + QPointF(5, 5)).toAlignedRect())
 
     def sync_markers(self):
@@ -2080,7 +2079,7 @@ class _NavigatorEdgeTab(QWidget):
             if window._nav_nonterminal_attention:
                 counts["done"] += 1
             if window.has_nav_output:
-                # An alerted pane counts once. Other panes can still pulse.
+                # An alerted pane counts once. Keep counting other active panes for the tooltip.
                 running = sum(term not in window._nav_attention_terms for term in window._nav_output_terms)
                 counts["output"] += running
                 if running and seed is None and id(window) != listing.viewed_window_id:
@@ -2091,6 +2090,9 @@ class _NavigatorEdgeTab(QWidget):
         if self.toolTip() != hint:
             self.setToolTip(hint)
             self.setAccessibleDescription(hint)
+        # Recompute from live output when the last notification is acknowledged.
+        if attention:
+            seed = None
         if (attention, seed) != (self._has_attention, self._output_seed):
             self._has_attention, self._output_seed = attention, seed
             self.update()
@@ -2122,12 +2124,9 @@ class _NavigatorEdgeTab(QWidget):
         painter.setPen(QPen(QColor(theme['border']), 1))
         painter.drawRoundedRect(body, radius, radius)
 
-        if self._output_seed is not None:
-            _paint_status_dot(painter, self._marker_center(False), self.panel.window_list,
-                              False, self._output_seed)
-        if self._has_attention:
-            _paint_status_dot(painter, self._marker_center(True), self.panel.window_list,
-                              self._has_attention, None)
+        if self._has_attention or self._output_seed is not None:
+            _paint_status_dot(painter, self._marker_center(), self.panel.window_list,
+                              self._has_attention, self._output_seed)
 
         painter.translate(self.width() / 2, self.height() / 2)
         painter.save()
@@ -2213,7 +2212,7 @@ class _NavigatorEdgeTab(QWidget):
 
     def mousePressEvent(self, event):
         jump = (event.button() == Qt.MouseButton.LeftButton and self._has_attention
-                and self._in_marker_slot(event.position(), True))
+                and self._in_marker_slot(event.position()))
         if jump and not QApplication.activeModalWidget():
             if (QApplication.platformName() == 'cocoa'
                     and QApplication.applicationState() == Qt.ApplicationState.ApplicationInactive):

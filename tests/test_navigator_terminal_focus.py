@@ -505,30 +505,31 @@ def test_stowed_floating_navigator_shows_live_markers(windows, edge, activate_te
             assert not objc.objc_object(c_void_p=int(tab.winId())).window().isAccessibilityElement()
             assert objc.objc_object(c_void_p=int(panel.winId())).window().isAccessibilityElement()
 
+        marker = tab._marker_center()
+        center = QPointF(tab.width() / 2, tab.height() / 2)
+        offset = QPointF(0, 20) if edge in ('left', 'right') else QPointF(-20, 0)
+        assert marker == center + offset
+
         def dot_colors():
             image = tab.grab().toImage()
             scale = image.devicePixelRatio()
-            return tuple(image.pixelColor((tab._marker_center(attention) * scale).toPoint()).name()
-                         for attention in (False, True))
-
-        green = tab._marker_center(True)
-        pulse = tab._marker_center(False)
-        if edge in ('left', 'right'):
-            assert green.y() < tab.height() / 2 < pulse.y()
-        else:
-            assert pulse.x() < tab.width() / 2 < green.x()
+            return tuple(image.pixelColor((point * scale).toPoint()).name()
+                         for point in (marker, center - offset))
 
         idle = dot_colors()
         host._set_nav_output(host.terminal, True)
         assert dot_colors() == idle
         target._set_nav_output(target.terminal, True)
+        assert tab._pulse_timer.isActive()
+        assert dot_colors()[0] != idle[0]
         with patch('main_window.play_notify_sound'):
             host._request_nav_attention(host.terminal)
-        assert tab._pulse_timer.isActive()
-        output, attention = dot_colors()
-        assert output != idle[0] and attention == '#2ecc71'
+        assert not tab._pulse_timer.isActive()
+        assert dot_colors() == ('#2ecc71', idle[1])
         host._clear_nav_attention()
-        assert dot_colors()[1] == idle[1]
+        assert tab._pulse_timer.isActive()
+        output, unused = dot_colors()
+        assert output not in (idle[0], '#2ecc71') and unused == idle[1]
         target._set_nav_output(target.terminal, False)
         assert dot_colors() == idle
         assert not tab._pulse_timer.isActive()
