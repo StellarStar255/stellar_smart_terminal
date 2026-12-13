@@ -76,6 +76,16 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 
 Automatic recording is off. Start it manually from History or File to capture one selected terminal from that point onward. Export saves the current terminal’s retained screen and scrollback text. Use the tool’s own session history for complete Codex conversations; raw recordings may contain repeated or misplaced text.
 
+### 远程终端断线恢复
+
+在 **Remote 主机列表 → 右键主机 → 新终端连接设置** 中配置，设置从新开的 SSH 终端生效。
+
+- **网络中断后自动重连** 默认开启。识别到网络断开后，在原窗格依次等待 2、5、10、20、30 秒重试。可以立即重新连接或取消。自动重试期间暂停输入，不重发之前的命令。需要密码、验证码或确认主机密钥时，请检查提示后手动登录。
+- **用 tmux 保留远程会话** 默认关闭。普通 SSH 重连会打开新 Shell。要保留远程交互程序，请在开始工作前启用此选项。每个新标签页和分屏使用独立会话。服务器上需要有可用的 tmux，缺少时可以选择普通 SSH。
+- 断线后请保留原窗格。关闭窗格会停止本地重连，远程 tmux 会话可能继续运行，可在服务器上用 `tmux ls` 查看。主动退出不会触发自动重连。
+
+适用于从 Remote 面板打开的普通 SSH 终端。手动输入的 SSH 命令、堡垒机登录、文件传输和端口转发沿用各自原有的行为。
+
 ### SSH 端口转发组合 / SSH port-forwarding groups
 
 Windows 通过系统 OpenSSH 客户端（`ssh.exe`）启动隧道。每条规则有独立的连接，关闭终端标签后会继续运行。若出现专门输入密码或动态码的 SSH 窗口，隧道运行期间请保留该窗口。各个 Stellar 窗口共享规则的运行状态，退出应用会停止这些隧道。如果 SSH 配置里已给该主机设置了转发，请使用没有预设转发的别名。macOS 和 Linux 使用已有的 ControlMaster 主连接。

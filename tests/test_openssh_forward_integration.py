@@ -1538,3 +1538,95 @@ def test_read_only_directory_keeps_original_entry(file_sessions, tmp_path, backe
         assert existing.read_bytes() == b'keep'
     finally:
         tmp_path.chmod(0o755)
+
+
+@pytest.mark.parametrize('persistent', [False, True], ids=['shell', 'tmux'])
+def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch, persistent):
+    """Sever a loopback relay. Only tmux should retain the original shell."""
+    import select
+    from dataclasses import replace
+    from PyQt6.QtTest import QTest
+    import ssh_recovery
+    from terminal_widget import TerminalWidget
+
+    tmux = shutil.which('tmux')
+    if persistent and not tmux:
+        pytest.skip('Requires tmux')
+    h = local_ssh
+    sockets = []
+
+    class Relay(socketserver.BaseRequestHandler):
+        def handle(self):
+            sockets.append(self.request)
+            if len(sockets) == 2:
+                # The network has not recovered yet on the first retry.
+                self.request.recv(512)
+                return
+            with socket.create_connection(('127.0.0.1', h.cfg.port)) as dest:
+                try:
+                    while True:
+                        incoming, _, _ = select.select([self.request, dest], [], [], 10)
+                        if not incoming:
+                            return
+                        for src in incoming:
+                            chunk = src.recv(65536)
+                            if not chunk:
+                                return
+                            (dest if src is self.request else self.request).sendall(chunk)
+                except OSError:
+                    return
+
+    def wait(predicate):
+        until = time.monotonic() + 14
+        while not predicate() and time.monotonic() < until:
+            QTest.qWait(25)
+        assert predicate(), (len(sockets), recovery.message, recovery.connected, recovery.block_input)
+
+    def probe(filename):
+        path = h.directory / filename
+        term.send_text(f'echo $$ > {shlex.quote(str(path))}\r')
+        wait(lambda: path.exists() and path.stat().st_size > 0)
+        return path.read_text().strip()
+
+    # Isolate both SSH and tmux from the user's configuration and active sessions.
+    original = ssh_recovery.command
+    sock = str(h.directory / 'tmux.sock')
+    def isolated(*args):
+        cmd = original(*args)
+        cmd[1:1] = ['-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=accept-new',
+                    '-o', f'UserKnownHostsFile={h.directory / "relay_hosts"}']
+        if persistent:
+            binary = shlex.quote(tmux)
+            cmd[-1] = cmd[-1].replace('command -v tmux', f'test -x {binary}').replace(
+                'exec tmux ', f'exec {binary} -S {shlex.quote(sock)} -f /dev/null ')
+        return cmd
+
+    monkeypatch.setattr(ssh_recovery, 'command', isolated)
+    term = TerminalWidget()
+    term.show()
+    with EchoServer(('127.0.0.1', 0), Relay) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        host = replace(h.cfg, alias='studio@localhost', port=server.server_address[1],
+                       identity_file=str(h.directory / 'client_key'))
+        recovery = ssh_recovery.SSHRecovery(term, host, str(h.directory), True, persistent)
+        try:
+            recovery.launch()
+            wait(lambda: recovery.connected and term.is_running())
+            pid = probe(f'before-{persistent}')
+            sockets[0].shutdown(socket.SHUT_RDWR)
+            wait(recovery.timer.isActive)
+            term.send_text('echo unexpected > bad-replay\r')
+            wait(lambda: len(sockets) == 3 and recovery.connected and not recovery.block_input)
+            assert (probe(f'after-{persistent}') == pid) == persistent
+            assert not (h.directory / 'bad-replay').exists()
+            term.send_text('exit\r')
+            wait(lambda: term._ssh_recovery is None)
+            assert not term.is_running()
+        finally:
+            term.cleanup()
+            term.deleteLater()
+            server.shutdown()
+            thread.join(timeout=2)
+            if persistent and os.path.exists(sock):
+                subprocess.run([tmux, '-S', sock, 'kill-server'], timeout=3)

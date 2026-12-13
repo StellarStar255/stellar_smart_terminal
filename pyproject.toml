@@ -112,6 +112,7 @@ py-modules = [
     "ssh_control",
     "ssh_process_io",
     "ssh_session",
+    "ssh_recovery",
     "ssh_keychain",
     "terminal_backend",
     "terminal_graphics",

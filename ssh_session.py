@@ -648,7 +648,12 @@ def update_ssh_config_host(alias: str, hostname: str, user: str = "",
 def build_ssh_terminal_command(host_config: "HostConfig",
                                remote_cd_path: Optional[str] = None,
                                bastion: bool = False) -> str:
-    """构造在本地终端里运行的交互式 ssh 命令串（Remote 面板「打开终端」用）。
+    return shlex.join(ssh_terminal_args(host_config, remote_cd_path, bastion))
+
+
+def ssh_terminal_args(host_config: HostConfig, remote_cd_path: Optional[str] = None,
+                      bastion: bool = False) -> list[str]:
+    """构造在本地终端里运行的交互式 ssh 参数列表（Remote 面板「打开终端」用）。
 
     bastion=True（MFA 堡垒机）：**不带远程命令**，只 `ssh -tt <目标>`。
     JumpServer/koko 这类网关不接受"远程命令"——把 `exec $SHELL -l` 递过去，
@@ -669,7 +674,6 @@ def build_ssh_terminal_command(host_config: "HostConfig",
     客户端察觉不到，表现为标签页永久卡死、敲什么都没反应且无法退出。
     有了保活，链路真死会在约 90 秒内以「Connection closed」正常收场。
     """
-    import shlex
     from terminal_backend import remote_env_export_prefix
 
     alias = host_config.alias
@@ -707,7 +711,7 @@ def build_ssh_terminal_command(host_config: "HostConfig",
     if bastion:
         # 堡垒机：一个远程命令都不能带，-tt 强制要 tty，剩下交给网关
         ssh_args.append("-tt")
-        return " ".join(shlex.quote(a) for a in ssh_args)
+        return ssh_args
 
     remote_cmd = remote_env_export_prefix()
     if remote_cd_path:
@@ -715,7 +719,7 @@ def build_ssh_terminal_command(host_config: "HostConfig",
     remote_cmd += "exec ${SHELL:-/bin/bash} -l"
     # -t 强制分配 tty（带远程命令时 ssh 默认不分配）
     ssh_args.extend(["-t", remote_cmd])
-    return " ".join(shlex.quote(a) for a in ssh_args)
+    return ssh_args
 
 
 def bastion_boot_line(remote_cd_path: Optional[str] = None) -> str:
@@ -724,7 +728,6 @@ def bastion_boot_line(remote_cd_path: Optional[str] = None) -> str:
     远程命令递不进去，所以环境注入和 cd 只能等 shell 出来后自己敲进去。
     没有任何东西要补时返回空串（调用方就别发了，免得在网关菜单里乱敲）。
     """
-    import shlex
     from terminal_backend import remote_env_export_prefix
 
     parts = []

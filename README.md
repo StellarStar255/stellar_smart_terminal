@@ -70,6 +70,16 @@ Automatic recording is off. To capture output from now on, use **History → Sta
 
 **Export** saves the current terminal’s retained screen and scrollback text, without starting a recording. It does not recover cleared or discarded text. For Codex and other dynamic interfaces, use the tool’s own session history for complete conversations; raw terminal recordings can contain repeated or misplaced text.
 
+### SSH terminal recovery
+
+In the **Remote** host list, right-click a host and choose **New terminal connections**. Changes apply to newly opened SSH terminals.
+
+- **Reconnect after network loss** is on by default. After a recognized network failure, the pane retries after successive delays of 2, 5, 10, 20 and 30 seconds. Choose **Reconnect** to try immediately or **Cancel** to stop. Automatic retries pause input and never replay commands. If SSH requires a password, code or host key confirmation, check the message and sign in manually.
+- **Keep remote session with tmux** is off by default. Plain SSH opens a fresh shell after reconnecting. Enable tmux before starting interactive work to return to the same remote session. Each new tab or split gets its own session. If the server lacks tmux, you can choose plain SSH.
+- Keep the original pane open during recovery. Closing it stops local retries. Remote tmux sessions can remain active and appear in `tmux ls` on the server. A normal exit does not trigger automatic reconnection.
+
+Recovery applies to ordinary SSH terminals opened from Remote. Manually entered SSH commands, bastion logins, file transfers and port forwards keep their existing behavior.
+
 ### SSH port-forwarding groups
 
 On Windows, forwarding uses the OpenSSH client (`ssh.exe`). Each rule has its own connection and stays up when you close its terminal tab. If an SSH window opens for a password or one-time code, keep that window open while the tunnel runs. Running rules are shared across Stellar windows and stop when you quit the app. If SSH config already contains forwards for that host, use an alias without those forwards to keep independent rules isolated. On macOS and Linux, rules use the existing ControlMaster connection.

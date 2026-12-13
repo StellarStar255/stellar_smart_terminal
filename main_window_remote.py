@@ -351,7 +351,7 @@ class RemotePanelMixin:
                 return False  # The process exited after the snapshot.
 
         for pid, ppid, args in rows:
-            if foreground_group is not None and pid == shell_pid and is_ssh(pid, args):
+            if pid == shell_pid and is_ssh(pid, args):
                 return args if processes is not None else _ssh_process_args(pid)
             children.setdefault(ppid, []).append((pid, args))
         if foreground_group == shell_pid:
@@ -807,13 +807,15 @@ class RemotePanelMixin:
         # 只会一片黑。这类主机只发 `ssh -tt <目标>`，让网关自己出 shell/菜单，
         # 环境注入与 cd 等 shell 出来后当用户输入补发。
         bastion = False
+        auto = tmux = False
         try:
             bastion = bool(self._ensure_remote_panel()._is_mfa_host(alias))
+            if not bastion:
+                from ssh_recovery import preferences
+                auto, tmux = preferences(host_config)
         except Exception:
             logger.debug("_open_ssh_terminal_tab: mfa host probe failed",
                          exc_info=True)
-        cmd_string = build_ssh_terminal_command(host_config, remote_cd_path,
-                                                bastion=bastion)
 
         # 标签名标记 SSH host
         tab_name = t("remote.terminal_tab_name", host=alias)
@@ -859,9 +861,13 @@ class RemotePanelMixin:
                 term.arm_password_autofill(cached_pw)
         except Exception:
             logger.debug("_open_ssh_terminal_tab: suppressed exception", exc_info=True)
-        # 用 _start_and_execute：先起 shell，再回车跑 ssh；ssh 退出后用户回到本地 shell
         try:
-            term._start_and_execute([cmd_string])
+            if auto or tmux:
+                from ssh_recovery import SSHRecovery
+                SSHRecovery(term, host_config, remote_cd_path, auto, tmux).launch()
+            else:
+                cmd_string = build_ssh_terminal_command(host_config, remote_cd_path, bastion=bastion)
+                term._start_and_execute([cmd_string])
             # 标签页徽章：SSH 会话已启动 → 运行状态点
             self._refresh_tab_badge(idx)
             if bastion:

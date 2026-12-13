@@ -677,8 +677,9 @@ class TestBastionTerminalWiring(unittest.TestCase):
         self.assertTrue(term.executed[0].endswith('-tt'), term.executed[0])
         self.assertNotIn('exec ${SHELL', term.executed[0])
 
-    def test_plain_host_keeps_the_remote_command(self):
-        with mock.patch('ssh_control.master_socket_exists', lambda c: False):
+    def test_plain_host_keeps_the_remote_command_when_recovery_disabled(self):
+        with mock.patch('ssh_recovery.preferences', return_value=(False, False)), mock.patch(
+                'ssh_control.master_socket_exists', lambda c: False):
             term = self._open(False, '/root/work')
         self.assertIn('exec ${SHELL:-/bin/bash} -l', term.executed[0])
 

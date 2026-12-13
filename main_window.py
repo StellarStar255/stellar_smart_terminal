@@ -3485,7 +3485,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self.start_btn.setEnabled(True)
             return
 
-        if self.terminal is None or self.terminal.is_running() or self.terminal.is_starting():
+        if (self.terminal is None or self.terminal.is_running() or self.terminal.is_starting()
+                or getattr(self.terminal, "_ssh_recovery", None) is not None):
             self._add_new_tab()
 
         # 第一条命令作为 shell（如 zsh, bash）
@@ -3643,7 +3644,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _stoppable_terminal(self):
         terminal = self.terminal
-        if terminal is not None and (terminal.is_running() or terminal.is_starting()):
+        if terminal is not None and (terminal.is_running() or terminal.is_starting()
+                                     or getattr(terminal, "_ssh_recovery", None) is not None):
             return terminal
         return None
 
@@ -3657,7 +3659,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _sync_terminal_status(self, terminal):
         if terminal is not self.terminal or not hasattr(self, "stop_btn"):
             return
-        if terminal.is_starting():
+        recovery = getattr(terminal, '_ssh_recovery', None)
+        if terminal.is_starting() or (recovery is not None and recovery.message in ('retry', 'connecting')):
             key, color = "status.starting", "#aa8833"
         elif terminal._failed_process_start:
             key, color = "status.start_failed", "#ef4444"

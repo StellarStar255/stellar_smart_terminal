@@ -1,0 +1,247 @@
+"""Managed Remote terminal sessions, independent of the local SSH installation."""
+import os
+import time
+from dataclasses import replace
+from unittest.mock import Mock
+
+import pytest
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QMenu
+
+import app_config
+import ssh_recovery as sr
+from ssh_session import HostConfig
+from terminal_widget import TerminalWidget
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+_APP = None
+
+
+class Backend:
+    is_running = False
+
+    def start(self, args, *_):
+        self.args = args
+        self.inputs = []
+        self.is_running = True
+        return True
+
+    def write(self, data):
+        self.inputs.append(data)
+        return True
+
+    def resize(self, *_):
+        pass
+
+    def stop(self):
+        self.is_running = False
+
+    def end(self, text=b'Connection to studio closed by remote host.\r\n', status=255):
+        if text:
+            self.on_output(text)
+        self.is_running = False
+        self.on_exit(status)
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    global _APP
+    _APP = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(app_config, 'get_config_path', lambda: tmp_path / 'settings.json')
+    monkeypatch.setattr('terminal_widget.create_backend', Backend)
+    monkeypatch.setattr('ssh_control.master_socket_exists', lambda h: False)
+    return HostConfig('studio', 'studio.example.invalid', user='artist')
+
+
+@pytest.fixture
+def pane(host):
+    term = TerminalWidget()
+    term.resize(480, 260)
+    term.show()
+    sr.SSHRecovery(term, host, '/sample library', True, True).launch()
+    try:
+        yield term
+    finally:
+        term.cleanup()
+        term.deleteLater()
+        _APP.processEvents()
+
+
+def test_host_options_and_rename(host, monkeypatch):
+    from remote_explorer_widget import RemoteExplorerPanel
+    panel = RemoteExplorerPanel(theme={})
+    try:
+        menu = QMenu(panel)
+        panel._add_recovery_menu(menu, host)
+        auto, tmux = menu.actions()[0].menu().actions()
+        assert auto.isChecked() and not tmux.isChecked()
+        tmux.trigger()
+        auto.trigger()
+        assert sr.preferences(host) == (False, True)
+        assert sr.preferences(replace(host, port=2222)) == (True, False)
+        renamed = replace(host, alias='project')
+        assert sr.move_preferences(host, renamed)
+        assert sr.preferences(renamed) == (False, True)
+        assert sr.preferences(host) == (True, False)
+        assert sr.move_preferences(renamed)
+        assert sr.preferences(renamed) == (True, False)
+        monkeypatch.setattr(panel, '_is_mfa_host', lambda alias: True)
+        panel._add_recovery_menu(menu, host)
+        assert not menu.actions()[-1].menu().actions()[0].isEnabled()
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+
+def test_reconnect_uses_same_tmux_and_never_queues_input(pane):
+    recovery = pane._ssh_recovery
+    old = pane._backend
+    assert 'new-session' in old.args[-1] and recovery.session in old.args[-1]
+    old.on_output(b'earlier work\r\n' + sr._READY[:4])
+    old.on_output(sr._READY[4:])
+    assert recovery.attach
+    old.end()
+    assert recovery.timer.isActive() and recovery.retry.isVisible()
+    pane.send_text('ignored\r')
+    pane._start_and_execute(['ignored'])
+    assert pane._backend is old and not old.inputs
+    recovery.deadline = 0
+    recovery._tick()
+    new = pane._backend
+    assert new is not old and 'BatchMode=yes' in new.args
+    assert 'attach-session' in new.args[-1] and recovery.session in new.args[-1]
+    assert '/sample library' not in new.args[-1]
+    assert not pane._accepts_process_input()
+    pane.send_text('ignored\r')
+    QTest.keyClick(pane, Qt.Key.Key_Return)
+    new.on_output(sr._READY)
+    assert pane._accepts_process_input() and not new.inputs and recovery.isHidden()
+    assert 'earlier work' in '\n'.join(pane.screen.display)
+    pane.send_text('pwd\r')
+    assert new.inputs == [b'pwd\r']
+    new.end(b'', 0)
+    assert pane._ssh_recovery is None
+
+
+def test_retry_budget_and_cancellation(pane):
+    recovery = pane._ssh_recovery
+    for delay in (2, 5, 10, 20, 30):
+        pane._backend.end(b'ssh: connect to host studio port 22: Connection refused')
+        assert recovery.timer.isActive()
+        assert 0 < recovery.deadline - time.monotonic() <= delay
+        recovery.deadline = 0
+        recovery._tick()
+    pane._backend.end()
+    assert not recovery.timer.isActive() and recovery.message == 'offline'
+    recovery.retry.click()
+    assert 'BatchMode=yes' not in pane._backend.args
+    pane._backend.end()
+    assert recovery.timer.isActive()
+    recovery.cancel.click()
+    assert pane._ssh_recovery is None and not recovery.timer.isActive()
+    recovery._tick()
+    assert not pane.is_running()
+
+
+@pytest.mark.parametrize('message', [
+    b'Permission denied (publickey).', b'Host key verification failed.\nConnection reset',
+    b'Bad configuration option', b'unknown failure'])
+def test_no_automatic_login_on_auth_or_unknown_errors(pane, message):
+    recovery = pane._ssh_recovery
+    pane._backend.end(message)
+    assert recovery.message == 'review' and not recovery.timer.isActive()
+    assert not pane.is_running()
+
+
+def test_missing_tmux_requires_explicit_fallback(pane):
+    recovery = pane._ssh_recovery
+    pane._backend.end(sr._MISSING, 127)
+    assert recovery.message == 'missing' and not recovery.timer.isActive()
+    recovery.retry.click()
+    assert 'tmux' not in pane._backend.args[-1]
+    assert 'cd ' in pane._backend.args[-1]
+
+
+def test_manual_only_and_close_during_retry(pane):
+    recovery = pane._ssh_recovery
+    recovery.auto = False
+    pane._backend.end()
+    assert not recovery.timer.isActive()
+    recovery.retry.click()
+    recovery.auto = True
+    pane._backend.end(b'client_loop: send disconnect: Broken pipe')
+    assert recovery.timer.isActive()
+    pane.cleanup()
+    assert not recovery.timer.isActive() and pane._ssh_recovery is None
+
+
+def test_new_remote_tab_and_both_splits_own_distinct_sessions(host, monkeypatch):
+    from main_window import MainWindow
+    window = MainWindow()
+    panel = Mock()
+    panel._is_mfa_host.return_value = False
+    panel.get_cached_password.return_value = None
+    monkeypatch.setattr(window, '_ensure_remote_panel', lambda: panel)
+    assert sr.save_preferences(host, True, True)
+    try:
+        window.show()
+        window._open_ssh_terminal_tab(host, '/garden')
+        index = window.tab_widget.currentIndex()
+        first = window.terminal
+        assert first._ssh_recovery is not None
+        window._split_current_tab()
+        window._split_vertical_current_terminal()
+        terminals = window.tab_terminals[index]
+        assert len(terminals) == 3
+        assert len({term._ssh_recovery.session for term in terminals}) == 3
+        assert all('studio' in term._backend.args for term in terminals)
+        first._backend.end()
+        assert all(term.is_running() for term in terminals if term is not first)
+        first._ssh_recovery.retry.click()
+        assert window.tab_widget.currentIndex() == index and first.is_running()
+    finally:
+        window._force_closing = True
+        window.close()
+        window.deleteLater()
+
+
+def test_inflight_cancel_and_stale_login_marker(pane):
+    recovery = pane._ssh_recovery
+    token = pane._process_start_token
+    pane._backend.end()
+    recovery.deadline = 0
+    recovery._tick()
+    assert recovery.watchdog.isActive()
+    recovery._connected(token)
+    assert recovery.block_input and recovery.isVisible()
+    recovery.cancel.click()
+    assert not pane.is_running() and not recovery.watchdog.isActive()
+    assert pane._ssh_recovery is None
+
+
+def test_unconfirmed_login_times_out_and_allows_manual_login(pane):
+    recovery = pane._ssh_recovery
+    pane._backend.end()
+    recovery.deadline = 0
+    recovery._tick()
+    recovery.watchdog.stop()
+    recovery._timed_out()
+    assert recovery.message == 'review' and not pane.is_running()
+    assert not pane._accepts_process_input()
+    recovery.retry.click()
+    assert pane.is_running() and pane._accepts_process_input()
+    assert 'BatchMode=yes' not in pane._backend.args
+
+
+def test_lost_tmux_session_does_not_silently_start_new_shell(pane):
+    recovery = pane._ssh_recovery
+    pane._backend.on_output(sr._READY)
+    pane._backend.end()
+    recovery.retry.click()
+    pane._backend.on_output(sr._READY)
+    pane._backend.end(b'no sessions', 1)
+    assert recovery.message == 'review' and not recovery.timer.isActive()
+    recovery.retry.click()
+    assert 'attach-session' in pane._backend.args[-1]
+    assert 'new-session' not in pane._backend.args[-1]

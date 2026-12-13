@@ -55,6 +55,17 @@ class TabSplitMixin:
         self._start_empty_terminal_shell()
         return idx
 
+    @staticmethod
+    def _start_split_process(target, new_terminal, current_cwd):
+        recovery = getattr(target, '_ssh_recovery', None)
+        if recovery is not None:
+            from ssh_recovery import SSHRecovery
+            new_terminal._ssh_host_config = recovery.host
+            SSHRecovery(new_terminal, recovery.host, recovery.directory,
+                        recovery.auto, bool(recovery.session)).launch()
+        else:
+            new_terminal.start_process([get_terminal_shell()], cwd=current_cwd)
+
     def _start_empty_terminal_shell(self):
         """让当前新建的空终端直接可用，不重启已运行或待启动的会话。"""
         terminal = self.terminal
@@ -377,7 +388,7 @@ class TabSplitMixin:
         self._refresh_pane_handles(idx)
 
         # 启动 shell 在当前终端的工作目录
-        new_terminal.start_process([get_terminal_shell()], cwd=current_cwd)
+        self._start_split_process(target, new_terminal, current_cwd)
 
         # 设置新终端为活动终端
         self.active_terminal = new_terminal
@@ -471,7 +482,7 @@ class TabSplitMixin:
         self._refresh_pane_handles(idx)
 
         # 启动新终端
-        new_terminal.start_process([get_terminal_shell()], cwd=current_cwd)
+        self._start_split_process(target, new_terminal, current_cwd)
 
         # 设置新终端为活动终端
         self.active_terminal = new_terminal

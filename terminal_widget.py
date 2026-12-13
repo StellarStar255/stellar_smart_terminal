@@ -606,6 +606,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._exec_notifier = None
         self._failed_process_start = None
         self._pending_process_start = None
+        self._ssh_recovery = None
         self._process_start_token = None
         self._has_started_process = False
         # 显示路径用的历史行数缓存：异步 reflow worker 持锁期间滚动条/滚轮
@@ -1296,6 +1297,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
     def _write_to_backend(self, data: bytes) -> bool:
         """写入数据到终端后端"""
+        recovery = getattr(self, "_ssh_recovery", None)
+        if recovery is not None and recovery.block_input:
+            return False
         if self._backend is None or not getattr(self._backend, 'is_running', True):
             return False
         try:
@@ -1322,6 +1326,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     def resizeEvent(self, event: QResizeEvent):
         """窗口大小变化 - 使用防抖机制避免频繁重绘导致闪烁"""
         super().resizeEvent(event)
+        if self._ssh_recovery is not None:
+            self._ssh_recovery.reposition()
 
         # 重新定位搜索栏（这个可以立即执行，很轻量）
         if hasattr(self, '_search_bar') and self._search_bar:
@@ -1389,7 +1395,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         """设置工作目录（用于自动启动终端时）"""
         self._working_dir = path
 
-    def start_process(self, command: List[str], cwd: Optional[str] = None, preset_commands=(), quick_commands=(), quick_batches=()):
+    def start_process(self, command: List[str], cwd: Optional[str] = None, preset_commands=(),
+                      quick_commands=(), quick_batches=(), *, ssh_recovery=None):
         """启动子进程
 
         Args:
@@ -1398,13 +1405,16 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         """
         if self._cleaned_up:
             return
+        if self._ssh_recovery is not None and self._ssh_recovery is not ssh_recovery:
+            return
         if self._backend is not None:
             if self._backend.is_running:
                 return
             # 已退出的旧后端：先 stop() 释放 master fd 与信号桥，否则每次
             # "退出 → 再启动"都泄漏一个 fd（旧实例从未被清理）
-            self.stop_process()
+            self.stop_process(keep_recovery=ssh_recovery is not None)
 
+        self._ssh_recovery = ssh_recovery
         self.attention_reset.emit()
         self._startup_input.clear()
         self._retryable_quick_commands.clear()
@@ -1459,11 +1469,14 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._signal_bridge.process_finished.connect(self._on_process_finished)
         backend = self._backend
         bridge = self._signal_bridge
+        ssh_recovery = self._ssh_recovery
 
         # 设置后端回调（在后端读取线程上调用）
         def on_output(data: bytes):
             if self._backend is not backend or self._cleaned_up:
                 return
+            if ssh_recovery is not None:
+                ssh_recovery.observe(data, request)
             if TerminalWidget.PARSE_ON_READER_THREAD:
                 # 直接在读取线程解析：pyte feed 不再占用 GUI 线程。screen 读写由
                 # _screen_lock 互斥，QTimer 类操作经 _output_activity 信号回 GUI。
@@ -1552,10 +1565,15 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
     def _report_start_failure(self, request, reason):
         retry_commands = tuple(self._retryable_quick_commands)
-        self.stop_process()
-        self._failed_process_start = (*request, (), retry_commands)
+        recovery = self._ssh_recovery
+        self.stop_process(keep_recovery=recovery is not None)
+        if recovery is not None:
+            recovery.finished(255)
+        else:
+            self._failed_process_start = (*request, (), retry_commands)
         detail = "".join(ch if ch.isprintable() else " " for ch in reason)
-        message = t("terminal.start_failure_retry", reason=detail)
+        message = (f"{t('status.start_failed')}: {detail}" if recovery is not None
+                   else t("terminal.start_failure_retry", reason=detail))
         with self._screen_lock:
             self.stream.feed("\r\n" + message + "\r\n")
         self._invalidate_render_cache()
@@ -1622,7 +1640,10 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             return
         # ssh 密码提示一次性自动回填（Remote 面板里已输入过该主机密码）
         if getattr(self, '_pending_ssh_password', None):
-            self._maybe_autofill_password(text)
+            if self._ssh_recovery is not None and self._ssh_recovery.connected:
+                self._pending_ssh_password = None
+            else:
+                self._maybe_autofill_password(text)
 
         # 发送原始输出信号（只有启用 API 服务器时才发射）
         if self._api_output_enabled:
@@ -1973,6 +1994,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         """进程结束"""
         if self._cleaned_up:
             return
+        sender = self.sender()
+        if isinstance(sender, TerminalSignalBridge) and sender is not self._signal_bridge:
+            return
         self._cancel_clipboard_probes()
         self._paste_thumbnails.clear()
         self._activity_idle_timer.stop()
@@ -1989,7 +2013,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._focus_report_mode = False
         self.screen._focus_report = False
         self._sync_process_input()
-        self.session_ended.emit()
+        if self._ssh_recovery is None or not self._ssh_recovery.finished(status):
+            self.session_ended.emit()
         # 关闭诊断捕获文件
         if self._debug_capture_file:
             self._debug_capture_file.close()
@@ -2362,8 +2387,11 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
                 return
         self._alert_tail = buf[-256:]
 
-    def stop_process(self):
+    def stop_process(self, *, keep_recovery=False):
         """停止进程并清理资源"""
+        if self._ssh_recovery is not None and not keep_recovery:
+            self._ssh_recovery.dispose()
+            self._pending_ssh_password = None
         self._clear_exec_notifier()
         self._failed_process_start = None
         self._startup_input.clear()
@@ -2546,6 +2574,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         return self._pending_process_start is not None
 
     def _accepts_process_input(self) -> bool:
+        recovery = getattr(self, "_ssh_recovery", None)
+        if recovery is not None and recovery.block_input:
+            return False
         return not self._cleaned_up and (self.is_starting() or self.is_running())
 
     def _sync_process_input(self):
@@ -2841,6 +2872,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self.apply_language()
 
     def apply_language(self):
+        if self._ssh_recovery is not None:
+            self._ssh_recovery.apply_language()
         if self._scrollback_dot_btn is not None:
             self._scrollback_dot_btn.setToolTip(self.scrollback_tooltip())
         if self._header_bar is not None:
@@ -3079,6 +3112,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     def _start_and_execute(self, commands: list, on_delivered=None):
         """启动终端并执行命令"""
         if self._cleaned_up or not commands:
+            return
+        if self._ssh_recovery is not None and (self._ssh_recovery.block_input or not self.is_running()):
             return
         if self.is_starting():
             self._queue_startup_commands(commands, on_delivered)

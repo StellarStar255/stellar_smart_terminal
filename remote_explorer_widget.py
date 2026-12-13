@@ -3179,6 +3179,25 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._reload_btn.hide()
         self._add_btn.hide()
 
+    def _add_recovery_menu(self, menu, host):
+        from ssh_recovery import preferences, save_preferences
+        options = menu.addMenu(t('recovery.menu'))
+        if self._is_mfa_host(host.alias):
+            options.addAction(t('recovery.mfa')).setEnabled(False)
+            return
+        auto, tmux = preferences(host)
+        reconnect = options.addAction(t('recovery.auto'))
+        persist = options.addAction(t('recovery.tmux'))
+
+        def save():
+            if not save_preferences(host, reconnect.isChecked(), persist.isChecked()):
+                QMessageBox.warning(self, t('recovery.menu'), t('status.config_save_failed'))
+
+        for action, checked in ((reconnect, auto), (persist, tmux)):
+            action.setCheckable(True)
+            action.setChecked(checked)
+            action.triggered.connect(save)
+
     def _on_hosts_context_menu(self, pos):
         """主机列表右键菜单：连接 / 重命名 / 排序方式。
 
@@ -3209,6 +3228,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if host is not None:
             connect_act = menu.addAction(t("remote.connect"))
             connect_act.triggered.connect(lambda checked=False, h=host: self._connect_to(h))
+            self._add_recovery_menu(menu, host)
             # MFA 登录：先收动态码再连，之后所有文件操作复用这条主连接
             mfa_act = menu.addAction(t("remote.mfa_login_menu"))
             mfa_act.triggered.connect(lambda checked=False, h=host: self._mfa_login(h))
@@ -3302,6 +3322,9 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             self._rename_keychain_item(before, host)
 
     def _rename_keychain_item(self, before, after):
+        if after is not None:
+            from ssh_recovery import move_preferences
+            move_preferences(before, after)
         if ssh_keychain.available and after is not None:
             try:
                 ssh_keychain.rename(before, after)
@@ -3402,7 +3425,9 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if not self._can_change_forward_host(host):
             return
 
+        from ssh_recovery import move_preferences
         if self._is_memory_host(host):
+            move_preferences(host)
             self._extra_hosts = [h for h in self._extra_hosts if h is not host]
             self._populate_hosts_list()
             return
@@ -3414,6 +3439,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 self, t("remote.delete_host_title"),
                 t("remote.delete_host_failed").format(error=e))
             return
+        move_preferences(host)
         if removed:
             self._reload_hosts()
         else:

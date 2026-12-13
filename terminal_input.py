@@ -705,6 +705,9 @@ class TerminalInputMixin:
 
     def send_text(self, text: str):
         """发送文本到终端"""
+        recovery = getattr(self, '_ssh_recovery', None)
+        if recovery is not None and recovery.block_input:
+            return
         if self.is_starting():
             if text == '\x03':
                 self._startup_input.clear()
@@ -757,6 +760,9 @@ class TerminalInputMixin:
         因此在 macOS 上完全避免调用 mimeData()，
         文本和图片/文件均通过后台原生读取。
         """
+        recovery = getattr(self, "_ssh_recovery", None)
+        if recovery is not None and recovery.block_input:
+            return
         if self.is_starting():
             self._ensure_clipboard_watch()
             token = self._clipboard_change_token() if sys.platform == "darwin" else None
@@ -1358,6 +1364,10 @@ if (paths.length > 0) {{
         return current is None or token == current
 
     def _defer_terminal_key(self, event):
+        recovery = getattr(self, '_ssh_recovery', None)
+        if recovery is not None and recovery.block_input:
+            event.accept()
+            return True
         if self.is_starting():
             copied = event.clone()
             self._startup_input.append(lambda: self.keyPressEvent(copied))
