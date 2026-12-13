@@ -1596,9 +1596,10 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
         cmd[1:1] = ['-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=accept-new',
                     '-o', f'UserKnownHostsFile={h.directory / "relay_hosts"}']
         if persistent:
+            # A slow launch must not acknowledge input before tmux takes the tty.
             binary = shlex.quote(tmux)
             cmd[-1] = cmd[-1].replace('command -v tmux', f'test -x {binary}').replace(
-                'exec tmux ', f'exec {binary} -S {shlex.quote(sock)} -f /dev/null ')
+                'exec tmux ', f'sleep 0.3; exec {binary} -S {shlex.quote(sock)} -f /dev/null ')
         return cmd
 
     monkeypatch.setattr(ssh_recovery, 'command', isolated)
@@ -1613,6 +1614,8 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
         try:
             recovery.launch()
             wait(lambda: recovery.connected and term.is_running())
+            if persistent:
+                assert os.path.exists(sock), 'SSH readiness preceded tmux startup'
             pid = probe(f'before-{persistent}')
             sockets[0].shutdown(socket.SHUT_RDWR)
             wait(recovery.timer.isActive)

@@ -159,8 +159,10 @@ jobs:
             tests/test_navigator_terminal_focus.py \
             -k 'cmd_shift or startup_shows_restored_edge or arrow_shortcut or cycle_shortcuts_from_floating_search or minimized_window_is_restored or maximize_all_restores'
           .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py
+          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "restart_preserves_dropped or height_survives_restart or corner_drop_centers"
+          STELLAR_SSH_INTEGRATION=1 .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py
           .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py
-          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does"
+          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does or marker_fades or waiting_marker or single_marker or same_color"
           .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
             tests/test_workspace_preferences.py -k maximize_button
           for round in 1 2 3; do
@@ -246,8 +248,12 @@ jobs:
             tests/test_navigator_terminal_focus.py ^
             -k "startup_shows_restored_edge or arrow_shortcuts_follow_floating or cycle_shortcuts_from_floating_search or minimized_window_is_restored" || exit /b 1
           .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py || exit /b 1
+          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "restart_preserves_dropped or height_survives_restart or corner_drop_centers" || exit /b 1
+          set STELLAR_SSH_INTEGRATION=1
+          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py || exit /b 1
+          set STELLAR_SSH_INTEGRATION=
           .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py || exit /b 1
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does" || exit /b 1
+          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does or marker_fades or waiting_marker or single_marker or same_color" || exit /b 1
           .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread ^
             tests/test_workspace_preferences.py -k maximize_button || exit /b 1
           for %%i in (1 2 3) do (
@@ -339,7 +345,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libegl1 libgl1 libglib2.0-0 libxkbcommon0 libdbus-1-3 libxcb-cursor0 \
             libxcb-keysyms1 libxcb-shape0 libxcb-xkb1 libxkbcommon-x11-0 libxcb-icccm4 \
-            imagemagick dpkg-dev xvfb xauth xdotool xclip fonts-wqy-zenhei openbox
+            imagemagick dpkg-dev xvfb xauth xdotool xclip fonts-wqy-zenhei openbox openssh-server tmux lsof
+          sudo mkdir -p /run/sshd
 
       - name: Build .deb
         run: ./build.sh
@@ -364,8 +371,11 @@ jobs:
               tests/test_navigator_terminal_focus.py \
               -k "startup_shows_restored_edge or arrow_shortcuts_follow_floating or cycle_shortcuts_from_floating_search or minimized_window_is_restored"
             .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py
+            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "restart_preserves_dropped or height_survives_restart or corner_drop_centers"
+            STELLAR_SSH_INTEGRATION=1 .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py
+            STELLAR_SSH_INTEGRATION=1 .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_openssh_forward_integration.py -k terminal_reconnect
             .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does"
+            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does or marker_fades or waiting_marker or single_marker or same_color"
             .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
               tests/test_workspace_preferences.py -k maximize_button
             for round in 1 2 3; do

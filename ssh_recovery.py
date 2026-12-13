@@ -76,15 +76,19 @@ def command(host, directory, session, attach, automatic):
         return args
     name = shlex.quote(session)
     check = 'command -v tmux >/dev/null 2>&1 || { echo STELLAR_TMUX_UNAVAILABLE; exit 127; }; '
+    # tmux sets the client tty to raw mode on attach and may flush pending
+    # input. Only acknowledge once the client owns the tty, including reattach.
+    acknowledge = shlex.quote(ready.rstrip('; ') + ' > "#{client_tty}"')
     if attach:
         # Never silently replace a lost session with a fresh shell.
         # Quote the leading '=' too. Otherwise zsh expands it as a program path.
-        args[-1] = check + ready + f'exec tmux attach-session -d -t "="{name}'
+        args[-1] = check + f'exec tmux attach-session -d -t "="{name}'
     else:
         cwd = f'cd {shlex.quote(directory)} || exit 1; ' if directory else ''
         shell = shlex.quote(remote_env_export_prefix() + 'exec ${SHELL:-/bin/bash} -l')
-        args[-1] = (check + cwd + ready +
+        args[-1] = (check + cwd +
                     f'exec tmux new-session -A -D -s {name} -c "$PWD" {shell}')
+    args[-1] += r' \; run-shell ' + acknowledge
     return args
 
 
