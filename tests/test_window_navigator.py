@@ -907,7 +907,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         tab = panel._edge_tab
         geometry = panel.frameGeometry()
         # This test drives inactive state explicitly while the native test app is active.
-        self.app.applicationStateChanged.disconnect(panel._sync_floating_visibility)
+        self.app.applicationStateChanged.disconnect(tab._application_state_changed)
         with patch('window_navigator.QApplication.platformName', return_value='cocoa'), patch(
                 'window_navigator.QApplication.applicationState',
                 return_value=Qt.ApplicationState.ApplicationInactive), patch(
