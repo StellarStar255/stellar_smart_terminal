@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.176 更新说明](docs/releases/v1.35.176.md) — 粘贴到 Codex 的大截图也能预览，点击提醒点可直达对应分屏，插拔显示器时贴边手柄跟随原本同屏的窗口。
+[v1.35.177 更新说明](docs/releases/v1.35.177.md) — 网络切换后自动重连 SSH，可选用 tmux 恢复会话。从 SSH 新建本地终端保留项目命令，导航手柄用一个圆点显示任务状态。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
