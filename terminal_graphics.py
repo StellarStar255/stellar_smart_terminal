@@ -159,35 +159,101 @@ def read_paste_thumbnail(path):
     return None if image.isNull() else image
 
 
+_ATTACHMENT = re.compile(r'\[Image\s+#([1-9][0-9]?)\]')
+
+
+def _row_text(screen, y):
+    row = screen.buffer.get(y, {})
+    # Preserve cell offsets, including the second cell of wide glyphs.
+    return ''.join((row[x].data or ' ') if x in row else ' '
+                   for x in range(min(screen.columns, max(row, default=-1) + 1)))
+
+
+def paste_delete_targets(screen, entries, key, previous_backspace):
+    """Identify attachments before Codex renumbers the remaining labels."""
+    y = screen.cursor.y
+    # Codex can wrap between "[Image" and "#N]".
+    before = _row_text(screen, y - 1) + ' ' if y else ''
+    current = _row_text(screen, y)
+    text = before + current + ' ' + _row_text(screen, y + 1)
+    x = len(before) + screen.cursor.x
+    # Count repeated Backspaces against the same unrefreshed row. Each
+    # attachment is one editable unit, regardless of its printed width.
+    backspace = None
+    matches = list(_ATTACHMENT.finditer(text))
+    if key.startswith(b'\x7f'):
+        signature = (y, x, hash(text))
+        presses = len(key)
+        if previous_backspace and previous_backspace[0] == signature:
+            presses += previous_backspace[1]
+        backspace = (signature, presses)
+        targets = []
+        for match in reversed(matches):
+            if match.end() > x:
+                continue
+            presses -= x - match.end() + 1
+            if presses < 0:
+                break
+            if int(match[1]) <= len(entries):
+                targets.append(entries[int(match[1]) - 1])
+            x = match.start()
+        return targets, backspace
+    targets = []
+    for match in matches:
+        number = int(match[1])
+        if number > len(entries):
+            continue
+        if ((key == b'\x1b[3~' and match.start() == x)
+                or (key == b'\x15' and len(before) < match.end() <= x)
+                or (key == b'\x0b' and x <= match.start() < len(before) + len(current))):
+            targets.append(entries[number - 1])
+    return targets, backspace
+
+
 def paste_preview_slots(screen, entries):
     """Match wrapped attachment labels immediately above the live input only."""
+    # The cursor can be anywhere in a multiline draft. Anchor the preview
+    # search to the prompt and include attachment labels below the cursor.
     cursor = screen.cursor.y
     rows = {}
-    for y in range(max(0, cursor - 10), min(screen.lines, cursor + 2)):
-        row = screen.buffer.get(y, {})
-        # Preserve cell offsets, including the second cell of wide glyphs.
-        rows[y] = ''.join((row[x].data or ' ') if x in row else ' '
-                          for x in range(min(screen.columns, max(row, default=-1) + 1)))
-    prompt = next((y for y in reversed(rows) if rows[y].lstrip().startswith('›')), None)
-    if prompt is None:
+    for y in range(cursor, -1, -1):
+        rows[y] = _row_text(screen, y)
+        if rows[y].lstrip().startswith('›'):
+            prompt = y
+            break
+    else:
         return
-    composer = ' '.join(text for y, text in rows.items() if y >= prompt)
-    # Retire removed attachments, but leave queued pastes alone until echoed.
-    for i, entry in enumerate(entries):
-        if f'[Image #{i + 1}]' in composer:
-            entry.seen = True
-        elif entry.seen and cursor == prompt:
-            del entries[i:]
-            break
-    for y, text in rows.items():
-        if y + 2 >= prompt:
-            break
+    for y in range(cursor + 1, screen.lines):
+        rows[y] = _row_text(screen, y)
+    composer = ' '.join(rows[y] for y in range(prompt, screen.lines))
+    numbers = {int(m[1]) for m in _ATTACHMENT.finditer(composer)}
+    # Reflow may temporarily clip any or all labels. Only retire seen
+    # entries on an empty prompt or a confirmed edit, never on clipping.
+    start = max(0, prompt - 10)
+    for y in range(start, prompt):
+        rows[y] = _row_text(screen, y)
+    count = max(numbers, default=0)
+    if (not count and cursor == prompt and rows[prompt].strip() == '›'
+            and not any('[Image' in rows[y] for y in range(start, prompt))):
+        entries[:] = [entry for entry in entries if not entry.seen]
+    else:
+        missing = sum(entry.seen for entry in entries) - count
+        if missing > 0:
+            removed = [entry for entry in entries if entry.deleting and entry.seen]
+            for entry in removed[:missing]:
+                entries.remove(entry)
+    for number in numbers:
+        if number <= len(entries):
+            entries[number - 1].seen = True
+
+    for y in range(start, prompt - 2):
+        text = rows[y]
         x = text.find('[Image')
         while x >= 0:
             label = rows[y + 1][x:x + 6].strip()
             match = re.fullmatch(r'#([1-9][0-9]?)\]', label)
             if match:
                 number = int(match[1])
-                if number <= len(entries) and f'[Image #{number}]' in composer:
+                if number <= len(entries) and number in numbers:
                     yield number, Placement(x, y, 6, 3)
             x = text.find('[Image', x + 6)

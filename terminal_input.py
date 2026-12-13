@@ -153,6 +153,7 @@ class _PasteThumbnail:
     path: str | None
     image: object = None
     seen: bool = False
+    deleting: bool = False
 
 
 class TerminalInputMixin:
@@ -1076,10 +1077,16 @@ class TerminalInputMixin:
             return cls._clipboard_executor
 
     def _remember_paste_image(self, path):
-        if (not self._is_bracketed_paste_enabled() or len(self._paste_thumbnails) >= 16
+        if (not self._is_bracketed_paste_enabled()
                 or Path(path).suffix.lower() not in self._IMAGE_EXTENSIONS):
             return
-        self._paste_thumbnails.append(_PasteThumbnail(path))
+        # Delete + paste can be echoed as one frame with unchanged numbering.
+        # Commit the pending removal before assigning the replacement its ID.
+        entries = self._paste_thumbnails
+        self._paste_backspace = None
+        entries[:] = [entry for entry in entries if not entry.deleting]
+        if len(entries) < 16:
+            entries.append(_PasteThumbnail(path))
 
     def _load_thumbnail(self, entry):
         from terminal_graphics import read_paste_thumbnail

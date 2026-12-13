@@ -839,6 +839,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._remote_paste_finished.connect(self._on_remote_paste_finished)
         self._image_save_finished.connect(self._on_image_save_finished)
         self._paste_thumbnails = []
+        self._paste_backspace = None
         self._thumbnail_ready.connect(self._accept_thumbnail)
         self._clipboard_text_ready.connect(self._start_next_clipboard_probe, Qt.ConnectionType.QueuedConnection)
 
@@ -1302,6 +1303,17 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             return False
         if self._backend is None or not getattr(self._backend, 'is_running', True):
             return False
+        targets, backspace = (), None
+        if (self._paste_thumbnails
+                and (data in (b'\x1b[3~', b'\x15', b'\x0b')
+                     or (data.startswith(b'\x7f') and not data.strip(b'\x7f')))
+                and self._screen_lock.acquire(blocking=False)):
+            try:
+                from terminal_graphics import paste_delete_targets
+                targets, backspace = paste_delete_targets(
+                    self.screen, self._paste_thumbnails, data, self._paste_backspace)
+            finally:
+                self._screen_lock.release()
         try:
             ok = self._backend.write(data)
         except Exception:
@@ -1310,7 +1322,12 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         # 用户提交了命令（回车/换行）→ 此后第一次输出停顿才视为"执行完毕"。
         # 自动应答（设备属性、光标位置上报等）不含换行，不会误触发；
         # 这样 claude code 等 TUI 闲置时的周期性重绘不会再点亮导航绿点。
-        if ok and self._paste_thumbnails and data in (b'\r', b'\n', b'\x03', b'\x15'):
+        if ok and self._paste_thumbnails:
+            self._paste_backspace = backspace
+            for entry in targets:
+                entry.deleting = True
+        # Shift+Enter inserts a newline. Ctrl+U may only clear one line.
+        if ok and self._paste_thumbnails and data in (b'\r', b'\x03'):
             self._paste_thumbnails.clear()
         if ok and (b'\r' in data or b'\n' in data):
             self._pending_user_command = True

@@ -164,3 +164,91 @@ def test_pasted_preview_tracks_placeholder_and_preserves_file(terminal, tmp_path
         assert center() != color
         assert not terminal._paste_thumbnails
     terminal._backend = None
+
+
+def test_multiline_preview_follows_prompt_not_cursor(terminal):
+    from unittest.mock import Mock
+    from terminal_graphics import paste_preview_slots
+
+    terminal._backend = Mock(is_running=True)
+    send = terminal._process_output_text
+    send('\x1b[?2004h')
+    terminal._remember_paste_image('lake.png')
+    entries = terminal._paste_thumbnails
+    send('\x1b[3;3H[Image\x1b[4;3H#1]\x1b[7;1H› notes\x1b[11;3H[Image #1]')
+    for cursor in (11, 7, 20, 8):
+        send(f'\x1b[{cursor};3H')
+        assert list(paste_preview_slots(terminal.screen, entries)) == [(1, Placement(2, 2, 6, 3))]
+    for key in (b'\n', b'\x15'):
+        assert terminal._write_to_backend(key)
+        assert len(list(paste_preview_slots(terminal.screen, entries))) == 1
+    assert terminal._write_to_backend(b'\r')
+    assert not entries
+    terminal._backend = None
+
+
+@pytest.mark.parametrize('key, column', [(b'\x1b[3~', 3), (b'\x7f', 13), (b'\x15', 13)])
+def test_preview_renumber_after_first_attachment_deleted(terminal, key, column):
+    from unittest.mock import Mock
+    from terminal_graphics import paste_preview_slots
+
+    terminal._backend = Mock(is_running=True)
+    send = terminal._process_output_text
+    send('\x1b[?2004h')
+    for path in ('red.png', 'blue.png'):
+        terminal._remember_paste_image(path)
+    entries = terminal._paste_thumbnails
+    send('\x1b[3;3H[Image [Image\x1b[4;3H#1]    #2]\x1b[7;1H› [Image #1] [Image #2]')
+    send(f'\x1b[7;{column}H')
+    assert len(list(paste_preview_slots(terminal.screen, entries))) == 2
+    assert terminal._write_to_backend(key)
+    # A paint before the PTY echo must not remove anything.
+    assert len(list(paste_preview_slots(terminal.screen, entries))) == 2
+    terminal._remember_paste_image('pending.png')
+    send('\x1b[2J\x1b[3;3H[Image\x1b[4;3H#1]\x1b[7;1H›  [Image #1]')
+    assert list(paste_preview_slots(terminal.screen, entries)) == [(1, Placement(2, 2, 6, 3))]
+    assert [entry.path for entry in entries] == ['blue.png', 'pending.png']
+    terminal._backend = None
+
+
+def test_wrapped_label_survives_partial_resize_frame(terminal):
+    from terminal_graphics import paste_preview_slots
+
+    send = terminal._process_output_text
+    send('\x1b[?2004h')
+    for path in ('reef.png', 'sand.png'):
+        terminal._remember_paste_image(path)
+    entries = terminal._paste_thumbnails
+    send('\x1b[3;3H[Image [Image\x1b[4;3H#1]    #2]\x1b[7;1H› [Image #1] [Image\x1b[8;3H#2]')
+    assert [n for n, _ in paste_preview_slots(terminal.screen, entries)] == [1, 2]
+    send('\x1b[7;1H\x1b[J› [Image #1]')
+    assert [n for n, _ in paste_preview_slots(terminal.screen, entries)] == [1]
+    send('\x1b[7;1H\x1b[J› draft')
+    assert not list(paste_preview_slots(terminal.screen, entries))
+    assert len(entries) == 2
+    send('\x1b[7;1H› [Image #1]')
+    send('\x1b[8;3H[Image #2]')
+    assert [n for n, _ in paste_preview_slots(terminal.screen, entries)] == [1, 2]
+    assert [entry.path for entry in entries] == ['reef.png', 'sand.png']
+
+
+@pytest.mark.parametrize('writes, expected', [
+    ([b'\x7f'], ['sun.png', 'rain.png']),
+    ([b'\x7f', b'\x7f'], ['rain.png']),
+    ([b'\x7f\x7f'], ['rain.png']),
+])
+def test_backspace_and_repaste_before_redraw(terminal, writes, expected):
+    from unittest.mock import Mock
+    from terminal_graphics import paste_preview_slots
+
+    terminal._backend = Mock(is_running=True)
+    terminal._process_output_text('\x1b[?2004h')
+    terminal._remember_paste_image('sun.png')
+    terminal._process_output_text('\x1b[3;3H[Image\x1b[4;3H#1]\x1b[7;1H› [Image #1] ')
+    entries = terminal._paste_thumbnails
+    assert len(list(paste_preview_slots(terminal.screen, entries))) == 1
+    for data in writes:
+        assert terminal._write_to_backend(data)
+    terminal._remember_paste_image('rain.png')
+    assert [entry.path for entry in entries] == expected
+    terminal._backend = None
