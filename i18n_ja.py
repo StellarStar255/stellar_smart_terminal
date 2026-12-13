@@ -1,6 +1,18 @@
 """Japanese interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "layout.invalid": "テンプレートが無効か、ペインが64個を超えています",
+    "layout.command": "起動コマンド（任意、ローカルに平文で保存）",
+    "layout.save": "ウィンドウをテンプレートとして保存…",
+    "layout.templates": "ワークスペーステンプレート",
+    "layout.missing": "ディレクトリが使用できないため開けません",
+    "layout.empty": "開き直せるタブがありません",
+    "layout.reopen": "閉じたタブを開く",
+    "live.lines": "一致する行（各ペイン最大100行）",
+    "live.stale": "内容が変わりました。再検索してください。",
+    "live.find": "開いている端末を検索",
+    "tasks.count": "{n} 個のペインのタスクが中断される可能性があります。",
+    "tasks.guard": "実行中のタブやペインを閉じる前に警告",
     "remote.keychain_update": "macOSのキーチェーンのパスワードを更新",
     "remote.keychain_save": "macOSのキーチェーンに保存",
     "remote.keychain_forget": "キーチェーンからログインパスワードを削除",

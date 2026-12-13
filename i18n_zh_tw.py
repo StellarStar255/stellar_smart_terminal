@@ -1,6 +1,18 @@
 """Traditional Chinese interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "layout.invalid": "範本無效或超過 64 個窗格",
+    "layout.command": "啟動命令（選填，明文儲存在本機）",
+    "layout.save": "將目前視窗儲存為範本…",
+    "layout.templates": "工作區範本",
+    "layout.missing": "目錄無法使用，未開啟配置",
+    "layout.empty": "沒有可還原的分頁",
+    "layout.reopen": "重新開啟已關閉的分頁",
+    "live.lines": "符合行數（每個窗格最多 100 行）",
+    "live.stale": "內容已變更，請重新搜尋。",
+    "live.find": "搜尋所有開啟的終端機",
+    "tasks.count": "可能中斷 {n} 個窗格中的任務。",
+    "tasks.guard": "關閉分頁或分割窗格前提醒執行中的任務",
     "remote.keychain_update": "更新 macOS 鑰匙圈中的密碼",
     "remote.keychain_save": "儲存到 macOS 鑰匙圈",
     "remote.keychain_forget": "從鑰匙圈忘記登入密碼",

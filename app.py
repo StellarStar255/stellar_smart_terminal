@@ -760,7 +760,9 @@ def main():
     app._dialog_close_filter = DialogCloseShortcutFilter(app)
     app.installEventFilter(app._dialog_close_filter)
 
-    # 运行
+    if os.environ.get('STELLAR_UI_WATCHDOG') != '0':
+        from ui_watchdog import UiWatchdog
+        app.ui_watchdog = UiWatchdog(app, MainWindow)
     sys.exit(app.exec())
 
 

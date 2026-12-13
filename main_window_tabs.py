@@ -7,10 +7,15 @@ orientation/drag)。纯方法搬迁，行为不变；detach 构造新窗口/进�
 """
 import os
 import time
+from collections import deque
+
 from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QRect, QRectF, QTimer, Qt
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (QApplication, QMenu, QSplitter, QTabBar)
+
+import tab_layout
+from task_guard import confirm_close
 from dialogs import get_terminal_shell
 from i18n import t
 from widgets import InlineRenameEdit, TabCloseButton, TabDragPreview
@@ -25,6 +30,7 @@ class TabSplitMixin:
 
     def _init_tabs_state(self):
         """TabSplitMixin 的实例状态（唯一默认值）"""
+        self._closed_tabs = deque(maxlen=15)
         self._tab_rename_editor = None  # 进行中的标签就地重命名编辑框
 
     @staticmethod
@@ -107,6 +113,8 @@ class TabSplitMixin:
 
             # 创建第一个终端
             terminal = self._create_terminal()
+            if tab_cwd:
+                terminal.set_working_dir(tab_cwd)
             splitter.addWidget(terminal)
             terminals = [terminal]
             session = None
@@ -550,6 +558,12 @@ class TabSplitMixin:
             self.statusbar.showMessage(t("msg.cannot_close_only_terminal"), 3000)
             return
 
+        if not confirm_close(self, [terminal_to_close]):
+            return
+        if (self.tab_widget.currentIndex() != idx
+                or terminal_to_close not in self.tab_terminals.get(idx, [])):
+            return
+
         # 记录被关闭终端所在的父 splitter 及其尺寸（只在这个局部范围内重新分配空间）
         parent = terminal_to_close.parent()
         parent_sizes = parent.sizes() if isinstance(parent, QSplitter) else None
@@ -659,12 +673,22 @@ class TabSplitMixin:
         terminal.setFocus()
         self.statusbar.showMessage(t("status.move_split_up_done"), 3000)
 
-    def _close_tab(self, index, auto_create_new=False):
+    def _reopen_tab(self):
+        if not self._closed_tabs:
+            self.statusbar.showMessage(t('layout.empty'), 3000)
+            return
+        tab = self._closed_tabs[-1]
+        if tab_layout.available(self, [tab]):
+            tab_layout.open_tab(self, tab)
+            self._closed_tabs.pop()
+
+    def _close_tab(self, index, auto_create_new=False, *, remember=True):
         """关闭指定标签页
 
         Args:
             index: 要关闭的标签页索引
             auto_create_new: 如果关闭后没有标签页了，是否自动创建新的
+            remember: 仅用户关闭的标签进入最近关闭列表
         """
         if not 0 <= index < self.tab_widget.count():
             return
@@ -674,6 +698,16 @@ class TabSplitMixin:
         # 再被打上「已停止」标记——用户表现为「关掉前面的标签后，
         # 后面的标签命名/内容全错位」。
         self._synced_tab_splitter(index)
+
+        targets = list(self.tab_terminals.get(index, []))
+        if not confirm_close(self, targets):
+            return
+        # The modal confirmation runs a nested event loop.
+        if targets != self.tab_terminals.get(index):
+            return
+
+        if targets and remember and not auto_create_new:
+            self._closed_tabs.append(tab_layout.capture_tab(self, index))
 
         # 先停止 OpenAI API 服务器（如果有）
         if self.openai_server_manager.is_running(index):

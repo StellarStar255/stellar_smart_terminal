@@ -403,6 +403,7 @@ class TerminalScrollSearchMixin:
         if self._search_bar:
             self._search_bar.hide()
             self._search_debounce_timer.stop()
+            self._search_anchor = None
             self._search_matches = []
             self._current_match_index = -1
             self._search_seq += 1  # 在途的 worker 结果作废
@@ -489,6 +490,8 @@ class TerminalScrollSearchMixin:
 
     def _on_search_text_changed(self, text: str):
         """搜索文本变化：300ms 防抖后才执行全量（历史 + 当前屏幕）搜索"""
+        self._search_anchor = None
+        self._search_seq += 1
         self._search_pending_text = text
 
         if not text:
@@ -682,9 +685,19 @@ class TerminalScrollSearchMixin:
             total_lines = history_count + self.term_rows
             display_start = max(0, total_lines - self.term_rows - self.scroll_offset)
             center = display_start + self.term_rows // 2
-            self._current_match_index = min(
-                range(len(matches)), key=lambda i: abs(matches[i][0] - center)
-            )
+            anchor = getattr(self, '_search_anchor', None)
+            self._search_anchor = None
+            if anchor is not None and anchor in matches:
+                self._current_match_index = matches.index(anchor)
+            elif anchor is not None and len(matches) >= self._MAX_SEARCH_RESULTS and anchor[0] > matches[-1][0]:
+                # Global search scans newest first. Keep that already verified
+                # hit even if the older local matches exhausted the cap.
+                matches[-1] = anchor
+                self._current_match_index = len(matches) - 1
+            else:
+                self._current_match_index = min(
+                    range(len(matches)), key=lambda i: abs(matches[i][0] - center)
+                )
             self._scroll_to_match()
 
         self._update_match_label()

@@ -1,6 +1,18 @@
 """Arabic interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "layout.invalid": "القالب غير صالح أو يتجاوز 64 جزءًا",
+    "layout.command": "أمر البدء (اختياري، يُحفظ محليًا كنص عادي)",
+    "layout.save": "حفظ النافذة كقالب…",
+    "layout.templates": "قوالب مساحة العمل",
+    "layout.missing": "المجلد غير متاح. لم يتم فتح التخطيط.",
+    "layout.empty": "لا توجد تبويبات لإعادة فتحها",
+    "layout.reopen": "إعادة فتح التبويب المغلق",
+    "live.lines": "الأسطر المطابقة (حتى 100 لكل جزء)",
+    "live.stale": "تغير المحتوى. أعد البحث.",
+    "live.find": "البحث في الطرفيات المفتوحة",
+    "tasks.count": "قد تتوقف مهام في {n} أجزاء.",
+    "tasks.guard": "تحذير قبل إغلاق تبويبات أو أجزاء بها مهام نشطة",
     "remote.keychain_update": "تحديث كلمة السر في سلسلة مفاتيح macOS",
     "remote.keychain_save": "الحفظ في سلسلة مفاتيح macOS",
     "remote.keychain_forget": "حذف كلمة سر تسجيل الدخول من سلسلة المفاتيح",

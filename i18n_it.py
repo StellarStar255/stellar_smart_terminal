@@ -1,6 +1,18 @@
 """Italian interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "layout.invalid": "Modello non valido o più di 64 pannelli",
+    "layout.command": "Comando iniziale (facoltativo, salvato in chiaro in locale)",
+    "layout.save": "Salva finestra come modello…",
+    "layout.templates": "Modelli di area di lavoro",
+    "layout.missing": "Directory non disponibile. Layout non aperto.",
+    "layout.empty": "Nessuna scheda da riaprire",
+    "layout.reopen": "Riapri scheda chiusa",
+    "live.lines": "Righe trovate (max 100 per pannello)",
+    "live.stale": "Contenuto cambiato. Ripeti la ricerca.",
+    "live.find": "Cerca nei terminali aperti",
+    "tasks.count": "Le attività in {n} pannelli potrebbero interrompersi.",
+    "tasks.guard": "Avvisa prima di chiudere schede o pannelli attivi",
     "remote.keychain_update": "Aggiorna la password nel Portachiavi di macOS",
     "remote.keychain_save": "Salva nel Portachiavi di macOS",
     "remote.keychain_forget": "Rimuovi la password di accesso dal Portachiavi",

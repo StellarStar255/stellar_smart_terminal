@@ -1,6 +1,18 @@
 """German interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "layout.invalid": "Ungültige Vorlage oder mehr als 64 Bereiche",
+    "layout.command": "Startbefehl (optional, lokal im Klartext gespeichert)",
+    "layout.save": "Fenster als Vorlage speichern…",
+    "layout.templates": "Arbeitsbereichsvorlagen",
+    "layout.missing": "Ordner nicht verfügbar. Layout nicht geöffnet.",
+    "layout.empty": "Keine geschlossenen Tabs",
+    "layout.reopen": "Geschlossenen Tab wieder öffnen",
+    "live.lines": "Trefferzeilen (max. 100 je Bereich)",
+    "live.stale": "Inhalt geändert. Erneut suchen.",
+    "live.find": "Offene Terminals durchsuchen",
+    "tasks.count": "Aufgaben in {n} Bereichen könnten unterbrochen werden.",
+    "tasks.guard": "Vor dem Schließen aktiver Tabs oder Bereiche warnen",
     "remote.keychain_update": "Passwort im macOS-Schlüsselbund aktualisieren",
     "remote.keychain_save": "Im macOS-Schlüsselbund speichern",
     "remote.keychain_forget": "Anmeldepasswort aus dem Schlüsselbund entfernen",

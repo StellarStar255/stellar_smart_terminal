@@ -64,6 +64,15 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **VS Code Extensions**
 - **Interface languages** — English, Simplified Chinese, Traditional Chinese, French, Japanese, Spanish, Korean, Arabic, German, Italian, Brazilian Portuguese, and Russian
 
+### Search and reopen terminals
+
+- **File → Search Open Terminals** (Ctrl+Shift+F, ⌘⇧F on Mac) searches the visible screen and retained scrollback without recording. Select a row to focus its window, tab and pane. Results show the newest 100 matching lines per pane.
+- **File → Reopen Closed Tab** (Ctrl+Shift+T, ⌘⇧T on Mac) restores names, directories and splits in fresh local shells. Each window remembers up to 15 closed tabs until that window closes. Output, commands and remote sessions are excluded.
+- **File → Workspace Templates** saves the current window’s layout locally, up to 64 panes. Opening a template adds tabs to the current window. Each optional startup command is stored in plain text and shown for confirmation before launch. Keep credentials out of these fields.
+- The gear menu lets you disable warnings for closing active tabs and panes. Detection uses foreground process groups on macOS/Linux and child processes on Windows. Shell built-ins or background jobs may go undetected. Navigator Quick Close still skips confirmation.
+
+If the UI heartbeat pauses for three seconds, the rotating log at `~/.smart_terminal_logs/smart_terminal.log` records stack locations, window and pane counts and recent output volume. The diagnostic excludes terminal text. Set `STELLAR_UI_WATCHDOG=0` before launch to disable it.
+
 ### Terminal recordings and export
 
 Automatic recording is off. To capture output from now on, use **History → Start Recording Current Terminal** (also in File). Only that terminal is recorded; switching tabs does not change the target. Stop and save from History or File. Recording does not resume after restart and ends when the target exits, closes, or moves to another window. Older recordings remain available in History.

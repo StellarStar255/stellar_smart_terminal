@@ -425,9 +425,12 @@ class TestCloseLastTab(_WindowCase):
         term = win.terminal
         term._backend = _fake_backend()
         self.assertTrue(term.is_running())
-        with mock.patch.object(QMessageBox, 'question') as question:
-            win.close_tab_btn.click()
-            question.assert_not_called()
+        buttons = QMessageBox.StandardButton
+        QTimer.singleShot(0, lambda: self.app.activeModalWidget().defaultButton().click())
+        win.close_tab_btn.click()
+        self.assertTrue(term.is_running())
+        QTimer.singleShot(0, lambda: self.app.activeModalWidget().button(buttons.Yes).click())
+        win.close_tab_btn.click()
         self.assertFalse(term.is_running())
         self.assertEqual(tabs.count(), 0)
         self.assertFalse(win.stop_btn.isEnabled())
@@ -510,7 +513,8 @@ class TestCloseTabDestroysPage(_WindowCase):
         term._backend = _fake_backend()
         self.assertIs(term.parent(), page)
 
-        win._close_tab(1)
+        with mock.patch("main_window_tabs.confirm_close", return_value=True):
+            win._close_tab(1)
         _flush(self.app)
 
         self.assertTrue(sip.isdeleted(term), "关掉的标签页里的终端没有被销毁（泄漏）")

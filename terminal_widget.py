@@ -800,6 +800,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._history_grew.connect(self._on_history_grew)
         self.output_marker_enabled = True
         self._had_output_activity = False
+        self.output_bytes = 0
         self._activity_bytes = 0
         self._ACTIVITY_IDLE_MS = 1500
         # 是否有"待结算"的用户命令（提交过回车后置位，提醒发出时消费）。
@@ -1444,6 +1445,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._retryable_quick_commands.clear()
         self._failed_process_start = None
         request = (list(command), cwd or os.getcwd(), tuple(preset_commands))
+        self._preset_pending = bool(request[2])
         self._process_start_token = request
         self._pending_process_start = request
         if quick_commands:
@@ -1499,6 +1501,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         def on_output(data: bytes):
             if self._backend is not backend or self._cleaned_up:
                 return
+            self.output_bytes += len(data)
             if ssh_recovery is not None:
                 ssh_recovery.observe(data, request)
             if TerminalWidget.PARSE_ON_READER_THREAD:
@@ -1583,6 +1586,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             cmd = commands.pop(0)
             if self._send_text_now(cmd + '\r') and commands:
                 QTimer.singleShot(300, send_next)
+            elif self._process_start_token is session_token:
+                self._preset_pending = False
 
         # 延迟 500ms 等待 shell 初始化
         QTimer.singleShot(500, send_next)

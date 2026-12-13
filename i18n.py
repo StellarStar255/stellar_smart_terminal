@@ -31,6 +31,18 @@ SUPPORTED_LANGUAGES = {
 _current_language = "zh"
 
 TRANSLATIONS = {
+    "layout.invalid": {"zh": "模板无效或超过 64 个窗格", "en": "Invalid template or more than 64 panes", "fr": "Modèle invalide ou plus de 64 volets"},
+    "layout.command": {"zh": "启动命令（可选，明文保存在本机）", "en": "Startup command (optional, saved locally in plain text)", "fr": "Commande au démarrage (facultative, enregistrée en clair)"},
+    "layout.save": {"zh": "保存当前窗口为模板…", "en": "Save Window as Template…", "fr": "Enregistrer la fenêtre comme modèle…"},
+    "layout.templates": {"zh": "工作区模板", "en": "Workspace Templates", "fr": "Modèles d’espace de travail"},
+    "layout.missing": {"zh": "目录不可用，未打开布局", "en": "Directory unavailable. Layout not opened.", "fr": "Dossier indisponible. Disposition non ouverte."},
+    "layout.empty": {"zh": "没有可恢复的标签", "en": "No closed tabs to reopen", "fr": "Aucun onglet à rouvrir"},
+    "layout.reopen": {"zh": "重新打开已关闭的标签", "en": "Reopen Closed Tab", "fr": "Rouvrir l’onglet fermé"},
+    "live.lines": {"zh": "匹配行数（每个窗格最多 100 行）", "en": "Matching lines (up to 100 per pane)", "fr": "Lignes trouvées (100 par volet max.)"},
+    "live.stale": {"zh": "内容已变化，请重新搜索。", "en": "Content changed. Search again.", "fr": "Contenu modifié. Relancez la recherche."},
+    "live.find": {"zh": "搜索所有打开的终端", "en": "Search Open Terminals", "fr": "Rechercher dans les terminaux ouverts"},
+    "tasks.count": {"zh": "可能中断 {n} 个窗格中的任务。", "en": "Tasks in {n} panes may be interrupted.", "fr": "Les tâches de {n} volets risquent d’être interrompues."},
+    "tasks.guard": {"zh": "关闭标签或分屏前提醒运行中的任务", "en": "Warn before closing tabs or panes with active tasks", "fr": "Avertir avant de fermer les onglets ou volets actifs"},
     "remote.keychain_update": {"zh": "更新 macOS 钥匙串中的密码", "en": "Update password in macOS Keychain", "fr": "Mettre à jour le mot de passe dans le trousseau macOS"},
     "remote.keychain_save": {"zh": "保存到 macOS 钥匙串", "en": "Save to macOS Keychain", "fr": "Enregistrer dans le trousseau macOS"},
     "remote.keychain_forget": {"zh": "从钥匙串忘记登录密码", "en": "Forget Login Password in Keychain", "fr": "Supprimer le mot de passe du trousseau"},

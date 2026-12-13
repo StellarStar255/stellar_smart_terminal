@@ -1,6 +1,18 @@
 """Spanish interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "layout.invalid": "Plantilla no válida o más de 64 paneles",
+    "layout.command": "Comando inicial (opcional, guardado localmente en texto plano)",
+    "layout.save": "Guardar ventana como plantilla…",
+    "layout.templates": "Plantillas de espacio de trabajo",
+    "layout.missing": "Directorio no disponible. No se abrió el diseño.",
+    "layout.empty": "No hay pestañas para reabrir",
+    "layout.reopen": "Reabrir pestaña cerrada",
+    "live.lines": "Líneas encontradas (máx. 100 por panel)",
+    "live.stale": "El contenido cambió. Vuelve a buscar.",
+    "live.find": "Buscar en terminales abiertos",
+    "tasks.count": "Se pueden interrumpir tareas en {n} paneles.",
+    "tasks.guard": "Avisar al cerrar pestañas o paneles con tareas activas",
     "remote.keychain_update": "Actualizar la contraseña en el llavero de macOS",
     "remote.keychain_save": "Guardar en el llavero de macOS",
     "remote.keychain_forget": "Eliminar la contraseña de acceso del llavero",

@@ -88,6 +88,7 @@ class MenusMixin:
     def _build_file_menu(self, menubar):
         menu = menubar.addMenu(t("menu.file"))
         self._shortcut_menu_action(menu, "new_terminal", "shortcuts.act.new_terminal")
+        self._shortcut_menu_action(menu, "reopen_tab", "layout.reopen")
         self._shortcut_menu_action(menu, "new_tab", "shortcuts.act.new_tab")
         # Cmd+N / Cmd+Shift+N / Cmd+O：终端聚焦时由 ShortcutOverride 放行
         # （macOS 上 Cmd+字母默认被终端抢走），见那里的说明
@@ -97,6 +98,9 @@ class MenusMixin:
         menu.addSeparator()
         self._own_action(menu, "menu.open_folder", self._browse_working_dir, "Ctrl+O")
         self._own_action(menu, "menu.open_file", self._open_file_dialog, "Ctrl+Shift+O")
+        import workspace_templates
+        layouts = menu.addMenu(t("layout.templates"))
+        layouts.aboutToShow.connect(lambda: workspace_templates.fill(layouts, self))
         recent = menu.addMenu(t("menu.recent_dirs"))
         recent.aboutToShow.connect(lambda m=recent: self._fill_recent_dirs_menu(m))
         menu.addSeparator()
@@ -104,6 +108,7 @@ class MenusMixin:
         self._recording_action = self._own_action(
             menu, "history.start_recording", self._toggle_terminal_recording)
         menu.aboutToShow.connect(self._update_recording_ui)
+        self._shortcut_menu_action(menu, "live_search", "live.find")
         self._shortcut_menu_action(menu, "history", "shortcuts.act.history")
         menu.addSeparator()
         self._shortcut_menu_action(menu, "close_tab", "shortcuts.act.close_tab")

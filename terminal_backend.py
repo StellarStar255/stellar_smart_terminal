@@ -557,6 +557,7 @@ if IS_WINDOWS:
                 ):
                     raise OSError(f"CreateProcessW failed: {kernel32.GetLastError()}")
 
+                self._child_pid = pi.dwProcessId
                 self._h_process = pi.hProcess
                 self._h_thread = pi.hThread
 

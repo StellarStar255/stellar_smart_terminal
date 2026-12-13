@@ -1894,6 +1894,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     _SHORTCUT_SPECS = [
         ("toggle_editor",   "Ctrl+E",         "shortcuts.act.toggle_editor",   "_toggle_editor_collapsed"),
         ("toggle_word_wrap","Alt+Z",          "shortcuts.act.toggle_word_wrap","_toggle_word_wrap"),
+        ("reopen_tab", "Ctrl+Shift+T", "layout.reopen", "_reopen_tab"),
+        ("live_search", "Ctrl+Shift+F", "live.find", "_search_open_terminals"),
         ("history",         "Ctrl+Shift+H",   "shortcuts.act.history",         "_show_history"),
         ("new_terminal",    "Ctrl+N",         "shortcuts.act.new_terminal",    "_new_terminal"),
         ("new_window",      "Ctrl+Shift+N",   "menu.new_window",              "_open_new_window"),
@@ -1924,6 +1926,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 注意：别用 Ctrl+/ —— 会与编辑器的注释切换同键位，构成歧义快捷键
         ("cheatsheet",      "Ctrl+Shift+/",   "shortcuts.act.cheatsheet",      "_show_shortcut_cheatsheet"),
     ]
+
+    def _search_open_terminals(self):
+        from live_search import LiveSearch
+        dialog = LiveSearch(self)
+        dialog.show()
+        dialog.query.setFocus()
 
     def _setup_shortcuts(self):
         """设置快捷键（数据驱动，可在「键盘快捷键」设置里自定义）"""
@@ -5069,6 +5077,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             lambda on: app_config.update_config(
                 {'auto_update_check': bool(on)},
                 description='auto update toggle'))
+        guard = menu.addAction(t("tasks.guard"))
+        guard.setCheckable(True)
+        guard.setChecked(app_config.read_config().get("task_close_guard", True) is not False)
+        guard.toggled.connect(lambda on: app_config.update_config(
+            {"task_close_guard": bool(on)}, description="task close guard"))
         ws_act = menu.addAction(t("settings.workspace_restore"))
         ws_act.setCheckable(True)
         ws_act.setChecked(MainWindow.workspace_restore_enabled())
@@ -5391,7 +5404,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if not tabs:
             # Only discard the unused startup tab when restoring an empty window.
             if self.tab_widget.count() == 1 and self.terminal and not self.terminal.has_started():
-                self._close_tab(0)
+                self._close_tab(0, remember=False)
             return
         try:
             cur = int(current_idx)
@@ -6855,6 +6868,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         if any_running and not force_closing and not self._quit_recently_confirmed():
             message = t("msg.confirm_quit_processes" if self._batch_closing else "msg.confirm_exit_msg")
+            from task_guard import task_count
+            windows = ([w for w in QApplication.topLevelWidgets() if isinstance(w, MainWindow)]
+                       if self._batch_closing else [self])
+            count = task_count(term for w in windows for group in w.tab_terminals.values()
+                               for term in group)
+            if count:
+                message = t("tasks.count", n=count) + "\n" + message
             if not self._confirm_window_close(message):
                 MainWindow._quit_confirmed_at = 0.0
                 event.ignore()

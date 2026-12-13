@@ -1,6 +1,18 @@
 """Brazilian Portuguese interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "layout.invalid": "Modelo inválido ou mais de 64 painéis",
+    "layout.command": "Comando inicial (opcional, salvo localmente em texto simples)",
+    "layout.save": "Salvar janela como modelo…",
+    "layout.templates": "Modelos de espaço de trabalho",
+    "layout.missing": "Diretório indisponível. Layout não aberto.",
+    "layout.empty": "Nenhuma aba para reabrir",
+    "layout.reopen": "Reabrir aba fechada",
+    "live.lines": "Linhas encontradas (até 100 por painel)",
+    "live.stale": "O conteúdo mudou. Pesquise novamente.",
+    "live.find": "Pesquisar nos terminais abertos",
+    "tasks.count": "Tarefas em {n} painéis podem ser interrompidas.",
+    "tasks.guard": "Avisar ao fechar abas ou painéis com tarefas ativas",
     "remote.keychain_update": "Atualizar a senha nas Chaves do macOS",
     "remote.keychain_save": "Salvar nas Chaves do macOS",
     "remote.keychain_forget": "Remover a senha de login das Chaves",

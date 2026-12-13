@@ -1,6 +1,18 @@
 """Korean interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "layout.invalid": "잘못된 템플릿 또는 창이 64개 초과",
+    "layout.command": "시작 명령 (선택 사항, 로컬에 일반 텍스트로 저장)",
+    "layout.save": "창을 템플릿으로 저장…",
+    "layout.templates": "작업 공간 템플릿",
+    "layout.missing": "디렉터리를 사용할 수 없어 열지 못했습니다",
+    "layout.empty": "다시 열 탭 없음",
+    "layout.reopen": "닫은 탭 다시 열기",
+    "live.lines": "일치하는 줄 (창당 최대 100개)",
+    "live.stale": "내용이 변경되었습니다. 다시 검색하세요.",
+    "live.find": "열린 터미널 검색",
+    "tasks.count": "창 {n}개의 작업이 중단될 수 있습니다.",
+    "tasks.guard": "실행 중인 탭이나 창을 닫기 전에 경고",
     "remote.keychain_update": "macOS 키체인의 암호 업데이트",
     "remote.keychain_save": "macOS 키체인에 저장",
     "remote.keychain_forget": "키체인에서 로그인 암호 삭제",
