@@ -54,7 +54,9 @@ class TerminalGraphics:
         elif action == 'T' and fields.get('t', 'd') == 'd' and fields.get('f') == '100':
             self._transfer = (fields, column, row, bytearray())
             self._receive(fields, payload)
-        elif action is None and fields.keys() == {'m'}:
+        # Codex can repeat the Kitty quiet flag on each PNG continuation.
+        elif (fields.keys() <= {'m', 'q'} and fields.get('m') in ('0', '1')
+              and fields.get('q', '0') in ('0', '1', '2')):
             self._receive(fields, payload)
         else:
             self._transfer = None

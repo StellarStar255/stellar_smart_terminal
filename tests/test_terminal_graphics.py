@@ -41,13 +41,16 @@ def red_png():
     return base64.b64encode(bytes(buffer.data())).decode('ascii')
 
 
-def test_chunked_upload_uses_cursor_and_paints_image(terminal):
+@pytest.mark.parametrize('quiet', ['', ',q=2', ',q=1', ',q=0'])
+def test_chunked_upload_uses_cursor_and_paints_image(terminal, quiet):
     payload = red_png()
     first = '\x1b[4;3H' + command('a=T,t=d,f=100,c=2,r=3,i=7,q=2,C=1,m=1', payload[:32])
     terminal._process_output_text(first[:-1])
     terminal._process_output_text(first[-1:])
     assert not terminal.screen.graphics.placements
-    terminal._process_output_text(command('m=0', payload[32:]) + 'x')
+    terminal._process_output_text(command('m=1' + quiet, payload[32:64]))
+    assert not terminal.screen.graphics.placements
+    terminal._process_output_text(command('m=0' + quiet, payload[64:]) + 'x')
     assert terminal.screen.graphics.placements == {7: Placement(2, 3, 2, 3)}
     assert terminal.screen.buffer[3][2].data == 'x'
 
@@ -91,6 +94,16 @@ def test_resize_reuse_delete_and_screen_switch(terminal):
 def test_ignores_invalid_data_and_file_transmission(terminal):
     controls = 'a=T,f=100,i=1,c=2,r=2'
     terminal._process_output_text(command(controls, '%%%') + command(controls + ',t=f', red_png()))
+    assert not terminal.screen.graphics.images
+
+
+@pytest.mark.parametrize('extra', ['q=3', 't=f', 'i=42', 'a=X', 'q=2,t=f'])
+def test_invalid_continuation_cancels_upload(terminal, extra):
+    payload = red_png()
+    send = terminal._process_output_text
+    send(command('a=T,f=100,i=7,c=2,r=3,m=1', payload[:32]))
+    send(command('m=0,' + extra, payload[32:]))
+    send(command('m=0,q=2', payload[32:]))
     assert not terminal.screen.graphics.images
 
 
