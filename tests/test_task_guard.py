@@ -39,20 +39,24 @@ def test_real_shell_and_foreground_task(tmp_path):
                            _process_start_token=(['/bin/sh'], str(tmp_path), ()))
     try:
         assert backend.start(['/bin/sh'], cwd=str(tmp_path))
-        def wait_for_state(busy):
+        def wait_for_state(busy, *, child_name=None):
             for _ in range(100):
-                if task_guard.at_risk(term, None) == busy:
+                # A newly forked job can still have the shell's name until exec.
+                if task_guard.at_risk(term, None) == busy and (
+                    child_name is None or child_name in {
+                        name for _, name in task_guard.child_processes(backend._child_pid, None)
+                    }
+                ):
                     return
                 time.sleep(.02)
-            raise AssertionError(f'foreground status never became {busy}')
+            raise AssertionError(f'task state never matched {busy=}, {child_name=}')
         wait_for_state(False)
         backend.write(b'sleep 1\r')
         wait_for_state(True)
         wait_for_state(False)
         backend.write(b'sleep 1 &\r')
-        wait_for_state(True)
+        wait_for_state(True, child_name='sleep')
         assert not task_guard.at_risk(term, None, background=False)
-        assert 'sleep' in {name for _, name in task_guard.child_processes(backend._child_pid, None)}
         wait_for_state(False)
         backend.write(b'exec sleep 2\r')
         wait_for_state(True)
