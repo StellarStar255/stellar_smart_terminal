@@ -14,7 +14,7 @@ import time
 import weakref
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QAbstractNativeEventFilter, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QAbstractNativeEventFilter, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QIcon, QKeySequence, QShortcut, QMouseEvent, QPainter, QPen, QPolygonF, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
@@ -544,19 +544,29 @@ def _paint_window_marker(painter, center, item, listing):
                       item.data(_NAV_PULSE_ROLE))
 
 
-def _paint_status_dot(painter, center, listing, attention, seed):
+def _status_color(listing, attention, seed, *, ahead=0.0):
     if attention == NAV_PRIORITY['waiting']:
         color = QColor(listing.waiting_color)
     elif attention:
         color = QColor(NAV_COLORS[attention])
-    else:
+    elif seed is not None:
         color = QColor(listing.output_color)
-        color.setAlphaF(_output_pulse_alpha(seed, time.monotonic() - _PULSE_EPOCH))
+        color.setAlphaF(_output_pulse_alpha(seed, time.monotonic() - _PULSE_EPOCH + ahead))
+    else:
+        return QColor(Qt.GlobalColor.transparent)
+    return color
+
+
+def _paint_status_dot(painter, center, listing, attention, seed):
+    _draw_dot(painter, center, _status_color(listing, attention, seed), _MARKER_RADIUS)
+
+
+def _draw_dot(painter, center, color, radius):
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(color)
-    painter.drawEllipse(center, _MARKER_RADIUS, _MARKER_RADIUS)
+    painter.drawEllipse(center, radius, radius)
     painter.restore()
 
 
@@ -1348,7 +1358,16 @@ class _NavigatorEdgeTab(QWidget):
         self._output_seed = None
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(80)
-        self._pulse_timer.timeout.connect(self._update_output_dot)
+        self._pulse_timer.timeout.connect(self._update_marker)
+        self._fade = QVariantAnimation(self)
+        self._fade.setDuration(180)
+        self._fade.valueChanged.connect(self._update_marker)
+        self._click_animation = QVariantAnimation(self)
+        self._click_animation.setDuration(150)
+        self._click_animation.setStartValue(float(_MARKER_RADIUS))
+        self._click_animation.setKeyValueAt(0.35, _MARKER_RADIUS * 0.7)
+        self._click_animation.setEndValue(float(_MARKER_RADIUS))
+        self._click_animation.valueChanged.connect(self._update_marker)
         self._drag_sizes = None
         self._drag_resize_flag = 0
         self._remove_title_monitor = None
@@ -2061,9 +2080,53 @@ class _NavigatorEdgeTab(QWidget):
             return center + QPointF(-20, 0)
         return center + QPointF(0, 20)
 
-    def _update_output_dot(self):
+    def _update_marker(self):
         center = self._marker_center()
         self.update(QRectF(center - QPointF(5, 5), center + QPointF(5, 5)).toAlignedRect())
+
+    def _update_task_hint(self, counts):
+        listing = self.panel.window_list
+        rows, lines = [], []
+        for kind, color in (('alert', NAV_COLORS[NAV_PRIORITY['alert']]), ('waiting', listing.waiting_color),
+                            ('done', NAV_COLORS[NAV_PRIORITY['done']]), ('output', listing.output_color.name())):
+            if not counts[kind]:
+                continue
+            label = t(f'window.task_{kind}')
+            lines.append(f'{label}  {counts[kind]}')
+            rows.append(f'<tr><td style="color:{color}">●</td><td>{escape(label)}</td>'
+                        f'<td align="right"><b>{counts[kind]}</b></td></tr>')
+        hint = '<table cellspacing="3">' + ''.join(rows) + '</table>' if rows else self.accessibleName()
+        if any(counts[kind] for kind in NAV_PRIORITY):
+            action = t('window.next_task')
+            hint += f'<div>{escape(action)}</div>'
+            lines.extend(('', action))
+        if self.toolTip() != hint:
+            self.setToolTip(hint)
+            self.setAccessibleDescription('\n'.join(lines))
+
+    def _marker_color(self):
+        if self._fade.state() == self._fade.State.Running:
+            return self._fade.currentValue()
+        return _status_color(self.panel.window_list, self._has_attention, self._output_seed)
+
+    def _transition_marker(self, attention, seed):
+        # If another notification arrives mid-transition, continue from the visible color.
+        start = self._marker_color()
+        self._fade.stop()
+        self._has_attention, self._output_seed = attention, seed
+        # Match the pulse phase at handoff to the normal output timer.
+        end = _status_color(self.panel.window_list, attention, seed, ahead=self._fade.duration() / 1000)
+        if not start.alpha():
+            start = QColor(end)
+            start.setAlpha(0)
+        if not end.alpha():
+            end = QColor(start)
+            end.setAlpha(0)
+        if start != end:
+            self._fade.setStartValue(start)
+            self._fade.setEndValue(end)
+            self._fade.start()
+        self._update_marker()
 
     def sync_markers(self):
         if not self.isVisible():
@@ -2084,18 +2147,14 @@ class _NavigatorEdgeTab(QWidget):
                 counts["output"] += running
                 if running and seed is None and id(window) != listing.viewed_window_id:
                     seed = item.data(_NAV_PULSE_ROLE)
-        hint = t("window.task_summary", **counts)
-        if attention:
-            hint += "\n\n" + t("window.next_task")
-        if self.toolTip() != hint:
-            self.setToolTip(hint)
-            self.setAccessibleDescription(hint)
+        self._update_task_hint(counts)
         # Recompute from live output when the last notification is acknowledged.
         if attention:
             seed = None
-        if (attention, seed) != (self._has_attention, self._output_seed):
-            self._has_attention, self._output_seed = attention, seed
-            self.update()
+        if attention != self._has_attention or (seed is None) != (self._output_seed is None):
+            self._transition_marker(attention, seed)
+        else:
+            self._output_seed = seed
         if seed is None:
             self._pulse_timer.stop()
         elif not self._pulse_timer.isActive():
@@ -2104,9 +2163,13 @@ class _NavigatorEdgeTab(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self.sync_markers()
+        self._fade.stop()  # Show the current state immediately when stowing.
 
     def hideEvent(self, event):
         self._pulse_timer.stop()
+        self._fade.stop()
+        self._click_animation.stop()
+        self._click_animation.setCurrentTime(0)
         super().hideEvent(event)
 
     def paintEvent(self, event):
@@ -2124,9 +2187,9 @@ class _NavigatorEdgeTab(QWidget):
         painter.setPen(QPen(QColor(theme['border']), 1))
         painter.drawRoundedRect(body, radius, radius)
 
-        if self._has_attention or self._output_seed is not None:
-            _paint_status_dot(painter, self._marker_center(), self.panel.window_list,
-                              self._has_attention, self._output_seed)
+        color = self._marker_color()
+        if color.alpha():
+            _draw_dot(painter, self._marker_center(), color, self._click_animation.currentValue())
 
         painter.translate(self.width() / 2, self.height() / 2)
         painter.save()
@@ -2213,12 +2276,14 @@ class _NavigatorEdgeTab(QWidget):
     def mousePressEvent(self, event):
         jump = (event.button() == Qt.MouseButton.LeftButton and self._has_attention
                 and self._in_marker_slot(event.position()))
-        if jump and not QApplication.activeModalWidget():
+        if jump and not QApplication.activeModalWidget() and not QApplication.activePopupWidget():
             if (QApplication.platformName() == 'cocoa'
                     and QApplication.applicationState() == Qt.ApplicationState.ApplicationInactive):
                 from AppKit import NSApplication
                 NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
             self._stow_pointer = QCursor.pos()
+            self._click_animation.stop()
+            self._click_animation.start()
             self.panel._jump_to_task()
             event.accept()
             return
@@ -3527,6 +3592,9 @@ class WindowNavigatorPanel(QWidget):
         self.window_list.waiting_color = waiting_input_color(th)
         self.window_list.output_color = QColor('#486581' if th.get('is_light_theme') else '#a6b9d2')
         self.window_list.ghost_theme = dict(th)
+        if self._edge_tab:
+            self._edge_tab._fade.stop()  # Discard any target color from the previous theme.
+            self._edge_tab.sync_markers()
 
         self.search_input.setStyleSheet(f"""
             QLineEdit {{

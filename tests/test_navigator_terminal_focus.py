@@ -511,6 +511,7 @@ def test_stowed_floating_navigator_shows_live_markers(windows, edge, activate_te
         assert marker == center + offset
 
         def dot_colors():
+            tab._fade.setCurrentTime(tab._fade.duration())
             image = tab.grab().toImage()
             scale = image.devicePixelRatio()
             return tuple(image.pixelColor((point * scale).toPoint()).name()

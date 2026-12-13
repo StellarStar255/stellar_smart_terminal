@@ -2,7 +2,7 @@
 """标签页状态徽章（运行中/等确认/已完成）的测试
 
 覆盖：
-- interaction/attention 信号 → 标签页出现挂起徽章（橙/绿点）
+- interaction/attention 信号 → 标签页出现挂起徽章（蓝/绿点）
 - 清除挂起（切标签/按键路径共用 _clear_tab_pending_badge）后：
   无运行终端 → 图标清空；挂起态优先于运行态
 - 状态切换时标签几何与标题像素稳定
@@ -17,6 +17,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -86,7 +87,9 @@ class TestTabBadges(unittest.TestCase):
         self.term.is_running = lambda: True
         try:
             w._set_tab_pending_badge(self.term, 'waiting')
-            self.assertEqual(w._tab_badge_color(self.idx), "#38bdf8")
+            for theme, expected in (('暗夜紫', '#38bdf8'), ('浅色', '#0369a1')):
+                with self.subTest(theme=theme), patch.object(w, 'current_theme', theme):
+                    self.assertEqual(w._tab_badge_color(self.idx), expected)
             w._clear_tab_pending_badge(self.idx)
             self.assertIsNone(w._tab_badge_color(self.idx))
         finally:

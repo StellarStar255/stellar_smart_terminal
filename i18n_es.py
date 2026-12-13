@@ -248,7 +248,10 @@ TRANSLATIONS = {
 
     "window.next_window": "Ventana siguiente",
     "window.prev_window": "Ventana anterior",
-    "window.task_summary": "Con salida activa  {output}\nEn espera de entrada  {waiting}\nCompletadas  {done}\nAlertas de error  {alert}",
+    "window.task_output": "Con salida activa",
+    "window.task_waiting": "En espera de entrada",
+    "window.task_done": "Completadas",
+    "window.task_alert": "Alertas de error",
     "window.next_task": "Pulsa el punto de color para ir a la siguiente tarea",
     "window.navigator_title": "Navegador de ventanas",
     "window.navigator_list_title": "Lista de ventanas del terminal",
