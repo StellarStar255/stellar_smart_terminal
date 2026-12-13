@@ -30,6 +30,7 @@ class TabSplitMixin:
 
     def _init_tabs_state(self):
         """TabSplitMixin 的实例状态（唯一默认值）"""
+        self._tab_focus_target = None
         self._closed_tabs = deque(maxlen=15)
         self._tab_rename_editor = None  # 进行中的标签就地重命名编辑框
 
@@ -2095,9 +2096,12 @@ class TabSplitMixin:
         """标签页切换时的回调"""
         terminals = self.tab_terminals.get(index, [])
         if terminals:
-            # A task jump can target a split other than the first one.
+            # Resolve the input target before acknowledging any task alerts.
             jump = self._nav_jump_terminal
-            selected = jump if jump in terminals else terminals[0]
+            previous = self._tab_focus_target
+            selected = previous if previous in terminals else terminals[0]
+            if jump in terminals:
+                selected = jump
             self.active_terminal = selected
             selected.setFocus()
             if acknowledge and self.isActiveWindow() and jump is None:
@@ -2216,10 +2220,22 @@ class TabSplitMixin:
                     logger.debug("_update_window_title_from_tab: suppressed exception", exc_info=True)
 
     def _focus_terminal_tab(self, index):
-        if index >= self.tab_widget.count():
+        page = self.tab_widget.widget(index)
+        if page is None:
             return
         self._hide_git_diff()
-        self.tab_widget.setCurrentIndex(index)
+        # Capture the last focused pane before Qt moves focus during the
+        # switch. A terminal's search field also belongs to that pane.
+        previous = page.focusWidget()
+        while previous is not None and previous is not page:
+            if previous in self.tab_terminals.get(index, ()):
+                self._tab_focus_target = previous
+                break
+            previous = previous.parentWidget()
+        try:
+            self.tab_widget.setCurrentIndex(index)
+        finally:
+            self._tab_focus_target = None
         if self.terminal is not None:
             self.terminal.setFocus()
 
@@ -2237,14 +2253,14 @@ class TabSplitMixin:
         count = self.tab_widget.count()
         if count > 1:
             current = self.tab_widget.currentIndex()
-            self.tab_widget.setCurrentIndex((current + 1) % count)
+            self._focus_terminal_tab((current + 1) % count)
 
     def _prev_tab(self):
         """切换到上一个标签页"""
         count = self.tab_widget.count()
         if count > 1:
             current = self.tab_widget.currentIndex()
-            self.tab_widget.setCurrentIndex((current - 1) % count)
+            self._focus_terminal_tab((current - 1) % count)
 
     def _capture_explorer_layout(self):
         """记录当前资源管理器/编辑器的尺寸用于下次还原

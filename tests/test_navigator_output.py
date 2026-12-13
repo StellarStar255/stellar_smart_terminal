@@ -996,6 +996,25 @@ def test_switching_tabs_does_not_clear_unvisited_tasks(panels, activate_test_win
     assert not row(nav, window).data(NAV_ATTENTION_ROLE)
 
 
+def test_cmd_shift_tab_acknowledges_only_restored_split(panels, activate_test_window):
+    window, other, _, _ = panels
+    activate_test_window(window)
+    window._split_current_tab()
+    first, second = window.tab_terminals[0]
+    second.setFocus()
+    assert QApplication.focusWidget() is second
+    window._add_new_tab(tab_name='Review')
+    activate_test_window(other)
+    with patch('main_window.play_notify_sound'):
+        window._on_terminal_alert(first, 'example')
+        window._on_terminal_interaction(second)
+    activate_test_window(window)
+    assert set(window._nav_attention_terms) == {first, second}
+    window._prev_tab()
+    assert QApplication.focusWidget() is second
+    assert list(window._nav_attention_terms) == [first]
+
+
 def test_edge_overview_counts_panes_and_respects_output_settings(panels, activate_test_window):
     from i18n import t
     window, viewed, panel, _ = panels

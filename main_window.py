@@ -2093,6 +2093,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if hover:
             hover.follow(target)
         WindowNavigatorPanel._activate_window(target)
+        if not hover:
+            WindowNavigatorPanel._focus_window_terminal(target)
         if hover:
             app.setActiveWindow(target)
             hover.refresh()

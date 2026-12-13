@@ -1,6 +1,5 @@
 """Managed Remote terminal sessions, independent of the local SSH installation."""
 import os
-import time
 from dataclasses import replace
 from unittest.mock import Mock
 
@@ -124,12 +123,17 @@ def test_reconnect_uses_same_tmux_and_never_queues_input(pane):
     assert pane._ssh_recovery is None
 
 
-def test_retry_budget_and_cancellation(pane):
+def test_retry_budget_and_cancellation(pane, monkeypatch):
+    # Subtracting fractional monotonic timestamps can round above the
+    # exact delay. Check each scheduled deadline against a fixed clock.
+    clock = Mock()
+    clock.monotonic.return_value = 123.343
+    monkeypatch.setattr(sr, 'time', clock)
     recovery = pane._ssh_recovery
     for delay in (2, 5, 10, 20, 30):
         pane._backend.end(b'ssh: connect to host studio port 22: Connection refused')
         assert recovery.timer.isActive()
-        assert 0 < recovery.deadline - time.monotonic() <= delay
+        assert recovery.deadline == clock.monotonic() + delay
         recovery.deadline = 0
         recovery._tick()
     pane._backend.end()

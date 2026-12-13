@@ -213,6 +213,102 @@ def test_cmd_shift_horizontal_arrows_cycle_terminal_tabs(windows, activate_test_
         wait_for_keyboard_focus(window.terminal)
 
 
+def test_cmd_shift_arrow_round_trip_keeps_each_tabs_active_split(windows, activate_test_window, monkeypatch):
+    from terminal_widget import TerminalWidget
+    monkeypatch.setattr(TerminalWidget, 'start_process', lambda *args, **kwargs: None)
+    app, (window, _) = windows
+    activate_test_window(window)
+    panes = []
+    for index in range(3):
+        if index:
+            window._add_new_tab()
+        window._split_current_tab()
+        window._split_vertical_current_terminal()
+        chosen = window.tab_terminals[index][1 + index % 2]
+        chosen.setFocus()
+        wait_for_keyboard_focus(chosen)
+        panes.append(chosen)
+    for key, step in ((Qt.Key.Key_Left, -1), (Qt.Key.Key_Right, 1)):
+        for _ in range(9):
+            expected = (window.tab_widget.currentIndex() + step) % 3
+            press_cmd_shift_arrow(app.focusWidget(), key)
+            # Cocoa posts native menu actions asynchronously.
+            for _ in range(40):
+                if window.tab_widget.currentIndex() == expected:
+                    break
+                QTest.qWait(10)
+            assert window.tab_widget.currentIndex() == expected
+            assert window.terminal is panes[expected]
+            assert_keyboard_reaches(panes[expected])
+
+
+def test_cmd_shift_tab_restores_pane_with_open_search(windows, activate_test_window, monkeypatch):
+    from terminal_widget import TerminalWidget
+    monkeypatch.setattr(TerminalWidget, 'start_process', lambda *args, **kwargs: None)
+    app, (window, _) = windows
+    activate_test_window(window)
+    window._split_current_tab()
+    pane = window.tab_terminals[0][1]
+    pane.setFocus()
+    window._add_new_tab()
+    window._prev_tab()
+    wait_for_keyboard_focus(pane)
+    pane._show_search_bar()
+    assert pane.isAncestorOf(app.focusWidget())
+    window._next_tab()
+    window._prev_tab()
+    assert window.terminal is pane
+    assert_keyboard_reaches(pane)
+
+
+def test_cmd_shift_tab_returns_from_git_output_after_reorder(windows, activate_test_window, monkeypatch):
+    from terminal_widget import TerminalWidget
+    monkeypatch.setattr(TerminalWidget, 'start_process', lambda *args, **kwargs: None)
+    app, (window, _) = windows
+    activate_test_window(window)
+    window._split_current_tab()
+    chosen = window.tab_terminals[0][1]
+    chosen.setFocus()
+    wait_for_keyboard_focus(chosen)
+    window._add_new_tab()
+    window.tab_widget.tabBar().moveTab(0, 1)
+    assert window.tab_widget.currentIndex() == 0
+    window._show_git_output("Garden", "No changes")
+    assert not window.tab_widget.isVisible()
+    press_cmd_shift_arrow(app.focusWidget() or window, Qt.Key.Key_Right)
+    wait_for_keyboard_focus(chosen)
+    assert window.tab_widget.isVisible()
+    assert window.tab_widget.currentIndex() == 1
+    assert_keyboard_reaches(chosen)
+    window._close_current_split()
+    remaining = window.tab_terminals[1][0]
+    window._next_tab()
+    window._prev_tab()
+    assert_keyboard_reaches(remaining)
+
+
+def test_cmd_shift_window_arrows_restore_terminal_after_directory_focus(windows, activate_test_window, monkeypatch):
+    from terminal_widget import TerminalWidget
+    monkeypatch.setattr(TerminalWidget, 'start_process', lambda *args, **kwargs: None)
+    app, (first, second) = windows
+    activate_test_window(first)
+    first._split_current_tab()
+    pane = first.tab_terminals[0][1]
+    pane.setFocus()
+    wait_for_keyboard_focus(pane)
+    field = first.working_dir_combo
+    field.setFocus()
+    wait_for_keyboard_focus(field)
+    activate_test_window(second)
+    second.terminal.setFocus()
+    wait_for_keyboard_focus(second.terminal)
+    press_cmd_shift_arrow(second.terminal, Qt.Key.Key_Up)
+    assert QTest.qWaitForWindowActive(first)
+    QTest.qWait(80)
+    assert app.focusWidget() is pane
+    assert_keyboard_reaches(pane)
+
+
 def test_navigation_tab_aliases_and_opacity(windows, activate_test_window, monkeypatch):
     from dialogs import ShortcutSettingsDialog
     _, (window, other) = windows
