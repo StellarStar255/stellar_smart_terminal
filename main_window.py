@@ -631,12 +631,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                     delay = 0
                     for terminals in self.tab_terminals.values():
                         for terminal in terminals:
-                            # 每个终端延迟 20ms 启动，避免同时触发
-                            # 使用闭包捕获终端引用，确保安全访问
-                            def resume_terminal_timers(term=terminal):
-                                if not sip.isdeleted(term) and term.window().isActiveWindow():
-                                    term.resume_timers()
-                            QTimer.singleShot(delay, resume_terminal_timers)
+                            # Reuse one cancellable timer per pane. Rapid
+                            # activation changes must not queue stale callbacks.
+                            if not sip.isdeleted(terminal):
+                                terminal._resume_timer.start(delay)
                             delay += 20
                 # 更新所有导航面板（浮动 + 内嵌）的选中项
                 for nav in MainWindow._iter_navigators():

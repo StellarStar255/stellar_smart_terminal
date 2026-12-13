@@ -1423,11 +1423,18 @@ class _NavigatorEdgeTab(QWidget):
         self._background_timer.setInterval(750)
         self._background_timer.timeout.connect(self.sync_background_visibility)
         self._last_pointer = QPoint()
+        self._handle_retries = 0
+        self._last_restore = None
+        self._restore_retried = False
+        self._focus_settle = QTimer(self)
+        self._focus_settle.setSingleShot(True)
+        self._focus_settle.setInterval(500)
+        self._focus_settle.timeout.connect(self._finish_focus_change)
         app = QApplication.instance()
         app.screenRemoved.connect(self.screen_removed)
         app.screenAdded.connect(self._screen_added)
         app.primaryScreenChanged.connect(self._queue_screen_check)
-        app.applicationStateChanged.connect(panel._sync_floating_visibility)
+        app.applicationStateChanged.connect(self._application_state_changed)
         if QApplication.platformName() == 'cocoa':
             try:
                 from AppKit import NSEvent
@@ -1437,11 +1444,46 @@ class _NavigatorEdgeTab(QWidget):
             except ImportError:
                 pass
 
+    def _application_state_changed(self, state):
+        if sip.isdeleted(self.panel):
+            return
+        # On macOS a tool being ordered in can itself trigger another pair
+        # of activation events. Never reorder it inside a rapid sequence.
+        if QApplication.platformName() == 'cocoa':
+            active = state == Qt.ApplicationState.ApplicationActive
+            now = time.monotonic()
+            if self._focus_settle.isActive() or (
+                    active and self._last_restore is not None and now - self._last_restore < 0.25):
+                self._focus_settle.start()
+                self.timer.stop()
+                self.hover_timer.stop()
+                self._stop_background_checks()
+                return
+            if active:
+                self._last_restore = now
+                self._restore_retried = False
+        self.panel._sync_floating_visibility(state)
+
+    def _finish_focus_change(self):
+        if sip.isdeleted(self.panel):
+            return
+        # If the delayed restore itself caused another burst, wait for a
+        # fresh activation instead of creating a slower hide/show loop.
+        state = QApplication.applicationState()
+        if state == Qt.ApplicationState.ApplicationActive:
+            if self._restore_retried:
+                logger.warning("Navigator automatic restore paused after repeated focus changes")
+                return
+            self._restore_retried = True
+            self._last_restore = time.monotonic()
+        self.panel._sync_floating_visibility(state)
+
     def _dispose(self):
         # This top-level handle outlives the panel until its deferred delete.
         self.timer.stop()
         self.hover_timer.stop()
         self._drag_settled.stop()
+        self._focus_settle.stop()
         self.stop_title_press_monitor()
         self.dismiss()
         self.deleteLater()
@@ -1647,10 +1689,20 @@ class _NavigatorEdgeTab(QWidget):
         if self.docked_screen is None or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
             return
         if not self.isVisible():
+            # A native window manager may keep rejecting a show. Do not
+            # raise a hidden window at the 16 ms pointer polling frequency.
+            if self._handle_retries >= 2:
+                self.hover_timer.stop()
+                return
+            self._handle_retries += 1
             # Restoring a handle under a stationary cursor is not a fresh visit.
             self._stow_pointer = QCursor.pos()
             self._show_at_edge(self)
+            if not self.isVisible():
+                return
             self._sync_hover_timer()
+        else:
+            self._handle_retries = 0
         pos = QCursor.pos()
         previous, self._last_pointer = self._last_pointer, pos
         screen = self.docked_screen
@@ -1834,6 +1886,7 @@ class _NavigatorEdgeTab(QWidget):
         # target. From outside, even a one-point move into the target is a visit.
         if not self.in_hover_target(self._stow_pointer, edge):
             self._stow_pointer = None
+        self._handle_retries = 0
         self._show_at_edge(self)
         self._sync_hover_timer()
 
@@ -1917,6 +1970,7 @@ class _NavigatorEdgeTab(QWidget):
         self._screen_settle.stop()
         self._companion = None
         self._placement_timer.stop()
+        self._focus_settle.stop()
         self._restore_x11_reveal = False
         self._reveal_on_activate = False
         self._stop_background_checks()
@@ -2928,7 +2982,9 @@ class WindowNavigatorPanel(QWidget):
                 QTimer.singleShot(0, tab.reveal)
                 return
             tab._stow_pointer = QCursor.pos()
-            tab._show_at_edge(tab)
+            tab._handle_retries = 0
+            if not tab.isVisible():
+                tab._show_at_edge(tab)
             tab._sync_hover_timer()
         elif self.isVisible():
             tab.arm()

@@ -653,27 +653,37 @@ class TerminalInputMixin:
     def focusInEvent(self, event):
         """获取焦点时更新输入法上下文"""
         super().focusInEvent(event)
-        # 强制更新输入法位置，确保候选框显示在正确的窗口
-        from PyQt6.QtGui import QGuiApplication
-        from PyQt6.QtCore import Qt
-        input_method = QGuiApplication.inputMethod()
-        if input_method:
-            input_method.update(Qt.InputMethodQuery.ImCursorRectangle)
+        # Let Cocoa finish switching key windows before querying the IME.
+        # Preedit events still update the candidate rectangle immediately.
+        if sys.platform == 'darwin':
+            self._ime_focus_timer.start(60)
+        else:
+            self._update_focused_ime()
         # 恢复光标闪烁
         self._resume_cursor_if_focused()
         self.cursor_visible = True
         self.update()
 
+    def _update_focused_ime(self):
+        if self._cleaned_up or not self.hasFocus() or not self._accepts_process_input():
+            return
+        input_method = QApplication.inputMethod()
+        if input_method:
+            input_method.update(Qt.InputMethodQuery.ImCursorRectangle)
+
     def focusOutEvent(self, event):
         """失去焦点时的处理"""
+        self._ime_focus_timer.stop()
         super().focusOutEvent(event)
         if self.cursor_timer:
             self.cursor_timer.stop()
-        # 重置输入法状态，避免候选框残留
-        from PyQt6.QtGui import QGuiApplication
-        input_method = QGuiApplication.inputMethod()
-        if input_method:
-            input_method.reset()
+        # Cocoa already switches the native input context on window changes.
+        # Resetting an idle context can synchronously reactivate the IME.
+        if self._preedit_string or sys.platform != 'darwin':
+            self._preedit_string = ''
+            input_method = QApplication.inputMethod()
+            if input_method:
+                input_method.reset()
         self.update()
 
     def arm_password_autofill(self, password: str, timeout: float = 30.0):

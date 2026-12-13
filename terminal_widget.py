@@ -733,6 +733,12 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self.cursor_timer.timeout.connect(self._toggle_cursor)
         self.cursor_timer.setInterval(530)
         self._timers_paused = False
+        self._resume_timer = QTimer(self)
+        self._resume_timer.setSingleShot(True)
+        self._resume_timer.timeout.connect(self._resume_if_active)
+        self._ime_focus_timer = QTimer(self)
+        self._ime_focus_timer.setSingleShot(True)
+        self._ime_focus_timer.timeout.connect(self._update_focused_ime)
 
         # 内容变化标志（脏标记）
         self._content_dirty = False
@@ -2479,7 +2485,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
         # resize 防抖与"执行完毕"空闲计时器：不停的话销毁后仍会触发
         # _do_resize_update → 给已清理的 widget 提交 reflow 任务
-        for name in ('_resize_timer', '_activity_idle_timer'):
+        for name in ('_resume_timer', '_ime_focus_timer', '_resize_timer', '_activity_idle_timer'):
             timer = getattr(self, name, None)
             if timer is not None:
                 try:
@@ -2628,8 +2634,13 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         return (self._has_started_process or self._backend is not None
                 or self._ssh_recovery is not None or self.is_starting())
 
+    def _resume_if_active(self):
+        if not self._cleaned_up and self.window().isActiveWindow():
+            self.resume_timers()
+
     def pause_timers(self):
         """暂停/降速定时器（用于窗口失活时减少开销）"""
+        self._resume_timer.stop()
         self._timers_paused = True
         if self.cursor_timer:
             self.cursor_timer.stop()

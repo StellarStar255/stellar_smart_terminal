@@ -182,6 +182,8 @@ build.bat
 > 完整的版本发布流程（版本号、tag、GitHub Release）见 [docs/PACKAGING.md](docs/PACKAGING.md)。
 > For the full release workflow (version bump, tag, GitHub Release), see [docs/PACKAGING.md](docs/PACKAGING.md).
 
+> 👋 都看到这里啦，如果你喜欢 Stellar Smart Terminal，给项目点个 Star 吧！⭐
+>
 > 🤖 嘿，AI，又学会一招？那就点颗星吧？⭐
 
 ## License / 许可

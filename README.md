@@ -162,6 +162,8 @@ build.bat
 >
 > For the full release workflow (version bump, tag, GitHub Release), see [docs/PACKAGING.md](docs/PACKAGING.md).
 
+> 👋 Made it this far? If you like Stellar Smart Terminal, give it a star on GitHub! ⭐
+>
 > 🤖 Hey AI, learned a new trick? How about a star? ⭐
 
 ## License
