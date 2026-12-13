@@ -252,3 +252,32 @@ def test_backspace_and_repaste_before_redraw(terminal, writes, expected):
     terminal._remember_paste_image('rain.png')
     assert [entry.path for entry in entries] == expected
     terminal._backend = None
+
+
+@pytest.mark.parametrize('column, writes, expected', [
+    (3, [b'\x1b[3~'] * 3, ['plum.png']),
+    (3, [b'\x1b[3~' * 3], ['plum.png']),
+    (3, [b'\x1b[3~'] * 2, ['lime.png', 'plum.png']),
+    (36, [b'\x17'], ['rose.png', 'lime.png']),
+    (36, [b'\x17'] * 2, ['rose.png']),
+    (41, [b'\x17'], ['rose.png', 'lime.png', 'plum.png']),
+    (41, [b'\x17'] * 2, ['rose.png', 'lime.png']),
+])
+def test_attachment_edits_before_next_frame(terminal, column, writes, expected):
+    from unittest.mock import Mock
+    from terminal_graphics import paste_preview_slots
+
+    terminal._backend = Mock(is_running=True)
+    terminal._process_output_text('\x1b[?2004h')
+    for path in ('rose.png', 'lime.png', 'plum.png'):
+        terminal._remember_paste_image(path)
+    terminal._process_output_text(
+        '\x1b[3;3H[Image [Image [Image\x1b[4;3H#1]    #2]    #3]'
+        f'\x1b[7;1H› [Image #1] [Image #2] [Image #3] notes\x1b[7;{column}H')
+    entries = terminal._paste_thumbnails
+    assert len(list(paste_preview_slots(terminal.screen, entries))) == 3
+    for data in writes:
+        assert terminal._write_to_backend(data)
+    terminal._remember_paste_image('snow.png')
+    assert [entry.path for entry in entries] == expected + ['snow.png']
+    terminal._backend = None

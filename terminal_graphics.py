@@ -169,7 +169,7 @@ def _row_text(screen, y):
                    for x in range(min(screen.columns, max(row, default=-1) + 1)))
 
 
-def paste_delete_targets(screen, entries, key, previous_backspace):
+def paste_delete_targets(screen, entries, key, previous_edit):
     """Identify attachments before Codex renumbers the remaining labels."""
     y = screen.cursor.y
     # Codex can wrap between "[Image" and "#N]".
@@ -177,37 +177,47 @@ def paste_delete_targets(screen, entries, key, previous_backspace):
     current = _row_text(screen, y)
     text = before + current + ' ' + _row_text(screen, y + 1)
     x = len(before) + screen.cursor.x
-    # Count repeated Backspaces against the same unrefreshed row. Each
-    # attachment is one editable unit, regardless of its printed width.
-    backspace = None
     matches = list(_ATTACHMENT.finditer(text))
-    if key.startswith(b'\x7f'):
-        signature = (y, x, hash(text))
-        presses = len(key)
-        if previous_backspace and previous_backspace[0] == signature:
-            presses += previous_backspace[1]
-        backspace = (signature, presses)
-        targets = []
-        for match in reversed(matches):
+    targets = []
+    if key in (b'\x15', b'\x0b'):
+        for match in matches:
+            number = int(match[1])
+            if number <= len(entries) and (
+                    (key == b'\x15' and len(before) < match.end() <= x)
+                    or (key == b'\x0b' and x <= match.start() < len(before) + len(current))):
+                targets.append(entries[number - 1])
+        return targets, None
+
+    # Count repeated edits against the same unrefreshed row, whether the
+    # backend receives them in one write or as individual key presses.
+    forward = key.startswith(b'\x1b[3~')
+    unit = b'\x1b[3~' if forward else key[:1]
+    presses = len(key) // len(unit)
+    signature = (unit, y, x, hash(text))
+    if previous_edit and previous_edit[0] == signature:
+        presses += previous_edit[1]
+    edit = (signature, presses)
+    for match in matches if forward else reversed(matches):
+        if forward:
+            if match.start() < x:
+                continue
+            gap = match.start() - x
+            x = match.end()
+        else:
             if match.end() > x:
                 continue
-            presses -= x - match.end() + 1
-            if presses < 0:
-                break
-            if int(match[1]) <= len(entries):
-                targets.append(entries[int(match[1]) - 1])
+            gap = x - match.end()
+            if unit == b'\x17':  # Ctrl+W skips spaces and removes a word.
+                gap = len(text[match.end():x].split())
             x = match.start()
-        return targets, backspace
-    targets = []
-    for match in matches:
+        # Codex treats a whole attachment label as one editable unit.
+        presses -= gap + 1
+        if presses < 0:
+            break
         number = int(match[1])
-        if number > len(entries):
-            continue
-        if ((key == b'\x1b[3~' and match.start() == x)
-                or (key == b'\x15' and len(before) < match.end() <= x)
-                or (key == b'\x0b' and x <= match.start() < len(before) + len(current))):
+        if number <= len(entries):
             targets.append(entries[number - 1])
-    return targets, backspace
+    return targets, edit
 
 
 def paste_preview_slots(screen, entries):

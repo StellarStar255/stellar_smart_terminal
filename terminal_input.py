@@ -1083,7 +1083,7 @@ class TerminalInputMixin:
         # Delete + paste can be echoed as one frame with unchanged numbering.
         # Commit the pending removal before assigning the replacement its ID.
         entries = self._paste_thumbnails
-        self._paste_backspace = None
+        self._paste_edit = None
         entries[:] = [entry for entry in entries if not entry.deleting]
         if len(entries) < 16:
             entries.append(_PasteThumbnail(path))
