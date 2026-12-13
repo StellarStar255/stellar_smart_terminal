@@ -301,3 +301,62 @@ def test_delete_during_upload(target, deleted_id):
     # A later upload can reuse the same number.
     graphics.handle('a=T,f=100,i=7,c=2,r=3,m=0;' + data, 1, 2)
     assert graphics.placements == {7: Placement(1, 2, 2, 3)}
+
+
+def test_attachment_keys_keep_correct_preview_after_repaste(terminal, tmp_path):
+    from unittest.mock import Mock
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    terminal.resize(800, 540)
+    terminal.show()
+    QTest.qWait(180)
+    backend = Mock(is_running=True)
+    terminal._backend = backend
+    send = terminal._process_output_text
+    send('\x1b[?2004h')
+    files = []
+    colors = ['#ab3211', '#125878', '#55c337']
+    for index, color in enumerate(colors):
+        image = QImage(60, 60, QImage.Format.Format_RGB32)
+        image.fill(QColor(color))
+        path = str(tmp_path / f'tile{index}.png')
+        assert image.save(path)
+        files.append(path)
+
+    def check(expected):
+        y, height = terminal._row_tile(2, 3)
+        for _ in range(100):
+            frame = terminal.grab().toImage()
+            ratio = frame.devicePixelRatio()
+            actual = []
+            for i in range(len(expected)):
+                x, width = terminal._col_tile(2 + i * 7, 6)
+                actual.append(frame.pixelColor(int((x + width / 2) * ratio),
+                                               int((y + height / 2) * ratio)).name())
+            if actual == expected:
+                return
+            QTest.qWait(20)
+        assert actual == expected
+
+    try:
+        terminal._paste_file_paths(files)
+        send('\x1b[3;3H[Image [Image [Image\x1b[4;3H#1]    #2]    #3]'
+             '\x1b[7;1H› [Image #1] [Image #2] [Image #3] ')
+        check(colors)
+        QTest.keyClick(terminal, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        backend.write.assert_called_with(b'\n')
+        send('\x1b[8;3H')
+        check(colors)
+        send('\x1b[7;3H')
+        for _ in range(3):
+            QTest.keyClick(terminal, Qt.Key.Key_Delete)
+        send('\x1b[2J\x1b[3;3H[Image\x1b[4;3H#1]\x1b[7;1H›  [Image #1] ')
+        check(colors[2:])
+        for _ in range(2):
+            QTest.keyClick(terminal, Qt.Key.Key_Backspace)
+        terminal._paste_file_paths(files[:1])
+        send('\x1b[7;1H›  [Image #1] ')
+        check(colors[:1])
+    finally:
+        terminal._backend = None

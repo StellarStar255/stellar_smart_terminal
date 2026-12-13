@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.177 release notes](docs/releases/v1.35.177.md) — Reconnect SSH after network changes, optionally resume tmux sessions, and keep project commands when opening a local terminal from SSH. The navigator now uses one status dot.
+[v1.35.178 release notes](docs/releases/v1.35.178.md) — Keep Codex previews in sync when editing attachments and limit repeated navigator activation during rapid focus changes.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

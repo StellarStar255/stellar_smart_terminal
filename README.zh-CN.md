@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.177 更新说明](docs/releases/v1.35.177.md) — 网络切换后自动重连 SSH，可选用 tmux 恢复会话。从 SSH 新建本地终端保留项目命令，导航手柄用一个圆点显示任务状态。
+[v1.35.178 更新说明](docs/releases/v1.35.178.md) — 修复 Codex 图片预览空白和删图后显示错图的问题，限制快速切窗时导航条反复置顶。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
