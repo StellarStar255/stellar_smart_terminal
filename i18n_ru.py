@@ -1,6 +1,23 @@
 """Russian interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "live.all": "Все окна",
+    "live.current": "Текущее окно",
+    "layout.recent": "Недавно закрытые вкладки",
+    "layout.panes": "Панелей: {n}",
+    "layout.preview": "Просмотр и открытие…",
+    "layout.horizontal": "Рядом",
+    "layout.vertical": "Друг над другом",
+    "layout.persist": "Сохранить папки в шаблоне",
+    "watch.title": "Зависания",
+    "watch.time": "Обнаружено",
+    "watch.gap": "Интервал",
+    "watch.windows": "Окна",
+    "watch.panes": "Панели",
+    "watch.output": "Вывод до сбоя",
+    "watch.hint": "Последние 100 событий. ≥ означает неизвестное время восстановления.",
+    "watch.empty": "Зависаний не найдено",
+    "watch.error": "Не удалось прочитать журнал",
     "layout.invalid": "Шаблон недействителен или больше 64 панелей",
     "layout.command": "Команда запуска (необязательно, хранится локально открытым текстом)",
     "layout.save": "Сохранить окно как шаблон…",

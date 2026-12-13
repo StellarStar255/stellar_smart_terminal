@@ -1,6 +1,23 @@
 """Japanese interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "live.all": "すべてのウィンドウ",
+    "live.current": "現在のウィンドウ",
+    "layout.recent": "最近閉じたタブ",
+    "layout.panes": "{n} ペイン",
+    "layout.preview": "プレビューして開く…",
+    "layout.horizontal": "左右分割",
+    "layout.vertical": "上下分割",
+    "layout.persist": "フォルダ変更をテンプレートに保存",
+    "watch.title": "応答遅延",
+    "watch.time": "検出日時",
+    "watch.gap": "応答間隔",
+    "watch.windows": "ウィンドウ",
+    "watch.panes": "ペイン",
+    "watch.output": "直前の出力",
+    "watch.hint": "最新100件。≥ は復帰時刻不明です。",
+    "watch.empty": "遅延の記録はありません",
+    "watch.error": "診断ログを読み取れません",
     "layout.invalid": "テンプレートが無効か、ペインが64個を超えています",
     "layout.command": "起動コマンド（任意、ローカルに平文で保存）",
     "layout.save": "ウィンドウをテンプレートとして保存…",

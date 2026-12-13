@@ -20,6 +20,11 @@ def test_open_terminal_search_across_windows_and_closed_target():
         b.tab_widget.setCurrentIndex(0)
         dialog = LiveSearch(a)
         dialog.show()
+        dialog.scope.setCurrentIndex(1)
+        dialog.query.setText('orchard-24')
+        QTest.qWait(350)
+        assert not dialog.results.count()
+        dialog.scope.setCurrentIndex(0)
         dialog.query.setText('unrelated')
         dialog.query.setText('ORCHARD-24')
         for _ in range(100):
@@ -28,6 +33,8 @@ def test_open_terminal_search_across_windows_and_closed_target():
                 break
         assert dialog.results.count() == 1
         assert '蓝莓' in dialog.results.item(0).text()
+        assert 'more' in dialog.preview.toPlainText()
+        assert dialog.preview.extraSelections()[0].cursor.selectedText() == 'orchard-24'
         QTest.keyClick(dialog.query, Qt.Key.Key_Return)
         assert b.tab_widget.currentIndex() == idx
         assert b.active_terminal is term

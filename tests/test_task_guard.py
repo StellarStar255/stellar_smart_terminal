@@ -7,6 +7,7 @@ def test_foreground_job(monkeypatch):
     term = SimpleNamespace(is_starting=lambda: False, is_running=lambda: True,
                            _process_start_token=(['bash'], '.', ()), screen=None,
                            _backend=SimpleNamespace(_child_pid=101, _master_fd=8))
+    monkeypatch.setattr(task_guard, 'process_image', lambda pid: '/bin/bash')
     monkeypatch.setattr(task_guard.sys, 'platform', 'linux')
     monkeypatch.setattr(task_guard.os, 'tcgetpgrp', lambda fd: 101, raising=False)
     assert not task_guard.at_risk(term, None)
@@ -48,6 +49,9 @@ def test_real_shell_and_foreground_task(tmp_path):
         backend.write(b'sleep 1\r')
         wait_for_state(True)
         wait_for_state(False)
+        backend.write(b'exec sleep 2\r')
+        wait_for_state(True)
+        assert task_guard.os.tcgetpgrp(backend._master_fd) == backend._child_pid
     finally:
         backend.stop()
 

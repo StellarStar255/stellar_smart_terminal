@@ -1,6 +1,23 @@
 """Korean interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "live.all": "모든 창",
+    "live.current": "현재 창",
+    "layout.recent": "최근 닫은 탭",
+    "layout.panes": "분할 창 {n}개",
+    "layout.preview": "미리 보고 열기…",
+    "layout.horizontal": "좌우 분할",
+    "layout.vertical": "상하 분할",
+    "layout.persist": "폴더 변경을 템플릿에 저장",
+    "watch.title": "응답 지연",
+    "watch.time": "감지 시각",
+    "watch.gap": "응답 간격",
+    "watch.windows": "창",
+    "watch.panes": "분할 창",
+    "watch.output": "직전 출력",
+    "watch.hint": "최근 100건. ≥는 복구 시각 미상입니다.",
+    "watch.empty": "응답 지연 기록 없음",
+    "watch.error": "진단 로그를 읽을 수 없습니다",
     "layout.invalid": "잘못된 템플릿 또는 창이 64개 초과",
     "layout.command": "시작 명령 (선택 사항, 로컬에 일반 텍스트로 저장)",
     "layout.save": "창을 템플릿으로 저장…",

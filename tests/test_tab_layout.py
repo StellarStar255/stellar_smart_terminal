@@ -150,3 +150,121 @@ def test_template_real_start_and_reopen_without_replay(window, monkeypatch, tmp_
     QTest.qWait(900)
     assert win.terminal.is_running()
     assert marker.read_bytes() == before
+
+
+def test_missing_recent_does_not_hide_older_tab(window, tmp_path):
+    win, starts = window
+    win._close_tab(0)
+    win._add_new_tab(tab_name='Later', tab_cwd=str(tmp_path / 'missing'))
+    win._close_tab(0)
+    win._reopen_tab()
+    assert starts[0][2]['cwd'] == str(tmp_path)
+    assert len(win._closed_tabs) == 1 and win._closed_tabs[0]['name'] == 'Later'
+
+
+def test_recent_menu_opens_selected_entry(window):
+    from PyQt6.QtWidgets import QMenu
+    win, starts = window
+    win.tab_widget.setTabText(0, 'Berry')
+    win._close_tab(0)
+    win._add_new_tab(tab_name='Lime')
+    win._close_tab(0)
+    menu = QMenu(win)
+    win._fill_closed_tabs(menu)
+    assert 'Berry' in menu.actions()[1].text()
+    menu.actions()[1].trigger()
+    assert win.tab_widget.tabText(0) == 'Berry'
+    assert len(starts) == 1 and win._closed_tabs[-1]['name'] == 'Lime'
+
+
+def test_template_copy_rename_repair_and_open_new_window(window, tmp_path, monkeypatch):
+    import app_config
+    import workspace_templates as templates
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import (QCheckBox, QDialogButtonBox, QFileDialog,
+                                 QInputDialog, QPushButton, QTreeWidget)
+    from i18n import t
+    win, starts = window
+    monkeypatch.setattr(app_config, 'get_config_path', lambda: tmp_path / 'settings.json')
+    tab = tab_layout.capture_tab(win, 0)
+    next(tab_layout.leaves(tab['tree']))['cwd'] = str(tmp_path / 'absent')
+    data = dict(tabs=[tab], current=0)
+    templates.store(win, 'Pine', data)
+    names = iter(['Pear', 'Orange'])
+    monkeypatch.setattr(QInputDialog, 'getText', lambda *a, **kw: (next(names), True))
+    templates.rename(win, 'Pine', data, True)
+    templates.rename(win, 'Pear', data, False)
+    assert set(templates.templates()) == {'Pine', 'Orange'}
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *a: str(tmp_path))
+    disabled = []
+    def repair():
+        dialog = QApplication.activeModalWidget()
+        button = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Open)
+        disabled.append(not button.isEnabled())
+        disabled.append(dialog.findChild(QTreeWidget).topLevelItemCount() == 1)
+        next(b for b in dialog.findChildren(QPushButton) if b.text() == t('dir.browse')).click()
+        for box in dialog.findChildren(QCheckBox):
+            box.setChecked(True)
+        button.click()
+    QTimer.singleShot(0, repair)
+    templates.preview(win, 'Orange', data)
+    assert disabled == [True, True]
+    assert len(starts) == 1
+    other = starts[0][0].window()
+    try:
+        assert other is not win and other.tab_widget.count() == 1
+        assert not other._closed_tabs and win.tab_widget.count() == 1
+        assert templates.templates()['Pine'] != templates.templates()['Orange']
+        assert starts[0][2]['cwd'] == str(tmp_path)
+    finally:
+        other._force_closing = True
+        other.close()
+        other.deleteLater()
+
+
+def test_diagnostic_button(window, tmp_path, monkeypatch):
+    import app_logging
+    from PyQt6.QtWidgets import QDialog, QTreeWidget, QPlainTextEdit
+    from i18n import t
+    win, _ = window
+    path = tmp_path / 'garden.log'
+    path.write_text('2026-01-02 11:22:33,100 INFO ui_watchdog: UI heartbeat gap 3.12s '
+                    'windows=1 panes=2 prior_output_Bps=71 stack=tree.py:8:grow\n', encoding='utf-8')
+    monkeypatch.setattr(app_logging, 'LOG_FILE', path)
+    win.diagnostic_btn.click()
+    dialog = next(d for d in win.findChildren(QDialog) if d.windowTitle() == t('watch.title'))
+    table = dialog.findChild(QTreeWidget)
+    for _ in range(100):
+        QTest.qWait(10)
+        if table.topLevelItemCount():
+            break
+    assert table.topLevelItem(0).text(4) == '71'
+    assert dialog.findChild(QPlainTextEdit).toPlainText() == 'tree.py:8:grow'
+    dialog.close()
+
+
+def test_edit_template_keeps_original_until_saved(window, monkeypatch, tmp_path):
+    import app_config
+    import workspace_templates as templates
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QDialogButtonBox, QLineEdit
+
+    monkeypatch.setattr(app_config, 'get_config_path', lambda: tmp_path / 'settings.json')
+    win, starts = window
+    data = dict(tabs=[tab_layout.capture_tab(win, 0)], current=0)
+    templates.store(win, 'Citrus', data)
+
+    def change():
+        dialog = QApplication.activeModalWidget()
+        name, command = dialog.findChildren(QLineEdit)
+        name.setText('Melon')
+        command.setText('echo melon')
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
+
+    QTimer.singleShot(0, change)
+    templates.edit_template(win, 'Citrus', data)
+    saved = templates.templates()
+    assert set(saved) == {'Melon'}
+    assert next(tab_layout.leaves(saved['Melon']['tabs'][0]['tree']))['command'] == 'echo melon'
+    assert 'command' not in next(tab_layout.leaves(data['tabs'][0]['tree']))
+    assert not starts

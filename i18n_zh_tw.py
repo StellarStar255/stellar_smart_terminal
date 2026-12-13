@@ -1,6 +1,23 @@
 """Traditional Chinese interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "live.all": "全部視窗",
+    "live.current": "目前視窗",
+    "layout.recent": "最近關閉的分頁",
+    "layout.panes": "{n} 個窗格",
+    "layout.preview": "預覽並開啟…",
+    "layout.horizontal": "左右分割",
+    "layout.vertical": "上下分割",
+    "layout.persist": "將目錄修改儲存至範本",
+    "watch.title": "卡頓記錄",
+    "watch.time": "偵測時間",
+    "watch.gap": "心跳間隔",
+    "watch.windows": "視窗",
+    "watch.panes": "窗格",
+    "watch.output": "卡頓前輸出",
+    "watch.hint": "最近 100 筆記錄。≥ 表示找不到恢復時間。",
+    "watch.empty": "日誌中沒有卡頓記錄",
+    "watch.error": "無法讀取診斷日誌",
     "layout.invalid": "範本無效或超過 64 個窗格",
     "layout.command": "啟動命令（選填，明文儲存在本機）",
     "layout.save": "將目前視窗儲存為範本…",

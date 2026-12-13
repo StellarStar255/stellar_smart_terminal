@@ -1,6 +1,23 @@
 """Arabic interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "live.all": "كل النوافذ",
+    "live.current": "النافذة الحالية",
+    "layout.recent": "التبويبات المغلقة مؤخرًا",
+    "layout.panes": "الأجزاء: {n}",
+    "layout.preview": "معاينة وفتح…",
+    "layout.horizontal": "جنبًا إلى جنب",
+    "layout.vertical": "فوق بعضها",
+    "layout.persist": "حفظ تغييرات المجلدات في القالب",
+    "watch.title": "سجل التوقف",
+    "watch.time": "وقت الرصد",
+    "watch.gap": "الفاصل",
+    "watch.windows": "النوافذ",
+    "watch.panes": "الأجزاء",
+    "watch.output": "الإخراج السابق",
+    "watch.hint": "آخر 100 حدث. ≥ يعني أن وقت الاستعادة غير معروف.",
+    "watch.empty": "لا توجد توقفات مسجلة",
+    "watch.error": "تعذرت قراءة سجل التشخيص",
     "layout.invalid": "القالب غير صالح أو يتجاوز 64 جزءًا",
     "layout.command": "أمر البدء (اختياري، يُحفظ محليًا كنص عادي)",
     "layout.save": "حفظ النافذة كقالب…",

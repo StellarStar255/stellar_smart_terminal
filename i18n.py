@@ -31,6 +31,23 @@ SUPPORTED_LANGUAGES = {
 _current_language = "zh"
 
 TRANSLATIONS = {
+    "live.all": {"zh": "全部窗口", "en": "All windows", "fr": "Toutes les fenêtres"},
+    "live.current": {"zh": "当前窗口", "en": "Current window", "fr": "Fenêtre active"},
+    "layout.recent": {"zh": "最近关闭的标签", "en": "Recently Closed Tabs", "fr": "Onglets récemment fermés"},
+    "layout.panes": {"zh": "{n} 个窗格", "en": "Panes: {n}", "fr": "Volets : {n}"},
+    "layout.preview": {"zh": "预览并打开…", "en": "Preview and Open…", "fr": "Aperçu et ouverture…"},
+    "layout.horizontal": {"zh": "左右分屏", "en": "Side by side", "fr": "Côte à côte"},
+    "layout.vertical": {"zh": "上下分屏", "en": "Stacked", "fr": "Superposés"},
+    "layout.persist": {"zh": "将目录修改保存到模板", "en": "Save directory changes to template", "fr": "Enregistrer les dossiers dans le modèle"},
+    "watch.title": {"zh": "卡顿记录", "en": "UI stalls", "fr": "Blocages"},
+    "watch.time": {"zh": "检测时间", "en": "Detected", "fr": "Détection"},
+    "watch.gap": {"zh": "心跳间隔", "en": "Heartbeat gap", "fr": "Intervalle"},
+    "watch.windows": {"zh": "窗口", "en": "Windows", "fr": "Fenêtres"},
+    "watch.panes": {"zh": "窗格", "en": "Panes", "fr": "Volets"},
+    "watch.output": {"zh": "卡顿前输出", "en": "Prior output", "fr": "Sortie avant blocage"},
+    "watch.hint": {"zh": "最近 100 条记录。≥ 表示未找到恢复时间。", "en": "Last 100 events. ≥ indicates no recovery time was found.", "fr": "100 derniers événements. ≥ signale une reprise inconnue."},
+    "watch.empty": {"zh": "日志中没有卡顿记录", "en": "No UI stalls in the logs", "fr": "Aucun blocage enregistré"},
+    "watch.error": {"zh": "无法读取诊断日志", "en": "Cannot read diagnostic log", "fr": "Journal de diagnostic illisible"},
     "layout.invalid": {"zh": "模板无效或超过 64 个窗格", "en": "Invalid template or more than 64 panes", "fr": "Modèle invalide ou plus de 64 volets"},
     "layout.command": {"zh": "启动命令（可选，明文保存在本机）", "en": "Startup command (optional, saved locally in plain text)", "fr": "Commande au démarrage (facultative, enregistrée en clair)"},
     "layout.save": {"zh": "保存当前窗口为模板…", "en": "Save Window as Template…", "fr": "Enregistrer la fenêtre comme modèle…"},

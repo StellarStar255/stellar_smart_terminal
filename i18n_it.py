@@ -1,6 +1,23 @@
 """Italian interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "live.all": "Tutte le finestre",
+    "live.current": "Finestra corrente",
+    "layout.recent": "Schede chiuse di recente",
+    "layout.panes": "Riquadri: {n}",
+    "layout.preview": "Anteprima e apertura…",
+    "layout.horizontal": "Affiancati",
+    "layout.vertical": "Sovrapposti",
+    "layout.persist": "Salva le cartelle nel modello",
+    "watch.title": "Blocchi",
+    "watch.time": "Rilevato",
+    "watch.gap": "Intervallo",
+    "watch.windows": "Finestre",
+    "watch.panes": "Riquadri",
+    "watch.output": "Output precedente",
+    "watch.hint": "Ultimi 100 eventi. ≥ indica ripresa sconosciuta.",
+    "watch.empty": "Nessun blocco registrato",
+    "watch.error": "Registro diagnostico illeggibile",
     "layout.invalid": "Modello non valido o più di 64 pannelli",
     "layout.command": "Comando iniziale (facoltativo, salvato in chiaro in locale)",
     "layout.save": "Salva finestra come modello…",

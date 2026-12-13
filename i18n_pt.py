@@ -1,6 +1,23 @@
 """Brazilian Portuguese interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "live.all": "Todas as janelas",
+    "live.current": "Janela atual",
+    "layout.recent": "Abas fechadas recentemente",
+    "layout.panes": "Painéis: {n}",
+    "layout.preview": "Visualizar e abrir…",
+    "layout.horizontal": "Lado a lado",
+    "layout.vertical": "Empilhados",
+    "layout.persist": "Salvar pastas no modelo",
+    "watch.title": "Travamentos",
+    "watch.time": "Detecção",
+    "watch.gap": "Intervalo",
+    "watch.windows": "Janelas",
+    "watch.panes": "Painéis",
+    "watch.output": "Saída anterior",
+    "watch.hint": "Últimos 100 eventos. ≥ indica recuperação desconhecida.",
+    "watch.empty": "Nenhum travamento registrado",
+    "watch.error": "Falha ao ler o log",
     "layout.invalid": "Modelo inválido ou mais de 64 painéis",
     "layout.command": "Comando inicial (opcional, salvo localmente em texto simples)",
     "layout.save": "Salvar janela como modelo…",

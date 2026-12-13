@@ -89,6 +89,8 @@ class MenusMixin:
         menu = menubar.addMenu(t("menu.file"))
         self._shortcut_menu_action(menu, "new_terminal", "shortcuts.act.new_terminal")
         self._shortcut_menu_action(menu, "reopen_tab", "layout.reopen")
+        closed = menu.addMenu(t('layout.recent'))
+        closed.aboutToShow.connect(lambda: self._fill_closed_tabs(closed))
         self._shortcut_menu_action(menu, "new_tab", "shortcuts.act.new_tab")
         # Cmd+N / Cmd+Shift+N / Cmd+O：终端聚焦时由 ShortcutOverride 放行
         # （macOS 上 Cmd+字母默认被终端抢走），见那里的说明
@@ -113,6 +115,22 @@ class MenusMixin:
         menu.addSeparator()
         self._shortcut_menu_action(menu, "close_tab", "shortcuts.act.close_tab")
         self._file_menu = menu
+
+    def _fill_closed_tabs(self, menu):
+        import time
+        import tab_layout
+        menu.clear()
+        if not self._closed_tabs:
+            menu.addAction(t('layout.empty')).setEnabled(False)
+        for tab in reversed(self._closed_tabs):
+            panes = list(tab_layout.leaves(tab['tree']))
+            active = next((pane for pane in panes if pane['active']), panes[0])
+            stamp = time.strftime('%m-%d %H:%M:%S', time.localtime(tab['closed_at']))
+            path = self.fontMetrics().elidedText(active['cwd'], Qt.TextElideMode.ElideMiddle, 300)
+            label = f"{tab['name']}   ·   {path}   ·   {t('layout.panes', n=len(panes))}   ·   {stamp}"
+            action = menu.addAction(label.replace('&', '&&'))
+            action.setToolTip('\n'.join(pane['cwd'] for pane in panes))
+            action.triggered.connect(lambda _, entry=tab: self._restore_closed_tab(entry))
 
     def _fill_recent_dirs_menu(self, menu: QMenu):
         """最近用过的工作目录（按使用频率），点一下即切换。"""
@@ -140,7 +158,7 @@ class MenusMixin:
         if path:
             self._open_file_in_editor(path)
 
-    def _open_new_window(self):
+    def _open_new_window(self, *, empty=False):
         """新开一个空窗口（与拆出标签的窗口同款：登记跟踪、分配颜色）。"""
         try:
             win = host_class(self)(sidebar_width_snapshot=self._sidebar_width_snapshot())
@@ -149,7 +167,10 @@ class MenusMixin:
             except Exception:
                 logger.debug("_open_new_window: color failed", exc_info=True)
             win.show()
-            win._start_empty_terminal_shell()
+            if empty:
+                win._close_tab(0, remember=False)
+            else:
+                win._start_empty_terminal_shell()
             win.raise_()
             win.activateWindow()
             self._track_detached_window(win)

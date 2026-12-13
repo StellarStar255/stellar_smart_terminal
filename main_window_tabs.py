@@ -677,10 +677,19 @@ class TabSplitMixin:
         if not self._closed_tabs:
             self.statusbar.showMessage(t('layout.empty'), 3000)
             return
-        tab = self._closed_tabs[-1]
-        if tab_layout.available(self, [tab]):
-            tab_layout.open_tab(self, tab)
-            self._closed_tabs.pop()
+        for tab in reversed(self._closed_tabs):
+            if tab_layout.available(self, [tab]):
+                self._restore_closed_tab(tab, checked=True)
+                return
+
+    def _restore_closed_tab(self, tab, *, checked=False):
+        if not checked and not tab_layout.available(self, [tab]):
+            return
+        for index, saved in enumerate(self._closed_tabs):
+            if saved is tab:
+                tab_layout.open_tab(self, tab)
+                del self._closed_tabs[index]
+                return
 
     def _close_tab(self, index, auto_create_new=False, *, remember=True):
         """关闭指定标签页
@@ -707,7 +716,9 @@ class TabSplitMixin:
             return
 
         if targets and remember and not auto_create_new:
-            self._closed_tabs.append(tab_layout.capture_tab(self, index))
+            snapshot = tab_layout.capture_tab(self, index)
+            snapshot['closed_at'] = time.time()
+            self._closed_tabs.append(snapshot)
 
         # 先停止 OpenAI API 服务器（如果有）
         if self.openai_server_manager.is_running(index):

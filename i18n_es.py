@@ -1,6 +1,23 @@
 """Spanish interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "live.all": "Todas las ventanas",
+    "live.current": "Ventana actual",
+    "layout.recent": "Pestañas cerradas recientemente",
+    "layout.panes": "Paneles: {n}",
+    "layout.preview": "Vista previa y apertura…",
+    "layout.horizontal": "Lado a lado",
+    "layout.vertical": "Apilados",
+    "layout.persist": "Guardar directorios en la plantilla",
+    "watch.title": "Bloqueos",
+    "watch.time": "Detección",
+    "watch.gap": "Intervalo",
+    "watch.windows": "Ventanas",
+    "watch.panes": "Paneles",
+    "watch.output": "Salida previa",
+    "watch.hint": "Últimos 100 eventos. ≥ indica recuperación desconocida.",
+    "watch.empty": "Sin bloqueos registrados",
+    "watch.error": "No se puede leer el registro",
     "layout.invalid": "Plantilla no válida o más de 64 paneles",
     "layout.command": "Comando inicial (opcional, guardado localmente en texto plano)",
     "layout.save": "Guardar ventana como plantilla…",

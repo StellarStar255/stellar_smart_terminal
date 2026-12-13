@@ -1167,6 +1167,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         log_header_layout.addStretch()
 
+        self.diagnostic_btn = QPushButton(t("watch.title"))
+        self.diagnostic_btn.clicked.connect(self._show_ui_diagnostics)
+        log_header_layout.addWidget(self.diagnostic_btn)
+
         # 清空日志按钮
         self.clear_log_btn = QPushButton(t("log.clear"))
         self.clear_log_btn.setStyleSheet("""
@@ -5878,6 +5882,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 日志面板
         if hasattr(self, 'log_title'):
             self.log_title.setText(t("log.title"))
+        if hasattr(self, 'diagnostic_btn'):
+            self.diagnostic_btn.setText(t("watch.title"))
         if hasattr(self, 'clear_log_btn'):
             self.clear_log_btn.setText(t("log.clear"))
 
@@ -5976,6 +5982,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
 
 
+
+    def _show_ui_diagnostics(self):
+        from ui_watchdog import show_diagnostics
+        show_diagnostics(self)
 
     def _clear_log(self):
         """清空日志"""

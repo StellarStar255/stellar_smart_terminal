@@ -1,6 +1,23 @@
 """German interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "live.all": "Alle Fenster",
+    "live.current": "Aktuelles Fenster",
+    "layout.recent": "Kürzlich geschlossene Tabs",
+    "layout.panes": "Bereiche: {n}",
+    "layout.preview": "Vorschau und Öffnen…",
+    "layout.horizontal": "Nebeneinander",
+    "layout.vertical": "Übereinander",
+    "layout.persist": "Ordneränderungen in Vorlage speichern",
+    "watch.title": "UI-Hänger",
+    "watch.time": "Erkannt",
+    "watch.gap": "Intervall",
+    "watch.windows": "Fenster",
+    "watch.panes": "Bereiche",
+    "watch.output": "Vorherige Ausgabe",
+    "watch.hint": "Letzte 100 Ereignisse. ≥ bedeutet unbekannte Erholungszeit.",
+    "watch.empty": "Keine Hänger protokolliert",
+    "watch.error": "Diagnoseprotokoll nicht lesbar",
     "layout.invalid": "Ungültige Vorlage oder mehr als 64 Bereiche",
     "layout.command": "Startbefehl (optional, lokal im Klartext gespeichert)",
     "layout.save": "Fenster als Vorlage speichern…",

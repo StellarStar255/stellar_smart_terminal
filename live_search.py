@@ -5,8 +5,11 @@ from threading import Event
 from weakref import ref
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, Qt, QTimer
-from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QListWidget, QVBoxLayout
+from PyQt6.QtCore import QEvent, QPointF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QTextCharFormat, QTextLayout, QTextDocument
+from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
+                             QListWidget, QPlainTextEdit, QStyle, QStyledItemDelegate,
+                             QStyleOptionViewItem, QTextEdit, QVBoxLayout)
 
 from i18n import t
 from window_navigator import WindowNavigatorPanel
@@ -14,9 +17,8 @@ from window_navigator import WindowNavigatorPanel
 
 def scan(term, query, cancel):
     # Only Python screen data is accessed on the search worker.
-    while not term._screen_lock.acquire(timeout=.05):
-        if cancel.is_set() or term._cleaned_up:
-            return []
+    if not term._screen_lock.acquire(timeout=.04):
+        return None
     try:
         if cancel.is_set() or term._cleaned_up:
             return []
@@ -27,14 +29,27 @@ def scan(term, query, cancel):
         term._screen_lock.release()
     hits = []
     needle = query.lower()
-    for row in reversed(range(len(history) + len(visible))):
+    count = len(history) + len(visible)
+
+    def row_text(row):
+        line = history[row] if row < len(history) else visible[row - len(history)]
+        if not line:
+            return ''
+        # Avoid building column maps and scanning blank right margins on misses.
+        if isinstance(line, dict) and not needle.endswith(' ') and all(hasattr(c, 'data') for c in line.values()):
+            return ''.join(cell.data if cell is not None else ' '
+                           for cell in (line.get(i) for i in range(max(line) + 1)))
+        return term._extract_search_line(line, cols)[0]
+
+    for row in reversed(range(count)):
         if cancel.is_set():
             break
-        line = history[row] if row < len(history) else visible[row - len(history)]
-        text, _ = term._extract_search_line(line, cols)
+        text = row_text(row)
         offset = text.lower().find(needle)
         if offset >= 0:
-            hits.append((row, text, offset))
+            start = max(0, row - 2)
+            context = [row_text(i).rstrip() for i in range(start, min(count, row + 3))]
+            hits.append((row, text, offset, context, row - start))
             if len(hits) >= 100:
                 break
     return hits
@@ -51,7 +66,7 @@ def locate(term, row, text, query):
             return None
         line = history[row] if row < len(history) else term.screen.buffer[row - len(history)]
         current, cols = term._extract_search_line(line, term.screen.columns)
-        if current != text:
+        if current.rstrip() != text.rstrip():
             return None
         matches = term._match_search_snapshot(query, [], [(current, cols)], term.screen.columns,
                                               lambda: False)
@@ -60,7 +75,45 @@ def locate(term, row, text, query):
         term._screen_lock.release()
 
 
+def highlight():
+    fmt = QTextCharFormat()
+    fmt.setBackground(QColor('#ffda74'))
+    fmt.setForeground(QColor('#272119'))
+    return fmt
+
+
+class HitDelegate(QStyledItemDelegate):
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        style = opt.widget.style()
+        rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, opt.widget)
+        text = opt.text
+        opt.text = ''
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+        painter.save()
+        painter.setClipRect(rect)
+        selected = opt.state & QStyle.StateFlag.State_Selected
+        painter.setPen((opt.palette.highlightedText() if selected else opt.palette.text()).color())
+        layout = QTextLayout(text, opt.font)
+        start, length = index.data(Qt.ItemDataRole.UserRole)
+        span = QTextLayout.FormatRange()
+        span.start = len(text[:start].encode('utf-16-le')) // 2
+        span.length = len(text[start:start + length].encode('utf-16-le')) // 2
+        span.format = highlight()
+        layout.setFormats([span])
+        layout.beginLayout()
+        line = layout.createLine()
+        line.setLineWidth(100000)
+        layout.endLayout()
+        layout.draw(painter, QPointF(rect.topLeft()))
+        painter.restore()
+
+
 class LiveSearch(QDialog):
+    ready = pyqtSignal(object, object, object, str)
+
+
     def __init__(self, owner):
         super().__init__(owner)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -70,10 +123,26 @@ class LiveSearch(QDialog):
         self.query = QLineEdit()
         self.query.setPlaceholderText(t('live.find'))
         self.query.setClearButtonEnabled(True)
+        self.scope = QComboBox()
+        self.scope.addItems([t('live.all'), t('live.current')])
+        header = QHBoxLayout()
+        header.addWidget(self.query, 1)
+        header.addWidget(self.scope)
+        layout.addLayout(header)
         self.results = QListWidget()
+        self.results.setItemDelegate(HitDelegate(self.results))
+        self.results.setUniformItemSizes(True)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        self.preview.setMaximumHeight(140)
+        self.preview.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.status = QLabel()
-        for widget in (self.query, self.results, self.status):
-            layout.addWidget(widget)
+        layout.addWidget(self.results, 1)
+        layout.addWidget(self.preview)
+        layout.addWidget(self.status)
+        self.results.currentRowChanged.connect(self.show_context)
+        self.scope.currentIndexChanged.connect(self.restart)
+        self.ready.connect(self.receive, Qt.ConnectionType.QueuedConnection)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.advance)
@@ -84,6 +153,24 @@ class LiveSearch(QDialog):
         self.results.itemActivated.connect(self.jump)
         self.results.itemClicked.connect(self.jump)
         self.finished.connect(self.stop)
+
+    def show_context(self, index):
+        self.preview.setExtraSelections([])
+        self.preview.clear()
+        if index < 0:
+            return
+        _, _, _, lines, center = self.hits[index]
+        self.preview.setPlainText('\n'.join(lines))
+        doc = self.preview.document()
+        block = doc.findBlockByNumber(center)
+        cursor = doc.find(self.query.text(), block.position(), QTextDocument.FindFlag(0))
+        if not cursor.isNull():
+            selection = QTextEdit.ExtraSelection()
+            selection.cursor = cursor
+            selection.format = highlight()
+            cursor.clearSelection()
+            self.preview.setTextCursor(cursor)
+            self.preview.setExtraSelections([selection])
 
     def eventFilter(self, obj, event):
         if (obj is self.query and event.type() == QEvent.Type.KeyPress
@@ -104,11 +191,13 @@ class LiveSearch(QDialog):
         self.results.clear()
         self.hits = []
         self.pending = deque()
-        self.future = None
         self.status.clear()
         if self.query.text():
             self.status.setText('…')
-            for w in QApplication.topLevelWidgets():
+            windows = [self.parent()]
+            if not self.scope.currentIndex():
+                windows.extend(w for w in QApplication.topLevelWidgets() if w is not self.parent())
+            for w in windows:
                 if not isinstance(w, type(self.parent())) or not w.isVisible():
                     continue
                 for idx, group in w.tab_terminals.items():
@@ -116,42 +205,57 @@ class LiveSearch(QDialog):
                         pane = term.get_split_label() or i
                         label = f"{w.windowTitle()}  ›  {w.tab_widget.tabText(idx)}  ›  {pane}"
                         self.pending.append((ref(term), label))
-            self.timer.start(220)
+            self.timer.start(110)
 
     def advance(self):
-        if self.future is not None:
-            if not self.future.done():
-                self.timer.start(30)
-                return
-            try:
-                rows = self.future.result()
-            except Exception:
-                logging.getLogger(__name__).exception("Open terminal search failed")
-                self.stop()
-                self.status.setText(t("live.stale"))
-                return
-            for row, text, offset in rows:
-                self.hits.append((self.target, row, text))
-                snippet = text[max(0, offset - 40):offset + 100].strip()
-                self.results.addItem(f"{self.label}    {snippet}")
-            self.future = None
-            if self.results.currentRow() < 0 and self.hits:
-                self.results.setCurrentRow(0)
         while self.pending:
-            self.target, self.label = self.pending.popleft()
-            term = self.target()
+            target, label = self.pending.popleft()
+            term = target()
             if term is None or sip.isdeleted(term) or term._cleaned_up:
                 continue
-            self.future = term._get_search_executor().submit(scan, term, self.query.text(), self.cancel)
-            self.timer.start(30)
+            term._get_search_executor().submit(self.worker, term, self.query.text(), self.cancel, target, label)
             break
-        self.status.setText(f"{t('live.lines')}  {len(self.hits)}" + (' …' if self.future else ''))
+        else:
+            self.status.setText(f"{t('live.lines')}  {len(self.hits)}")
+
+    def worker(self, term, query, cancel, target, label):
+        try:
+            rows = scan(term, query, cancel)
+        except Exception:
+            logging.getLogger(__name__).exception("Open terminal search failed")
+            rows = []
+        if not cancel.is_set():
+            try:
+                self.ready.emit(cancel, rows, target, label)
+            except RuntimeError:
+                pass  # Owner window closed during scan.
+
+    def receive(self, cancel, rows, target, label):
+        if cancel is not self.cancel or cancel.is_set():
+            return
+        if rows is None:
+            self.pending.append((target, label))
+        else:
+            for row, text, offset, context, center in rows:
+                self.hits.append((target, row, text, context, center))
+                prefix = self.fontMetrics().elidedText(label, Qt.TextElideMode.ElideMiddle,
+                                                        self.results.width() // 3) + '    '
+                start = max(0, offset - 24)
+                snippet = text[start:offset + 100].rstrip()
+                self.results.addItem(prefix + snippet)
+                item = self.results.item(self.results.count() - 1)
+                item.setData(Qt.ItemDataRole.UserRole, (len(prefix) + offset - start, len(self.query.text())))
+                item.setToolTip(label)
+            if self.results.currentRow() < 0 and self.hits:
+                self.results.setCurrentRow(0)
+        self.status.setText(f"{t('live.lines')}  {len(self.hits)} …")
+        self.advance()
 
     def jump(self):
         index = self.results.currentRow()
         if index < 0 or self.cancel.is_set():
             return
-        target, row, text = self.hits[index]
+        target, row, text, _, _ = self.hits[index]
         term = target()
         query = self.query.text()
         if term is not None and not sip.isdeleted(term) and not term._cleaned_up:

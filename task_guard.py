@@ -35,6 +35,18 @@ def windows_parents():
         api.CloseHandle(w.HANDLE(handle))
 
 
+def process_image(pid):
+    """Read the current executable, even after exec replaced the original shell."""
+    if sys.platform == 'darwin':
+        import ctypes
+        path = ctypes.create_string_buffer(4096)
+        if ctypes.CDLL('/usr/lib/libproc.dylib').proc_pidpath(pid, path, len(path)) > 0:
+            return os.fsdecode(path.value)
+    elif sys.platform.startswith('linux'):
+        return os.readlink(f'/proc/{pid}/exe')
+    return None
+
+
 def at_risk(term, parents):
     if getattr(term, '_ssh_recovery', None) is not None:
         return True
@@ -63,7 +75,19 @@ def at_risk(term, parents):
     if sys.platform == 'win32':
         return not pid or parents is None or pid in parents
     try:
-        return not pid or os.tcgetpgrp(backend._master_fd) != pid
+        if not pid or os.tcgetpgrp(backend._master_fd) != pid:
+            return True
+        image = process_image(pid)
+        if not image:
+            return True
+        if os.path.basename(image).lower() == shell:
+            return False
+        # /bin/sh is commonly a symlink to another shell.
+        import shutil
+        original = command[0] if os.path.isabs(command[0]) else shutil.which(command[0])
+        if sys.platform == 'darwin' and original == '/bin/sh' and os.path.exists('/var/select/sh'):
+            original = '/var/select/sh'
+        return not original or not os.path.samefile(original, image)
     except (OSError, TypeError, AttributeError):
         return True
 
