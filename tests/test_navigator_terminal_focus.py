@@ -39,6 +39,41 @@ def press_cmd_shift_arrow(widget, key):
     QTest.qWait(30)
 
 
+def wait_for_activated_terminal(widget):
+    # On Windows the focus widget can change before ActivationChange updates
+    # activeWindow() and the navigator. Do not inject the next key mid-event.
+    app = QApplication.instance()
+    target = widget.window()
+    for _ in range(200):
+        if app.activeWindow() is target and app.focusWidget() is widget:
+            return
+        QTest.qWait(10)
+    assert app.activeWindow() is target
+    assert app.focusWidget() is widget
+
+
+def test_cmd_shift_next_cycle_uses_action_owner_during_activation(windows, monkeypatch):
+    app, (first, second) = windows
+    third = MainWindow()
+    try:
+        third.show()
+        app.processEvents()
+        nav = MainWindow._iter_navigators()[0]
+        monkeypatch.setattr(nav, '_ordered_main_windows', lambda _: [first, second, third])
+        monkeypatch.setattr(app, 'activeWindow', lambda: first)
+        activate = Mock()
+        monkeypatch.setattr(WindowNavigatorPanel, '_activate_window', activate)
+        monkeypatch.setattr(WindowNavigatorPanel, '_focus_window_terminal', Mock())
+        second.shortcut_actions['next_window'].trigger()
+        activate.assert_called_once_with(third)
+        second.shortcut_actions['prev_window'].trigger()
+        activate.assert_called_with(first)
+    finally:
+        third._force_closing = True
+        third.close()
+        third.deleteLater()
+
+
 def test_cmd_shift_arrows_cycle_windows_from_terminal(windows, activate_test_window):
     _, (first, second) = windows
     third = MainWindow()
@@ -47,13 +82,13 @@ def test_cmd_shift_arrows_cycle_windows_from_terminal(windows, activate_test_win
         for window in (first, third, second):
             activate_test_window(window)
             window.terminal.setFocus()
-            wait_for_keyboard_focus(window.terminal)
+            wait_for_activated_terminal(window.terminal)
         press_cmd_shift_arrow(second.terminal, Qt.Key.Key_Up)
-        wait_for_keyboard_focus(first.terminal)
+        wait_for_activated_terminal(first.terminal)
         press_cmd_shift_arrow(first.terminal, Qt.Key.Key_Up)
-        wait_for_keyboard_focus(third.terminal)
+        wait_for_activated_terminal(third.terminal)
         press_cmd_shift_arrow(third.terminal, Qt.Key.Key_Down)
-        wait_for_keyboard_focus(first.terminal)
+        wait_for_activated_terminal(first.terminal)
     finally:
         third._force_closing = True
         third.close()
@@ -67,7 +102,7 @@ def test_arrow_shortcut_activates_window_during_minimize_transition(windows, act
     for window in (first, second):
         activate_test_window(window)
         window.terminal.setFocus()
-        wait_for_keyboard_focus(window.terminal)
+        wait_for_activated_terminal(window.terminal)
 
     shortcut = QSignalSpy(first.shortcut_actions["next_window"].triggered)
     for attempt in range(4):
@@ -76,7 +111,7 @@ def test_arrow_shortcut_activates_window_during_minimize_transition(windows, act
         first.raise_()
         first.activateWindow()
         assert QTest.qWaitForWindowActive(first)
-        wait_for_keyboard_focus(first.terminal)
+        wait_for_activated_terminal(first.terminal)
         assert first._native_ns_window().isKeyWindow()
         assert second in first.nav_panel._ordered_main_windows(app)
         press_cmd_shift_arrow(first.terminal, Qt.Key.Key_Down)
@@ -85,7 +120,7 @@ def test_arrow_shortcut_activates_window_during_minimize_transition(windows, act
             attempt + 1, second.isMinimized(), second._native_ns_window().isVisible(),
             second._native_ns_window().isMiniaturized(),
         )
-        wait_for_keyboard_focus(second.terminal)
+        wait_for_activated_terminal(second.terminal)
         assert app.activeWindow() is second
         assert second._native_ns_window().isKeyWindow()
         assert not second.isMinimized()
@@ -170,7 +205,7 @@ def test_arrow_shortcuts_follow_floating_navigator_order(windows, activate_test_
         for window in (first, third, fourth, second):
             activate_test_window(window)
             window.terminal.setFocus()
-            wait_for_keyboard_focus(window.terminal)
+            wait_for_activated_terminal(window.terminal)
         current = second
         for key, target in (
             (Qt.Key.Key_Down, fourth),
@@ -181,7 +216,7 @@ def test_arrow_shortcuts_follow_floating_navigator_order(windows, activate_test_
             (Qt.Key.Key_Up, second),
         ):
             press_cmd_shift_arrow(current.terminal, key)
-            wait_for_keyboard_focus(target.terminal)
+            wait_for_activated_terminal(target.terminal)
             assert app.activeWindow() is target
             assert nav._resolve_window(nav.window_list.currentItem()) is target
             current = target
@@ -2086,7 +2121,7 @@ def test_cycle_shortcuts_from_floating_search_follow_viewed_window_and_live_bind
     for window in (first, second):
         activate_test_window(window)
         window.terminal.setFocus()
-        wait_for_keyboard_focus(window.terminal)
+        wait_for_activated_terminal(window.terminal)
     previous = second.shortcut_actions["prev_window"]
     second._open_floating_navigator(wait_for_visit=False)
     nav = MainWindow._global_window_navigator
@@ -2102,14 +2137,14 @@ def test_cycle_shortcuts_from_floating_search_follow_viewed_window_and_live_bind
         switched = QSignalSpy(previous.triggered)
         press_cmd_shift_arrow(nav.search_input, Qt.Key.Key_Up)
         assert len(switched) == 1
-        wait_for_keyboard_focus(first.terminal)
+        wait_for_activated_terminal(first.terminal)
         assert not first.isMinimized()
         assert nav.window_list.viewed_window_id == id(first)
 
         focus_floating_search(nav, activate_test_window)
         first.shortcut_actions["next_window"].setShortcut(QKeySequence("F7"))
         QTest.keyClick(nav.search_input, Qt.Key.Key_F7)
-        wait_for_keyboard_focus(second.terminal)
+        wait_for_activated_terminal(second.terminal)
         assert nav.window_list.viewed_window_id == id(second)
         assert nav.search_input.text() == "fictional"
     finally:

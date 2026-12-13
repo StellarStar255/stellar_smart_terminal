@@ -2057,7 +2057,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _cycle_to_window(self, direction):
         """菜单点击入口：委托给类级的窗口循环实现。"""
-        MainWindow._cycle_windows(direction)
+        MainWindow._cycle_windows(direction, source=self)
 
     def _cycle_to_previous_window(self):
         self._cycle_to_window(-1)
@@ -2066,7 +2066,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._cycle_to_window(1)
 
     @classmethod
-    def _cycle_windows(cls, direction):
+    def _cycle_windows(cls, direction, source=None):
         """Cycle through all visible main windows in global navigator order."""
         app = QApplication.instance()
         if not app:
@@ -2082,7 +2082,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if len(wins) < 2:
             return
         hover = _WindowSwitchHover.current
-        current = hover.panel.window() if hover and not sip.isdeleted(hover.panel) else app.activeWindow()
+        # Qt on Windows can deliver the next shortcut to the new window
+        # before activeWindow() catches up. The action owner is authoritative.
+        current = source if source in wins else app.activeWindow()
+        if hover and not sip.isdeleted(hover.panel):
+            current = hover.panel.window()
         if isinstance(current, WindowNavigatorPanel):
             current = current._viewed_window()
         cur = wins.index(current) if current in wins else next(
