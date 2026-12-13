@@ -279,3 +279,69 @@ def test_failed_first_launch_keeps_retry_pane_reserved_and_clears_autofill(host,
     finally:
         term.cleanup()
         term.deleteLater()
+
+
+@pytest.mark.parametrize("entry", ["menu", "button", "shortcut"])
+def test_new_terminal_from_remote_keeps_project_commands(host, tmp_path, monkeypatch, entry):
+    import json
+    from main_window import MainWindow
+    from recent_commands import remember_local_command
+    from terminal_mouse import _FrequentCommandMenu
+
+    project = tmp_path / 'library'
+    project.mkdir()
+    window = MainWindow()
+    panel = Mock()
+    panel._is_mfa_host.return_value = False
+    panel.get_cached_password.return_value = None
+    monkeypatch.setattr(window, '_ensure_remote_panel', lambda: panel)
+    try:
+        window.show()
+        window.working_dir_combo.setCurrentText(str(project))
+        window._apply_working_dir()
+        config = window._get_local_commands_path()
+        config.parent.mkdir(exist_ok=True)
+        preset = {'name': 'Catalog', 'commands': ['echo books']}
+        config.write_text(json.dumps({'presets': [preset]}))
+        window._load_local_commands()
+        remember_local_command(str(project), preset['name'], preset['commands'])
+        window._open_ssh_terminal_tab(host, '/remote')
+        remote = window.terminal
+        remote._backend._child_pid = 123
+        monkeypatch.setattr('terminal_widget._cwd_via_native', lambda pid: str(tmp_path))
+        if entry == 'menu':
+            remote.new_terminal_requested.emit()
+        elif entry == 'button':
+            window.new_tab_btn.click()
+        else:
+            window.shortcut_actions['new_terminal'].trigger()
+        local = window.terminal
+        assert local is not remote and local._ssh_recovery is None
+        assert window._window_cwd == str(project)
+        assert local._working_dir == str(project)
+        assert local.local_quick_commands_provider() == [preset]
+        quick = QMenu(local)
+        local._populate_local_commands_menu(quick)
+        assert any('Catalog' in a.text() for a in quick.actions())
+        menu = _FrequentCommandMenu(local)
+        local._populate_recent_commands(menu)
+        assert any('Catalog' in a.text() for a in menu.actions())
+        assert remote.is_running()
+        # A genuine local shell that changed directory still takes precedence.
+        monkeypatch.setattr(local, 'get_cwd', lambda: str(tmp_path))
+        window._new_terminal()
+        assert window._window_cwd == str(tmp_path)
+        assert not window.terminal.local_quick_commands_provider()
+        window.tab_widget.setCurrentWidget(local.parentWidget())
+        assert window._window_cwd == str(project)
+    finally:
+        window._force_closing = True
+        window.close()
+        window.deleteLater()
+
+
+def test_crlf_transport_diagnostic_followed_by_close_notice(pane):
+    recovery = pane._ssh_recovery
+    pane._backend.on_output(sr._READY)
+    pane._backend.end(b'Connection to studio closed by remote host.\r\r\nConnection to studio closed.\r\r\n')
+    assert recovery.timer.isActive()

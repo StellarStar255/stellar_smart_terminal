@@ -1577,6 +1577,10 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                         expected_left = area.left() if edge == 'top' else area.right() - frame.width() + 1
                         self.assertEqual(panel.pos().x(), expected_left)
                         self.assertLessEqual(abs(tab.geometry().center().x() - panel.frameGeometry().center().x()), 1)
+                    elif self.app.platformName() in ('xcb', 'windows'):
+                        # These platforms align the handle with the panel title.
+                        self.assertEqual(tab.y(), panel.frameGeometry().top())
+                        self.assertEqual(getattr(tab.geometry(), edge)(), getattr(area, edge)())
                     else:
                         self.assertTrue(tab.geometry().contains(release))
                     docked = tab.geometry()

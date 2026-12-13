@@ -400,6 +400,8 @@ if IS_WINDOWS:
 
         def __init__(self):
             super().__init__()
+            self._console_lock = threading.Lock()
+            self._exit_watcher = None
             self._hpc = None          # PseudoConsole handle
             self._h_process = None    # 子进程 handle
             self._h_thread = None     # 子进程主线程 handle
@@ -578,6 +580,11 @@ if IS_WINDOWS:
                     daemon=True
                 )
                 self._reader_thread.start()
+                if os.path.basename(command[0]).lower() in ('ssh', 'ssh.exe'):
+                    # ConPTY can keep stdout open after ssh.exe exits. Close the
+                    # console on a separate thread while the reader drains stderr.
+                    self._exit_watcher = threading.Thread(target=self._watch_ssh_exit, daemon=True)
+                    self._exit_watcher.start()
 
                 return True
 
@@ -588,6 +595,22 @@ if IS_WINDOWS:
                 traceback.print_exc()
                 self._cleanup()
                 return False
+
+        def _watch_ssh_exit(self):
+            handle = wintypes.HANDLE(self._h_process)
+            while self._running:
+                result = kernel32.WaitForSingleObject(handle, 200)
+                if result == 0:
+                    self._close_console()
+                    return
+                if result != 258:  # WAIT_TIMEOUT
+                    return
+
+        def _close_console(self):
+            with self._console_lock:
+                console, self._hpc = self._hpc, None
+            if console is not None:
+                kernel32.ClosePseudoConsole(wintypes.HANDLE(console))
 
         def _read_pipe_once(self) -> bytes:
             """阻塞读一块；管道关闭（进程退出）或出错返回 b''。"""
@@ -698,13 +721,10 @@ if IS_WINDOWS:
                 if self._input_writer is not None:
                     self._input_writer.close()
                     self._input_writer = None
-            # 关闭 PseudoConsole（这会导致子进程收到关闭信号）
-            if self._hpc is not None:
-                try:
-                    kernel32.ClosePseudoConsole(wintypes.HANDLE(self._hpc))
-                except Exception:
-                    logger.debug("_cleanup: suppressed exception", exc_info=True)
-                self._hpc = None
+            self._close_console()
+            if self._exit_watcher is not None:
+                self._exit_watcher.join()
+                self._exit_watcher = None
 
             # 等待读取线程退出
             if self._reader_thread is not None:

@@ -2669,6 +2669,10 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
     def get_cwd(self) -> Optional[str]:
         """优先读取原生 cwd；失败时返回缓存并在后台查询，不等待 lsof。"""
+        # The local ssh process runs from HOME. It cannot tell us a remote
+        # shell's cwd and must not change the local project for new tabs.
+        if self._ssh_recovery is not None:
+            return self._working_dir
         if self._backend is None or not self._backend.is_running:
             return None
         child_pid = getattr(self._backend, '_child_pid', None)

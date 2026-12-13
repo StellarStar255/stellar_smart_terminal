@@ -191,7 +191,8 @@ class SSHRecovery(QFrame):
         elif status == 255:
             # OpenSSH may append a neutral close notice after its diagnostic.
             # Ignore earlier remote program output, even when it mentions a network error.
-            lines = tail.strip().splitlines()
+            # A PTY may translate OpenSSH CRLF to CR CR LF.
+            lines = [line.strip() for line in tail.splitlines() if line.strip()]
             if lines and re.fullmatch(rb'(?:Shared )?[Cc]onnection to .+ closed\.', lines[-1]):
                 lines.pop()
             diagnostic = lines[-1] if lines else b''
