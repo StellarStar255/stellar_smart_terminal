@@ -245,3 +245,37 @@ def test_lost_tmux_session_does_not_silently_start_new_shell(pane):
     recovery.retry.click()
     assert 'attach-session' in pane._backend.args[-1]
     assert 'new-session' not in pane._backend.args[-1]
+
+
+def test_previous_diagnostic_does_not_trigger_reconnect_on_remote_exit_255(pane):
+    recovery = pane._ssh_recovery
+    pane._backend.on_output(sr._READY + b'\r\nprevious job: broken pipe\r\n')
+    pane._backend.end(b'$ exit 255\r\nConnection to studio closed.\r\n')
+    assert not recovery.timer.isActive()
+
+
+def test_unrelated_remote_output_cannot_mark_tmux_as_missing(pane):
+    recovery = pane._ssh_recovery
+    pane._backend.on_output(sr._READY + sr._MISSING + b'\r\n')
+    pane._backend.end(b'Connection to studio closed.\r\n', 127)
+    assert recovery.message != 'missing'
+
+
+def test_failed_first_launch_keeps_retry_pane_reserved_and_clears_autofill(host, monkeypatch):
+    term = TerminalWidget()
+    term.arm_password_autofill('example-only')
+    recovery = sr.SSHRecovery(term, host, None, True, False)
+    monkeypatch.setattr('terminal_widget.create_backend', Mock(side_effect=OSError('no PTY available')))
+    try:
+        recovery.launch()
+        assert recovery.message == 'review' and not recovery.timer.isActive()
+        assert term.has_started()  # Another Remote action must not reuse this pane.
+        assert term._pending_ssh_password is None
+        monkeypatch.setattr('terminal_widget.create_backend', Backend)
+        recovery.retry.click()
+        assert term.is_running()
+        term._backend.on_output(b'Password:')
+        assert not term._backend.inputs
+    finally:
+        term.cleanup()
+        term.deleteLater()

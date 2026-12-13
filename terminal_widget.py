@@ -1568,6 +1568,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         recovery = self._ssh_recovery
         self.stop_process(keep_recovery=recovery is not None)
         if recovery is not None:
+            self._pending_ssh_password = None
             recovery.finished(255)
         else:
             self._failed_process_start = (*request, (), retry_commands)
@@ -2605,7 +2606,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
         新建但未启动的空白终端返回 False，可被复用（如远程 SSH 复用空闲终端）。
         """
-        return self._has_started_process or self._backend is not None or self.is_starting()
+        # An SSH launch error still owns the pane and its retry controls.
+        return (self._has_started_process or self._backend is not None
+                or self._ssh_recovery is not None or self.is_starting())
 
     def pause_timers(self):
         """暂停/降速定时器（用于窗口失活时减少开销）"""

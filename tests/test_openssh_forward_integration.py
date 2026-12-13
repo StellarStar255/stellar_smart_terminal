@@ -1618,7 +1618,16 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
             wait(recovery.timer.isActive)
             term.send_text('echo unexpected > bad-replay\r')
             wait(lambda: len(sockets) == 3 and recovery.connected and not recovery.block_input)
-            assert (probe(f'after-{persistent}') == pid) == persistent
+            resumed = probe(f'after-{persistent}')
+            assert (resumed == pid) == persistent
+            # A second outage in the same pane must get a fresh retry budget.
+            sockets[-1].shutdown(socket.SHUT_RDWR)
+            wait(recovery.timer.isActive)
+            assert recovery.attempt == 1
+            term.send_text('echo unexpected > bad-replay\r')
+            wait(lambda: len(sockets) == 4 and recovery.connected and not recovery.block_input)
+            assert (probe(f'again-{persistent}') == resumed) == persistent
+            assert recovery.attempt == 0
             assert not (h.directory / 'bad-replay').exists()
             term.send_text('exit\r')
             wait(lambda: term._ssh_recovery is None)

@@ -1031,9 +1031,13 @@ def test_edge_overview_counts_panes_and_respects_output_settings(panels, activat
         QApplication.sendEvent(tab, QHelpEvent(QEvent.Type.ToolTip, point, tab.mapToGlobal(point)))
         wait_for(lambda: QToolTip.isVisible() and QToolTip.text() == tab.toolTip())
         assert tab.isVisible() and not panel.isVisible()
+        with patch('window_navigator.QCursor.pos', return_value=tab.mapToGlobal(point)):
+            window.set_window_output_marker_enabled(False)
+            check_hint(('waiting', 1))
+            _APP.processEvents()
+            assert QToolTip.text() == tab.toolTip()
     finally:
         QToolTip.hideText()
-    window.set_window_output_marker_enabled(False)
     assert not tab._pulse_timer.isActive()
     check_hint(('waiting', 1))
     with patch('main_window.play_notify_sound'):

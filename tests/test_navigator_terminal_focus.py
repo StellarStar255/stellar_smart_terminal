@@ -1713,6 +1713,8 @@ def test_startup_shows_restored_edge_until_first_mouse_visit(windows, monkeypatc
     _, (w, _) = windows
     activate_test_window(w)
     area = w.screen().availableGeometry()
+    # At 125% or above a 320-point panel can cover the screen center.
+    outside = QPoint(area.right() if edge == 'left' else area.left(), area.center().y())
     x = area.left() if edge == 'left' else area.right() - 319
     config = {'navigator_geometry': [x, area.center().y() - 100, 320, 200],
               'navigator_edge_auto_hide': True}
@@ -1729,13 +1731,13 @@ def test_startup_shows_restored_edge_until_first_mouse_visit(windows, monkeypatc
         monkeypatch.setattr(WindowNavigatorPanel, 'raise_', raise_with_inset)
     w._saved_navigator_enabled = True
     with patch('app_config.read_config', return_value=config), patch('app_config.update_config'), patch(
-            'window_navigator.QCursor.pos', return_value=area.center()) as pointer:
+            'window_navigator.QCursor.pos', return_value=outside) as pointer:
         w._restore_navigator_on_startup()
         nav = MainWindow._global_window_navigator
         try:
             # Cocoa can defer a tool window until the launching window becomes active.
             activate_test_window(w)
-            stale_enter = QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(area.center()))
+            stale_enter = QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(outside))
             QApplication.sendEvent(nav, stale_enter)
             QTest.qWait(350)
             assert nav.isVisible()
@@ -1745,7 +1747,8 @@ def test_startup_shows_restored_edge_until_first_mouse_visit(windows, monkeypatc
             panel_top = nav.frameGeometry().top()
             pointer.return_value = nav.frameGeometry().center()
             nav._edge_tab.check_pointer()
-            pointer.return_value = area.center()
+            assert not nav.frameGeometry().adjusted(-6, -6, 6, 6).contains(outside)
+            pointer.return_value = outside
             for _ in range(40):
                 if nav._edge_tab.isVisible():
                     break

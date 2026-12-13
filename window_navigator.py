@@ -19,7 +19,7 @@ from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, Q
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
-    QStyleOptionViewItem, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget, QWIDGETSIZE_MAX,
+    QStyleOptionViewItem, QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget, QWIDGETSIZE_MAX,
 )
 
 import app_config
@@ -1397,6 +1397,7 @@ class _NavigatorEdgeTab(QWidget):
         self._screen_settle.setSingleShot(True)
         self._screen_settle.timeout.connect(self._settle_screen)
         self.docked_edge = None
+        self.last_docked_edge = None
         self.side_handle = None  # (edge, release height relative to the frame)
         self.revealed_anchor = None
         self._reveal_client_position = None
@@ -1719,6 +1720,11 @@ class _NavigatorEdgeTab(QWidget):
         distances = {'top': frame.top() - area.top(), 'left': frame.left() - area.left(),
                      'right': area.right() - frame.right(), 'bottom': area.bottom() - frame.bottom()}
         edge = min(distances, key=distances.get)
+        # A corner has two equally valid destinations. Preserve the user's side
+        # across restarts, allowing for fractional native frame rounding.
+        previous = self.last_docked_edge
+        if previous and abs(distances[previous]) <= 2 and abs(distances[edge]) <= 2:
+            return previous
         return edge if distances[edge] <= 10 else None
 
     def arm(self):
@@ -1811,6 +1817,7 @@ class _NavigatorEdgeTab(QWidget):
         self._hover_origin = None
         self._outside_since = None
         self._stow_pointer = QCursor.pos()
+        self.last_docked_edge = edge
         if self.side_handle and self.side_handle[0] != edge:
             self.side_handle = None
         self._screen_settle.stop()
@@ -2101,8 +2108,14 @@ class _NavigatorEdgeTab(QWidget):
             hint += f'<div>{escape(action)}</div>'
             lines.extend(('', action))
         if self.toolTip() != hint:
+            # Qt caches an open tooltip. Refresh only our own while still hovered.
+            refresh = QToolTip.isVisible() and QToolTip.text() == self.toolTip()
             self.setToolTip(hint)
             self.setAccessibleDescription('\n'.join(lines))
+            if refresh:
+                cursor = QCursor.pos()
+                if self.rect().contains(self.mapFromGlobal(cursor)):
+                    QToolTip.showText(cursor, hint, self)
 
     def _marker_color(self):
         if self._fade.state() == self._fade.State.Running:
@@ -4425,6 +4438,7 @@ class WindowNavigatorPanel(QWidget):
                 if QApplication.platformName().startswith('wayland') and self.screen():
                     # Wayland does not expose global top-level window positions.
                     position = self.screen().availableGeometry().topLeft()
+                patch['navigator_dock_edge'] = self._edge_tab.last_docked_edge
                 patch['navigator_side_handle'] = self._edge_tab.side_handle
                 patch['navigator_geometry'] = [position.x(), position.y(), self.width(), self.height()]
             app_config.update_config(patch, description='navigator')
@@ -4465,6 +4479,10 @@ class WindowNavigatorPanel(QWidget):
                     if (isinstance(handle, (list, tuple)) and len(handle) == 2
                             and handle[0] in ('left', 'right') and type(handle[1]) is int and handle[1] >= 0):
                         self._edge_tab.side_handle = tuple(handle)
+                        self._edge_tab.last_docked_edge = handle[0]
+                    edge = config.get('navigator_dock_edge')
+                    if edge in ('top', 'bottom', 'left', 'right'):
+                        self._edge_tab.last_docked_edge = edge
         except Exception:
             logger.debug("_load_navigator_config: suppressed exception", exc_info=True)
 

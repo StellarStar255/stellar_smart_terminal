@@ -1513,6 +1513,48 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.assertEqual(restored.frameGeometry().top(), top)
                     restored.close()
 
+    def test_restart_preserves_dropped_edge_in_all_corners(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from window_navigator import WindowNavigatorPanel, _navigator_work_area
+
+        for vertical in ('top', 'bottom'):
+            for side in ('left', 'right'):
+                for edge in (side, vertical):
+                    config = {}
+                    with self.subTest(vertical=vertical, side=side, edge=edge), patch(
+                            'app_config.read_config', return_value=config), patch(
+                            'app_config.update_config', side_effect=lambda values, **_: config.update(values)), patch(
+                            'window_navigator.QApplication.applicationState',
+                            return_value=Qt.ApplicationState.ApplicationActive):
+                        panel = WindowNavigatorPanel()
+                        self.addCleanup(panel.deleteLater)
+                        panel.resize(340, 300)
+                        panel.show()
+                        area = _navigator_work_area(panel.screen())
+                        frame = panel.frameGeometry()
+                        getattr(frame, 'move' + side.title())(getattr(area, side)())
+                        getattr(frame, 'move' + vertical.title())(getattr(area, vertical)())
+                        panel.move(frame.topLeft())
+                        with patch('window_navigator.QCursor.pos', return_value=frame.center()):
+                            panel._edge_tab.stow(panel.screen(), edge, frame, dropped=True)
+                        original = panel._edge_tab.geometry()
+                        panel.close()
+                        restored = WindowNavigatorPanel()
+                        self.addCleanup(restored.deleteLater)
+                        restored.show_floating(restore_position=True)
+                        tab = restored._edge_tab
+                        try:
+                            self.assertEqual(tab.edge(), edge)
+                            with patch('window_navigator.QCursor.pos', return_value=restored.frameGeometry().center()) as cursor:
+                                tab.check_pointer()
+                                cursor.return_value = area.bottomRight() if side == 'left' else area.topLeft()
+                                tab.check_pointer()
+                            self.assertEqual(tab.docked_edge, edge)
+                            self.assertEqual(tab.geometry(), original)
+                        finally:
+                            restored.close()
+
     def test_corner_drop_centers_handle_on_panel_and_preserves_side_drop_height(self):
         from unittest.mock import patch
         from window_navigator import WindowNavigatorPanel

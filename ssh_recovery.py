@@ -182,11 +182,15 @@ class SSHRecovery(QFrame):
         self.watchdog.stop()
         self.block_input = True
         tail, self.tail = self.tail, b''
-        if self.session and status == 127 and _MISSING in tail:
+        if self.session and not self.connected and status == 127 and _MISSING in tail:
             self._show('missing')
         elif status == 255:
-            # A live shell may have printed unrelated permission errors.
-            diagnostic = b'\n'.join(tail.strip().splitlines()[-3:])
+            # OpenSSH may append a neutral close notice after its diagnostic.
+            # Ignore earlier remote program output, even when it mentions a network error.
+            lines = tail.strip().splitlines()
+            if lines and re.fullmatch(rb'(?:Shared )?[Cc]onnection to .+ closed\.', lines[-1]):
+                lines.pop()
+            diagnostic = lines[-1] if lines else b''
             if (not self.connected and _PERMANENT.search(tail)) or not _NETWORK.search(diagnostic):
                 self._show('review')
             elif self.auto and self.attempt < len(_DELAYS):
