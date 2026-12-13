@@ -386,3 +386,77 @@ def test_real_template_retry_keeps_successful_shell(window, tmp_path, monkeypatc
     launcher.retry.click()
     wait_layout(win)
     assert first.is_running() and first._backend is original and second.is_running()
+
+
+def test_reopen_recent_does_not_probe_older_mount(window, tmp_path, monkeypatch):
+    win, _ = window
+    old = str(tmp_path / 'unmounted')
+    recent = str(tmp_path)
+    seen = []
+    monkeypatch.setattr(tab_layout.os.path, 'isdir', lambda path: seen.append(path) or True)
+    opened = []
+    tabs = [dict(tree=dict(cwd=path)) for path in (recent, old)]
+    tab_layout.check_tabs(win, tabs, opened.append, first_available=True)
+    wait_layout(win)
+    assert opened == tabs[:1] and old not in seen
+
+
+def test_skip_then_open_only_repaired_pane(window, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QTreeWidget, QPushButton, QDialogButtonBox
+    from i18n import t
+    import workspace_templates as templates
+    win, starts = window
+    missing = tmp_path / 'later'
+    a = dict(cwd=str(tmp_path), label='Pear', active=False)
+    b = dict(cwd=str(missing), label='Lime', active=True, command='echo lime')
+    tree = dict(vertical=False, children=[a, b], sizes=[1, 2])
+    data = dict(tabs=[dict(name='Garden', tree=tree)], current=0)
+    commands = []
+    monkeypatch.setattr(templates, 'confirm_preset_run', lambda w, preset, cmds: commands.extend(cmds) or True)
+    for retry in (False, True):
+        if retry:
+            missing.mkdir()
+
+        def choose():
+            dialog = QApplication.activeModalWidget()
+            button = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Open)
+            skip = next(b for b in dialog.findChildren(QPushButton) if b.text() == t('layout.skip_missing'))
+            if retry:
+                dialog.findChild(QTreeWidget).topLevelItem(0).child(0).child(0).setCheckState(0, Qt.CheckState.Unchecked)
+            elif skip.isVisible():
+                skip.click()
+            if button.isEnabled():
+                button.click()
+            else:
+                QTimer.singleShot(20, choose)
+        QTimer.singleShot(20, choose)
+        templates.preview(win, 'Garden', data)
+        wait_layout(win)
+        assert len(starts) == 1 + retry
+        assert len(commands) == int(retry)
+        assert starts[-1][2]['cwd'] == str(missing if retry else tmp_path)
+        assert tree['children'] == [a, b] and tree['sizes'] == [1, 2]
+
+
+def test_slow_newest_tab_keeps_older_fallback(window, tmp_path, monkeypatch):
+    import threading
+    win, _ = window
+    unavailable, valid = str(tmp_path / 'waiting'), str(tmp_path)
+    release = threading.Event()
+    original = tab_layout.os.path.isdir
+
+    def check(path):
+        if path == unavailable:
+            release.wait(2)
+        return original(path)
+
+    monkeypatch.setattr(tab_layout.os.path, 'isdir', check)
+    results = []
+    try:
+        tab_layout.check_paths(win, [unavailable, valid], results.append, timeout=.25,
+                               priority_groups=[[unavailable], [valid]])
+        QTest.qWait(400)
+        assert results == [{valid: True}]
+    finally:
+        release.set()

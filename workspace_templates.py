@@ -363,6 +363,31 @@ def rename(window, name, data, copy):
     store(window, key, data, previous=None if copy else name)
 
 
+def selected_layout(data, selected):
+    """Filter a launch copy, preserving the saved split sizes and active tab."""
+    def prune(node):
+        if 'children' not in node:
+            return node if id(node) in selected else None
+        children, sizes = [], []
+        for child, size in zip(node['children'], node['sizes']):
+            kept = prune(child)
+            if kept is not None:
+                children.append(kept)
+                sizes.append(size)
+        if children:
+            return dict(node, children=children, sizes=sizes)
+
+    tabs = []
+    current = 0
+    for index, tab in enumerate(data['tabs']):
+        tree = prune(tab['tree'])
+        if tree:
+            if index == data['current']:
+                current = len(tabs)
+            tabs.append(dict(tab, tree=tree))
+    return dict(tabs=tabs, current=current)
+
+
 def preview(window, name, snapshot):
     data = deepcopy(snapshot)
     dialog = QDialog(window)
@@ -386,11 +411,21 @@ def preview(window, name, snapshot):
                 append(parent, child, i)
         else:
             item = QTreeWidgetItem(parent, [node['label'] or str(index), node['cwd']])
+            item.setCheckState(0, Qt.CheckState.Checked)
             paths.append((item, node))
 
     for tab in data['tabs']:
         append(QTreeWidgetItem(tree, [tab['name']]), tab['tree'], 1)
+    for item, _ in paths:
+        parent = item.parent()
+        while parent:
+            parent.setFlags(parent.flags() | Qt.ItemFlag.ItemIsAutoTristate)
+            parent.setCheckState(0, Qt.CheckState.Checked)
+            parent = parent.parent()
     tree.expandAll()
+    skip = QPushButton(t('layout.skip_missing'))
+    skip.hide()
+    layout.addWidget(skip)
     controls = QHBoxLayout()
     browse = QPushButton(t('dir.browse'))
     controls.addWidget(browse)
@@ -413,8 +448,27 @@ def preview(window, name, snapshot):
     retry = QPushButton(t('window.refresh'))
     controls.insertWidget(1, retry)
 
+    missing = []
+    checking = True
+
+    def update_open():
+        selected_items = [item for item, _ in paths if item.checkState(0) == Qt.CheckState.Checked]
+        blocked = any(item in missing for item in selected_items)
+        skip.setVisible(not checking and blocked and len(missing) < len(paths))
+        buttons.button(QDialogButtonBox.StandardButton.Open).setEnabled(
+            not checking and bool(selected_items) and not blocked)
+
+    def skip_missing():
+        for item in missing:
+            item.setCheckState(0, Qt.CheckState.Unchecked)
+
+    skip.clicked.connect(skip_missing)
+    tree.itemChanged.connect(update_open)
+
     def refresh():
-        nonlocal check
+        nonlocal check, checking
+        checking = True
+        skip.hide()
         if check is not None:
             check.stop()
             check.deleteLater()
@@ -425,17 +479,18 @@ def preview(window, name, snapshot):
         check = tab_layout.check_paths(dialog, (node['cwd'] for _, node in paths), checked)
 
     def checked(results):
-        nonlocal check
+        nonlocal check, checking
         check = None
         retry.setEnabled(True)
-        missing = []
+        missing.clear()
         for item, node in paths:
             valid_path = results.get(node['cwd'])
             if not valid_path:
                 missing.append(item)
             item.setText(1, ('' if valid_path else '⚠  ') + node['cwd'])
             item.setToolTip(1, node['cwd'] if valid_path is not None else t('layout.timeout'))
-        buttons.button(QDialogButtonBox.StandardButton.Open).setEnabled(not missing)
+        checking = False
+        update_open()
         if missing:
             tree.setCurrentItem(missing[0])
         persist.setEnabled(changed)
@@ -461,6 +516,7 @@ def preview(window, name, snapshot):
         if dialog.exec() and check is None and buttons.button(QDialogButtonBox.StandardButton.Open).isEnabled():
             if changed and persist.isChecked() and not store(window, name, data):
                 return
-            _launch_checked(window, name, data, fresh.isChecked())
+            selected_ids = {id(node) for item, node in paths if item.checkState(0) == Qt.CheckState.Checked}
+            _launch_checked(window, name, selected_layout(data, selected_ids), fresh.isChecked())
     finally:
         dialog.deleteLater()

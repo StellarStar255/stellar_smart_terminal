@@ -6,6 +6,7 @@ TRANSLATIONS = {
     "tasks.background": "Im Hintergrund",
     "tasks.pending": "Warte auf Verbindung",
     "layout.checking": "Ordner werden geprüft…",
+    "layout.skip_missing": "Nicht verfügbare Bereiche überspringen",
     "layout.timeout": "Zeitüberschreitung bei der Ordnerprüfung. Erneut versuchen.",
     "live.all": "Alle Fenster",
     "live.current": "Aktuelles Fenster",

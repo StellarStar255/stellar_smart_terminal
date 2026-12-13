@@ -53,11 +53,12 @@ def _probe(path, future):
         _slots.release()
 
 
-def check_paths(owner, paths, done, *, timeout=2.0):
+def check_paths(owner, paths, done, *, timeout=2.0, priority_groups=None):
     pending = deque(dict.fromkeys(paths))
     running = {}
     results = {}
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     timer = QTimer(owner)
     timer.setInterval(10)
 
@@ -69,6 +70,21 @@ def check_paths(owner, paths, done, *, timeout=2.0):
             if future.done():
                 results[path] = future.result()
                 del running[path]
+        if priority_groups:
+            # Give the newest candidate a head start. A stale older mount
+            # must not delay opening a valid tab.
+            pending.clear()
+            for group in priority_groups:
+                if any(results.get(path) is False for path in group):
+                    continue
+                pending.extend(dict.fromkeys(path for path in group if path not in results and path not in running))
+                if not pending and all(results.get(path) for path in group):
+                    running.clear()
+                elif time.monotonic() - started >= min(.1, timeout / 2):
+                    # Prepare fallbacks while a more recent mount is stalled.
+                    pending.extend(dict.fromkeys(p for g in priority_groups for p in g
+                                                 if p not in results and p not in running and p not in pending))
+                break
         while pending and time.monotonic() < deadline:
             path = pending[0]
             if path not in _probes:
@@ -114,7 +130,8 @@ def check_tabs(window, tabs, callback, *, first_available=False):
         elif not first_available:
             callback()
 
-    check_paths(window, (p for group in paths for p in group), checked)
+    check_paths(window, (p for group in paths for p in group), checked,
+                priority_groups=paths if first_available else None)
 
 
 def open_tab(window, tab, *, pending=None):

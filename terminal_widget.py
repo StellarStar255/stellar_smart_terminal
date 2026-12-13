@@ -918,6 +918,12 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._search_pending_text = ""
         self._search_seq = 0            # 每次发起搜索 +1；worker 结果带回序号，过期即丢
         self._search_cache_lock = threading.Lock()  # _search_line_cache 由 worker 写、GUI 清
+        self._output_revision = 0
+        self._search_inflight = None
+        self._search_boundary = None
+        self._search_refresh_timer = QTimer(self)
+        self._search_refresh_timer.setSingleShot(True)
+        self._search_refresh_timer.timeout.connect(self._refresh_search)
         self._search_debounce_timer = QTimer()
         self._search_debounce_timer.setSingleShot(True)
         self._search_debounce_timer.timeout.connect(self._perform_search)
@@ -1888,6 +1894,10 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         """GUI 线程：标记有输出活动并重置“执行完毕”空闲计时器。"""
         if self._cleaned_up:
             return
+        self._output_revision += 1
+        if (self._search_pending_text and self._search_bar and not self._search_bar.isHidden()
+                and not self._search_refresh_timer.isActive()):
+            self._search_refresh_timer.start(450)
         self._schedule_refresh()
         if not self._output_buffer_timer.isActive():
             self._output_buffer_timer.start()
@@ -2513,6 +2523,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if hasattr(self, '_search_bar') and self._search_bar:
             self._search_bar.deleteLater()
             self._search_bar = None
+        self._search_refresh_timer.stop()
         if hasattr(self, '_search_debounce_timer') and self._search_debounce_timer:
             self._search_debounce_timer.stop()
             self._search_debounce_timer.deleteLater()

@@ -16,7 +16,7 @@ from i18n import t
 from window_navigator import WindowNavigatorPanel
 
 
-def scan(term, query, cancel):
+def scan(term, query, cancel, cache=None):
     # Only Python screen data is accessed on the search worker.
     if not term._screen_lock.acquire(timeout=.04):
         return None
@@ -49,23 +49,60 @@ def scan(term, query, cancel):
                            for cell in (line.get(i) for i in range(max(line) + 1)))
         return term._extract_search_line(line, cols)[0]
 
+    signature = (anchor[:2], cols, len(visible), query)
+    floor = 0
+    if cache and cache['signature'] == signature:
+        floor = max(0, cache['boundary'] - anchor[2] - 2)
+        if floor > len(history):
+            floor = 0
+        while floor and wrapped(floor - 1):
+            floor -= 1
     end = count
     pattern = re.compile(re.escape(query), re.IGNORECASE)
-    while end and not cancel.is_set():
+    while end > floor and not cancel.is_set():
         row = end - 1
         while row and wrapped(row - 1):
             row -= 1
-        text = ''.join(row_text(i) for i in range(row, end))
+        parts = []
+        for i in range(row, end):
+            if cancel.is_set():
+                return []
+            parts.append(row_text(i))
+        text = ''.join(parts)
         found = pattern.search(text)
         if found:
+            # Keep the physical rows containing this hit. Revalidating a
+            # megabyte-long wrapped line on the UI thread blocks input.
+            offset = found.start()
+            first = 0
+            while first < len(parts) and offset >= len(parts[first]):
+                offset -= len(parts[first])
+                first += 1
+            last = first + 1
+            length = len(parts[first])
+            while length < offset + len(query):
+                length += len(parts[last])
+                last += 1
+            text = ''.join(parts[first:last])
+            end = row + last
+            row += first
             start = max(0, row - 2)
             context = [row_text(i).rstrip() for i in range(start, row)]
             context.append(text.rstrip())
             context.extend(row_text(i).rstrip() for i in range(end, min(count, end + 2)))
-            hits.append((row, text, found.start(), context, row - start, anchor))
+            hits.append((row, text, offset, context, row - start, (*anchor, last - first)))
             if len(hits) >= 100:
                 break
         end = row
+    if cache is not None and not cancel.is_set():
+        if floor and len(hits) < 100:
+            for hit in cache['hits']:
+                relative = hit[0] + hit[-1][2] - anchor[2]
+                if 0 <= relative < floor:
+                    hits.append(hit)
+                    if len(hits) == 100:
+                        break
+        cache.update(signature=signature, boundary=anchor[2] + len(history), hits=hits)
     return hits
 
 
@@ -76,15 +113,17 @@ def locate(term, row, text, query, anchor=None):
         return None
     try:
         history = term._get_history_top()
+        stop = len(history) + term.term_rows
         if anchor:
-            screen_id, alternate, origin = anchor
+            screen_id, alternate, origin, count = anchor
             if id(term.screen) != screen_id or term.screen._in_alt_screen != alternate:
                 return None
             row -= term._search_origin(len(history)) - origin
+            stop = min(stop, row + count)
         if row < 0 or row >= len(history) + term.term_rows:
             return None
         lines = []
-        for i in range(row, len(history) + term.term_rows):
+        for i in range(row, stop):
             line = history[i] if i < len(history) else term.screen.buffer[i - len(history)]
             wrapped = getattr(line, 'soft_wrapped', False)
             lines.append((*term._extract_search_line(line, term.screen.columns), wrapped))
@@ -169,6 +208,9 @@ class LiveSearch(QDialog):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.advance)
+        self.refresh = QTimer(self)
+        self.refresh.setSingleShot(True)
+        self.refresh.timeout.connect(self.poll_output)
         self.cancel = Event()
         self.query.installEventFilter(self)
         self.query.textChanged.connect(self.restart)
@@ -205,12 +247,14 @@ class LiveSearch(QDialog):
 
     def stop(self):
         self.timer.stop()
+        self.refresh.stop()
         self.cancel.set()
 
     def restart(self):
-        self.cancel.set()
+        self.stop()
         self.cancel = Event()
-        self.timer.stop()
+        self.sources = {}
+        self.cache = {}
         self.results.clear()
         self.hits = []
         self.pending = deque()
@@ -227,8 +271,21 @@ class LiveSearch(QDialog):
                     for i, term in enumerate(group, 1):
                         pane = term.get_split_label() or i
                         label = f"{w.windowTitle()}  ›  {w.tab_widget.tabText(idx)}  ›  {pane}"
-                        self.pending.append((ref(term), label))
+                        target = ref(term)
+                        self.sources[target] = (label, None)
+                        self.cache[target] = {}
+                        self.pending.append((target, label))
             self.timer.start(110)
+
+    def poll_output(self):
+        for target, (label, revision) in list(self.sources.items()):
+            term = target()
+            if term is None or sip.isdeleted(term) or term._cleaned_up:
+                del self.sources[target], self.cache[target]
+                self.replace_rows(target, label, [])
+            elif term._output_revision != revision:
+                self.pending.append((target, label))
+        self.advance()
 
     def advance(self):
         while self.pending:
@@ -236,14 +293,19 @@ class LiveSearch(QDialog):
             term = target()
             if term is None or sip.isdeleted(term) or term._cleaned_up:
                 continue
-            term._get_search_executor().submit(self.worker, term, self.query.text(), self.cancel, target, label)
+            self.sources[target] = (label, term._output_revision)
+            term._get_search_executor().submit(self.worker, term, self.query.text(), self.cancel,
+                                               target, label, self.cache[target])
             break
         else:
             self.status.setText(f"{t('live.lines')}  {len(self.hits)}")
 
-    def worker(self, term, query, cancel, target, label):
+            if self.sources:
+                self.refresh.start(650)
+
+    def worker(self, term, query, cancel, target, label, cache):
         try:
-            rows = scan(term, query, cancel)
+            rows = scan(term, query, cancel, cache)
         except Exception:
             logging.getLogger(__name__).exception("Open terminal search failed")
             rows = []
@@ -259,20 +321,51 @@ class LiveSearch(QDialog):
         if rows is None:
             self.pending.append((target, label))
         else:
-            for row, text, offset, context, center, anchor in rows:
-                self.hits.append((target, row, text, context, center, anchor))
-                prefix = self.fontMetrics().elidedText(label, Qt.TextElideMode.ElideMiddle,
-                                                        self.results.width() // 3) + '    '
-                start = max(0, offset - 24)
-                snippet = text[start:offset + 100].rstrip()
-                self.results.addItem(prefix + snippet)
-                item = self.results.item(self.results.count() - 1)
-                item.setData(Qt.ItemDataRole.UserRole, (len(prefix) + offset - start, len(self.query.text())))
-                item.setToolTip(label)
-            if self.results.currentRow() < 0 and self.hits:
-                self.results.setCurrentRow(0)
+            self.replace_rows(target, label, rows)
         self.status.setText(f"{t('live.lines')}  {len(self.hits)} …")
         self.advance()
+
+    def replace_rows(self, target, label, rows):
+        def identity(hit):
+            source, row, _, _, _, anchor = hit
+            return source, anchor[:2], row + anchor[2]
+
+        indices = [i for i, hit in enumerate(self.hits) if hit[0] is target]
+        # Most output does not touch a hit. Avoid rebuilding list items or
+        # resetting a selected preview while the user is reading it.
+        if len(rows) == len(indices) and all(
+            self.hits[i][1:] == (row, text, context, center, anchor)
+            for i, (row, text, _, context, center, anchor) in zip(indices, rows)
+        ):
+            return
+        index = self.results.currentRow()
+        selected = identity(self.hits[index]) if index >= 0 else None
+        scrollbar = self.results.verticalScrollBar()
+        position = scrollbar.value()
+        at = indices[0] if indices else len(self.hits)
+        self.results.blockSignals(True)
+        try:
+            for i in reversed(indices):
+                self.results.takeItem(i)
+                del self.hits[i]
+            prefix = self.fontMetrics().elidedText(label, Qt.TextElideMode.ElideMiddle,
+                                                    self.results.width() // 3) + '    '
+            for i, (row, text, offset, context, center, anchor) in enumerate(rows, at):
+                self.hits.insert(i, (target, row, text, context, center, anchor))
+                start = max(0, offset - 24)
+                snippet = text[start:offset + 100].rstrip()
+                self.results.insertItem(i, prefix + snippet)
+                item = self.results.item(i)
+                item.setData(Qt.ItemDataRole.UserRole, (len(prefix) + offset - start, len(self.query.text())))
+                item.setToolTip(label)
+            current = next((i for i, h in enumerate(self.hits) if identity(h) == selected),
+                           min(max(0, index), len(self.hits) - 1))
+            self.results.setCurrentRow(current)
+            scrollbar.setValue(position + current - index if index >= 0 else 0)
+        finally:
+            self.results.blockSignals(False)
+        if index < 0 or current < 0 or selected[0] is target:
+            self.show_context(current)
 
     def jump(self):
         index = self.results.currentRow()

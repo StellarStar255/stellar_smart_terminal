@@ -119,3 +119,99 @@ def test_rolling_history_tracks_original_and_rejects_evicted_duplicate():
     finally:
         term.cleanup()
         term.deleteLater()
+
+
+def test_long_line_jump_checks_only_hit_rows(monkeypatch):
+    import threading
+    from terminal_widget import TerminalWidget
+    from live_search import scan, locate
+    global app
+    app = QApplication.instance() or QApplication([])
+    term = TerminalWidget()
+    try:
+        width = term.screen.columns
+        term.stream.feed('x' * (2 * width - 4) + 'pear果园' + 'y' * width)
+        term.screen.history.top.extend([term.screen.buffer[0]] * 5000)
+        row, text, offset, _, _, anchor = scan(term, 'pear果园', threading.Event())[0]
+        calls = []
+        extract = term._extract_search_line
+        monkeypatch.setattr(term, '_extract_search_line', lambda *args: calls.append(1) or extract(*args))
+        hits = locate(term, row, text, 'pear果园', anchor)
+        assert len(calls) == 2 and offset == width - 4
+        assert hits[0].spans == [(row, width - 4, 4), (row + 1, 0, 4)]
+    finally:
+        term.cleanup()
+        term.deleteLater()
+
+
+def test_output_refresh_preserves_selected_hit_and_scrollback(monkeypatch):
+    from terminal_widget import TerminalWidget
+    global app
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(TerminalWidget, 'start_process', lambda *a, **kw: None)
+    win = MainWindow()
+    win.show()
+    QTest.qWait(80)
+    term = win.terminal
+    dialog = LiveSearch(win)
+
+    def wait_for(condition):
+        for _ in range(150):
+            QTest.qWait(20)
+            if condition():
+                return
+        raise AssertionError('search refresh timed out')
+
+    try:
+        term._on_output(b'pear old\r\n' + b'line\r\n' * 120 + b'pear later\r\n')
+        term._show_search_bar()
+        term._search_bar.findChild(QLineEdit).setText('pear')
+        dialog.show()
+        dialog.query.setText('pear')
+        wait_for(lambda: len(term._search_matches) == dialog.results.count() == 2)
+        dialog.results.setCurrentRow(1)
+        term._current_match_index = 0
+        term._scroll_to_match()
+        before = term._get_history_count() - term.scroll_offset
+        term._on_output(b'pear newest')
+        wait_for(lambda: len(term._search_matches) == dialog.results.count() == 3)
+        assert 'pear old' in dialog.results.currentItem().text()
+        assert term._current_match_index == 0
+        assert term._get_history_count() - term.scroll_offset == before
+        term._on_output(b'\rplum newest\r\n')
+        wait_for(lambda: len(term._search_matches) == dialog.results.count() == 2)
+        assert 'pear old' in dialog.results.currentItem().text()
+        term._hide_search_bar()
+        dialog.reject()
+        term._on_output(b'pear hidden\r\n')
+        QTest.qWait(650)
+        assert not term._search_matches
+    finally:
+        win._force_closing = True
+        win.close()
+        win.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_incremental_results_match_full_scan_after_eviction():
+    from collections import deque
+    from threading import Event
+    from terminal_widget import TerminalWidget
+    from live_search import scan
+    global app
+    app = QApplication.instance() or QApplication([])
+    term = TerminalWidget()
+    cache = {}
+    try:
+        term.screen.history = term.screen.history._replace(top=deque(maxlen=24))
+        term.stream.feed('pear old\r\n' + 'line\r\n' * (term.term_rows + 8))
+        for batch in ('pear now', '\r\n' * 4, 'pear next\r\n' * 7, 'line\r\n' * 50):
+            term.stream.feed(batch)
+
+            def positions(rows):
+                return [(row + anchor[2], text, offset) for row, text, offset, _, _, anchor in rows]
+
+            assert positions(scan(term, 'pear', Event(), cache)) == positions(scan(term, 'pear', Event()))
+    finally:
+        term.cleanup()
+        term.deleteLater()

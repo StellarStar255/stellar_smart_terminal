@@ -91,3 +91,9 @@ jobs:
           STELLAR_SSH_INTEGRATION: "1"
         run: |
           python -m pytest -v --timeout=40 --timeout-method=thread tests/test_ssh_client_recovery.py tests/test_ssh_recovery.py tests/test_window_navigator.py tests/test_navigator_output.py -k "test_ssh_client_recovery or test_ssh_recovery or restart_preserves_dropped or height_survives_restart or corner_drop_centers or edge_overview or marker_fades or waiting_marker or single_marker"
+
+      - name: Verify PowerShell task warnings, searches and template recovery
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          python -m pytest -v --timeout=40 --timeout-method=thread tests/test_task_guard.py tests/test_live_search.py tests/test_tab_layout.py

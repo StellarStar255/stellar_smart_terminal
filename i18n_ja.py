@@ -6,6 +6,7 @@ TRANSLATIONS = {
     "tasks.background": "バックグラウンドで実行中",
     "tasks.pending": "接続待ち",
     "layout.checking": "ディレクトリを確認中…",
+    "layout.skip_missing": "利用できないペインをスキップ",
     "layout.timeout": "確認がタイムアウトしました。再試行してください。",
     "live.all": "すべてのウィンドウ",
     "live.current": "現在のウィンドウ",

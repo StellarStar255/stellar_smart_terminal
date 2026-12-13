@@ -6,6 +6,7 @@ TRANSLATIONS = {
     "tasks.background": "يعمل في الخلفية",
     "tasks.pending": "بانتظار الاتصال",
     "layout.checking": "جارٍ التحقق من المجلدات…",
+    "layout.skip_missing": "تخطي الأجزاء غير المتاحة",
     "layout.timeout": "انتهت مهلة التحقق. أعد المحاولة.",
     "live.all": "كل النوافذ",
     "live.current": "النافذة الحالية",

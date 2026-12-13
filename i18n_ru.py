@@ -6,6 +6,7 @@ TRANSLATIONS = {
     "tasks.background": "В фоне",
     "tasks.pending": "Ожидание подключения",
     "layout.checking": "Проверка папок…",
+    "layout.skip_missing": "Пропустить недоступные панели",
     "layout.timeout": "Время проверки истекло. Повторите попытку.",
     "live.all": "Все окна",
     "live.current": "Текущее окно",

@@ -6,6 +6,7 @@ TRANSLATIONS = {
     "tasks.background": "背景執行中",
     "tasks.pending": "等待連線",
     "layout.checking": "正在檢查目錄…",
+    "layout.skip_missing": "略過無法使用的窗格",
     "layout.timeout": "目錄檢查逾時，請重試",
     "live.all": "全部視窗",
     "live.current": "目前視窗",

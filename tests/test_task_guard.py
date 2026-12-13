@@ -140,3 +140,43 @@ def test_startup_helper_excludes_neither_jobs_nor_later_children(monkeypatch):
     children.pop()
     term._shell_initializing_until = 0
     assert task_guard.at_risk(term, None)
+
+
+def test_native_powershell_idle_background_and_exit(tmp_path):
+    import shutil
+    import sys
+    import time
+    import pytest
+    from terminal_backend import create_backend
+
+    if sys.platform != 'win32':
+        pytest.skip('Requires Windows ConPTY')
+    shell = shutil.which('pwsh.exe') or shutil.which('powershell.exe')
+    assert shell
+    command = [shell, '-NoLogo', '-NoProfile']
+    backend = create_backend()
+    term = SimpleNamespace(_backend=backend, is_running=lambda: backend.is_running,
+                           is_starting=lambda: False, screen=None,
+                           _process_start_token=(command, str(tmp_path), ()))
+
+    def wait_for_child(expected):
+        for _ in range(150):
+            parents = task_guard.windows_parents()
+            if parents and task_guard.at_risk(term, parents) == expected:
+                return parents
+            time.sleep(.05)
+        raise AssertionError(f'PowerShell child status never became {expected}')
+
+    try:
+        assert backend.start(command, cwd=str(tmp_path))
+        wait_for_child(False)
+        assert backend.write(b"Start-Process (Get-Process -Id $PID).Path -NoNewWindow "
+                             b"-ArgumentList '-NoProfile -Command Start-Sleep 2'\r")
+        parents = wait_for_child(True)
+        from pathlib import Path
+        assert Path(shell).name.lower() in task_guard.task_info(term, parents, True).lower()
+        assert not task_guard.at_risk(term, parents, background=False)
+        wait_for_child(False)
+        assert backend.is_running
+    finally:
+        backend.stop()

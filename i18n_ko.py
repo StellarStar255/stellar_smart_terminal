@@ -6,6 +6,7 @@ TRANSLATIONS = {
     "tasks.background": "백그라운드 실행 중",
     "tasks.pending": "연결 대기 중",
     "layout.checking": "디렉터리 확인 중…",
+    "layout.skip_missing": "사용할 수 없는 창 건너뛰기",
     "layout.timeout": "디렉터리 확인 시간 초과. 다시 시도하세요.",
     "live.all": "모든 창",
     "live.current": "현재 창",

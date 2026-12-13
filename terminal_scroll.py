@@ -415,6 +415,8 @@ class TerminalScrollSearchMixin:
         if self._search_bar:
             self._search_bar.hide()
             self._search_debounce_timer.stop()
+            self._search_refresh_timer.stop()
+            self._search_boundary = None
             self._search_anchor = None
             self._search_matches = []
             self._current_match_index = -1
@@ -504,6 +506,8 @@ class TerminalScrollSearchMixin:
         """搜索文本变化：300ms 防抖后才执行全量（历史 + 当前屏幕）搜索"""
         self._search_anchor = None
         self._search_seq += 1
+        self._search_refresh_timer.stop()
+        self._search_boundary = None
         self._search_pending_text = text
 
         if not text:
@@ -591,7 +595,16 @@ class TerminalScrollSearchMixin:
             self._update_match_label()
         self.update()
 
-    def _perform_search(self):
+    def _refresh_search(self):
+        if (self._cleaned_up or not self._search_pending_text or not self._search_bar
+                or self._search_bar.isHidden() or self._search_debounce_timer.isActive()):
+            return
+        if self._search_inflight == self._search_seq:
+            self._search_refresh_timer.start(200)
+            return
+        self._perform_search(refresh=True)
+
+    def _perform_search(self, refresh=False):
         """发起全量搜索：全部 history 行 + 当前屏幕行（匹配为搜索时刻的快照）。
 
         逐格提取 + 匹配是纯 Python 循环，2 万行 × 120 列就是数百万次迭代，
@@ -605,8 +618,9 @@ class TerminalScrollSearchMixin:
         text = self._search_pending_text
         self._search_seq += 1
         seq = self._search_seq
-        self._search_matches = []
-        self._current_match_index = -1
+        if not refresh:
+            self._search_matches = []
+            self._current_match_index = -1
 
         if not text:
             self._update_match_label()
@@ -615,12 +629,30 @@ class TerminalScrollSearchMixin:
 
         if not self._screen_lock.acquire(blocking=False):
             # 防抖定时器重试最新查询；不能在 GUI 里等输出解析/重排结束。
-            self._search_debounce_timer.start(50)
+            timer = self._search_refresh_timer if refresh else self._search_debounce_timer
+            timer.start(50)
             return
         try:
             history = self._get_history_top()
-            self._search_base = self._search_origin(len(history))
+            origin = self._search_origin(len(history))
             columns = self.screen.columns
+            signature = (id(self.screen), self.screen._in_alt_screen, columns, self.term_rows)
+            start = 0
+            # Only immutable history before the previous screen can be reused.
+            # Include the whole wrapped line crossing that boundary.
+            if refresh and self._search_boundary and signature == self._search_boundary[0]:
+                start = self._search_boundary[1] - origin
+                if not 0 <= start <= len(history):
+                    start = 0
+                while start and getattr(history[start - 1], 'soft_wrapped', False):
+                    start -= 1
+            else:
+                self._search_base = origin
+            self._search_boundary = (signature, origin + len(history))
+            first = start + origin - self._search_base
+            self._search_merge_from = first if refresh else None
+            history = history[start:]
+            self._search_inflight = seq
             buffer = self.screen.buffer
             # 当前屏幕行可变：提取必须在锁内完成；历史行已冻结，交给 worker
             screen_lines = [
@@ -633,19 +665,19 @@ class TerminalScrollSearchMixin:
         self._search_debounce_timer.stop()
         _tw.TerminalWidget._get_search_executor().submit(
             self._search_worker, seq, text, history, screen_lines, columns,
-            self.term_rows, self.scroll_offset)
+            first)
 
     # 限制搜索结果数量，防止内存暴涨
     _MAX_SEARCH_RESULTS = 5000
 
     def _search_worker(self, seq, text, history, screen_lines, columns,
-                       term_rows, scroll_offset):
+                       first_row):
         """后台线程：在快照上匹配，结果带序号发回 GUI。"""
         matches = []
         try:
             matches = self._match_search_snapshot(
                 text, history, screen_lines, columns,
-                lambda: self._search_seq != seq)
+                lambda: self._search_seq != seq, first_row=first_row)
         except Exception:
             logger.exception("[Terminal] search worker failed")
         try:
@@ -690,7 +722,7 @@ class TerminalScrollSearchMixin:
         #    缓存值中保留行对象引用，钉住对象保证 id 在缓存有效期内不被复用。
         cache = self._search_line_cache
         cache_lock = self._search_cache_lock
-        for abs_row, line in enumerate(history):
+        for abs_row, line in enumerate(history, first_row):
             if (abs_row & 1023) == 0 and is_stale():
                 return []
             key = id(line)
@@ -722,6 +754,23 @@ class TerminalScrollSearchMixin:
     def _on_search_finished(self, seq: int, matches: list):
         """GUI 线程：worker 结果到达。序号过期（查询已变/搜索栏已关）则丢弃。"""
         if seq != self._search_seq or getattr(self, '_cleaned_up', False):
+            return
+        merge = None
+        if self._search_inflight == seq:
+            self._search_inflight = None
+            merge = self._search_merge_from
+        if merge is not None:
+            previous = self._search_matches
+            idx = self._current_match_index
+            active = previous[idx] if 0 <= idx < len(previous) else None
+            combined = [m for m in previous if m[0] < merge] + matches
+            self._search_matches = combined[-self._MAX_SEARCH_RESULTS:]
+            self._current_match_index = (self._search_matches.index(active)
+                                         if active in self._search_matches else
+                                         min(max(0, idx), len(self._search_matches) - 1))
+            self._shift_search_results()
+            self._update_match_label()
+            self.update()
             return
         self._search_matches = matches
         self._current_match_index = -1

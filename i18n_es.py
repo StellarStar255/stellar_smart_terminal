@@ -6,6 +6,7 @@ TRANSLATIONS = {
     "tasks.background": "En segundo plano",
     "tasks.pending": "Esperando conexión",
     "layout.checking": "Comprobando directorios…",
+    "layout.skip_missing": "Omitir paneles no disponibles",
     "layout.timeout": "Tiempo de espera agotado. Vuelve a intentarlo.",
     "live.all": "Todas las ventanas",
     "live.current": "Ventana actual",

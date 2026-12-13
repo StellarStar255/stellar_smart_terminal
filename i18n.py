@@ -36,6 +36,7 @@ TRANSLATIONS = {
     "tasks.background": {"zh": "后台运行", "en": "Running in background", "fr": "En arrière-plan"},
     "tasks.pending": {"zh": "等待连接", "en": "Waiting for connection", "fr": "En attente de connexion"},
     "layout.checking": {"zh": "正在检查目录…", "en": "Checking directories…", "fr": "Vérification des dossiers…"},
+    "layout.skip_missing": {"zh": "跳过不可用的窗格", "en": "Skip unavailable panes", "fr": "Ignorer les volets indisponibles"},
     "layout.timeout": {"zh": "目录检查超时，请重试", "en": "Directory check timed out. Try again.", "fr": "Délai de vérification dépassé. Réessayez."},
     "live.all": {"zh": "全部窗口", "en": "All windows", "fr": "Toutes les fenêtres"},
     "live.current": {"zh": "当前窗口", "en": "Current window", "fr": "Fenêtre active"},
