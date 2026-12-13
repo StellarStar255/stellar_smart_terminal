@@ -281,3 +281,23 @@ def test_attachment_edits_before_next_frame(terminal, column, writes, expected):
     terminal._remember_paste_image('snow.png')
     assert [entry.path for entry in entries] == expected + ['snow.png']
     terminal._backend = None
+
+
+@pytest.mark.parametrize('target', ['i', 'I'])
+@pytest.mark.parametrize('deleted_id', [7, 8])
+def test_delete_during_upload(target, deleted_id):
+    from terminal_graphics import TerminalGraphics
+
+    graphics = TerminalGraphics()
+    data = red_png()
+    graphics.handle('a=T,f=100,i=7,c=2,r=3,m=1;' + data[:32], 4, 5)
+    graphics.handle(f'a=d,d={target},i={deleted_id},q=2;', 0, 0)
+    graphics.handle('m=0,q=2;' + data[32:], 0, 0)
+    if deleted_id == 7:
+        assert not graphics.placements and not graphics.images
+    else:
+        assert graphics.placements == {7: Placement(4, 5, 2, 3)}
+        assert graphics.images[7].pixelColor(0, 0).name() == '#ff0000'
+    # A later upload can reuse the same number.
+    graphics.handle('a=T,f=100,i=7,c=2,r=3,m=0;' + data, 1, 2)
+    assert graphics.placements == {7: Placement(1, 2, 2, 3)}

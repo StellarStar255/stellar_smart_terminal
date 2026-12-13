@@ -123,6 +123,11 @@ class TerminalGraphics:
     def _delete(self, fields):
         target = fields.get('d', 'a')
         image_id = self._number(fields, 'i')
+        # A late continuation must not recreate a deleted placement.
+        if target in ('i', 'I') and image_id and self._transfer is not None:
+            initial = self._transfer[0]
+            if self._number(initial, 'i') == image_id:
+                self._transfer = None
         if target == 'I':
             self._remove_image(image_id)
         elif target == 'i':

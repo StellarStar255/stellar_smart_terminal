@@ -71,8 +71,12 @@ def test_hidden_edge_does_not_retry_forever(monkeypatch):
     monkeypatch.setattr(navigator, 'QApplication', app)
     monkeypatch.setattr(navigator, 'QCursor', Mock())
     tab = SimpleNamespace(docked_screen=object(), isVisible=lambda: False,
-                          _handle_retries=0, hover_timer=Timer(), _show_at_edge=Mock())
+                          _handle_retries=0, _focus_settle=Timer(), hover_timer=Timer(), _show_at_edge=Mock())
     tab.hover_timer.start()
+    tab._focus_settle.start()
+    navigator._NavigatorEdgeTab.check_edge_hover(tab)
+    tab._show_at_edge.assert_not_called()
+    tab._focus_settle.stop()
     for _ in range(1000):
         navigator._NavigatorEdgeTab.check_edge_hover(tab)
     assert tab._show_at_edge.call_count == 2
@@ -178,3 +182,93 @@ def test_late_input_method_timer_skips_stale_focus(monkeypatch):
     terminal._cleaned_up = True
     terminal._update_focused_ime()
     app.inputMethod.assert_not_called()
+
+
+def test_brief_visibility_does_not_rearm_edge_retries(monkeypatch):
+    app = Mock()
+    app.applicationState.return_value = ACTIVE
+    monkeypatch.setattr(navigator, 'QApplication', app)
+    monkeypatch.setattr(navigator, 'QCursor', Mock())
+    monkeypatch.setattr(navigator, 'time', SimpleNamespace(monotonic=lambda: now))
+    screen = Mock()
+    screen.geometry().contains.return_value = False
+    tab = SimpleNamespace(docked_screen=screen, _last_pointer=None,
+                          _handle_retries=0, _handle_visible_since=None, _focus_settle=Timer(),
+                          hover_timer=Timer(), _show_at_edge=Mock(),
+                          _sync_hover_timer=Mock(), isVisible=lambda: visible)
+    tab.hover_timer.start()
+    for i in range(1000):
+        if not tab.hover_timer.pending:
+            break
+        now, visible = i * .016, bool(i % 2)
+        navigator._NavigatorEdgeTab.check_edge_hover(tab)
+    assert tab._show_at_edge.call_count == 2
+    assert not tab.hover_timer.pending
+
+
+def test_show_does_not_raise_after_loss_of_activation(monkeypatch):
+    app = Mock()
+    app.platformName.return_value = 'xcb'
+    app.applicationState.return_value = ACTIVE
+    monkeypatch.setattr(navigator, 'QApplication', app)
+    widget = Mock()
+    widget.show.side_effect = lambda: setattr(app.applicationState, 'return_value', INACTIVE)
+    navigator._NavigatorEdgeTab._show_at_edge(SimpleNamespace(_focus_settle=Timer()), widget)
+    widget.show.assert_called_once()
+    widget.raise_.assert_not_called()
+
+
+def test_screen_change_cannot_restart_background_work_during_focus_burst(monkeypatch):
+    app = Mock()
+    app.platformName.return_value = 'cocoa'
+    app.screens.return_value = [object(), object()]
+    monkeypatch.setattr(navigator, 'QApplication', app)
+    monkeypatch.setattr(navigator, 'QWidget', Mock())
+    tab = Mock()
+    tab._focus_settle.isActive.return_value = True
+    tab._background_timer.isActive.return_value = False
+    navigator._NavigatorEdgeTab.sync_background_visibility(tab, INACTIVE)
+    tab._start_background_checks.assert_not_called()
+    tab._can_show_in_background.assert_not_called()
+    navigator.QWidget.setVisible.assert_not_called()
+
+
+def test_activation_during_show_cannot_restart_polling(monkeypatch):
+    app = Mock()
+    app.platformName.return_value = 'xcb'
+    app.applicationState.return_value = ACTIVE
+    monkeypatch.setattr(navigator, 'QApplication', app)
+    monkeypatch.setattr(navigator, 'sip', SimpleNamespace(isdeleted=lambda obj: False))
+    widget = Mock()
+    tab = SimpleNamespace(_focus_settle=Timer(), docked_screen=object(), hover_timer=Timer())
+    widget.show.side_effect = tab._focus_settle.start
+    navigator._NavigatorEdgeTab._show_at_edge(tab, widget)
+    navigator._NavigatorEdgeTab._sync_hover_timer(tab)
+    widget.raise_.assert_not_called()
+    assert not tab.hover_timer.pending
+    tab._focus_settle.stop()
+    widget.show.side_effect = None
+    navigator._NavigatorEdgeTab._show_at_edge(tab, widget)
+    widget.raise_.assert_called_once()
+
+
+def test_stable_edge_can_recover_after_another_hide(monkeypatch):
+    app = Mock()
+    app.applicationState.return_value = ACTIVE
+    monkeypatch.setattr(navigator, 'QApplication', app)
+    monkeypatch.setattr(navigator, 'QCursor', Mock())
+    monkeypatch.setattr(navigator, 'time', SimpleNamespace(monotonic=lambda: now))
+    screen = Mock()
+    screen.geometry().contains.return_value = False
+    tab = SimpleNamespace(docked_screen=screen, _last_pointer=None, _focus_settle=Timer(),
+                          _handle_retries=2, _handle_visible_since=None, hover_timer=Timer(),
+                          _show_at_edge=Mock(), isVisible=lambda: visible)
+    visible = True
+    for now in (0, .1, .49):
+        navigator._NavigatorEdgeTab.check_edge_hover(tab)
+        assert tab._handle_retries == 2
+    now = .51
+    navigator._NavigatorEdgeTab.check_edge_hover(tab)
+    visible = False
+    navigator._NavigatorEdgeTab.check_edge_hover(tab)
+    tab._show_at_edge.assert_called_once_with(tab)

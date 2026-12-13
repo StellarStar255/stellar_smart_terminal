@@ -1424,6 +1424,7 @@ class _NavigatorEdgeTab(QWidget):
         self._background_timer.timeout.connect(self.sync_background_visibility)
         self._last_pointer = QPoint()
         self._handle_retries = 0
+        self._handle_visible_since = None
         self._last_restore = None
         self._restore_retried = False
         self._focus_settle = QTimer(self)
@@ -1678,7 +1679,8 @@ class _NavigatorEdgeTab(QWidget):
         return QApplication.mouseButtons()
 
     def _sync_hover_timer(self):
-        if self.docked_screen is not None and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
+        if (self.docked_screen is not None and not self._focus_settle.isActive()
+                and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
             self._last_pointer = QCursor.pos()
             self.hover_timer.setInterval(16)
             self.hover_timer.start()
@@ -1686,9 +1688,11 @@ class _NavigatorEdgeTab(QWidget):
             self.hover_timer.stop()
 
     def check_edge_hover(self):
-        if self.docked_screen is None or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+        if (self.docked_screen is None or self._focus_settle.isActive()
+                or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive):
             return
         if not self.isVisible():
+            self._handle_visible_since = None
             # A native window manager may keep rejecting a show. Do not
             # raise a hidden window at the 16 ms pointer polling frequency.
             if self._handle_retries >= 2:
@@ -1698,11 +1702,18 @@ class _NavigatorEdgeTab(QWidget):
             # Restoring a handle under a stationary cursor is not a fresh visit.
             self._stow_pointer = QCursor.pos()
             self._show_at_edge(self)
-            if not self.isVisible():
+            if (self._focus_settle.isActive() or not self.isVisible() or self.docked_screen is None
+                    or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive):
                 return
             self._sync_hover_timer()
-        else:
-            self._handle_retries = 0
+        elif self._handle_retries:
+            # A single visible frame can be part of a show/hide oscillation.
+            # Require sustained visibility before allowing another recovery.
+            now = time.monotonic()
+            if self._handle_visible_since is None:
+                self._handle_visible_since = now
+            elif now - self._handle_visible_since >= 0.5:
+                self._handle_retries = 0
         pos = QCursor.pos()
         previous, self._last_pointer = self._last_pointer, pos
         screen = self.docked_screen
@@ -2071,6 +2082,10 @@ class _NavigatorEdgeTab(QWidget):
             self._click_monitor = None
 
     def sync_background_visibility(self, state=None, *, confirm_reveal=False):
+        # Screen changes can arrive after the activation handler has stopped
+        # the background timers. Let the settle callback read the final state.
+        if self._focus_settle.isActive():
+            return
         if state is None:
             state = QApplication.applicationState()
         surface = self if self.docked_screen is not None else self.panel
@@ -2098,9 +2113,8 @@ class _NavigatorEdgeTab(QWidget):
         if visible != surface.isVisible():
             QWidget.setVisible(surface, visible)
 
-    @staticmethod
-    def _show_at_edge(widget):
-        if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+    def _show_at_edge(self, widget):
+        if self._focus_settle.isActive() or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
             return
         if QApplication.platformName() == 'cocoa':
             try:
@@ -2111,7 +2125,11 @@ class _NavigatorEdgeTab(QWidget):
             except (ImportError, AttributeError, RuntimeError):
                 logger.debug("Navigator collection behavior unavailable", exc_info=True)
         widget.show()
-        widget.raise_()
+        # show() can synchronously deliver hide or deactivation events.
+        if (QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
+                and not sip.isdeleted(self) and not self._focus_settle.isActive()
+                and not sip.isdeleted(widget) and widget.isVisible()):
+            widget.raise_()
 
     def reveal(self):
         if self.docked_screen is not None and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
