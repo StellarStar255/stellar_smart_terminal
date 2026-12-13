@@ -48,7 +48,7 @@ PORTABLE_KEYS = (
     'image_prefix_enabled',
     'image_save_local',
     'auto_update_check',
-    'task_close_guard', 'workspace_restore_enabled',
+    'background_task_guard', 'task_close_guard', 'workspace_restore_enabled',
     'output_alert_enabled',
     'output_alert_patterns',
     # Git 代理
@@ -62,7 +62,7 @@ _BOOL_KEYS = {
     'spring_mode_enabled', 'explorer_split_horizontal', 'remote_split_horizontal',
     'editor_word_wrap', 'ai_completion_enabled', 'navigator_enabled', 'navigator_edge_auto_hide',
     'image_prefix_enabled', 'image_save_local', 'auto_update_check',
-    'task_close_guard', 'workspace_restore_enabled', 'output_alert_enabled',
+    'background_task_guard', 'task_close_guard', 'workspace_restore_enabled', 'output_alert_enabled',
 }
 
 

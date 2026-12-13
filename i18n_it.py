@@ -1,6 +1,12 @@
 """Italian interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "tasks.children": "Avvisa anche per attività in background e processi figli",
+    "tasks.child": "Processo figlio",
+    "tasks.background": "In background",
+    "tasks.pending": "In attesa di connessione",
+    "layout.checking": "Verifica delle cartelle…",
+    "layout.timeout": "Tempo scaduto. Riprova.",
     "live.all": "Tutte le finestre",
     "live.current": "Finestra corrente",
     "layout.recent": "Schede chiuse di recente",

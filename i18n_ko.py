@@ -1,6 +1,12 @@
 """Korean interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "tasks.children": "백그라운드 작업 및 자식 프로세스도 경고",
+    "tasks.child": "자식 프로세스",
+    "tasks.background": "백그라운드 실행 중",
+    "tasks.pending": "연결 대기 중",
+    "layout.checking": "디렉터리 확인 중…",
+    "layout.timeout": "디렉터리 확인 시간 초과. 다시 시도하세요.",
     "live.all": "모든 창",
     "live.current": "현재 창",
     "layout.recent": "최근 닫은 탭",

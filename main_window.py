@@ -5086,6 +5086,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         guard.setChecked(app_config.read_config().get("task_close_guard", True) is not False)
         guard.toggled.connect(lambda on: app_config.update_config(
             {"task_close_guard": bool(on)}, description="task close guard"))
+        background_guard = menu.addAction(t("tasks.children"))
+        background_guard.setCheckable(True)
+        background_guard.setChecked(app_config.read_config().get("background_task_guard", True) is not False)
+        background_guard.setEnabled(guard.isChecked())
+        guard.toggled.connect(background_guard.setEnabled)
+        background_guard.toggled.connect(lambda on: app_config.update_config(
+            {"background_task_guard": bool(on)}, description="background task guard"))
         ws_act = menu.addAction(t("settings.workspace_restore"))
         ws_act.setCheckable(True)
         ws_act.setChecked(MainWindow.workspace_restore_enabled())
@@ -6140,10 +6147,15 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         return msg_box
 
     def _confirm_window_close(self, message):
+        from task_guard import show_details, task_lines, task_message
+        windows = ([w for w in QApplication.topLevelWidgets() if isinstance(w, MainWindow)]
+                   if self._batch_closing else [self])
+        lines = task_lines(term for w in windows for group in w.tab_terminals.values() for term in group)
         buttons = QMessageBox.StandardButton
         box = self._make_styled_message_box(
-            QMessageBox.Icon.Question, t("msg.confirm_close_title"), message,
+            QMessageBox.Icon.Question, t("msg.confirm_close_title"), task_message(lines, message),
             buttons.Yes | buttons.Cancel)
+        show_details(box, lines)
         box.button(buttons.Yes).setText(t("msg.quit_app" if self._batch_closing else "msg.close_window"))
         box.button(buttons.Cancel).setText(t("msg.keep_windows" if self._batch_closing else "msg.keep_window"))
         box.setDefaultButton(buttons.Cancel)
@@ -6878,13 +6890,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         if any_running and not force_closing and not self._quit_recently_confirmed():
             message = t("msg.confirm_quit_processes" if self._batch_closing else "msg.confirm_exit_msg")
-            from task_guard import task_count
-            windows = ([w for w in QApplication.topLevelWidgets() if isinstance(w, MainWindow)]
-                       if self._batch_closing else [self])
-            count = task_count(term for w in windows for group in w.tab_terminals.values()
-                               for term in group)
-            if count:
-                message = t("tasks.count", n=count) + "\n" + message
             if not self._confirm_window_close(message):
                 MainWindow._quit_confirmed_at = 0.0
                 event.ignore()

@@ -1338,6 +1338,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if ok and self._paste_thumbnails and data in (b'\r', b'\x03'):
             self._paste_thumbnails.clear()
         if ok and (b'\r' in data or b'\n' in data):
+            self._shell_initializing_until = 0
             self._pending_user_command = True
         return ok
 
@@ -1547,6 +1548,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     def _finish_process_start(self, request, started):
         self._pending_process_start = None
         if started:
+            self._shell_initializing_until = time.monotonic() + 1.0
             self._has_started_process = True
             self._sync_process_input()
             preset_commands = request[2]
@@ -1822,8 +1824,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         # 滚动位置稳定化：用户回滚浏览时新输出不应让显示内容跳动。补偿逻辑
         # 改 scroll_offset，而 scroll_offset 由 GUI 线程独占读写——读取线程
         # 经信号 marshal 回 GUI 执行（同线程直连、跨线程排队），避免并发改。
-        # 常见情形（在底部 scroll_offset==0）不发信号，零开销。
-        if lines_added > 0 and self.scroll_offset > 0:
+        # At the bottom only active search results need eviction updates.
+        if lines_added > 0 and (self.scroll_offset > 0 or self._search_matches):
             self._history_grew.emit(lines_added)
 
         # 标记内容已变化，让定时器统一处理重绘（避免高频输出时的重绘风暴）
@@ -1906,6 +1908,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         仅在用户回滚浏览（scroll_offset>0）时把 scroll_offset 上移等量行数，
         保持 display_start 不变、可见内容不跳动。scroll_offset 全程 GUI 独占。
         """
+        if self._search_matches:
+            self._shift_search_results()
         if lines_added <= 0 or self.scroll_offset <= 0:
             return
         max_scroll = self._get_history_count()

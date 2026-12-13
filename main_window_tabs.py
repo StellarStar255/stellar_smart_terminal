@@ -677,14 +677,13 @@ class TabSplitMixin:
         if not self._closed_tabs:
             self.statusbar.showMessage(t('layout.empty'), 3000)
             return
-        for tab in reversed(self._closed_tabs):
-            if tab_layout.available(self, [tab]):
-                self._restore_closed_tab(tab, checked=True)
-                return
+        tab_layout.check_tabs(self, list(reversed(self._closed_tabs)), self._open_checked_tab,
+                              first_available=True)
 
-    def _restore_closed_tab(self, tab, *, checked=False):
-        if not checked and not tab_layout.available(self, [tab]):
-            return
+    def _restore_closed_tab(self, tab):
+        tab_layout.check_tabs(self, [tab], self._open_checked_tab, first_available=True)
+
+    def _open_checked_tab(self, tab):
         for index, saved in enumerate(self._closed_tabs):
             if saved is tab:
                 tab_layout.open_tab(self, tab)
@@ -2118,7 +2117,7 @@ class TabSplitMixin:
         if not tab_cwd:
             tab_cwd = self._window_cwd
         cwd_changed = False
-        if tab_cwd and os.path.isdir(tab_cwd):
+        if tab_cwd and (tab_cwd == getattr(self, '_validated_tab_dir', None) or os.path.isdir(tab_cwd)):
             cwd_changed = (tab_cwd != self._window_cwd)
             self._window_cwd = tab_cwd
             if hasattr(self, 'current_dir_label'):

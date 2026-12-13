@@ -1,6 +1,12 @@
 """Traditional Chinese interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "tasks.children": "同時提醒背景任務與子程序",
+    "tasks.child": "子程序",
+    "tasks.background": "背景執行中",
+    "tasks.pending": "等待連線",
+    "layout.checking": "正在檢查目錄…",
+    "layout.timeout": "目錄檢查逾時，請重試",
     "live.all": "全部視窗",
     "live.current": "目前視窗",
     "layout.recent": "最近關閉的分頁",

@@ -1,6 +1,12 @@
 """Japanese interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "tasks.children": "バックグラウンドジョブと子プロセスも警告",
+    "tasks.child": "子プロセス",
+    "tasks.background": "バックグラウンドで実行中",
+    "tasks.pending": "接続待ち",
+    "layout.checking": "ディレクトリを確認中…",
+    "layout.timeout": "確認がタイムアウトしました。再試行してください。",
     "live.all": "すべてのウィンドウ",
     "live.current": "現在のウィンドウ",
     "layout.recent": "最近閉じたタブ",

@@ -1,6 +1,12 @@
 """German interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "tasks.children": "Auch vor Hintergrundaufgaben und Kindprozessen warnen",
+    "tasks.child": "Kindprozess",
+    "tasks.background": "Im Hintergrund",
+    "tasks.pending": "Warte auf Verbindung",
+    "layout.checking": "Ordner werden geprüft…",
+    "layout.timeout": "Zeitüberschreitung bei der Ordnerprüfung. Erneut versuchen.",
     "live.all": "Alle Fenster",
     "live.current": "Aktuelles Fenster",
     "layout.recent": "Kürzlich geschlossene Tabs",

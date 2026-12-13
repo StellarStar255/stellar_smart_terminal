@@ -1,6 +1,12 @@
 """Russian interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "tasks.children": "Предупреждать также о фоновых задачах и дочерних процессах",
+    "tasks.child": "Дочерний процесс",
+    "tasks.background": "В фоне",
+    "tasks.pending": "Ожидание подключения",
+    "layout.checking": "Проверка папок…",
+    "layout.timeout": "Время проверки истекло. Повторите попытку.",
     "live.all": "Все окна",
     "live.current": "Текущее окно",
     "layout.recent": "Недавно закрытые вкладки",

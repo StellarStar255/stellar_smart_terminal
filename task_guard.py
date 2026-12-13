@@ -1,8 +1,10 @@
 """Best-effort, local task detection at close time only."""
 import os
+import time
 import sys
 
 import app_config
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QMessageBox
 from i18n import t
 
@@ -25,10 +27,10 @@ def windows_parents():
     try:
         entry = Entry()
         entry.size = c.sizeof(entry)
-        parents = set()
+        parents = {}
         ok = api.Process32FirstW(w.HANDLE(handle), c.byref(entry))
         while ok:
-            parents.add(entry.parent)
+            parents.setdefault(entry.parent, []).append((entry.pid, entry.name))
             ok = api.Process32NextW(w.HANDLE(handle), c.byref(entry))
         return parents if parents and c.get_last_error() == 18 else None
     finally:
@@ -47,7 +49,38 @@ def process_image(pid):
     return None
 
 
-def at_risk(term, parents):
+def child_processes(pid, parents):
+    """Direct children only. Don't read arguments or environment variables."""
+    if not pid:
+        return []
+    if sys.platform == 'win32':
+        if isinstance(parents, dict):
+            return parents.get(pid, [])
+        return [(None, '')] if parents is None or pid in parents else []
+    try:
+        if sys.platform == 'darwin':
+            import ctypes
+            lib = ctypes.CDLL('/usr/lib/libproc.dylib')
+            entries = (ctypes.c_int * 256)()
+            count = lib.proc_listchildpids(pid, entries, ctypes.sizeof(entries))
+            children = entries[:max(count, 0)]
+        else:
+            with open(f'/proc/{pid}/task/{pid}/children', encoding='ascii') as stream:
+                children = [int(child) for child in stream.read().split()]
+        result = []
+        for child in children:
+            try:
+                name = os.path.basename(process_image(child) or '')
+            except OSError:
+                continue
+            if name:
+                result.append((child, name))
+        return result
+    except (AttributeError, OSError, ValueError):
+        return []
+
+
+def foreground_risk(term):
     if getattr(term, '_ssh_recovery', None) is not None:
         return True
     starting = term.is_starting()
@@ -73,7 +106,7 @@ def at_risk(term, parents):
     backend = term._backend
     pid = getattr(backend, '_child_pid', None)
     if sys.platform == 'win32':
-        return not pid or parents is None or pid in parents
+        return not pid
     try:
         if not pid or os.tcgetpgrp(backend._master_fd) != pid:
             return True
@@ -92,20 +125,98 @@ def at_risk(term, parents):
         return True
 
 
-def task_count(panes):
+def startup_helper(pid, child):
+    # Shell init scripts spawn helpers before the first prompt. A separate
+    # POSIX process group is already a job, even during that handshake.
+    if sys.platform == 'win32':
+        return False
+    try:
+        return os.getpgid(child) == pid
+    except OSError:
+        return True
+
+
+def task_info(term, parents, background):
+    """Return displayable executable names only. Never inspect command arguments."""
+    foreground = foreground_risk(term)
+    if not foreground and (not background or term.is_starting() or not term.is_running()):
+        return None
+    backend = getattr(term, '_backend', None)
+    pid = getattr(backend, '_child_pid', None)
+    if not foreground:
+        children = child_processes(pid, parents)
+        if time.monotonic() < getattr(term, '_shell_initializing_until', 0):
+            children = [(child, name) for child, name in children if not startup_helper(pid, child)]
+        if not children:
+            return None
+        state = t('tasks.child' if sys.platform == 'win32' else 'tasks.background')
+        names = list(dict.fromkeys(name for _, name in children if name))
+        return ' · '.join(filter(None, [', '.join(names[:4]), state]))
+    if getattr(term, '_ssh_recovery', None) is not None:
+        return 'SSH · ' + t('status.running' if term._ssh_recovery.connected else 'tasks.pending')
+    token = getattr(term, '_process_start_token', None)
+    name = os.path.basename(token[0][0]) if token and token[0] else ''
+    if term.is_starting() or getattr(term, '_preset_pending', False):
+        return ' · '.join(filter(None, [name, t('status.starting')]))
+    if pid and sys.platform != 'win32':
+        try:
+            pgid = os.tcgetpgrp(backend._master_fd)
+            name = os.path.basename(process_image(pgid) or name)
+        except (OSError, TypeError, AttributeError):
+            pass
+    return ' · '.join(filter(None, [name, t('status.running')]))
+
+
+def at_risk(term, parents, background=True):
+    return task_info(term, parents, background) is not None
+
+
+def task_lines(panes):
     parents = windows_parents() if sys.platform == 'win32' else None
-    return sum(at_risk(term, parents) for term in panes)
+    background = app_config.read_config().get('background_task_guard', True)
+    lines = []
+    for term in panes:
+        info = task_info(term, parents, background)
+        if info is None:
+            continue
+        window = getattr(term, '_owner_window', None)
+        parts = []
+        if window is not None:
+            idx = window._find_tab_of_terminal(term)
+            if idx is not None:
+                group = window.tab_terminals[idx]
+                parts.extend([window._custom_window_title or os.path.basename(window.tab_cwds.get(idx) or ''),
+                              window.tab_widget.tabText(idx)])
+                if len(group) > 1:
+                    parts.append(term.get_split_label() or f'#{group.index(term) + 1}')
+        parts.append(info)
+        lines.append('  ›  '.join(' '.join(p.split())[:72] for p in parts if p))
+    return lines
+
+
+def task_message(lines, message=''):
+    if not lines:
+        return message
+    return '\n'.join(filter(None, [t('tasks.count', n=len(lines)), *lines[:6],
+                                   '…' if len(lines) > 6 else '', message]))
+
+
+def show_details(box, lines):
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    if len(lines) > 6:
+        box.setDetailedText('\n'.join(lines))
 
 
 def confirm_close(window, panes):
     if not panes or not app_config.read_config().get('task_close_guard', True):
         return True
-    count = task_count(panes)
-    if not count:
+    lines = task_lines(panes)
+    if not lines:
         return True
     buttons = QMessageBox.StandardButton
     box = window._make_styled_message_box(QMessageBox.Icon.Warning, t('msg.confirm_close_title'),
-                                          t('tasks.count', n=count), buttons.Yes | buttons.Cancel)
+                                          task_message(lines), buttons.Yes | buttons.Cancel)
+    show_details(box, lines)
     box.setDefaultButton(buttons.Cancel)
     box.setEscapeButton(buttons.Cancel)
     try:

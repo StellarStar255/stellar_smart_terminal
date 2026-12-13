@@ -49,6 +49,11 @@ def test_real_shell_and_foreground_task(tmp_path):
         backend.write(b'sleep 1\r')
         wait_for_state(True)
         wait_for_state(False)
+        backend.write(b'sleep 1 &\r')
+        wait_for_state(True)
+        assert not task_guard.at_risk(term, None, background=False)
+        assert 'sleep' in {name for _, name in task_guard.child_processes(backend._child_pid, None)}
+        wait_for_state(False)
         backend.write(b'exec sleep 2\r')
         wait_for_state(True)
         assert task_guard.os.tcgetpgrp(backend._master_fd) == backend._child_pid
@@ -90,4 +95,48 @@ def test_starting_empty_shell_vs_pending_work():
     assert task_guard.at_risk(term, None)
     term._startup_input.clear()
     term._process_start_token = (['bash'], '.', ('echo plum',))
+    assert task_guard.at_risk(term, None)
+
+
+def test_confirmation_names_task_and_pane_without_arguments(monkeypatch):
+    term = SimpleNamespace(is_starting=lambda: False, is_running=lambda: True,
+                           _process_start_token=(['/tools/grow', 'private-arg'], '.', ()),
+                           _backend=None, get_split_label=lambda: 'Seedlings')
+    term._owner_window = SimpleNamespace(_custom_window_title='Garden', _find_tab_of_terminal=lambda _: 0,
+                                         tab_terminals={0: [term, object()]},
+                                         tab_widget=SimpleNamespace(tabText=lambda _: 'Orchard'))
+    monkeypatch.setattr(task_guard, 'windows_parents', lambda: {})
+    lines = task_guard.task_lines([term])
+    assert len(lines) == 1
+    assert all(part in lines[0] for part in ('Garden', 'Orchard', 'Seedlings', 'grow'))
+    assert 'private-arg' not in lines[0]
+
+
+def test_windows_child_detail_and_opt_out(monkeypatch):
+    monkeypatch.setattr(task_guard.sys, 'platform', 'win32')
+    term = SimpleNamespace(is_starting=lambda: False, is_running=lambda: True,
+                           _process_start_token=(['pwsh.exe'], '.', ()),
+                           _backend=SimpleNamespace(_child_pid=77))
+    children = {77: [(88, 'orchard.exe')]}
+    assert 'orchard.exe' in task_guard.task_info(term, children, True)
+    assert task_guard.task_info(term, children, False) is None
+
+
+def test_startup_helper_excludes_neither_jobs_nor_later_children(monkeypatch):
+    import time
+    term = SimpleNamespace(is_starting=lambda: False, is_running=lambda: True,
+                           _process_start_token=(['bash'], '.', ()),
+                           _shell_initializing_until=time.monotonic() + 2,
+                           _backend=SimpleNamespace(_child_pid=71, _master_fd=8))
+    monkeypatch.setattr(task_guard.sys, 'platform', 'linux')
+    monkeypatch.setattr(task_guard, 'process_image', lambda pid: '/bin/bash')
+    monkeypatch.setattr(task_guard.os, 'tcgetpgrp', lambda fd: 71, raising=False)
+    monkeypatch.setattr(task_guard.os, 'getpgid', lambda pid: 71 if pid == 72 else pid, raising=False)
+    children = [(72, 'orchard')]
+    monkeypatch.setattr(task_guard, 'child_processes', lambda *args: list(children))
+    assert not task_guard.at_risk(term, None)
+    children.append((73, 'garden'))
+    assert task_guard.at_risk(term, None)
+    children.pop()
+    term._shell_initializing_until = 0
     assert task_guard.at_risk(term, None)

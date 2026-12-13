@@ -31,6 +31,14 @@ def window(monkeypatch, tmp_path):
     app.processEvents()
 
 
+def wait_layout(win):
+    for _ in range(150):
+        if not getattr(win, '_checking_layout', False) and not getattr(win, '_layout_launcher', None):
+            return
+        QTest.qWait(20)
+    raise AssertionError('layout operation did not finish')
+
+
 def test_reopen_nested(window, tmp_path):
     win, starts = window
     win._split_current_tab()
@@ -44,6 +52,7 @@ def test_reopen_nested(window, tmp_path):
     win._close_tab(0)
     assert win.tab_widget.count() == 0
     win._reopen_tab()
+    wait_layout(win)
     assert win.tab_widget.tabText(0) == 'Plants'
     assert len(starts) == 3
     assert all(not args['preset_commands'] for _, _, args in starts)
@@ -58,9 +67,11 @@ def test_missing_directory_leaves_tab_in_history(window, tmp_path):
     win.terminal.set_working_dir(str(tmp_path / 'missing'))
     win._close_tab(0)
     win._reopen_tab()
+    wait_layout(win)
     assert not starts and len(win._closed_tabs) == 1
     (tmp_path / 'missing').mkdir()
     win._reopen_tab()
+    wait_layout(win)
     assert starts[0][2]['cwd'] == str(tmp_path / 'missing')
 
 
@@ -92,15 +103,18 @@ def test_template_save_confirm_and_open(window, monkeypatch, tmp_path):
     assert not templates.valid(dict(data, tabs=[{}]))
     monkeypatch.setattr(templates, 'confirm_preset_run', lambda *args: False)
     templates.launch(win, 'Garden', data)
+    wait_layout(win)
     assert not starts and win.tab_widget.count() == 2
     monkeypatch.setattr(templates, 'confirm_preset_run', lambda *args: True)
     templates.launch(win, 'Garden', data)
+    wait_layout(win)
     assert win.tab_widget.count() == 4
     assert win.tab_widget.currentIndex() == 2
     assert [args['preset_commands'] for _, _, args in starts] == [('echo pear',), (), ()]
     win._close_tab(2)
     starts.clear()
     win._reopen_tab()
+    wait_layout(win)
     assert all(not args['preset_commands'] for _, _, args in starts)
     monkeypatch.setattr(templates, 'confirm', lambda *args: True)
     templates.remove(win, 'Garden')
@@ -147,6 +161,7 @@ def test_template_real_start_and_reopen_without_replay(window, monkeypatch, tmp_
     win.terminal.stop_process()
     win._close_tab(1)
     win._reopen_tab()
+    wait_layout(win)
     QTest.qWait(900)
     assert win.terminal.is_running()
     assert marker.read_bytes() == before
@@ -158,6 +173,7 @@ def test_missing_recent_does_not_hide_older_tab(window, tmp_path):
     win._add_new_tab(tab_name='Later', tab_cwd=str(tmp_path / 'missing'))
     win._close_tab(0)
     win._reopen_tab()
+    wait_layout(win)
     assert starts[0][2]['cwd'] == str(tmp_path)
     assert len(win._closed_tabs) == 1 and win._closed_tabs[0]['name'] == 'Later'
 
@@ -173,6 +189,7 @@ def test_recent_menu_opens_selected_entry(window):
     win._fill_closed_tabs(menu)
     assert 'Berry' in menu.actions()[1].text()
     menu.actions()[1].trigger()
+    wait_layout(win)
     assert win.tab_widget.tabText(0) == 'Berry'
     assert len(starts) == 1 and win._closed_tabs[-1]['name'] == 'Lime'
 
@@ -205,7 +222,12 @@ def test_template_copy_rename_repair_and_open_new_window(window, tmp_path, monke
         next(b for b in dialog.findChildren(QPushButton) if b.text() == t('dir.browse')).click()
         for box in dialog.findChildren(QCheckBox):
             box.setChecked(True)
-        button.click()
+        def accept_checked():
+            if button.isEnabled():
+                button.click()
+            else:
+                QTimer.singleShot(10, accept_checked)
+        accept_checked()
     QTimer.singleShot(0, repair)
     templates.preview(win, 'Orange', data)
     assert disabled == [True, True]
@@ -268,3 +290,99 @@ def test_edit_template_keeps_original_until_saved(window, monkeypatch, tmp_path)
     assert next(tab_layout.leaves(saved['Melon']['tabs'][0]['tree']))['command'] == 'echo melon'
     assert 'command' not in next(tab_layout.leaves(data['tabs'][0]['tree']))
     assert not starts
+
+
+def test_directory_timeout_coalesces_and_ignores_late_reply(window, tmp_path, monkeypatch):
+    import threading
+    import time
+    win, _ = window
+    slow = str(tmp_path / 'slow')
+    original = tab_layout.os.path.isdir
+    seen, results = [], []
+    release = threading.Event()
+
+    def check(path):
+        if path == slow:
+            seen.append(threading.get_ident())
+            release.wait(1)
+        return original(path)
+
+    monkeypatch.setattr(tab_layout.os.path, 'isdir', check)
+    start = time.monotonic()
+    tab_layout.check_paths(win, [slow] * 15 + [str(tmp_path)], results.append, timeout=.15)
+    QTest.qWait(220)
+    release.set()
+    assert time.monotonic() - start < .8
+    assert len(seen) == 1 and seen[0] != threading.get_ident()
+    QTest.qWait(50)
+    assert results == [{str(tmp_path): True}]
+
+
+def test_template_batch_cancel_and_retry_only_failed(window, monkeypatch):
+    import workspace_templates as templates
+    win, starts = window
+    tab = tab_layout.capture_tab(win, 0)
+    data = dict(tabs=[tab] * 10, current=0)
+    templates._launch_checked(win, 'Garden', data, False)
+    launcher = win._layout_launcher
+    assert len(starts) == launcher.batch_size
+    launcher.cancel.click()
+    QTest.qWait(120)
+    assert len(starts) == 4 and win.tab_widget.count() == 5
+    starts.clear()
+
+    def launch(term, *args, **kwargs):
+        starts.append(term)
+        term._failed_process_start = (['sh'], '.', (), (), ()) if len(starts) == 2 else None
+
+    monkeypatch.setattr(TerminalWidget, 'start_process', launch)
+    templates._launch_checked(win, 'Garden', data, False)
+    launcher = win._layout_launcher
+    for _ in range(100):
+        QTest.qWait(10)
+        if launcher.retry.isVisible():
+            break
+    assert len(starts) == 10 and launcher.progress.value() == 10
+    launcher.retry.click()
+    wait_layout(win)
+    assert len(starts) == 11 and starts[-1] is starts[1]
+
+
+def test_cancel_inside_split_removes_only_unstarted_panes(window):
+    import workspace_templates as templates
+    win, starts = window
+    tab = tab_layout.capture_tab(win, 0)
+    node = next(tab_layout.leaves(tab['tree']))
+    tab['tree'].update(children=[dict(node, active=(i == 6)) for i in range(8)], sizes=[80] * 8)
+    templates._launch_checked(win, 'Plants', dict(tabs=[tab], current=0), False)
+    win._layout_launcher.reject()
+    assert len(starts) == 4
+    assert win.tab_terminals[1] == [term for term, _, _ in starts]
+    assert win.active_terminal in win.tab_terminals[1]
+    assert win.tab_widget.widget(1).count() == 4
+
+
+def test_real_template_retry_keeps_successful_shell(window, tmp_path, monkeypatch):
+    import os
+    import workspace_templates as templates
+    if os.name == 'nt':
+        pytest.skip('POSIX exec failure')
+    win, _ = window
+    monkeypatch.setattr(TerminalWidget, 'start_process', _start_process)
+    tab = tab_layout.capture_tab(win, 0)
+    missing = tmp_path / 'missing-shell'
+    shells = iter(['/bin/sh', str(missing)])
+    monkeypatch.setattr(tab_layout, 'get_terminal_shell', lambda: next(shells))
+    templates._launch_checked(win, 'Orchard', dict(tabs=[tab, tab], current=0), False)
+    launcher = win._layout_launcher
+    for _ in range(150):
+        QTest.qWait(20)
+        if launcher.failed and launcher.retry.isVisible():
+            break
+    first, second = win.tab_terminals[1][0], win.tab_terminals[2][0]
+    original = first._backend
+    assert first.is_running() and second._failed_process_start and launcher.retry.isVisible()
+    missing.symlink_to('/bin/sh')
+    launcher.retry.click()
+    wait_layout(win)
+    assert first.is_running() and first._backend is original and second.is_running()

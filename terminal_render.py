@@ -364,18 +364,18 @@ class TerminalRenderMixin:
         # 搜索高亮单独绘制
         if self._search_matches:
             # 使用渲染时记录的 display_start，确保高亮与内容一致
-            display_start = self._rendered_display_start
+            origin = self._search_origin(self._get_history_count())
+            display_start = self._rendered_display_start + origin - getattr(self, '_search_base', origin)
 
-            for idx, (match_row, match_col, match_len) in enumerate(self._search_matches):
-                display_row = match_row - display_start
-                if 0 <= display_row < self.term_rows:
-                    x, width = self._col_tile(match_col, match_len)
-                    y, height = self._row_tile(display_row)
-
-                    if idx == self._current_match_index:
-                        painter.fillRect(x, y, width, height, self._search_current_color)
-                    else:
-                        painter.fillRect(x, y, width, height, self._search_highlight_color)
+            for idx, match in enumerate(self._search_matches):
+                color = (self._search_current_color if idx == self._current_match_index
+                         else self._search_highlight_color)
+                for match_row, match_col, match_len in getattr(match, 'spans', (match,)):
+                    display_row = match_row - display_start
+                    if 0 <= display_row < self.term_rows:
+                        x, width = self._col_tile(match_col, match_len)
+                        y, height = self._row_tile(display_row)
+                        painter.fillRect(x, y, width, height, color)
 
         # 光标单独绘制（因为会闪烁）
         stopped = self._has_started_process and not self._accepts_process_input()

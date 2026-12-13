@@ -1,9 +1,11 @@
 """Machine-local templates. Capture layout only, never infer commands from sessions."""
+from collections import deque
 from copy import deepcopy
 import os
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QDialog, QFileDialog, QInputDialog, QPushButton, QHBoxLayout,
+from PyQt6 import sip
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtWidgets import (QDialog, QProgressBar, QFileDialog, QInputDialog, QPushButton, QHBoxLayout,
                              QTreeWidget, QTreeWidgetItem, QCheckBox, QDialogButtonBox, QFormLayout, QLabel, QLineEdit,
                              QMessageBox, QScrollArea, QVBoxLayout, QWidget)
 
@@ -158,9 +160,11 @@ def launch(window, name, data, *, new_window=False):
     if not valid(data):
         QMessageBox.warning(window, t('layout.templates'), t('layout.invalid'))
         return
+    tab_layout.check_tabs(window, data['tabs'], lambda: _launch_checked(window, name, data, new_window))
+
+
+def _launch_checked(window, name, data, new_window):
     tabs = data['tabs']
-    if not tab_layout.available(window, tabs):
-        return
     commands = [f"{tab['name']}  ›  {pane['cwd']}\n{pane['command']}" for tab in tabs
                 for pane in tab_layout.leaves(tab['tree']) if pane.get('command')]
     if commands and not confirm_preset_run(window, dict(name=name, confirm_before_run=True), commands):
@@ -169,14 +173,154 @@ def launch(window, name, data, *, new_window=False):
         window = window._open_new_window(empty=True)
         if window is None:
             return
-    opened = []
-    for tab in tabs:
-        index = tab_layout.open_tab(window, tab)
-        opened.append((index, window.active_terminal))
-    index, term = opened[data['current']]
-    window.tab_widget.setCurrentIndex(index)
-    window.active_terminal = term
-    term.setFocus()
+    if getattr(window, '_layout_launcher', None):
+        window._layout_launcher.raise_()
+        return
+    window._layout_launcher = TemplateLauncher(window, name, data)
+    window._layout_launcher.begin()
+
+
+class TemplateLauncher(QDialog):
+    """Start at most four shells per tick and retry only failed exec requests."""
+    batch_size = 4
+
+    def __init__(self, window, name, data):
+        super().__init__(window)
+        self.owner = window
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.setWindowTitle(t('layout.templates'))
+        self.setMinimumWidth(400)
+        self.tabs = deque(enumerate(data['tabs']))
+        self.current = data['current']
+        self.selected = None
+        self.pending = deque()
+        self.starting = []
+        self.failed = []
+        self.reveal = QTimer(self)
+        self.reveal.setSingleShot(True)
+        self.reveal.timeout.connect(self.show)
+        self.timer = QTimer(self)
+        self.timer.setInterval(60)
+        self.timer.timeout.connect(self.advance)
+        self.finished.connect(self.finish_launch)
+        layout = QVBoxLayout(self)
+        self.label = QLabel()
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        self.label.setText(name)
+        layout.addWidget(self.label)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, sum(1 for tab in data['tabs'] for _ in tab_layout.leaves(tab['tree'])))
+        self.progress.setFormat('%v / %m')
+        self.progress.setValue(0)
+        layout.addWidget(self.progress)
+        row = QHBoxLayout()
+        self.retry = QPushButton(t('transfer.retry_failed'))
+        self.retry.clicked.connect(self.retry_failed)
+        self.retry.hide()
+        row.addWidget(self.retry)
+        self.cancel = QPushButton(t('transfer.cancel'))
+        self.cancel.clicked.connect(self.reject)
+        row.addWidget(self.cancel)
+        layout.addLayout(row)
+
+    def begin(self):
+        if self.progress.maximum() > self.batch_size:
+            self.show()
+        else:
+            self.reveal.start(500)
+        self.timer.start()
+        self.advance()
+
+    def finish_launch(self):
+        self.timer.stop()
+        self.reveal.stop()
+        self.owner._layout_launcher = None
+        # A split layout is built as one tree. Remove only the empty panes
+        # we created but never submitted, leaving running/retryable panes intact.
+        if not self.owner._closing_in_progress:
+            for term, node in self.pending:
+                if node is None or sip.isdeleted(term) or term._cleaned_up or term.has_started():
+                    continue
+                index = self.owner._find_tab_of_terminal(term)
+                if index is None or len(self.owner.tab_terminals[index]) <= 1:
+                    continue
+                self.owner._detach_pane(term)
+                if self.owner.active_terminal is term:
+                    self.owner.active_terminal = self.owner.tab_terminals[index][0]
+                    self.owner.active_terminal.setFocus()
+                term.cleanup()
+                term.deleteLater()
+        self.pending.clear()
+        self.tabs.clear()
+
+    def retry_failed(self):
+        for term, request in self.failed:
+            if not sip.isdeleted(term) and not term._cleaned_up and term._failed_process_start is request:
+                self.pending.append((term, None))
+        self.failed.clear()
+        self.progress.setValue(self.progress.maximum() - len(self.pending))
+        self.retry.hide()
+        self.cancel.setText(t('transfer.cancel'))
+        self.label.setText(t('transfer.retry_failed'))
+        self.timer.start()
+
+    def advance(self):
+        if self.owner._closing_in_progress:
+            self.reject()
+            return
+        remaining = []
+        for term in self.starting:
+            if not sip.isdeleted(term) and not term._cleaned_up:
+                if term.is_starting():
+                    remaining.append(term)
+                    continue
+                if term._failed_process_start:
+                    self.failed.append((term, term._failed_process_start))
+            self.progress.setValue(self.progress.value() + 1)
+        self.starting = remaining
+        for _ in range(self.batch_size - len(remaining)):
+            if not self.pending:
+                if not self.tabs:
+                    break
+                index, tab = self.tabs.popleft()
+                tab_layout.open_tab(self.owner, tab, pending=self.pending)
+                if index == self.current:
+                    self.selected = self.owner.active_terminal
+                    self.selected_dir = self.selected._working_dir
+            term, node = self.pending.popleft()
+            if sip.isdeleted(term) or term._cleaned_up or term.has_started():
+                self.progress.setValue(self.progress.value() + 1)
+                continue
+            if node is None:
+                if not term._failed_process_start:
+                    self.progress.setValue(self.progress.value() + 1)
+                    continue
+                term.start_process(*term._failed_process_start)
+            else:
+                term.start_process([tab_layout.get_terminal_shell()], cwd=node['cwd'],
+                                   preset_commands=(node['command'],) if node.get('command') else ())
+            self.starting.append(term)
+        if self.starting or self.pending or self.tabs:
+            return
+        self.timer.stop()
+        if self.selected and not sip.isdeleted(self.selected):
+            idx = self.owner._find_tab_of_terminal(self.selected)
+            if idx is not None:
+                self.owner._validated_tab_dir = self.selected_dir
+                try:
+                    self.owner.tab_widget.setCurrentIndex(idx)
+                finally:
+                    self.owner._validated_tab_dir = None
+                self.owner.active_terminal = self.selected
+                self.selected.setFocus()
+        if self.failed:
+            self.label.setText(f"{t('status.start_failed')} · {len(self.failed)}")
+            self.cancel.setText(t('common.close'))
+            self.retry.show()
+            self.show()
+        else:
+            self.accept()
 
 
 def remove(window, name):
@@ -265,14 +409,32 @@ def preview(window, name, snapshot):
     def selected():
         return next((node for item, node in paths if item is tree.currentItem()), None)
 
+    check = None
+    retry = QPushButton(t('window.refresh'))
+    controls.insertWidget(1, retry)
+
     def refresh():
+        nonlocal check
+        if check is not None:
+            check.stop()
+            check.deleteLater()
+        retry.setEnabled(False)
+        buttons.button(QDialogButtonBox.StandardButton.Open).setEnabled(False)
+        for item, node in paths:
+            item.setText(1, '…  ' + node['cwd'])
+        check = tab_layout.check_paths(dialog, (node['cwd'] for _, node in paths), checked)
+
+    def checked(results):
+        nonlocal check
+        check = None
+        retry.setEnabled(True)
         missing = []
         for item, node in paths:
-            valid_path = os.path.isdir(node['cwd'])
+            valid_path = results.get(node['cwd'])
             if not valid_path:
                 missing.append(item)
             item.setText(1, ('' if valid_path else '⚠  ') + node['cwd'])
-            item.setToolTip(1, node['cwd'])
+            item.setToolTip(1, node['cwd'] if valid_path is not None else t('layout.timeout'))
         buttons.button(QDialogButtonBox.StandardButton.Open).setEnabled(not missing)
         if missing:
             tree.setCurrentItem(missing[0])
@@ -287,16 +449,18 @@ def preview(window, name, snapshot):
         if path:
             node['cwd'] = path
             changed = True
+            persist.setEnabled(True)
             refresh()
 
+    retry.clicked.connect(refresh)
     browse.clicked.connect(browse_path)
     tree.currentItemChanged.connect(lambda: browse.setEnabled(selected() is not None))
     tree.setCurrentItem(paths[0][0])
     refresh()
     try:
-        if dialog.exec():
+        if dialog.exec() and check is None and buttons.button(QDialogButtonBox.StandardButton.Open).isEnabled():
             if changed and persist.isChecked() and not store(window, name, data):
                 return
-            launch(window, name, data, new_window=fresh.isChecked())
+            _launch_checked(window, name, data, fresh.isChecked())
     finally:
         dialog.deleteLater()

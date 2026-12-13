@@ -31,6 +31,12 @@ SUPPORTED_LANGUAGES = {
 _current_language = "zh"
 
 TRANSLATIONS = {
+    "tasks.children": {"zh": "同时提醒后台任务和子进程", "en": "Also warn about background jobs and child processes", "fr": "Avertir aussi pour les tâches en arrière-plan et les processus enfants"},
+    "tasks.child": {"zh": "子进程", "en": "Child process", "fr": "Processus enfant"},
+    "tasks.background": {"zh": "后台运行", "en": "Running in background", "fr": "En arrière-plan"},
+    "tasks.pending": {"zh": "等待连接", "en": "Waiting for connection", "fr": "En attente de connexion"},
+    "layout.checking": {"zh": "正在检查目录…", "en": "Checking directories…", "fr": "Vérification des dossiers…"},
+    "layout.timeout": {"zh": "目录检查超时，请重试", "en": "Directory check timed out. Try again.", "fr": "Délai de vérification dépassé. Réessayez."},
     "live.all": {"zh": "全部窗口", "en": "All windows", "fr": "Toutes les fenêtres"},
     "live.current": {"zh": "当前窗口", "en": "Current window", "fr": "Fenêtre active"},
     "layout.recent": {"zh": "最近关闭的标签", "en": "Recently Closed Tabs", "fr": "Onglets récemment fermés"},

@@ -1,5 +1,5 @@
 from PyQt6.QtCore import QEvent, Qt
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QLineEdit
 from PyQt6.QtTest import QTest
 
 from live_search import LiveSearch
@@ -63,3 +63,59 @@ def test_open_terminal_search_across_windows_and_closed_target():
             w.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         app.processEvents()
+
+
+def test_wrapped_search_respects_explicit_breaks():
+    global app
+    import threading
+    from terminal_widget import TerminalWidget
+    from live_search import scan, locate
+    app = QApplication.instance() or QApplication([])
+    term = TerminalWidget()
+    try:
+        term.show()
+        QTest.qWait(50)
+        width = term.screen.columns
+        term.stream.feed('x' * (width - 4) + 'pear果园\r\npear\r\n果园\r\n')
+        rows = scan(term, 'pear果园', threading.Event())
+        assert len(rows) == 1
+        hits = locate(term, rows[0][0], rows[0][1], 'pear果园')
+        assert hits[0].spans == [(0, width - 4, 4), (1, 0, 4)]
+        term._show_search_bar()
+        term._search_bar.findChild(QLineEdit).setText('PEAR果园')
+        for _ in range(100):
+            QTest.qWait(10)
+            if term._search_matches:
+                break
+        assert len(term._search_matches) == 1
+        assert term._search_matches[0].spans == hits[0].spans
+        assert not term.grab().isNull()
+        term._hide_search_bar()
+        term.stream.feed('next\r\n' * (term.term_rows + 4))
+        hits = term._match_search_snapshot('PEAR果园', term._get_history_top(), [], width, lambda: False)
+        assert len(hits) == 1 and hits[0].spans[1] == (1, 0, 4)
+    finally:
+        term.cleanup()
+        term.deleteLater()
+
+
+def test_rolling_history_tracks_original_and_rejects_evicted_duplicate():
+    import threading
+    from collections import deque
+    from terminal_widget import TerminalWidget
+    from live_search import scan, locate
+    global app
+    app = QApplication.instance() or QApplication([])
+    term = TerminalWidget()
+    try:
+        term.screen.history = term.screen.history._replace(top=deque(maxlen=10))
+        term.stream.feed('a\r\n' * 6 + 'melon\r\n' + 'b\r\n' * (term.term_rows + 2))
+        row, text, _, _, _, anchor = scan(term, 'melon', threading.Event())[0]
+        term.stream.feed('c\r\n' * 3)
+        matches = locate(term, row, text, 'melon', anchor)
+        assert matches[0][0] == row - 3
+        term.stream.feed('melon\r\n' * (term.term_rows + 20))
+        assert locate(term, row, text, 'melon', anchor) is None
+    finally:
+        term.cleanup()
+        term.deleteLater()

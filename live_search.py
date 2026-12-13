@@ -1,4 +1,5 @@
 """Search retained terminal rows. Only one pane snapshot is in flight."""
+import re
 import logging
 from collections import deque
 from threading import Event
@@ -24,53 +25,75 @@ def scan(term, query, cancel):
             return []
         cols = term.screen.columns
         history = term._get_history_top()
-        visible = [dict(term.screen.buffer[row]) for row in range(term.term_rows)]
+        anchor = (id(term.screen), term.screen._in_alt_screen, term._search_origin(len(history)))
+        screen = [term.screen.buffer[row] for row in range(term.term_rows)]
+        flags = [getattr(line, 'soft_wrapped', False) for line in screen]
+        visible = [dict(line) for line in screen]
     finally:
         term._screen_lock.release()
     hits = []
     needle = query.lower()
     count = len(history) + len(visible)
 
+    def wrapped(row):
+        return (getattr(history[row], 'soft_wrapped', False) if row < len(history)
+                else flags[row - len(history)])
+
     def row_text(row):
         line = history[row] if row < len(history) else visible[row - len(history)]
         if not line:
             return ''
         # Avoid building column maps and scanning blank right margins on misses.
-        if isinstance(line, dict) and not needle.endswith(' ') and all(hasattr(c, 'data') for c in line.values()):
+        if isinstance(line, dict) and not wrapped(row) and not needle.endswith(' ') and all(hasattr(c, 'data') for c in line.values()):
             return ''.join(cell.data if cell is not None else ' '
                            for cell in (line.get(i) for i in range(max(line) + 1)))
         return term._extract_search_line(line, cols)[0]
 
-    for row in reversed(range(count)):
-        if cancel.is_set():
-            break
-        text = row_text(row)
-        offset = text.lower().find(needle)
-        if offset >= 0:
+    end = count
+    pattern = re.compile(re.escape(query), re.IGNORECASE)
+    while end and not cancel.is_set():
+        row = end - 1
+        while row and wrapped(row - 1):
+            row -= 1
+        text = ''.join(row_text(i) for i in range(row, end))
+        found = pattern.search(text)
+        if found:
             start = max(0, row - 2)
-            context = [row_text(i).rstrip() for i in range(start, min(count, row + 3))]
-            hits.append((row, text, offset, context, row - start))
+            context = [row_text(i).rstrip() for i in range(start, row)]
+            context.append(text.rstrip())
+            context.extend(row_text(i).rstrip() for i in range(end, min(count, end + 2)))
+            hits.append((row, text, found.start(), context, row - start, anchor))
             if len(hits) >= 100:
                 break
+        end = row
     return hits
 
 
-def locate(term, row, text, query):
+def locate(term, row, text, query, anchor=None):
     # A rolling buffer may have evicted the original row. Never select an
     # unrelated match merely because it now occupies the same coordinates.
     if not term._screen_lock.acquire(blocking=False):
         return None
     try:
         history = term._get_history_top()
-        if row >= len(history) + term.term_rows:
+        if anchor:
+            screen_id, alternate, origin = anchor
+            if id(term.screen) != screen_id or term.screen._in_alt_screen != alternate:
+                return None
+            row -= term._search_origin(len(history)) - origin
+        if row < 0 or row >= len(history) + term.term_rows:
             return None
-        line = history[row] if row < len(history) else term.screen.buffer[row - len(history)]
-        current, cols = term._extract_search_line(line, term.screen.columns)
-        if current.rstrip() != text.rstrip():
+        lines = []
+        for i in range(row, len(history) + term.term_rows):
+            line = history[i] if i < len(history) else term.screen.buffer[i - len(history)]
+            wrapped = getattr(line, 'soft_wrapped', False)
+            lines.append((*term._extract_search_line(line, term.screen.columns), wrapped))
+            if not wrapped:
+                break
+        if ''.join(part[0] for part in lines).rstrip() != text.rstrip():
             return None
-        matches = term._match_search_snapshot(query, [], [(current, cols)], term.screen.columns,
-                                              lambda: False)
-        return [(row, col, width) for _, col, width in matches] or None
+        return term._match_search_snapshot(query, [], lines, term.screen.columns,
+                                           lambda: False, first_row=row) or None
     finally:
         term._screen_lock.release()
 
@@ -159,7 +182,7 @@ class LiveSearch(QDialog):
         self.preview.clear()
         if index < 0:
             return
-        _, _, _, lines, center = self.hits[index]
+        _, _, _, lines, center, _ = self.hits[index]
         self.preview.setPlainText('\n'.join(lines))
         doc = self.preview.document()
         block = doc.findBlockByNumber(center)
@@ -236,8 +259,8 @@ class LiveSearch(QDialog):
         if rows is None:
             self.pending.append((target, label))
         else:
-            for row, text, offset, context, center in rows:
-                self.hits.append((target, row, text, context, center))
+            for row, text, offset, context, center, anchor in rows:
+                self.hits.append((target, row, text, context, center, anchor))
                 prefix = self.fontMetrics().elidedText(label, Qt.TextElideMode.ElideMiddle,
                                                         self.results.width() // 3) + '    '
                 start = max(0, offset - 24)
@@ -255,13 +278,13 @@ class LiveSearch(QDialog):
         index = self.results.currentRow()
         if index < 0 or self.cancel.is_set():
             return
-        target, row, text, _, _ = self.hits[index]
+        target, row, text, _, _, anchor = self.hits[index]
         term = target()
         query = self.query.text()
         if term is not None and not sip.isdeleted(term) and not term._cleaned_up:
             win = term.window()
             tab = win._find_tab_of_terminal(term) if isinstance(win, type(self.parent())) else None
-            matches = locate(term, row, text, query) if tab is not None else None
+            matches = locate(term, row, text, query, anchor) if tab is not None else None
             if matches:
                 self.accept()
                 win._hide_git_diff()
@@ -273,6 +296,7 @@ class LiveSearch(QDialog):
                 term._search_bar.findChild(QLineEdit).setText(query)
                 term._search_debounce_timer.stop()
                 term._search_seq += 1
+                term._search_base = term._search_origin(term._get_history_count())
                 term._on_search_finished(term._search_seq, matches)
                 # Rebuild the pane's full next/previous list around this hit.
                 term._search_anchor = matches[0]

@@ -1,6 +1,12 @@
 """Spanish interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "tasks.children": "Avisar también de tareas en segundo plano y procesos secundarios",
+    "tasks.child": "Proceso secundario",
+    "tasks.background": "En segundo plano",
+    "tasks.pending": "Esperando conexión",
+    "layout.checking": "Comprobando directorios…",
+    "layout.timeout": "Tiempo de espera agotado. Vuelve a intentarlo.",
     "live.all": "Todas las ventanas",
     "live.current": "Ventana actual",
     "layout.recent": "Pestañas cerradas recientemente",

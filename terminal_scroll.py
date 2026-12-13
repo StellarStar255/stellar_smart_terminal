@@ -18,12 +18,24 @@ TerminalWidget 的滚动条/滚轮/命令标记/搜索栏方法集合，纯方�
 初始化并持有；本 mixin 不可独立实例化。
 """
 
+import re
+from bisect import bisect_right
+
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
 from i18n import t
 from app_logging import get_logger
 
 logger = get_logger(__name__)
+
+
+class WrappedMatch(tuple):
+    """Keep one navigation target with a highlight span on each physical row."""
+
+    def __new__(cls, spans):
+        obj = super().__new__(cls, spans[0])
+        obj.spans = spans
+        return obj
 
 
 class TerminalScrollSearchMixin:
@@ -535,6 +547,8 @@ class TerminalScrollSearchMixin:
             if data:
                 chars.append(data)
                 cols.append(col)
+                if len(data) > 1:
+                    cols.extend([col] * (len(data) - 1))
                 col += 2 if is_wide(data) else 1
             else:
                 # 宽字符占位 stub，跳过
@@ -551,6 +565,31 @@ class TerminalScrollSearchMixin:
                 cls._search_executor = ThreadPoolExecutor(
                     max_workers=1, thread_name_prefix='search')
             return cls._search_executor
+
+    def _search_origin(self, count):
+        """Absolute position of the oldest retained physical row."""
+        return 0 if self.screen._in_alt_screen else self.screen._total_history_lines - count
+
+    def _shift_search_results(self):
+        if not self._search_matches:
+            return
+        origin = self._search_origin(self._get_history_count())
+        delta = origin - getattr(self, '_search_base', origin)
+        if delta <= 0:
+            return
+        # Keep the original coordinates for drawing. Drop evicted hits only
+        # when they reach the head, without rebuilding all span tuples per feed.
+        removed = 0
+        for match in self._search_matches:
+            if match[0] >= delta:
+                break
+            removed += 1
+        if removed:
+            del self._search_matches[:removed]
+            self._current_match_index = (max(0, self._current_match_index - removed)
+                                         if self._search_matches else -1)
+            self._update_match_label()
+        self.update()
 
     def _perform_search(self):
         """发起全量搜索：全部 history 行 + 当前屏幕行（匹配为搜索时刻的快照）。
@@ -580,11 +619,13 @@ class TerminalScrollSearchMixin:
             return
         try:
             history = self._get_history_top()
+            self._search_base = self._search_origin(len(history))
             columns = self.screen.columns
             buffer = self.screen.buffer
             # 当前屏幕行可变：提取必须在锁内完成；历史行已冻结，交给 worker
             screen_lines = [
-                self._extract_search_line(buffer[row], columns)
+                (*self._extract_search_line(buffer[row], columns),
+                 getattr(buffer[row], 'soft_wrapped', False))
                 for row in range(self.term_rows)
             ]
         finally:
@@ -613,29 +654,37 @@ class TerminalScrollSearchMixin:
             pass  # widget 已销毁
 
     def _match_search_snapshot(self, text, history, screen_lines, columns,
-                               is_stale) -> list:
-        search_lower = text.lower()
-        qlen = len(search_lower)
-        is_wide = self._is_wide_char
+                               is_stale, first_row=0) -> list:
+        if not text:
+            return []
+        pattern = re.compile('(?=' + re.escape(text) + ')', re.IGNORECASE)
         matches = []
         limit = self._MAX_SEARCH_RESULTS
+        parts = []
 
-        def find_in_line(line_text, col_map, abs_row):
-            line_lower = line_text.lower()
-            pos = 0
-            while True:
-                idx = line_lower.find(search_lower, pos)
-                if idx == -1:
-                    return
-                last_i = idx + qlen - 1
-                if last_i >= len(col_map):
-                    return
-                start_col = col_map[idx]
-                end_col = col_map[last_i] + (2 if is_wide(line_text[last_i]) else 1)
-                matches.append((abs_row, start_col, end_col - start_col))
+        def consume(line_text, col_map, row, wrapped):
+            if line_text:
+                parts.append((row, line_text, col_map))
+            if wrapped or not parts:
+                return
+            joined = ''.join(item[1] for item in parts)
+            offsets = [0]
+            for _, value, _ in parts:
+                offsets.append(offsets[-1] + len(value))
+            for found in pattern.finditer(joined):
+                start = found.start()
+                end = start + len(text)
+                spans = []
+                for i in range(bisect_right(offsets, start) - 1, bisect_right(offsets, end - 1)):
+                    physical, value, cols = parts[i]
+                    first = max(0, start - offsets[i])
+                    last = min(len(value), end - offsets[i]) - 1
+                    right = cols[last] + (2 if self._is_wide_char(value[last]) else 1)
+                    spans.append((physical, cols[first], right - cols[first]))
+                matches.append(spans[0] if len(spans) == 1 else WrappedMatch(spans))
                 if len(matches) >= limit:
                     return
-                pos = idx + 1
+            parts.clear()
 
         # 1) 历史行：行对象推入历史后内容不再变化，可按 id 缓存提取结果。
         #    缓存值中保留行对象引用，钉住对象保证 id 在缓存有效期内不被复用。
@@ -659,18 +708,15 @@ class TerminalScrollSearchMixin:
                     cache[key] = (line, line_text, col_map)
                     if len(cache) > self._SEARCH_LINE_CACHE_MAX:
                         cache.popitem(last=False)
-            if line_text:
-                find_in_line(line_text, col_map, abs_row)
-                if len(matches) >= limit:
-                    return matches
+            consume(line_text, col_map, abs_row, getattr(line, 'soft_wrapped', False))
+            if len(matches) >= limit:
+                return matches
 
-        # 2) 当前屏幕行（已在 GUI 线程持锁提取好）
-        history_count = len(history)
-        for row, (line_text, col_map) in enumerate(screen_lines):
-            if line_text:
-                find_in_line(line_text, col_map, history_count + row)
-                if len(matches) >= limit:
-                    break
+        for row, (line_text, col_map, *flags) in enumerate(screen_lines, first_row + len(history)):
+            consume(line_text, col_map, row, flags and flags[0])
+            if len(matches) >= limit:
+                return matches
+        consume('', (), 0, False)
         return matches
 
     def _on_search_finished(self, seq: int, matches: list):
@@ -679,12 +725,14 @@ class TerminalScrollSearchMixin:
             return
         self._search_matches = matches
         self._current_match_index = -1
+        self._shift_search_results()
         if matches:
             # 初始选中：离当前可见区域中心最近的匹配，避免每次都跳到最顶部
             history_count = self._get_history_count()
             total_lines = history_count + self.term_rows
             display_start = max(0, total_lines - self.term_rows - self.scroll_offset)
             center = display_start + self.term_rows // 2
+            center += self._search_origin(history_count) - getattr(self, '_search_base', self._search_origin(history_count))
             anchor = getattr(self, '_search_anchor', None)
             self._search_anchor = None
             if anchor is not None and anchor in matches:
@@ -722,8 +770,7 @@ class TerminalScrollSearchMixin:
     def _scroll_to_match(self):
         """滚动使当前匹配进入可见区域（已可见则不动）。
 
-        匹配基于搜索时刻的快照：搜索后历史继续增长时，行号可能位移，
-        这里只保证 clamp 在合法范围内、不崩溃不跳飞；新输出后需重新搜索。
+        回滚区淘汰旧行时，将快照行号换算为当前保留区内的行号。
         """
         if not self._search_matches:
             return
@@ -732,6 +779,8 @@ class TerminalScrollSearchMixin:
         row, _col, _length = self._search_matches[self._current_match_index]
         history_count = self._get_history_count()
         total_lines = history_count + self.term_rows
+        origin = self._search_origin(history_count)
+        row -= origin - getattr(self, '_search_base', origin)
         row = max(0, min(row, total_lines - 1))
 
         display_start = max(0, total_lines - self.term_rows - self.scroll_offset)

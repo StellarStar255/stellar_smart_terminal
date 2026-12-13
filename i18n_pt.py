@@ -1,6 +1,12 @@
 """Brazilian Portuguese interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "tasks.children": "Avisar também sobre tarefas em segundo plano e processos filhos",
+    "tasks.child": "Processo filho",
+    "tasks.background": "Em segundo plano",
+    "tasks.pending": "Aguardando conexão",
+    "layout.checking": "Verificando pastas…",
+    "layout.timeout": "Tempo limite excedido. Tente novamente.",
     "live.all": "Todas as janelas",
     "live.current": "Janela atual",
     "layout.recent": "Abas fechadas recentemente",

@@ -1,7 +1,11 @@
 """Data-only snapshots for reopening tabs and explicitly saved workspaces."""
 import os
+import threading
+import time
+from collections import deque
+from concurrent.futures import Future
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QSplitter
 
 from dialogs import get_terminal_shell
@@ -34,16 +38,86 @@ def leaves(node):
         yield node
 
 
-def available(window, tabs):
-    for tab in tabs:
-        for pane in leaves(tab['tree']):
-            if not os.path.isdir(pane['cwd']):
-                window.statusbar.showMessage(f"{t('layout.missing')} — {pane['cwd']}", 8000)
-                return False
-    return True
+# Avoid executor shutdown joins on unreachable network mounts. In-flight
+# checks are shared by all windows, and late replies never update stale UI.
+_probes = {}
+_slots = threading.BoundedSemaphore(4)
 
 
-def open_tab(window, tab):
+def _probe(path, future):
+    try:
+        future.set_result(os.path.isdir(path))
+    except (ValueError, OSError, TypeError):
+        future.set_result(False)
+    finally:
+        _slots.release()
+
+
+def check_paths(owner, paths, done, *, timeout=2.0):
+    pending = deque(dict.fromkeys(paths))
+    running = {}
+    results = {}
+    deadline = time.monotonic() + timeout
+    timer = QTimer(owner)
+    timer.setInterval(10)
+
+    def poll():
+        for path, future in list(_probes.items()):
+            if future.done():
+                del _probes[path]
+        for path, future in list(running.items()):
+            if future.done():
+                results[path] = future.result()
+                del running[path]
+        while pending and time.monotonic() < deadline:
+            path = pending[0]
+            if path not in _probes:
+                if not _slots.acquire(blocking=False):
+                    break
+                future = _probes[path] = Future()
+                threading.Thread(target=_probe, args=(path, future), daemon=True,
+                                 name='layout-directory').start()
+            running[path] = _probes[path]
+            pending.popleft()
+        if (running or pending) and time.monotonic() < deadline:
+            return
+        timer.stop()
+        timer.deleteLater()
+        if not getattr(owner, '_closing_in_progress', False):
+            done(results)  # absent paths timed out
+
+    timer.timeout.connect(poll)
+    timer.start()
+    return timer
+
+
+def check_tabs(window, tabs, callback, *, first_available=False):
+    if getattr(window, '_checking_layout', False):
+        return
+    paths = [[pane['cwd'] for pane in leaves(tab['tree'])] for tab in tabs]
+    window._checking_layout = True
+    window.statusbar.showMessage(t('layout.checking'))
+
+    def checked(results):
+        window._checking_layout = False
+        window.statusbar.clearMessage()
+        missing = None
+        for tab, group in zip(tabs, paths):
+            bad = next((path for path in group if not results.get(path)), None)
+            if bad is None and first_available:
+                callback(tab)
+                return
+            missing = missing or bad
+        if missing:
+            key = 'layout.missing' if missing in results else 'layout.timeout'
+            window.statusbar.showMessage(f"{t(key)} — {missing}", 8000)
+        elif not first_available:
+            callback()
+
+    check_paths(window, (p for group in paths for p in group), checked)
+
+
+def open_tab(window, tab, *, pending=None):
     panes = []
     splitters = []
 
@@ -64,14 +138,22 @@ def open_tab(window, tab):
     page = build(tab['tree'])
     page._custom_tab_name = tab['name']
     selected, info = next((pair for pair in panes if pair[1]['active']), panes[0])
-    index = window._add_new_tab(external_splitter=page,
-                                external_terminals=[term for term, _ in panes],
-                                tab_name=tab['name'], tab_cwd=info['cwd'])
+    # The directory probe already completed. Don't repeat it in currentChanged.
+    window._validated_tab_dir = info['cwd']
+    try:
+        index = window._add_new_tab(external_splitter=page,
+                                    external_terminals=[term for term, _ in panes],
+                                    tab_name=tab['name'], tab_cwd=info['cwd'])
+    finally:
+        window._validated_tab_dir = None
     for splitter, sizes in splitters:
         if any(sizes):
             splitter.setSizes(sizes)
     window.active_terminal = selected
     selected.setFocus()
+    if pending is not None:
+        pending.extend(panes)
+        return index
     for term, node in panes:
         term.start_process([get_terminal_shell()], cwd=node['cwd'],
                            preset_commands=(node['command'],) if node.get('command') else ())

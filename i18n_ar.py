@@ -1,6 +1,12 @@
 """Arabic interface translations for Stellar Smart Terminal."""
 
 TRANSLATIONS = {
+    "tasks.children": "التنبيه أيضًا للمهام الخلفية والعمليات الفرعية",
+    "tasks.child": "عملية فرعية",
+    "tasks.background": "يعمل في الخلفية",
+    "tasks.pending": "بانتظار الاتصال",
+    "layout.checking": "جارٍ التحقق من المجلدات…",
+    "layout.timeout": "انتهت مهلة التحقق. أعد المحاولة.",
     "live.all": "كل النوافذ",
     "live.current": "النافذة الحالية",
     "layout.recent": "التبويبات المغلقة مؤخرًا",
