@@ -189,7 +189,9 @@ class SSHRecovery(QFrame):
         tail, self.tail = self.tail, b''
         if self.session and not self.connected and status == 127 and _MISSING in tail:
             self._show('missing')
-        elif status == 255:
+        # Win32 OpenSSH exits with DWORD(-1) for a broken connection.
+        # The Qt int signal delivers that as -1, POSIX exposes its low byte.
+        elif status == 255 or (os.name == 'nt' and status in (-1, 0xffffffff)):
             # OpenSSH may append a neutral close notice after its diagnostic.
             # Ignore earlier remote program output, even when it mentions a network error.
             # ConPTY can append cursor/colour resets after the last message.
