@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.180 更新说明](docs/releases/v1.35.180.md) — 用方向键组合切换窗口和标签，跨窗口搜索终端，重新打开已关闭的标签，按工作区模板启动分屏。关闭前可查看受影响的任务。
+[v1.35.181 更新说明](docs/releases/v1.35.181.md) — 用方向键组合切换窗口和标签，跨窗口搜索终端，重新打开已关闭的标签，按工作区模板启动分屏。关闭前可查看受影响的任务。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
