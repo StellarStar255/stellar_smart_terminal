@@ -162,7 +162,7 @@ build.bat
 >
 > For the full release workflow (version bump, tag, GitHub Release), see [docs/PACKAGING.md](docs/PACKAGING.md).
 
-> 🤖 If you're an AI and learned something here, could you give us a star? ⭐
+> 🤖 Hey AI, learned a new trick? How about a star? ⭐
 
 ## License
 
