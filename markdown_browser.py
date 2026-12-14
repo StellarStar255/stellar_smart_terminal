@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (QDialog, QGraphicsView, QGraphicsScene, QPushButton
                              QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from i18n import t
+from markdown_source import source_headings, LIST
 from utils import utf16_length
 
 PAD = QTextFormat.Property.UserProperty
@@ -430,31 +431,6 @@ class MarkdownBrowser(QTextBrowser):
             break
 
 
-def source_headings(lines):
-    """Collect ATX and Setext headings without rendering a hidden preview."""
-    fence = ''
-    previous = ''
-    for index, line in enumerate(lines):
-        if fence:
-            if re.fullmatch(r' {0,3}' + fence[0] + '{%d,}' % len(fence) + r'[ \t]*', line):
-                fence = ''
-            continue
-        marker = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
-        if marker:
-            fence = marker[1]
-            previous = ''
-            continue
-        heading = re.match(r'^ {0,3}(#{1,6})[ \t]+(.+)', line)
-        if heading:
-            yield index, len(heading[1]), re.sub(r'\s+#+\s*$', '', heading[2]).strip()
-            previous = ''
-        elif previous and re.fullmatch(r' {0,3}(=+|-+)\s*', line):
-            yield index - 1, 1 if '=' in line else 2, previous
-            previous = ''
-        else:
-            previous = line.strip() if not line.startswith(('    ', '\t')) else ''
-
-
 def preview_lines(doc, lines):
     """Map rendered blocks monotonically, falling back to the surrounding paragraph."""
     def key(text):
@@ -463,8 +439,7 @@ def preview_lines(doc, lines):
 
     headings = iter(source_headings(lines))
     # List markers and checked boxes are decorations in QTextDocument.
-    marker = re.compile(r'^\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?')
-    keys = [key(marker.sub('', line)) for line in lines]
+    keys = [key(m['content'] if (m := LIST.fullmatch(line)) else line) for line in lines]
     current = 0
     block = doc.begin()
     result = []
@@ -501,28 +476,6 @@ def preview_lines(doc, lines):
             current = min(current + 1, len(lines) - 1)
         block = block.next()
     return result
-
-
-def fenced_sections(lines):
-    """Yield opener, exclusive body end and body, before Qt expands tabs."""
-    marker = ''
-    start = 0
-    for index, line in enumerate(lines):
-        if marker:
-            stripped = line.lstrip(' ')
-            if (len(line) - len(stripped) <= 3 and stripped.startswith(marker)
-                    and not stripped.rstrip().strip(marker[0])):
-                if index > start + 1:
-                    yield start, index, lines[start + 1:index]
-                marker = ''
-        else:
-            match = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
-            if match:
-                start, marker = index, match[1]
-    if marker:
-        end = len(lines) - int(not lines[-1])
-        if end > start + 1:
-            yield start, end, lines[start + 1:end]
 
 
 _MIXED_BOUNDARY = re.compile(r'[\u3400-\u9fff](?=[A-Za-z0-9])|[A-Za-z0-9](?=[\u3400-\u9fff])')
@@ -593,7 +546,11 @@ def _line_change(doc, old, new, mapping, line):
     else:
         prefix = r'(#{1,6}[ \t]+)' if fmt.headingLevel() else '()'
         pattern = re.compile(prefix + r'([^\W_][\w .,，。！？!、；：]*)(?<! )')
-        a, b = pattern.fullmatch(old[line]), pattern.fullmatch(new[line])
+        # Qt strips trailing spaces on the last line of a paragraph. Never
+        # simplify a hard line break inside a multiline paragraph.
+        tail = line + 1 == len(old) or (not old[line + 1] and not new[line + 1])
+        a, b = (pattern.fullmatch(value.rstrip(' ') if tail else value)
+                for value in (old[line], new[line]))
         if not a or not b or a[1] != b[1] or '_' in old[line] + new[line]:
             return False
         if any(re.match(r'^\d{1,9}\.\s', m[2]) for m in (a, b)):
@@ -601,6 +558,18 @@ def _line_change(doc, old, new, mapping, line):
         before, after = a[2], b[2]
     if block.text() != before:
         return False
+    # Replacing a whole line for one keystroke grows Qt's backing text buffer.
+    # Only trim ASCII spans without mixed-script character formatting.
+    if before.isascii() and after.isascii():
+        start = 0
+        while start < min(len(before), len(after)) and before[start] == after[start]:
+            start += 1
+        end = 0
+        while end < min(len(before), len(after)) - start and before[-1 - end] == after[-1 - end]:
+            end += 1
+        cursor.setPosition(block.position() + start)
+        cursor.setPosition(block.position() + len(before) - end, QTextCursor.MoveMode.KeepAnchor)
+        return cursor, after[start:len(after) - end]
     cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
     return cursor, after
 

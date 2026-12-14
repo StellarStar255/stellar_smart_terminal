@@ -2,15 +2,20 @@
 import base64
 import html
 import re
+import os
+from math import ceil
+from dataclasses import dataclass
 from pathlib import Path
 
-from PyQt6.QtCore import QBuffer, QIODevice, QUrl
-from PyQt6.QtGui import (QFont, QImageReader, QPageSize, QPdfWriter, QTextCursor,
+from PyQt6.QtCore import QBuffer, QIODevice, QUrl, QSizeF, QRectF, QMarginsF, Qt
+from PyQt6.QtGui import (QFont, QImageReader, QPageSize, QPageLayout, QPainter, QPdfWriter, QTextCursor,
+                         QTextTable, QTextDocumentFragment,
                          QTextDocument, QTextFormat)
 from editor_highlighting import _MdCodeHighlighter
 from file_persistence import atomic_writer
 from i18n import t
 from themes import THEMES
+from markdown_source import heading_slugs
 
 
 def _png(image):
@@ -20,7 +25,24 @@ def _png(image):
     return 'data:image/png;base64,' + base64.b64encode(buffer.data()).decode('ascii')
 
 
-def _media(pane, doc, pdf):
+def _relative_href(href, source, target):
+    url = QUrl(href)
+    if (not target or url.scheme() or url.authority() or not url.path()
+            or url.path().startswith('/') or '\x00' in url.path()):
+        return href
+    path = Path(source).absolute().parent / url.path()
+    try:
+        relative = Path(os.path.relpath(path, Path(target).absolute().parent)).as_posix()
+    except ValueError:  # No relative path between Windows drives.
+        return href
+    if url.path().endswith('/'):
+        relative += '/'
+    url.setPath(relative, QUrl.ParsingMode.DecodedMode)
+    return url.toString(QUrl.ComponentFormattingOption.FullyEncoded)
+
+
+def _media(pane, doc, page, target):
+    pdf = page is not None
     # Never let a browser fetch an external image, or load active SVG content.
     edits = []
     resources = {}
@@ -33,6 +55,9 @@ def _media(pane, doc, pdf):
             if fmt.isAnchor() and QUrl(fmt.anchorHref()).scheme().lower() not in ('', 'http', 'https', 'mailto'):
                 fmt.setAnchorHref('')
                 fmt.setAnchor(False)
+                edits.append((fragment.position(), fragment.length(), fmt))
+            elif fmt.isAnchor() and not pdf and target:
+                fmt.setAnchorHref(_relative_href(fmt.anchorHref(), pane._current_file, target))
                 edits.append((fragment.position(), fragment.length(), fmt))
             if fmt.isImageFormat():
                 image_fmt = fmt.toImageFormat()
@@ -50,7 +75,7 @@ def _media(pane, doc, pdf):
                     name, w, h = resources[path]
                     width = image_fmt.width() or (image_fmt.height() * w / h if image_fmt.height() else w)
                     height = image_fmt.height() or width * h / w
-                    scale = min(1, 640 / width, 880 / height) if pdf else min(1, 960 / width)
+                    scale = min(1, (page.width() - 20) / width, (page.height() - 35) / height) if pdf else min(1, 960 / width)
                     image_fmt.setName(name)
                     image_fmt.setWidth(width * scale)
                     image_fmt.setHeight(height * scale)
@@ -88,23 +113,123 @@ def _highlight(doc, theme):
     cursor.endEditBlock()
 
 
-def render(pane, pdf):
+@dataclass(frozen=True)
+class PageOptions:
+    orientation: str = 'auto'
+    size: int = 12
+    margin: int = 15
+    numbers: bool = True
+
+
+def _tables(frame):
+    for child in frame.childFrames():
+        if isinstance(child, QTextTable):
+            yield child
+        else:
+            yield from _tables(child)
+
+
+def _columns(width, size):
+    # Reserve roughly eight Latin characters plus padding at 96 dpi.
+    return max(2, int((width - 12) / (size * 6 + 10)))
+
+
+def _layout(doc, options):
+    margin = options.margin
+    layout = QPageLayout(QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Portrait,
+                         QMarginsF(margin, margin, margin, margin), QPageLayout.Unit.Millimeter)
+    capacity = _columns(layout.paintRectPixels(96).width(), options.size)
+    if options.orientation == 'landscape' or (options.orientation == 'auto'
+            and any(table.columns() > capacity for table in _tables(doc.rootFrame()))):
+        layout.setOrientation(QPageLayout.Orientation.Landscape)
+    page = QSizeF(layout.paintRectPixels(96).size())
+    if options.numbers:
+        page.setHeight(page.height() - 28)
+    return layout, page
+
+
+def _paginate_tables(doc, max_columns):
+    """Split rendered cells so inline formatting survives. Repeat the key column."""
+    for table in reversed(list(_tables(doc.rootFrame()))):
+        fmt = table.format()
+        fmt.setHeaderRowCount(1)
+        fmt.setColumnWidthConstraints([])
+        table.setFormat(fmt)
+        if table.columns() <= max_columns:
+            continue
+        groups = ceil((table.columns() - 1) / (max_columns - 1))
+        capacity = 1 + ceil((table.columns() - 1) / groups)
+        last = table
+        for start in range(capacity, table.columns(), capacity - 1):
+            columns = [0, *range(start, min(start + capacity - 1, table.columns()))]
+            cursor = QTextCursor(doc)
+            cursor.setPosition(last.lastPosition() + 1)
+            last = cursor.insertTable(table.rows(), len(columns), fmt)
+            for row in range(table.rows()):
+                for col, original in enumerate(columns):
+                    cell = table.cellAt(row, original)
+                    selection = cell.firstCursorPosition()
+                    selection.setPosition(cell.lastCursorPosition().position(), QTextCursor.MoveMode.KeepAnchor)
+                    dest = last.cellAt(row, col).firstCursorPosition()
+                    dest.setBlockFormat(selection.blockFormat())
+                    dest.insertFragment(QTextDocumentFragment(selection))
+        table.removeColumns(capacity, table.columns() - capacity)
+
+
+def _print(doc, layout, page, numbers):
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    writer = QPdfWriter(buffer)
+    writer.setResolution(96)
+    writer.setPageLayout(layout)
+    doc.setPageSize(page)
+    painter = QPainter(writer)
+    try:
+        count = doc.pageCount()
+        for n in range(count):
+            if n and not writer.newPage():
+                raise OSError(t('editor.export_failed'))
+            top = n * page.height()
+            painter.save()
+            painter.translate(0, -top)
+            rect = QRectF(0, top, page.width(), page.height())
+            painter.setClipRect(rect)
+            doc.drawContents(painter, rect)
+            painter.restore()
+            if numbers:
+                painter.setFont(QFont(doc.defaultFont().family(), 9))
+                painter.drawText(QRectF(0, page.height(), page.width(), 28),
+                                 Qt.AlignmentFlag.AlignCenter, f'{n + 1} / {count}')
+    finally:
+        painter.end()
+    del writer
+    data = bytes(buffer.data())
+    if not data.startswith(b'%PDF-') or not data.rstrip().endswith(b'%%EOF'):
+        raise OSError(t('editor.export_failed'))
+    return data
+
+
+def render(pane, pdf, *, options=PageOptions(), target=None):
     text = pane.editor.toPlainText()
     theme = THEMES['浅色']
     doc = QTextDocument()
     doc.setUndoRedoEnabled(False)
     doc.setLayoutEnabled(False)
     font = QFont(pane.font())
-    font.setPointSize(12)
+    font.setPointSize(options.size if pdf else 12)
     doc.setDefaultFont(font)
     doc.setMarkdown(text, QTextDocument.MarkdownFeature.MarkdownDialectGitHub
                     | QTextDocument.MarkdownFeature.MarkdownNoHTML)
     pane._apply_image_widths(doc)
     pane._inline_md_html_images(doc)
     pane._apply_md_html_layout(doc)
-    _media(pane, doc, pdf)
+    page = None
+    if pdf:
+        layout, page = _layout(doc, options)
+        _paginate_tables(doc, _columns(page.width(), options.size))
+    _media(pane, doc, page, target)
     pane._prepare_md_blocks(doc, text)
-    pane._polish_md_document(doc, export_theme=theme)
+    pane._polish_md_document(doc, export_theme=theme, export_size=font.pointSize())
     _highlight(doc, theme)
     doc.setLayoutEnabled(True)
     if not pdf:
@@ -113,29 +238,53 @@ def render(pane, pdf):
                'body{max-width:960px;margin:2em auto;padding:0 1em;color:#222;background:white}'
                'img{max-width:100%;height:auto}pre{white-space:pre-wrap}table{border-collapse:collapse}'
                '</style>')
-        slugs = iter(pane._heading_slugs(doc))
+        slugs = iter(heading_slugs(doc))
         def heading(match):
             slug, _ = next(slugs, ('', 0))
             return match[0] + ' id="' + html.escape(slug, quote=True) + '"'
         page = re.sub(r'<h[1-6](?=[ >])', heading, doc.toHtml())
         return page.replace('<head>', '<head>' + css, 1).encode('utf-8')
-    buffer = QBuffer()
-    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    writer = QPdfWriter(buffer)
-    writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-    writer.setResolution(96)
-    doc.print(writer)
-    del writer
-    data = bytes(buffer.data())
-    if not data.startswith(b'%PDF-') or not data.rstrip().endswith(b'%%EOF'):
-        raise OSError(t('editor.export_failed'))
-    return data
+    return _print(doc, layout, page, options.numbers)
 
 
-def save(pane, target, pdf):
+def save(pane, target, pdf, *, options=PageOptions()):
     target = Path(target)
     if target.resolve() == Path(pane._current_file).resolve():
         raise ValueError(t('editor.export_failed'))
-    data = render(pane, pdf)
+    data = render(pane, pdf, options=options, target=target)
     with atomic_writer(target, binary=True) as stream:
         stream.write(data)
+
+
+def configure(parent, initial=PageOptions()):
+    from PyQt6.QtWidgets import (QDialog, QFormLayout, QDialogButtonBox, QCheckBox,
+                                 QComboBox, QSpinBox)
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(t('editor.export_pdf').rstrip('…'))
+    form = QFormLayout(dialog)
+    direction = QComboBox()
+    for value in ('auto', 'portrait', 'landscape'):
+        direction.addItem(t('editor.page_' + value), value)
+    direction.setCurrentIndex(direction.findData(initial.orientation))
+    form.addRow('A4', direction)
+    size = QSpinBox()
+    size.setRange(8, 20)
+    size.setSuffix(' pt')
+    size.setValue(initial.size)
+    form.addRow(t('editor.page_font'), size)
+    margin = QSpinBox()
+    margin.setRange(5, 35)
+    margin.setSuffix(' mm')
+    margin.setValue(initial.margin)
+    form.addRow(t('editor.page_margin'), margin)
+    numbers = QCheckBox(t('editor.page_numbers'))
+    numbers.setChecked(initial.numbers)
+    form.addRow(numbers)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    form.addRow(buttons)
+    accepted = dialog.exec()
+    dialog.deleteLater()
+    if accepted:
+        return PageOptions(direction.currentData(), size.value(), margin.value(), numbers.isChecked())

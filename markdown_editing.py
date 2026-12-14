@@ -5,6 +5,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QTextCursor, QKeySequence
 
 from utils import utf16_length
+from markdown_source import LIST as _LIST, FENCE_OPEN as _FENCE
 
 _FORMAT_KEYS = {
     'strike': 'Ctrl+Shift+S',
@@ -15,12 +16,6 @@ _FORMAT_KEYS = {
     'inline_code': 'Ctrl+Shift+C',
     'add_link': 'Ctrl+Shift+K',
 }
-_LIST = re.compile(
-    r'(?P<indent>(?:[ \t]*>[ \t]?)*[ \t]*)'
-    r'(?P<marker>[-+*]|(?P<number>[0-9]{1,9})[.)])(?P<space>[ \t]+)'
-    r'(?P<task>\[[xX ]\](?:[ \t]+|$))?(?P<content>.*)'
-)
-_FENCE = re.compile(r'(?P<indent> {0,3})(?P<marker>`{3,}|~{3,})(?P<info>.*)')
 
 
 def _inside_fence(block):

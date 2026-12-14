@@ -2,10 +2,24 @@
 from dataclasses import dataclass
 import re
 
+LIST = re.compile(
+    r'(?P<indent>(?:[ \t]*>[ \t]?)*[ \t]*)'
+    r'(?P<marker>[-+*]|(?P<number>[0-9]{1,9})[.)])(?P<space>[ \t]+)'
+    r'(?P<task>\[[xX ]\](?:[ \t]+|$))?(?P<content>.*)'
+)
+FENCE_OPEN = re.compile(r'(?P<indent> {0,3})(?P<marker>`{3,}|~{3,})(?P<info>.*)')
+
+
 TASK = re.compile(r'^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+\[([xX ])\](?=[ \t]|$)')
 _FENCE = re.compile(r'^(?:[ \t]*>[ \t]?)* {0,3}(`{3,}|~{3,})')
 _DEFINITION = re.compile(r'^ {0,3}\[([^\]]+)\]:[ \t]*')
-_LINK = re.compile(r'`+|(?<!\\)!?\[((?:\\.|[^\[\]\\])*)\]|<img\b[^>]*?\bsrc\s*=\s*([\x22\x27])(.*?)\2', re.I)
+IMAGE_TAG = re.compile(r'<img\b[^<>]*?>', re.I)
+_IMAGE_ATTRIBUTE = re.compile(r"""\s([\w:-]+)\s*=\s*(["'])(.*?)\2""")
+_LINK = re.compile(r'`+|(?<!\\)!?\[((?:\\.|[^\[\]\\])*)\]|' + IMAGE_TAG.pattern, re.I)
+
+
+def image_attributes(tag):
+    return {m[1].lower(): m for m in _IMAGE_ATTRIBUTE.finditer(tag)}
 
 
 def prose(lines):
@@ -19,9 +33,6 @@ def prose(lines):
             marker = fence[1]
         else:
             yield number, line
-
-
-_ITEM = re.compile(r'([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+')
 
 
 def content_lines(lines):
@@ -40,8 +51,8 @@ def content_lines(lines):
             parents.pop()
         if indent >= (parents[-1] if parents else 0) + 4:
             continue
-        if match := _ITEM.match(expanded):
-            parents.append(match.end())
+        if (match := LIST.fullmatch(expanded)) and '>' not in match['indent']:
+            parents.append(match.end('space'))
         yield n, text
 
 
@@ -53,11 +64,8 @@ class Destination:
     name: str
 
 
-def _destination(number, text, start, definition=False):
-    while start < len(text) and text[start].isspace():
-        start += 1
-    angle = text.startswith('<', start)
-    start += int(angle)
+def destination_end(text, start, angle=False, *, keep_fragment=False):
+    """Find the destination boundary without consuming titles or outer delimiters."""
     pos = start
     depth = 0
     while pos < len(text):
@@ -65,6 +73,8 @@ def _destination(number, text, start, definition=False):
         if char == '\\':
             pos += 2
             continue
+        if keep_fragment and char == '#' and not depth:
+            break
         if angle:
             if char == '>':
                 break
@@ -75,6 +85,15 @@ def _destination(number, text, start, definition=False):
         elif char == ')':
             depth -= 1
         pos += 1
+    return min(pos, len(text)), depth
+
+
+def _destination(number, text, start, definition=False):
+    while start < len(text) and text[start].isspace():
+        start += 1
+    angle = text.startswith('<', start)
+    start += int(angle)
+    pos, depth = destination_end(text, start, angle)
     if pos <= start or depth or (angle and pos >= len(text)):
         return
     tail = text[pos + int(angle):].lstrip()
@@ -124,11 +143,11 @@ def links(lines, *, unresolved=False, cancelled=None):
                 end = text.find(match[0], pos)
                 if end >= 0:
                     pos = end + len(match[0])
-            elif match[3] is not None:
-                dest = Destination(number, match.start(3), match.end(3), match[3])
-                closing = text.find('>', pos)
-                if closing >= 0:
-                    pos = closing + 1
+            elif match[0].startswith('<'):
+                src = image_attributes(match[0]).get('src')
+                if not src or not src[3]:
+                    continue
+                dest = Destination(number, match.start() + src.start(3), match.start() + src.end(3), src[3])
                 pending.append((number, match.start(), pos, image, dest))
             elif text.startswith('(', pos):
                 dest = _destination(number, text, pos + 1)
@@ -325,3 +344,75 @@ def resize_image(text, link, width):
     end = current.end() if current else link.end
     attribute = f'{{width={width}px}}' if width else ''
     return text[:link.end] + attribute + text[end:]
+
+
+def source_headings(lines):
+    """Collect ATX and Setext headings without rendering a hidden preview."""
+    previous = ''
+    prior = -1
+    for index, line in prose(lines):
+        if index != prior + 1:
+            previous = ''
+        prior = index
+        heading = re.match(r'^ {0,3}(#{1,6})[ \t]+(.+)', line)
+        if heading:
+            yield index, len(heading[1]), re.sub(r'\s+#+\s*$', '', heading[2]).strip()
+            previous = ''
+        elif previous and re.fullmatch(r' {0,3}(=+|-+)\s*', line):
+            yield index - 1, 1 if '=' in line else 2, previous
+            previous = ''
+        else:
+            previous = line.strip() if not line.startswith(('    ', '\t')) else ''
+
+
+def fenced_sections(lines):
+    """Yield opener, exclusive body end and body, before Qt expands tabs."""
+    marker = ''
+    start = 0
+    for index, line in enumerate(lines):
+        if marker:
+            stripped = line.lstrip(' ')
+            if (len(line) - len(stripped) <= 3 and stripped.startswith(marker)
+                    and not stripped.rstrip().strip(marker[0])):
+                if index > start + 1:
+                    yield start, index, lines[start + 1:index]
+                marker = ''
+        else:
+            match = FENCE_OPEN.fullmatch(line)
+            if match:
+                start, marker = index, match["marker"]
+    if marker:
+        end = len(lines) - int(not lines[-1])
+        if end > start + 1:
+            yield start, end, lines[start + 1:end]
+
+
+def md_github_slug(text: str) -> str:
+    """GitHub 风格的标题锚点 slug：小写、去标点（保留字母数字/CJK/
+    连字符/下划线）、每个空格换成一个连字符。"""
+    t = text.strip().lower()
+    t = re.sub(r'[^\w\- ]', '', t)
+    return t.replace(' ', '-')
+
+def unique_slugs(titles):
+    used = set()
+    counts = {}
+    for title in titles:
+        base = md_github_slug(title)
+        n = counts.get(base, 0)
+        slug = base if not n else f'{base}-{n}'
+        while slug in used:
+            n += 1
+            slug = f'{base}-{n}'
+        used.add(slug)
+        counts[base] = n + 1
+        yield slug
+
+def heading_slugs(doc):
+    headings = {}
+    block = doc.begin()
+    while block.isValid():
+        if block.blockFormat().headingLevel():
+            headings[block.blockNumber()] = block.text()
+        block = block.next()
+    return zip(unique_slugs(headings.values()), headings)

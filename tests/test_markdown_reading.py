@@ -1671,3 +1671,114 @@ def test_export_expands_hidden_content_and_embeds_images(pane, tmp_path):
     assert pane._md_browser.collapsed and pane.editor.toPlainText() == source
     with pytest.raises(ValueError):
         markdown_export.save(pane, pane._current_file, False)
+
+
+def test_export_grid_rendered_pages(pane, tmp_path):
+    from PyQt6.QtCore import QSize
+    from PyQt6.QtPdf import QPdfDocument
+    import markdown_export as export
+
+    def render(name, options):
+        path = tmp_path / name
+        export.save(pane, path, True, options=options)
+        pdf = QPdfDocument(None)
+        assert pdf.load(str(path)) == QPdfDocument.Error.None_
+        return pdf
+
+    pane.editor.setPlainText('| Variety | ' + ' | '.join(f'W{i:02}' for i in range(1, 24))
+                             + ' |\n' + '| --- ' * 24 + '|\n'
+                             + ''.join(f'| P{n:02} | ' + ' | '.join(f'{n:02}{i:02}' for i in range(1, 24))
+                                       + ' |\n' for n in range(40)))
+    pdf = render('grid.pdf', export.PageOptions())
+    size = pdf.pagePointSize(0)
+    assert size.width() > size.height()
+    assert pdf.pageCount() > 2
+    pages = [''.join(pdf.getAllText(i).text().split()) for i in range(pdf.pageCount())]
+    for i, page in enumerate(pages):
+        assert 'Variety' in page and f'{i + 1}/{len(pages)}' in page
+    assert all(f'{n:02}{i:02}' in ''.join(pages) for i in range(1, 24) for n in range(40))
+
+    pane.editor.setPlainText('# Orchard\n\nPears')
+    pdf = render('portrait.pdf', export.PageOptions('portrait', 16, 25, False))
+    assert '1/1' not in ''.join(pdf.getAllText(0).text().split())
+    assert pdf.pagePointSize(0).width() < pdf.pagePointSize(0).height()
+    image = pdf.render(0, QSize(300, 424))
+    assert not image.isNull()
+    ink = [(x, y) for x in range(300) for y in range(424)
+           if image.pixelColor(x, y).alpha() > 32 and image.pixelColor(x, y).lightness() < 200]
+    assert ink and all(31 <= x <= 269 and 31 <= y <= 393 for x, y in ink)
+
+
+def test_rebased_html_and_completion(pane, tmp_path):
+    import markdown_export
+
+    (tmp_path / 'pear.md').write_text('# Fruit', encoding='utf8')
+    e = pane.editor
+    e.setPlainText('[Go](old(1).md#fruit "Tree")')
+    cur = e.document().find('[Go](')
+    cur.clearSelection()
+    e.setTextCursor(cur)
+    QTest.keyClicks(e, 'pe')
+    QTest.keyClick(e, Qt.Key.Key_Return)
+    assert e.toPlainText() == '[Go](pear.md#fruit "Tree")'
+    folder = tmp_path / 'exports'
+    folder.mkdir()
+    path = folder / 'tree.html'
+    markdown_export.save(pane, path, False)
+    assert 'href="../pear.md#fruit"' in path.read_text(encoding='utf8')
+
+
+def test_editor_status_and_reader_toolbar(pane):
+    from editor_status import statistics
+    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtGui import QMouseEvent
+
+    assert statistics('果树 Pear tree', False) == (2, 2, 10, 1, 0, 0)
+    assert statistics('- [x] A\n- [ ] B\n~~~\n- [x] C\n~~~', True)[-2:] == (1, 2)
+    pane.status.index()
+    with patch('editor_status.QInputDialog.getInt', return_value=(5, True)):
+        pane.status.position.click()
+    assert pane.status.position.text() == '5 : 1'
+    assert pane.status.chapter.toolTip() == 'Harvest'
+    pane.read_btn.click()
+    toolbar = pane._reader_toolbar
+    toolbar.set_auto(True)
+    pane._md_browser.setFocus()
+    with patch.object(toolbar, 'underMouse', return_value=False):
+        toolbar.collapse()
+    assert toolbar.isHidden()
+    QApplication.sendEvent(pane._md_browser.viewport(), QMouseEvent(
+        QEvent.Type.MouseMove, QPointF(25, 4), QPointF(25, 4),
+        Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+    assert toolbar.isVisible()
+    pane._focus_dialog.reject()
+    assert not toolbar.timer.isActive()
+
+
+def test_reopen_and_live_edits(pane, tmp_path, app):
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtGui import QTextDocument
+    import os
+
+    e = pane.editor
+    pane.live_btn.click()
+    cur = e.document().find('Apples')
+    e.setUndoRedoEnabled(False)
+    for n in range(int(os.environ.get('STELLAR_TEST_MD_EDITS', 300))):
+        cur.insertText(str(n % 7))
+        cur.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor)
+        if n % 30 == 0:
+            pane._md_live.stop()
+            pane._refresh_live_preview()
+    e.setPlainText(pane._original_content)
+    counts = []
+    for _ in range(20):
+        pane._close_editor()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
+        assert pane._md_browser.document().isEmpty()
+        assert not pane._md_live.isActive() and not pane.status.timer.isActive()
+        assert pane.open_file(str(tmp_path / 'orchard.md'))
+        pane.live_btn.click()
+        counts.append(len(pane.findChildren(QTextDocument)))
+    assert len(set(counts[1:])) == 1
