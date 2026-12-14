@@ -18,7 +18,10 @@ from pathlib import Path
 
 from file_persistence import atomic_writer, file_sha256
 from remote_edit import REMOTE_MISSING
-from markdown_browser import MarkdownBrowser, PAD, fenced_sections, preview_lines, source_headings
+from markdown_browser import (MarkdownBrowser, PAD, fenced_sections, preview_lines,
+                              source_headings, patch_line, HeadingPanel)
+import app_config
+import markdown_editing
 from utils import utf16_length
 from editor_highlighting import (
     readable_color, code_background, MarkdownHighlighter, SourceHighlighter, _MdCodeHighlighter,
@@ -28,12 +31,12 @@ from editor_highlighting import (
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPlainTextEdit, QPlainTextDocumentLayout,
-    QPushButton, QLabel, QFrame, QMessageBox,
+    QPushButton, QLabel, QFrame, QMessageBox, QDialog,
     QSplitter, QLineEdit, QTextEdit, QStackedWidget, QScrollArea,
     QSizePolicy, QMenu, QFileDialog, QTabBar, QApplication, QMainWindow, QToolTip,
 )
 from PyQt6.QtCore import (
-    Qt, pyqtSignal, QRect, QSize, QFileSystemWatcher, QTimer, QEvent, QUrl,
+    Qt, pyqtSignal, QRect, QSize, QPoint, QFileSystemWatcher, QTimer, QEvent, QUrl,
     QBuffer, QIODevice, QLockFile,
 )
 from PyQt6.QtGui import (
@@ -305,6 +308,12 @@ class CodeEditor(QPlainTextEdit):
     def contextMenuEvent(self, event):
         """在默认编辑菜单（撤销/剪切/复制/粘贴…）末尾追加分屏项。"""
         menu = self.createStandardContextMenu()
+        if self._markdown_pane() and markdown_editing.can_format(self):
+            menu.addSeparator()
+            for name, shortcut in markdown_editing.format_actions():
+                action = menu.addAction(t('editor.' + name) + '\t' + shortcut)
+                action.triggered.connect(
+                    lambda checked=False, name=name: markdown_editing.format_selection(self, name))
         self.append_pane_actions(menu)
         menu.exec(event.globalPos())
 
@@ -474,7 +483,7 @@ class CodeEditor(QPlainTextEdit):
         """
         if self.isReadOnly():
             return
-        pane = self._markdown_paste_pane()
+        pane = self._markdown_pane()
         if pane is not None and self._has_markdown_image(source):
             pane._paste_markdown_images(source)
             return
@@ -487,7 +496,7 @@ class CodeEditor(QPlainTextEdit):
                 return
         super().insertFromMimeData(source)
 
-    def _markdown_paste_pane(self):
+    def _markdown_pane(self):
         pane = self._find_pane()
         if (pane is not None and pane._current_file and
                 Path(pane._current_file).suffix.lower() in ('.md', '.markdown')):
@@ -511,7 +520,7 @@ class CodeEditor(QPlainTextEdit):
     def canInsertFromMimeData(self, source):
         # QPlainTextEdit otherwise disables Paste for image-only clipboards,
         # preventing both the shortcut and its standard context menu action.
-        if (not self.isReadOnly() and self._markdown_paste_pane() is not None and
+        if (not self.isReadOnly() and self._markdown_pane() is not None and
                 self._has_markdown_image(source)):
             return True
         return super().canInsertFromMimeData(source)
@@ -604,6 +613,13 @@ class CodeEditor(QPlainTextEdit):
             event.accept()
             return
 
+        if not plain_modifier and self.textCursor().hasSelection():
+            operation = markdown_editing.format_key(event)
+            if operation and self._markdown_pane() and markdown_editing.can_format(self):
+                markdown_editing.format_selection(self, operation)
+                event.accept()
+                return
+
         # 自动配对：开括号 / 引号
         if plain_modifier and text in self._AUTO_PAIRS:
             if self._handle_open_pair(text):
@@ -650,6 +666,11 @@ class CodeEditor(QPlainTextEdit):
             mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
                     | Qt.KeyboardModifier.AltModifier)
         ):
+            if self.isReadOnly():
+                return
+            if (mods == Qt.KeyboardModifier.NoModifier and self._markdown_pane()
+                    and markdown_editing.continue_markdown(self)):
+                return
             self._insert_newline_with_indent()
             return
 
@@ -893,6 +914,8 @@ class _SearchBar(QFrame):
     - Esc 关闭并把焦点还给编辑器
     - 左侧的 ▸/▾ 按钮可展开/收起替换行
     """
+
+    replace_requested = pyqtSignal()
 
     def __init__(self, editor: QPlainTextEdit, theme: dict, parent=None):
         super().__init__(parent)
@@ -1145,7 +1168,7 @@ class _SearchBar(QFrame):
 
     def _toggle_replace_row(self):
         if isinstance(self.editor, MarkdownBrowser):
-            self.parentWidget()._open_search_with_replace()
+            self.replace_requested.emit()
             return
         self._set_replace_visible(self.replace_row_widget.isHidden())
 
@@ -1603,10 +1626,26 @@ class FileEditorWidget(QWidget):
         self._autosave_timer.timeout.connect(self._flush_recovery)
 
         # markdown 预览视口 resize 防抖：停止变宽 200ms 后重渲染重算大图缩放
+        self._focus_dialog = None
+        self._outline_refresh = QTimer(self)
+        self._outline_refresh.setSingleShot(True)
+        self._outline_refresh.timeout.connect(self._populate_outline)
         self._md_split = False
+        self._md_snapshot = []
+        self._md_pending_edits = []
+        self._md_ratio = None
+        self._md_save_ratio = QTimer(self)
+        self._md_save_ratio.setSingleShot(True)
+        self._md_save_ratio.timeout.connect(self._save_md_ratio)
+        self._md_follow = QTimer(self)
+        self._md_follow.setSingleShot(True)
+        self._md_follow.timeout.connect(self._follow_source)
         self._md_lines = None
-        self._md_scroll_generation = 0
+        self._md_adjust = QTimer(self)
+        self._md_adjust.setSingleShot(True)
+        self._md_adjust.timeout.connect(self._apply_md_scroll)
         self._md_render_ms = 0
+        self._md_last_full_edit = False
         self._md_live = QTimer(self)
         self._md_live.setSingleShot(True)
         self._md_live.timeout.connect(self._refresh_live_preview)
@@ -1614,6 +1653,7 @@ class FileEditorWidget(QWidget):
         self._md_refit_timer.setSingleShot(True)
         self._md_refit_timer.setInterval(200)
         self._md_refit_timer.timeout.connect(self._md_refit_tick)
+        self._md_tables = []
         self._md_last_render_width = -1  # 上次预览渲染时的视口宽（重渲染判据）
         # 上次写入备份的内容指纹：内容没变就不重复写盘
         self._last_autosave_hash: str | None = None
@@ -1669,12 +1709,19 @@ class FileEditorWidget(QWidget):
         self.md_btn.setToolTip(t("editor.md_preview_tooltip"))
         self.md_btn.clicked.connect(self._on_preview_btn_clicked)
         self.md_btn.setVisible(False)
+        self.read_btn = QPushButton("⛶")
+        self.read_btn.clicked.connect(self._focus_reading)
+        self.follow_btn = QPushButton("↕")
+        self.follow_btn.setCheckable(True)
+        self.follow_btn.setChecked(True)
+        self.follow_btn.toggled.connect(self._queue_follow)
         self.outline_btn = QPushButton("☰")
         self.live_btn = QPushButton("◫")
         self.live_btn.setCheckable(True)
         self.outline_btn.clicked.connect(self._show_outline)
         self.live_btn.clicked.connect(self._set_live_preview)
-        for button, label in ((self.outline_btn, 'editor.outline'), (self.live_btn, 'editor.live')):
+        for button, label in ((self.read_btn, 'editor.focus'), (self.follow_btn, 'editor.follow'),
+                              (self.outline_btn, 'editor.outline'), (self.live_btn, 'editor.live')):
             button.setFixedSize(26, 26)
             button.setToolTip(t(label))
             button.hide()
@@ -1752,6 +1799,7 @@ class FileEditorWidget(QWidget):
 
         # 查找栏（默认隐藏，Cmd+F 唤出）
         self.search_bar = _SearchBar(self.editor, self.theme, self)
+        self.search_bar.replace_requested.connect(self._open_search_with_replace)
         layout.addWidget(self.search_bar)
 
         # 用 QStackedWidget 在 "文本编辑器" 和 "图片预览" 之间切换
@@ -1761,6 +1809,8 @@ class FileEditorWidget(QWidget):
         self._edit_splitter.setProperty('linkedEditorViews', True)
         self._edit_splitter.setChildrenCollapsible(False)
         self._edit_splitter.addWidget(self.editor)
+        self._edit_splitter.splitterMoved.connect(self._remember_md_ratio)
+        self.editor.verticalScrollBar().valueChanged.connect(self._queue_follow)
         self._stack.addWidget(self._edit_splitter)  # index 0
 
         # 图片预览页：QScrollArea 包一个 QLabel，按视口大小等比缩放，不放大原图
@@ -1819,7 +1869,19 @@ class FileEditorWidget(QWidget):
         self._stack.addWidget(page)  # index 2
         self._md_browser.sourceRequested.connect(self._locate_source)
 
-        layout.addWidget(self._stack)
+        self._reading_row = QHBoxLayout()
+        self._reading_row.setSpacing(0)
+        self.outline = HeadingPanel()
+        self.outline.jump.connect(self._jump_heading)
+        self._reading_row.addWidget(self.outline)
+        self._reading_row.addWidget(self._stack, 1)
+        layout.addLayout(self._reading_row, 1)
+        self._md_browser.verticalScrollBar().valueChanged.connect(self._mark_heading)
+        self.editor.verticalScrollBar().valueChanged.connect(self._mark_heading)
+        self.editor.cursorPositionChanged.connect(self._mark_heading)
+        outline_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.outline)
+        outline_escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        outline_escape.activated.connect(self._show_outline)
 
     def _setup_shortcuts(self):
         """设置快捷键"""
@@ -1892,6 +1954,8 @@ class FileEditorWidget(QWidget):
         self.search_bar.open_search()
 
     def _open_search_with_replace(self):
+        if self._focus_dialog:
+            self._focus_dialog.reject()
         keep_query = (not self.search_bar.isHidden()
                       and self.search_bar.editor is self._md_browser)
         if self._in_md_preview and not self._md_split:
@@ -1915,6 +1979,8 @@ class FileEditorWidget(QWidget):
     def _close_search_if_open(self):
         if hasattr(self, 'search_bar') and not self.search_bar.isHidden():
             self.search_bar.close_search()
+        elif self._focus_dialog:
+            self._focus_dialog.reject()
 
     def _get_line_comment(self):
         """根据当前文件类型返回行注释前缀，无法识别时返回 None"""
@@ -2224,6 +2290,17 @@ class FileEditorWidget(QWidget):
         self.md_btn.setStyleSheet(toggle_btn_style)
         self.outline_btn.setStyleSheet(toggle_btn_style)
         self.live_btn.setStyleSheet(toggle_btn_style)
+        self.follow_btn.setStyleSheet(toggle_btn_style)
+        self.read_btn.setStyleSheet(toggle_btn_style)
+        self.outline.setStyleSheet(f"""
+            QFrame {{ background: {bg_medium}; color: {text}; }}
+            QTreeWidget {{ border: none; }}
+            QTreeWidget::item {{ padding: 4px 1px; }}
+            QTreeWidget::item:selected, QPushButton:checked {{
+                background: {accent}; color: {readable_color(text, accent).name()};
+            }}
+            QLineEdit, QPushButton {{ border: 1px solid {border}; padding: 4px; color: {text}; }}
+        """)
         self._edit_splitter.setStyleSheet(f"QSplitter::handle {{ background: {border}; }}")
 
         # 关闭按钮特殊样式
@@ -2322,6 +2399,9 @@ class FileEditorWidget(QWidget):
         if hasattr(self, 'ai_btn'):
             self.ai_btn.setToolTip(t("editor.ai_toggle_tooltip"))
         self.live_btn.setToolTip(t('editor.live'))
+        self.follow_btn.setToolTip(t('editor.follow'))
+        self.read_btn.setToolTip(t('editor.focus'))
+        self.outline.apply_language()
         self.outline_btn.setToolTip(t('editor.outline'))
         self._md_browser.viewport().update()
         if hasattr(self, 'md_btn'):
@@ -2760,6 +2840,13 @@ class FileEditorWidget(QWidget):
         open_file 在装载新内容前调用（见那里的注释）；与 _set_md_preview(False)
         的区别是后者会 editor.setFocus()——装载中间态不应挂任何焦点变化。
         """
+        if self._focus_dialog:
+            self._previous_mode = 'preview'
+            self._focus_dialog.reject()
+        self._outline_refresh.stop()
+        self.outline.hide()
+        self.outline.query.clear()
+        self.outline.populate([])
         self._leave_split()
         self.search_bar.set_target(self.editor)
         self._in_md_preview = False
@@ -2772,12 +2859,17 @@ class FileEditorWidget(QWidget):
         """标记当前文件是否支持 Markdown 预览，并同步按钮可见性。"""
         supported = bool(supported)
         self._md_preview_supported = supported
+        self.read_btn.setVisible(supported)
         self.live_btn.setVisible(supported)
         self.outline_btn.setVisible(supported)
+        if supported and self.outline.pin.isChecked():
+            self.outline.show()
+            self._populate_outline()
         self.md_btn.setVisible(supported)
         if not supported:
             self._reset_md_preview_state()
             self._md_browser.clear()
+            self._md_tables.clear()
 
     def _set_html_support(self, supported: bool):
         """标记当前文件是否为 HTML（预览走系统浏览器），并调整 ◎ 按钮语义。
@@ -2825,12 +2917,65 @@ class FileEditorWidget(QWidget):
         elif self._md_preview_supported and not self._in_image_mode:
             self._set_md_preview(self._md_split or not self._in_md_preview)
 
-    def _leave_split(self):
+    def _remember_md_ratio(self):
+        sizes = self._edit_splitter.sizes()
+        if len(sizes) == 2 and min(sizes) > 0:
+            self._md_ratio = sizes[0] / sum(sizes)
+            self._md_save_ratio.start(350)
+
+    def _save_md_ratio(self):
+        self._md_save_ratio.stop()
+        app_config.update_config({'markdown_split_ratio': self._md_ratio})
+
+    def _queue_follow(self):
+        if self._md_split and self.follow_btn.isChecked() and not self._loading:
+            if not self._md_follow.isActive():
+                self._md_follow.start(16)
+
+    def _line_map(self):
+        if self._md_lines is None:
+            self._md_lines = preview_lines(self._md_browser.document(), self._md_snapshot)
+        return self._md_lines
+
+    def _follow_source(self):
+        if (not self._md_split or not self.follow_btn.isChecked()
+                or self._md_live.isActive() or self._loading):
+            return
+        source = self.editor.verticalScrollBar()
+        view = self._md_browser
+        bar = view.verticalScrollBar()
+        if bar.isSliderDown() or not self._md_snapshot:
+            return
+        if source.value() == 0:
+            bar.setValue(0)
+        elif source.value() == source.maximum():
+            bar.setValue(bar.maximum())
+        else:
+            line = self.editor.firstVisibleBlock().blockNumber()
+            mapping = self._line_map()
+            index = min(len(mapping) - 1, bisect_left(mapping, line))
+            block = view.document().findBlockByNumber(index)
+            if block.isValid():
+                top = view.cursorRect(QTextCursor(block)).top()
+                bar.setValue(bar.value() + top - 4)
+
+    def _leave_split(self, *, keep_preview=False):
         self._md_live.stop()
         self._md_refit_timer.stop()
-        self._md_scroll_generation += 1
-        self._md_lines = None
+        self._md_follow.stop()
+        self.follow_btn.hide()
+        if not keep_preview:
+            self._md_snapshot = []
+            self._md_lines = None
+        if self._md_save_ratio.isActive():
+            self._save_md_ratio()
+        self._md_adjust.stop()
         if self._md_split:
+            self.disconnect(self._md_edit_connection)
+            self._md_pending_edits.clear()
+            sizes = self._edit_splitter.sizes()
+            if len(sizes) == 2 and min(sizes) > 0:
+                self._md_ratio = sizes[0] / sum(sizes)
             self._md_split = False
             self.live_btn.setChecked(False)
             self._preview_layout.addWidget(self._md_browser)
@@ -2846,76 +2991,213 @@ class FileEditorWidget(QWidget):
             self.search_bar.close_search()
         was_preview = self._in_md_preview
         self._md_split = self._in_md_preview = True
+        self._md_edit_connection = self.editor.document().contentsChange.connect(self._record_md_edit)
         self.live_btn.setChecked(True)
         self.md_btn.setChecked(False)
         self._stack.setCurrentIndex(0)
         self._edit_splitter.addWidget(self._md_browser)
         self._md_browser.show()
-        self._edit_splitter.setSizes([self.width()] * 2)
-        self._render_md_preview()
-        self._sync_md_scroll(to_preview=not was_preview)
+        self.follow_btn.show()
+        if self._md_ratio is None:
+            ratio = app_config.read_config().get('markdown_split_ratio')
+            self._md_ratio = ratio if isinstance(ratio, (float, int)) and 0 < ratio < 1 else .5
+        width = max(1, self._edit_splitter.width() - self._edit_splitter.handleWidth())
+        left = round(width * self._md_ratio)
+        self._edit_splitter.setSizes([left, width - left])
+        if not was_preview or not self._md_snapshot:
+            self._render_md_preview()
+        else:
+            self._md_refit_timer.start()
+        if self.follow_btn.isChecked():
+            if was_preview:
+                self._sync_md_scroll(to_preview=False)
+            else:
+                self._queue_follow()
         self.editor.setFocus()
 
+    def _record_md_edit(self, position, removed, added):
+        # The preview can still be clicked between several edits and the next
+        # render. Track positions in Qt units, even for repeated lines and emoji.
+        if not self._loading:
+            self._md_pending_edits.append((position, removed, added))
+
+    def _source_line_now(self, line):
+        if not self._md_pending_edits:
+            return line
+        offset = utf16_length('\n'.join(self._md_snapshot[:line])) + int(line > 0)
+        for start, removed, added in self._md_pending_edits:
+            if offset >= start + removed:
+                offset += added - removed
+            elif offset >= start:
+                offset = start
+        doc = self.editor.document()
+        return doc.findBlock(min(offset, doc.characterCount() - 1)).blockNumber()
+
     def _refresh_live_preview(self):
-        if self._md_split and not self._loading:
+        if not self._md_split or self._loading:
+            return
+        lines = self.editor.toPlainText().split('\n')
+        if (self._md_snapshot and len(lines) == len(self._md_snapshot)
+                and patch_line(self._md_browser.document(), self._md_snapshot,
+                               lines, self._line_map())):
+            self._md_snapshot = lines
+            self._md_pending_edits.clear()
+            self._md_last_full_edit = False
+            if not self.outline.isHidden():
+                self._outline_refresh.start(80)
+        else:
             self._render_md_preview()
-            # Follow edits outside the visible preview without moving the source
-            # caret or interrupting a reader scrolling the preview independently.
-            if self.editor.hasFocus():
-                source = self.editor.verticalScrollBar()
-                preview = self._md_browser.verticalScrollBar()
-                if source.maximum() and preview.maximum():
-                    bound = round(source.value() * preview.maximum() / source.maximum())
-                    if abs(bound - preview.value()) > preview.pageStep() // 2:
-                        preview.setValue(bound)
+            self._md_last_full_edit = True
+        if self.editor.hasFocus():
+            self._queue_follow()
 
     def _locate_source(self, block):
-        if not self._in_md_preview:
+        if not self._in_md_preview or not self._md_snapshot:
             return
-        self._md_scroll_generation += 1
-        if self._md_live.isActive():
-            self._render_md_preview()
-        if self._md_lines is None:
-            self._md_lines = preview_lines(self._md_browser.document(),
-                                           self.editor.toPlainText().split('\n'))
-        if 0 <= block < len(self._md_lines):
-            self.goto_line(self._md_lines[block] + 1)
+        self._md_adjust.stop()
+        mapping = self._line_map()
+        if 0 <= block < len(mapping):
+            line = self._source_line_now(mapping[block])
+            if self._focus_dialog:
+                self._focus_dialog.reject()
+            self.goto_line(line + 1)
 
     def _show_outline(self):
+        if not self.outline.isHidden():
+            self.outline.pin.setChecked(False)
+            self.outline.hide()
+            (self._md_browser if self._in_md_preview else self.editor).setFocus()
+            return
         if self._md_live.isActive():
             self._render_md_preview()
-        menu = QMenu(self)
-        try:
-            if self._in_md_preview:
-                block = self._md_browser.document().begin()
-                while block.isValid():
-                    level = block.blockFormat().headingLevel()
-                    if level:
-                        label = '    ' * (level - 1) + block.text().replace('&', '&&')
-                        menu.addAction(label).setData(block.blockNumber())
-                    block = block.next()
-            else:
-                for line, level, title in source_headings(self.editor.toPlainText().split('\n')):
-                    label = '    ' * (level - 1) + title.replace('&', '&&')
-                    menu.addAction(label).setData(line)
-            if not menu.actions():
-                menu.addAction(t('editor.search_no_results')).setEnabled(False)
-            chosen = menu.exec(self.outline_btn.mapToGlobal(self.outline_btn.rect().bottomLeft()))
-            if chosen is None:
-                return
-            if self._in_md_preview:
-                block = self._md_browser.document().findBlockByNumber(chosen.data())
-                if block.isValid():
-                    if self._md_split:
-                        self._locate_source(chosen.data())
-                    cursor = QTextCursor(block)
-                    self._md_browser.setTextCursor(cursor)
-                    scroll = self._md_browser.verticalScrollBar()
-                    scroll.setValue(scroll.value() + self._md_browser.cursorRect(cursor).top() - 8)
-            else:
-                self.goto_line(chosen.data() + 1)
-        finally:
-            menu.deleteLater()
+        width = (self._focus_dialog or self).width()
+        self.outline.setFixedWidth(max(155, min(245, width // 4)))
+        self.outline.show()
+        self._populate_outline()
+        self.outline.query.setFocus()
+        self.outline.query.selectAll()
+
+    def _populate_outline(self):
+        if self.outline.isHidden():
+            return
+        if self._in_md_preview:
+            entries = []
+            block = self._md_browser.document().begin()
+            while block.isValid():
+                level = block.blockFormat().headingLevel()
+                if level:
+                    entries.append((block.blockNumber(), level, block.text()))
+                block = block.next()
+        else:
+            entries = list(source_headings(self.editor.toPlainText().split('\n')))
+        self.outline.populate(entries)
+        self._mark_heading()
+
+    def _mark_heading(self):
+        if self.outline.isHidden():
+            return
+        if self._in_md_preview:
+            view = self._md_browser
+            position = view.cursorForPosition(QPoint(6, 18)).blockNumber()
+        else:
+            position = self.editor.firstVisibleBlock().blockNumber()
+            if self.sender() is self.editor:
+                position = self.editor.textCursor().blockNumber()
+        self.outline.mark(position)
+
+    def _jump_heading(self, position):
+        if not self.outline.pin.isChecked():
+            self.outline.hide()
+        if not self._in_md_preview:
+            self.goto_line(position + 1)
+            return
+        view = self._md_browser
+        block = view.document().findBlockByNumber(position)
+        if not block.isValid():
+            return
+        if self._md_split:
+            self._locate_source(position)
+            self._md_follow.stop()
+        cursor = QTextCursor(block)
+        view.setTextCursor(cursor)
+        scroll = view.verticalScrollBar()
+        scroll.setValue(scroll.value() + view.cursorRect(cursor).top() - 8)
+        if not self._md_split:
+            view.setFocus()
+        self.outline.mark(position)
+
+    def _focus_reading(self):
+        """Temporarily host the same preview and search in a centred reader."""
+        if self._focus_dialog or not self._md_preview_supported:
+            return
+        self._previous_mode = 'preview' if self._in_md_preview else 'source'
+        if self._md_split:
+            self._previous_mode = 'split'
+        self._previous_scroll = self.editor.verticalScrollBar().value()
+        if not self._in_md_preview or self._md_split:
+            self._set_md_preview(True)
+        dialog = self._focus_dialog = QDialog(self)
+        dialog.setWindowTitle(os.path.basename(self._current_file) + ' · ' + t('editor.focus'))
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        bg = self.theme.get('terminal_bg', '#282c34')
+        fg = self.theme.get('terminal_fg', '#abb2bf')
+        dialog.setStyleSheet(f'QDialog {{ background: {bg}; }} QPushButton {{ color: {fg}; background: {bg}; padding: 6px; }}')
+        layout = QVBoxLayout(dialog)
+        toolbar = QHBoxLayout()
+        for label, action in ((t('editor.outline'), self._show_outline),
+                              (t('editor.search_placeholder'), self._open_search),
+                              (t('common.close') + '  Esc', dialog.reject)):
+            button = QPushButton(label)
+            button.setAutoDefault(False)
+            button.clicked.connect(action)
+            toolbar.addWidget(button)
+        toolbar.insertStretch(2)
+        layout.addLayout(toolbar)
+        searching = not self.search_bar.isHidden()
+        layout.addWidget(self.search_bar)
+        self.search_bar.setVisible(searching)
+        row = QHBoxLayout()
+        show_tree = not self.outline.isHidden()
+        row.addWidget(self.outline)
+        self.outline.setVisible(show_tree)
+        row.addStretch(1)
+        self._md_browser.setMaximumWidth(940)
+        row.addWidget(self._md_browser, 100)
+        row.addStretch(1)
+        layout.addLayout(row, 1)
+        self._md_browser.show()
+        for key, slot in ((QKeySequence.StandardKey.Find, self._open_search),
+                          (QKeySequence.StandardKey.FindNext, self._find_next_or_open),
+                          (QKeySequence.StandardKey.FindPrevious, self._find_prev_or_open)):
+            sc = QShortcut(QKeySequence(key), dialog)
+            sc.activated.connect(slot)
+        dialog.finished.connect(self._restore_reading)
+        dialog.showMaximized()
+        self._md_browser.setFocus()
+
+    def _restore_reading(self):
+        dialog = self._focus_dialog
+        self._focus_dialog = None
+        if not self.search_bar.isHidden():
+            self.search_bar.close_search()
+        self.layout().insertWidget(self.layout().count() - 1, self.search_bar)
+        self.search_bar.hide()
+        shown = not self.outline.isHidden()
+        self._reading_row.insertWidget(0, self.outline)
+        self.outline.setVisible(shown)
+        self._md_browser.setMaximumWidth(16777215)
+        self._preview_layout.addWidget(self._md_browser)
+        self._md_browser.show()
+        dialog.deleteLater()
+        if self._previous_mode == 'split':
+            self._set_live_preview(True)
+            self._md_adjust.stop()
+        elif self._previous_mode == 'source':
+            self._set_md_preview(False, sync_scroll=False)
+        if self._previous_mode != 'preview':
+            self.editor.verticalScrollBar().setValue(self._previous_scroll)
+        else:
+            self._md_browser.setFocus()
 
     def _set_md_preview(self, on: bool, sync_scroll: bool = True):
         """切换 源码编辑 / 渲染预览。预览为只读，不触碰编辑器缓冲区。
@@ -2924,8 +3206,11 @@ class FileEditorWidget(QWidget):
         open_file 的程序性切换传 False——那时源码还在顶部，同步的延迟校正
         会把 _restore_view_state 刚恢复的预览位置踩回去。
         """
-        self._leave_split()
         on = bool(on) and self._md_preview_supported
+        reuse = on and self._in_md_preview and bool(self._md_snapshot)
+        if reuse and self._md_live.isActive():
+            self._refresh_live_preview()
+        self._leave_split(keep_preview=reuse)
         if self.md_btn.isChecked() != on:
             self.md_btn.blockSignals(True)
             self.md_btn.setChecked(on)
@@ -2936,8 +3221,11 @@ class FileEditorWidget(QWidget):
             # 关闭旧视图的查找栏，下次查找按当前焦点绑定目标文档。
             if hasattr(self, 'search_bar') and not self.search_bar.isHidden():
                 self.search_bar.close_search()
-            self._render_md_preview()
             self._stack.setCurrentIndex(2)
+            if reuse:
+                self._md_refit_timer.start()
+            else:
+                self._render_md_preview()
             if not was and sync_scroll:
                 self._sync_md_scroll(to_preview=True)
         elif not self._in_image_mode:
@@ -2948,6 +3236,7 @@ class FileEditorWidget(QWidget):
             if was and sync_scroll:
                 self._sync_md_scroll(to_preview=False)
             self.editor.setFocus()
+            self._populate_outline()
 
     def _sync_md_scroll(self, to_preview: bool):
         """源码↔预览互切时按滚动比例近似同步阅读位置。
@@ -2961,22 +3250,17 @@ class FileEditorWidget(QWidget):
         self._md_browser.document().size()
         esb = self.editor.verticalScrollBar()
         psb = self._md_browser.verticalScrollBar()
-        src, dst = (esb, psb) if to_preview else (psb, esb)
-        frac = src.value() / src.maximum() if src.maximum() > 0 else 0.0
+        src = esb if to_preview else psb
+        self._md_scroll_target = to_preview
+        self._md_fraction = src.value() / max(1, src.maximum())
+        self._apply_md_scroll()
+        # Correct after layout, cancelling automatically when the pane closes.
+        self._md_adjust.start(0)
 
-        self._md_scroll_generation += 1
-        generation = self._md_scroll_generation
-
-        def apply():
-            try:
-                if generation == self._md_scroll_generation:
-                    dst.setValue(round(frac * dst.maximum()))
-            except RuntimeError:
-                pass   # 窗格已销毁
-        # 立即设一次，再延迟一拍校正：刚从 QStackedWidget 隐藏页切出来时
-        # 目标视口几何还没稳定，scrollbar 范围会在下一轮事件循环重算
-        apply()
-        QTimer.singleShot(0, apply)
+    def _apply_md_scroll(self):
+        target = self._md_browser if self._md_scroll_target else self.editor
+        bar = target.verticalScrollBar()
+        bar.setValue(round(self._md_fraction * bar.maximum()))
 
     def _md_refit_tick(self):
         """视口 resize 防抖到点后的预览重渲染。
@@ -2994,10 +3278,10 @@ class FileEditorWidget(QWidget):
             return
         if self._md_browser.viewport().width() == self._md_last_render_width:
             return
-        # 视口变宽/变窄只影响「宽图按视口缩放」这一件事；文档里根本没有
-        # 图片时重渲染毫无意义——而打开任何超过一屏的文档，滚动条一出现
-        # 视口就会变窄一次，等于每次打开都白白多渲染一整遍
+        # A width change only requires local table adjustments unless images need scaling.
         if not self._md_has_images:
+            for table, widths in self._md_tables:
+                self._size_table(table, widths)
             self._md_last_render_width = self._md_browser.viewport().width()
             return
         self._render_md_preview()
@@ -3011,6 +3295,8 @@ class FileEditorWidget(QWidget):
         self._md_live.stop()
         self._md_lines = None
         self._md_last_render_width = self._md_browser.viewport().width()
+        self._md_tables.clear()
+        self._md_last_full_edit = False
         self._md_has_images = False   # 由 _preload_md_images 遍历时重新判定
         doc = self._md_browser.document()
         if self._current_file:
@@ -3025,11 +3311,14 @@ class FileEditorWidget(QWidget):
         try:
             started = time.perf_counter()
             self._render_md_document(doc, text)
+            self._md_snapshot = text.split("\n")
+            self._md_pending_edits.clear()
             self._md_render_ms = int((time.perf_counter() - started) * 1000)
         finally:
             if big:
                 QApplication.restoreOverrideCursor()
         self._md_browser.verticalScrollBar().setValue(scroll_pos)
+        self._populate_outline()
 
     def _render_md_document(self, doc, text: str):
         """setMarkdown + 全部排版后处理（_render_md_preview 的主体）。"""
@@ -3536,6 +3825,35 @@ class FileEditorWidget(QWidget):
         6: (0.85, 1.0, 0.40),
     }
 
+    def _size_table(self, table, widths):
+        """Keep short words intact and use less padding in narrow previews."""
+        width = max(100, self._md_browser.viewport().width() - 10)
+        base = self._editor_point_size + 1
+        compact = width < sum(widths) + len(widths) * (base + 2)
+        padding = base * (.16 if compact else .5)
+        scale = max(.85, min(1, (width - (2 * padding + 2) * len(widths))
+                               / max(1, sum(widths))))
+        tf = table.format()
+        previous = tf.doubleProperty(QTextFormat.Property.UserProperty + 12) or 1.0
+        if scale != previous:
+            char = QTextCharFormat()
+            char.setFontPointSize(base * scale)
+            cursor = table.firstCursorPosition()
+            cursor.beginEditBlock()
+            try:
+                for row in range(table.rows()):
+                    for col in range(table.columns()):
+                        cell = table.cellAt(row, col)
+                        selection = cell.firstCursorPosition()
+                        selection.setPosition(cell.lastCursorPosition().position(),
+                                              QTextCursor.MoveMode.KeepAnchor)
+                        selection.mergeCharFormat(char)
+            finally:
+                cursor.endEditBlock()
+        tf.setProperty(QTextFormat.Property.UserProperty + 12, scale)
+        tf.setCellPadding(padding)
+        table.setFormat(tf)
+
     def _polish_md_document(self, doc):
         """setMarkdown 之后的排版精修（只改预览文档的显示格式，不碰编辑器缓冲区）。
 
@@ -3735,7 +4053,17 @@ class FileEditorWidget(QWidget):
                 _fix_tables(child)
                 if isinstance(child, QTextTable):
                     tf = child.format()
-                    tf.setCellPadding(base * 0.5)
+                    widths = [0] * child.columns()
+                    # Sample a bounded number of rows so large tables stay responsive.
+                    for r in range(min(32, child.rows())):
+                        for col in range(child.columns()):
+                            cell = child.cellAt(r, col)
+                            start = cell.firstCursorPosition()
+                            words = re.findall(r'[A-Za-z0-9_-]+', start.block().text())
+                            if words:
+                                metrics = QFontMetrics(start.charFormat().font())
+                                longest = max(metrics.horizontalAdvance(word[:18]) for word in words)
+                                widths[col] = max(widths[col], min(base * 10, longest + 3))
                     tf.setCellSpacing(0.0)
                     tf.setBorder(1.0)
                     tf.setBorderBrush(border_col)
@@ -3744,6 +4072,8 @@ class FileEditorWidget(QWidget):
                     tf.setTopMargin(base * 0.6)
                     tf.setBottomMargin(base * 0.6)
                     child.setFormat(tf)
+                    self._md_tables.append((child, widths))
+                    self._size_table(child, widths)
                     for row in range(0, child.rows(), 2):
                         for col in range(child.columns()):
                             cell = child.cellAt(row, col)
@@ -3802,7 +4132,8 @@ class FileEditorWidget(QWidget):
         menu = self._md_browser.createStandardContextMenu(pos)
         block = self._md_browser.cursorForPosition(pos).blockNumber()
         menu.addAction(t('editor.locate'), lambda: self._locate_source(block))
-        self.editor.append_pane_actions(menu)
+        if not self._focus_dialog:
+            self.editor.append_pane_actions(menu)
         menu.exec(self._md_browser.mapToGlobal(pos))
 
     def goto_line(self, line_no: int):
@@ -4241,11 +4572,16 @@ class FileEditorWidget(QWidget):
         # 分屏编辑停顿后统一刷新，避免每个按键都重排整篇文档。
         # open_file 装载中的 setPlainText 不算：那时是否进预览还没决定，
         # 由 open_file 装载完成后统一处理（避免同一次打开渲染多遍）。
+        if not self._in_md_preview and not self.outline.isHidden() and not self._loading:
+            self._outline_refresh.start(220)
         if self._in_md_preview and not self._loading:
             if self._md_split:
                 big = self.editor.document().characterCount() > _MD_AUTO_PREVIEW_MAX_BYTES
                 # When a full render is slow, wait for a longer typing pause.
                 delay = max(1200 if big else 250, 3 * self._md_render_ms)
+                if (not self._md_last_full_edit
+                        and self.editor.document().blockCount() == len(self._md_snapshot)):
+                    delay = 250
                 self._md_live.start(min(4000, delay))
             else:
                 self._render_md_preview()

@@ -1,8 +1,10 @@
 """Read-only Markdown surface. Keep controls outside selectable document text."""
 import re
+from bisect import bisect_left, bisect_right
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QTimer
-from PyQt6.QtGui import QTextCursor, QTextFormat, QColor, QPainter
-from PyQt6.QtWidgets import QApplication, QPushButton, QTextBrowser
+from PyQt6.QtGui import QTextCursor, QTextFormat, QColor, QPainter, QShortcut, QKeySequence
+from PyQt6.QtWidgets import (QApplication, QPushButton, QTextBrowser, QFrame, QHBoxLayout,
+                             QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from i18n import t
 
@@ -128,7 +130,9 @@ def preview_lines(doc, lines):
         return re.sub(r'[^\w]+', '', text).replace('_', '')
 
     headings = iter(source_headings(lines))
-    keys = [key(line) for line in lines]
+    # List markers and checked boxes are decorations in QTextDocument.
+    marker = re.compile(r'^\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?')
+    keys = [key(marker.sub('', line)) for line in lines]
     current = 0
     block = doc.begin()
     result = []
@@ -139,10 +143,12 @@ def preview_lines(doc, lines):
             heading = next(headings, None)
             if heading:
                 current = max(current, heading[0])
-        elif not fmt.hasProperty(PAD):
+        elif not fmt.hasProperty(PAD) and (text or fmt.hasProperty(QTextFormat.Property.BlockCodeFence)):
             target = key(text)
             code = fmt.hasProperty(QTextFormat.Property.BlockCodeFence)
             table = QTextCursor(block).currentTable()
+            while current < len(lines) - 1 and not lines[current].strip() and not code:
+                current += 1
             for index in range(current, min(len(lines), current + 32)):
                 if code:
                     matched = lines[index].strip() == text.strip()
@@ -186,3 +192,150 @@ def fenced_sections(text):
                 marker = match[1]
     if body:
         yield body
+
+
+def patch_line(doc, old, new, mapping):
+    """Patch unambiguous plain text or code edits. Reparse structural changes."""
+    if len(old) != len(new):
+        return False
+    changed = (i for i, pair in enumerate(zip(old, new)) if pair[0] != pair[1])
+    line = next(changed, None)
+    if line is None:
+        return True
+    if next(changed, None) is not None:
+        return False
+    pos = bisect_left(mapping, line)
+    while pos < len(mapping) and mapping[pos] == line:
+        block = doc.findBlockByNumber(pos)
+        if not block.blockFormat().hasProperty(PAD) and block.text():
+            break
+        pos += 1
+    else:
+        return False
+    fmt = block.blockFormat()
+    cursor = QTextCursor(block)
+    if cursor.currentTable() or block.textList():
+        return False
+    if fmt.hasProperty(QTextFormat.Property.BlockCodeFence):
+        if any(not s.strip() or s.lstrip().startswith(('`', '~', '>')) for s in (old[line], new[line])):
+            return False
+        before, after = '  ' + old[line], '  ' + new[line]
+    else:
+        prefix = r'(#{1,6}[ \t]+)' if fmt.headingLevel() else '()'
+        pattern = re.compile(prefix + r'([^\W_][\w ,，。！？!、；：]*)(?<! )')
+        a, b = pattern.fullmatch(old[line]), pattern.fullmatch(new[line])
+        if not a or not b or a[1] != b[1] or '_' in old[line] + new[line]:
+            return False
+        before, after = a[2], b[2]
+    if block.text() != before:
+        return False
+    cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+    cursor.insertText(after, cursor.charFormat())
+    return True
+
+
+class HeadingPanel(QFrame):
+    """Navigable tree, keyed by document position so duplicate titles work."""
+    jump = pyqtSignal(int)
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedWidth(212)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        row = QHBoxLayout()
+        self.query = QLineEdit()
+        self.query.setClearButtonEnabled(True)
+        self.pin = QPushButton()
+        self.pin.setCheckable(True)
+        row.addWidget(self.query, 1)
+        row.addWidget(self.pin)
+        layout.addLayout(row)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setIndentation(13)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setExpandsOnDoubleClick(False)
+        layout.addWidget(self.tree)
+        self.empty = QLabel()
+        layout.addWidget(self.empty)
+        self.entries = []
+        self.items = []
+        self.positions = []
+        self.query.textChanged.connect(self.filter_titles)
+        self.query.returnPressed.connect(self._accept)
+        self.tree.itemClicked.connect(self._jump)
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            shortcut = QShortcut(QKeySequence(key), self.tree)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.activated.connect(self._accept)
+        self.apply_language()
+        self.hide()
+
+    def apply_language(self):
+        self.pin.setText(t('editor.pin_outline'))
+        self.query.setPlaceholderText(t('editor.find_heading'))
+        self.empty.setText(t('editor.search_no_results'))
+
+    def _jump(self, item):
+        self.jump.emit(item.data(0, Qt.ItemDataRole.UserRole))
+
+    def _accept(self):
+        item = self.tree.currentItem()
+        if item and not item.isHidden():
+            self._jump(item)
+
+    def populate(self, entries):
+        if entries == self.entries and self.items:
+            return
+        collapsed = {data for data, item in zip(self.entries, self.items)
+                     if item.childCount() and not item.isExpanded()}
+        self.tree.clear()
+        self.entries = entries
+        self.items = []
+        self.positions = []
+        parents = [(0, self.tree.invisibleRootItem())]
+        for data in entries:
+            pos, level, title = data
+            while parents[-1][0] >= level:
+                parents.pop()
+            item = QTreeWidgetItem(parents[-1][1], [title])
+            item.setToolTip(0, title)
+            item.setData(0, Qt.ItemDataRole.UserRole, pos)
+            item.setExpanded(data not in collapsed)
+            parents.append((level, item))
+            self.items.append(item)
+            self.positions.append(pos)
+        self.filter_titles()
+
+    def filter_titles(self):
+        query = self.query.text().strip().casefold()
+        first = None
+        for item in self.items:
+            match = query in item.text(0).casefold()
+            item.setHidden(not match)
+            if match and first is None:
+                first = item
+            if match and query:
+                parent = item.parent()
+                while parent:
+                    parent.setHidden(False)
+                    parent.setExpanded(True)
+                    parent = parent.parent()
+        self.empty.setVisible(first is None)
+        self.tree.setVisible(first is not None)
+        if first and query:
+            self.tree.setCurrentItem(first)
+
+    def mark(self, position):
+        if not self.items or self.query.text() or self.tree.hasFocus():
+            return
+        item = self.items[max(0, bisect_right(self.positions, position) - 1)]
+        parent = item.parent()
+        while parent:
+            if not parent.isExpanded():
+                item = parent
+            parent = parent.parent()
+        if self.tree.currentItem() is not item:
+            self.tree.setCurrentItem(item)
+            self.tree.scrollToItem(item)

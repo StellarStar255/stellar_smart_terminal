@@ -519,16 +519,20 @@ def test_git_refresh_keeps_row_action_fonts(windows, tmp_path):
     panel = win._ensure_git_panel()
     panel.set_repository(str(tmp_path))
     changes = panel.changes_widget
+    def refreshing():
+        # A full refresh can be queued behind the initial status-only worker.
+        return panel._status_refresh_running or panel._refresh_pending or panel._refresh_running
+
     for size, expected in ((16, 16), (8, 8), (32, 32), (0, 12)):
         select(win, size)
         win._apply_theme(next(name for name in win.THEMES if name != win.current_theme))
         (tmp_path / f'new-{size}.txt').touch()
         panel.refresh()
         for _ in range(300):
-            if not panel._refresh_running:
+            if not refreshing():
                 break
             QTest.qWait(10)
-        assert not panel._refresh_running
+        assert not refreshing()
         assert changes.staged_layout.count() == 1
         assert changes.unstaged_layout.count() == len(list(tmp_path.glob('new*.txt')))
         for layout, button in ((changes.staged_layout, 'unstage_btn'),

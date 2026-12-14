@@ -73,6 +73,7 @@ py-modules = [
     "exporter",
     "file_editor",
     "markdown_browser",
+    "markdown_editing",
     "file_persistence",
     "font_dialog",
     "local_command_categories",

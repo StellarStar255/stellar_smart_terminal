@@ -59,7 +59,9 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **Multi-tab Terminal** — session management
 - **Project Quick Launch (⚡)** — paste a folder path to open a tab and run your preset; reuse recent directories
 - **File Explorer & Editor**
-  - In Markdown files, use **☰** to jump to a heading, **◫** to edit alongside a live preview, or **◎** to toggle reading mode. Find searches the focused view. Use **Copy** above a code block, or Ctrl-click preview text (⌘-click on macOS) to jump to its source.
+  - **Markdown reading** — Use **☰** to search, collapse or pin the heading tree. **◫** opens a live preview alongside the source and remembers the divider position. **↕** lets the preview follow source scrolling. Scroll the preview independently or turn off tracking. **◎** switches views. **⛶** opens a distraction-free reader. Esc returns to the previous layout.
+  - **Navigation** — Find searches the focused view. Ctrl-click preview text (⌘-click on macOS) to jump to the source. Use **Copy** above a code block to keep the original indentation.
+  - **Markdown editing** — At the end of a list item, Enter continues the list, increments a number or starts an unchecked task. Enter on an empty item ends the list. Enter after an opening code fence adds its closing fence. Shift+Enter inserts a plain newline. Select text on one line and right-click to format it, or use Ctrl+B for bold, Ctrl+I for italic, Ctrl+Shift+C for inline code and Ctrl+Shift+K for a link. Use ⌘ instead of Ctrl on macOS.
 - **Git GUI** — stage, commit, push, pull, diff, branch
 - **LLM Proxy** — OpenAI-compatible
 - **VS Code Extensions**
