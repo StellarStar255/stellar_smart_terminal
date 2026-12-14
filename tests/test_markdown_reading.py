@@ -1,4 +1,5 @@
 """Exercise the actual Qt editor with synthetic documents and isolated data."""
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -623,7 +624,7 @@ def test_image_viewer_and_original_actions(pane, tmp_path):
         for action in menu.actions():
             action.trigger()
         assert cb.return_value.setImage.call_args.args[0].size() == image.size()
-        assert opened.call_args.args[0].toLocalFile() == str(path)
+        assert Path(opened.call_args.args[0].toLocalFile()) == path
         reveal.assert_called_once_with(str(path))
     QTest.keyClick(canvas, Qt.Key.Key_Escape)
     QApplication.processEvents()
@@ -1683,36 +1684,51 @@ def test_export_expands_hidden_content_and_embeds_images(pane, tmp_path):
         markdown_export.save(pane, pane._current_file, False)
 
 
+def _page_text(pdf, number):
+    page = pdf[number]
+    try:
+        text = page.get_textpage()
+        try:
+            return text.get_text_range()
+        finally:
+            text.close()
+    finally:
+        page.close()
+
+
+def _render_page(pdf, number, size):
+    from markdown_export_ui import render_page
+    return render_page(pdf, number, size)
+
+
 def test_export_grid_rendered_pages(pane, tmp_path):
     from PyQt6.QtCore import QSize
-    from PyQt6.QtPdf import QPdfDocument
+    from pypdfium2 import PdfDocument
     import markdown_export as export
 
     def render(name, options):
         path = tmp_path / name
         export.save(pane, path, True, options=options)
-        pdf = QPdfDocument(None)
-        assert pdf.load(str(path)) == QPdfDocument.Error.None_
-        return pdf
+        return PdfDocument(path.read_bytes())
 
     pane.editor.setPlainText('| Variety | ' + ' | '.join(f'W{i:02}' for i in range(1, 24))
                              + ' |\n' + '| --- ' * 24 + '|\n'
                              + ''.join(f'| P{n:02} | ' + ' | '.join(f'{n:02}{i:02}' for i in range(1, 24))
                                        + ' |\n' for n in range(40)))
     pdf = render('grid.pdf', export.PageOptions())
-    size = pdf.pagePointSize(0)
-    assert size.width() > size.height()
-    assert pdf.pageCount() > 2
-    pages = [''.join(pdf.getAllText(i).text().split()) for i in range(pdf.pageCount())]
+    width, height = pdf.get_page_size(0)
+    assert width > height
+    assert len(pdf) > 2
+    pages = [''.join(_page_text(pdf, i).split()) for i in range(len(pdf))]
     for i, page in enumerate(pages):
         assert 'Variety' in page and f'{i + 1}/{len(pages)}' in page
     assert all(f'{n:02}{i:02}' in ''.join(pages) for i in range(1, 24) for n in range(40))
 
     pane.editor.setPlainText('# Orchard\n\nPears')
     pdf = render('portrait.pdf', export.PageOptions('portrait', 16, 25, False))
-    assert '1/1' not in ''.join(pdf.getAllText(0).text().split())
-    assert pdf.pagePointSize(0).width() < pdf.pagePointSize(0).height()
-    image = pdf.render(0, QSize(300, 424))
+    assert '1/1' not in ''.join(_page_text(pdf, 0).split())
+    assert pdf.get_page_size(0)[0] < pdf.get_page_size(0)[1]
+    image = _render_page(pdf, 0, QSize(300, 424))
     assert not image.isNull()
     ink = [(x, y) for x in range(300) for y in range(424)
            if image.pixelColor(x, y).alpha() > 32 and image.pixelColor(x, y).lightness() < 200]
@@ -2024,7 +2040,7 @@ def test_copied_markdown_rebases_preview(pane, tmp_path):
         assert pane.save_file_as()
     assert pane._in_md_preview
     base = pane._md_browser.document().baseUrl()
-    assert base.resolved(QUrl('pear.md')).toLocalFile() == str(folder / 'pear.md')
+    assert Path(base.resolved(QUrl('pear.md')).toLocalFile()) == folder / 'pear.md'
 
 
 def test_reading_metrics_link_labels_and_code(pane):
@@ -2040,7 +2056,7 @@ def test_reading_metrics_link_labels_and_code(pane):
 def test_oversized_cell_image_stays_within_column(pane, tmp_path):
     from PyQt6.QtCore import QSize
     from PyQt6.QtGui import QImage
-    from PyQt6.QtPdf import QPdfDocument
+    from pypdfium2 import PdfDocument
     import markdown_export
 
     image = QImage(1300, 700, QImage.Format.Format_RGB32)
@@ -2055,10 +2071,9 @@ def test_oversized_cell_image_stays_within_column(pane, tmp_path):
     assert 0 < marker.charFormat().toImageFormat().width() <= view.viewport().width() / 4
     path = tmp_path / 'orchard.pdf'
     markdown_export.save(pane, path, True)
-    pdf = QPdfDocument(None)
-    assert pdf.load(str(path)) == QPdfDocument.Error.None_
-    assert 'Tail94' in pdf.getAllText(0).text()
-    bitmap = pdf.render(0, QSize(354, 500))
+    pdf = PdfDocument(path.read_bytes())
+    assert 'Tail94' in _page_text(pdf, 0)
+    bitmap = _render_page(pdf, 0, QSize(354, 500))
     green = [x for x in range(bitmap.width()) for y in range(0, 240, 3)
              if bitmap.pixelColor(x, y).green() - bitmap.pixelColor(x, y).red() > 30]
     assert green and max(green) - min(green) < bitmap.width() // 4
@@ -2085,7 +2100,7 @@ def test_pdf_emoji_clusters_are_visible_and_html_remains_text(pane, tmp_path):
     import sys
     from PyQt6.QtCore import QSize
     from PyQt6.QtGui import QTextDocument
-    from PyQt6.QtPdf import QPdfDocument
+    from pypdfium2 import PdfDocument
     import markdown_export
 
     text = '梨🍐👩🏽‍💻🇬🇧3️⃣ ✓ © 2026'
@@ -2098,11 +2113,10 @@ def test_pdf_emoji_clusters_are_visible_and_html_remains_text(pane, tmp_path):
     assert '🍐👩🏽‍💻' in html
     path = tmp_path / 'fruit.pdf'
     markdown_export.save(pane, path, True)
-    pdf = QPdfDocument(None)
-    assert pdf.load(str(path)) == QPdfDocument.Error.None_
-    assert '2026' in pdf.getAllText(0).text()
+    pdf = PdfDocument(path.read_bytes())
+    assert '2026' in _page_text(pdf, 0)
     if sys.platform == 'darwin':
-        bitmap = pdf.render(0, QSize(596, 842))
+        bitmap = _render_page(pdf, 0, QSize(596, 842))
         assert any(bitmap.pixelColor(x, y).saturation() > 110
                    for x in range(45, 270) for y in range(35, 160))
     assert pane.editor.toPlainText() == '# ' + text

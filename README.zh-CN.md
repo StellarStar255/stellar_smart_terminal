@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.183 更新说明](docs/releases/v1.35.183.md) — 接入、断开或重新排列显示器时，窗口导航器把手会保持在原来的屏幕边缘，并尽量保留相对位置。重开标签和启动工作区时会忽略超时返回的目录检查结果。
+[v1.35.184 更新说明](docs/releases/v1.35.184.md) — 在源码旁实时预览 Markdown，按标题跳转，或切换到专注阅读模式。支持导出 HTML 和保存前预览 PDF，超宽表格会自动分组。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

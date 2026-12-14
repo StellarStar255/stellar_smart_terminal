@@ -148,6 +148,13 @@ jobs:
             echo "no python crash report found"
           fi
 
+      - name: Verify packaged Markdown export and native editing (Cocoa)
+        env:
+          QT_QPA_PLATFORM: cocoa
+          STELLAR_MARKDOWN_EXE: "dist/Stellar Smart Terminal.app/Contents/MacOS/StellarSmartTerminal"
+        run: |
+          .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed"
+
       - name: Verify forwarding, quick menus and navigator (Cocoa)
         env:
           QT_QPA_PLATFORM: cocoa
@@ -236,6 +243,13 @@ jobs:
           .venv-build\Scripts\python.exe -m pip install pytest pytest-timeout --quiet || exit /b 1
           set QT_QPA_PLATFORM=offscreen
           .venv-build\Scripts\python.exe -m pytest tests/ -q --timeout=60 --timeout-method=thread
+
+      - name: Verify packaged Markdown export and native editing (Windows)
+        env:
+          QT_QPA_PLATFORM: windows
+          STELLAR_MARKDOWN_EXE: "dist/StellarSmartTerminal/StellarSmartTerminal.exe"
+        run: |
+          .venv-build/Scripts/python.exe -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed"
 
       - name: Verify forwarding, quick menus and navigator (Windows)
         env:
@@ -359,6 +373,13 @@ jobs:
           .venv-build/bin/python -m pip install pytest pytest-timeout --quiet
           QT_QPA_PLATFORM=offscreen .venv-build/bin/python -m pytest tests/ -q \
             --timeout=60 --timeout-method=thread
+
+      - name: Verify packaged Markdown export and native editing (X11)
+        env:
+          QT_QPA_PLATFORM: xcb
+          STELLAR_MARKDOWN_EXE: "dist/StellarSmartTerminal/StellarSmartTerminal"
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed"'
 
       - name: Verify forwarding, quick menus and navigator (X11)
         env:

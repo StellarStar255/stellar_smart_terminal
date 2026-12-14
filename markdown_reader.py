@@ -221,4 +221,3 @@ class MarkdownReaderMixin:
             self.editor.verticalScrollBar().setValue(self._previous_scroll)
         else:
             self._md_browser.setFocus()
-

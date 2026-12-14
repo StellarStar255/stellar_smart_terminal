@@ -4,45 +4,102 @@ import json
 from pathlib import Path
 import sys
 
-from PyQt6.QtCore import QBuffer, QIODevice, QProcess, QUrl
-from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QMessageBox, QProgressDialog, QVBoxLayout
+from PyQt6.QtCore import QProcess, QUrl, QSize, Qt
+from PyQt6.QtGui import QDesktopServices, QImage, QPainter
+from PyQt6.QtWidgets import QAbstractScrollArea, QDialog, QDialogButtonBox, QMessageBox, QProgressDialog, QVBoxLayout
 
 from file_persistence import atomic_writer
 from i18n import get_language, t
 
 
-def preview_pdf(parent, data):
-    from PyQt6.QtPdf import QPdfDocument
-    from PyQt6.QtPdfWidgets import QPdfView
-
-    dialog = QDialog(parent)
-    dialog.setWindowTitle(t('editor.print_preview'))
-    layout = QVBoxLayout(dialog)
-    view = QPdfView(dialog)
-    pdf = QPdfDocument(view)
-    buffer = QBuffer(pdf)
-    buffer.setData(data)
-    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-    pdf.load(buffer)
-    if pdf.status() != QPdfDocument.Status.Ready:
-        pdf.close()
-        dialog.deleteLater()
-        raise ValueError(t('editor.export_failed'))
-    view.setDocument(pdf)
-    view.setPageMode(QPdfView.PageMode.MultiPage)
-    view.setZoomMode(QPdfView.ZoomMode.FitInView)
-    layout.addWidget(view)
-    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-    buttons.accepted.connect(dialog.accept)
-    buttons.rejected.connect(dialog.reject)
-    layout.addWidget(buttons)
-    dialog.resize(850, 760)
+def render_page(pdf, index, size):
+    """Copy the bitmap before releasing the PDFium page and its buffers."""
+    page = pdf[index]
     try:
-        return dialog.exec() == QDialog.DialogCode.Accepted
+        width, height = page.get_size()
+        scale = min(size.width() / width, size.height() / height)
+        bitmap = page.render(scale=scale, rev_byteorder=True, prefer_bgrx=True)
+        try:
+            return QImage(bytes(bitmap.buffer), bitmap.width, bitmap.height, bitmap.stride,
+                          QImage.Format.Format_RGBX8888).copy()
+        finally:
+            bitmap.close()
     finally:
-        pdf.close()
-        dialog.deleteLater()
+        page.close()
+
+
+class PrintPreview(QAbstractScrollArea):
+    """The export uses the same paper size throughout. Cache only visible pages."""
+    def __init__(self, pdf, parent):
+        super().__init__(parent)
+        self.pdf = pdf
+        self.pages = {}
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.pages.clear()
+        height = self.viewport().height()
+        bar = self.verticalScrollBar()
+        position = bar.value() / max(1, bar.pageStep())
+        bar.setPageStep(height)
+        bar.setRange(0, (len(self.pdf) - 1) * height)
+        bar.setValue(round(position * height))
+
+    def paintEvent(self, event):
+        viewport = self.viewport()
+        step = max(1, viewport.height())
+        first, offset = divmod(self.verticalScrollBar().value(), step)
+        ratio = viewport.devicePixelRatioF()
+        size = (viewport.size() - QSize(16, 16)).expandedTo(QSize(1, 1)) * ratio
+        painter = QPainter(viewport)
+        try:
+            painter.fillRect(viewport.rect(), Qt.GlobalColor.darkGray)
+            visible = {}
+            for index in range(first, min(first + 1 + bool(offset), len(self.pdf))):
+                image = self.pages.get(index)
+                if image is None:
+                    image = render_page(self.pdf, index, size)
+                    image.setDevicePixelRatio(ratio)
+                visible[index] = image
+                x = (viewport.width() - image.width() / ratio) / 2
+                y = (step - image.height() / ratio) / 2 + (index - first) * step - offset
+                painter.drawImage(round(x), round(y), image)
+            self.pages = visible
+        except Exception as exc:
+            # Never let a native rendering error escape a Qt paint callback.
+            self.parentWidget().setProperty('renderError', str(exc) or t('editor.export_failed'))
+            self.parentWidget().reject()
+        finally:
+            painter.end()
+
+
+def preview_pdf(parent, data):
+    import pypdfium2 as pdfium
+    try:
+        pdf = pdfium.PdfDocument(data)
+    except pdfium.PdfiumError as exc:
+        raise ValueError(t('editor.export_failed')) from exc
+    with pdf:
+        if not len(pdf):
+            raise ValueError(t('editor.export_failed'))
+        dialog = QDialog(parent)
+        dialog.setWindowTitle(t('editor.print_preview'))
+        layout = QVBoxLayout(dialog)
+        view = PrintPreview(pdf, dialog)
+        layout.addWidget(view)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.resize(850, 760)
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            if dialog.property('renderError'):
+                raise ValueError(dialog.property('renderError'))
+            return accepted
+        finally:
+            dialog.deleteLater()
 
 
 def stamp(path):
