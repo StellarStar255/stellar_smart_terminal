@@ -22,7 +22,7 @@ from pathlib import Path
 from file_persistence import atomic_writer, file_sha256
 from remote_edit import REMOTE_MISSING
 from markdown_browser import (MarkdownBrowser, MarkdownImageViewer, PAD, FENCE_LINE, fenced_sections, preview_lines,
-                              source_headings, patch_line, HeadingPanel)
+                              source_headings, patch_line, mixed_offsets, HeadingPanel)
 import app_config
 import markdown_assets
 import markdown_editing
@@ -196,6 +196,12 @@ class CodeEditor(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self._source_folds = []
+        self._fold_refresh = QTimer(self)
+        self._fold_refresh.setSingleShot(True)
+        self._fold_refresh.timeout.connect(self._refresh_folds)
+        self.textChanged.connect(self._queue_folds)
+        self.cursorPositionChanged.connect(self._reveal_cursor)
         self._line_number_area = _LineNumberArea(self)
         self._line_number_fg = QColor("#5c6370")
         self._line_number_bg = QColor("#21252b")
@@ -213,6 +219,61 @@ class CodeEditor(QPlainTextEdit):
         self._ai = InlineCompletionController(self)
         self.textChanged.connect(self._ai.on_text_changed)
         self.cursorPositionChanged.connect(self._ai.on_cursor_moved)
+
+    def _queue_folds(self):
+        if self._source_folds:
+            self._fold_refresh.start(100)
+
+    def _reveal_cursor(self):
+        if self._source_folds and not self.textCursor().block().isVisible():
+            self._refresh_folds(reveal=self.textCursor().blockNumber())
+
+    def fold_source(self, line=None, collapse=True):
+        """None applies to the entire source. A line toggles just that heading."""
+        if not collapse and not self._source_folds:
+            return
+        self._refresh_folds(toggle=line, all_sections=collapse if line is None else None)
+
+    def _refresh_folds(self, toggle=None, all_sections=None, reveal=None):
+        self._fold_refresh.stop()
+        doc = self.document()
+        folded = {c.blockNumber() for c in self._source_folds if c.document() is doc}
+        headings = {n: level for n, level, _ in source_headings(self.toPlainText().split('\n'))}
+        folded.intersection_update(headings)
+        if all_sections is not None:
+            folded = set(headings) if all_sections else set()
+        elif toggle in headings:
+            folded.symmetric_difference_update({toggle})
+        if reveal is not None:
+            level = 7
+            for n in reversed(headings):
+                if n <= reveal and headings[n] < level:
+                    level = headings[n]
+                    if n < reveal:
+                        folded.discard(n)
+        self._source_folds = [QTextCursor(doc.findBlockByNumber(n)) for n in folded]
+        parent = None
+        block = doc.begin()
+        move = None
+        current = self.textCursor().blockNumber()
+        while block.isValid():
+            n = block.blockNumber()
+            if parent is not None and n in headings and headings[n] <= headings[parent]:
+                parent = None
+            visible = parent is None
+            if block.isVisible() != visible or (not visible and block.lineCount()):
+                block.setVisible(visible)
+                block.setLineCount(max(1, block.layout().lineCount()) if visible else 0)
+            if not visible and n == current:
+                move = parent
+            if visible and n in folded:
+                parent = n
+            block = block.next()
+        doc.markContentsDirty(0, doc.characterCount())
+        if move is not None:
+            self.setTextCursor(QTextCursor(doc.findBlockByNumber(move)))
+        self.viewport().update()
+        self._line_number_area.update()
 
     # ---------- AI 行内补全 ----------
 
@@ -505,6 +566,8 @@ class CodeEditor(QPlainTextEdit):
         if self.isReadOnly():
             return
         pane = self._markdown_pane()
+        if pane and source and source.hasText() and markdown_editing.paste_table(self, source.text()):
+            return
         if pane is not None and self._has_markdown_image(source):
             pane._paste_markdown_images(source)
             return
@@ -567,7 +630,8 @@ class CodeEditor(QPlainTextEdit):
                 painter.drawText(
                     0, top, width, line_height,
                     Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                    str(block_number + 1),
+                    ('▸' if block.next().isValid() and not block.next().isVisible() else '')
+                    + str(block_number + 1),
                 )
             block = block.next()
             top = bottom
@@ -1797,6 +1861,13 @@ class FileEditorWidget(QWidget):
         self.split_v_btn.clicked.connect(self.split_v_requested.emit)
         header_layout.addWidget(self.split_v_btn)
 
+        self.more_btn = QPushButton('…')
+        self.more_btn.setFixedSize(26, 26)
+        self.more_btn.setToolTip(t('editor.more'))
+        self.more_btn.clicked.connect(self._more_actions)
+        self.more_btn.hide()
+        header_layout.addWidget(self.more_btn)
+
         # 关闭按钮
         self.close_btn = QPushButton("×")
         self.close_btn.setFixedSize(26, 26)
@@ -1992,8 +2063,14 @@ class FileEditorWidget(QWidget):
         bar = self._format_bar
         bar.adjustSize()
         x = min(rect.left() - bar.width() // 2, viewport.width() - bar.width())
-        y = rect.top() - bar.height() - 4
-        bar.move(max(0, x), y if y >= 0 else rect.bottom() + 4)
+        anchor = editor.textCursor()
+        anchor.setPosition(anchor.anchor())
+        other = editor.cursorRect(anchor)
+        above = min(rect.top(), other.top()) - bar.height() - 5
+        below = max(rect.bottom(), other.bottom()) + 5
+        if bar.width() > viewport.width() or (above < 0 and below + bar.height() > viewport.height()):
+            return
+        bar.move(max(0, x), above if above >= 0 else below)
         bar.show()
         bar.raise_()
 
@@ -2098,6 +2175,9 @@ class FileEditorWidget(QWidget):
     def _close_search_if_open(self):
         if hasattr(self, 'search_bar') and not self.search_bar.isHidden():
             self.search_bar.close_search()
+        elif self._format_bar.isVisible() or self._format_timer.isActive():
+            self._format_timer.stop()
+            self._format_bar.hide()
         elif self._focus_dialog:
             self._focus_dialog.reject()
 
@@ -2413,6 +2493,7 @@ class FileEditorWidget(QWidget):
         for button in self._nav_buttons:
             button.setStyleSheet(toggle_btn_style)
         self.read_btn.setStyleSheet(toggle_btn_style)
+        self.more_btn.setStyleSheet(toggle_btn_style)
         self.outline.setStyleSheet(f"""
             QFrame {{ background: {bg_medium}; color: {text}; }}
             QTreeWidget {{ border: none; }}
@@ -2527,6 +2608,7 @@ class FileEditorWidget(QWidget):
         self.live_btn.setToolTip(t('editor.live'))
         self.follow_btn.setToolTip(t('editor.follow'))
         self._sync_nav_buttons()
+        self.more_btn.setToolTip(t('editor.more'))
         self.read_btn.setToolTip(t('editor.focus'))
         self.outline.apply_language()
         self.outline_btn.setToolTip(t('editor.outline'))
@@ -2699,6 +2781,7 @@ class FileEditorWidget(QWidget):
 
     def _switch_document(self, target=None):
         """Detach the outgoing document without destroying its undo stack."""
+        self.editor.fold_source(collapse=False)
         old = self.editor.document()
         if self._external_change_timer:
             self._external_change_timer.stop()
@@ -3069,7 +3152,7 @@ class FileEditorWidget(QWidget):
                     self._reading_style[key] = style[key]
             self._md_wrap = mode if mode in ('on', 'off') else 'inherit'
         self.set_word_wrap(self._global_wrap)
-        self.read_btn.setVisible(supported)
+        self._compact_header()
         self.live_btn.setVisible(supported)
         self.outline_btn.setVisible(supported)
         if supported and self.outline.pin.isChecked():
@@ -3259,7 +3342,7 @@ class FileEditorWidget(QWidget):
         lines = self.editor.toPlainText().split('\n')
         if (self._md_snapshot and len(lines) == len(self._md_snapshot)
                 and patch_line(self._md_browser.document(), self._md_snapshot,
-                               lines, self._line_map())):
+                               lines, self._line_map(), self._mixed_spacing(self._md_browser.document()))):
             self._md_snapshot = lines
             self._md_pending_edits.clear()
             self._md_last_full_edit = False
@@ -3299,6 +3382,8 @@ class FileEditorWidget(QWidget):
             return
         lines = [n for n, text in markdown_source.prose(self._md_snapshot)
                  if markdown_source.TASK.match(text)]
+        if len(lines) != len(rendered) or any(self._md_snapshot[n].startswith(('    ', '\t')) for n in lines):
+            lines = markdown_editing.task_lines(self._md_snapshot)
         if len(lines) == len(rendered):
             self._tasks = dict(zip(rendered, lines))
 
@@ -3389,6 +3474,8 @@ class FileEditorWidget(QWidget):
             menu.addAction(t('editor.fold_section'), lambda: self._md_browser.toggle_section(position))
             menu.addAction(t('editor.fold_all'), lambda: self._md_browser.fold_sections(True))
             menu.addAction(t('editor.unfold_all'), lambda: self._md_browser.fold_sections(False))
+        else:
+            self._source_fold_actions(menu, position)
         if not self.editor.isReadOnly():
             source = self.editor.toPlainText().split('\n')
             headings = list(source_headings(source))
@@ -3753,19 +3840,7 @@ class FileEditorWidget(QWidget):
             edit.endEditBlock()
 
     def _md_image_path(self, name):
-        if not self._current_file or not name or name.startswith(('//', '\\\\')):
-            return ''
-        url = QUrl(name)
-        if url.authority() or (url.scheme() and not url.isLocalFile() and not os.path.isabs(name)):
-            return ''
-        root = os.path.dirname(os.path.abspath(self._current_file))
-        for candidate in (name, url.toLocalFile() if url.isLocalFile() else url.path()):
-            if not candidate or '\x00' in candidate or candidate.startswith(('//', '\\\\')):
-                continue
-            path = os.path.abspath(os.path.join(root, candidate))
-            if os.path.isfile(path):
-                return path
-        return ''
+        return markdown_assets.image_path(self._current_file, name)
 
     def _view_md_image(self, name):
         path = self._md_image_path(name)
@@ -4422,6 +4497,14 @@ class FileEditorWidget(QWidget):
         if tf != table.format():
             table.setFormat(tf)
 
+    def _mixed_spacing(self, doc):
+        if doc.characterCount() >= 100_000:
+            return None
+        spacing = QTextCharFormat()
+        spacing.setFontLetterSpacingType(QFont.SpacingType.AbsoluteSpacing)
+        spacing.setFontLetterSpacing((self._editor_point_size + 1) * .16)
+        return spacing
+
     def _polish_md_document(self, doc):
         """setMarkdown 之后的排版精修（只改预览文档的显示格式，不碰编辑器缓冲区）。
 
@@ -4439,9 +4522,12 @@ class FileEditorWidget(QWidget):
         code_bg = code_background(self.theme)
         subtle_bg = QColor(*(round((a + b) / 2) for a, b in
                             zip(editor_bg.getRgb()[:3], code_bg.getRgb()[:3])))
-        dim_fg = readable_color(dim_fg, subtle_bg)
-        link_fg = readable_color(self.theme.get('accent', '#667eea'), editor_bg)
-        inline_fg = readable_color(heading_fg, code_bg)
+        dim_fg = readable_color(dim_fg, subtle_bg, 5.5)
+        accent = self.theme.get('accent', '#667eea')
+        link_fg = readable_color(accent, editor_bg, 5.0)
+        quote_link = readable_color(accent, subtle_bg, 5.0)
+        inline_fg = readable_color(heading_fg, code_bg, 6.0)
+        spacing = self._mixed_spacing(doc)
         mono_families = self.editor.font().families() or default_editor_font().families()
         prop_h = QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
 
@@ -4485,7 +4571,7 @@ class FileEditorWidget(QWidget):
                     hcf.setFontPointSize(base * scale)
                     hcf.setFontWeight(QFont.Weight.Bold if lvl <= 2
                                       else QFont.Weight.DemiBold)
-                    hcf.setForeground(heading_fg)
+                    hcf.setForeground(link_fg if hcf.isAnchor() else heading_fg)
                     fsel = QTextCursor(doc)
                     fsel.setPosition(fpos)
                     fsel.setPosition(fpos + flen,
@@ -4601,7 +4687,12 @@ class FileEditorWidget(QWidget):
                         patch.setFontPointSize(base * 0.96)
                     elif fcf.isAnchor():
                         patch = QTextCharFormat()
-                        patch.setForeground(link_fg)
+                        patch.setForeground(quote_link if bf.hasProperty(
+                            QTextFormat.Property.BlockQuoteLevel) else link_fg)
+                        patch.setFontUnderline(True)
+                    if spacing is not None and not fcf.fontFixedPitch():
+                        for offset in mixed_offsets(frag.text(), frag.position()):
+                            patches.append((offset, 1, spacing))
                     if patch is not None:
                         patches.append(
                             (frag.position(), frag.length(), patch))
@@ -4848,9 +4939,21 @@ class FileEditorWidget(QWidget):
             return
         doc = self._md_browser.document()
         doc.size()   # 惰性布局：先完成整篇布局，blockBoundingRect 才可靠
+        fallback = None
+        for slug, number in self._heading_slugs(doc):
+            if slug == want:
+                self._jump_heading(number)
+                return True
+            if fallback is None and re.sub('-+', '-', slug) == re.sub('-+', '-', want):
+                fallback = number
+        if fallback is not None:
+            self._jump_heading(fallback)
+            return True
+        return False
+
+    def _heading_slugs(self, doc):
         used = set()
         counts = {}
-        fallback = None
         block = doc.begin()
         while block.isValid():
             if block.blockFormat().headingLevel():
@@ -4862,16 +4965,84 @@ class FileEditorWidget(QWidget):
                     slug = f'{base}-{n}'
                 used.add(slug)
                 counts[base] = n + 1
-                if slug == want:
-                    self._jump_heading(block.blockNumber())
-                    return True
-                if fallback is None and re.sub('-+', '-', slug) == re.sub('-+', '-', want):
-                    fallback = block.blockNumber()
+                yield slug, block.blockNumber()
             block = block.next()
-        if fallback is not None:
-            self._jump_heading(fallback)
-            return True
-        return False
+
+    def _link_issues(self):
+        source = self.editor.toPlainText()
+        current = os.path.abspath(self._current_file)
+        cache = {}
+
+        def anchors(path):
+            if path not in cache:
+                if path == current:
+                    text = source
+                elif path in self._buffers:
+                    text = self._buffers[path].document.toPlainText()
+                else:
+                    with open(path, 'rb') as stream:
+                        data = stream.read(8 * 1024 * 1024 + 1)
+                    if len(data) > 8 * 1024 * 1024:
+                        raise OSError(path)
+                    text = data.decode('utf-8-sig')
+                doc = QTextDocument()
+                doc.setLayoutEnabled(False)
+                doc.setMarkdown(text, QTextDocument.MarkdownFeature.MarkdownDialectGitHub
+                                | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+                cache[path] = {re.sub('-+', '-', slug) for slug, _ in self._heading_slugs(doc)}
+            return cache[path]
+
+        for link in markdown_source.links(source.split('\n')):
+            name = link.destination.name
+            url = QUrl(name)
+            if url.authority() or (url.scheme() and not url.isLocalFile()):
+                continue
+            if link.image:
+                if not markdown_assets.local_paths(current, name):
+                    continue
+                path = self._md_image_path(name)
+                if not path or not QImageReader(path).size().isValid():
+                    yield link.line, t('editor.missing_image'), name
+                continue
+            part = url.toLocalFile() if url.isLocalFile() else url.path()
+            if part.startswith(('//', '\\\\')) or '\x00' in part:
+                continue
+            target = os.path.abspath(os.path.join(os.path.dirname(current), part)) if part else current
+            if target != current and not os.path.exists(target):
+                yield link.line, t('editor.broken_link'), name
+            elif url.fragment() and Path(target).suffix.lower() in ('.md', '.markdown'):
+                try:
+                    if re.sub('-+', '-', url.fragment().strip().lower()) not in anchors(target):
+                        yield link.line, t('editor.bad_anchor'), name
+                except (OSError, UnicodeError):
+                    yield link.line, t('editor.unchecked'), name
+
+    def _check_links(self):
+        from PyQt6.QtWidgets import QListWidget
+        dialog = QDialog(self._focus_dialog or self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.setWindowTitle(t('editor.check_links'))
+        layout = QVBoxLayout(dialog)
+        items = QListWidget()
+        layout.addWidget(items)
+        issues = list(self._link_issues())
+        for line, kind, name in issues:
+            items.addItem(f'{line + 1}   {kind}   {name}')
+        if not issues:
+            items.addItem(t('editor.links_ok'))
+
+        def jump(item):
+            if issues:
+                line = issues[items.row(item)][0]
+                dialog.accept()
+                if self._focus_dialog:
+                    self._focus_dialog.reject()
+                self.goto_line(line + 1)
+
+        items.itemClicked.connect(jump)
+        items.itemActivated.connect(jump)
+        dialog.resize(540, 340)
+        dialog.open()
 
     @staticmethod
     def _cell_text(cell):
@@ -4899,12 +5070,31 @@ class FileEditorWidget(QWidget):
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
 
+    def _source_fold_actions(self, menu, line):
+        if line is not None:
+            menu.addAction(t('editor.fold_section'), lambda: self.editor.fold_source(line))
+        menu.addAction(t('editor.fold_all'), lambda: self.editor.fold_source())
+        menu.addAction(t('editor.unfold_all'), lambda: self.editor.fold_source(collapse=False))
+
     def _source_actions(self, menu, cursor):
         editor = self.editor
         if self._reading_key():
+            menu.addAction(t('editor.check_links'), self._check_links)
             menu.addAction(t('editor.assets'), self._asset_review)
         if cursor.block().previous().userState() > 0 or cursor.block().userState() > 0:
             return
+        block = cursor.block()
+        if next(source_headings([block.text(), block.next().text()]), (None,))[0] == 0:
+            self._source_fold_actions(menu, block.blockNumber())
+        elif editor._source_folds:
+            menu.addAction(t('editor.unfold_all'), lambda: editor.fold_source(collapse=False))
+        active = editor.textCursor()
+        if not active.hasSelection():
+            active = cursor
+        revision = editor.document().revision()
+        for op, change in markdown_editing.list_changes(editor, active).items():
+            key = 'dirhistory.move_' + op if op in ('up', 'down') else 'editor.' + op
+            menu.addAction(t(key), partial(markdown_editing.apply_list_change, editor, change, revision))
         if re.match(r'^(?:[ \t]*>[ \t]?)*[ \t]*\d{1,9}[.)]\s', cursor.block().text()):
             def renumber():
                 if not editor.textCursor().hasSelection():
@@ -4942,9 +5132,16 @@ class FileEditorWidget(QWidget):
                 return
             new = markdown_source.format_table(rows, operation, row, col)
             focus = max(row + 1, 2) if operation == 'insert_row' else row
+            focus += {'row_up': -1, 'row_down': 1}.get(operation, 0)
+            focus = min(focus, len(new) - 1)
             markdown_editing.replace_lines(self.editor, first, first + len(rows), new, first + focus)
         for key in ('insert_row', 'insert_col', 'align_left', 'align_center', 'align_right', 'format_table'):
             sub.addAction(t('editor.' + key), partial(edit, key))
+
+        for key, allowed in [('row_up', row > 2), ('row_down', 2 <= row < len(rows) - 1),
+                             ('col_left', col > 0), ('col_right', col + 1 < len(rows[0])),
+                             ('delete_row', row >= 2), ('delete_col', len(rows[0]) > 1)]:
+            sub.addAction(t('editor.' + key), partial(edit, key)).setEnabled(allowed)
 
     def _table_actions(self, menu, cursor):
         table = cursor.currentTable()
@@ -4982,6 +5179,7 @@ class FileEditorWidget(QWidget):
             menu.addAction(t('editor.fold_all'), lambda: self._md_browser.fold_sections(True))
             menu.addAction(t('editor.unfold_all'), lambda: self._md_browser.fold_sections(False))
         if self._reading_key():
+            menu.addAction(t('editor.check_links'), self._check_links)
             menu.addAction(t('editor.assets'), self._asset_review)
         self._table_actions(menu, self._md_browser.cursorForPosition(pos))
         name = self._md_browser.image_at(pos)
@@ -5211,15 +5409,26 @@ class FileEditorWidget(QWidget):
         try:
             assets.mkdir(exist_ok=True)
             files = CodeEditor._markdown_image_files(source)
-            if files:
-                # Copy original bytes to preserve GIF animation, SVG and JPEG
-                # quality, and leave the clipboard's source files untouched.
-                for original in files:
-                    suffix = Path(original).suffix.lower()
+            def store_image(digest, suffix, original=None, data=None):
+                destination = assets / f'image_{digest}{suffix}'
+                if os.path.lexists(destination):
+                    if (not destination.is_symlink() and destination.is_file()
+                            and file_sha256(destination) == digest):
+                        links.append(f'![image](assets/{destination.name})')
+                        return
                     destination = assets / f'image_{uuid.uuid4().hex}{suffix}'
-                    with open(original, 'rb') as src, atomic_writer(destination, binary=True) as dst:
-                        shutil.copyfileobj(src, dst)
-                    created.append(destination)
+                with atomic_writer(destination, binary=True) as dst:
+                    if original:
+                        with open(original, 'rb') as src:
+                            shutil.copyfileobj(src, dst)
+                    else:
+                        dst.write(data)
+                created.append(destination)
+                links.append(f'![image](assets/{destination.name})')
+
+            if files:
+                for original in files:
+                    store_image(file_sha256(original), Path(original).suffix.lower(), original=original)
             else:
                 data = source.imageData()
                 image = data.toImage() if isinstance(data, QPixmap) else QImage(data)
@@ -5228,12 +5437,8 @@ class FileEditorWidget(QWidget):
                 buffer = QBuffer()
                 if not buffer.open(QIODevice.OpenModeFlag.WriteOnly) or not image.save(buffer, 'PNG'):
                     raise OSError(t('editor.clipboard_image_invalid'))
-                destination = assets / f'image_{uuid.uuid4().hex}.png'
-                with atomic_writer(destination, binary=True) as stream:
-                    stream.write(bytes(buffer.data()))
-                created.append(destination)
-            for destination in created:
-                links.append(f'![image](assets/{destination.name})')
+                raw = bytes(buffer.data())
+                store_image(hashlib.sha256(raw).hexdigest(), '.png', data=raw)
             self.editor.insertPlainText('\n'.join(links) + '\n')
         except Exception as exc:
             # A failed multi-image paste must not leave a partial text edit or
@@ -6182,8 +6387,28 @@ class FileEditorWidget(QWidget):
         """获取当前打开的文件路径"""
         return self._current_file
 
+    def _compact_header(self):
+        compact = self._md_preview_supported and self.width() < 420
+        self.more_btn.setVisible(compact)
+        self.read_btn.setVisible(self._md_preview_supported and not compact)
+        for button in (self.ai_btn, self.split_h_btn, self.split_v_btn):
+            button.setVisible(not compact)
+
+    def _more_actions(self):
+        menu = QMenu(self)
+        for button in (self.read_btn, self.ai_btn, self.split_h_btn, self.split_v_btn):
+            label = re.split(r'[\n（(]', button.toolTip(), 1)[0].strip()
+            action = menu.addAction(label, button.click)
+            action.setEnabled(button.isEnabled())
+            if button.isCheckable():
+                action.setCheckable(True)
+                action.setChecked(button.isChecked())
+        menu.exec(self.more_btn.mapToGlobal(QPoint(0, self.more_btn.height())))
+        menu.deleteLater()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._compact_header()
         if self._in_image_mode and self._image_pixmap is not None:
             self._apply_image_to_label()
 

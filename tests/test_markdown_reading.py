@@ -1140,3 +1140,175 @@ def test_stale_task_click_cannot_change_identical_sibling(pane):
     assert pane._md_live.isActive()
     pane._toggle_md_task(0)
     assert e.toPlainText() == '- [ ] Apple'
+
+
+def test_asset_literal_percent_and_unicode_equivalence(pane, tmp_path):
+    import markdown_assets
+    folder = tmp_path / 'assets'
+    folder.mkdir()
+    for name in ('pear%20tree.png', 'pear tree.png', 'cafe\u0301.png', 'extra.png'):
+        (folder / name).write_bytes(b'fruit')
+    source = '![pear](assets/pear%20tree.png)\n![coffee](assets/café.png)'
+    assert pane._md_image_path('assets/pear%20tree.png') == str(folder / 'pear%20tree.png')
+    _, unused = markdown_assets.review(pane._current_file, source, [], {'.png'})
+    assert list(unused) == [folder / 'extra.png']
+
+
+def test_indented_task_and_preview_heading_identity(pane):
+    e, v = pane.editor, pane._md_browser
+    e.setPlainText('    - [ ] sample\n\n- [ ] 梨\n- [ ] 梨\n\n# A\n## Tree\nPear\n# B\n## Tree\nApple')
+    pane.md_btn.click()
+    pane._toggle_md_task(v.tasks[-1])
+    assert e.toPlainText().startswith('    - [ ] sample\n\n- [ ] 梨\n- [x] 梨')
+    v.toggle_section(v.headings[1])
+    pane.md_btn.click()
+    QTextCursor(e.document()).insertText('Intro\n\n')
+    pane.md_btn.click()
+    assert not v.document().find('Pear').block().isVisible()
+    assert v.document().find('Apple').block().isVisible()
+
+
+@pytest.mark.parametrize('ref', ['[Tree][fruit]', '[Tree][]', '[Tree]'])
+def test_paste_keeps_other_references(pane, ref):
+    from PyQt6.QtCore import QMimeData
+    e = pane.editor
+    tail = ' and [Apple][fruit]\n\n[fruit]: old.md\n[Tree]: old.md'
+    e.setPlainText('🍐 ' + ref + tail)
+    e.setTextCursor(e.document().find('Tree'))
+    mime = QMimeData()
+    mime.setText('https://orchard.example.invalid')
+    e.insertFromMimeData(mime)
+    assert e.toPlainText() == '🍐 [Tree](' + mime.text() + ')' + tail
+    e.undo()
+    assert e.toPlainText() == '🍐 ' + ref + tail
+
+
+def test_check_local_targets_and_jump(pane, tmp_path):
+    from PyQt6.QtWidgets import QListWidget
+    (tmp_path / 'fruit list.md').write_text('# **Pear**\n# Pear', encoding='utf8')
+    source = ('# 春季\n[季节](#春季) [梨](fruit%20list.md#pear-1) [web](https://example.invalid)\n'
+              '[Apple](lost.md)\n![Tree][tree]\n[Pear](fruit%20list.md#missing)\n'
+              '[Pear](#autumn)\n\n[tree]: lost.png\n\n    [Skip](ignored.md)')
+    pane.editor.setPlainText(source)
+    assert [(n, name) for n, _, name in pane._link_issues()] == [
+        (2, 'lost.md'), (3, 'lost.png'), (4, 'fruit%20list.md#missing'), (5, '#autumn')]
+    pane.md_btn.click()
+    pane._check_links()
+    items = pane.findChild(QListWidget)
+    items.itemClicked.emit(items.item(1))
+    assert not pane._in_md_preview and pane.editor.textCursor().blockNumber() == 3
+    assert pane.editor.toPlainText() == source
+
+
+def test_source_fold_edit_and_jump(pane):
+    e = pane.editor
+    e.setPlainText('# Trees\n## Pear\nFresh\n## Apple\nRipe')
+    e.fold_source(1)
+    assert not e.document().find('Fresh').block().isVisible()
+    QTextCursor(e.document()).insertText('Intro\n\n')
+    QTest.qWait(150)
+    assert not e.document().find('Fresh').block().isVisible()
+    assert e.document().find('Ripe').block().isVisible()
+    e.fold_source()
+    pane.goto_line(5)
+    assert e.document().find('Fresh').block().isVisible()
+    assert not e.document().find('Ripe').block().isVisible()
+    e.fold_source(collapse=False)
+    assert e.document().find('Ripe').block().isVisible()
+    e.undo()
+    assert e.toPlainText().startswith('# Trees')
+
+
+def test_batch_list_menu(pane):
+    from PyQt6.QtWidgets import QMenu
+    from i18n import t
+    e = pane.editor
+    original = '- Pear\n- [ ] 🍏\n  - Green\n- [ ] Plum\n- Apple'
+    e.setPlainText(original)
+    c = e.document().find('🍏')
+    c.setPosition(e.document().find('Plum').position(), QTextCursor.MoveMode.KeepAnchor)
+    e.setTextCursor(c)
+    def trigger(key):
+        menu = QMenu(e)
+        pane._source_actions(menu, e.textCursor())
+        next(a for a in menu.actions() if a.text() == t(key)).trigger()
+    trigger('editor.check_tasks')
+    assert e.toPlainText() == original.replace('[ ]', '[x]')
+    trigger('dirhistory.move_up')
+    assert e.toPlainText().endswith('Plum\n- Pear\n- Apple')
+    trigger('dirhistory.move_down')
+    trigger('editor.uncheck_tasks')
+    assert e.toPlainText() == original
+    e.undo()
+    assert e.toPlainText().count('[x]') == 2
+
+
+def test_spreadsheet_paste_and_table_changes(pane):
+    from PyQt6.QtCore import QMimeData
+    from markdown_source import tables, format_table, cells
+    e = pane.editor
+    e.clear()
+    mime = QMimeData()
+    mime.setText('品种\t数量\r\n"梨|树"\t3\r\n"青\n苹果"\t5\r\n')
+    e.insertFromMimeData(mime)
+    rows = next(tables(e.toPlainText().splitlines()))[1]
+    assert rows[2:] == [[r'梨\|树', '3'], ['青 苹果', '5']]
+    for key, row, col, expected in [('row_up', 3, 0, ['青 苹果', '5']),
+                                    ('row_down', 2, 0, ['青 苹果', '5']),
+                                    ('col_left', 2, 1, ['3', r'梨\|树']),
+                                    ('col_right', 2, 0, ['3', r'梨\|树']),
+                                    ('delete_col', 2, 0, ['3']),
+                                    ('delete_row', 2, 0, ['青 苹果', '5'])]:
+        assert cells(format_table(rows, key, row, col)[2]) == expected
+    e.undo()
+    assert e.toPlainText() == ''
+    e.setPlainText('~~~\n\n~~~')
+    pane.goto_line(2)
+    e.insertFromMimeData(mime)
+    assert '\t' in e.toPlainText()
+
+
+def test_compact_header_and_selection_bounds(pane, app):
+    pane.resize(350, 410)
+    app.setActiveWindow(pane)
+    e = pane.editor
+    e.setFocus()
+    e.setPlainText('梨Tree\nApple苹果\nHarvest')
+    c = QTextCursor(e.document())
+    c.setPosition(e.document().find('Apple').position(), QTextCursor.MoveMode.KeepAnchor)
+    e.setTextCursor(c)
+    QTest.qWait(300)
+    assert pane.more_btn.isVisible() and pane.read_btn.isHidden()
+    assert pane._format_bar.isVisible() and pane._format_bar.y() > e.cursorRect().bottom()
+    QTest.keyClick(e, Qt.Key.Key_Escape)
+    assert pane._format_bar.isHidden()
+    pane.resize(540, 410)
+    assert pane.read_btn.isVisible() and pane.more_btn.isHidden()
+
+
+def test_mixed_text_and_quote_contrast(pane):
+    e = pane.editor
+    e.setPlainText('果园Orchard有12株。\n\n> 梨 [Tree](#tree) `count`')
+    pane.md_btn.click()
+    for theme in THEMES.values():
+        pane.apply_theme(theme)
+        doc = pane._md_browser.document()
+        assert doc.begin().text() == '果园Orchard有12株。'
+        assert doc.find('园').charFormat().fontLetterSpacing() > 0
+        for word in ('梨', 'Tree', 'count'):
+            c = doc.find(word)
+            fmt = c.charFormat()
+            bg = fmt.background() if word == 'count' else c.blockFormat().background()
+            values = [_rel_luminance(*brush.color().getRgbF()[:3]) + .05 for brush in (bg, fmt.foreground())]
+            assert max(values) / min(values) >= 4.5
+
+
+def test_live_mixed_spacing_preserves_offsets(pane):
+    e = pane.editor
+    e.setPlainText('果园\n\nTree')
+    pane.live_btn.click()
+    e.document().find('Tree').insertText('梨Tree')
+    pane._refresh_live_preview()
+    doc = pane._md_browser.document()
+    assert doc.find('梨').charFormat().fontLetterSpacing() > 0
+    assert doc.toPlainText() == '果园\n梨Tree'

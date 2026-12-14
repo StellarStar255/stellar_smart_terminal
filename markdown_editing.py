@@ -268,6 +268,20 @@ def paste_link(editor, text):
     block = cursor.block()
     start = cursor.selectionStart() - block.position()
     end = cursor.selectionEnd() - block.position()
+    if '[' in block.text():
+        from markdown_source import links
+        for link in links(editor.toPlainText().split('\n')):
+            if link.line != block.blockNumber() or not link.reference:
+                continue
+            left = utf16_length(block.text()[:link.start])
+            right = utf16_length(block.text()[:link.end])
+            if left < end and right > start:
+                if link.image or start != left + 1 or not block.text()[link.start:].startswith('[' + label + ']'):
+                    return False
+                # Convert this use only. Other labels can share the definition.
+                cursor.setPosition(block.position() + left)
+                cursor.setPosition(block.position() + right, QTextCursor.MoveMode.KeepAnchor)
+                break
     for match in re.finditer(r'`+.+?`+|!?\[[^\]]*\]\([^)]+\)', block.text()):
         if utf16_length(block.text()[:match.start()]) < end and utf16_length(block.text()[:match.end()]) > start:
             return False
@@ -339,3 +353,118 @@ def renumber(editor):
             change.setPosition(pos + length, QTextCursor.MoveMode.KeepAnchor)
             change.insertText(value)
         change.endEditBlock()
+
+
+def task_lines(lines):
+    """Let the preview parser distinguish nested tasks from indented examples."""
+    from PyQt6.QtGui import QTextDocument
+    from markdown_source import TASK, prose
+
+    marked = list(lines)
+    prefix = 'mdTaskLine'
+    while any(prefix in line for line in lines):
+        prefix += 'X'
+    for n, line in prose(lines):
+        match = TASK.match(line)
+        if match:
+            marked[n] = line[:match.end()] + f' {prefix}{n}X ' + line[match.end():]
+    doc = QTextDocument()
+    doc.setLayoutEnabled(False)
+    doc.setMarkdown('\n'.join(marked), QTextDocument.MarkdownFeature.MarkdownDialectGitHub
+                    | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+    result = []
+    block = doc.begin()
+    while block.isValid():
+        if block.textList() and block.blockFormat().marker().value:
+            match = re.match(prefix + r'(\d+)X', block.text())
+            if match:
+                result.append(int(match[1]))
+        block = block.next()
+    return result
+
+
+def paste_table(editor, text):
+    import csv
+    import io
+    from markdown_source import format_table
+    cursor = editor.textCursor()
+    if ('\t' not in text or cursor.hasSelection() or cursor.block().text().strip()
+            or _inside_fence(cursor.block()) or len(text) > 1_000_000):
+        return False
+    try:
+        rows = list(csv.reader(io.StringIO(text, newline=''), dialect='excel-tab', strict=True))
+    except csv.Error:
+        return False
+    if (len(rows) < 2 or not 2 <= len(rows[0]) <= 128 or not rows[0][0].strip()
+            or any(len(row) != len(rows[0]) for row in rows)):
+        return False
+    rows = [[' '.join(cell.splitlines()).replace('\\', '\\\\').replace('|', '\\|')
+             for cell in row] for row in rows]
+    rows.insert(1, ['---'] * len(rows[0]))
+    # Cap the cost of padding sparse, very wide clipboard data.
+    if len(rows) * sum(max(map(len, column)) + 4 for column in zip(*rows)) > 2_000_000:
+        return False
+    cursor.select(QTextCursor.SelectionType.LineUnderCursor)
+    cursor.insertText('\n'.join(format_table(rows, 'format_table', 0, 0)) + '\n')
+    return True
+
+
+def list_changes(editor, cursor):
+    """Move adjacent list siblings as units, keeping nested items with them."""
+    from markdown_source import TASK
+    blocks = list(_blocks(cursor))
+    first, last = blocks[0].blockNumber(), blocks[-1].blockNumber()
+    match = _LIST.fullmatch(blocks[0].text())
+    if not match or any(_inside_fence(b) or b.userState() > 0 for b in blocks):
+        return {}
+    lines = editor.toPlainText().split('\n')
+    changes = {}
+    tasks = []
+    if any(TASK.match(b.text()) for b in blocks):
+        tasks = [n for n in task_lines(lines) if first <= n <= last]
+    for op, value in [('check_tasks', 'x'), ('uncheck_tasks', ' ')]:
+        updated = lines[first:last + 1]
+        for n in tasks:
+            offset = TASK.match(lines[n]).start(1)
+            updated[n - first] = lines[n][:offset] + value + lines[n][offset + 1:]
+        if updated != lines[first:last + 1]:
+            changes[op] = first, last + 1, updated, first, last + 1
+
+    indent = match['indent']
+    def depth(n):
+        if not 0 <= n < len(lines) or not lines[n].startswith(indent):
+            return -1
+        item = _LIST.fullmatch(lines[n])
+        if not item:
+            return -1
+        return len(item['indent']) - len(indent)
+
+    if any(depth(n) < 0 for n in range(first, last + 1)):
+        return changes
+    end = last + 1
+    while depth(end) > 0:
+        end += 1
+    previous = first - 1
+    while depth(previous) > 0:
+        previous -= 1
+    if depth(previous) == 0:
+        changes['up'] = (previous, end, lines[first:end] + lines[previous:first],
+                         previous, previous + end - first)
+    if depth(end) == 0:
+        after = end + 1
+        while depth(after) > 0:
+            after += 1
+        changes['down'] = first, after, lines[end:after] + lines[first:end], first + after - end, after
+    return changes
+
+
+def apply_list_change(editor, change, revision):
+    doc = editor.document()
+    if editor.isReadOnly() or revision != doc.revision():
+        return
+    first, end, replacement, start, stop = change
+    replace_lines(editor, first, end, replacement)
+    cursor = QTextCursor(doc.findBlockByNumber(start))
+    last = doc.findBlockByNumber(stop - 1)
+    cursor.setPosition(last.position() + last.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+    editor.setTextCursor(cursor)

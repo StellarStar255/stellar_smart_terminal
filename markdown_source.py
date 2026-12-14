@@ -5,7 +5,7 @@ import re
 TASK = re.compile(r'^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+\[([xX ])\](?=[ \t]|$)')
 _FENCE = re.compile(r'^(?:[ \t]*>[ \t]?)* {0,3}(`{3,}|~{3,})')
 _DEFINITION = re.compile(r'^ {0,3}\[([^\]]+)\]:[ \t]*')
-_IMAGE = re.compile(r'`+|(?<!\\)!\[((?:\\.|[^\]\\])*)\]|<img\b[^>]*?\bsrc\s*=\s*([\x22\x27])(.*?)\2', re.I)
+_LINK = re.compile(r'`+|(?<!\\)!?\[((?:\\.|[^\[\]\\])*)\]|<img\b[^>]*?\bsrc\s*=\s*([\x22\x27])(.*?)\2', re.I)
 
 
 def prose(lines):
@@ -64,8 +64,23 @@ def _label(text):
     return ' '.join(text.casefold().split())
 
 
+@dataclass(frozen=True)
+class Link:
+    line: int
+    start: int
+    end: int
+    image: bool
+    destination: Destination
+    reference: bool
+
+
 def images(lines):
-    """Resolve inline, HTML and reference images in display order, ignoring examples."""
+    for link in links(lines):
+        if link.image:
+            yield link.destination
+
+
+def links(lines):
     definitions = {}
     pending = []
     for number, text in prose(lines):
@@ -75,20 +90,24 @@ def images(lines):
             if dest:
                 definitions.setdefault(_label(definition[1]), dest)
                 continue
+        if text.startswith(('    ', '\t')):
+            continue
         pos = 0
-        while match := _IMAGE.search(text, pos):
+        while match := _LINK.search(text, pos):
             pos = match.end()
+            image = match[0].startswith(('!', '<'))
             if match[0].startswith('`'):
                 end = text.find(match[0], pos)
                 if end >= 0:
                     pos = end + len(match[0])
             elif match[3] is not None:
-                pending.append(Destination(number, match.start(3), match.end(3), match[3]))
+                dest = Destination(number, match.start(3), match.end(3), match[3])
+                pending.append((number, match.start(), pos, image, dest))
             elif text.startswith('(', pos):
                 dest = _destination(number, text, pos + 1)
                 if dest:
-                    pending.append(dest)
                     pos = dest.end
+                    pending.append((number, match.start(), pos, image, dest))
             else:
                 label = match[1]
                 if text.startswith('[', pos):
@@ -96,11 +115,12 @@ def images(lines):
                     if end != -1:
                         label = text[pos + 1:end] or label
                         pos = end + 1
-                pending.append(_label(label))
-    for item in pending:
-        dest = definitions.get(item) if isinstance(item, str) else item
+                pending.append((number, match.start(), pos, image, _label(label)))
+    for number, start, end, image, item in pending:
+        reference = isinstance(item, str)
+        dest = definitions.get(item) if reference else item
         if dest:
-            yield dest
+            yield Link(number, start, end, image, dest, reference)
 
 
 def swap_sections(lines, headings, line, direction):
@@ -176,7 +196,21 @@ def format_table(rows, operation, row, col):
         return sum(2 if east_asian_width(c) in 'WF' else 1 for c in text if not combining(c))
 
     rows = [r[:] for r in rows]
-    if operation == 'insert_row':
+    if operation == 'delete_row' and row >= 2:
+        rows.pop(row)
+    elif operation in ('row_up', 'row_down'):
+        target = row + (-1 if operation == 'row_up' else 1)
+        if row >= 2 and 2 <= target < len(rows):
+            rows.insert(target, rows.pop(row))
+    elif operation == 'delete_col' and len(rows[0]) > 1:
+        for values in rows:
+            values.pop(col)
+    elif operation in ('col_left', 'col_right'):
+        target = col + (-1 if operation == 'col_left' else 1)
+        if 0 <= target < len(rows[0]):
+            for values in rows:
+                values.insert(target, values.pop(col))
+    elif operation == 'insert_row':
         rows.insert(max(2, row + 1), [''] * len(rows[0]))
     elif operation == 'insert_col':
         for i, values in enumerate(rows):

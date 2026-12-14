@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (QDialog, QGraphicsView, QGraphicsScene, QPushButton
                              QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from i18n import t
+from utils import utf16_length
 
 PAD = QTextFormat.Property.UserProperty
 FENCE_LINE = PAD + 42
@@ -47,7 +48,20 @@ class MarkdownBrowser(QTextBrowser):
                 fmt = self.document().findBlockByNumber(number - 1).blockFormat()
                 if fmt.hasProperty(FENCE_LINE) and fmt.intProperty(FENCE_LINE) in self.folded_lines:
                     self.set_fold(number, True)
-        self.collapsed.intersection_update(self.headings)
+        folded = {self._section_keys[n] for n in self.collapsed if n in self._section_keys}
+        self._section_keys = {}
+        parents = []
+        counts = {}
+        for n in self.headings:
+            block = self.document().findBlockByNumber(n)
+            level = block.blockFormat().headingLevel()
+            while parents and parents[-1][0] >= level:
+                parents.pop()
+            key = (parents[-1][1] if parents else (), level, block.text())
+            counts[key] = counts.get(key, 0) + 1
+            self._section_keys[n] = (key, counts[key])
+            parents.append((level, self._section_keys[n]))
+        self.collapsed = {n for n, key in self._section_keys.items() if key in folded}
         if self.collapsed:
             self._apply_sections()
         self.update_progress()
@@ -229,6 +243,7 @@ class MarkdownBrowser(QTextBrowser):
         self._fold_buttons = []
         self.folded_lines = set()
         self.collapsed = set()
+        self._section_keys = {}
         self._section_buttons = []
         self.tables = []
         self.hidden_tables = {}
@@ -483,7 +498,21 @@ def fenced_sections(lines):
             yield start, end, lines[start + 1:end]
 
 
-def patch_line(doc, old, new, mapping):
+_MIXED_BOUNDARY = re.compile(r'[\u3400-\u9fff](?=[A-Za-z0-9])|[A-Za-z0-9](?=[\u3400-\u9fff])')
+
+
+def mixed_offsets(text, offset):
+    """Qt character positions before Han/Latin boundaries. Never insert spaces into the text."""
+    if text.isascii():
+        return
+    previous = 0
+    for match in _MIXED_BOUNDARY.finditer(text):
+        offset += utf16_length(text[previous:match.start()])
+        previous = match.start()
+        yield offset
+
+
+def patch_line(doc, old, new, mapping, spacing=None):
     """Patch unambiguous plain text or code edits. Reparse structural changes."""
     if len(old) != len(new):
         return False
@@ -501,7 +530,18 @@ def patch_line(doc, old, new, mapping):
         batch = QTextCursor(doc)
         batch.beginEditBlock()
         for cursor, text in reversed(edits):
-            cursor.insertText(text, cursor.charFormat())
+            fmt = cursor.charFormat()
+            block = cursor.blockFormat()
+            prose = not block.headingLevel() and not block.hasProperty(QTextFormat.Property.BlockCodeFence)
+            if prose:
+                fmt.clearProperty(QTextFormat.Property.FontLetterSpacing)
+                fmt.clearProperty(QTextFormat.Property.FontLetterSpacingType)
+            cursor.insertText(text, fmt)
+            if prose and spacing is not None:
+                for pos in mixed_offsets(text, cursor.block().position()):
+                    cursor.setPosition(pos)
+                    cursor.setPosition(pos + 1, QTextCursor.MoveMode.KeepAnchor)
+                    cursor.mergeCharFormat(spacing)
         batch.endEditBlock()
     return True
 

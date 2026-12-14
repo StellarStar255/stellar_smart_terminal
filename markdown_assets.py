@@ -1,6 +1,7 @@
 """Review local document images without following links out of the assets directory."""
 import os
 from pathlib import Path
+from unicodedata import normalize
 from urllib.parse import unquote
 
 from PyQt6.QtCore import QFile, Qt, QUrl
@@ -11,16 +12,27 @@ from i18n import t
 from markdown_source import images
 
 
+def local_paths(document, name):
+    if not document or not name or name.startswith(('//', '\\\\')):
+        return []
+    url = QUrl(name)
+    if url.authority() or (url.scheme() and not url.isLocalFile() and not os.path.isabs(name)):
+        return []
+    root = Path(document).absolute().parent
+    decoded = url.toLocalFile() if url.isLocalFile() else url.path()
+    return [root / part for part in dict.fromkeys((name, decoded))
+            if part and '\x00' not in part and not part.startswith(('//', '\\\\'))]
+
+
+def image_path(document, name):
+    return next((str(p) for p in local_paths(document, name) if p.is_file()), '')
+
+
 def review(path, text, buffers, extensions):
     root = Path(path).absolute().parent
     assets = root / 'assets'
-    missing = []
-    for image in images(text.splitlines()):
-        url = QUrl(image.name)
-        if url.scheme() or url.authority() or '\x00' in url.path():
-            continue
-        if not (root / image.name).is_file() and not (root / url.path()).is_file():
-            missing.append(image.name)
+    missing = [img.name for img in images(text.splitlines())
+               if local_paths(path, img.name) and not image_path(path, img.name)]
     if assets.is_symlink() or not assets.is_dir() or os.path.realpath(assets) != os.path.join(os.path.realpath(root), 'assets'):
         return missing, {}
     candidates = {}
@@ -32,10 +44,22 @@ def review(path, text, buffers, extensions):
     # Count both saved and unsaved references. Also protect names mentioned
     # in raw HTML, link definitions, escaped URLs or unsupported syntax.
     def protect(source):
-        source = unquote(source).casefold().replace('\\', '')
+        if not candidates:
+            return
+        raw = normalize('NFC', source + '\n' + unquote(source)).casefold().replace('\\', '')
         for candidate in list(candidates):
-            if candidate.name.casefold() in source:
+            if normalize('NFC', candidate.name).casefold() in raw:
                 del candidates[candidate]
+        if candidates:
+            identities = set()
+            for img in images(source.splitlines()):
+                resolved = image_path(path, img.name)
+                if resolved:
+                    stat = os.stat(resolved)
+                    identities.add((stat.st_dev, stat.st_ino))
+            for candidate, info in list(candidates.items()):
+                if info[:2] in identities:
+                    del candidates[candidate]
 
     protect(text)
     for filename, source in buffers:

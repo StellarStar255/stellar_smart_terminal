@@ -89,8 +89,26 @@ class TestMarkdownImagePaste(unittest.TestCase):
         self.editor.insertFromMimeData(self.mime())
         first = (self.path.parent / self.links()[0]).read_bytes()
         self.editor.insertFromMimeData(self.mime())
-        self.assertEqual(len(set(self.links())), 2)
+        self.assertEqual(len(self.links()), 2)
+        self.assertEqual(len(set(self.links())), 1)
         self.assertEqual((self.path.parent / self.links()[0]).read_bytes(), first)
+
+    def test_reuse_survives_batch_failure_and_modified_asset_is_preserved(self):
+        self.editor.insertFromMimeData(self.mime())
+        existing = self.path.parent / self.links()[0]
+        before = existing.read_bytes()
+        text = self.editor.toPlainText()
+        batch = QMimeData()
+        batch.setUrls([QUrl.fromLocalFile(str(existing)), QUrl.fromLocalFile(str(self.root / 'missing.png'))])
+        with mock.patch('file_editor.QMessageBox.warning') as warning:
+            self.editor.insertFromMimeData(batch)
+        warning.assert_called_once()
+        self.assertEqual(existing.read_bytes(), before)
+        self.assertEqual(self.editor.toPlainText(), text)
+        existing.write_bytes(b'edited')
+        self.editor.insertFromMimeData(self.mime())
+        self.assertEqual(existing.read_bytes(), b'edited')
+        self.assertEqual((self.path.parent / self.links()[-1]).read_bytes(), before)
 
     def test_file_urls_preserve_original_bytes_and_are_one_undo_step(self):
         first = self.root / 'a 中文 image.png'
