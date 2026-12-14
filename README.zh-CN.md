@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.189 更新说明](docs/releases/v1.35.189.md) — 在 Codex 对话中跨屏拖选时，置顶提问不再反复插入复制内容或覆盖正文。在 tmux 中同样生效。
+[v1.35.190 更新说明](docs/releases/v1.35.190.md) — 新增土耳其语界面，Git 也能用土耳其语生成提交信息。在任意终端右键即可为所有窗口开启或关闭弹簧模式。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

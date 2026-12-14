@@ -369,6 +369,88 @@ class DirectoryNewWindowTest(unittest.TestCase):
         finally:
             i18n.set_language(language)
 
+    def test_turkish_terminal_spring_click_and_restore(self):
+        from PyQt6.QtCore import QTimer
+        from PyQt6.QtGui import QContextMenuEvent
+        from PyQt6.QtWidgets import QMenu
+        import app_config
+        import i18n
+
+        self.addCleanup(i18n.set_language, i18n.get_language())
+        window = self.win
+        self.assertTrue(window._spring_mode_enabled)
+        picker = window.lang_combo
+        self.assertTrue(QTest.qWaitForWindowExposed(window))
+        picker.showPopup()
+        self.app.processEvents()
+        view = picker.view()
+        index = picker.model().index(picker.findData('tr'), 0)
+        view.scrollTo(index)
+        self.assertTrue(QTest.qWaitForWindowExposed(view.window()))
+        self.app.processEvents()
+        self.assertTrue(view.isVisible())
+        self.assertTrue(view.viewport().rect().contains(view.visualRect(index).center()))
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton,
+                         pos=view.visualRect(index).center())
+        self.assertEqual(window.start_btn.text(), 'Başlat')
+
+        def click_spring(target, expected):
+            terminal = target.terminal
+            observed = []
+
+            def click():
+                menu = self.app.activePopupWidget()
+                if isinstance(menu, QMenu):
+                    for action in menu.actions():
+                        if action.text() == 'Otomatik genişletme (tüm pencereler)':
+                            observed.append(action.isChecked())
+                            QTest.mouseClick(menu, Qt.MouseButton.LeftButton,
+                                             pos=menu.actionGeometry(action).center())
+                            break
+                    menu.close()
+
+            pos = terminal.rect().center()
+            timer = QTimer(terminal)
+            timer.setSingleShot(True)
+            timer.timeout.connect(click)
+            timer.start(100)
+            self.app.sendEvent(terminal, QContextMenuEvent(
+                QContextMenuEvent.Reason.Mouse, pos, terminal.mapToGlobal(pos)))
+            timer.stop()
+            self.assertEqual(observed, [expected])
+            self.assertEqual(app_config.read_config()['spring_mode_enabled'], not expected)
+
+        click_spring(window, True)
+        restored = self.MW()
+        window.detached_windows.append(restored)
+        restored.show()
+        self.app.processEvents()
+        self.assertEqual(restored.lang_combo.currentText(), 'Türkçe')
+        self.assertFalse(restored._remote_spring_checkbox.isChecked())
+        with patch.object(type(window.terminal), 'start_process'):
+            window._split_current_tab(whole_tab=True)
+        left, right = window.tab_terminals[0]
+        splitter = window._synced_tab_splitter(0)
+        QTest.qWait(300)
+        splitter.setSizes([300, 900])
+        self.app.processEvents()
+        before = left.width()
+        self.assertLess(before, right.width())
+        QTest.mouseClick(left, Qt.MouseButton.LeftButton)
+        QTest.qWait(300)
+        self.assertEqual(left.width(), before)
+
+        click_spring(restored, False)
+        self.assertTrue(window._remote_spring_checkbox.isChecked())
+        QTest.mouseClick(left, Qt.MouseButton.LeftButton)
+        # Mouse release starts a quiet period before the splitter animation.
+        for _ in range(150):
+            QTest.qWait(20)
+            if left.width() > right.width() and getattr(splitter, '_spring_anim', None) is None:
+                break
+        self.assertIsNone(getattr(splitter, '_spring_anim', None))
+        self.assertGreater(left.width(), right.width())
+
     def test_language_selection_persists_and_restores(self):
         import app_config
         import i18n
@@ -597,7 +679,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         w._on_scrollback_pressure(first)
         w._on_tab_session_ended(first)
         w._on_tab_session_ended(first)
-        for language in ("ja", "ar", "en", "zh"):
+        for language in ("ja", "ar", "tr", "en", "zh"):
             w.lang_combo.setCurrentIndex(w.lang_combo.findData(language))
             self.assertEqual(first._header_label.text(), t("split.pane_default"))
             self.assertEqual(second._header_label.text(), "Example pane")
