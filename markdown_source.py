@@ -22,6 +22,10 @@ def image_attributes(tag):
     return {m[1].lower(): m for m in _IMAGE_ATTRIBUTE.finditer(tag)}
 
 
+def is_fence(line):
+    return bool(_FENCE.match(line))
+
+
 def prose(lines):
     marker = ''
     for number, line in enumerate(lines):

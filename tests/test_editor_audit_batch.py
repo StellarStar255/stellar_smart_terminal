@@ -87,7 +87,11 @@ class TestCrlfPreserved(_Base):
         p = self._write("mixed.txt", b"a\r\nb\r\nc\n")
         area, pane = self._open(p)
         pane.editor.setPlainText("x\ny\nz\n")
-        self.assertTrue(pane.save_file())
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMessageBox
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as prompt:
+            self.assertTrue(pane.save_file())
+            prompt.assert_called_once()
         with open(p, 'rb') as f:
             self.assertEqual(f.read(), b"x\r\ny\r\nz\r\n")
 

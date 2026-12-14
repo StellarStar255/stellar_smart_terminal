@@ -8,11 +8,44 @@ from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QTextBlockFormat, QTextCha
 from content_fonts import default_editor_font
 from editor_highlighting import readable_color, code_background
 from markdown_browser import PAD, FENCE_LINE, mixed_offsets
+import markdown_source
 from markdown_source import IMAGE_TAG, fenced_sections, image_attributes
 from utils import utf16_length
 
 
 class MarkdownLayoutMixin:
+    def export_text(self):
+        return self.editor.toPlainText()
+
+    def code_font(self):
+        return self.editor.font()
+
+    @staticmethod
+    def _apply_image_widths(doc):
+        changes = []
+        block = doc.begin()
+        while block.isValid():
+            text = block.text()
+            if '\ufffc{width=' in text:
+                for match in markdown_source.IMAGE_WIDTH.finditer(text):
+                    if not match.start() or text[match.start() - 1] != '\ufffc':
+                        continue
+                    pos = block.position() + utf16_length(text[:match.start()])
+                    c = QTextCursor(block)
+                    c.setPosition(pos)
+                    if c.charFormat().isImageFormat():
+                        changes.append((pos, len(match[0]), min(16384, int(match[1]))))
+            block = block.next()
+        for pos, length, width in reversed(changes):
+            c = QTextCursor(doc)
+            c.setPosition(pos)
+            fmt = c.charFormat().toImageFormat()
+            c.setPosition(pos + length, QTextCursor.MoveMode.KeepAnchor)
+            c.removeSelectedText()
+            c.setPosition(pos - 1, QTextCursor.MoveMode.KeepAnchor)
+            fmt.setWidth(width)
+            c.setCharFormat(fmt)
+
     def _inline_md_html_images(self, doc):
         """把 NoHTML 模式下按字面显示的 <img> 标签替换成真正的内嵌图片。
 
@@ -446,7 +479,7 @@ class MarkdownLayoutMixin:
         改浅色窄缩进、表格加内边距。字号全部相对正文字号计算，缩放时
         set_editor_point_size 会重渲染，各级字号随之重算。
         """
-        theme = export_theme or self.theme
+        theme = export_theme or self._reader_theme()
         base = float(export_size or self._editor_point_size + 1)   # 与 QSS 里预览正文字号一致
         heading_fg = QColor(theme.get('text', '#eaeaea'))
         dim_fg = QColor(theme.get('text_dim', '#888888'))
@@ -460,7 +493,7 @@ class MarkdownLayoutMixin:
         quote_link = readable_color(accent, subtle_bg, 5.0)
         inline_fg = readable_color(heading_fg, code_bg, 6.0)
         spacing = self._mixed_spacing(doc)
-        mono_families = self.editor.font().families() or default_editor_font().families()
+        mono_families = self.code_font().families() or default_editor_font().families()
         prop_h = QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
 
         def _is_code_block(blk):
@@ -529,6 +562,8 @@ class MarkdownLayoutMixin:
                 # （它们同时充当面板的上下内边距），本体全部归零。
                 # 不能加比例行距——多出的行间空隙不带底色会切断底色片
                 nbf.setBackground(code_bg)
+                if export_theme is None and self._md_browser.code_numbers:
+                    nbf.setLeftMargin(base * 3.6)
                 # 不用 textIndent 做左内边距：含 CJK/破折号的行会把块背景
                 # 一并右移 textIndent 宽度（纯 ASCII 行不移），面板左缘出现
                 # 参差缺口。左内边距改由每行行首的真实空格观感承担（无）

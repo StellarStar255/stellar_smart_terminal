@@ -119,6 +119,7 @@ class PageOptions:
     size: int = 12
     margin: int = 15
     numbers: bool = True
+    preview: bool = False
 
 
 def _tables(frame):
@@ -148,7 +149,7 @@ def _layout(doc, options):
     return layout, page
 
 
-def _paginate_tables(doc, max_columns):
+def _paginate_tables(doc, max_columns, progress):
     """Split rendered cells so inline formatting survives. Repeat the key column."""
     for table in reversed(list(_tables(doc.rootFrame()))):
         fmt = table.format()
@@ -166,6 +167,8 @@ def _paginate_tables(doc, max_columns):
             cursor.setPosition(last.lastPosition() + 1)
             last = cursor.insertTable(table.rows(), len(columns), fmt)
             for row in range(table.rows()):
+                if row % 32 == 0:
+                    progress(15)
                 for col, original in enumerate(columns):
                     cell = table.cellAt(row, original)
                     selection = cell.firstCursorPosition()
@@ -176,7 +179,7 @@ def _paginate_tables(doc, max_columns):
         table.removeColumns(capacity, table.columns() - capacity)
 
 
-def _print(doc, layout, page, numbers):
+def _print(doc, layout, page, numbers, progress):
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     writer = QPdfWriter(buffer)
@@ -187,6 +190,7 @@ def _print(doc, layout, page, numbers):
     try:
         count = doc.pageCount()
         for n in range(count):
+            progress(65 + 34 * n // count)
             if n and not writer.newPage():
                 raise OSError(t('editor.export_failed'))
             top = n * page.height()
@@ -209,8 +213,9 @@ def _print(doc, layout, page, numbers):
     return data
 
 
-def render(pane, pdf, *, options=PageOptions(), target=None):
-    text = pane.editor.toPlainText()
+def render(pane, pdf, *, options=PageOptions(), target=None, progress=lambda value: None):
+    progress(2)
+    text = pane.export_text()
     theme = THEMES['浅色']
     doc = QTextDocument()
     doc.setUndoRedoEnabled(False)
@@ -220,16 +225,20 @@ def render(pane, pdf, *, options=PageOptions(), target=None):
     doc.setDefaultFont(font)
     doc.setMarkdown(text, QTextDocument.MarkdownFeature.MarkdownDialectGitHub
                     | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+    progress(10)
     pane._apply_image_widths(doc)
     pane._inline_md_html_images(doc)
     pane._apply_md_html_layout(doc)
     page = None
     if pdf:
         layout, page = _layout(doc, options)
-        _paginate_tables(doc, _columns(page.width(), options.size))
+        _paginate_tables(doc, _columns(page.width(), options.size), progress)
+    progress(25)
     _media(pane, doc, page, target)
+    progress(35)
     pane._prepare_md_blocks(doc, text)
     pane._polish_md_document(doc, export_theme=theme, export_size=font.pointSize())
+    progress(55)
     _highlight(doc, theme)
     doc.setLayoutEnabled(True)
     if not pdf:
@@ -244,7 +253,7 @@ def render(pane, pdf, *, options=PageOptions(), target=None):
             return match[0] + ' id="' + html.escape(slug, quote=True) + '"'
         page = re.sub(r'<h[1-6](?=[ >])', heading, doc.toHtml())
         return page.replace('<head>', '<head>' + css, 1).encode('utf-8')
-    return _print(doc, layout, page, options.numbers)
+    return _print(doc, layout, page, options.numbers, progress)
 
 
 def save(pane, target, pdf, *, options=PageOptions()):
@@ -280,6 +289,9 @@ def configure(parent, initial=PageOptions()):
     numbers = QCheckBox(t('editor.page_numbers'))
     numbers.setChecked(initial.numbers)
     form.addRow(numbers)
+    preview = QCheckBox(t('editor.print_preview'))
+    preview.setChecked(initial.preview)
+    form.addRow(preview)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
     buttons.accepted.connect(dialog.accept)
     buttons.rejected.connect(dialog.reject)
@@ -287,4 +299,4 @@ def configure(parent, initial=PageOptions()):
     accepted = dialog.exec()
     dialog.deleteLater()
     if accepted:
-        return PageOptions(direction.currentData(), size.value(), margin.value(), numbers.isChecked())
+        return PageOptions(direction.currentData(), size.value(), margin.value(), numbers.isChecked(), preview.isChecked())

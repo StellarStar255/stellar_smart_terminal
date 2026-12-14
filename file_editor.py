@@ -26,13 +26,15 @@ from markdown_source import source_headings, fenced_sections
 from markdown_browser import (MarkdownBrowser, MarkdownImageViewer, PAD, FENCE_LINE, preview_lines,
                               patch_line, HeadingPanel)
 import app_config
-from editor_status import EditorStatus, ReaderToolbar
+from editor_interaction import SourceOverlays
+from editor_status import EditorStatus
+from markdown_reader import MarkdownReaderMixin
 import markdown_assets
 import markdown_editing
 import markdown_source
 from utils import utf16_length
 from editor_highlighting import (
-    readable_color, code_background, MarkdownHighlighter, SourceHighlighter, _MdCodeHighlighter,
+    readable_color, MarkdownHighlighter, SourceHighlighter, _MdCodeHighlighter,
     _shell_rules, _json_rules, _yaml_rules, _js_ts_rules,
     _dockerfile_rules, _makefile_rules, _ini_rules, _python_rules,
 )
@@ -194,7 +196,7 @@ class _LineNumberArea(QWidget):
         self._editor.line_number_area_paint_event(event)
 
 
-class CodeEditor(QPlainTextEdit):
+class CodeEditor(SourceOverlays, QPlainTextEdit):
     """带左侧行号条的编辑器"""
 
     # 由右键菜单 / 快捷键触发，向上转发给 FileEditorWidget → EditorArea
@@ -223,6 +225,8 @@ class CodeEditor(QPlainTextEdit):
         self._current_line_color = QColor("#2c313a")
         # 由 _SearchBar 等外部组件注入的额外高亮；与当前行高亮一起合并显示
         self._search_selections: list = []
+        self.selectionChanged.connect(self.viewport().update)
+        self.cursorPositionChanged.connect(self._repaint_focus)
 
         self.blockCountChanged.connect(lambda _=0: self._update_viewport_margin())
         self.updateRequest.connect(self._on_update_request)
@@ -295,6 +299,7 @@ class CodeEditor(QPlainTextEdit):
     def paintEvent(self, event):
         """在正常文本之上叠加灰字建议。"""
         super().paintEvent(event)
+        self.paint_overlays()
         if self._ai is not None and self._ai.has_suggestion():
             painter = QPainter(self.viewport())
             try:
@@ -461,6 +466,10 @@ class CodeEditor(QPlainTextEdit):
         else:
             act_wrap.setEnabled(False)
 
+        focus = menu.addAction(t('editor.focus_paragraph'))
+        focus.setCheckable(True)
+        focus.setChecked(self.focus_paragraph)
+        focus.toggled.connect(self.set_paragraph_focus)
         markdown = self._markdown_pane()
         if markdown:
             wrap = menu.addMenu(t('editor.md_wrap'))
@@ -1794,7 +1803,7 @@ class _FileBuffer:
     backup_pending: bool = False
 
 
-class FileEditorWidget(MarkdownLayoutMixin, QWidget):
+class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
     """文件编辑器组件"""
 
     # 「Markdown 默认预览」进程级开关（主窗口按配置装上，菜单切换时改写）：
@@ -1837,6 +1846,7 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
         self._baseline_revision = -1
         self._mod_cache = (-1, False)
         # 文件原始行尾（"\n" / "\r\n"），保存时按此写回；新建文件 LF
+        self._mixed_hashes = set()
         self._file_eol = "\n"
         # 文件树里被删除（on_path_deleted 通知）：标题打标记，不弹模态；
         # 缓冲区保留，下次保存重建
@@ -2149,6 +2159,7 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
         self._md_browser.setOpenLinks(False)
         self._md_browser.setOpenExternalLinks(False)
         self._md_browser.imageRequested.connect(self._view_md_image)
+        self._md_browser.resizeRequested.connect(self._resize_dragged_image)
         self._image_timer = QTimer(self)
         self._image_timer.setSingleShot(True)
         self._image_timer.timeout.connect(self._load_visible_images)
@@ -2705,46 +2716,24 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
                 padding: 4px 12px 4px 8px;
                 font-size: {self._editor_point_size}pt;
                 selection-background-color: {accent};
-                selection-color: white;
+                selection-color: {readable_color('white', accent).name()};
             }}
         """)
 
         # Markdown 预览页：与编辑器同底色，用系统比例字体（阅读视图），
         # 字号跟随编辑器字号联动（标题等的相对缩放由 Qt 渲染时按默认字号换算）
-        button_fg = readable_color(text_dim, code_background(self.theme)).name()
         self._format_bar.setStyleSheet(f"""
             QFrame {{ background: {editor_bg}; border: 1px solid {border}; border-radius: 5px; }}
             QPushButton {{ background: transparent; border: none; color: {editor_fg}; padding: 0; }}
-            QPushButton:hover {{ background: {border}; }}
+            QPushButton:hover {{ background: {border}; color: {readable_color(editor_fg, border).name()}; }}
         """)
-        self._md_browser.setStyleSheet(f"""
-            QTextBrowser {{
-                background-color: {editor_bg};
-                color: {editor_fg};
-                border: none;
-                padding: 14px 22px;
-                font-size: {self._editor_point_size + 1}pt;
-                selection-background-color: {accent};
-                selection-color: white;
-            }}
-            QPushButton {{
-                color: {button_fg};
-                background: transparent; border: none; padding: 0 6px;
-                font-size: {min(12, max(9, self._editor_point_size - 1))}pt;
-            }}
-            QPushButton:hover {{ background: {border}; color: {text}; }}
-        """)
+        self._apply_reader_palette()
         self.status.setStyleSheet(f"""
             QFrame {{ background: {editor_bg}; border: none; }}
             QPushButton {{ font-size: 11pt; padding: 1px 6px; border: none;
                            color: {readable_color(text_dim, editor_bg).name()}; }}
-            QPushButton:hover {{ background: {border}; color: {text}; }}
+            QPushButton:hover {{ background: {border}; color: {readable_color(text, border).name()}; }}
         """)
-        self._md_browser.rule_color = QColor(border)
-        md_palette = self._md_browser.palette()
-        md_palette.setColor(QPalette.ColorRole.Link, QColor(accent))
-        self._md_browser.setPalette(md_palette)
-
         # AI 灰字建议用暗色文字 + 编辑器背景作底色（盖住下方真实文字），跟随主题
         self.editor.set_ai_ghost_color(QColor(self.theme.get('text_dim', '#6a737d')))
         self.editor.set_ai_ghost_bg(QColor(editor_bg))
@@ -2768,7 +2757,6 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
         """应用新主题"""
         self.theme = theme
         self._apply_theme()
-        self._md_code_highlighter.apply_theme(theme)
         if self._in_md_preview:
             self._render_md_preview()
         if isinstance(self._highlighter, SourceHighlighter):
@@ -3113,7 +3101,7 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
                 self._file_eol = _detect_eol(raw)
                 self._file_missing = False
                 self._original_content = content  # 保存原始内容用于比较
-                self._disk_content_hash = hashlib.sha256(raw).hexdigest()
+                self._record_disk_content(raw)
                 self._disk_content_path = file_path
                 self._last_saved_hash = None
                 # 先挂高亮器再填内容：否则旧高亮器先扫一遍、新高亮器再全量重扫
@@ -3373,6 +3361,9 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
                     and all(type(n) is int and abs(n) < 2**30 for n in saved[:6])
                     and all(isinstance(h, str) for h in saved[6:])):
                 self._reading_resume = (self._current_file, *saved)
+            palette = cfg.get('markdown_reader_palette')
+            self._reader_palette = palette if palette in ('paper', 'soft_dark') else 'inherit_wrap'
+            self._md_browser.code_numbers = cfg.get('markdown_code_numbers') is True
             self._auto_hide_reader = cfg.get('markdown_reader_auto_hide') is True
             style = cfg.get('markdown_reading_style', {})
             for key, values in self._style_choices.items():
@@ -3787,7 +3778,9 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
                     entries.append((block.blockNumber(), level, block.text()))
                 block = block.next()
         else:
-            entries = list(source_headings(self.editor.toPlainText().split('\n')))
+            if self.status.indexed is not self.editor.document():
+                self.status.index()
+            entries = self.status.headings
         self.outline.populate(entries)
         self._mark_heading()
 
@@ -3827,125 +3820,6 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
 
     _style_choices = {'width': (680, 820, 940, 1120), 'lines': (130, 145, 158, 180, 200),
                       'spacing': (0, 30, 60, 90, 120)}
-
-    def _style_menu(self, parent):
-        menu = QMenu(parent)
-        hide = menu.addAction(t('editor.auto_toolbar'))
-        hide.setCheckable(True)
-        hide.setChecked(getattr(self, '_auto_hide_reader', False))
-        hide.toggled.connect(self._set_reader_auto)
-        menu.addSeparator()
-        for key, options in self._style_choices.items():
-            submenu = menu.addMenu(t('editor.read_' + key))
-            group = QActionGroup(submenu)
-            for value in options:
-                action = submenu.addAction(str(value) + (' px' if key == 'width' else '%'))
-                group.addAction(action)
-                action.setCheckable(True)
-                action.setChecked(self._reading_style[key] == value)
-                action.triggered.connect(lambda checked, k=key, v=value: self._set_reading_style(k, v))
-        return menu
-
-    def _set_reader_auto(self, enabled):
-        self._auto_hide_reader = enabled
-        self._reader_toolbar.set_auto(enabled)
-        app_config.update_config({'markdown_reader_auto_hide': enabled})
-
-    def _set_reading_style(self, key, value):
-        self._reading_style[key] = value
-        app_config.update_config({'markdown_reading_style': dict(self._reading_style)})
-        location = self._md_location()
-        self._md_browser.setMaximumWidth(self._reading_style['width'])
-        self._render_md_preview()
-        self._restore_md_location(location)
-
-    def _focus_reading(self):
-        """Temporarily host the same preview and search in a centred reader."""
-        if self._focus_dialog or not self._md_preview_supported:
-            return
-        self._previous_mode = 'preview' if self._in_md_preview else 'source'
-        if self._md_split:
-            self._previous_mode = 'split'
-        self._previous_scroll = self.editor.verticalScrollBar().value()
-        if not self._in_md_preview or self._md_split:
-            self._set_md_preview(True)
-        dialog = self._focus_dialog = QDialog(self)
-        dialog.setWindowTitle(os.path.basename(self._current_file) + ' · ' + t('editor.focus'))
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        bg = self.theme.get('terminal_bg', '#282c34')
-        fg = self.theme.get('terminal_fg', '#abb2bf')
-        dialog.setStyleSheet(f'QDialog {{ background: {bg}; }} QPushButton {{ color: {fg}; background: {bg}; padding: 6px; }}')
-        layout = QVBoxLayout(dialog)
-        toolbar = QHBoxLayout()
-        self._reader_toolbar = ReaderToolbar(dialog, self._md_browser.viewport())
-        toolbar.setContentsMargins(0, 0, 0, 0)
-        self._focus_nav = self._make_nav_buttons(toolbar)
-        self._sync_nav_buttons()
-        for label, action in ((t('editor.outline'), self._show_outline),
-                              (t('editor.search_placeholder'), self._open_search),
-                              (t('common.close') + '  Esc', dialog.reject)):
-            button = QPushButton(label)
-            button.setAutoDefault(False)
-            button.clicked.connect(action)
-            toolbar.addWidget(button)
-        style_button = QPushButton('Aa')
-        style_button.setToolTip(t('editor.typography'))
-        style_button.setMenu(self._style_menu(style_button))
-        toolbar.insertWidget(4, style_button)
-        toolbar.insertStretch(5)
-        self._reader_toolbar.setLayout(toolbar)
-        layout.addWidget(self._reader_toolbar)
-        self._reader_toolbar.set_auto(getattr(self, '_auto_hide_reader', False))
-        searching = not self.search_bar.isHidden()
-        layout.addWidget(self.search_bar)
-        self.search_bar.setVisible(searching)
-        row = QHBoxLayout()
-        show_tree = not self.outline.isHidden()
-        row.addWidget(self.outline)
-        self.outline.setVisible(show_tree)
-        row.addStretch(1)
-        self._md_browser.setMaximumWidth(self._reading_style['width'])
-        row.addWidget(self._md_browser, 100)
-        row.addStretch(1)
-        layout.addLayout(row, 1)
-        self._md_browser.show()
-        for key, slot in ((QKeySequence.StandardKey.Find, self._open_search),
-                          (QKeySequence.StandardKey.FindNext, self._find_next_or_open),
-                          (QKeySequence.StandardKey.FindPrevious, self._find_prev_or_open)):
-            sc = QShortcut(QKeySequence(key), dialog)
-            sc.activated.connect(slot)
-        dialog.finished.connect(self._restore_reading)
-        dialog.showMaximized()
-        if self._reading_style['lines'] != 158 or self._reading_style['spacing'] != 60:
-            self._render_md_preview()
-        self._md_browser.setFocus()
-
-    def _restore_reading(self):
-        dialog = self._focus_dialog
-        self._reader_toolbar.set_auto(False)
-        self._focus_dialog = None
-        if not self.search_bar.isHidden():
-            self.search_bar.close_search()
-        self.layout().insertWidget(self.layout().count() - 1, self.search_bar)
-        self.search_bar.hide()
-        shown = not self.outline.isHidden()
-        self._reading_row.insertWidget(0, self.outline)
-        self.outline.setVisible(shown)
-        self._md_browser.setMaximumWidth(16777215)
-        self._preview_layout.addWidget(self._md_browser)
-        self._md_browser.show()
-        dialog.deleteLater()
-        if self._previous_mode != 'source' and (self._reading_style['lines'] != 158 or self._reading_style['spacing'] != 60):
-            self._render_md_preview()
-        if self._previous_mode == 'split':
-            self._set_live_preview(True)
-            self._md_adjust.stop()
-        elif self._previous_mode == 'source':
-            self._set_md_preview(False, sync_scroll=False)
-        if self._previous_mode != 'preview':
-            self.editor.verticalScrollBar().setValue(self._previous_scroll)
-        else:
-            self._md_browser.setFocus()
 
     def _set_md_preview(self, on: bool, sync_scroll: bool = True):
         """切换 源码编辑 / 渲染预览。预览为只读，不触碰编辑器缓冲区。
@@ -4159,10 +4033,15 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
         key = {'darwin': 'finder', 'win32': 'explorer'}.get(sys.platform, 'file_manager')
         menu.addAction(t('explorer.reveal_in_' + key), lambda: pasted_images_dialog._reveal_in_file_manager(path))
 
-    def _image_width_actions(self, menu, pos, name):
+    def _resize_dragged_image(self, offset, name, width):
+        if self._md_image_path(name):
+            self._image_width_actions(None, None, name, offset=offset, width=width)
+
+    def _image_width_actions(self, menu, pos, name, *, offset=None, width=None):
         if self.editor.isReadOnly() or self._md_live.isActive():
             return
-        offset = self._md_browser.image_offset(pos)
+        if offset is None:
+            offset = self._md_browser.image_offset(pos)
         if offset < 0:
             return
         doc = self._md_browser.document()
@@ -4187,10 +4066,11 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
         revision = source.revision()
         line = self._md_snapshot[link.line]
 
-        def set_width(reset=False):
+        def set_width(reset=False, width=None):
             from PyQt6.QtWidgets import QInputDialog
-            width = 0
-            if not reset:
+            if reset:
+                width = 0
+            elif width is None:
                 size = QImageReader(self._md_image_path(name)).size()
                 width, ok = QInputDialog.getInt(self._focus_dialog or self, t('editor.image_width'),
                                                 t('editor.image_width'), max(1, size.width()), 1, 16384)
@@ -4205,34 +4085,11 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
                 if self._md_live.isActive():
                     self._md_live.stop()
                     self._refresh_live_preview()
+        if width is not None:
+            set_width(width=width)
+            return
         menu.addAction(t('editor.image_width'), lambda: set_width())
         menu.addAction(t('editor.image_reset'), lambda: set_width(True))
-
-    @staticmethod
-    def _apply_image_widths(doc):
-        changes = []
-        block = doc.begin()
-        while block.isValid():
-            text = block.text()
-            if '\ufffc{width=' in text:
-                for match in markdown_source.IMAGE_WIDTH.finditer(text):
-                    if not match.start() or text[match.start() - 1] != '\ufffc':
-                        continue
-                    pos = block.position() + utf16_length(text[:match.start()])
-                    c = QTextCursor(block)
-                    c.setPosition(pos)
-                    if c.charFormat().isImageFormat():
-                        changes.append((pos, len(match[0]), min(16384, int(match[1]))))
-            block = block.next()
-        for pos, length, width in reversed(changes):
-            c = QTextCursor(doc)
-            c.setPosition(pos)
-            fmt = c.charFormat().toImageFormat()
-            c.setPosition(pos + length, QTextCursor.MoveMode.KeepAnchor)
-            c.removeSelectedText()
-            c.setPosition(pos - 1, QTextCursor.MoveMode.KeepAnchor)
-            fmt.setWidth(width)
-            c.setCharFormat(fmt)
 
     def _fit_md_images(self, doc):
         """把宽于视口的内嵌图片等比缩到视口宽（GitHub 风格），消除横向滚动。
@@ -4813,16 +4670,8 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
                                               str(filename), f'{suffix.upper()} (*.{suffix})')
         if not path:
             return
-        error = None
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            markdown_export.save(self, path, suffix == 'pdf', options=options)
-        except (OSError, ValueError) as exc:
-            error = str(exc)
-        finally:
-            QApplication.restoreOverrideCursor()
-        if error:
-            QMessageBox.warning(parent, t('editor.export_failed'), error)
+        from markdown_export_ui import start_export
+        start_export(self, parent, path, suffix == 'pdf', options)
 
     def _source_fold_actions(self, menu, line):
         if line is not None:
@@ -4946,6 +4795,7 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
         if self._reading_key():
             menu.addAction(t('editor.check_links'), self._check_links)
             menu.addAction(t('editor.assets'), self._asset_review)
+        self._numbers_action(menu)
         self._table_actions(menu, self._md_browser.cursorForPosition(pos))
         name = self._md_browser.image_at(pos)
         path = self._md_image_path(name)
@@ -5218,6 +5068,13 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
             QMessageBox.warning(self, t('editor.paste_image'),
                                 t('editor.paste_image_failed', error=str(exc)))
 
+    def _record_disk_content(self, raw):
+        self._disk_content_hash = hashlib.sha256(raw).hexdigest()
+        crlf = raw.count(b'\r\n')
+        self._mixed_hashes.intersection_update(b.disk_hash for b in self._buffers.values())
+        if crlf and raw.count(b'\n') > crlf:
+            self._mixed_hashes.add(self._disk_content_hash)
+
     def _write_document(self, path, content, encoding, eol, baseline, silent):
         # 兜底红线：自动保存绝不把非空文件清空。
         # 「缓冲区空、磁盘非空」几乎总是程序状态错乱（装载中途、窗格复用、
@@ -5252,6 +5109,17 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
                 )
                 if reply != QMessageBox.StandardButton.Yes:
                     return None
+
+        if baseline in self._mixed_hashes:
+            if silent:
+                return None
+            ending = 'CRLF' if eol == '\r\n' else 'LF'
+            answer = QMessageBox.question(
+                self, t('editor.save_changes_title'),
+                t('editor.mixed_endings', name=os.path.basename(path), ending=ending),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return None
 
         # 用打开时检测到的编码写回（utf-8-sig 自动带 BOM）；新建文件默认 utf-8
         # 缓冲区恒为 LF；按打开时记下的行尾写回（CRLF 文件保持 CRLF）
@@ -5455,7 +5323,8 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
             self._refresh_file_tab(index)
         self._update_remote_sync_ui()
         if not self._loading and hasattr(self, 'status'):
-            key = (self._current_file, self._file_encoding, self._file_eol, self._in_image_mode)
+            key = (self._current_file, self._file_encoding, self._file_eol, self._in_image_mode,
+                   self.editor.document(), self._disk_content_hash in self._mixed_hashes)
             if getattr(self, '_status_key', None) != key:
                 self._status_key = key
                 self.status.refresh()
@@ -5919,7 +5788,7 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
             self._file_eol = _detect_eol(raw)
             self._file_missing = False
             self._mark_baseline()
-            self._disk_content_hash = hashlib.sha256(raw).hexdigest()
+            self._record_disk_content(raw)
             self._disk_content_path = path
             self._known_mtime = new_mtime
             self._remove_autosave_backup()
@@ -5951,7 +5820,7 @@ class FileEditorWidget(MarkdownLayoutMixin, QWidget):
             self._loading = False
         self._file_missing = False
         self._original_content = new_content
-        self._disk_content_hash = hashlib.sha256(raw).hexdigest()
+        self._record_disk_content(raw)
         self._disk_content_path = path
         self._file_encoding = new_encoding
         self._file_eol = _detect_eol(raw)

@@ -22,7 +22,14 @@ def statistics(text, markdown):
             if task:
                 total += 1
                 done += task[1] != ' '
-    return han, words, chars, ceil(han / 400 + words / 200), done, total
+    minutes = han / 400 + words / 200
+    if markdown:
+        prose = '\n'.join(line for _, line in markdown_source.content_lines(text.split('\n')))
+        prose = re.sub(r'(?m)^ {0,3}\[[^\]]+\]:.*$|(\x60+).*?\1', '', prose)
+        prose = re.sub(r'\]\((?:[^()\n]|\([^()\n]*\))*\)|https?://\S+|\[[xX ]\](?=\s)', '', prose)
+        minutes = len(re.findall(r'[\u3400-\u9fff\U00020000-\U000323af]', prose)) / 400
+        minutes += len(re.findall(r"[a-zA-Z]+(?:['’-][a-zA-Z]+)*", prose)) / 200
+    return han, words, chars, ceil(minutes), done, total
 
 
 class EditorStatus(QFrame):
@@ -30,6 +37,7 @@ class EditorStatus(QFrame):
         super().__init__(pane)
         self.pane = pane
         self.editor = pane.editor
+        self.indexed = None
         self.headings = []
         self.lines = []
         row = QHBoxLayout(self)
@@ -59,6 +67,7 @@ class EditorStatus(QFrame):
         self.timer.timeout.connect(self.index)
         self.editor.cursorPositionChanged.connect(self.update_cursor)
         self.editor.textChanged.connect(self.schedule)
+        self.editor.selectionChanged.connect(self.update_cursor)
         pane._stack.currentChanged.connect(self.refresh)
         self.hide()
 
@@ -66,24 +75,71 @@ class EditorStatus(QFrame):
         p = self.pane
         self.setVisible(bool(p._current_file and not p._in_image_mode and p._stack.currentIndex() == 0))
         self.encoding.setText(p._file_encoding.upper())
-        self.eol.setText('CRLF' if p._file_eol == '\r\n' else 'LF')
+        mixed = p._disk_content_hash in p._mixed_hashes
+        self.eol.setText('LF/CRLF' if mixed else ('CRLF' if p._file_eol == '\r\n' else 'LF'))
         for btn, key in [(self.position, 'jump_line'), (self.stats, 'stats'),
                          (self.chapter, 'outline'), (self.encoding, 'copy_info'), (self.eol, 'copy_info')]:
             btn.setToolTip(t('editor.' + key))
             btn.setAccessibleName(btn.toolTip())
+        doc = self.editor.document()
+        if getattr(self, 'watched', None) is not doc:
+            self.watched = doc
+            try:
+                doc.contentsChange.connect(self.changed, Qt.ConnectionType.UniqueConnection)
+            except TypeError:  # Returning to a document kept by another tab.
+                pass
+        self.indexed = None
         self.schedule()
         self.update_cursor()
 
+    def changed(self, pos, removed, added):
+        doc = self.editor.document()
+        if self.sender() is not doc or self.indexed is not doc:
+            return
+        block = doc.findBlock(pos)
+        n = block.blockNumber()
+        if (doc.blockCount() != len(self.snapshot) or not block.isValid()
+                or pos + added > block.position() + block.length()):
+            self.indexed = None
+            return
+        before, after = self.snapshot[n], block.text()
+        # Rebuild when fence state or Setext interpretation can propagate.
+        if (markdown_source.is_fence(before) or markdown_source.is_fence(after)
+                or any(re.fullmatch(r' {0,3}(=+|-+)\s*', line)
+                       for line in (before, after, *self.snapshot[n+1:n+2]))):
+            self.indexed = None
+            return
+        self.snapshot[n] = after
+        if not self.prose[n]:
+            return
+        i = bisect_right(self.lines, n)
+        start = i - 1 if i and self.lines[i-1] == n else i
+        item = next(markdown_source.source_headings([after]), None)
+        self.headings[start:i] = [(n, *item[1:])] if item else []
+        self.lines[start:i] = [n] if item else []
+
     def schedule(self):
         if not self.isHidden() and self.pane._md_preview_supported:
-            self.timer.start(350)
+            if self.indexed is self.editor.document():
+                self.update_cursor()
+            else:
+                self.timer.start(350)
         else:
             self.timer.stop()
+            self.indexed = None
+            self.snapshot = []
+            self.prose = bytearray()
             self.headings = []
             self.lines = []
 
     def index(self):
-        self.headings = list(markdown_source.source_headings(self.editor.toPlainText().split('\n')))
+        self.timer.stop()
+        self.snapshot = self.editor.toPlainText().split('\n')
+        self.prose = bytearray(len(self.snapshot))
+        for n, _ in markdown_source.prose(self.snapshot):
+            self.prose[n] = 1
+        self.headings = list(markdown_source.source_headings(self.snapshot))
+        self.indexed = self.editor.document()
         self.lines = [h[0] for h in self.headings]
         self.update_cursor()
 
@@ -99,7 +155,19 @@ class EditorStatus(QFrame):
         cur = self.editor.textCursor()
         row = cur.blockNumber()
         cur.movePosition(QTextCursor.MoveOperation.StartOfBlock, QTextCursor.MoveMode.KeepAnchor)
-        self.position.setText(f'{row + 1} : {len(cur.selectedText()) + 1}')
+        position = f'{row + 1} : {len(cur.selectedText()) + 1}'
+        selection = self.editor.textCursor()
+        if selection.hasSelection():
+            text = selection.selectedText()
+            lines = text.count('\u2029') + 1
+            words = len(re.findall(r'[a-zA-Z]+|[\u3400-\u9fff]', text))
+            summary = f'↕ {lines}  ·  # {len(text)}  ·  W {words}'
+            self.position.setToolTip(t('editor.selected_counts', lines=lines, chars=len(text), words=words)
+                                     + '  ' + t('editor.jump_line'))
+            position = summary if self.width() < 580 else summary + '   ' + position
+        else:
+            self.position.setToolTip(t('editor.jump_line'))
+        self.position.setText(position)
         i = bisect_right(self.lines, row) - 1
         title = self.headings[i][2] if i >= 0 else ''
         self.chapter.setEnabled(self.pane._md_preview_supported)

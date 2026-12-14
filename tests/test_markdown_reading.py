@@ -35,12 +35,22 @@ def pane(tmp_path, app, monkeypatch):
 
 
 def test_contrast_and_live_theme(pane):
+    import re
+
     def light(c):
         return _rel_luminance(*c.getRgbF()[:3]) + .05
 
     pane._set_md_preview(True)
     for theme in THEMES.values():
         pane.apply_theme(theme)
+        for widget in (pane.editor, pane._md_browser, pane.status, pane._format_bar):
+            css = widget.styleSheet()
+            pairs = re.findall(r'selection-background-color:\s*(#[0-9a-fA-F]{6});\s*selection-color:\s*(#\w+)', css)
+            pairs += re.findall(r'QPushButton:hover\s*\{\s*background:\s*(#[0-9a-fA-F]{6});\s*color:\s*(#\w+)', css)
+            assert pairs
+            for bg_color, fg_color in pairs:
+                fg, bg = light(QColor(fg_color)), light(QColor(bg_color))
+                assert max(fg, bg) / min(fg, bg) >= 4.5
         for preview in (True, False):
             bg = light(code_background(theme) if preview else QColor(theme['terminal_bg']))
             for fmt in vars(syntax_formats(theme, preview)).values():
@@ -1782,3 +1792,185 @@ def test_reopen_and_live_edits(pane, tmp_path, app):
         pane.live_btn.click()
         counts.append(len(pane.findChildren(QTextDocument)))
     assert len(set(counts[1:])) == 1
+
+
+@pytest.mark.parametrize('pdf', [True, False])
+def test_round27_export_job(pane, tmp_path, pdf):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QMessageBox
+    from markdown_export_ui import start_export, preview_pdf
+    from markdown_export import PageOptions
+
+    target = tmp_path / ('tree.pdf' if pdf else 'tree.html')
+    target.write_bytes(b'unchanged')
+    with patch.object(QMessageBox, 'warning') as warning:
+        progress = start_export(pane, pane, target, pdf, PageOptions())
+        progress.close()
+        QTest.qWait(120)
+        assert target.read_bytes() == b'unchanged'
+        start_export(pane, pane, target, pdf, PageOptions())
+        pane.editor.setPlainText('Newer')
+        for _ in range(200):
+            QTest.qWait(15)
+            if target.read_bytes() != b'unchanged' or warning.called:
+                break
+        warning.assert_not_called()
+    data = target.read_bytes()
+    if pdf:
+        assert data.startswith(b'%PDF')
+        QTimer.singleShot(80, lambda: QApplication.activeModalWidget().accept())
+        assert preview_pdf(pane, data)
+    else:
+        assert b'Orchard' in data and b'Newer' not in data
+
+
+def test_round27_mixed_and_index(pane, tmp_path):
+    from PyQt6.QtWidgets import QMessageBox
+    from editor_status import statistics
+    assert statistics('读完了。\n~~~\n' + 'print("pear")\n'*500 + '~~~', True)[3] == 1
+    path = tmp_path / 'mixed.md'
+    path.write_bytes(b'# Orchard\r\n\nPear\r\n')
+    pane.open_file(str(path))
+    pane.status.index()
+    with patch.object(pane.status, 'index', side_effect=AssertionError):
+        pane.editor.insertPlainText('# New ')
+        assert pane.status.headings[0][2].startswith('New')
+    with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as confirm:
+        assert not pane.save_file(silent=True)
+        confirm.assert_not_called()
+        assert not pane.save_file()
+        assert path.read_bytes() == b'# Orchard\r\n\nPear\r\n'
+        confirm.return_value = QMessageBox.StandardButton.Yes
+        assert pane.save_file()
+        assert path.read_bytes().count(b'\r\n') == 3
+
+
+
+def test_round28_drag_and_select(pane, tmp_path):
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QImage
+    image = QImage(240, 100, QImage.Format.Format_RGB32)
+    image.fill(QColor('green'))
+    path = tmp_path / 'orchard.png'
+    assert image.save(str(path))
+    e = pane.editor
+    source = 'Pear 梨🍐\n\nPear\n\n![Tree](orchard.png)'
+    e.setPlainText(source)
+    e.set_paragraph_focus(True)
+    e.setTextCursor(e.document().find('Pear'))
+    assert 'W 1' in pane.status.position.text()
+    with patch.object(e, '_paint_occurrences', wraps=e._paint_occurrences) as paint:
+        e.grab()
+        assert paint.called
+    e.set_paragraph_focus(False)
+    pane.md_btn.click()
+    v = pane._md_browser
+    QTest.qWait(70)
+    c = v.document().find('\ufffc')
+    c.setPosition(c.selectionStart())
+    pos = v.cursorRect(c).center() + QPoint(235, 0)
+    assert v._image_edge(pos)
+    QTest.mousePress(v.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+    QTest.mouseMove(v.viewport(), pos - QPoint(80, 0))
+    QTest.mouseRelease(v.viewport(), Qt.MouseButton.LeftButton, pos=pos - QPoint(80, 0))
+    assert '{width=160px}' in e.toPlainText()
+    e.undo()
+    assert e.toPlainText() == source
+
+
+def test_round29_palette_progress_and_numbers(pane):
+    from PyQt6.QtWidgets import QMenu
+    v = pane._md_browser
+    source = '# Orchard\n\n## Pear\n\n~~~python\n' + 'pear = 3\n'*80 + '~~~'
+    pane.editor.setPlainText(source)
+    original = pane.editor.styleSheet()
+    with patch('app_config.update_config'):
+        pane.read_btn.click()
+        menu = QMenu(v)
+        pane._numbers_action(menu)
+        menu.actions()[0].trigger()
+        assert v.code_numbers
+        for name in ('paper', 'soft_dark'):
+            pane._set_reader_palette(name)
+            QTest.qWait(60)
+            assert v.palette().base().color() == QColor(pane._reader_theme()['terminal_bg'])
+            v.verticalScrollBar().setValue(v.verticalScrollBar().maximum() // 2)
+            v.grab()
+            assert 'Orchard › Pear' in v.progress.toolTip()
+            assert abs(v.track.width() - v.width()/2) < 2
+            assert v.code_counts[v.code_starts[0]] == 80
+        pane._focus_dialog.reject()
+        assert pane.editor.styleSheet() == original
+        assert pane.editor.toPlainText() == source
+        assert pane._reader_theme() is pane.theme
+
+
+def test_round30_heading_cache_and_unicode(pane, tmp_path):
+    from markdown_source import source_headings
+    from PyQt6.QtGui import QInputMethodEvent
+    e = pane.editor
+    pane.resize(355, 380)
+    pane.set_editor_point_size(21)
+    e.setPlainText('# Pear\n\n## Garden\n\nFruit')
+    pane.status.index()
+    e.moveCursor(QTextCursor.MoveOperation.End)
+    event = QInputMethodEvent()
+    event.setCommitString('梨🍐')
+    QApplication.sendEvent(e, event)
+    assert e.toPlainText().endswith('梨🍐')
+    assert not pane.status.timer.isActive()
+    assert pane.status.position.text() == '5 : 8'
+    e.undo()
+    e.redo()
+    assert e.toPlainText().endswith('梨🍐')
+    pane.goto_line(3)
+    e.insertPlainText('~~~')
+    assert pane.status.timer.isActive()
+    QTest.qWait(450)
+    assert pane.status.headings == list(source_headings(e.toPlainText().split('\n')))
+    path = tmp_path / 'rain.md'
+    path.write_text('# Rain', encoding='utf8')
+    assert pane.open_file(str(path))
+    assert pane.open_file(str(tmp_path / 'orchard.md'))
+    e.undo()
+    assert '## Garden' in e.toPlainText()
+    assert pane._autosave_tick()
+    assert pane.status.stats.geometry().right() <= pane.status.width()
+
+
+def test_round30_incremental_budget(pane):
+    """Benchmark ordinary edits separately from the initial heading scan."""
+    from time import perf_counter
+    e = pane.editor
+    e.setPlainText('## Orchard\n\nPear tree grows.\n\n' * 1800)
+    start = perf_counter()
+    pane.status.index()
+    scan = perf_counter() - start
+    e.moveCursor(QTextCursor.MoveOperation.End)
+    start = perf_counter()
+    import markdown_source
+    with patch('markdown_source.prose', wraps=markdown_source.prose) as parse:
+        for _ in range(32):
+            e.insertPlainText('果')
+        assert parse.called and all(len(call.args[0]) == 1 for call in parse.call_args_list)
+    elapsed = perf_counter() - start
+    assert not pane.status.timer.isActive()
+    assert len(pane.status.headings) == 1800
+    print(f'Heading scan {scan*1000:.1f} ms, 32 edits {elapsed*1000:.1f} ms')
+
+
+def test_export_target_changed_while_rendering(pane, tmp_path):
+    from PyQt6.QtWidgets import QMessageBox
+    from markdown_export_ui import start_export
+    from markdown_export import PageOptions
+
+    path = tmp_path / 'notes.html'
+    with patch.object(QMessageBox, 'warning') as warning:
+        start_export(pane, pane, path, False, PageOptions())
+        path.write_bytes(b'new file')
+        for _ in range(200):
+            QTest.qWait(15)
+            if warning.called:
+                break
+        warning.assert_called_once()
+        assert path.read_bytes() == b'new file'

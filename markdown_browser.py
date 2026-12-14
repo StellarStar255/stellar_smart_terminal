@@ -19,6 +19,9 @@ class MarkdownBrowser(QTextBrowser):
     copyRequested = pyqtSignal(int)
     navigate = pyqtSignal(bool)
     imageRequested = pyqtSignal(str)
+    resizeRequested = pyqtSignal(int, str, int)
+    _drag_image = None
+    code_numbers = False
     taskRequested = pyqtSignal(int)
     foldChanged = pyqtSignal(int, bool)
     sectionsChanged = pyqtSignal()
@@ -31,6 +34,8 @@ class MarkdownBrowser(QTextBrowser):
         self.pending_index = 0
         self.headings = []
         self.code_counts = {}
+        self.code_starts = []
+        self.paths = {}
         block = self.document().begin()
         first = None
         while block.isValid():
@@ -46,6 +51,7 @@ class MarkdownBrowser(QTextBrowser):
             if fmt.stringProperty(PAD) == 'top':
                 first = block.blockNumber() + 1
             elif fmt.stringProperty(PAD) == 'bottom' and first is not None:
+                self.code_starts.append(first)
                 self.code_counts[first] = block.blockNumber() - first
                 first = None
             block = block.next()
@@ -66,6 +72,7 @@ class MarkdownBrowser(QTextBrowser):
             key = (parents[-1][1] if parents else (), level, block.text())
             counts[key] = counts.get(key, 0) + 1
             self._section_keys[n] = (key, counts[key])
+            self.paths[n] = ' › '.join([item[1][0][2] for item in parents] + [block.text()])
             parents.append((level, self._section_keys[n]))
         self.collapsed = {n for n, key in self._section_keys.items() if key in folded}
         if self.collapsed:
@@ -153,16 +160,22 @@ class MarkdownBrowser(QTextBrowser):
             self.task_progress.setEnabled(bool(self.pending_tasks))
             self.task_progress.setToolTip(t('editor.next_task'))
         self.progress.setGeometry(width, self.height() - 23, self.width() - width, 22)
-        self.progress.setVisible(bar.maximum() > 0)
-        if not bar.maximum():
-            return
+        horizontal = self.horizontalScrollBar()
+        arrows = ('← ' if horizontal.value() else '') + ('→ ' if horizontal.value() < horizontal.maximum() else '')
+        self.progress.setVisible(bool(bar.maximum() or arrows))
+        self.progress.setEnabled(bool(bar.maximum()))
+        fraction = bar.value() / max(1, bar.maximum())
+        self.track.setGeometry(0, 0, round(self.width() * fraction), 3)
+        self.track.setVisible(bool(bar.maximum()))
+        self.track.raise_()
         position = self.cursorForPosition(QPoint(self.viewport().width() // 2, 18)).blockNumber()
         index = bisect_right(self.headings, position) - 1
-        title = self.document().findBlockByNumber(self.headings[index]).text() if index >= 0 else ''
+        title = self.paths.get(self.headings[index], '') if index >= 0 else ''
+        end = f'{fraction:.0%}   ↑' if bar.maximum() else ''
         short = self.progress.fontMetrics().elidedText(
-            title, Qt.TextElideMode.ElideRight, max(0, self.viewport().width() - width - 105))
-        self.progress.setText(f'{short.replace("&", "&&")}   {bar.value()/bar.maximum():.0%}   ↑')
-        self.progress.setToolTip(title + '  ' + t('editor.to_top'))
+            title, Qt.TextElideMode.ElideLeft, max(0, self.viewport().width() - width - 105 - 20 * len(arrows)))
+        self.progress.setText(f'{arrows}{short.replace("&", "&&")}   {end}')
+        self.progress.setToolTip(title + '  ' + (t('editor.to_top') if end else '↔'))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -236,6 +249,52 @@ class MarkdownBrowser(QTextBrowser):
             return
         super().keyPressEvent(event)
 
+    def _image_edge(self, pos):
+        offset = self.image_offset(pos)
+        if offset < 0:
+            return
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(offset)
+        left = self.cursorRect(cursor).left()
+        cursor.movePosition(QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor)
+        image = cursor.charFormat().toImageFormat()
+        if image.width() >= 20 and abs(left + image.width() - pos.x()) <= 9:
+            return offset, image.name(), round(image.width())
+
+    def mouseMoveEvent(self, event):
+        pos = event.position().toPoint()
+        if self._drag_image:
+            from PyQt6.QtWidgets import QToolTip
+            width = self._drag_width(pos)
+            QToolTip.showText(event.globalPosition().toPoint(), f'{width} px', self.viewport())
+            return
+        super().mouseMoveEvent(event)
+        if not event.buttons() and self._image_edge(pos) and not self.anchorAt(pos):
+            self.viewport().setCursor(Qt.CursorShape.SizeHorCursor)
+        elif self.viewport().cursor().shape() == Qt.CursorShape.SizeHorCursor:
+            self.viewport().unsetCursor()
+
+    def _drag_width(self, pos):
+        _, _, width, x, _ = self._drag_image
+        return max(1, min(16384, width + pos.x() - x))
+
+    def mouseReleaseEvent(self, event):
+        if self._drag_image and event.button() == Qt.MouseButton.LeftButton:
+            from PyQt6.QtWidgets import QToolTip
+            offset, name, old, _, rev = self._drag_image
+            width = self._drag_width(event.position().toPoint())
+            self._drag_image = None
+            QToolTip.hideText()
+            self.viewport().unsetCursor()
+            if self.document().revision() == rev:
+                if abs(width - old) >= 3:
+                    self.resizeRequested.emit(offset, name, width)
+                else:
+                    self.imageRequested.emit(name)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def mousePressEvent(self, event):
         pos = event.position().toPoint()
         if (event.button() == Qt.MouseButton.LeftButton
@@ -252,12 +311,17 @@ class MarkdownBrowser(QTextBrowser):
             name = self.image_at(pos)
             if name:
                 event.accept()
-                self.imageRequested.emit(name)
+                edge = self._image_edge(pos)
+                if edge:
+                    self._drag_image = (*edge, pos.x(), self.document().revision())
+                else:
+                    self.imageRequested.emit(name)
                 return
         super().mousePressEvent(event)
 
     def __init__(self):
         super().__init__()
+        self.viewport().setMouseTracking(True)
         self._buttons = []
         self._fold_buttons = []
         self.folded_lines = set()
@@ -273,9 +337,14 @@ class MarkdownBrowser(QTextBrowser):
         self.pending_index = 0
         self.headings = []
         self.code_counts = {}
+        self.code_starts = []
+        self.paths = {}
         self.task_progress = QPushButton(self)
         self.task_progress.hide()
         self.task_progress.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.track = QFrame(self)
+        self.track.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.track.hide()
         self.progress = QPushButton(self)
         self.progress.hide()
         self.progress.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -283,6 +352,8 @@ class MarkdownBrowser(QTextBrowser):
         self.setViewportMargins(0, 0, 0, 23)
         self.verticalScrollBar().valueChanged.connect(self.update_progress)
         self.verticalScrollBar().rangeChanged.connect(self.update_progress)
+        self.horizontalScrollBar().rangeChanged.connect(self.update_progress)
+        self.horizontalScrollBar().valueChanged.connect(self.update_progress)
         self._copied = None
         self._feedback = QTimer(self)
         self._feedback.setSingleShot(True)
@@ -385,6 +456,8 @@ class MarkdownBrowser(QTextBrowser):
                 cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
                 y = self.cursorRect(cursor).bottom() + 2
                 painter.drawLine(4, y, viewport.width() - 5, y)
+        if self.code_numbers and self.code_starts:
+            self._paint_numbers(painter)
         self._paint_table_header(painter)
         painter.end()
         for button in self._section_buttons[sections:]:
@@ -392,6 +465,30 @@ class MarkdownBrowser(QTextBrowser):
         for button in self._buttons[used:] + self._fold_buttons[used:]:
             button.hide()
 
+
+    def _paint_numbers(self, painter):
+        painter.save()
+        font = self.font()
+        font.setPointSizeF(max(7, self.font().pointSizeF() * .76))
+        painter.setFont(font)
+        painter.setPen(self.palette().text().color())
+        painter.setOpacity(.7)
+        top = self.cursorForPosition(QPoint(1, 0)).blockNumber()
+        for i in range(max(0, bisect_right(self.code_starts, top) - 1), len(self.code_starts)):
+            start = self.code_starts[i]
+            block = self.document().findBlockByNumber(max(top, start))
+            while block.isValid() and block.blockNumber() < start + self.code_counts[start]:
+                if not block.isVisible():
+                    break
+                rect = self.cursorRect(QTextCursor(block))
+                if rect.top() > self.viewport().height():
+                    painter.restore()
+                    return
+                gutter = QRect(0, rect.top(), max(0, rect.left() - 9), rect.height())
+                painter.drawText(gutter, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                                 str(block.blockNumber() - start + 1))
+                block = block.next()
+        painter.restore()
 
     def _paint_table_header(self, painter):
         self.sticky_table = None

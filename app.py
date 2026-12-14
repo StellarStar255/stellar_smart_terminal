@@ -36,6 +36,10 @@ def setup_qt_plugin_path():
 
 setup_qt_plugin_path()
 
+if __name__ == '__main__' and sys.argv[1:] == ['--render-markdown']:
+    from markdown_export_worker import main as render_markdown
+    sys.exit(render_markdown())
+
 from PyQt6.QtWidgets import QAbstractItemView, QApplication, QDialog, QMenu, QTabBar, QWidget
 from content_fonts import apply_interface_font
 from PyQt6.QtGui import QPalette, QColor, QIcon, QPixmap
