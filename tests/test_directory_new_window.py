@@ -376,6 +376,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         for code, label, start, open_window in (
             ('de', 'Deutsch', 'Starten', 'In neuem Fenster öffnen'),
             ('it', 'Italiano', 'Avvia', 'Apri in una nuova finestra'),
+            ('tr', 'Türkçe', 'Başlat', 'Yeni pencerede aç'),
             ('ru', 'Русский', 'Запустить', 'Открыть в новом окне'),
             ('pt', 'Português', 'Iniciar', 'Abrir em uma nova janela'),
             ('zh-TW', '繁體中文', '啟動', '在新視窗開啟'),
@@ -401,7 +402,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 self.assertEqual(restored.start_btn.text(), start)
                 self.assertEqual(restored.isRightToLeft(), code == 'ar')
                 self.assertFalse(restored.terminal.isRightToLeft())
-                if code in ('ko', 'ar', 'de', 'it', 'pt', 'zh-TW', 'ru'):
+                if code in ('ko', 'ar', 'de', 'it', 'pt', 'zh-TW', 'ru', 'tr'):
                     self.assertNotEqual(QApplication.translate('QPlatformTheme', 'Cancel'), 'Cancel')
 
     def test_switch_language_with_search_and_transfer_dialogs_open(self):
@@ -445,7 +446,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(job._button.text(), t("transfer.cancel"))
         job.set_stage(ProgressText("explorer.pasting"), "24 MB")
         job._button.click()
-        for code in ("de", "it", "pt", "zh-TW", "ru"):
+        for code in ("de", "it", "pt", "zh-TW", "ru", "tr"):
             with self.subTest(language=code):
                 picker.setCurrentIndex(picker.findData(code))
                 self.assertEqual(single.value(), 24)
@@ -477,7 +478,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         other = self.MW()
         self.win.detached_windows.append(other)
         package = Path(self.tmp.name, "settings.json")
-        for language in ("it", "pt", "de", "zh-TW", "ru"):
+        for language in ("it", "pt", "de", "zh-TW", "ru", "tr"):
             package.write_text(json.dumps({
                 "stellar_settings_export": 1, "settings": {"language": language},
             }), encoding="utf-8")
@@ -542,7 +543,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
             for source, language in [(self.win, 'fr'), (other, 'ja'), (self.win, 'es'),
                                      (other, 'ar'), (self.win, 'ru'), (other, 'ko'),
                                      (other, 'de'), (self.win, 'it'), (other, 'pt'),
-                                     (self.win, 'zh-TW'), (other, 'en'), (self.win, 'zh')]:
+                                     (self.win, 'zh-TW'), (other, 'tr'), (other, 'en'), (self.win, 'zh')]:
                 with patch.object(source, '_save_config', wraps=source._save_config) as save:
                     source.lang_combo.setCurrentIndex(source.lang_combo.findData(language))
                     save.assert_called_once_with()

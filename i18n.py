@@ -10,6 +10,7 @@ from i18n_ja import TRANSLATIONS as JAPANESE_TRANSLATIONS
 from i18n_de import TRANSLATIONS as GERMAN_TRANSLATIONS
 from i18n_it import TRANSLATIONS as ITALIAN_TRANSLATIONS
 from i18n_pt import TRANSLATIONS as PORTUGUESE_TRANSLATIONS
+from i18n_tr import TRANSLATIONS as TURKISH_TRANSLATIONS
 from i18n_ru import TRANSLATIONS as RUSSIAN_TRANSLATIONS
 from i18n_zh_tw import TRANSLATIONS as TRADITIONAL_CHINESE_TRANSLATIONS
 
@@ -26,6 +27,7 @@ SUPPORTED_LANGUAGES = {
     "it": "Italiano",
     "pt": "Português",
     "ru": "Русский",
+    "tr": "Türkçe",
 }
 
 _current_language = "zh"
@@ -1935,7 +1937,7 @@ for _lang, _catalog in (
     ("ja", JAPANESE_TRANSLATIONS), ("es", SPANISH_TRANSLATIONS),
     ("ko", KOREAN_TRANSLATIONS), ("ar", ARABIC_TRANSLATIONS),
     ("de", GERMAN_TRANSLATIONS), ("it", ITALIAN_TRANSLATIONS),
-    ("ru", RUSSIAN_TRANSLATIONS),
+    ("ru", RUSSIAN_TRANSLATIONS), ("tr", TURKISH_TRANSLATIONS),
     ("pt", PORTUGUESE_TRANSLATIONS), ("zh-TW", TRADITIONAL_CHINESE_TRANSLATIONS),
 ):
     for _key, _text in _catalog.items():

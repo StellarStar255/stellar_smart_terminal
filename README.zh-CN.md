@@ -84,7 +84,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **Git GUI** — stage, commit, push, pull, diff, branch
 - **LLM Proxy / LLM 代理** — OpenAI-compatible / 兼容 OpenAI 接口
 - **VS Code Extensions / VS Code 扩展浏览**
-- **界面语言** — 简体中文、繁体中文、英语、法语、日语、西班牙语、韩语、阿拉伯语、德语、意大利语、葡萄牙语（巴西）和俄语
+- **界面语言** — 简体中文、繁体中文、英语、法语、日语、西班牙语、韩语、阿拉伯语、德语、意大利语、葡萄牙语（巴西）、俄语和土耳其语
 
 ### 跨窗口搜索与恢复
 

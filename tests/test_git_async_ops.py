@@ -331,7 +331,7 @@ class TestGitAsyncOps(unittest.TestCase):
               patch('requests.post', return_value=response) as post):
             for code, expected in [('ja', '日本語'), ('es', 'español'), ('ko', '한국어'), ('ar', 'العربية'),
                                    ('de', 'Deutsch'), ('it', 'italiano'), ('pt', 'português'),
-                                   ('zh-TW', '繁體中文'), ('ru', 'русском')]:
+                                   ('zh-TW', '繁體中文'), ('ru', 'русском'), ('tr', 'Türkçe')]:
                 with self.subTest(language=code):
                     set_language(code)
                     self.panel.commit_widget.generate_btn.click()

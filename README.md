@@ -80,7 +80,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **Git GUI** — stage, commit, push, pull, diff, branch
 - **LLM Proxy** — OpenAI-compatible
 - **VS Code Extensions**
-- **Interface languages** — English, Simplified Chinese, Traditional Chinese, French, Japanese, Spanish, Korean, Arabic, German, Italian, Brazilian Portuguese, and Russian
+- **Interface languages** — English, Simplified Chinese, Traditional Chinese, French, Japanese, Spanish, Korean, Arabic, German, Italian, Brazilian Portuguese, Russian, and Turkish
 
 ### Search and reopen terminals
 
