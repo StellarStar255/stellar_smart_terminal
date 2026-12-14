@@ -165,6 +165,18 @@ def test_adjacent_fences_copy_independently(pane):
             clipboard.return_value.setText.assert_called_with(command)
 
 
+def _settle(pane):
+    """Wait for queued layout, scroll and image work, including chained timers."""
+    from time import monotonic
+    deadline = monotonic() + 4
+    timers = (pane._md_adjust, pane._md_live, pane._md_follow, pane._md_refit_timer, pane._image_timer)
+    while True:
+        QTest.qWait(30)
+        if not any(timer.isActive() for timer in timers):
+            return
+        assert monotonic() < deadline, 'Markdown layout did not settle'
+
+
 def test_follow_ratio_and_independent_scroll(pane, app):
     pane.resize(900, 520)
     e, view = pane.editor, pane._md_browser
@@ -178,21 +190,22 @@ def test_follow_ratio_and_independent_scroll(pane, app):
     left, right = pane._edit_splitter.sizes()
     assert abs(left - 2 * right) < 4
     source, preview = e.verticalScrollBar(), view.verticalScrollBar()
+    _settle(pane)
     source.setValue(source.maximum())
-    QTest.qWait(60)
+    _settle(pane)
     assert preview.value() == preview.maximum() > 0
     preview.setValue(100)
-    QTest.qWait(60)
+    _settle(pane)
     assert source.value() == source.maximum() and preview.value() == 100
     pane.follow_btn.click()
     source.setValue(0)
-    QTest.qWait(60)
+    _settle(pane)
     assert preview.value() == 100
     pane.follow_btn.click()
-    QTest.qWait(60)
+    _settle(pane)
     assert preview.value() == 0
     source.setValue(120)
-    QTest.qWait(60)
+    _settle(pane)
     top = view.cursorRect(view.document().find('Chapter 30')).top()
     assert abs(top) < 40
 
@@ -294,12 +307,12 @@ def test_narrow_table_compacts_then_restores(pane, app):
                              '| --- | --- | --- | --- | --- |\n'
                              '| Apple | Completed | Record | fruit | Final |')
     pane.md_btn.click()
-    QTest.qWait(320)
+    _settle(pane)
     table = pane._md_tables[0][0]
     compact = table.format().cellPadding()
     assert pane._md_browser.horizontalScrollBar().maximum() == 0
     pane.resize(1000, 550)
-    QTest.qWait(320)
+    _settle(pane)
     assert table.format().cellPadding() > compact
 
 
@@ -464,7 +477,7 @@ def test_copy_latest_verbatim(pane):
 def test_repeat_anchor_and_independent_scroll(pane):
     pane.editor.setPlainText(('Tree\n\n' * 24 + '## Harvest\n\n') * 2 + 'End\n\n' * 25)
     pane.live_btn.click()
-    QTest.qWait(90)
+    _settle(pane)
     bar = pane._md_browser.verticalScrollBar()
     assert pane._md_scroll_to_heading('harvest')
     first = bar.value()
@@ -472,10 +485,10 @@ def test_repeat_anchor_and_independent_scroll(pane):
     assert bar.value() > first > 0
     pane.editor.moveCursor(QTextCursor.MoveOperation.Start)
     pane.editor.setFocus()
-    QTest.qWait(90)
+    _settle(pane)
     bar.setValue(740)
     QTest.keyClicks(pane.editor, 'a')
-    QTest.qWait(520)
+    _settle(pane)
     assert abs(bar.value() - 740) < 4
 
 
@@ -813,7 +826,7 @@ def test_image_cache_tracks_viewport(pane, tmp_path):
         assert image.save(str(tmp_path / f'tree{n}.png'))
     pane.editor.setPlainText(''.join(f'![Tree](tree{n}.png)\n\n' for n in range(24)))
     pane.md_btn.click()
-    QTest.qWait(260)
+    _settle(pane)
     view = pane._md_browser
     doc = view.document()
     bar = view.verticalScrollBar()
@@ -821,7 +834,7 @@ def test_image_cache_tracks_viewport(pane, tmp_path):
     assert maximum > 1000
     for index in (0, 23, 0):
         bar.setValue(maximum if index else 0)
-        QTest.qWait(130)
+        _settle(pane)
         assert 0 < len(pane._md_img_cache) < 12
         assert bar.maximum() == maximum
         url = doc.baseUrl().resolved(QUrl(f'tree{index}.png'))
@@ -1470,10 +1483,10 @@ def test_wrapped_source_follows_inside_paragraph(pane):
     e.setPlainText('Orchard fruit ' * 800 + '\n\n# End')
     pane.live_btn.click()
     e.setLineWrapMode(e.LineWrapMode.WidgetWidth)
-    QTest.qWait(150)
+    _settle(pane)
     bar = e.verticalScrollBar()
     bar.setValue(bar.maximum() // 2)
-    QTest.qWait(80)
+    _settle(pane)
     assert e.firstVisibleBlock().blockNumber() == 0
     preview = pane._md_browser.verticalScrollBar()
     assert .2 * preview.maximum() < preview.value() < .8 * preview.maximum()
@@ -1486,13 +1499,13 @@ def test_hidden_images_reloaded_on_unfold(pane, tmp_path):
     assert image.save(str(tmp_path / 'tree.png'))
     pane.editor.setPlainText('# Orchard\n\n![Tree](tree.png)')
     pane.md_btn.click()
-    QTest.qWait(90)
+    _settle(pane)
     assert pane._loaded_images
     pane._md_browser.fold_sections(True)
-    QTest.qWait(90)
+    _settle(pane)
     assert not pane._loaded_images
     pane._md_browser.fold_sections(False)
-    QTest.qWait(90)
+    _settle(pane)
     assert pane._loaded_images
 
 
@@ -1684,6 +1697,20 @@ def test_export_expands_hidden_content_and_embeds_images(pane, tmp_path):
         markdown_export.save(pane, pane._current_file, False)
 
 
+def _export_pdf(pane, path, options=None):
+    from markdown_export import PageOptions
+    from markdown_export_ui import start_export
+    from PyQt6.QtWidgets import QMessageBox
+    with patch.object(QMessageBox, 'warning') as warning:
+        start_export(pane, pane, path, True, options or PageOptions())
+        for _ in range(800):
+            QTest.qWait(20)
+            if path.exists() or warning.called:
+                break
+        warning.assert_not_called()
+        assert path.is_file()
+
+
 def _page_text(pdf, number):
     page = pdf[number]
     try:
@@ -1708,7 +1735,7 @@ def test_export_grid_rendered_pages(pane, tmp_path):
 
     def render(name, options):
         path = tmp_path / name
-        export.save(pane, path, True, options=options)
+        _export_pdf(pane, path, options)
         return PdfDocument(path.read_bytes())
 
     pane.editor.setPlainText('| Variety | ' + ' | '.join(f'W{i:02}' for i in range(1, 24))
@@ -2057,7 +2084,6 @@ def test_oversized_cell_image_stays_within_column(pane, tmp_path):
     from PyQt6.QtCore import QSize
     from PyQt6.QtGui import QImage
     from pypdfium2 import PdfDocument
-    import markdown_export
 
     image = QImage(1300, 700, QImage.Format.Format_RGB32)
     image.fill(QColor('#69996f'))
@@ -2070,7 +2096,7 @@ def test_oversized_cell_image_stays_within_column(pane, tmp_path):
     marker = view.document().find('\ufffc')
     assert 0 < marker.charFormat().toImageFormat().width() <= view.viewport().width() / 4
     path = tmp_path / 'orchard.pdf'
-    markdown_export.save(pane, path, True)
+    _export_pdf(pane, path)
     pdf = PdfDocument(path.read_bytes())
     assert 'Tail94' in _page_text(pdf, 0)
     bitmap = _render_page(pdf, 0, QSize(354, 500))
@@ -2112,7 +2138,7 @@ def test_pdf_emoji_clusters_are_visible_and_html_remains_text(pane, tmp_path):
     html = markdown_export.render(pane, False).decode()
     assert '🍐👩🏽‍💻' in html
     path = tmp_path / 'fruit.pdf'
-    markdown_export.save(pane, path, True)
+    _export_pdf(pane, path)
     pdf = PdfDocument(path.read_bytes())
     assert '2026' in _page_text(pdf, 0)
     if sys.platform == 'darwin':

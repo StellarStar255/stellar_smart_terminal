@@ -1,4 +1,5 @@
 """Exercise editor settings and the same export protocol used by packaged apps."""
+from contextlib import closing
 import os
 from pathlib import Path
 import sys
@@ -8,6 +9,8 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
+import pytest
+
 import app_config
 from file_editor import FileEditorWidget
 from markdown_export import PageOptions
@@ -15,8 +18,13 @@ from markdown_export_ui import PrintPreview, start_export
 from themes import THEMES
 
 
-def test_editor_upgrade_and_restart(tmp_path, monkeypatch):
-    app = QApplication.instance() or QApplication([])
+@pytest.fixture(scope="session")
+def app():
+    # Keep a single native event dispatcher alive across test modules.
+    return QApplication.instance() or QApplication([])
+
+
+def test_editor_upgrade_and_restart(tmp_path, monkeypatch, app):
     settings = tmp_path / 'settings.json'
     monkeypatch.setattr(app_config, 'get_config_path', lambda: settings)
     monkeypatch.setattr('file_editor._AUTOSAVE_DIR', str(tmp_path / 'autosave'))
@@ -53,9 +61,8 @@ def test_editor_upgrade_and_restart(tmp_path, monkeypatch):
             app.processEvents()
 
 
-def test_export_protocol_and_preview_scrolling(tmp_path, monkeypatch):
+def test_export_protocol_and_preview_scrolling(tmp_path, monkeypatch, app):
     import pypdfium2
-    app = QApplication.instance() or QApplication([])
     monkeypatch.setattr('file_editor._AUTOSAVE_DIR', str(tmp_path / 'autosave'))
     path = tmp_path / 'harvest.md'
     path.write_text('# Orchard\n\n' + 'Pear tree\n\n' * 140, encoding='utf-8')
@@ -84,6 +91,8 @@ def test_export_protocol_and_preview_scrolling(tmp_path, monkeypatch):
                     continue
                 with pypdfium2.PdfDocument(target.read_bytes()) as document:
                     assert len(document) > 2
+                    with closing(document[0]) as page, closing(page.get_textpage()) as text:
+                        assert 'Orchard' in ''.join(text.get_text_range().split())
                     dialog = QDialog(pane)
                     view = PrintPreview(document, dialog)
                     view.resize(430, 550)

@@ -54,7 +54,8 @@ def _pipe(stream, reading):
 
 
 def main():
-    os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+    # Windows needs the native font database to embed searchable text.
+    os.environ['QT_QPA_PLATFORM'] = 'windows' if sys.platform == 'win32' else 'offscreen'
     app = QApplication(['markdown-export'])
     request = json.load(_pipe(sys.stdin, True))
     output = _pipe(sys.stdout, False)
