@@ -1464,6 +1464,59 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.assertEqual(panel.frameGeometry().left(), frame.left())
             panel.close()
 
+    def test_stowed_handle_tracks_rebased_display_and_survives_transient_clamping(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QObject, QPoint, QRect, pyqtSignal
+        from window_navigator import WindowNavigatorPanel
+
+        class Display(QObject):
+            geometryChanged = pyqtSignal(QRect)
+            availableGeometryChanged = pyqtSignal(QRect)
+
+            def geometry(self):
+                return self.area
+
+            availableGeometry = geometry
+
+        screen = Display()
+        home = QRect(0, 0, 1600, 1000)
+        with patch('app_config.read_config', return_value={}), patch('app_config.update_config'), \
+                patch('window_navigator.QApplication.screens', return_value=[screen]):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            tab = panel._edge_tab
+            panel.resize(320, 400)
+            for edge, dropped in (('right', False), ('right', True), ('left', True),
+                                  ('top', True), ('bottom', True)):
+                with self.subTest(edge=edge, dropped=dropped):
+                    screen.area = home
+                    frame = panel.frameGeometry()
+                    frame.moveTopLeft(QPoint(480, 270))
+                    with patch('window_navigator.QCursor.pos', return_value=QPoint(600, 380)):
+                        tab.stow(screen, edge, frame, dropped=dropped)
+                    original = tab.geometry()
+                    side = edge in ('left', 'right')
+                    for area in (home.translated(1800, 1200), QRect(-1200, -400, 1200, 750),
+                                 QRect(0, 0, 300, 240), home):
+                        screen.area = area
+                        screen.geometryChanged.emit(area)
+                        if area.size() == home.size():
+                            self.assertEqual(tab.geometry(), original.translated(area.topLeft()))
+                        screen.availableGeometryChanged.emit(area)
+                        # The window manager can move the hidden tool independently.
+                        panel.move(area.topLeft())
+                        tab._settle_screen()
+                        self.assertEqual(getattr(tab.geometry(), edge)(), getattr(area, edge)())
+                        if area.size() == home.size():
+                            self.assertEqual(tab.geometry(), original.translated(area.topLeft()))
+                        elif area.width() == 1200:
+                            center = tab.geometry().translated(-area.topLeft()).center()
+                            before = original.center()
+                            axis = QPoint.y if side else QPoint.x
+                            self.assertAlmostEqual(axis(center), axis(before) * 0.75, delta=1)
+                        self.assertTrue(area.contains(tab.geometry()))
+                    tab.dismiss()
+
     def test_side_handle_height_survives_restart(self):
         import json
         from unittest.mock import patch

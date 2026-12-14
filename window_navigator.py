@@ -1921,7 +1921,6 @@ class _NavigatorEdgeTab(QWidget):
         if self.docked_screen is None:
             return
         area = _navigator_work_area(self.docked_screen, area)
-        self._dock_area = QRect(area)
         platform = QApplication.platformName()
         x11_side = self.docked_edge in ('left', 'right') and platform == 'xcb'
         same_anchor = x11_side and self.revealed_anchor == (self.docked_screen, self.docked_edge)
@@ -1933,7 +1932,20 @@ class _NavigatorEdgeTab(QWidget):
                          and frame.topLeft() != self._reveal_position)
         if missing_frame:
             frame = QRect(self._reveal_position, self._reveal_frame_size)
-        if self.docked_edge in ('top', 'bottom'):
+        horizontal = self.docked_edge in ('top', 'bottom')
+        if updating_work_area:
+            # Hotplug can rebase the same QScreen and move its hidden windows
+            # independently. Always start from the original stow, even after
+            # a transient work area too small to fit the panel.
+            if self.docked_screen.geometry() == self._stow_bounds:
+                center = self._stow_center
+            else:
+                start = area.left() if horizontal else area.top()
+                extent = area.width() if horizontal else area.height()
+                center = start + round(self._stow_fraction * extent)
+        if horizontal:
+            if updating_work_area:
+                frame.moveLeft(center - frame.width() // 2)
             x, width = self._horizontal_panel_span(frame, area)
             length = min(self.LENGTH, width)
             strip_x = x + (width - length) // 2
@@ -1944,9 +1956,7 @@ class _NavigatorEdgeTab(QWidget):
                 y = strip_y = area.top()
             strip = QRect(strip_x, strip_y, length, self.THICKNESS)
         else:
-            y = frame.y()
-            if same_anchor:
-                y = self._reveal_position.y()
+            y = self._reveal_position.y() if same_anchor else frame.y()
             y = max(area.top(), min(y, area.bottom() - frame.height() + 1))
             span = min(frame.height(), area.height())
             length = min(self.LENGTH, span)
@@ -1957,6 +1967,8 @@ class _NavigatorEdgeTab(QWidget):
                 # Without a recorded drop, align with the title row on first stow.
                 if self.side_handle:
                     offset = max(0, min(self.side_handle[1] - length // 2, span - length))
+            if updating_work_area:
+                y = max(area.top(), min(center - offset - length // 2, area.bottom() - span + 1))
             if self.docked_edge == 'right':
                 x = max(area.left(), area.right() - frame.width() + 1)
                 strip_x = area.right() - self.THICKNESS + 1
@@ -1975,6 +1987,12 @@ class _NavigatorEdgeTab(QWidget):
             self._reveal_client_position = self.panel.geometry().topLeft() if x11_side else None
         self._reveal_frame_size = frame.size()
         self._reveal_position = position
+        if not updating_work_area:
+            self._stow_bounds = QRect(self.docked_screen.geometry())
+            self._stow_center = (strip.x() if horizontal else strip.y()) + length // 2
+            start = area.left() if horizontal else area.top()
+            extent = area.width() if horizontal else area.height()
+            self._stow_fraction = (self._stow_center - start) / max(1, extent)
         self.setGeometry(strip)
 
     def dismiss(self):
@@ -2310,13 +2328,10 @@ class _NavigatorEdgeTab(QWidget):
             self._screen_settle.start(250)
 
     def _move_stowed_handle(self, screen):
-        frame = QRect(self._reveal_position, self._reveal_frame_size)
-        area = _navigator_work_area(screen)
-        frame.translate(area.topLeft() - self._dock_area.topLeft())
         self._set_docked_screen(screen)
         self.revealed_anchor = None
         self._stow_pointer = QCursor.pos()
-        self.place_on_edge(area, frame)
+        self.place_on_edge(screen.availableGeometry())
 
     def _settle_screen(self):
         screens = QApplication.screens()
