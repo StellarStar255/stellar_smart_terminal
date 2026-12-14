@@ -433,8 +433,7 @@ class MarkdownLayoutMixin:
         width = max(100, self._md_browser.viewport().width() - 10)
         base = self._editor_point_size + 1
         compact = width < sum(widths) + len(widths) * (base + 2)
-        # Keep a rounding margin when the viewport barely fits the words.
-        padding = max(1, min(int(base * .16), width // (36 * len(widths)))) if compact else base * .5
+        padding = max(1, int(base * .16)) if compact else base * .5
         scale = max(.85, min(1, (width - (2 * padding + 2) * len(widths))
                                / max(1, sum(widths))))
         tf = table.format()
@@ -464,6 +463,9 @@ class MarkdownLayoutMixin:
             if len(widths) >= 20:
                 minimum = max(minimum, base * 6 * len(widths))
             tf.setWidth(QTextLength(QTextLength.Type.FixedLength, minimum))
+        elif compact:
+            # Variable width can round the last column beyond the viewport.
+            tf.setWidth(QTextLength(QTextLength.Type.FixedLength, width - 4))
         else:
             tf.setWidth(QTextLength(QTextLength.Type.VariableLength, 0))
         tf.setCellPadding(padding)

@@ -310,7 +310,10 @@ def test_narrow_table_compacts_then_restores(pane, app):
     _settle(pane)
     table = pane._md_tables[0][0]
     compact = table.format().cellPadding()
-    assert pane._md_browser.horizontalScrollBar().maximum() == 0
+    view = pane._md_browser
+    assert view.horizontalScrollBar().maximum() == 0, (
+        view.viewport().size(), view.document().size(), table.format().width().rawValue(),
+        compact, pane._md_tables[0][1], view.document().documentLayout().frameBoundingRect(table))
     pane.resize(1000, 550)
     _settle(pane)
     assert table.format().cellPadding() > compact
