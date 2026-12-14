@@ -77,6 +77,45 @@ class TestTuiSelection(unittest.TestCase):
         self.assertEqual(self.w._get_selected_text(), text)
         self.w.grab()  # completed selection must render safely after replacement output
 
+    def test_prompt_becoming_pinned_does_not_replace_scrolled_text(self):
+        rows = self.w.term_rows
+        prompt = '› 本周果园采收记录'
+
+        def line(i):
+            if i == 104:
+                return prompt
+            return '──────' if i % 2 else f'harvest {i:04d} 梨'
+
+        def draw():
+            self.w.stream.feed('\x1b[H\x1b[2J')
+            for r in range(bottom):
+                text = prompt if r == 0 and self.offset > 104 else line(self.offset + r)
+                self.w.stream.feed(f'\x1b[{r + 1};1H{text}')
+            if bottom < rows:
+                self.w.stream.feed(f'\x1b[{bottom + 1};1HAsk Codex to do anything')
+            self.w._invalidate_render_cache()
+
+        self.mouse(QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton)
+        self.draw = draw
+        for step, bottom in ((1, rows - 3), (2, rows - 3), (3, rows - 3), (4, rows - 3), (1, rows)):
+            with self.subTest(step=step, bottom=bottom):
+                self.offset = 100
+                self.w._cancel_pending_click()
+                draw()
+                self.pos = self.cell(4)
+                self.mouse(QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton)
+                self.pos = self.cell(bottom - 1, 25)
+                self.mouse(QEvent.Type.MouseMove, Qt.MouseButton.LeftButton)
+                for _ in range(24):
+                    self.scroll(step)
+                expected = '\n'.join(line(i) for i in range(104, self.offset + bottom))
+                self.assertEqual(self.w._get_selected_text(), expected)
+                for _ in range(24):
+                    self.scroll(-step)
+                self.mouse(QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton)
+                expected = '\n'.join(line(i) for i in range(104, self.offset + bottom))
+                self.assertEqual(self.w._get_selected_text(), expected)
+
     def test_snapshot_limit_keeps_last_confirmed_page_and_consumes_release(self):
         self.w.set_mouse_click_forward_enabled(True)
         self.pos = self.cell(self.w.term_rows - 4, 20)

@@ -1230,7 +1230,7 @@ class TerminalMouseMixin(TerminalMenuMixin):
             footer = self._codex_footer_start(rows)
             if footer is not None and pos is not None and self._pos_to_cell(pos)[0] >= footer:
                 footer = None  # Allow a selection starting inside the controls themselves.
-            self._tui_selection = dict(view=rows, origin=0, footer=footer,
+            self._tui_selection = dict(view=rows, origin=0, footer=footer, scrolled=False,
                 rows=dict(enumerate(rows)), bounds=(0, self.term_rows),
                 pending=0, sent=0.0, pending_changed=False,
                 wheel_pos=QPoint(pos) if pos is not None else None,
@@ -1295,10 +1295,11 @@ class TerminalMouseMixin(TerminalMenuMixin):
         aligned = [b for b in blocks if b.a - b.b == delta]
         lo = min(min(b.a, b.b) for b in aligned)
         hi = max(max(b.a, b.b) + b.size for b in aligned)
+        # Only the current overlap tells us where this frame's body starts.
+        # A prompt can become pinned or leave the top mid-drag.
         if delta == 0:
             lo = state['bounds'][0]
-        elif state['bounds'] != (0, self.term_rows):
-            lo = min(lo, state['bounds'][0])
+        elif state['scrolled']:
             hi = max(hi, state['bounds'][1])
         old_hi = old_footer if old_footer is not None else hi
         hi = footer if footer is not None else hi
@@ -1313,29 +1314,26 @@ class TerminalMouseMixin(TerminalMenuMixin):
         # Keep the last complete page when accepting this frame would exceed
         # the snapshot budget. Reversing over saved rows costs no extra space.
         saved = state['rows']
-        if len(saved) + 2 * self.term_rows > self._TUI_SELECTION_ROW_LIMIT:
-            incoming = set(range(origin + lo, origin + old_hi))
-            incoming.update(range(origin + delta + lo, origin + delta + hi))
+        # The previous view is already saved. Trim its fixed controls once,
+        # on the first actual scroll. Full-height content is a valid measured
+        # viewport too, so its bounds cannot serve as an initialization flag.
+        first_scroll = delta != 0 and not state['scrolled']
+        origin += delta
+        if len(saved) + self.term_rows > self._TUI_SELECTION_ROW_LIMIT:
+            incoming = range(origin + lo, origin + hi)
             if len(saved) + sum(row not in saved for row in incoming) > self._TUI_SELECTION_ROW_LIMIT:
                 self._interrupt_selection_drag()
                 return
-        # 固定 UI 不是 transcript，不能留在跨页复制的中间。
-        if state['bounds'] == (0, self.term_rows):
+        if first_scroll:
             for r in range(self.term_rows):
                 if not lo <= r < old_hi:
-                    state['rows'].pop(origin + r, None)
-        for r in range(lo, old_hi):
-            state['rows'][origin + r] = state['view'][r]
-        origin += delta
+                    saved.pop(state['origin'] + r, None)
         for r in range(lo, hi):
-            state['rows'][origin + r] = rows[r]
-        # A stationary resize cannot reveal which top rows are pinned. Let the
-        # first actual scroll discover them instead of treating the title as text.
-        bounds = (lo, hi)
-        if delta == 0 and state['bounds'] == (0, self.term_rows):
-            bounds = state['bounds']
+            saved[origin + r] = rows[r]
+        scrolled = state['scrolled'] or first_scroll
+        bounds = (lo, hi) if scrolled else state['bounds']
         state.update(view=rows, origin=origin, bounds=bounds, footer=footer, pending=0,
-                     pending_changed=False)
+                     scrolled=scrolled, pending_changed=False)
         self._update_drag_selection_after_scroll()
         if footer != old_footer and self._is_selecting and self._has_selection():
             self._update_selection_edge(self._last_mouse_pos.y())
@@ -1354,7 +1352,7 @@ class TerminalMouseMixin(TerminalMenuMixin):
             # 移动或大面积重绘时，换内部坐标重试；页面移动后即沿用该点。
             lo, hi = state['bounds']
             point = state['wheel_pos']
-            if (state['bounds'] == (0, self.term_rows) or point is None
+            if (not state['scrolled'] or point is None
                     or not lo <= self._pos_to_cell(point)[0] < hi):
                 probe = state.get('wheel_probe', 0)
                 row = (self.term_rows // 3, self.term_rows // 2,
