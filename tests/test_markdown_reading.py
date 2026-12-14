@@ -1703,14 +1703,19 @@ def test_export_expands_hidden_content_and_embeds_images(pane, tmp_path):
 def _export_pdf(pane, path, options=None):
     from markdown_export import PageOptions
     from markdown_export_ui import start_export
+    from PyQt6.QtTest import QSignalSpy
     from PyQt6.QtWidgets import QMessageBox
     with patch.object(QMessageBox, 'warning') as warning:
-        start_export(pane, pane, path, True, options or PageOptions())
-        for _ in range(800):
-            QTest.qWait(20)
-            if path.exists() or warning.called:
-                break
+        dialog = start_export(pane, pane, path, True, options or PageOptions())
         warning.assert_not_called()
+        finished = QSignalSpy(dialog.process.finished)
+        # Give the native process and pipe notifiers a running event loop,
+        # including on Windows when the parent uses the offscreen plugin.
+        if not finished.wait(40000):
+            warning.assert_not_called()
+            pytest.fail(f'PDF export timeout: {dialog.process.state()}, progress={dialog.value()}')
+        warning.assert_not_called()
+        assert finished[0][0] == 0
         assert path.is_file()
 
 

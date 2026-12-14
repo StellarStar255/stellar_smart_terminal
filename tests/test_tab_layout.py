@@ -428,6 +428,23 @@ def test_real_template_retry_keeps_successful_shell(window, tmp_path, monkeypatc
     assert first.is_running() and first._backend is original and second.is_running()
 
 
+def test_delayed_first_poll_gives_recent_directory_a_head_start(window, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    win, _ = window
+    recent, old = str(tmp_path), str(tmp_path / 'unmounted')
+    now = [0.]
+    monkeypatch.setattr(tab_layout, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    results = []
+    timer = tab_layout.check_paths(win, [recent, old], results.append,
+                                   priority_groups=[[recent], [old]])
+    now[0] = .25
+    timer.timeout.emit()
+    assert old not in tab_layout._probes
+    tab_layout._probes[recent].result(timeout=2)
+    timer.timeout.emit()
+    assert results == [{recent: True}]
+
+
 def test_reopen_recent_does_not_probe_older_mount(window, tmp_path, monkeypatch):
     win, _ = window
     old = str(tmp_path / 'unmounted')

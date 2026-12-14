@@ -62,10 +62,12 @@ def check_paths(owner, paths, done, *, timeout=2.0, priority_groups=None):
     results = {}
     started = time.monotonic()
     deadline = started + timeout
+    fallback_at = None
     timer = QTimer(owner)
     timer.setInterval(10)
 
     def poll():
+        nonlocal fallback_at
         for path, future in list(_probes.items()):
             if future.done():
                 del _probes[path]
@@ -85,7 +87,7 @@ def check_paths(owner, paths, done, *, timeout=2.0, priority_groups=None):
                 pending.extend(dict.fromkeys(path for path in group if path not in results and path not in running))
                 if not pending and all(results.get(path) for path in group):
                     running.clear()
-                elif time.monotonic() - started >= min(.1, timeout / 2):
+                elif fallback_at is not None and time.monotonic() >= fallback_at:
                     # Prepare fallbacks while a more recent mount is stalled.
                     pending.extend(dict.fromkeys(p for g in priority_groups for p in g
                                                  if p not in results and p not in running and p not in pending))
@@ -99,6 +101,11 @@ def check_paths(owner, paths, done, *, timeout=2.0, priority_groups=None):
                 threading.Thread(target=_probe, args=(path, future), daemon=True,
                                  name='layout-directory').start()
             running[path] = _probes[path]
+            if priority_groups and fallback_at is None:
+                # A blocked GUI can deliver the first timer tick late. Count
+                # the head start from dispatch, keeping the original deadline.
+                now = time.monotonic()
+                fallback_at = now + min(.1, (deadline - now) / 2)
             pending.popleft()
         if (running or pending) and time.monotonic() < deadline:
             return
