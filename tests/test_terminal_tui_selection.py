@@ -116,6 +116,70 @@ class TestTuiSelection(unittest.TestCase):
                 expected = '\n'.join(line(i) for i in range(104, self.offset + bottom))
                 self.assertEqual(self.w._get_selected_text(), expected)
 
+    def test_jump_across_prompt_keeps_distinct_old_and_new_body_starts(self):
+        bottom = self.w.term_rows - 3
+
+        def line(i):
+            return f'› 采收批次 {i}' if i in (87, 104) else f'box {i}'
+
+        def draw():
+            self.w.stream.feed('\x1b[H\x1b[2J')
+            for r in range(bottom):
+                i = self.offset + r
+                if not r and self.offset >= 104:
+                    i = 104
+                elif not r and previous and self.offset > 87:
+                    i = 87
+                self.w.stream.feed(f'\x1b[{r + 1};1H{line(i)}')
+            self.w._invalidate_render_cache()
+
+        self.mouse(QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton)
+        self.draw = draw
+        for previous, start, jump in ((False, 0, 5), (True, 1, 5), (True, 1, 4)):
+            with self.subTest(previous=previous, jump=jump):
+                self.offset = 100
+                self.w._cancel_pending_click()
+                draw()
+                self.pos = self.cell(start)
+                self.mouse(QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton)
+                self.pos = self.cell(bottom - 1, 25)
+                self.mouse(QEvent.Type.MouseMove, Qt.MouseButton.LeftButton)
+                self.scroll(jump)
+                expected = '\n'.join(line(i) for i in range(100 + start, self.offset + bottom))
+                self.assertEqual(self.w._get_selected_text(), expected)
+                self.pos = self.cell(0)
+                self.mouse(QEvent.Type.MouseMove, Qt.MouseButton.LeftButton)
+                self.scroll(-jump - 1)
+                self.mouse(QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton)
+                self.assertEqual(self.w._get_selected_text(), line(99 + start) + '\nb')
+
+    def test_scrolling_prompt_markers_are_not_fixed_headers(self):
+        def line(i):
+            return f'› Week {i}' if i % 4 == 0 else f'box {i}'
+
+        def draw():
+            self.w.stream.feed('\x1b[H\x1b[2J')
+            for r in range(self.w.term_rows):
+                self.w.stream.feed(f'\x1b[{r + 1};1H{line(self.offset + r)}')
+            self.w._invalidate_render_cache()
+
+        self.mouse(QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton)
+        self.draw = draw
+        draw()
+        self.pos = self.cell(0)
+        self.mouse(QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton)
+        self.pos = self.cell(self.w.term_rows - 1, 25)
+        self.mouse(QEvent.Type.MouseMove, Qt.MouseButton.LeftButton)
+        self.scroll(4)
+        expected = '\n'.join(line(i) for i in range(100, 104 + self.w.term_rows))
+        self.assertEqual(self.w._get_selected_text(), expected)
+        self.pos = self.cell(0)
+        self.mouse(QEvent.Type.MouseMove, Qt.MouseButton.LeftButton)
+        self.scroll(-4)
+        self.scroll(-4)
+        self.mouse(QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton)
+        self.assertEqual(self.w._get_selected_text(), '\n'.join(line(i) for i in range(96, 100)) + '\n›')
+
     def test_snapshot_limit_keeps_last_confirmed_page_and_consumes_release(self):
         self.w.set_mouse_click_forward_enabled(True)
         self.pos = self.cell(self.w.term_rows - 4, 20)

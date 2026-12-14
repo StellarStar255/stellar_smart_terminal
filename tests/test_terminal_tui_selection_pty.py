@@ -1,7 +1,11 @@
 """Real PTY output + Qt timer + Codex-compatible viewport hit testing."""
 import json
 import os
+import shlex
+import shutil
+import subprocess
 import sys
+import uuid
 import time
 from pathlib import Path
 
@@ -51,6 +55,20 @@ def test_conpty_retries_unsupported_passthrough(tmp_path, monkeypatch):
     (0, False, False, False), (4, False, False, False), (4, True, False, False),
     (4, False, True, False), (4, False, False, True)])
 def test_timer_drag_across_real_pty_pages(tmp_path, start_row, going_up, reverse, delayed_down):
+    _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down)
+
+
+@pytest.mark.skipif(os.name == 'nt' or not shutil.which('tmux'), reason='requires tmux')
+def test_tmux_prompt_pins_during_drag(tmp_path):
+    # Use a private server and no user config, even when run inside tmux.
+    server = [shutil.which('tmux'), '-L', 'drag-' + uuid.uuid4().hex]
+    try:
+        _drag_pages(tmp_path, 4, False, False, False, server)
+    finally:
+        subprocess.run([*server, 'kill-server'], capture_output=True, timeout=5)
+
+
+def _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down, server=None):
     global _APP
     _APP = QApplication.instance() or QApplication([])
     app = _APP
@@ -89,9 +107,15 @@ def test_timer_drag_across_real_pty_pages(tmp_path, start_row, going_up, reverse
         late_frame = going_up and not reverse
         if late_frame:
             command.append('--delay-last-frame')
+        if server:
+            command.append('--pin-prompt')
+            config = tmp_path / 'tmux.conf'
+            config.write_text('set -g mouse on\nset -g status off\n', encoding='utf-8')
+            command = [*server, '-u', '-f', str(config), 'new-session', '-s', 'orchard',
+                       shlex.join(command)]
         widget.start_process(command, cwd=str(tmp_path))
         wait_until(lambda: widget.screen._in_alt_screen and widget._mouse_mode
-                   and 'row 0104' in widget._get_line_text(4))
+                   and 'row 0105' in widget._get_line_text(5))
         widget.set_mouse_click_forward_enabled(start_row == 4)
         if delayed_down:
             from scripts.installed_drag_visual import band_moved
@@ -136,6 +160,8 @@ def test_timer_drag_across_real_pty_pages(tmp_path, start_row, going_up, reverse
         expected = '\n'.join(f'row {i:04d} 中文 sample'
                              for i in range(100 + max(1, start_row),
                                             100 + origin + widget.term_rows - 5))
+        if server:
+            expected = expected.replace('row 0104 中文 sample', '› Weekly orchard report')
         if delayed_down:
             # Release the pending three-row scroll after freezing the endpoint.
             end_line = 100 + origin + widget.term_rows // 2

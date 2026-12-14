@@ -1236,6 +1236,32 @@ class TerminalMouseMixin(TerminalMenuMixin):
                 wheel_pos=QPoint(pos) if pos is not None else None,
                 size=(self.term_rows, self.term_cols))
 
+    def _tui_prompt_bounds(self, state, old, new, delta, lo):
+        """Resolve the two body starts when scrolling across a pinned prompt."""
+        if not delta or lo > 1 or old[0] == new[0]:
+            return lo, lo
+        # Overlap measures the later frame. Its title may still be a normal
+        # transcript row in the earlier frame, even after a multi-line jump.
+        earlier, later = (old, new) if delta > 0 else (new, old)
+        prompt = later[0]
+        if not prompt or prompt[0] != (0, '›') or prompt not in earlier[1:abs(delta) + 1]:
+            return lo, lo
+        earlier_lo = int(bool(earlier[0]) and earlier[0][0] == (0, '›'))
+        if delta > 0:
+            return (earlier_lo if lo else 0), lo
+        if lo or state['bounds'][0] == 1:
+            return lo, earlier_lo
+        # A marker alone is not a fixed header. On reversal, compare the
+        # newly exposed strip with saved rows to detect a title that moved
+        # independently of the body. Preserve ordinary repeated log lines.
+        if earlier_lo:
+            origin = state['origin'] + delta
+            for r in range(-delta):
+                saved = state['rows'].get(origin + r)
+                if saved is not None and self._tui_row_key(saved) != new[r]:
+                    return lo, 1
+        return lo, lo
+
     def _refresh_tui_selection(self, redraw=False):
         """将应用滚动前后的重叠行对齐，保留离屏选区，排除固定标题/输入栏。
 
@@ -1301,6 +1327,7 @@ class TerminalMouseMixin(TerminalMenuMixin):
             lo = state['bounds'][0]
         elif state['scrolled']:
             hi = max(hi, state['bounds'][1])
+        old_lo, lo = self._tui_prompt_bounds(state, old, new, delta, lo)
         old_hi = old_footer if old_footer is not None else hi
         hi = footer if footer is not None else hi
         origin = state['origin']
@@ -1326,7 +1353,7 @@ class TerminalMouseMixin(TerminalMenuMixin):
                 return
         if first_scroll:
             for r in range(self.term_rows):
-                if not lo <= r < old_hi:
+                if not old_lo <= r < old_hi:
                     saved.pop(state['origin'] + r, None)
         for r in range(lo, hi):
             saved[origin + r] = rows[r]

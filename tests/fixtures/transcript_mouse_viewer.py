@@ -48,12 +48,19 @@ accepted = []
 report_path = Path(sys.argv[1])
 delay_last_frame = '--delay-last-frame' in sys.argv[2:]
 delay_down = '--delay-down-frame' in sys.argv[2:]
+pin_prompt = '--pin-prompt' in sys.argv[2:]
 
 
 def draw():
-    parts = ['\x1b[H\x1b[2JFixed transcript header']
-    for row in range(1, rows - 5):
-        parts.append(f'\x1b[{row + 1};1Hrow {offset + row:04d} 中文 sample')
+    parts = ['\x1b[H\x1b[2J']
+    for row in range(rows - 5):
+        index = offset + row
+        text = f'row {index:04d} 中文 sample'
+        if pin_prompt and (index == 104 or (row == 0 and offset > 104)):
+            text = '› Weekly orchard report'
+        elif not pin_prompt and row == 0:
+            text = 'Fixed transcript header'
+        parts.append(f'\x1b[{row + 1};1H{text}')
     for row, text in enumerate(['• Waiting for background terminal (esc to interrupt)',
                                 '  └ gh run watch 123', '↓ Back to bottom · esc',
                                 'Model status', 'Keyboard shortcuts'], rows - 5):
@@ -73,7 +80,11 @@ def draw():
             time.sleep(.01)
 
 
-os.write(1, b'\x1b[?1049h\x1b[?1000;1002;1003;1006h\x1b[?1003l')
+if pin_prompt:
+    # tmux expects separate mode changes for mouse tracking and SGR.
+    os.write(1, b'\x1b[?1049h\x1b[?1002h\x1b[?1006h')
+else:
+    os.write(1, b'\x1b[?1049h\x1b[?1000;1002;1003;1006h\x1b[?1003l')
 draw()
 pending = b''
 pattern = re.compile(rb'\x1b\[<(64|65);(\d+);(\d+)M')
