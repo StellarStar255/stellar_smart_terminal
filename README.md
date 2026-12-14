@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.181 release notes](docs/releases/v1.35.181.md) — Switch windows and tabs with the arrow shortcuts, search across open terminals, reopen closed tabs and launch workspace templates. Review running tasks before closing.
+[v1.35.182 release notes](docs/releases/v1.35.182.md) — The Window Navigator handle keeps its place along the screen edge when you connect, disconnect or rearrange displays.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
