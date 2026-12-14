@@ -52,6 +52,17 @@ class TestUpdateConfig:
         assert app_config.update_config({}) is True
         assert not cfg_path.exists()
 
+    def test_identical_patch_skips_write_but_json_types_are_distinct(self, cfg_path, monkeypatch):
+        from unittest.mock import Mock
+        writer = Mock(wraps=app_config.atomic_write_json)
+        monkeypatch.setattr(app_config, 'atomic_write_json', writer)
+        for value in (1, 1, True, True):
+            assert app_config.update_config({'example': {'enabled': value}})
+        assert writer.call_count == 2
+        assert _read(cfg_path)['example']['enabled'] is True
+        assert app_config.update_config({'missing': None})
+        assert 'missing' in _read(cfg_path)
+
     def test_read_config_tolerant(self, cfg_path):
         assert app_config.read_config() == {}
         cfg_path.write_text('broken', encoding='utf-8')

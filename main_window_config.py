@@ -11,6 +11,7 @@ import proxy_settings
 import os
 import shutil
 import sys
+import time
 from PyQt6 import sip
 from PyQt6.QtWidgets import QMessageBox
 from datetime import datetime
@@ -427,6 +428,20 @@ class ConfigMixin:
         except Exception:
             logger.debug("_save_config: suppressed exception", exc_info=True)
 
+    @classmethod
+    def _merge_workspace_snapshot(cls, config):
+        """Timestamp layout changes, not attempts to checkpoint the same layout."""
+        if not config.get('workspace_restore_enabled', True):
+            return False
+        entries = cls._collect_windows_snapshot()
+        if not entries:
+            return False
+        previous = config.get('workspace_snapshot')
+        if isinstance(previous, dict) and app_config.same_json_value(previous.get('windows'), entries):
+            return False
+        config['workspace_snapshot'] = {'ts': time.time(), 'windows': entries}
+        return True
+
     def _build_config_for_save(self, existing_config: dict):
         """在 app_config 锁内执行：把本窗口的设置原地合并进 existing_config。
 
@@ -471,9 +486,10 @@ class ConfigMixin:
             # The toolbar dialog saves this setting directly. A window that
             # still has an older layout must preserve the saved configuration.
             toolbar_to_save = existing_config.get('toolbar_config', self.toolbar_config)
+            changed = False
             if toolbar_to_save:
                 from toolbar_manager import migrate_toolbar_order
-                migrate_toolbar_order(toolbar_to_save)
+                changed = migrate_toolbar_order(toolbar_to_save)
 
             config = {
                 'presets': presets_to_save,
@@ -550,25 +566,25 @@ class ConfigMixin:
             # （防止退出时快照逐窗缩水，同 _checkpoint_workspace 的约定）。
             if (not self._closing_in_progress
                     and not host_class(self)._batch_closing
-                    and not host_class(self)._workspace_restore_pending
-                    and existing_config.get('workspace_restore_enabled', True)):
+                    and not host_class(self)._workspace_restore_pending):
                 try:
-                    entries = host_class(self)._collect_windows_snapshot()
-                    if entries:
-                        import time as _time
-                        config['workspace_snapshot'] = {
-                            'ts': _time.time(), 'windows': entries}
+                    if self._merge_workspace_snapshot(existing_config):
+                        changed = True
                 except Exception:
                     logger.debug("_build_config_for_save: workspace snapshot skipped",
                                  exc_info=True)
             if self._shortcuts_modified:
                 if self._window_number_modifier == DEFAULT_NUMBER_MODIFIER:
-                    existing_config.pop('window_number_modifier', None)
+                    if 'window_number_modifier' in existing_config:
+                        del existing_config['window_number_modifier']
+                        changed = True
                 else:
                     config['window_number_modifier'] = self._window_number_modifier
-            existing_config.update(config)
             # 清理已废弃的旧键（解析开关换键名后，旧键会因合并写永久残留）
-            existing_config.pop('parse_off_gui_thread', None)
+            if 'parse_off_gui_thread' in existing_config:
+                del existing_config['parse_off_gui_thread']
+                changed = True
+            return app_config.merge_patch(existing_config, config) or changed
 
 
     # ---------- 设置导出/导入（多机同步） ----------

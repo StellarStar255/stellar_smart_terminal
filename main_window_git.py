@@ -1,4 +1,6 @@
 """MainWindow 的 Git 侧面板混入（从 main_window.py 拆出）。面板搭建、显示/隐藏、diff/output 查看、GUI 字体应用。纯方法搬迁，行为不变。"""
+import time
+
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 from git_repository_picker import GitRepositoryPicker
@@ -191,8 +193,10 @@ class GitPanelMixin:
 
     def _shutdown_git_panels(self):
         self._git_picker.cancel_scan()
+        deadline = time.monotonic() + GitPanel._SHUTDOWN_WAIT_MS / 1000
         for panel in [self.git_panel, *self._pending_git_panels.values()]:
-            panel.shutdown()
+            if panel is not None:
+                panel.shutdown(deadline=deadline)
         self._pending_git_panels.clear()
 
     def _on_git_commit_height_changed(self, height: int):

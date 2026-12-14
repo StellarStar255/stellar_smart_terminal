@@ -5284,14 +5284,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                and w._closing_in_progress
                for w in QApplication.instance().topLevelWidgets()):
             return
-        if not MainWindow.workspace_restore_enabled():
-            return
-        entries = MainWindow._collect_windows_snapshot()
-        if not entries:
-            return
-        app_config.update_config(
-            {'workspace_snapshot': {'ts': time.time(), 'windows': entries}},
-            description='workspace checkpoint')
+        app_config.update_config_with(
+            MainWindow._merge_workspace_snapshot, description='workspace checkpoint')
 
     @staticmethod
     def restore_workspace_on_start(primary):

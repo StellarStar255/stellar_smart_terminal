@@ -3,6 +3,7 @@ Git 面板 UI 组件
 提供类似 Cursor IDE 的 Git 管理界面
 """
 import math
+import time
 from collections import deque
 from dataclasses import dataclass
 from weakref import ref as weak_ref
@@ -3948,7 +3949,6 @@ class GitPanel(QWidget):
 
     def _fetch_async(self, force: bool = False):
         """后台 git fetch（不阻塞 UI、不弹窗）。默认 60s 内只抓一次，避免频繁联网。"""
-        import time
         if self._shutting_down or self._git_manager._repo_path is None:
             return
         if self._fetch_running:
@@ -3983,16 +3983,18 @@ class GitPanel(QWidget):
         if not self._active_workers:
             self.workers_idle.emit()
 
-    # shutdown() 给每个后台线程的等待上限（测试里会调短）
+    # One wait budget for all Git operations in a closing window.
     _SHUTDOWN_WAIT_MS = 3000
 
-    def shutdown(self):
+    def shutdown(self, *, deadline=None):
         """关闭前调用：停掉定时器并等待在跑的后台线程，避免线程仍在运行时被销毁导致 abort。
 
         关键：先 kill 正在跑的 git 子进程，否则 push/pull 卡在网络上时
         worker 一直阻塞在 subprocess.communicate()，QThread.terminate() 对
         阻塞在 C 库里的 Python 线程不可靠，会导致整个程序无法退出。
         """
+        if deadline is None:
+            deadline = time.monotonic() + self._SHUTDOWN_WAIT_MS / 1000
         self._shutting_down = True
         self._index_operations.clear()
         self.cancel_detail_request()
@@ -4006,12 +4008,13 @@ class GitPanel(QWidget):
         for worker in self._active_workers:
             worker.requestInterruption()
         try:
-            self._git_manager.cancel_running()
+            self._git_manager.cancel_running(deadline=deadline)
         except Exception:
             logger.debug("shutdown: suppressed exception", exc_info=True)
         for worker in list(self._active_workers):
             try:
-                if worker.isRunning() and not worker.wait(self._SHUTDOWN_WAIT_MS):
+                remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+                if worker.isRunning() and not worker.wait(remaining_ms):
                     # 不再 terminate()：对阻塞在 Python 代码里的线程它会连 GIL
                     # 一起带走（死锁），对阻塞在 C 库里的又不可靠。等不到就让
                     # 它脱离面板，由模块级集合持有到自己结束——线程泄漏一个，

@@ -516,16 +516,19 @@ class GitManager(QObject):
         with self._proc_lock:
             self._active_procs.discard(proc)
 
-    def cancel_running(self):
+    def cancel_running(self, *, deadline=None):
         """终止所有正在运行的 git 子进程（关闭程序或用户取消时调用）。"""
         with self._proc_lock:
             procs = list(self._active_procs)
         for p in procs:
             self._kill_proc(p)
-        # 简短等待让进程真正退出；不长等，因为调用者通常急着关窗口
+        # Share the grace period across subprocesses and respect the window deadline.
+        grace = time.monotonic() + 2
+        if deadline is not None:
+            grace = min(grace, deadline)
         for p in procs:
             try:
-                p.wait(timeout=2)
+                p.wait(timeout=max(0, grace - time.monotonic()))
             except Exception:
                 try:
                     p.kill()

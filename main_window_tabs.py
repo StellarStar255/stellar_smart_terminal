@@ -2211,9 +2211,9 @@ class TabSplitMixin:
             title_changed = new_title != self.windowTitle()
             if title_changed:
                 self.setWindowTitle(new_title)
-            if title_changed or cwd_changed:
-                # 立即刷新导航面板，让列表项即时跟随当前激活的 tab（本地/远程），
-                # 不必等 5 秒轮询。
+            elif cwd_changed:
+                # A changed title already notifies every navigator synchronously.
+                # Equal tab titles need a separate directory notification.
                 try:
                     host_class(self)._broadcast_navigator_refresh()
                 except Exception:

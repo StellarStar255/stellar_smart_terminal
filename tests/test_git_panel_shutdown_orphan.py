@@ -63,6 +63,55 @@ class TestShutdownOrphansRunningWorkers(unittest.TestCase):
             self.app.processEvents()
         self.assertNotIn(worker, git_widget._ORPHANED_WORKERS)
 
+    def test_cancel_running_shares_remaining_time_across_processes(self):
+        from unittest.mock import Mock, patch
+        from git_manager import GitManager
+
+        manager = GitManager()
+        processes = [Mock(), Mock()]
+        manager._active_procs.update(processes)
+        with (patch.object(manager, '_kill_proc') as terminate,
+              patch('git_manager.time.monotonic', side_effect=[10, 10.25, 11.5])):
+            manager.cancel_running(deadline=11)
+        self.assertEqual(terminate.call_count, 2)
+        waits = sorted(proc.wait.call_args.kwargs['timeout'] for proc in processes)
+        self.assertEqual(waits, [0, .75])
+
+    def test_one_shutdown_budget_for_all_repositories_and_workers(self):
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import git_widget
+        from main_window_git import GitPanelMixin
+
+        panels = [git_widget.GitPanel() for _ in range(2)]
+        window = SimpleNamespace(_git_picker=Mock(), git_panel=panels[0],
+                                 _pending_git_panels={'garden': panels[1]})
+        release = threading.Event()
+        workers = []
+        try:
+            for panel in panels:
+                for _ in range(2):
+                    worker = _StubbornWorker(panel, release)
+                    panel._register_worker(worker)
+                    workers.append(worker)
+                    worker.start()
+            with patch.object(git_widget.GitPanel, '_SHUTDOWN_WAIT_MS', 150):
+                start = time.monotonic()
+                GitPanelMixin._shutdown_git_panels(window)
+                elapsed = time.monotonic() - start
+            self.assertLess(elapsed, .45)
+            self.assertFalse(window._pending_git_panels)
+            self.assertTrue(set(workers) <= git_widget._ORPHANED_WORKERS)
+        finally:
+            release.set()
+            for worker in workers:
+                worker.wait(5000)
+            self.app.processEvents()
+            for panel in panels:
+                panel.deleteLater()
+        self.assertFalse(set(workers) & git_widget._ORPHANED_WORKERS)
+
     def test_running_worker_is_detached_from_panel(self):
         import git_widget
         panel = git_widget.GitPanel()

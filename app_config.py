@@ -17,6 +17,7 @@ ok 检查或用非原子写，就会把其它进程维护的字段清空（git_p
     update_config({'theme': 'dark'})           # patch 合并写
     update_config_with(lambda c: c.pop('k', None))   # 复杂修改（删键/嵌套）
 """
+import json
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -126,12 +127,31 @@ def update_config_with(mutator, *, description: str = '') -> bool:
         return False
 
 
+def same_json_value(old, new) -> bool:
+    """Python equality conflates True and 1, and ignores mapping order."""
+    if old is new:
+        return True
+    if old != new or type(old) is not type(new):
+        return False
+    if isinstance(old, (list, dict)):
+        return json.dumps(old, ensure_ascii=False) == json.dumps(new, ensure_ascii=False)
+    return True
+
+
+def merge_patch(cfg: dict, patch: dict) -> bool:
+    """Apply a patch under the save lock. Return False for unchanged JSON."""
+    if all(key in cfg and same_json_value(cfg[key], value) for key, value in patch.items()):
+        return False
+    cfg.update(patch)
+    return True
+
+
 def update_config(patch: dict, *, description: str = '') -> bool:
     """把 patch 合并进配置并写盘（最常用入口），返回是否成功。"""
     if not patch:
         return True
 
     def _apply(cfg):
-        cfg.update(patch)
+        return merge_patch(cfg, patch)
 
     return update_config_with(_apply, description=description)

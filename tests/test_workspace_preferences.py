@@ -1073,6 +1073,26 @@ class TestWorkspacePreferences(unittest.TestCase):
         nav._check_and_refresh()
         self.assertIn(window, nav._cached_windows)
 
+    def test_title_updates_skip_redundant_scans_and_respect_name_sort(self):
+        window, other = self.windows
+        nav = other.nav_panel
+        nav._sort_mode = 'time'
+        nav._apply_compact_mode(True)
+        nav._force_refresh()
+        with patch.object(nav, '_visible_main_windows', wraps=nav._visible_main_windows) as scan:
+            window.setWindowTitle('Violet')
+            scan.assert_not_called()
+            nav._sort_mode = 'name'
+            other.setWindowTitle('Fern')
+            self.assertLess(nav._cached_windows.index(other), nav._cached_windows.index(window))
+            window.setWindowTitle('Aster')
+            self.assertLess(nav._cached_windows.index(window), nav._cached_windows.index(other))
+            nav._apply_compact_mode(False)
+            scan.reset_mock()
+            window.tab_widget.setTabText(window.tab_widget.currentIndex(), 'Tulip')
+            window._update_window_title_from_tab()
+            scan.assert_called_once()
+
     def test_same_folder_compact_navigation_preserves_rows(self):
         window, other = self.windows
         window.working_dir_combo.setCurrentText(self.tmp.name)
@@ -1540,6 +1560,23 @@ class TestWorkspacePreferences(unittest.TestCase):
         actual = [restored._resolve_window(restored.window_list.item(i))._workspace_id
                   for i in range(restored.window_list.count())]
         self.assertEqual(actual, expected)
+
+    def test_unchanged_saves_and_checkpoints_preserve_external_edits(self):
+        window = self.windows[0]
+        window._save_config()
+        app_config.update_config({'presets': [{'name': 'Garden', 'commands': ['echo fern']}]})
+        with patch.object(app_config, 'atomic_write_json', wraps=app_config.atomic_write_json) as write:
+            window._save_config()
+            window._write_workspace_snapshot()
+            write.assert_not_called()
+            window._show_recent_local_commands = not window._show_recent_local_commands
+            window._write_workspace_snapshot()
+            window._save_config()
+            self.assertEqual(write.call_count, 1)
+            self.assertEqual(app_config.read_config()['presets'][0]['name'], 'Garden')
+        app_config.update_config({'parse_off_gui_thread': False})
+        window._save_config()
+        self.assertNotIn('parse_off_gui_thread', app_config.read_config())
 
     def test_batch_quit_keeps_all_windows_after_first_is_destroyed(self):
         self.windows[0]._write_workspace_snapshot()

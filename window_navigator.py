@@ -3553,6 +3553,18 @@ class WindowNavigatorPanel(QWidget):
     def embedded_list_height(self):
         return self._embedded_list_height
 
+    def _on_window_title_changed(self):
+        # Compact labels and tooltips use the directory. Name sorting still
+        # depends on the title even when the visible label stays the same.
+        window = self.sender()
+        if self._compact_mode and self._sort_mode != 'name' and self._last_window_info:
+            cwd = getattr(window, '_window_cwd', None)
+            if cwd and any(wid == id(window) and folder == cwd
+                           for wid, _, _, _, folder in self._last_window_info):
+                return
+        # The rebuild already compares snapshots. Avoid a second global scan.
+        self._refresh_window_list()
+
     def _check_and_refresh(self):
         """轻量级检查，只在必要时刷新"""
         app = QApplication.instance()
@@ -3806,7 +3818,7 @@ class WindowNavigatorPanel(QWidget):
                 w.navigator_output_changed.connect(self._update_status_row)
                 w.navigator_attention_changed.connect(self._update_status_row)
                 w.navigator_tasks_changed.connect(self._update_status_row)
-                w.windowTitleChanged.connect(self._check_and_refresh)
+                w.windowTitleChanged.connect(self._on_window_title_changed)
                 w.destroyed.connect(self._on_hooked_window_destroyed)
                 if self._show_maximize_button:
                     w.installEventFilter(self)
