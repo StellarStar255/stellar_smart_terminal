@@ -1335,6 +1335,7 @@ TRANSLATIONS = {
     "ctx.select_all": "全選",
     "ctx.clear_selection": "清除選擇",
     "ctx.split_horizontal": "左右分割窗格",
+    "ctx.spring_mode": "彈簧模式（所有視窗）",
     "ctx.split_vertical": "上下分割窗格",
     "ctx.close_split": "關閉目前分割窗格",
     "ctx.move_split_left": "向左移動",

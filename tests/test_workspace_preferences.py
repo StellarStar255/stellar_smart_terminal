@@ -1263,6 +1263,31 @@ class TestWorkspacePreferences(unittest.TestCase):
             w._apply_restored_window_state(entry)
             self.assertEqual(w.preset_combo.currentText(), expected)
 
+    def test_terminal_spring_menu_tracks_global_preference(self):
+        from i18n import t
+
+        a, b = self.windows
+
+        def check(window, enabled, toggle=False):
+            def inspect(menu, pos):
+                spring = next(item for item in menu.actions() if item.text() == t('ctx.spring_mode'))
+                self.assertTrue(spring.isCheckable())
+                self.assertEqual(spring.isChecked(), enabled)
+                if toggle:
+                    spring.trigger()
+
+            with patch.object(QMenu, 'exec', inspect):
+                window.terminal._show_terminal_menu(QPoint(), window.terminal)
+
+        check(a, True, toggle=True)
+        self.assertFalse(app_config.read_config()['spring_mode_enabled'])
+        self.assertFalse(b._remote_spring_checkbox.isChecked())
+        check(b, False, toggle=True)
+        self.assertTrue(app_config.read_config()['spring_mode_enabled'])
+        check(a, True)
+        a._remote_spring_checkbox.setChecked(False)
+        check(b, False)
+
     def test_recent_menu_restores_independently_for_windows_in_same_directory(self):
         from i18n import t
 

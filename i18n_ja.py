@@ -1390,6 +1390,7 @@ TRANSLATIONS = {
     "ctx.select_all": "すべて選択",
     "ctx.clear_selection": "選択を解除",
     "ctx.split_horizontal": "左右に分割",
+    "ctx.spring_mode": "自動伸縮（すべてのウィンドウ）",
     "ctx.split_vertical": "上下分割",
     "ctx.close_split": "現在のペインを閉じる",
     "ctx.move_split_left": "左に移動",

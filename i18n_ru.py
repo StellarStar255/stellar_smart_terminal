@@ -1335,6 +1335,7 @@ TRANSLATIONS = {
     "ctx.select_all": "Выделить всё",
     "ctx.clear_selection": "Снять выделение",
     "ctx.split_horizontal": "Разделить по горизонтали",
+    "ctx.spring_mode": "Пружина (все окна)",
     "ctx.split_vertical": "Разделить по вертикали",
     "ctx.close_split": "Закрыть текущую панель",
     "ctx.move_split_left": "Переместить влево",

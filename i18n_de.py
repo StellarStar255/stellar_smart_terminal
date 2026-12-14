@@ -1335,6 +1335,7 @@ TRANSLATIONS = {
     "ctx.select_all": "Alle auswählen",
     "ctx.clear_selection": "Klare Auswahl",
     "ctx.split_horizontal": "Horizontal teilen",
+    "ctx.spring_mode": "Feder (alle Fenster)",
     "ctx.split_vertical": "Vertikal teilen",
     "ctx.close_split": "Aktuelles Teilfenster schließen",
     "ctx.move_split_left": "Links bewegen",

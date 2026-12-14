@@ -1678,6 +1678,7 @@ TRANSLATIONS = {
     "ctx.select_all": {"zh": "全选", "en": "Select All", "fr": "Tout sélectionner"},
     "ctx.clear_selection": {"zh": "清除选择", "en": "Clear Selection", "fr": "Effacer la sélection"},
     "ctx.split_horizontal": {"zh": "左右分屏", "en": "Split Horizontal", "fr": "Diviser horizontalement"},
+    "ctx.spring_mode": {"zh": "弹簧模式（所有窗口）", "en": "Spring (All Windows)", "fr": "Mode élastique (toutes les fenêtres)"},
     "ctx.split_vertical": {"zh": "上下分屏", "en": "V-Split", "fr": "Diviser verticalement"},
     "ctx.close_split": {"zh": "关闭当前分屏", "en": "Close Current Split", "fr": "Fermer le volet actuel"},
     "ctx.move_split_left": {"zh": "向左移动", "en": "Move Left", "fr": "Déplacer à gauche"},

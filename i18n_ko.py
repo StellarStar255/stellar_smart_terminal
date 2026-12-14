@@ -1335,6 +1335,7 @@ TRANSLATIONS = {
     "ctx.select_all": "모두 선택",
     "ctx.clear_selection": "선택 해제",
     "ctx.split_horizontal": "좌우로 분할",
+    "ctx.spring_mode": "자동 확장 (모든 창)",
     "ctx.split_vertical": "상하 분할",
     "ctx.close_split": "현재 분할 창 닫기",
     "ctx.move_split_left": "왼쪽으로 이동",

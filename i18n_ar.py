@@ -1335,6 +1335,7 @@ TRANSLATIONS = {
     "ctx.select_all": "تحديد الكل",
     "ctx.clear_selection": "إلغاء التحديد",
     "ctx.split_horizontal": "تقسيم جانبي",
+    "ctx.spring_mode": "توسيع تلقائي (كل النوافذ)",
     "ctx.split_vertical": "تقسيم رأسي",
     "ctx.close_split": "إغلاق الجزء الحالي",
     "ctx.move_split_left": "نقل إلى اليسار",

@@ -1390,6 +1390,7 @@ TRANSLATIONS = {
     "ctx.select_all": "Seleccionar todo",
     "ctx.clear_selection": "Quitar selección",
     "ctx.split_horizontal": "Dividir horizontalmente",
+    "ctx.spring_mode": "Expansión automática (todas las ventanas)",
     "ctx.split_vertical": "Dividir en vertical",
     "ctx.close_split": "Cerrar el panel actual",
     "ctx.move_split_left": "Mover a la izquierda",

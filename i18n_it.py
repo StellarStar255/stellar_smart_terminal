@@ -1335,6 +1335,7 @@ TRANSLATIONS = {
     "ctx.select_all": "Seleziona tutto",
     "ctx.clear_selection": "Selezione chiara",
     "ctx.split_horizontal": "Dividi in orizzontale",
+    "ctx.spring_mode": "Molla (tutte le finestre)",
     "ctx.split_vertical": "Dividi in verticale",
     "ctx.close_split": "Chiudi riquadro corrente",
     "ctx.move_split_left": "Spostare la sinistra",

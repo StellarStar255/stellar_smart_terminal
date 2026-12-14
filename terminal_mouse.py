@@ -757,6 +757,13 @@ class TerminalMenuMixin:
             if self._has_selection():
                 action("ctx.clear_selection", self._clear_selection)
             menu.addSeparator()
+            owner = getattr(self, '_owner_window', None)
+            if owner is not None and hasattr(owner, '_on_spring_mode_toggled'):
+                spring = menu.addAction(t("ctx.spring_mode"))
+                spring.setCheckable(True)
+                spring.setChecked(owner._spring_mode_enabled)
+                spring.toggled.connect(lambda on: owner._on_spring_mode_toggled(
+                    Qt.CheckState.Checked.value if on else Qt.CheckState.Unchecked.value))
             action("toolbar.split", self.split_horizontal_requested.emit, ("split_h", "Ctrl+Shift++"))
             action("ctx.split_vertical", self.split_vertical_requested.emit, ("split_v", "Ctrl+Shift+-"))
             action("ctx.close_split", self.close_split_requested.emit, ("close_tab", "Ctrl+W"))
