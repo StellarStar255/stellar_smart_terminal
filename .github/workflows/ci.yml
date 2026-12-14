@@ -97,6 +97,11 @@ jobs:
           QT_QPA_PLATFORM: windows
         run: python -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed or test_narrow_table or test_export_grid_rendered or test_oversized_cell_image or test_pdf_emoji or test_follow_ratio or test_repeat_anchor or test_image_cache_tracks or test_wrapped_source or test_hidden_images"
 
+      - name: Check PDF worker and table layout with an offscreen Windows parent
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py -k "test_export_protocol or test_narrow_table or test_export_grid_rendered or test_oversized_cell_image or test_pdf_emoji"
+
       - name: Verify ConPTY recovery and edge placement
         env:
           QT_QPA_PLATFORM: windows
