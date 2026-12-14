@@ -41,7 +41,7 @@ PORTABLE_KEYS = (
     'spring_mode_enabled',
     'explorer_split_horizontal',
     'remote_split_horizontal',
-    'editor_word_wrap',
+    'editor_word_wrap', 'editor_markdown_word_wrap',
     'ai_completion_enabled',
     'navigator_enabled',
     'navigator_edge_auto_hide',
@@ -135,6 +135,8 @@ def validate_settings(settings):
             _require(type(value) is bool, key, 'boolean')
         elif key in ('theme', 'notify_sound', 'git_proxy', 'gui_font_family', 'terminal_font_family', 'editor_font_family'):
             _require(isinstance(value, str), key, 'string')
+        elif key == 'editor_markdown_word_wrap':
+            _require(value in ('inherit', 'on', 'off'), key, 'inherit, on, off')
         elif key == 'language':
             _require(isinstance(value, str) and value in SUPPORTED_LANGUAGES,
                      key, ', '.join(SUPPORTED_LANGUAGES))

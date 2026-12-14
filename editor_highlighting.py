@@ -70,6 +70,8 @@ class _CodeFormats:
         self.link = _make_format(function, underline=True)
         self.bold = QTextCharFormat()
         self.bold.setFontWeight(QFont.Weight.Bold)
+        self.strike = QTextCharFormat()
+        self.strike.setFontStrikeOut(True)
         self.italic = QTextCharFormat()
         self.italic.setFontItalic(True)
         for role, fmt in vars(self).items():
@@ -576,6 +578,9 @@ class MarkdownHighlighter(SourceHighlighter):
         # --- 行内代码 ---
         for m in re.finditer(r'`([^`]+)`', text):
             self.setFormat(m.start(), m.end() - m.start(), self._formats.string)
+
+        for m in re.finditer(r'~~[^~]+~~', text):
+            self.setFormat(m.start(), m.end() - m.start(), self._formats.strike)
 
         # --- 粗体 **text** 或 __text__ ---
         for m in re.finditer(r'(\*\*|__)(.+?)\1', text):

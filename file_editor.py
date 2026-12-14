@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 import uuid
@@ -18,7 +19,7 @@ from pathlib import Path
 
 from file_persistence import atomic_writer, file_sha256
 from remote_edit import REMOTE_MISSING
-from markdown_browser import (MarkdownBrowser, PAD, fenced_sections, preview_lines,
+from markdown_browser import (MarkdownBrowser, MarkdownImageViewer, PAD, FENCE_LINE, fenced_sections, preview_lines,
                               source_headings, patch_line, HeadingPanel)
 import app_config
 import markdown_editing
@@ -40,7 +41,7 @@ from PyQt6.QtCore import (
     QBuffer, QIODevice, QLockFile,
 )
 from PyQt6.QtGui import (
-    QFont, QFontMetrics, QColor, QTextCharFormat,
+    QActionGroup, QFont, QFontMetrics, QColor, QTextCharFormat,
     QKeySequence, QPalette, QShortcut, QPainter, QTextCursor, QTextDocument,
     QPixmap, QImage, QImageReader, QCursor, QGuiApplication, QIcon, QWheelEvent,
     QDesktopServices, QTextBlockFormat, QTextFormat, QTextFrameFormat,
@@ -308,9 +309,11 @@ class CodeEditor(QPlainTextEdit):
     def contextMenuEvent(self, event):
         """在默认编辑菜单（撤销/剪切/复制/粘贴…）末尾追加分屏项。"""
         menu = self.createStandardContextMenu()
-        if self._markdown_pane() and markdown_editing.can_format(self):
+        if self._markdown_pane() and not self.isReadOnly():
             menu.addSeparator()
             for name, shortcut in markdown_editing.format_actions():
+                if not markdown_editing.can_format(self, name):
+                    continue
                 action = menu.addAction(t('editor.' + name) + '\t' + shortcut)
                 action.triggered.connect(
                     lambda checked=False, name=name: markdown_editing.format_selection(self, name))
@@ -365,6 +368,18 @@ class CodeEditor(QPlainTextEdit):
                 lambda checked: area.word_wrap_toggled.emit(bool(checked)))
         else:
             act_wrap.setEnabled(False)
+
+        markdown = self._markdown_pane()
+        if markdown:
+            wrap = menu.addMenu(t('editor.md_wrap'))
+            group = QActionGroup(wrap)
+            for mode, key in [('inherit', 'editor.inherit_wrap'), ('on', 'status.enabled'),
+                              ('off', 'status.disabled')]:
+                action = wrap.addAction(t(key))
+                group.addAction(action)
+                action.setCheckable(True)
+                action.setChecked(markdown._md_wrap == mode)
+                action.triggered.connect(lambda checked, m=mode: markdown._set_md_wrap(m))
 
         menu.addSeparator()
         act_h = menu.addAction(self._split_menu_icon('h', icon_color), t("editor.split_h_menu"))
@@ -613,9 +628,9 @@ class CodeEditor(QPlainTextEdit):
             event.accept()
             return
 
-        if not plain_modifier and self.textCursor().hasSelection():
+        if not plain_modifier:
             operation = markdown_editing.format_key(event)
-            if operation and self._markdown_pane() and markdown_editing.can_format(self):
+            if operation and self._markdown_pane() and markdown_editing.can_format(self, operation):
                 markdown_editing.format_selection(self, operation)
                 event.accept()
                 return
@@ -636,6 +651,12 @@ class CodeEditor(QPlainTextEdit):
         ):
             if self._handle_pair_backspace():
                 return
+
+        if (key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab)
+                and mods in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier)
+                and self._markdown_pane() and markdown_editing.indent_list(
+                    self, key == Qt.Key.Key_Backtab or bool(mods & Qt.KeyboardModifier.ShiftModifier))):
+            return
 
         # Shift+Tab 在 Qt 中通常表现为 Key_Backtab
         if key == Qt.Key.Key_Backtab or (
@@ -1588,6 +1609,11 @@ class FileEditorWidget(QWidget):
         self._in_image_mode = False  # 当前显示的是否是图片预览
         self._image_pixmap: QPixmap | None = None  # 原始未缩放的 QPixmap
         # Markdown 预览：只读渲染页（源文本 → 预览单向转换，绝不写回缓冲区/文件）
+        self._md_back = []
+        self._md_forward = []
+        self._md_navigating = False
+        self._global_wrap = False
+        self._md_wrap = 'inherit'
         self._md_preview_supported = False  # 当前文件是否为 Markdown
         self._html_preview_supported = False  # 当前文件是否为 HTML（预览走系统浏览器）
         self._in_md_preview = False         # 当前是否显示渲染预览页
@@ -1637,6 +1663,7 @@ class FileEditorWidget(QWidget):
         self._md_save_ratio = QTimer(self)
         self._md_save_ratio.setSingleShot(True)
         self._md_save_ratio.timeout.connect(self._save_md_ratio)
+        self._md_follow_pending = False
         self._md_follow = QTimer(self)
         self._md_follow.setSingleShot(True)
         self._md_follow.timeout.connect(self._follow_source)
@@ -1709,6 +1736,7 @@ class FileEditorWidget(QWidget):
         self.md_btn.setToolTip(t("editor.md_preview_tooltip"))
         self.md_btn.clicked.connect(self._on_preview_btn_clicked)
         self.md_btn.setVisible(False)
+        self._nav_buttons = self._make_nav_buttons(header_layout)
         self.read_btn = QPushButton("⛶")
         self.read_btn.clicked.connect(self._focus_reading)
         self.follow_btn = QPushButton("↕")
@@ -1847,9 +1875,11 @@ class FileEditorWidget(QWidget):
         self._md_browser = MarkdownBrowser()
         self._md_browser.setFrameShape(QFrame.Shape.NoFrame)
         # 不让浏览器自己跳转（防止预览页被导航到别的文档）；
-        # 链接点击统一走 _on_md_link_clicked，只放行 http/https 到系统浏览器
+        # 相对 Markdown 链接留在当前窗格，仅 HTTP(S) 交给系统浏览器。
         self._md_browser.setOpenLinks(False)
         self._md_browser.setOpenExternalLinks(False)
+        self._md_browser.imageRequested.connect(self._view_md_image)
+        self._md_browser.navigate.connect(self._navigate_md)
         self._md_browser.anchorClicked.connect(self._on_md_link_clicked)
         # 预览只读、每次重渲染都整篇重建：撤销栈纯属白记（大文档上还要
         # 为后处理的每次编辑分配撤销条目）
@@ -1868,6 +1898,7 @@ class FileEditorWidget(QWidget):
         self._preview_layout.addWidget(self._md_browser)
         self._stack.addWidget(page)  # index 2
         self._md_browser.sourceRequested.connect(self._locate_source)
+        self._md_browser.copyRequested.connect(self._copy_md_code)
 
         self._reading_row = QHBoxLayout()
         self._reading_row.setSpacing(0)
@@ -1944,9 +1975,14 @@ class FileEditorWidget(QWidget):
 
     def _search_target(self):
         if self._md_split:
-            if self.search_bar.isAncestorOf(QApplication.focusWidget()):
+            # A window can retain local focus while macOS activates a menu or
+            # another window. QApplication.focusWidget() can be None then.
+            focus = self.window().focusWidget()
+            if self.search_bar.isAncestorOf(focus):
                 return self.search_bar.editor
-            return self._md_browser if self._md_browser.hasFocus() else self.editor
+            if focus is self._md_browser or self._md_browser.isAncestorOf(focus):
+                return self._md_browser
+            return self.editor
         return self._md_browser if self._in_md_preview else self.editor
 
     def _open_search(self):
@@ -2291,6 +2327,8 @@ class FileEditorWidget(QWidget):
         self.outline_btn.setStyleSheet(toggle_btn_style)
         self.live_btn.setStyleSheet(toggle_btn_style)
         self.follow_btn.setStyleSheet(toggle_btn_style)
+        for button in self._nav_buttons:
+            button.setStyleSheet(toggle_btn_style)
         self.read_btn.setStyleSheet(toggle_btn_style)
         self.outline.setStyleSheet(f"""
             QFrame {{ background: {bg_medium}; color: {text}; }}
@@ -2400,6 +2438,7 @@ class FileEditorWidget(QWidget):
             self.ai_btn.setToolTip(t("editor.ai_toggle_tooltip"))
         self.live_btn.setToolTip(t('editor.live'))
         self.follow_btn.setToolTip(t('editor.follow'))
+        self._sync_nav_buttons()
         self.read_btn.setToolTip(t('editor.focus'))
         self.outline.apply_language()
         self.outline_btn.setToolTip(t('editor.outline'))
@@ -2424,7 +2463,19 @@ class FileEditorWidget(QWidget):
 
     def set_word_wrap(self, enabled: bool):
         """设置本窗格自动换行（下发到内部 CodeEditor）。"""
+        self._global_wrap = bool(enabled)
+        if self._md_preview_supported and self._md_wrap in ('on', 'off'):
+            enabled = self._md_wrap == 'on'
         self.editor.set_word_wrap(bool(enabled))
+
+    def _set_md_wrap(self, mode):
+        if not app_config.update_config({'editor_markdown_word_wrap': mode}):
+            QMessageBox.warning(self, t('editor.error'), t('editor.wrap_failed'))
+            return
+        for pane in QApplication.allWidgets():
+            if isinstance(pane, FileEditorWidget) and pane._md_preview_supported:
+                pane._md_wrap = mode
+                pane.set_word_wrap(pane._global_wrap)
 
     def eventFilter(self, obj, event):
         """点击 / 聚焦本窗格的编辑区时，通知 EditorArea 把本窗格设为活动窗格。
@@ -2859,6 +2910,14 @@ class FileEditorWidget(QWidget):
         """标记当前文件是否支持 Markdown 预览，并同步按钮可见性。"""
         supported = bool(supported)
         self._md_preview_supported = supported
+        if not self._md_navigating:
+            self._md_back.clear()
+            self._md_forward.clear()
+        self._sync_nav_buttons()
+        if supported:
+            mode = app_config.read_config().get('editor_markdown_word_wrap')
+            self._md_wrap = mode if mode in ('on', 'off') else 'inherit'
+        self.set_word_wrap(self._global_wrap)
         self.read_btn.setVisible(supported)
         self.live_btn.setVisible(supported)
         self.outline_btn.setVisible(supported)
@@ -2928,6 +2987,7 @@ class FileEditorWidget(QWidget):
         app_config.update_config({'markdown_split_ratio': self._md_ratio})
 
     def _queue_follow(self):
+        self._md_follow_pending = False
         if self._md_split and self.follow_btn.isChecked() and not self._loading:
             if not self._md_follow.isActive():
                 self._md_follow.start(16)
@@ -2938,8 +2998,10 @@ class FileEditorWidget(QWidget):
         return self._md_lines
 
     def _follow_source(self):
-        if (not self._md_split or not self.follow_btn.isChecked()
-                or self._md_live.isActive() or self._loading):
+        if not self._md_split or not self.follow_btn.isChecked() or self._loading:
+            return
+        if self._md_live.isActive():
+            self._md_follow_pending = True
             return
         source = self.editor.verticalScrollBar()
         view = self._md_browser
@@ -2963,6 +3025,7 @@ class FileEditorWidget(QWidget):
         self._md_live.stop()
         self._md_refit_timer.stop()
         self._md_follow.stop()
+        self._md_follow_pending = False
         self.follow_btn.hide()
         if not keep_preview:
             self._md_snapshot = []
@@ -3048,8 +3111,35 @@ class FileEditorWidget(QWidget):
         else:
             self._render_md_preview()
             self._md_last_full_edit = True
-        if self.editor.hasFocus():
+        # Only a source scroll should interrupt independent reading.
+        if self._md_follow_pending:
             self._queue_follow()
+
+    def _copy_md_code(self, first):
+        view = self._md_browser
+        block = view.document().findBlockByNumber(first)
+        header = block.previous().blockFormat()
+        if header.stringProperty(PAD) != 'top':
+            return
+        if header.hasProperty(FENCE_LINE):
+            line = self._source_line_now(header.intProperty(FENCE_LINE))
+            lines = self.editor.toPlainText().split('\n') if self._md_live.isActive() else self._md_snapshot
+            section = next((body for start, _, body in fenced_sections(lines) if start == line), None)
+            if section is None:
+                self._render_md_preview()
+                return
+        else:
+            # Indented code has no explicit delimiters. Avoid copying old text
+            # when an edit could have moved or removed this block.
+            if self._md_live.isActive():
+                self._render_md_preview()
+                return
+            section = []
+            while block.isValid() and not block.blockFormat().hasProperty(PAD):
+                section.append(block.text().removeprefix('  '))
+                block = block.next()
+        QApplication.clipboard().setText('\n'.join(section))
+        view.copied(first)
 
     def _locate_source(self, block):
         if not self._in_md_preview or not self._md_snapshot:
@@ -3144,6 +3234,8 @@ class FileEditorWidget(QWidget):
         dialog.setStyleSheet(f'QDialog {{ background: {bg}; }} QPushButton {{ color: {fg}; background: {bg}; padding: 6px; }}')
         layout = QVBoxLayout(dialog)
         toolbar = QHBoxLayout()
+        self._focus_nav = self._make_nav_buttons(toolbar)
+        self._sync_nav_buttons()
         for label, action in ((t('editor.outline'), self._show_outline),
                               (t('editor.search_placeholder'), self._open_search),
                               (t('common.close') + '  Esc', dialog.reject)):
@@ -3151,7 +3243,7 @@ class FileEditorWidget(QWidget):
             button.setAutoDefault(False)
             button.clicked.connect(action)
             toolbar.addWidget(button)
-        toolbar.insertStretch(2)
+        toolbar.insertStretch(4)
         layout.addLayout(toolbar)
         searching = not self.search_bar.isHidden()
         layout.addWidget(self.search_bar)
@@ -3350,6 +3442,60 @@ class FileEditorWidget(QWidget):
         finally:
             edit.endEditBlock()
 
+    def _md_image_path(self, name):
+        if not self._current_file or not name or name.startswith(('//', '\\\\')):
+            return ''
+        url = QUrl(name)
+        if url.authority() or (url.scheme() and not url.isLocalFile() and not os.path.isabs(name)):
+            return ''
+        root = os.path.dirname(os.path.abspath(self._current_file))
+        for candidate in (name, url.toLocalFile() if url.isLocalFile() else url.path()):
+            if not candidate or '\x00' in candidate or candidate.startswith(('//', '\\\\')):
+                continue
+            path = os.path.abspath(os.path.join(root, candidate))
+            if os.path.isfile(path):
+                return path
+        return ''
+
+    def _view_md_image(self, name):
+        path = self._md_image_path(name)
+        parent = self._focus_dialog or self
+        image = QImage(path) if path else QImage()
+        if image.isNull():
+            QMessageBox.warning(parent, t('editor.error'), t('editor.read_error', error=name))
+            return
+
+        def context(dialog, point):
+            menu = QMenu(dialog)
+            self._md_image_actions(menu, path, image)
+            menu.exec(point)
+
+        viewer = MarkdownImageViewer(parent, image, os.path.basename(path), context)
+        viewer.open()
+
+    def _md_image_actions(self, menu, path, image=None):
+        import pasted_images_dialog
+
+        def copy():
+            original = image if image is not None else QImage(path)
+            if original.isNull():
+                QMessageBox.warning(self._focus_dialog or self, t('editor.error'),
+                                    t('editor.read_error', error=path))
+                return
+            QApplication.clipboard().setImage(original)
+
+        def open_default():
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+                QMessageBox.warning(self._focus_dialog or self, t('editor.error'),
+                                    t('explorer.open_default_failed', name=os.path.basename(path)))
+
+        menu.addAction(t('editor.copy_image'), copy)
+        if (Path(path).suffix.lower() in _IMAGE_EXTENSIONS
+                and Path(os.path.realpath(path)).suffix.lower() in _IMAGE_EXTENSIONS):
+            menu.addAction(t('explorer.open_default'), open_default)
+        key = {'darwin': 'finder', 'win32': 'explorer'}.get(sys.platform, 'file_manager')
+        menu.addAction(t('explorer.reveal_in_' + key), lambda: pasted_images_dialog._reveal_in_file_manager(path))
+
     def _fit_md_images(self, doc):
         """把宽于视口的内嵌图片等比缩到视口宽（GitHub 风格），消除横向滚动。
 
@@ -3360,8 +3506,6 @@ class FileEditorWidget(QWidget):
                       - 2 * doc.documentMargin() - 8)
         if avail < 100:   # 视口还没布局好（宽度无意义）时不缩放
             return
-        base_dir = (os.path.dirname(os.path.abspath(self._current_file))
-                    if self._current_file else '')
 
         fits = []   # (pos, len, new_fmt)
         block = doc.begin()
@@ -3376,8 +3520,10 @@ class FileEditorWidget(QWidget):
                     if w <= 0:
                         # 无显式宽度 → 读自然尺寸（本地文件才读得到）
                         name = fmt.name()
-                        path = (name if os.path.isabs(name)
-                                else os.path.join(base_dir, name))
+                        path = self._md_image_path(name)
+                        if not path:
+                            it += 1
+                            continue
                         size = QImageReader(path).size()
                         if not size.isValid():
                             it += 1
@@ -3412,8 +3558,6 @@ class FileEditorWidget(QWidget):
         有显式显示宽度的图按 显示宽 × DPR 预缩放（只缩不放，省内存也省
         每帧缩放），结果缓存在窗格上跨重渲染复用——滚动路径只剩贴图。
         """
-        base_dir = (os.path.dirname(os.path.abspath(self._current_file))
-                    if self._current_file else '')
         dpr = self._md_browser.devicePixelRatioF() or 1.0
         used = {}
         block = doc.begin()
@@ -3425,8 +3569,10 @@ class FileEditorWidget(QWidget):
                 if cf.isImageFormat():
                     self._md_has_images = True
                     name = cf.toImageFormat().name()
-                    path = (name if os.path.isabs(name)
-                            else os.path.join(base_dir, name))
+                    path = self._md_image_path(name)
+                    if not path:
+                        it += 1
+                        continue
                     try:
                         mtime = os.stat(path).st_mtime_ns
                     except OSError:
@@ -3738,7 +3884,8 @@ class FileEditorWidget(QWidget):
         runs = []      # (first_pos, last_block_end_pos, indent)
         quotes = []    # block_pos
         code_line_starts = []   # 每个代码行行首位置（插入左内边距空格用）
-        sections = iter(fenced_sections(text))
+        sections = iter(fenced_sections(text.split("\n")))
+        openers = {}
         section = next(sections, None)
         block = doc.begin()
         while block.isValid():
@@ -3752,15 +3899,23 @@ class FileEditorWidget(QWidget):
             # Qt may merge neighbouring fences with the same language. Verify
             # each line before using a source boundary, including repeated lines.
             matched = 0
+            # Qt omits a fence containing only empty lines.
+            while section and not any(section[2]) and block.text():
+                section = next(sections, None)
+            body = section[2] if section else ()
+            # Qt may discard leading empty lines in a fence.
+            while matched < len(body) and not body[matched] and block.text():
+                matched += 1
             while True:
                 code_line_starts.append(block.position())
-                if section and section[matched].strip() == block.text().strip():
+                if matched < len(body) and body[matched].strip() == block.text().strip():
                     matched += 1
-                    if matched == len(section):
+                    if matched == len(body):
+                        openers[first.position()] = section[0]
                         section = next(sections, None)
                         break
                 else:
-                    matched = 0
+                    matched = len(body)
                 nxt = block.next()
                 if not _is_code(nxt) or _lang(nxt) != _lang(first):
                     break
@@ -3780,7 +3935,8 @@ class FileEditorWidget(QWidget):
         for qpos in quotes:
             edits.append((qpos, 'quote-bar', 0))
         for cpos in code_line_starts:
-            edits.append((cpos, 'code-left-pad', 0))
+            if cpos:  # position zero moves when inserting the first header
+                edits.append((cpos, 'code-left-pad', 0))
         edits.sort(reverse=True)
 
         bar_fmt = QTextCharFormat()
@@ -3805,12 +3961,17 @@ class FileEditorWidget(QWidget):
                 nbf.setProperty(self._MD_PAD_PROP,
                                 'top' if kind == 'pad-top' else 'bottom')
                 nbf.setIndent(indent)   # 与围栏同缩进，面板左缘对齐
+                if kind in ('pad-top', 'first-header'):
+                    start = 0 if kind == 'first-header' else pos + 1
+                    if start in openers:
+                        nbf.setProperty(FENCE_LINE, openers[start])
                 if kind == 'first-header':
                     original = c.blockFormat()
                     nbf.setProperty(self._MD_PAD_PROP, 'top')
                     c.setBlockFormat(nbf)
                     c.setBlockCharFormat(pad_char)
                     c.insertBlock(original)
+                    c.insertText('  ')
                 else:
                     c.insertBlock(nbf, pad_char)
 
@@ -4084,16 +4245,114 @@ class FileEditorWidget(QWidget):
         _fix_tables(doc.rootFrame())
         edit_cursor.endEditBlock()
 
+    def _make_nav_buttons(self, layout):
+        buttons = []
+        for forward, label in ((False, '←'), (True, '→')):
+            button = QPushButton(label)
+            button.setFixedSize(26, 26)
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda checked, f=forward: self._navigate_md(f))
+            button.hide()
+            layout.addWidget(button)
+            buttons.append(button)
+        return buttons
+
+    def _sync_nav_buttons(self):
+        for pair in (self._nav_buttons, self._focus_nav if self._focus_dialog else ()):
+            for button, stack, key, shortcut in zip(
+                    pair, (self._md_back, self._md_forward),
+                    ('editor.nav_back', 'editor.nav_forward'), ('Alt+Left', 'Alt+Right')):
+                button.setVisible(bool(self._md_back or self._md_forward))
+                button.setEnabled(bool(stack))
+                button.setToolTip(t(key) + '  ' + QKeySequence(shortcut).toString(
+                    QKeySequence.SequenceFormat.NativeText))
+
+    def _md_location(self):
+        return (self._current_file, self._md_browser.verticalScrollBar().value(),
+                self._md_browser.horizontalScrollBar().value(),
+                self.editor.verticalScrollBar().value())
+
+    def _navigate_md(self, forward):
+        source, dest = self._md_forward, self._md_back
+        if not forward:
+            source, dest = dest, source
+        if not source:
+            return
+        current = self._md_location()
+        path, y, x, line = source[-1]
+        if not self._open_md_target(path):
+            return
+        dest.append(current)
+        source.pop()
+        self._md_browser.setFocus()
+        self._sync_nav_buttons()
+        self.editor.verticalScrollBar().setValue(line)
+        self._md_follow.stop()
+        self._md_browser.document().size()
+        self._md_browser.verticalScrollBar().setValue(y)
+        self._md_browser.horizontalScrollBar().setValue(x)
+
+    def _visit_md(self, path, fragment):
+        current = self._md_location()
+        if self._open_md_target(path, fragment) and current != self._md_location():
+            self._md_browser.setFocus()
+            self._md_back.append(current)
+            del self._md_back[:-80]
+            self._md_forward.clear()
+            self._sync_nav_buttons()
+
     def _on_md_link_clicked(self, url: QUrl):
-        """预览页链接点击：http/https 放行到系统浏览器；#锚点 跳到对应标题。
-        其余（本地文件/相对链接/其他 scheme）一律忽略，防止预览页意外导航
-        或触碰本地文件。"""
+        """Keep local Markdown navigation in the same pane and its existing buffers."""
         if url.scheme() in ('http', 'https'):
             QDesktopServices.openUrl(url)
             return
-        # 文档内锚点（GitHub 目录写法 [..](#features--功能)）
-        if url.hasFragment() and not url.path() and not url.scheme():
-            self._md_scroll_to_heading(url.fragment())
+        if not url.isValid() or url.scheme() or url.authority():
+            return
+        path = url.path()
+        if not path:
+            if url.hasFragment():
+                self._visit_md(self._current_file, url.fragment())
+            return
+        if (not self._current_file or self._current_file in self._remote_locations
+                or self._current_file in self._remote_sync_states
+                or path.startswith(('/', '\\')) or ':' in path or '\x00' in path
+                or Path(path).suffix.lower() not in ('.md', '.markdown')):
+            return
+        target = os.path.abspath(os.path.join(os.path.dirname(self._current_file), path))
+        if Path(os.path.realpath(target)).suffix.lower() not in ('.md', '.markdown'):
+            return
+        self._visit_md(target, url.fragment())
+
+    def _open_md_target(self, path, fragment=''):
+        split = self._md_split
+        focus = self._focus_dialog is not None
+        if focus:
+            previous_mode = self._previous_mode
+            split = previous_mode == 'split'
+        if path != self._current_file:
+            self._md_navigating = True
+            try:
+                if not self.open_file(path):
+                    return False
+            finally:
+                self._md_navigating = False
+            if split:
+                self._set_live_preview(True)
+            elif not self._in_md_preview:
+                self._set_md_preview(True, sync_scroll=False)
+            if focus:
+                self._focus_reading()
+                self._previous_mode = previous_mode
+        elif not self._in_md_preview:
+            self._set_md_preview(True, sync_scroll=False)
+        self._md_follow.stop()
+        self._md_follow_pending = False
+        self._md_adjust.stop()
+        if fragment:
+            self._md_scroll_to_heading(fragment)
+        else:
+            self._md_browser.verticalScrollBar().setValue(0)
+        return True
 
     @staticmethod
     def _md_github_slug(text: str) -> str:
@@ -4110,18 +4369,30 @@ class FileEditorWidget(QWidget):
             return
         doc = self._md_browser.document()
         doc.size()   # 惰性布局：先完成整篇布局，blockBoundingRect 才可靠
-        collapse = lambda s: re.sub(r'-{2,}', '-', s)
+        used = set()
+        counts = {}
+        fallback = None
         block = doc.begin()
         while block.isValid():
             if block.blockFormat().headingLevel():
-                slug = self._md_github_slug(block.text())
-                # 宽松一档：连续连字符折叠后也算命中（slug 方言差异）
-                if slug == want or collapse(slug) == collapse(want):
-                    r = doc.documentLayout().blockBoundingRect(block)
-                    self._md_browser.verticalScrollBar().setValue(
-                        max(0, int(r.y()) - 8))
-                    return
+                base = self._md_github_slug(block.text())
+                n = counts.get(base, 0)
+                slug = base if not n else f'{base}-{n}'
+                while slug in used:
+                    n += 1
+                    slug = f'{base}-{n}'
+                used.add(slug)
+                counts[base] = n + 1
+                if slug == want:
+                    self._jump_heading(block.blockNumber())
+                    return True
+                if fallback is None and re.sub('-+', '-', slug) == re.sub('-+', '-', want):
+                    fallback = block.blockNumber()
             block = block.next()
+        if fallback is not None:
+            self._jump_heading(fallback)
+            return True
+        return False
 
     def _show_md_context_menu(self, pos):
         """预览页右键菜单：Qt 标准项（复制/全选）+ 源码页同款窗格级动作。
@@ -4130,11 +4401,18 @@ class FileEditorWidget(QWidget):
         源码编辑器冒泡到本窗格，与源码页路径一致。
         """
         menu = self._md_browser.createStandardContextMenu(pos)
+        name = self._md_browser.image_at(pos)
+        path = self._md_image_path(name)
+        if path and QImageReader(path).canRead():
+            menu.addSeparator()
+            menu.addAction(t('editor.view_image'), lambda: self._view_md_image(name))
+            self._md_image_actions(menu, path)
+            menu.addSeparator()
         block = self._md_browser.cursorForPosition(pos).blockNumber()
         menu.addAction(t('editor.locate'), lambda: self._locate_source(block))
         if not self._focus_dialog:
             self.editor.append_pane_actions(menu)
-        menu.exec(self._md_browser.mapToGlobal(pos))
+        menu.exec(self._md_browser.viewport().mapToGlobal(pos))
 
     def goto_line(self, line_no: int):
         """把光标移动到第 line_no 行（1 基）并滚动到可见处。

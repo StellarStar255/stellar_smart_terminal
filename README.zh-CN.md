@@ -64,8 +64,10 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **Project Quick Launch (⚡) / 项目快速启动** — 粘贴文件夹路径，自动新建标签并运行预设；最近目录一键复用
 - **File Explorer & Editor / 文件管理与编辑器**
   - **Markdown 阅读** — 用 **☰** 搜索标题、折叠章节或固定目录。**◫** 并排显示源码和实时预览，记住拖动后的分屏比例。开启 **↕** 后，预览跟随源码滚动，仍可单独滚动预览。**◎** 切换源码和预览。**⛶** 进入专注阅读，按 Esc 回到之前的布局。
-  - **定位与复制** — 查找作用于当前聚焦的视图。按住 Ctrl（macOS 用 ⌘）点击预览正文可定位到源码。点击代码块上方的「复制」可保留原始缩进。
+  - **定位与复制** — 查找作用于当前聚焦的视图。按住 Ctrl（macOS 用 ⌘）点击预览正文可定位到源码。点击代码块上方的「复制」可保留 Tab 和空行，尚未刷新到预览的修改也会一起复制。
+  - **链接与图片** — 点击 `notes.md#harvest-1` 这类相对链接，在当前窗格跳到另一篇文档的同名标题。用 ← 和 → 或 Alt+左右方向键往返。点击本地图片后可滚轮缩放、拖动查看，按 Esc 返回原处。右键可复制原图、用默认程序打开或在文件管理器中定位。
   - **Markdown 编辑** — 列表行尾按回车，自动续写项目、递增编号或添加未勾选的任务。空项目上再按回车结束列表。代码围栏起始行按回车会补齐闭合围栏。Shift+Enter 可直接换行。选中单行文字后右键设置格式，也可用 Ctrl+B 加粗、Ctrl+I 斜体、Ctrl+Shift+C 行内代码、Ctrl+Shift+K 插入链接。macOS 将 Ctrl 换成 ⌘。
+  - **列表与格式** — Tab 和 Shift+Tab 调整列表层级，Ctrl+Shift+L 切换任务列表，Ctrl+Shift+S 切换删除线，Ctrl+Shift+J 把选中行包成代码块。右键可单独设置 Markdown 源码自动换行，默认跟随全局设置。
 - **Git GUI** — stage, commit, push, pull, diff, branch
 - **LLM Proxy / LLM 代理** — OpenAI-compatible / 兼容 OpenAI 接口
 - **VS Code Extensions / VS Code 扩展浏览**

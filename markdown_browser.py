@@ -1,18 +1,44 @@
 """Read-only Markdown surface. Keep controls outside selectable document text."""
 import re
 from bisect import bisect_left, bisect_right
-from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QTimer
-from PyQt6.QtGui import QTextCursor, QTextFormat, QColor, QPainter, QShortcut, QKeySequence
-from PyQt6.QtWidgets import (QApplication, QPushButton, QTextBrowser, QFrame, QHBoxLayout,
+from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QPointF, QTimer
+from PyQt6.QtGui import QTextCursor, QTextFormat, QColor, QPixmap, QPainter, QShortcut, QKeySequence
+from PyQt6.QtWidgets import (QApplication, QDialog, QGraphicsView, QGraphicsScene, QPushButton, QTextBrowser, QFrame, QHBoxLayout,
                              QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from i18n import t
 
 PAD = QTextFormat.Property.UserProperty
+FENCE_LINE = PAD + 42
 
 
 class MarkdownBrowser(QTextBrowser):
     sourceRequested = pyqtSignal(int)
+    copyRequested = pyqtSignal(int)
+    navigate = pyqtSignal(bool)
+    imageRequested = pyqtSignal(str)
+
+    def image_at(self, pos):
+        point = QPointF(pos) + QPointF(self.horizontalScrollBar().value(),
+                                      self.verticalScrollBar().value())
+        doc = self.document()
+        offset = doc.documentLayout().hitTest(point, Qt.HitTestAccuracy.ExactHit)
+        if offset < 0 or doc.characterAt(offset) != '\ufffc':
+            return ''
+        cursor = QTextCursor(doc)
+        cursor.setPosition(offset)
+        cursor.movePosition(QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor)
+        fmt = cursor.charFormat()
+        return fmt.toImageFormat().name() if fmt.isImageFormat() else ''
+
+
+    def keyPressEvent(self, event):
+        if (event.modifiers() == Qt.KeyboardModifier.AltModifier
+                and event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right)):
+            self.navigate.emit(event.key() == Qt.Key.Key_Right)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def mousePressEvent(self, event):
         pos = event.position().toPoint()
@@ -22,6 +48,13 @@ class MarkdownBrowser(QTextBrowser):
             self.sourceRequested.emit(self.cursorForPosition(pos).blockNumber())
             event.accept()
             return
+        if (event.button() == Qt.MouseButton.LeftButton and not event.modifiers()
+                and not self.anchorAt(pos)):
+            name = self.image_at(pos)
+            if name:
+                event.accept()
+                self.imageRequested.emit(name)
+                return
         super().mousePressEvent(event)
 
     def __init__(self):
@@ -38,13 +71,10 @@ class MarkdownBrowser(QTextBrowser):
 
     def _copy_code(self):
         button = self.sender()
-        block = self.document().findBlockByNumber(button.property('firstLine'))
-        lines = []
-        while block.isValid() and not block.blockFormat().hasProperty(PAD):
-            lines.append(block.text().removeprefix('  '))
-            block = block.next()
-        QApplication.clipboard().setText('\n'.join(lines))
-        self._copied = (self.document().revision(), button.property('firstLine'))
+        self.copyRequested.emit(button.property('firstLine'))
+
+    def copied(self, first):
+        self._copied = (self.document().revision(), first)
         self._feedback.start(1400)
         self.viewport().update()
 
@@ -171,27 +201,25 @@ def preview_lines(doc, lines):
     return result
 
 
-def fenced_sections(text):
-    """Yield source lines for each fence. Qt drops boundaries between adjacent runs."""
+def fenced_sections(lines):
+    """Yield opener, exclusive body end and body, before Qt expands tabs."""
     marker = ''
-    body = []
-    for line in text.split('\n'):
+    for index, line in enumerate(lines):
         if marker:
             stripped = line.lstrip(' ')
             if (len(line) - len(stripped) <= 3 and stripped.startswith(marker)
                     and not stripped.rstrip().strip(marker[0])):
-                if body:
-                    yield body
+                if index > start + 1:
+                    yield start, index, lines[start + 1:index]
                 marker = ''
-                body = []
-            else:
-                body.append(line)
         else:
             match = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
             if match:
-                marker = match[1]
-    if body:
-        yield body
+                start, marker = index, match[1]
+    if marker:
+        end = len(lines) - int(not lines[-1])
+        if end > start + 1:
+            yield start, end, lines[start + 1:end]
 
 
 def patch_line(doc, old, new, mapping):
@@ -339,3 +367,71 @@ class HeadingPanel(QFrame):
         if self.tree.currentItem() is not item:
             self.tree.setCurrentItem(item)
             self.tree.scrollToItem(item)
+
+
+class _ImageCanvas(QGraphicsView):
+    zoomChanged = pyqtSignal(float)
+
+    def __init__(self, image, parent):
+        super().__init__(parent)
+        self.setScene(QGraphicsScene(self))
+        self.scene().addPixmap(QPixmap.fromImage(image))
+        self.setDragMode(self.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(self.ViewportAnchor.AnchorUnderMouse)
+        self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        self.setBackgroundBrush(QColor('#202329'))
+        self.fitting = True
+
+    def set_zoom(self, value=None):
+        self.fitting = value is None
+        bounds = self.sceneRect()
+        fit = min(1., max(1, self.width() - 8) / bounds.width(),
+                  max(1, self.height() - 8) / bounds.height())
+        factor = fit if self.fitting else min(16., max(min(.05, fit), value))
+        ratio = factor / self.transform().m11()
+        self.scale(ratio, ratio)
+        self.zoomChanged.emit(factor)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self, 'fitting', False):
+            self.set_zoom()
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y() or event.pixelDelta().y()
+        if delta:
+            self.set_zoom(self.transform().m11() * 1.2 ** max(-4., min(4., delta / 120)))
+            event.accept()
+        else:
+            super().wheelEvent(event)
+
+
+class MarkdownImageViewer(QDialog):
+    def __init__(self, parent, image, title, context_menu):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle(title)
+        screen = self.screen().availableGeometry()
+        self.resize(min(1100, int(screen.width() * .85)), min(800, int(screen.height() * .85)))
+        layout = QVBoxLayout(self)
+        self.canvas = canvas = _ImageCanvas(image, self)
+        layout.addWidget(canvas, 1)
+        canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        canvas.customContextMenuRequested.connect(
+            lambda pos: context_menu(self, canvas.viewport().mapToGlobal(pos)))
+        bar = QHBoxLayout()
+        layout.addLayout(bar)
+        label = QLabel()
+        canvas.zoomChanged.connect(lambda factor: label.setText(f'{factor:.0%}'))
+        bar.addWidget(label)
+        bar.addStretch()
+        for text, slot in [('−', lambda: canvas.set_zoom(canvas.transform().m11() / 1.25)),
+                           ('+', lambda: canvas.set_zoom(canvas.transform().m11() * 1.25)),
+                           ('100%', lambda: canvas.set_zoom(1)),
+                           (t('editor.fit_image'), lambda: canvas.set_zoom()),
+                           (t('common.close') + '  Esc', self.reject)]:
+            button = QPushButton(text)
+            button.setAutoDefault(False)
+            button.clicked.connect(slot)
+            bar.addWidget(button)
+        canvas.set_zoom()

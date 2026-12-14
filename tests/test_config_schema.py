@@ -53,7 +53,7 @@ def test_unsupported_export_version_does_not_change_config(tmp_path, config_path
     {'window_opacity': 0}, {'window_opacity': 101},
     {'terminal_scrollback': 100001}, {'global_zoom_delta': 1.5},
     {'default_llm_config': -1}, {'language': 'unknown'},
-    {'language': []}, {'language': {}},
+    {'language': []}, {'language': {}}, {'editor_markdown_word_wrap': True},
     {'ai_completion_enabled': 'false'}, {'git_proxy': []},
     {'git_proxies': [1]}, {'presets': [None]}, {'presets': 'invalid'},
     {'presets': [{'commands': 'zsh'}]}, {'llm_configs': 'invalid'},
@@ -79,7 +79,7 @@ def test_bad_import_is_all_or_nothing(tmp_path, config_path, settings):
 def test_every_portable_field_roundtrips(tmp_path, config_path):
     settings = {key: True for key in config_schema._BOOL_KEYS}
     settings.update({
-        'remote_split_horizontal': False,
+        'remote_split_horizontal': False, 'editor_markdown_word_wrap': 'on',
         'presets': [{'name': 'shell', 'commands': ['zsh'], 'future': 1}],
         'llm_configs': [{'name': 'model', 'api_base': 'https://example.invalid',
                          'api_key': 'dummy-secret', 'model': 'test', 'proxy': '',

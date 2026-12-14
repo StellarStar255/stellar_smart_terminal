@@ -60,8 +60,10 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **Project Quick Launch (⚡)** — paste a folder path to open a tab and run your preset; reuse recent directories
 - **File Explorer & Editor**
   - **Markdown reading** — Use **☰** to search, collapse or pin the heading tree. **◫** opens a live preview alongside the source and remembers the divider position. **↕** lets the preview follow source scrolling. Scroll the preview independently or turn off tracking. **◎** switches views. **⛶** opens a distraction-free reader. Esc returns to the previous layout.
-  - **Navigation** — Find searches the focused view. Ctrl-click preview text (⌘-click on macOS) to jump to the source. Use **Copy** above a code block to keep the original indentation.
+  - **Navigation** — Find searches the focused view. Ctrl-click preview text (⌘-click on macOS) to jump to the source. Use **Copy** above a code block to preserve tabs and blank lines, including edits made before the preview refreshes.
+  - **Links and images** — Follow relative Markdown links such as `notes.md#harvest-1` in the same pane. Use ← and → or Alt+Left/Right to return to a reading position. Click a local image, zoom with the wheel, drag to pan and press Esc to return. Right-click to copy the original, open it or show it in your file manager.
   - **Markdown editing** — At the end of a list item, Enter continues the list, increments a number or starts an unchecked task. Enter on an empty item ends the list. Enter after an opening code fence adds its closing fence. Shift+Enter inserts a plain newline. Select text on one line and right-click to format it, or use Ctrl+B for bold, Ctrl+I for italic, Ctrl+Shift+C for inline code and Ctrl+Shift+K for a link. Use ⌘ instead of Ctrl on macOS.
+  - **Lists and formatting** — Tab and Shift+Tab change list nesting. Ctrl+Shift+L toggles task markers, Ctrl+Shift+S toggles strikethrough and Ctrl+Shift+J wraps selected lines in a code block. Right-click to set Markdown source wrapping independently or keep the global setting.
 - **Git GUI** — stage, commit, push, pull, diff, branch
 - **LLM Proxy** — OpenAI-compatible
 - **VS Code Extensions**

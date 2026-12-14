@@ -7,6 +7,9 @@ from PyQt6.QtGui import QTextCursor, QKeySequence
 from utils import utf16_length
 
 _FORMAT_KEYS = {
+    'strike': 'Ctrl+Shift+S',
+    'task': 'Ctrl+Shift+L',
+    'fence': 'Ctrl+Shift+J',
     'bold': 'Ctrl+B',
     'italic': 'Ctrl+I',
     'inline_code': 'Ctrl+Shift+C',
@@ -76,10 +79,89 @@ def continue_markdown(editor):
     return True
 
 
-def can_format(editor):
+def _blocks(cursor):
+    doc = cursor.document()
+    block = doc.findBlock(cursor.selectionStart())
+    end = max(cursor.selectionStart(), cursor.selectionEnd() - 1)
+    while block.isValid() and block.position() <= end:
+        yield block
+        block = block.next()
+
+
+def _line_edit(editor, operation):
+    cursor = editor.textCursor()
+    blocks = list(_blocks(cursor))
+    lines = [block.text() for block in blocks]
+    start = blocks[0].position()
+    selected = cursor.hasSelection()
+    offset = cursor.position() - start
+    if operation == 'fence':
+        body = '\n'.join(lines)
+        marker = '`' * max(3, 1 + max((len(m[0]) for m in re.finditer(r'`+', body)), default=0))
+        replacement = marker + '\n' + body + '\n' + marker
+        left = start + len(marker) + 1
+        right = left + utf16_length(body)
+    else:
+        items = [_LIST.fullmatch(line) for line in lines]
+        if operation == 'task':
+            remove = all(item and item['task'] for item in items)
+            for i, (line, item) in enumerate(zip(lines, items)):
+                if item:
+                    prefix = item['indent'] + item['marker'] + item['space']
+                    if remove or not item['task']:
+                        lines[i] = prefix + ('' if remove else '[ ] ') + item['content']
+                elif line.strip() or len(lines) == 1:
+                    prefix = re.match(r'(?:[ \t]*>[ \t]?)*[ \t]*', line)[0]
+                    lines[i] = prefix + '- [ ] ' + line[len(prefix):]
+        else:
+            if not all(items):
+                return False
+            prev = blocks[0].previous()
+            parent = _LIST.fullmatch(prev.text()) if prev.isValid() else None
+            width = len(parent['marker'] + parent['space']) if parent else 2
+            for i, item in enumerate(items):
+                indent = item['indent']
+                level = len(indent) - len(indent.rstrip(' \t'))
+                if operation == 'outdent':
+                    n = 1 if indent.endswith('\t') else min(width, level)
+                    indent = indent[:len(indent) - n]
+                else:
+                    indent += ' ' * width
+                lines[i] = indent + lines[i][len(item['indent']):]
+        replacement = '\n'.join(lines)
+        left, right = start, start + utf16_length(replacement)
+        if not selected:
+            shift = utf16_length(lines[0]) - utf16_length(blocks[0].text())
+            left = right = start + max(0, offset + shift)
+    cursor.beginEditBlock()
+    cursor.setPosition(start)
+    cursor.setPosition(blocks[-1].position() + blocks[-1].length() - 1,
+                       QTextCursor.MoveMode.KeepAnchor)
+    cursor.insertText(replacement)
+    cursor.endEditBlock()
+    cursor.setPosition(left)
+    cursor.setPosition(right, QTextCursor.MoveMode.KeepAnchor)
+    editor.setTextCursor(cursor)
+    return True
+
+
+def indent_list(editor, reverse):
+    cursor = editor.textCursor()
+    if editor.isReadOnly() or not _LIST.fullmatch(cursor.document().findBlock(
+            cursor.selectionStart()).text()):
+        return False
+    if any(_inside_fence(b) or b.userState() > 0 for b in _blocks(cursor)):
+        return False
+    return _line_edit(editor, 'outdent' if reverse else 'indent')
+
+
+def can_format(editor, name=None):
     if editor.isReadOnly():
         return False
     cursor = editor.textCursor()
+    if name in ('task', 'fence'):
+        return (name == 'task' or cursor.hasSelection()) and all(
+            not _inside_fence(b) and b.userState() <= 0 for b in _blocks(cursor))
     return (cursor.hasSelection() and not _inside_fence(cursor.block())
             and cursor.block().userState() <= 0
             and cursor.document().findBlock(cursor.selectionStart())
@@ -101,8 +183,10 @@ def format_actions():
 
 
 def format_selection(editor, name):
-    if not can_format(editor):
+    if not can_format(editor, name):
         return
+    if name in ('task', 'fence'):
+        return _line_edit(editor, name)
     c = editor.textCursor()
     text = c.selectedText()
     start, end = c.selectionStart(), c.selectionEnd()
@@ -117,7 +201,7 @@ def format_selection(editor, name):
             wrapper = '`' * width
             pad = ' ' if text.startswith('`') or text.endswith('`') else ''
         else:
-            wrapper = '**' if name == 'bold' else '*'
+            wrapper = {'bold': '**', 'italic': '*', 'strike': '~~'}[name]
             pad = ''
         opening, closing = wrapper + pad, pad + wrapper
         around = QTextCursor(c)

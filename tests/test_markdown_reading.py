@@ -18,7 +18,8 @@ def app():
 
 
 @pytest.fixture
-def pane(tmp_path, app):
+def pane(tmp_path, app, monkeypatch):
+    monkeypatch.setattr('file_editor._AUTOSAVE_DIR', str(tmp_path / 'autosave'))
     widget = FileEditorWidget(THEMES['深蓝'])
     widget.resize(480, 530)
     widget.show()
@@ -140,13 +141,13 @@ def test_preview_to_split_and_source(pane):
 
 
 def test_adjacent_fences_copy_independently(pane):
-    pane.editor.setPlainText('```sh\necho pear\n```\n\n```sh\necho apple\n```')
+    pane.editor.setPlainText('```sh\necho\tpear\n```\n\n```sh\n\techo apple\n```')
     pane._set_md_preview(True)
     QApplication.processEvents()
     view = pane._md_browser
     view.grab()
     with patch.object(QApplication, 'clipboard') as clipboard:
-        for index, command in enumerate(['echo pear', 'echo apple']):
+        for index, command in enumerate(['echo\tpear', '\techo apple']):
             button = view._buttons[index]
             assert button.isVisible()
             button.click()
@@ -323,7 +324,7 @@ def test_existing_fence_and_shift_return(pane):
 
 
 @pytest.mark.parametrize('shortcut,wrapped', [
-    ('Ctrl+B', '**🍐梨**'), ('Ctrl+I', '*🍐梨*'), ('Ctrl+Shift+C', '`🍐梨`'),
+    ('Ctrl+Shift+S', '~~🍐梨~~'), ('Ctrl+B', '**🍐梨**'), ('Ctrl+I', '*🍐梨*'), ('Ctrl+Shift+C', '`🍐梨`'),
     ('Ctrl+Shift+K', '[🍐梨](https://)')])
 def test_format_selection(pane, shortcut, wrapped):
     from PyQt6.QtGui import QKeySequence
@@ -376,7 +377,8 @@ def test_non_markdown_and_fenced_code_are_left_alone(pane, tmp_path):
     e = pane.editor
     e.setPlainText('```text\nApple\n```')
     e.setTextCursor(e.document().find('Apple'))
-    QTest.keySequence(e, QKeySequence('Ctrl+B'))
+    for key in ('Ctrl+B', 'Ctrl+Shift+L', 'Ctrl+Shift+J', 'Ctrl+Shift+S'):
+        QTest.keySequence(e, QKeySequence(key))
     assert e.toPlainText() == '```text\nApple\n```'
     path = tmp_path / 'fruit.txt'
     path.write_text('- fruit', encoding='utf8')
@@ -434,3 +436,222 @@ def test_click_between_separate_pending_edits(pane):
     e.insertPlainText('\n\nMore')
     pane._locate_source(old_block)
     assert e.textCursor().block().text() == '## Chapter'
+
+
+def test_copy_latest_verbatim(pane):
+    pane.editor.setPlainText('~~~makefile\n\nall:\n\t@echo old  \n\n~~~')
+    pane.live_btn.click()
+    QApplication.processEvents()
+    view = pane._md_browser
+    view.grab()
+    pane.editor.document().find('old').insertText('new')
+    with patch.object(QApplication, 'clipboard') as clipboard:
+        view._buttons[0].click()
+        clipboard.return_value.setText.assert_called_once_with('\nall:\n\t@echo new  \n')
+
+
+def test_repeat_anchor_and_independent_scroll(pane):
+    pane.editor.setPlainText(('Tree\n\n' * 24 + '## Harvest\n\n') * 2 + 'End\n\n' * 25)
+    pane.live_btn.click()
+    QTest.qWait(90)
+    bar = pane._md_browser.verticalScrollBar()
+    assert pane._md_scroll_to_heading('harvest')
+    first = bar.value()
+    assert pane._md_scroll_to_heading('harvest-1')
+    assert bar.value() > first > 0
+    pane.editor.moveCursor(QTextCursor.MoveOperation.Start)
+    pane.editor.setFocus()
+    QTest.qWait(90)
+    bar.setValue(740)
+    QTest.keyClicks(pane.editor, 'a')
+    QTest.qWait(520)
+    assert abs(bar.value() - 740) < 4
+
+
+def test_relative_markdown_only(pane, tmp_path):
+    from PyQt6.QtCore import QUrl
+    chapter = tmp_path / 'Apple Guide.markdown'
+    chapter.write_text('Tree\n\n' * 25 + '## Harvest\n\n' + 'Fruit\n\n' * 23)
+    pane.md_btn.click()
+    with patch.object(pane, 'open_file') as opened:
+        for link in ('local.sh', 'file:///other.md', '//example.invalid/a.md', '/tmp/test.md'):
+            pane._on_md_link_clicked(QUrl(link))
+        opened.assert_not_called()
+    pane._on_md_link_clicked(QUrl('./Apple%20Guide.markdown#harvest'))
+    assert pane._current_file == str(chapter)
+    assert pane._in_md_preview and pane._md_browser.verticalScrollBar().value() > 0
+
+
+@pytest.mark.parametrize('mode', ['preview', 'split', 'focus'])
+def test_history_restores_dirty_buffer_and_scroll(pane, tmp_path, mode):
+    from PyQt6.QtCore import QUrl
+    original = pane._current_file
+    other = tmp_path / 'chapter.md'
+    other.write_text('Leaf\n\n' * 55 + '## Fruit\n\n' + 'Apple\n\n' * 42)
+    content = 'Draft\n\n' * 65
+    pane.editor.selectAll()
+    pane.editor.insertPlainText(content)
+    getattr(pane, {'split': 'live_btn', 'focus': 'read_btn', 'preview': 'md_btn'}[mode]).click()
+    QTest.qWait(100)
+    view = pane._md_browser
+    bar = view.verticalScrollBar()
+    bar.setValue(622)
+    pane._on_md_link_clicked(QUrl('chapter.md#fruit'))
+    QTest.qWait(150)
+    assert pane._current_file == str(other)
+    y = bar.value()
+    assert y > 0
+    QTest.keyClick(view, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+    QTest.qWait(120)
+    assert pane._current_file == original
+    assert pane.editor.toPlainText() == content and pane.is_modified()
+    assert bar.value() == 622
+    assert pane._md_split == (mode == 'split')
+    buttons = pane._focus_nav if mode == 'focus' else pane._nav_buttons
+    buttons[1].click()
+    QTest.qWait(100)
+    assert pane._current_file == str(other) and abs(bar.value() - y) < 3
+    if mode == 'focus':
+        pane._focus_dialog.reject()
+        assert not pane._in_md_preview
+
+
+def test_markdown_wrap_inheritance(pane, tmp_path):
+    from PyQt6.QtWidgets import QPlainTextEdit
+    modes = QPlainTextEdit.LineWrapMode
+    with patch('app_config.get_config_path', return_value=tmp_path / 'config.json'):
+        pane.set_word_wrap(False)
+        pane._set_md_wrap('on')
+        assert pane.editor.lineWrapMode() == modes.WidgetWidth
+        fresh = FileEditorWidget(THEMES['深蓝'])
+        fresh.open_file(str(tmp_path / 'orchard.md'))
+        assert fresh.editor.lineWrapMode() == modes.WidgetWidth
+        fresh._stop_watching()
+        fresh.deleteLater()
+        path = tmp_path / 'plain.txt'
+        path.write_text('Tree')
+        pane.open_file(str(path))
+        assert pane.editor.lineWrapMode() == modes.NoWrap
+        pane.open_file(str(tmp_path / 'orchard.md'))
+        assert pane.editor.lineWrapMode() == modes.WidgetWidth
+        pane._set_md_wrap('off')
+        pane.set_word_wrap(True)
+        assert pane.editor.lineWrapMode() == modes.NoWrap
+        pane._set_md_wrap('inherit')
+        assert pane.editor.lineWrapMode() == modes.WidgetWidth
+
+
+def test_list_task_fence_edit(pane):
+    from PyQt6.QtGui import QKeySequence
+    e = pane.editor
+    e.setPlainText('10. Fruit\n- 🍐')
+    e.moveCursor(QTextCursor.MoveOperation.End)
+    QTest.keyClick(e, Qt.Key.Key_Tab)
+    assert e.toPlainText().endswith('\n    - 🍐')
+    QTest.keyClick(e, Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
+    assert e.toPlainText().endswith('\n- 🍐')
+    e.selectAll()
+    QTest.keySequence(e, QKeySequence('Ctrl+Shift+L'))
+    assert e.toPlainText() == '10. [ ] Fruit\n- [ ] 🍐'
+    QTest.keySequence(e, QKeySequence('Ctrl+Shift+L'))
+    assert e.toPlainText() == '10. Fruit\n- 🍐'
+    e.setPlainText('🍐\ninline ``` text')
+    e.selectAll()
+    QTest.keySequence(e, QKeySequence('Ctrl+Shift+J'))
+    assert e.toPlainText() == '````\n🍐\ninline ``` text\n````'
+    e.undo()
+    assert e.toPlainText() == '🍐\ninline ``` text'
+
+
+def test_image_viewer_and_original_actions(pane, tmp_path):
+    from PyQt6.QtCore import QPoint, QPointF
+    from PyQt6.QtGui import QImage, QWheelEvent
+    from PyQt6.QtWidgets import QMenu
+    from markdown_browser import MarkdownImageViewer
+    image = QImage(1830, 820, QImage.Format.Format_RGB32)
+    image.fill(QColor('#449988'))
+    path = tmp_path / 'spring tree.png'
+    assert image.save(str(path))
+    pane.editor.setPlainText('Leaf\n\n' * 18 + '![Tree](spring%20tree.png)\n\n' + 'A\n\n' * 18)
+    pane.md_btn.click()
+    QTest.qWait(180)
+    view = pane._md_browser
+    cursor = view.document().find('\ufffc')
+    bar = view.verticalScrollBar()
+    bar.setValue(bar.value() + view.cursorRect(cursor).top() - 14)
+    y = bar.value()
+    assert y > 0
+    point = QPoint(60, 55)
+    assert view.image_at(point)
+    assert view.image_at(QPoint(view.viewport().width() - 55, 55))
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    QTest.qWait(80)
+    dialog = pane.findChild(MarkdownImageViewer)
+    assert dialog and dialog.isVisible()
+    canvas = dialog.canvas
+    scale = canvas.transform().m11()
+    assert 0 < scale < 1
+    wheel = QWheelEvent(QPointF(point), QPointF(canvas.mapToGlobal(point)), QPoint(),
+                        QPoint(0, 120), Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                        Qt.ScrollPhase.ScrollUpdate, False)
+    QApplication.sendEvent(canvas.viewport(), wheel)
+    assert canvas.transform().m11() > scale
+    canvas.set_zoom(2)
+    pan = canvas.horizontalScrollBar()
+    pan.setValue(pan.maximum() // 2)
+    before = pan.value()
+    middle = canvas.viewport().rect().center()
+    QTest.mousePress(canvas.viewport(), Qt.MouseButton.LeftButton, pos=middle)
+    QTest.mouseMove(canvas.viewport(), middle - QPoint(50, 0))
+    QTest.mouseRelease(canvas.viewport(), Qt.MouseButton.LeftButton, pos=middle - QPoint(50, 0))
+    assert pan.value() > before
+    menu = QMenu(dialog)
+    pane._md_image_actions(menu, str(path))
+    with patch.object(QApplication, 'clipboard') as cb, patch(
+            'file_editor.QDesktopServices.openUrl') as opened, patch(
+                'pasted_images_dialog._reveal_in_file_manager') as reveal:
+        for action in menu.actions():
+            action.trigger()
+        assert cb.return_value.setImage.call_args.args[0].size() == image.size()
+        assert opened.call_args.args[0].toLocalFile() == str(path)
+        reveal.assert_called_once_with(str(path))
+    QTest.keyClick(canvas, Qt.Key.Key_Escape)
+    QApplication.processEvents()
+    assert pane.findChild(MarkdownImageViewer) is None or not dialog.isVisible()
+    assert bar.value() == y
+
+
+def test_click_relative_link_and_branch_history(pane, tmp_path):
+    from PyQt6.QtCore import QPoint, QUrl
+    chapter = tmp_path / 'spring.md'
+    chapter.write_text('Leaf\n\n' * 30 + '## Notes\n\n' + 'Fruit\n\n' * 20)
+    pane.editor.setPlainText('[Spring](spring.md#notes)\n\n' + 'Tree\n\n' * 30 + '## Harvest')
+    pane.live_btn.click()
+    QTest.qWait(70)
+    view = pane._md_browser
+    point = view.cursorRect(view.document().find('Spring')).center() - QPoint(5, 0)
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    QTest.qWait(80)
+    assert pane._current_file == str(chapter)
+    assert view.verticalScrollBar().value() > 0
+    pane._nav_buttons[0].click()
+    assert pane._nav_buttons[1].isEnabled()
+    pane._on_md_link_clicked(QUrl('#harvest'))
+    assert not pane._nav_buttons[1].isEnabled()
+
+
+def test_task_insertion_and_selected_list_indent(pane):
+    from PyQt6.QtGui import QKeySequence
+    e = pane.editor
+    e.clear()
+    QTest.keySequence(e, QKeySequence('Ctrl+Shift+L'))
+    QTest.keyClicks(e, 'Plant')
+    assert e.toPlainText() == '- [ ] Plant'
+    e.setPlainText('- [x] Pear\n- Apple\nEnd')
+    cursor = e.textCursor()
+    cursor.setPosition(e.document().findBlockByNumber(2).position(), QTextCursor.MoveMode.KeepAnchor)
+    e.setTextCursor(cursor)
+    QTest.keyClick(e, Qt.Key.Key_Tab)
+    assert e.toPlainText() == '  - [x] Pear\n  - Apple\nEnd'
+    QTest.keyClick(e, Qt.Key.Key_Backtab)
+    assert e.toPlainText() == '- [x] Pear\n- Apple\nEnd'
