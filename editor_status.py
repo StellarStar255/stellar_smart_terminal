@@ -11,25 +11,50 @@ from i18n import t
 import markdown_source
 
 
+_HAN = re.compile(r'[\u3400-\u9fff\U00020000-\U000323af]')
+_WORD = re.compile(r"[a-zA-Z]+(?:['’-][a-zA-Z]+)*")
+
+
+def _counts(text):
+    return len(_HAN.findall(text)), len(_WORD.findall(text))
+
+
 def statistics(text, markdown):
-    han = len(re.findall(r'[\u3400-\u9fff\U00020000-\U000323af]', text))
-    words = len(re.findall(r"[a-zA-Z]+(?:['’-][a-zA-Z]+)*", text))
+    han, words = _counts(text)
     chars = sum(not c.isspace() for c in text)
     total = done = 0
+    read_han, read_words = han, words
     if markdown:
-        for _, line in markdown_source.content_lines(text.split('\n')):
+        lines = text.split('\n')
+        spans = {}
+        for link in markdown_source.links(lines):
+            line = lines[link.line]
+            # Keep the visible label, never the destination, reference key or title.
+            label_end = line.find(']', link.start, link.end)
+            start = link.start if line[link.start] == '<' else label_end + 1
+            if start >= link.start:
+                spans.setdefault(link.line, []).append((start, link.end))
+        read_han = read_words = 0
+        for n, line in markdown_source.content_lines(lines):
             task = markdown_source.TASK.match(line)
             if task:
                 total += 1
                 done += task[1] != ' '
-    minutes = han / 400 + words / 200
-    if markdown:
-        prose = '\n'.join(line for _, line in markdown_source.content_lines(text.split('\n')))
-        prose = re.sub(r'(?m)^ {0,3}\[[^\]]+\]:.*$|(\x60+).*?\1', '', prose)
-        prose = re.sub(r'\]\((?:[^()\n]|\([^()\n]*\))*\)|https?://\S+|\[[xX ]\](?=\s)', '', prose)
-        minutes = len(re.findall(r'[\u3400-\u9fff\U00020000-\U000323af]', prose)) / 400
-        minutes += len(re.findall(r"[a-zA-Z]+(?:['’-][a-zA-Z]+)*", prose)) / 200
-    return han, words, chars, ceil(minutes), done, total
+            if re.match(r'^ {0,3}\[[^\]]+\]:', line):
+                continue
+            if n in spans:
+                pieces = []
+                pos = 0
+                for start, end in sorted(spans[n]):
+                    if start >= pos:
+                        pieces.append(line[pos:start])
+                    pos = max(end, pos)
+                line = ' '.join([*pieces, line[pos:]])
+            line = re.sub(r'(\x60+).*?\1|https?://\S+|\[[xX ]\](?=\s)', '', line)
+            h, w = _counts(line)
+            read_han += h
+            read_words += w
+    return han, words, chars, ceil((read_han + 2 * read_words) / 400), done, total
 
 
 class EditorStatus(QFrame):
@@ -75,7 +100,7 @@ class EditorStatus(QFrame):
         p = self.pane
         self.setVisible(bool(p._current_file and not p._in_image_mode and p._stack.currentIndex() == 0))
         self.encoding.setText(p._file_encoding.upper())
-        mixed = p._disk_content_hash in p._mixed_hashes
+        mixed = p._mixed_endings
         self.eol.setText('LF/CRLF' if mixed else ('CRLF' if p._file_eol == '\r\n' else 'LF'))
         for btn, key in [(self.position, 'jump_line'), (self.stats, 'stats'),
                          (self.chapter, 'outline'), (self.encoding, 'copy_info'), (self.eol, 'copy_info')]:
@@ -160,7 +185,7 @@ class EditorStatus(QFrame):
         if selection.hasSelection():
             text = selection.selectedText()
             lines = text.count('\u2029') + 1
-            words = len(re.findall(r'[a-zA-Z]+|[\u3400-\u9fff]', text))
+            words = sum(_counts(text))
             summary = f'↕ {lines}  ·  # {len(text)}  ·  W {words}'
             self.position.setToolTip(t('editor.selected_counts', lines=lines, chars=len(text), words=words)
                                      + '  ' + t('editor.jump_line'))

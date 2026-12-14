@@ -21,7 +21,7 @@ from pathlib import Path
 
 from file_persistence import atomic_writer, file_sha256
 from remote_edit import REMOTE_MISSING
-from markdown_layout import MarkdownLayoutMixin
+from markdown_layout import MarkdownLayoutMixin, image_width_limit
 from markdown_source import source_headings, fenced_sections
 from markdown_browser import (MarkdownBrowser, MarkdownImageViewer, PAD, FENCE_LINE, preview_lines,
                               patch_line, HeadingPanel)
@@ -1801,6 +1801,7 @@ class _FileBuffer:
     cursor: QTextCursor
     scroll: int
     backup_pending: bool = False
+    mixed_endings: bool = False
 
 
 class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
@@ -1846,7 +1847,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         self._baseline_revision = -1
         self._mod_cache = (-1, False)
         # 文件原始行尾（"\n" / "\r\n"），保存时按此写回；新建文件 LF
-        self._mixed_hashes = set()
+        self._mixed_endings = False
         self._file_eol = "\n"
         # 文件树里被删除（on_path_deleted 通知）：标题打标记，不弹模态；
         # 缓冲区保留，下次保存重建
@@ -3000,7 +3001,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
                 old, self._original_content, self._file_encoding, self._file_eol,
                 self._disk_content_hash, self._last_autosave_hash, dirty,
                 self.editor.textCursor(), self.editor.verticalScrollBar().value(),
-                backup_pending=dirty and not backed_up)
+                backup_pending=dirty and not backed_up, mixed_endings=self._mixed_endings)
         if target is None:
             target = QTextDocument(self)
             target.setDocumentLayout(QPlainTextDocumentLayout(target))
@@ -3089,6 +3090,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
                 self._original_content = buffer.original
                 self._file_encoding = buffer.encoding
                 self._file_eol = buffer.eol
+                self._mixed_endings = buffer.mixed_endings
                 self._file_missing = missing
                 self._disk_content_hash = buffer.disk_hash
                 self._disk_content_path = file_path
@@ -3133,10 +3135,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         # 小于阈值的 .md 打开即进预览，超大文件仍先开源码视图（渲染秒级会卡）。
         # HTML 文件复用同一个 ◎ 按钮，但走系统浏览器预览（Qt 富文本渲染不了
         # 真实网页的 CSS/JS，内嵌 WebEngine 又太重）
-        suffix = Path(file_path).suffix.lower()
-        is_md = suffix in ('.md', '.markdown')
-        self._set_md_support(is_md)
-        self._set_html_support(suffix in ('.html', '.htm'))
+        is_md = self._configure_document_type(file_path)
         if is_md and self.MD_DEFAULT_PREVIEW:
             size = len(raw) if buffer is None else len(buffer.document.toPlainText().encode('utf-8'))
             if size <= _MD_AUTO_PREVIEW_MAX_BYTES:
@@ -3341,6 +3340,34 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             self.md_btn.blockSignals(True)
             self.md_btn.setChecked(False)
             self.md_btn.blockSignals(False)
+
+    def _configure_document_type(self, file_path):
+        suffix = Path(file_path).suffix.lower()
+        is_md = suffix in ('.md', '.markdown')
+        self._set_md_support(is_md)
+        self._set_html_support(suffix in ('.html', '.htm'))
+        return is_md
+
+    def _retarget_document(self, previous, current):
+        """Refresh path-dependent views while keeping the live document and its undo stack."""
+        if self._in_image_mode or current == previous:
+            return
+        markdown = Path(current).suffix.lower() in ('.md', '.markdown')
+        if self._md_preview_supported and not markdown:
+            self.editor.fold_source(collapse=False)
+            self.editor._hide_links()
+            self._format_bar.hide()
+            self._stack.setCurrentIndex(0)
+        if not previous or Path(previous).name != Path(current).name:
+            self._setup_highlighter(current)
+        self._configure_document_type(current)
+        if markdown:
+            self.editor._slug_key = self.editor._slug_choices = None
+            if self._focus_dialog:
+                self._focus_dialog.setWindowTitle(Path(current).name + ' · ' + t('editor.focus'))
+            if self._in_md_preview:
+                self._render_md_preview()
+        self.status.refresh()
 
     def _set_md_support(self, supported: bool):
         """标记当前文件是否支持 Markdown 预览，并同步按钮可见性。"""
@@ -3566,7 +3593,8 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         lines = self.editor.toPlainText().split('\n')
         if (self._md_snapshot and len(lines) == len(self._md_snapshot)
                 and patch_line(self._md_browser.document(), self._md_snapshot,
-                               lines, self._line_map(), self._mixed_spacing(self._md_browser.document()))):
+                               lines, self._line_map(), self._mixed_spacing(self._md_browser.document()),
+                               headings_changed=self._md_browser.refresh_heading_paths)):
             self._md_snapshot = lines
             self._md_pending_edits.clear()
             self._md_last_full_edit = False
@@ -4137,9 +4165,10 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
                     if size.isValid():
                         # Reserve exact space before any pixels are decoded.
                         nf = QTextImageFormat(fmt)
-                        nf.setWidth(min(w, avail))
+                        limit = image_width_limit(block, avail, (self._editor_point_size + 1) * .5)
+                        nf.setWidth(min(w, limit))
                         natural_h = h if h > 0 else size.height() * w / max(1, size.width())
-                        nf.setHeight(natural_h * min(1., avail / max(1., w)))
+                        nf.setHeight(natural_h * min(1., limit / max(1., w)))
                         fits.append((frag.position(), frag.length(), nf))
                 it += 1
             block = block.next()
@@ -5071,11 +5100,9 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
     def _record_disk_content(self, raw):
         self._disk_content_hash = hashlib.sha256(raw).hexdigest()
         crlf = raw.count(b'\r\n')
-        self._mixed_hashes.intersection_update(b.disk_hash for b in self._buffers.values())
-        if crlf and raw.count(b'\n') > crlf:
-            self._mixed_hashes.add(self._disk_content_hash)
+        self._mixed_endings = 0 < crlf < raw.count(b'\n')
 
-    def _write_document(self, path, content, encoding, eol, baseline, silent):
+    def _write_document(self, path, content, encoding, eol, baseline, silent, *, mixed_endings):
         # 兜底红线：自动保存绝不把非空文件清空。
         # 「缓冲区空、磁盘非空」几乎总是程序状态错乱（装载中途、窗格复用、
         # 控件已析构等），而不是用户意图；真要清空文件，手动 Cmd+S 仍然可以。
@@ -5110,7 +5137,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
                 if reply != QMessageBox.StandardButton.Yes:
                     return None
 
-        if baseline in self._mixed_hashes:
+        if mixed_endings:
             if silent:
                 return None
             ending = 'CRLF' if eol == '\r\n' else 'LF'
@@ -5144,7 +5171,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             content = buffer.document.toPlainText()
             try:
                 written = self._write_document(path, content, buffer.encoding, buffer.eol,
-                                               buffer.disk_hash, silent=True)
+                                               buffer.disk_hash, silent=True, mixed_endings=buffer.mixed_endings)
             except OSError:
                 logger.debug('background save failed for %s', path, exc_info=True)
                 continue
@@ -5181,10 +5208,11 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
 
             baseline = self._disk_content_hash if self._disk_content_path == self._current_file else None
             written = self._write_document(self._current_file, content, self._file_encoding,
-                                           self._file_eol, baseline, silent)
+                                           self._file_eol, baseline, silent, mixed_endings=self._mixed_endings)
             if written is None:
                 return False
             data, self._file_encoding = written
+            self._mixed_endings = False
             self._last_saved_hash = hashlib.sha1(data).hexdigest()
             self._disk_content_hash = hashlib.sha256(data).hexdigest()
             self._disk_content_path = self._current_file
@@ -5258,6 +5286,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         if old_path and old_path != file_path:
             self._remove_autosave_backup(old_path)
             self._release_remote_tab(old_path)
+        self._retarget_document(old_path, file_path)
         self._start_watching(file_path)
         self._refresh_tab_strip_visibility()
         return True
@@ -5296,7 +5325,10 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
                 # 非 utf-8 编码：标题后缀 + tooltip 提示保存时按此编码写回
                 parts.append(enc.upper())
                 tips.append(t("editor.encoding_tooltip", encoding=enc.upper()))
-            if not self._in_image_mode and self._file_eol == '\r\n':
+            if not self._in_image_mode and self._mixed_endings:
+                parts.append('LF/CRLF')
+                tips.append('LF/CRLF')
+            elif not self._in_image_mode and self._file_eol == '\r\n':
                 # CRLF 文件：与编码同款提示，保存时按 CRLF 写回
                 parts.append('CRLF')
                 tips.append('CRLF')
@@ -5324,7 +5356,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         self._update_remote_sync_ui()
         if not self._loading and hasattr(self, 'status'):
             key = (self._current_file, self._file_encoding, self._file_eol, self._in_image_mode,
-                   self.editor.document(), self._disk_content_hash in self._mixed_hashes)
+                   self.editor.document(), self._mixed_endings)
             if getattr(self, '_status_key', None) != key:
                 self._status_key = key
                 self.status.refresh()
@@ -5918,6 +5950,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         self._refresh_tab_strip_visibility()
         self._current_file = None
         self._file_encoding = "utf-8"
+        self._mixed_endings = False
         self._file_eol = "\n"
         self._file_missing = False
         self._original_content = ""
@@ -6004,6 +6037,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             self._clear_previous_recovery_slots(mapped)
         # 监听换到新路径（_known_mtime 随之刷新）
         if not self._in_image_mode:
+            self._retarget_document(cur, mapped)
             self._start_watching(mapped)
         self._update_title()
 
@@ -6293,7 +6327,8 @@ class EditorArea(QWidget):
             cursor.setPosition(pane.editor.textCursor().position(), QTextCursor.MoveMode.KeepAnchor)
             new_pane._buffers[path] = _FileBuffer(
                 document, pane._original_content, pane._file_encoding, pane._file_eol,
-                pane._disk_content_hash, None, True, cursor, pane.editor.verticalScrollBar().value())
+                pane._disk_content_hash, None, True, cursor, pane.editor.verticalScrollBar().value(),
+                mixed_endings=pane._mixed_endings)
         if path:
             new_pane.open_file(path)
 

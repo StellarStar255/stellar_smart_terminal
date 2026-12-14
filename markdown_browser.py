@@ -61,6 +61,14 @@ class MarkdownBrowser(QTextBrowser):
                 if fmt.hasProperty(FENCE_LINE) and fmt.intProperty(FENCE_LINE) in self.folded_lines:
                     self.set_fold(number, True)
         folded = {self._section_keys[n] for n in self.collapsed if n in self._section_keys}
+        self.refresh_heading_paths()
+        self.collapsed = {n for n, key in self._section_keys.items() if key in folded}
+        if self.collapsed:
+            self._apply_sections()
+        self.update_progress()
+
+    def refresh_heading_paths(self):
+        self.paths.clear()
         self._section_keys = {}
         parents = []
         counts = {}
@@ -74,10 +82,6 @@ class MarkdownBrowser(QTextBrowser):
             self._section_keys[n] = (key, counts[key])
             self.paths[n] = ' › '.join([item[1][0][2] for item in parents] + [block.text()])
             parents.append((level, self._section_keys[n]))
-        self.collapsed = {n for n, key in self._section_keys.items() if key in folded}
-        if self.collapsed:
-            self._apply_sections()
-        self.update_progress()
 
     def fold_sections(self, collapsed):
         self.collapsed = set(self.headings) if collapsed else set()
@@ -589,7 +593,7 @@ def mixed_offsets(text, offset):
         yield offset
 
 
-def patch_line(doc, old, new, mapping, spacing=None):
+def patch_line(doc, old, new, mapping, spacing=None, *, headings_changed=None):
     """Patch unambiguous plain text or code edits. Reparse structural changes."""
     if len(old) != len(new):
         return False
@@ -604,6 +608,7 @@ def patch_line(doc, old, new, mapping, spacing=None):
             return False
         edits.append(edit)
     if edits:
+        changed_title = any(cursor.blockFormat().headingLevel() for cursor, _ in edits)
         batch = QTextCursor(doc)
         batch.beginEditBlock()
         for cursor, text in reversed(edits):
@@ -620,6 +625,8 @@ def patch_line(doc, old, new, mapping, spacing=None):
                     cursor.setPosition(pos + 1, QTextCursor.MoveMode.KeepAnchor)
                     cursor.mergeCharFormat(spacing)
         batch.endEditBlock()
+        if changed_title and headings_changed:
+            headings_changed()
     return True
 
 

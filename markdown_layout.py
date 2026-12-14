@@ -13,6 +13,14 @@ from markdown_source import IMAGE_TAG, fenced_sections, image_attributes
 from utils import utf16_length
 
 
+def image_width_limit(block, width, padding):
+    """Reserve adjacent columns when images are measured before table layout."""
+    table = QTextCursor(block).currentTable()
+    if table is None:
+        return width
+    return max(1., width / table.columns() - 2 * padding - 3)
+
+
 class MarkdownLayoutMixin:
     def export_text(self):
         return self.editor.toPlainText()

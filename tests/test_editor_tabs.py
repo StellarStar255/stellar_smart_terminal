@@ -334,6 +334,41 @@ class TestEditorAreaWithTabs(unittest.TestCase):
             self.assertFalse(self.area.prompt_save_all())
         self.assertTrue(pane.editor.toPlainText().startswith('apple'))
 
+    def test_mixed_endings_protected_in_cloned_draft_and_background(self):
+        from PyQt6.QtCore import Qt
+        raw = b'pear\r\napple\n'
+        Path(self.a).write_bytes(raw)
+        left = self.area.active_pane
+        left.open_file(self.a)
+        left.editor.insertPlainText('draft ')
+        self.area.split_pane(left, Qt.Orientation.Horizontal)
+        right = self.area.active_pane
+        self.assertFalse(right.save_file(silent=True))
+        self.assertEqual(right.status.eol.text(), 'LF/CRLF')
+        right.open_file(self.b)
+        self.assertEqual(right._save_background_documents(), 0)
+        self.assertEqual(Path(self.a).read_bytes(), raw)
+        right.open_file(self.a)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            self.assertTrue(right.save_file())
+        self.assertEqual(right.status.eol.text(), 'LF')
+        self.assertEqual(Path(self.a).read_bytes(), b'draft pear\napple\n')
+        self.assertFalse(left.save_file(silent=True))
+
+    def test_save_as_mixed_can_cancel_without_retargeting(self):
+        from PyQt6.QtWidgets import QFileDialog
+        Path(self.a).write_bytes(b'pear\r\napple\n')
+        target = str(Path(self._tmp.name) / 'fruit.md')
+        pane = self.area.active_pane
+        pane.open_file(self.a)
+        pane.editor.insertPlainText('draft ')
+        with patch.object(QFileDialog, 'getSaveFileName', return_value=(target, '')), \
+                patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
+            self.assertFalse(pane.save_file_as())
+        self.assertFalse(Path(target).exists())
+        self.assertEqual(pane.get_current_file(), self.a)
+        self.assertTrue(pane.is_modified())
+
     def test_split_drafts_have_independent_recovery(self):
         from PyQt6.QtCore import Qt
         import json

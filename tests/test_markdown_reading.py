@@ -1974,3 +1974,135 @@ def test_export_target_changed_while_rendering(pane, tmp_path):
                 break
         warning.assert_called_once()
         assert path.read_bytes() == b'new file'
+
+
+@pytest.mark.parametrize('rename', [False, True])
+def test_retarget_editor_mode_without_reopening(pane, tmp_path, rename):
+    from PyQt6.QtWidgets import QFileDialog
+    from editor_highlighting import MarkdownHighlighter
+    source = tmp_path / 'orchard.md'
+    pane.editor.insertPlainText('🍐')
+    pane.live_btn.click()
+    for name in ('tree.txt', 'tree.html', 'tree.markdown'):
+        target = tmp_path / name
+        if rename:
+            source.rename(target)
+            pane._apply_path_renamed(str(source), str(target))
+        else:
+            with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(target), '')):
+                assert pane.save_file_as()
+        assert pane._md_preview_supported == (name == 'tree.markdown')
+        assert pane._html_preview_supported == (name == 'tree.html')
+        assert isinstance(pane._highlighter, MarkdownHighlighter) == pane._md_preview_supported
+        assert not pane._md_split and pane._stack.currentIndex() == 0
+        assert pane.editor.toPlainText().startswith('🍐')
+        source = target
+    pane.editor.undo()
+    assert pane.editor.toPlainText().startswith('# Orchard')
+
+
+def test_refresh_heading_breadcrumb_after_live_edit(pane):
+    pane.editor.setPlainText('# Orchard\n\n## Fruit\n\n' + 'Pears\n\n' * 80)
+    pane.live_btn.click()
+    v = pane._md_browser
+    pane.editor.document().find('Orchard').insertText('Garden')
+    pane._refresh_live_preview()
+    assert v.paths[v.headings[-1]] == 'Garden › Fruit'
+    pane.editor.undo()
+    pane._refresh_live_preview()
+    assert v.paths[v.headings[-1]] == 'Orchard › Fruit'
+
+
+def test_copied_markdown_rebases_preview(pane, tmp_path):
+    from PyQt6.QtWidgets import QFileDialog
+    from PyQt6.QtCore import QUrl
+    folder = tmp_path / 'other'
+    folder.mkdir()
+    target = folder / 'guide.md'
+    pane.md_btn.click()
+    with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(target), '')):
+        assert pane.save_file_as()
+    assert pane._in_md_preview
+    base = pane._md_browser.document().baseUrl()
+    assert base.resolved(QUrl('pear.md')).toLocalFile() == str(folder / 'pear.md')
+
+
+def test_reading_metrics_link_labels_and_code(pane):
+    from editor_status import statistics
+    e = pane.editor
+    e.setPlainText("pear-tree don't 梨 𠀀")
+    e.selectAll()
+    assert 'W 4' in pane.status.position.text()
+    assert statistics('[Pear](guide(week(1)).md)\n' * 200, True)[3] == 1
+    assert statistics('## [Pear](guide.md "Long title")\n' * 200, True)[3] == 1
+
+
+def test_oversized_cell_image_stays_within_column(pane, tmp_path):
+    from PyQt6.QtCore import QSize
+    from PyQt6.QtGui import QImage
+    from PyQt6.QtPdf import QPdfDocument
+    import markdown_export
+
+    image = QImage(1300, 700, QImage.Format.Format_RGB32)
+    image.fill(QColor('#69996f'))
+    assert image.save(str(tmp_path / 'pear.png'))
+    pane.editor.setPlainText('| Tree | Notes | Boxes | Last |\n|---|---|---|---|\n'
+                             '| Pear | ![fruit](pear.png) | Box94 | Tail94 |\n')
+    pane.md_btn.click()
+    view = pane._md_browser
+    QTest.qWait(80)
+    marker = view.document().find('\ufffc')
+    assert 0 < marker.charFormat().toImageFormat().width() <= view.viewport().width() / 4
+    path = tmp_path / 'orchard.pdf'
+    markdown_export.save(pane, path, True)
+    pdf = QPdfDocument(None)
+    assert pdf.load(str(path)) == QPdfDocument.Error.None_
+    assert 'Tail94' in pdf.getAllText(0).text()
+    bitmap = pdf.render(0, QSize(354, 500))
+    green = [x for x in range(bitmap.width()) for y in range(0, 240, 3)
+             if bitmap.pixelColor(x, y).green() - bitmap.pixelColor(x, y).red() > 30]
+    assert green and max(green) - min(green) < bitmap.width() // 4
+
+
+def test_source_index_matches_full_parse_through_edits(pane):
+    from markdown_source import source_headings
+    import random
+    rnd = random.Random(35)
+    e = pane.editor
+    e.setPlainText('# Orchard\n\nPears\n====\n\n## Tree\n\n~~~\n## Code\n~~~\n')
+    pane.status.index()
+    for _ in range(150):
+        line = rnd.randrange(e.blockCount())
+        cursor = QTextCursor(e.document().findBlockByNumber(line))
+        cursor.select(QTextCursor.SelectionType.LineUnderCursor)
+        cursor.insertText(rnd.choice(['## Pear', '梨🍐', '---', '==', '~~~', 'fruit', '', '# Apple']))
+        if pane.status.timer.isActive():
+            pane.status.index()
+        assert pane.status.headings == list(source_headings(e.toPlainText().split('\n')))
+
+
+def test_pdf_emoji_clusters_are_visible_and_html_remains_text(pane, tmp_path):
+    import sys
+    from PyQt6.QtCore import QSize
+    from PyQt6.QtGui import QTextDocument
+    from PyQt6.QtPdf import QPdfDocument
+    import markdown_export
+
+    text = '梨🍐👩🏽‍💻🇬🇧3️⃣ ✓ © 2026'
+    doc = QTextDocument()
+    doc.setPlainText(text)
+    markdown_export._pdf_emoji(doc)
+    assert doc.toPlainText() == '梨' + '\ufffc' * 4 + ' ✓ © 2026'
+    pane.editor.setPlainText('# ' + text)
+    html = markdown_export.render(pane, False).decode()
+    assert '🍐👩🏽‍💻' in html
+    path = tmp_path / 'fruit.pdf'
+    markdown_export.save(pane, path, True)
+    pdf = QPdfDocument(None)
+    assert pdf.load(str(path)) == QPdfDocument.Error.None_
+    assert '2026' in pdf.getAllText(0).text()
+    if sys.platform == 'darwin':
+        bitmap = pdf.render(0, QSize(596, 842))
+        assert any(bitmap.pixelColor(x, y).saturation() > 110
+                   for x in range(45, 270) for y in range(35, 160))
+    assert pane.editor.toPlainText() == '# ' + text

@@ -7,8 +7,8 @@ from math import ceil
 from dataclasses import dataclass
 from pathlib import Path
 
-from PyQt6.QtCore import QBuffer, QIODevice, QUrl, QSizeF, QRectF, QMarginsF, Qt
-from PyQt6.QtGui import (QFont, QImageReader, QPageSize, QPageLayout, QPainter, QPdfWriter, QTextCursor,
+from PyQt6.QtCore import QBuffer, QIODevice, QUrl, QSizeF, QRectF, QMarginsF, QRegularExpression, Qt
+from PyQt6.QtGui import (QFont, QImage, QImageReader, QTextImageFormat, QPageSize, QPageLayout, QPainter, QPdfWriter, QTextCursor,
                          QTextTable, QTextDocumentFragment,
                          QTextDocument, QTextFormat)
 from editor_highlighting import _MdCodeHighlighter
@@ -16,6 +16,7 @@ from file_persistence import atomic_writer
 from i18n import t
 from themes import THEMES
 from markdown_source import heading_slugs
+from markdown_layout import image_width_limit
 
 
 def _png(image):
@@ -75,7 +76,10 @@ def _media(pane, doc, page, target):
                     name, w, h = resources[path]
                     width = image_fmt.width() or (image_fmt.height() * w / h if image_fmt.height() else w)
                     height = image_fmt.height() or width * h / w
-                    scale = min(1, (page.width() - 20) / width, (page.height() - 35) / height) if pdf else min(1, 960 / width)
+                    limit = image_width_limit(block, page.width() - 20 if pdf else 960, 4)
+                    scale = min(1, limit / width)
+                    if pdf:
+                        scale = min(scale, (page.height() - 35) / height)
                     image_fmt.setName(name)
                     image_fmt.setWidth(width * scale)
                     image_fmt.setHeight(height * scale)
@@ -90,6 +94,58 @@ def _media(pane, doc, page, target):
             cursor.insertText(fmt)
         else:
             cursor.setCharFormat(fmt)
+
+
+# PDF font subsetting can omit bitmap/color glyphs. Match a whole displayed
+# grapheme, including skin tones, joiners, flags and variation selectors.
+_EMOJI = QRegularExpression(
+    r'(?=\p{Emoji_Presentation}|\p{Extended_Pictographic}\x{fe0f}|[0-9#*]\x{fe0f}?\x{20e3})\X'
+)
+
+
+def _pdf_emoji(doc):
+    replacements = []
+    block = doc.begin()
+    while block.isValid():
+        text = block.text()
+        if not text.isascii():
+            matches = _EMOJI.globalMatch(text)
+            while matches.hasNext():
+                match = matches.next()
+                if '\ufe0e' not in match.captured():
+                    replacements.append((block.position() + match.capturedStart(),
+                                         match.capturedLength(), match.captured()))
+        block = block.next()
+
+    cache = {}
+    cursor = QTextCursor(doc)
+    for pos, length, glyph in reversed(replacements):
+        cursor.setPosition(pos)
+        cursor.setPosition(pos + length, QTextCursor.MoveMode.KeepAnchor)
+        source = cursor.charFormat()
+        if glyph not in cache:
+            image = QImage(112, 112, QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(image)
+            font = QFont(doc.defaultFont())
+            font.setPixelSize(88)
+            painter.setFont(font)
+            painter.drawText(image.rect(), Qt.AlignmentFlag.AlignCenter, glyph)
+            painter.end()
+            name = f'export-emoji-{len(cache)}'
+            doc.addResource(QTextDocument.ResourceType.ImageResource, QUrl(name), image)
+            cache[glyph] = name
+        fmt = QTextImageFormat()
+        fmt.setName(cache[glyph])
+        fmt.setProperty(QTextFormat.Property.ImageAltText, glyph)
+        if source.isAnchor():
+            fmt.setAnchor(True)
+            fmt.setAnchorHref(source.anchorHref())
+        size = (source.fontPointSize() or doc.defaultFont().pointSizeF()) * 96 / 72 * 1.15
+        fmt.setWidth(size)
+        fmt.setHeight(size)
+        fmt.setVerticalAlignment(QTextImageFormat.VerticalAlignment.AlignMiddle)
+        cursor.insertImage(fmt)
 
 
 def _highlight(doc, theme):
@@ -240,6 +296,8 @@ def render(pane, pdf, *, options=PageOptions(), target=None, progress=lambda val
     pane._polish_md_document(doc, export_theme=theme, export_size=font.pointSize())
     progress(55)
     _highlight(doc, theme)
+    if pdf:
+        _pdf_emoji(doc)
     doc.setLayoutEnabled(True)
     if not pdf:
         css = ('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
