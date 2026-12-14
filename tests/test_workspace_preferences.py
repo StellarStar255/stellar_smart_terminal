@@ -533,6 +533,26 @@ class TestWorkspacePreferences(unittest.TestCase):
             finally:
                 setattr(palette, attribute, child)
 
+    def test_settings_menu_reads_one_fresh_snapshot_per_open(self):
+        from i18n import t
+
+        states = []
+
+        def inspect_menu(menu, *_):
+            actions = {action.text(): action for action in menu.actions()}
+            states.append(tuple(actions[t(key)].isChecked() for key in (
+                'update.auto_check', 'tasks.guard', 'tasks.children', 'settings.workspace_restore')))
+
+        with patch.object(QMenu, 'exec', inspect_menu):
+            for enabled in (False, True):
+                app_config.update_config(dict.fromkeys((
+                    'auto_update_check', 'task_close_guard', 'background_task_guard',
+                    'workspace_restore_enabled'), enabled))
+                with patch.object(app_config, 'read_config', wraps=app_config.read_config) as read:
+                    self.windows[0]._show_settings_popup_menu()
+                    read.assert_called_once_with()
+                self.assertEqual(states[-1], (enabled,) * 4)
+
     def test_settings_menu_releases_submenus_after_toggling_sidebar(self):
         from PyQt6 import sip
         from i18n import t
@@ -1038,6 +1058,20 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertFalse(tip.isVisible())
         label.set_window_name(name)
         self.assertFalse(tip.isVisible())
+
+    def test_navigator_does_not_poll_or_rebuild_for_closing_window(self):
+        window, other = self.windows
+        nav = other.nav_panel
+        nav._refresh_window_list()
+        self.assertIn(window, nav._cached_windows)
+        with patch.object(window, '_closing_in_progress', True, create=True):
+            nav._check_and_refresh()
+            self.assertNotIn(window, nav._cached_windows)
+            with patch.object(nav, '_refresh_window_list') as rebuild:
+                nav._check_and_refresh()
+                rebuild.assert_not_called()
+        nav._check_and_refresh()
+        self.assertIn(window, nav._cached_windows)
 
     def test_same_folder_compact_navigation_preserves_rows(self):
         window, other = self.windows

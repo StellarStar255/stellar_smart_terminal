@@ -405,6 +405,24 @@ class TestSkipConflict(_Base):
             self.is_link = False
             self.path = "/dst/" + name
 
+    def test_mixed_sources_share_skip_but_same_folder_still_duplicates(self):
+        from unittest.mock import Mock
+
+        items = self._local_files(1)
+        dst = _FakeRemoteSession('dst', [self._Ent(n) for n in ('f0.bin', 'fern.txt', 'moss.txt')])
+        panel = self._panel(dst)
+        panel._resolve_paste_conflict = Mock(return_value=('skip', True))
+        panel._remote_to_remote = Mock()
+        items.extend([('remote', 'dst', '/dst/fern.txt', dst),
+                      ('remote', 'src', '/garden/moss.txt', _FakeRemoteSession('src'))])
+        self._paste(panel, items)
+
+        self.assertEqual([call.args for call in panel._resolve_paste_conflict.call_args_list],
+                         [('f0.bin', None), ('moss.txt', 'skip')])
+        panel._remote_to_remote.assert_called_once()
+        self.assertEqual(panel._remote_to_remote.call_args.args[3], '/dst/fern (1).txt')
+        self.assertEqual(self.jobs[0].final_status, ['skipped', 'done', 'skipped'])
+
     def test_skip_all_uploads_nothing_and_marks_rows_skipped(self):
         items = self._local_files(3)
         names = [os.path.basename(p) for _k, p in items]

@@ -5877,6 +5877,24 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if snapshot is not None:
             snapshot.discard()
 
+    def _retry_clipboard_paste(self, sess, target_dir, items, rows):
+        current = self._session
+        if not _same_remote_host(current, sess):
+            self._toast_error(t('remote.session_lost'))
+            return False
+        if self._active_transfer_job() is not None:
+            self._reopen_transfer_job()
+            return False
+        current.invalidate_cache(target_dir)
+        retry_items = []
+        for row in rows:
+            item = items[row]
+            if item[0] == 'remote' and item[3] is sess:
+                item = (*item[:3], current)
+            retry_items.append(item)
+        self._clipboard_paste_into(target_dir, items=retry_items)
+        return True
+
     def _clipboard_paste_into(self, target_dir: str, *, items=None):
         """把跨面板剪贴板里的项目粘贴到当前远端 target_dir。
 
@@ -5895,22 +5913,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         sess = self._session
 
         def retry_failed(rows):
-            current = self._session
-            if not _same_remote_host(current, sess):
-                self._toast_error(t('remote.session_lost'))
-                return False
-            if self._active_transfer_job() is not None:
-                self._reopen_transfer_job()
-                return False
-            current.invalidate_cache(target_dir)
-            retry_items = []
-            for row in rows:
-                item = items[row]
-                if item[0] == 'remote' and item[3] is sess:
-                    item = (*item[:3], current)
-                retry_items.append(item)
-            self._clipboard_paste_into(target_dir, items=retry_items)
-            return True
+            return self._retry_clipboard_paste(sess, target_dir, items, rows)
 
         errors: list[str] = []
         sticky_decision: Optional[str] = None
@@ -5972,32 +5975,49 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     flush_pending()
                     existing_entries = self._remote_listing_entries(sess, target_dir)
                     existing = set(existing_entries)
-                if kind == "local":
+                same_folder = False
+                if kind == "remote":
+                    _, host_alias, remote_src, src_sess = it
+                    if src_sess is None or not src_sess.is_connected():
+                        errors.append(f"{remote_src}: {t('remote.session_lost')}")
+                        self._finish_job_row(job, row, t("remote.session_lost"))
+                        continue
+                    name = item_name or host_alias
+                    src_dir = posixpath.dirname(remote_src.rstrip("/")) or "/"
+                    same_folder = src_sess is sess and src_dir == target_dir
+                elif kind == "local":
                     src = it[1]
                     name = item_name
-                    dst = posixpath.join(target_dir, name)
                     is_directory = os.path.isdir(src) and not os.path.islink(src)
-                    overwrite = keep_both = False
-                    # 本地 → 远端，永远算跨存储
-                    if remote_name_exists(name):
-                        decision = self._resolve_paste_conflict(name, sticky_decision)
-                        if request is not None and request.cancelled():
-                            raise TransferCancelledError()
-                        if decision is None:
-                            cancel_all = True
-                            break
-                        action, sticky = decision
-                        if sticky:
-                            sticky_decision = action
-                        if action == "skip":
-                            self._skip_job_row(job, row)
-                            continue
-                        if action == "overwrite":
-                            overwrite = True
-                        else:
-                            keep_both = True
-                            name = self._next_remote_copy_name(name, remote_name_exists)
-                            dst = posixpath.join(target_dir, name)
+                else:
+                    reason = f"Unknown clipboard item: {it!r}"
+                    errors.append(reason)
+                    self._finish_job_row(job, row, reason)
+                    continue
+
+                # All sources share one conflict policy. Same-folder copies always
+                # get a new name and never consume a sticky overwrite decision.
+                overwrite = False
+                keep_both = same_folder
+                if not same_folder and remote_name_exists(name):
+                    decision = self._resolve_paste_conflict(name, sticky_decision)
+                    if request is not None and request.cancelled():
+                        raise TransferCancelledError()
+                    if decision is None:
+                        cancel_all = True
+                        break
+                    action, sticky = decision
+                    if sticky:
+                        sticky_decision = action
+                    if action == "skip":
+                        self._skip_job_row(job, row)
+                        continue
+                    overwrite = action == "overwrite"
+                    keep_both = not overwrite
+                if keep_both and remote_name_exists(name):
+                    name = self._next_remote_copy_name(name, remote_name_exists)
+                dst = posixpath.join(target_dir, name)
+                if kind == "local":
                     previous = existing_entries.get(name) if overwrite else None
                     if is_directory:
                         self._replace_remote_entry(sess, src, dst, True, request=request,
@@ -6012,42 +6032,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                             job.requeue_row(row)
                     existing.add(name)
 
-                elif kind == "remote":
-                    _, host_alias, remote_src, src_sess = it
-                    if src_sess is None or not src_sess.is_connected():
-                        errors.append(f"{remote_src}: {t('remote.session_lost')}")
-                        self._finish_job_row(job, row, t("remote.session_lost"))
-                        continue
-                    name = item_name or host_alias
-                    dst = posixpath.join(target_dir, name)
-                    src_dir = posixpath.dirname(remote_src.rstrip("/")) or "/"
-                    same_folder = (src_sess is sess and src_dir == target_dir)
-                    overwrite = False
-                    keep_both = same_folder
-                    # 同源同路径粘到同一目录 → 必走 (N) 序号尾缀
-                    if same_folder:
-                        if remote_name_exists(name):
-                            name = self._next_remote_copy_name(name, remote_name_exists)
-                            dst = posixpath.join(target_dir, name)
-                    elif remote_name_exists(name):
-                        decision = self._resolve_paste_conflict(name, sticky_decision)
-                        if request is not None and request.cancelled():
-                            raise TransferCancelledError()
-                        if decision is None:
-                            cancel_all = True
-                            break
-                        action, sticky = decision
-                        if sticky:
-                            sticky_decision = action
-                        if action == "skip":
-                            self._skip_job_row(job, row)
-                            continue
-                        if action == "overwrite":
-                            overwrite = True
-                        else:
-                            keep_both = True
-                            name = self._next_remote_copy_name(name, remote_name_exists)
-                            dst = posixpath.join(target_dir, name)
+                else:
                     # 走临时文件中转：远程源 → 本地 temp → 远程目标
                     if request is None and not overwrite:
                         self._remote_to_remote(src_sess, sess, remote_src, dst)
@@ -6057,9 +6042,6 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                                                keep_both=keep_both)
                     existing.add(name)
                     self._finish_job_row(job, row)
-                else:
-                    errors.append(f"Unknown clipboard item: {it!r}")
-                    self._finish_job_row(job, row, f"Unknown clipboard item: {it!r}")
             except (TransferCancelledError, CancelledError):
                 if job is not None:
                     job.finish_cancelled_row(row)

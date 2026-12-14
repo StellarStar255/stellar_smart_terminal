@@ -115,3 +115,50 @@ def test_reaped_child_is_forgotten_before_exit_callback(idle_exit):
     finally:
         backend._child_pid = None
         backend.stop()
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason='Unix PTY lifecycle')
+def test_backend_can_retry_after_failed_exec_and_restart_after_stop(tmp_path):
+    import threading
+    import terminal_backend
+
+    backend = create_backend()
+    assert backend._wake_r is backend._wake_w is None
+    try:
+        assert not backend.start([str(tmp_path / 'missing-shell')])
+        assert backend.start_error
+        for _ in range(2):
+            seen = threading.Event()
+            backend.on_output = lambda data: seen.set()
+            with patch.object(terminal_backend, 'scrub_packaging_env',
+                              wraps=terminal_backend.scrub_packaging_env) as prepare:
+                assert backend.start(['/bin/sh', '-c', 'echo ready; exec /bin/cat'])
+                prepare.assert_called_once()
+            assert not backend.start_error
+            assert seen.wait(3), 'restarted reader did not deliver output'
+            backend.stop()
+            assert backend._wake_r is backend._wake_w is None
+            assert backend._reader_thread is backend._child_pid is None
+    finally:
+        backend.stop()
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason='Unix PTY lifecycle')
+def test_natural_exit_closes_old_descriptors_before_reusing_backend():
+    import threading
+
+    backend = create_backend()
+    exited = threading.Event()
+    backend.on_exit = lambda code: exited.set()
+    try:
+        assert backend.start(['/bin/sh', '-c', 'exit 0'])
+        assert exited.wait(3)
+        old_fds = {backend._master_fd, backend._wake_r, backend._wake_w}
+        # Check close calls before descriptor numbers can be reused by the next shell.
+        with patch.object(os, 'close', wraps=os.close) as close:
+            assert backend.start(['/bin/cat'])
+            closed = {call.args[0] for call in close.call_args_list}
+        assert old_fds <= closed
+        assert backend.write(b'new input\n')
+    finally:
+        backend.stop()

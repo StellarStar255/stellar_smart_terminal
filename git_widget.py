@@ -219,6 +219,26 @@ logger = get_logger(__name__)
 _ORPHANED_WORKERS = set()
 
 
+def _detach_running_worker(worker):
+    """Keep a live QThread out of Qt's recursive child destruction."""
+    if sip.isdeleted(worker) or not worker.isRunning():
+        return
+    worker.setParent(None)
+    _ORPHANED_WORKERS.add(worker)
+    worker.finished.connect(lambda: _ORPHANED_WORKERS.discard(worker))
+    # finished may have been emitted between isRunning() and connect().
+    if not worker.isRunning():
+        _ORPHANED_WORKERS.discard(worker)
+
+
+def _detach_panel_workers(workers):
+    # QObject.destroyed runs before Qt deletes the children. The panel wrapper
+    # itself is already invalid here, so only retain the worker collection.
+    for worker in tuple(workers):
+        _detach_running_worker(worker)
+    workers.clear()
+
+
 # 文件状态颜色
 STATUS_COLORS = {
     FileStatus.MODIFIED: '#e5c07b',     # 黄色
@@ -2979,6 +2999,8 @@ class GitPanel(QWidget):
         self._git_manager = GitManager(self)
         self._last_fetch_ts = 0.0  # 上次后台 fetch 的时间（节流用）
         self._active_workers = set()  # 在跑的后台线程，关闭时统一等待，避免被销毁时 abort
+        # Parent destruction and deleteLater can bypass the window close handler.
+        self.destroyed.connect(lambda _, workers=self._active_workers: _detach_panel_workers(workers))
         self._fetch_running = False
         self._commit_running = False
         self._push_preparing = False
@@ -3927,7 +3949,7 @@ class GitPanel(QWidget):
     def _fetch_async(self, force: bool = False):
         """后台 git fetch（不阻塞 UI、不弹窗）。默认 60s 内只抓一次，避免频繁联网。"""
         import time
-        if self._git_manager._repo_path is None:
+        if self._shutting_down or self._git_manager._repo_path is None:
             return
         if self._fetch_running:
             return
@@ -3995,10 +4017,7 @@ class GitPanel(QWidget):
                     # 它脱离面板，由模块级集合持有到自己结束——线程泄漏一个，
                     # 但进程不会因为"析构仍在运行的 QThread"而 abort。
                     logger.warning("shutdown: git worker still running, orphaning it")
-                    worker.setParent(None)
-                    _ORPHANED_WORKERS.add(worker)
-                    worker.finished.connect(
-                        lambda w=worker: _ORPHANED_WORKERS.discard(w))
+                    _detach_running_worker(worker)
             except RuntimeError:  # Qt 对象已销毁（窗口/面板已关）
                 pass
         self._active_workers.clear()

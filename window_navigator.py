@@ -3559,33 +3559,12 @@ class WindowNavigatorPanel(QWidget):
         if not app:
             return
 
-        # 快速检查：获取当前窗口数量（排除已删除的窗口）
-        current_windows = []
-        for w in app.topLevelWidgets():
-            try:
-                if isinstance(w, main_window.MainWindow) and not sip.isdeleted(w) and w.isVisible():
-                    current_windows.append(w)
-            except Exception:
-                continue
-        current_count = len(current_windows)
-        cached_count = len(self._cached_windows)
-
-        # 窗口数量变化时立即刷新（新增或关闭窗口）
-        if current_count != cached_count:
+        # Use the same closing-window exclusions as the rebuild. Compare identities
+        # before reading cached Qt objects, even when a replacement keeps the count.
+        visible = self._visible_main_windows(app)
+        if {id(w) for w in visible} != {id(w) for w in self._cached_windows}:
             self._refresh_window_list()
             return
-
-        # 检查缓存的窗口是否仍然有效
-        for w in self._cached_windows:
-            try:
-                if sip.isdeleted(w) or not w.isVisible():
-                    # 有窗口关闭了，需要刷新
-                    self._refresh_window_list()
-                    return
-            except Exception:
-                # 窗口已被删除（或其它读取异常）
-                self._refresh_window_list()
-                return
 
         # 检查窗口标题/颜色/所在屏幕是否变化
         try:

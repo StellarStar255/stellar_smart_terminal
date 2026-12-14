@@ -777,6 +777,125 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _setup_ui(self):
         """设置UI"""
+        self._setup_window_appearance()
+
+        # 中央部件
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+
+        # 主布局
+        layout = QVBoxLayout(central_widget)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        # 使用分割器实现可调整的终端和日志面板
+        self.sidebar_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.sidebar_splitter.setHandleWidth(3)
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.main_splitter.setHandleWidth(3)
+        self.sidebar_splitter.setStyleSheet("""
+            QSplitter::handle {
+                background-color: #3d3d5c;
+            }
+            QSplitter::handle:hover {
+                background-color: #667eea;
+            }
+        """)
+
+        self._setup_terminal_tabs()
+
+        self._setup_sidebar_panels()
+
+        # 主内容区用堆叠：第 0 页是终端，第 1 页是 Git 的左右并排 diff
+        # （双击文件查看 diff 时切到第 1 页，占用整块右侧大空间，返回时切回终端）
+        self._main_content_stack = QStackedWidget()
+        self._main_content_stack.addWidget(self.tab_widget)  # index 0: 终端
+        _diff_theme = self.THEMES.get(self.current_theme, next(iter(self.THEMES.values())))
+        self.git_diff_view = GitDiffView(theme=_diff_theme)
+        self.git_diff_view.closed.connect(self._hide_git_diff)
+        self._main_content_stack.addWidget(self.git_diff_view)  # index 1: diff
+        self.git_output_view = GitOutputView(theme=_diff_theme)
+        self.git_output_view.closed.connect(self._hide_git_diff)
+        self._main_content_stack.addWidget(self.git_output_view)  # index 2: pull 输出
+        self.main_splitter.addWidget(self._main_content_stack)
+
+        self._setup_log_panel()
+
+        # 设置初始比例（Git 面板隐藏，终端占满，日志隐藏）
+        self.main_splitter.setSizes([1000, 0])
+
+        # 记忆用户手动调整后的尺寸（仅记录有意义的状态）；
+        # 同时按合计宽度刷新 spring 门控（拖侧栏改变 editor+终端可用宽度时也能联动）
+        for splitter in (self.sidebar_splitter, self.main_splitter):
+            splitter.splitterMoved.connect(self._on_workspace_splitter_moved)
+
+        # 弹簧模式：监听全局焦点变化，点击编辑器/终端时自动展宽对应一侧
+        _app = QApplication.instance()
+        if _app is not None:
+            _app.focusChanged.connect(self._on_focus_changed_for_spring)
+            # 同一信号驱动编辑器失焦自动保存（切到终端/其它文件/其它窗口）
+            _app.focusChanged.connect(self._auto_save_editors_on_leave)
+            # spring 动画期间的任何鼠标按下 → 立刻冻结动画（防止窗格在
+            # 指针下移动被文本控件当成拖选），松开+静默后续播
+            self._spring_press_watcher = _SpringPressWatcher(self)
+
+        # 日志面板默认隐藏
+        self.log_panel_visible = False
+        self.log_panel_container.hide()
+
+        workspace = QWidget()
+        self._workspace_layout = QVBoxLayout(workspace)
+        self._workspace_layout.setContentsMargins(0, 0, 0, 0)
+        self._workspace_layout.setSpacing(0)
+        self._workspace_layout.addWidget(self.main_splitter, 1)
+        self.sidebar_splitter.addWidget(workspace)
+        self.sidebar_splitter.setCollapsible(1, False)
+        self.sidebar_splitter.setStretchFactor(0, 0)
+        self.sidebar_splitter.setStretchFactor(1, 1)
+        layout.addWidget(self.sidebar_splitter, 1)
+
+        # Keep QToolBar overflow menus and both pinned rows together when moving the header.
+        self._toolbar_host = QMainWindow()
+        self._toolbar_host.setParent(central_widget, Qt.WindowType.Widget)
+        self._toolbar_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._toolbar_scroll = ToolbarScrollArea(self._toolbar_host)
+        self._place_toolbar_host()
+
+        # 底部信息栏
+        self.info_frame = QFrame()
+        self.info_frame.setStyleSheet("""
+            QFrame {
+                background-color: #16213e;
+                padding: 8px 15px;
+            }
+            QLabel {
+                color: #888;
+                font-size: 12px;
+            }
+        """)
+        info_layout = QHBoxLayout(self.info_frame)
+
+        self.status_indicator = QLabel("●")
+        self.status_indicator.setStyleSheet("color: #666; font-size: 16px;")
+        info_layout.addWidget(self.status_indicator)
+
+        self._session_status_key = "status.not_started"
+        self.session_label = QLabel(t(self._session_status_key))
+        info_layout.addWidget(self.session_label)
+
+        info_layout.addStretch()
+
+        self.entries_label = QLabel(t("status.entries", n=0))
+        info_layout.addWidget(self.entries_label)
+
+        info_layout.addWidget(QLabel("  |  "))
+
+        self.files_label = QLabel(t("status.files", n=0))
+        info_layout.addWidget(self.files_label)
+
+        layout.addWidget(self.info_frame)
+
+    def _setup_window_appearance(self):
         # 设置窗口标题
         if self._custom_window_title:
             self.setWindowTitle(self._custom_window_title)
@@ -879,29 +998,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             }
         """)
 
-        # 中央部件
-        central_widget = QWidget()
-        self.setCentralWidget(central_widget)
-
-        # 主布局
-        layout = QVBoxLayout(central_widget)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-
-        # 使用分割器实现可调整的终端和日志面板
-        self.sidebar_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.sidebar_splitter.setHandleWidth(3)
-        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.main_splitter.setHandleWidth(3)
-        self.sidebar_splitter.setStyleSheet("""
-            QSplitter::handle {
-                background-color: #3d3d5c;
-            }
-            QSplitter::handle:hover {
-                background-color: #667eea;
-            }
-        """)
-
+    def _setup_terminal_tabs(self):
         # 终端标签页容器
         self.tab_widget = TerminalTabWidget()
         self.tab_widget.empty_terminal_button.clicked.connect(self._new_terminal)
@@ -1043,6 +1140,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         else:
             self._add_new_tab()
 
+    def _setup_sidebar_panels(self):
         # 左侧面板容器（Git + Extensions）
         self.left_panel_container = QWidget()
         self.left_panel_layout = QVBoxLayout(self.left_panel_container)
@@ -1131,19 +1229,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.sidebar_splitter.setCollapsible(0, False)
         self.left_panel_container.hide()  # 默认隐藏
 
-        # 主内容区用堆叠：第 0 页是终端，第 1 页是 Git 的左右并排 diff
-        # （双击文件查看 diff 时切到第 1 页，占用整块右侧大空间，返回时切回终端）
-        self._main_content_stack = QStackedWidget()
-        self._main_content_stack.addWidget(self.tab_widget)  # index 0: 终端
-        _diff_theme = self.THEMES.get(self.current_theme, next(iter(self.THEMES.values())))
-        self.git_diff_view = GitDiffView(theme=_diff_theme)
-        self.git_diff_view.closed.connect(self._hide_git_diff)
-        self._main_content_stack.addWidget(self.git_diff_view)  # index 1: diff
-        self.git_output_view = GitOutputView(theme=_diff_theme)
-        self.git_output_view.closed.connect(self._hide_git_diff)
-        self._main_content_stack.addWidget(self.git_output_view)  # index 2: pull 输出
-        self.main_splitter.addWidget(self._main_content_stack)
-
+    def _setup_log_panel(self):
         # 原始输出日志面板
         self.log_panel_container = QWidget()
         log_layout = QVBoxLayout(self.log_panel_container)
@@ -1194,80 +1280,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         log_layout.addWidget(self.log_text)
 
         self.main_splitter.addWidget(self.log_panel_container)
-
-        # 设置初始比例（Git 面板隐藏，终端占满，日志隐藏）
-        self.main_splitter.setSizes([1000, 0])
-
-        # 记忆用户手动调整后的尺寸（仅记录有意义的状态）；
-        # 同时按合计宽度刷新 spring 门控（拖侧栏改变 editor+终端可用宽度时也能联动）
-        for splitter in (self.sidebar_splitter, self.main_splitter):
-            splitter.splitterMoved.connect(self._on_workspace_splitter_moved)
-
-        # 弹簧模式：监听全局焦点变化，点击编辑器/终端时自动展宽对应一侧
-        _app = QApplication.instance()
-        if _app is not None:
-            _app.focusChanged.connect(self._on_focus_changed_for_spring)
-            # 同一信号驱动编辑器失焦自动保存（切到终端/其它文件/其它窗口）
-            _app.focusChanged.connect(self._auto_save_editors_on_leave)
-            # spring 动画期间的任何鼠标按下 → 立刻冻结动画（防止窗格在
-            # 指针下移动被文本控件当成拖选），松开+静默后续播
-            self._spring_press_watcher = _SpringPressWatcher(self)
-
-        # 日志面板默认隐藏
-        self.log_panel_visible = False
-        self.log_panel_container.hide()
-
-        workspace = QWidget()
-        self._workspace_layout = QVBoxLayout(workspace)
-        self._workspace_layout.setContentsMargins(0, 0, 0, 0)
-        self._workspace_layout.setSpacing(0)
-        self._workspace_layout.addWidget(self.main_splitter, 1)
-        self.sidebar_splitter.addWidget(workspace)
-        self.sidebar_splitter.setCollapsible(1, False)
-        self.sidebar_splitter.setStretchFactor(0, 0)
-        self.sidebar_splitter.setStretchFactor(1, 1)
-        layout.addWidget(self.sidebar_splitter, 1)
-
-        # Keep QToolBar overflow menus and both pinned rows together when moving the header.
-        self._toolbar_host = QMainWindow()
-        self._toolbar_host.setParent(central_widget, Qt.WindowType.Widget)
-        self._toolbar_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._toolbar_scroll = ToolbarScrollArea(self._toolbar_host)
-        self._place_toolbar_host()
-
-        # 底部信息栏
-        self.info_frame = QFrame()
-        self.info_frame.setStyleSheet("""
-            QFrame {
-                background-color: #16213e;
-                padding: 8px 15px;
-            }
-            QLabel {
-                color: #888;
-                font-size: 12px;
-            }
-        """)
-        info_layout = QHBoxLayout(self.info_frame)
-
-        self.status_indicator = QLabel("●")
-        self.status_indicator.setStyleSheet("color: #666; font-size: 16px;")
-        info_layout.addWidget(self.status_indicator)
-
-        self._session_status_key = "status.not_started"
-        self.session_label = QLabel(t(self._session_status_key))
-        info_layout.addWidget(self.session_label)
-
-        info_layout.addStretch()
-
-        self.entries_label = QLabel(t("status.entries", n=0))
-        info_layout.addWidget(self.entries_label)
-
-        info_layout.addWidget(QLabel("  |  "))
-
-        self.files_label = QLabel(t("status.files", n=0))
-        info_layout.addWidget(self.files_label)
-
-        layout.addWidget(self.info_frame)
 
     def _get_button_order(self, group_name: str) -> list:
         """获取指定分组的按钮顺序"""
@@ -5102,29 +5114,30 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         menu.addSeparator()
         update_act = menu.addAction(t("update.menu_item"))
         update_act.triggered.connect(self._check_for_updates)
+        config = app_config.read_config()
         auto_update_act = menu.addAction(t("update.auto_check"))
         auto_update_act.setCheckable(True)
         auto_update_act.setChecked(
-            app_config.read_config().get('auto_update_check', True))
+            config.get('auto_update_check', True))
         auto_update_act.toggled.connect(
             lambda on: app_config.update_config(
                 {'auto_update_check': bool(on)},
                 description='auto update toggle'))
         guard = menu.addAction(t("tasks.guard"))
         guard.setCheckable(True)
-        guard.setChecked(app_config.read_config().get("task_close_guard", True) is not False)
+        guard.setChecked(config.get("task_close_guard", True) is not False)
         guard.toggled.connect(lambda on: app_config.update_config(
             {"task_close_guard": bool(on)}, description="task close guard"))
         background_guard = menu.addAction(t("tasks.children"))
         background_guard.setCheckable(True)
-        background_guard.setChecked(app_config.read_config().get("background_task_guard", True) is not False)
+        background_guard.setChecked(config.get("background_task_guard", True) is not False)
         background_guard.setEnabled(guard.isChecked())
         guard.toggled.connect(background_guard.setEnabled)
         background_guard.toggled.connect(lambda on: app_config.update_config(
             {"background_task_guard": bool(on)}, description="background task guard"))
         ws_act = menu.addAction(t("settings.workspace_restore"))
         ws_act.setCheckable(True)
-        ws_act.setChecked(MainWindow.workspace_restore_enabled())
+        ws_act.setChecked(MainWindow.workspace_restore_enabled(config))
         ws_act.setToolTip(t("settings.workspace_restore_tooltip"))
         ws_act.toggled.connect(
             lambda on: app_config.update_config(
@@ -5226,8 +5239,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     # 周期刷新自然会收敛「用户手动关掉某窗口后继续用」的场景。
 
     @staticmethod
-    def workspace_restore_enabled() -> bool:
-        return bool(app_config.read_config().get('workspace_restore_enabled', True))
+    def workspace_restore_enabled(config=None) -> bool:
+        if config is None:
+            config = app_config.read_config()
+        return bool(config.get('workspace_restore_enabled', True))
 
     def _checkpoint_workspace(self):
         """限流刷新工作区快照（2s 合并窗口）。标签增删/切换等结构变化时调用。"""
@@ -5285,9 +5300,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         快照非一次性消费：运行期会持续刷新覆盖。首条套用到主窗口，
         其余各开新窗口；标签页（目录/自定义名）一并恢复，会话不自动启动。
         """
-        if not MainWindow.workspace_restore_enabled():
+        config = app_config.read_config()
+        if not MainWindow.workspace_restore_enabled(config):
             return
-        snap = app_config.read_config().get('workspace_snapshot')
+        snap = config.get('workspace_snapshot')
         if not isinstance(snap, dict):
             return
         windows = snap.get('windows')
@@ -5804,116 +5820,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 terminal.apply_language()
             if self.tab_widget.tabToolTip(idx) and terminals:
                 self._on_scrollback_pressure(terminals[0])
-        self.title_label.set_reference_text(t("toolbar.title_label"))
-        self.preset_label.setText(t("toolbar.preset_label"))
-
-        # 工具栏按钮
-        if hasattr(self, 'start_btn'):
-            self.start_btn.setText(t("toolbar.start"))
-        if hasattr(self, 'stop_btn'):
-            self.stop_btn.setText(t("toolbar.stop"))
-            self.stop_btn.setToolTip(t("toolbar.stop_tooltip"))
-
-        # 工具栏选项组
-        if hasattr(self, 'image_prefix_checkbox'):
-            self.image_prefix_checkbox.setText(t("toolbar.image_prefix"))
-            self.image_prefix_checkbox.setToolTip(t("toolbar.image_prefix_tooltip"))
-        if hasattr(self, 'image_local_checkbox'):
-            self.image_local_checkbox.setText(t("toolbar.image_local"))
-            self.image_local_checkbox.setToolTip(t("toolbar.image_local_tooltip"))
-        if hasattr(self, 'window_nav_checkbox'):
-            self.window_nav_checkbox.setText(t("toolbar.window_nav"))
-            self.window_nav_checkbox.setToolTip(t("toolbar.window_nav_tooltip"))
-
-        # 工具栏操作组
-        if hasattr(self, 'export_btn'):
-            self.export_btn.setText(t("toolbar.export"))
-        if hasattr(self, 'history_btn'):
-            self._update_recording_ui()
-        if hasattr(self, 'images_btn'):
-            self.images_btn.setText(t("toolbar.images"))
-            self.images_btn.setToolTip(t("toolbar.images_tooltip"))
-        if hasattr(self, 'clear_btn'):
-            self.clear_btn.setText(t("toolbar.clear"))
-
-        # 分屏管理组
-        if hasattr(self, 'split_btn'):
-            self.split_btn.setText(t("toolbar.split"))
-            self.split_btn.setToolTip(t("toolbar.split_tooltip"))
-        if hasattr(self, 'split_v_btn'):
-            self.split_v_btn.setText(t("toolbar.split_v"))
-            self.split_v_btn.setToolTip(t("toolbar.split_v_tooltip"))
-        if hasattr(self, 'close_split_btn'):
-            self.close_split_btn.setText(t("toolbar.close_split"))
-            self.close_split_btn.setToolTip(t("toolbar.close_split_tooltip"))
-        if hasattr(self, 'close_tab_btn'):
-            self.close_tab_btn.setText(t("toolbar.close_tab"))
-            self.close_tab_btn.setToolTip(t("toolbar.close_tab_tooltip"))
-
-        # 面板与编辑器组
-        if hasattr(self, 'explorer_toggle_btn'):
-            self.explorer_toggle_btn.setText(t("toolbar.explorer"))
-            self.explorer_toggle_btn.setToolTip(t("toolbar.explorer_tooltip") + "  (⌘1)")
-        if hasattr(self, 'git_toggle_btn'):
-            self.git_toggle_btn.setText(t("toolbar.git"))
-        if hasattr(self, 'remote_toggle_btn'):
-            self.remote_toggle_btn.setText(t("remote.title"))
-            self._sync_remote_toggle_tooltip()
-        if hasattr(self, 'vscode_open_btn'):
-            self.vscode_open_btn.setText(t("toolbar.vscode"))
-            self.vscode_open_btn.setToolTip(t("toolbar.vscode_tooltip"))
-        if hasattr(self, 'cursor_open_btn'):
-            self.cursor_open_btn.setText(t("toolbar.cursor"))
-            self.cursor_open_btn.setToolTip(t("toolbar.cursor_tooltip"))
-        if hasattr(self, 'log_toggle_btn'):
-            self.log_toggle_btn.setText(t("toolbar.log"))
-
-        # 管理预设按钮
-        if hasattr(self, 'manage_preset_btn'):
-            self.manage_preset_btn.setText(t("toolbar.manage_preset"))
-        if hasattr(self, 'preset_switch_btn'):
-            self.preset_switch_btn.setText(t("toolbar.switch_preset"))
-            self.preset_switch_btn.setToolTip(t("toolbar.switch_preset_tooltip"))
-
-        # 主题组
-        if hasattr(self, 'theme_label'):
-            self.theme_label.setText(t("theme.label"))
-        if hasattr(self, 'theme_combo'):
-            # 更新主题 combo 的显示文本（保持内部 key 不变）
-            for i in range(self.theme_combo.count()):
-                theme_key = self.theme_combo.itemData(i)
-                if theme_key:
-                    self.theme_combo.setItemText(i, t(f"theme.{theme_key}"))
-        if hasattr(self, 'icon_tint_checkbox'):
-            self.icon_tint_checkbox.setText(t("toolbar.icon_tint"))
-            self.icon_tint_checkbox.setToolTip(t("toolbar.icon_tint_tooltip"))
-
-        # LLM 配置
-        if hasattr(self, 'llm_config_btn'):
-            self.llm_config_btn.setToolTip(t("toolbar.llm_config_tooltip"))
-        self.toolbar_settings_btn.setToolTip(t("toolbar.settings_tooltip"))
-
-        # GUI 字体大小
-        if hasattr(self, 'gui_font_label'):
-            self.gui_font_label.setText(t("toolbar.gui_font_label"))
-        if hasattr(self, 'gui_font_spin'):
-            self.gui_font_spin.setItemText(0, t("toolbar.gui_font_auto"))
-            self.gui_font_spin.setToolTip(t("toolbar.gui_font_tooltip"))
-
-        # 语言
-        if hasattr(self, 'lang_label'):
-            self.lang_label.setText(t("toolbar.lang_label"))
-
-        # 窗口透明度
-        if hasattr(self, 'opacity_label'):
-            self.opacity_label.setText(t("toolbar.opacity_label"))
-        if hasattr(self, 'opacity_spin'):
-            self.opacity_spin.setToolTip(t("toolbar.opacity_tooltip"))
-
-        # 固定第二排
-        if hasattr(self, 'pin_row2_checkbox'):
-            self.pin_row2_checkbox.setText(t("toolbar.pin_row2"))
-            self.pin_row2_checkbox.setToolTip(t("toolbar.pin_row2_tooltip"))
+        self._apply_toolbar_language()
 
         # 日志面板
         if hasattr(self, 'log_title'):

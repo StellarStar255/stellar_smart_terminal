@@ -276,6 +276,15 @@ class _QuickCommandList(QListWidget):
     category_role = Qt.ItemDataRole.UserRole + 1
     keyboard_activated = pyqtSignal(QListWidgetItem)
 
+    def measured_height(self, limit):
+        height = 2 * self.frameWidth()
+        # The category chevron and font fallback can change a row's height.
+        for row in range(self.count()):
+            height += self.sizeHintForRow(row)
+            if height >= limit:
+                return limit
+        return height
+
     def item_at_pointer(self, pointer):
         viewport = self.viewport()
         point = viewport.mapFromGlobal(pointer)
@@ -360,6 +369,44 @@ class _QuickCommandMenu(_TerminalPopupMenu):
 
     footer_actions = ()
     popup_bounds = None
+
+    def install_search(self, separator, enabled):
+        toggle = self.addAction(t("ctx.show_command_search"))
+        toggle.setCheckable(True)
+        toggle.setChecked(enabled)
+        self.search_toggle = toggle
+        self.footer_actions = tuple(self.actions()[self.actions().index(separator) + 1:])
+        search = _QuickCommandFilter(self)
+        search.setPlaceholderText(t("ctx.filter_commands"))
+        search.setAccessibleName(search.placeholderText())
+        search.setClearButtonEnabled(True)
+        search_action = QWidgetAction(self)
+        search_action.setDefaultWidget(search)
+        self.insertAction(separator, search_action)
+        self.search_action = search_action
+        self.search_box = search
+
+    def measure_controls(self, available, width_limit, widest):
+        font = self.fontMetrics()
+        row_height = font.height() + 12
+        footer_width = max(font.horizontalAdvance(action.text()) +
+                           (font.horizontalAdvance("✓") + 8 if action.isCheckable() else 0)
+                           for action in self.footer_actions)
+        # Keep the command width capped but make room for localized footer
+        # labels and the checkmark when the screen has enough space.
+        width = max(min(width_limit, max(240, widest + 48)),
+                    min(available.width() - 12, footer_width + 36))
+        # Measure the fixed controls before inserting the scrollable list.
+        # QMenu caches QWidgetAction rectangles while a popup is open.
+        self.popup_bounds = available.adjusted(0, 8, 0, -8)
+        controls = {}
+        for show_search in (True, False):
+            self.search_action.setVisible(show_search)
+            controls[show_search] = self.sizeHint().height()
+        # The separator gains vertical padding once a list precedes it.
+        height_limits = {state: max(row_height, self.popup_bounds.height() - height - 12)
+                         for state, height in controls.items()}
+        return width, height_limits
 
     def fit_vertical_position(self):
         bounds = self.popup_bounds
@@ -922,7 +969,6 @@ class TerminalMenuMixin:
         screen = QApplication.screenAt(popup_pos) or QApplication.primaryScreen()
         available = screen.availableGeometry()
         font = menu.fontMetrics()
-        row_height = font.height() + 12
         width_limit = min(460, available.width() // 2)
         actions = menu.actions()
         separator = next((action for action in actions if action.isSeparator()), None)
@@ -997,53 +1043,16 @@ class TerminalMenuMixin:
 
         preferences = getattr(owner, '_quick_command_search', {})
         enabled = preferences.get(scope) is True
-        toggle = menu.addAction(t("ctx.show_command_search"))
-        toggle.setCheckable(True)
-        toggle.setChecked(enabled)
-        menu.search_toggle = toggle
-        menu.footer_actions = tuple(menu.actions()[menu.actions().index(separator) + 1:])
-        search = _QuickCommandFilter(menu)
-        search.setPlaceholderText(t("ctx.filter_commands"))
-        search.setAccessibleName(search.placeholderText())
-        search.setClearButtonEnabled(True)
-        search_action = QWidgetAction(menu)
-        search_action.setDefaultWidget(search)
-        menu.insertAction(separator, search_action)
-        menu.search_action = search_action
-        menu.search_box = search
+        menu.install_search(separator, enabled)
+        toggle, search, search_action = menu.search_toggle, menu.search_box, menu.search_action
         populate("")
-        footer_width = max(font.horizontalAdvance(action.text()) +
-                           (font.horizontalAdvance("✓") + 8 if action.isCheckable() else 0)
-                           for action in menu.footer_actions)
-        # Keep the command width capped but make room for localized footer
-        # labels and the checkmark when the screen has enough space.
-        width = max(min(width_limit, max(240, widest + 48)),
-                    min(available.width() - 12, footer_width + 36))
-        # Measure the fixed controls before inserting the scrollable list.
-        # QMenu caches QWidgetAction rectangles while a popup is open.
-        menu.popup_bounds = available.adjusted(0, 8, 0, -8)
-        controls = {}
-        for show_search in (True, False):
-            search_action.setVisible(show_search)
-            controls[show_search] = menu.sizeHint().height()
-        # The separator gains vertical padding once a list precedes it.
-        height_limits = {state: max(row_height, menu.popup_bounds.height() - height - 12)
-                         for state, height in controls.items()}
-
-        def measure_list_height(limit):
-            height = 2 * commands.frameWidth()
-            # The category chevron and font fallback can change a row's height.
-            for row in range(commands.count()):
-                height += commands.sizeHintForRow(row)
-                if height >= limit:
-                    return limit
-            return height
-
-        initial_list_height = measure_list_height(max(height_limits.values()))
+        width, height_limits = menu.measure_controls(available, width_limit, widest)
+        initial_list_height = None if category_order else commands.measured_height(max(height_limits.values()))
 
         def set_list_height(show_search):
             limit = height_limits[show_search]
-            height = measure_list_height(limit) if category_order else min(initial_list_height, limit)
+            height = (commands.measured_height(limit) if initial_list_height is None
+                      else min(initial_list_height, limit))
             if commands.minimumHeight() != height:
                 commands.setFixedHeight(height)
                 if menu.command_list_action is not None:

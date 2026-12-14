@@ -38,6 +38,31 @@ class TestShutdownOrphansRunningWorkers(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_parent_deletion_without_close_keeps_running_worker_alive(self):
+        from PyQt6 import sip
+        from PyQt6.QtCore import QEvent
+        from PyQt6.QtWidgets import QWidget
+        import git_widget
+
+        parent = QWidget()
+        panel = git_widget.GitPanel(parent=parent)
+        release = threading.Event()
+        worker = _StubbornWorker(panel, release)
+        panel._register_worker(worker)
+        worker.start()
+        try:
+            parent.deleteLater()
+            self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.assertTrue(sip.isdeleted(panel))
+            self.assertTrue(worker.isRunning())
+            self.assertIsNone(worker.parent())
+            self.assertIn(worker, git_widget._ORPHANED_WORKERS)
+        finally:
+            release.set()
+            worker.wait(5000)
+            self.app.processEvents()
+        self.assertNotIn(worker, git_widget._ORPHANED_WORKERS)
+
     def test_running_worker_is_detached_from_panel(self):
         import git_widget
         panel = git_widget.GitPanel()
@@ -50,7 +75,7 @@ class TestShutdownOrphansRunningWorkers(unittest.TestCase):
             self.assertTrue(worker.isRunning())
 
             # 把等待时间压短，别让测试真等 4 秒
-            git_widget.GitPanel._SHUTDOWN_WAIT_MS = 50
+            panel._SHUTDOWN_WAIT_MS = 50
             panel.shutdown()
 
             self.assertTrue(worker.isRunning(), "桩线程应仍在运行（terminate 对它无效）")

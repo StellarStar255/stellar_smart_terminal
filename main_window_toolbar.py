@@ -229,6 +229,118 @@ class ToolbarMixin:
         self._toolbar_buttons = {}
         self._toolbar_actions = {}
 
+    def _apply_toolbar_language(self):
+        self.title_label.set_reference_text(t("toolbar.title_label"))
+        self.preset_label.setText(t("toolbar.preset_label"))
+
+        # 工具栏按钮
+        if hasattr(self, 'start_btn'):
+            self.start_btn.setText(t("toolbar.start"))
+        if hasattr(self, 'stop_btn'):
+            self.stop_btn.setText(t("toolbar.stop"))
+            self.stop_btn.setToolTip(t("toolbar.stop_tooltip"))
+
+        # 工具栏选项组
+        if hasattr(self, 'image_prefix_checkbox'):
+            self.image_prefix_checkbox.setText(t("toolbar.image_prefix"))
+            self.image_prefix_checkbox.setToolTip(t("toolbar.image_prefix_tooltip"))
+        if hasattr(self, 'image_local_checkbox'):
+            self.image_local_checkbox.setText(t("toolbar.image_local"))
+            self.image_local_checkbox.setToolTip(t("toolbar.image_local_tooltip"))
+        if hasattr(self, 'window_nav_checkbox'):
+            self.window_nav_checkbox.setText(t("toolbar.window_nav"))
+            self.window_nav_checkbox.setToolTip(t("toolbar.window_nav_tooltip"))
+
+        # 工具栏操作组
+        if hasattr(self, 'export_btn'):
+            self.export_btn.setText(t("toolbar.export"))
+        if hasattr(self, 'history_btn'):
+            self._update_recording_ui()
+        if hasattr(self, 'images_btn'):
+            self.images_btn.setText(t("toolbar.images"))
+            self.images_btn.setToolTip(t("toolbar.images_tooltip"))
+        if hasattr(self, 'clear_btn'):
+            self.clear_btn.setText(t("toolbar.clear"))
+
+        # 分屏管理组
+        if hasattr(self, 'split_btn'):
+            self.split_btn.setText(t("toolbar.split"))
+            self.split_btn.setToolTip(t("toolbar.split_tooltip"))
+        if hasattr(self, 'split_v_btn'):
+            self.split_v_btn.setText(t("toolbar.split_v"))
+            self.split_v_btn.setToolTip(t("toolbar.split_v_tooltip"))
+        if hasattr(self, 'close_split_btn'):
+            self.close_split_btn.setText(t("toolbar.close_split"))
+            self.close_split_btn.setToolTip(t("toolbar.close_split_tooltip"))
+        if hasattr(self, 'close_tab_btn'):
+            self.close_tab_btn.setText(t("toolbar.close_tab"))
+            self.close_tab_btn.setToolTip(t("toolbar.close_tab_tooltip"))
+
+        # 面板与编辑器组
+        if hasattr(self, 'explorer_toggle_btn'):
+            self.explorer_toggle_btn.setText(t("toolbar.explorer"))
+            self.explorer_toggle_btn.setToolTip(t("toolbar.explorer_tooltip") + "  (⌘1)")
+        if hasattr(self, 'git_toggle_btn'):
+            self.git_toggle_btn.setText(t("toolbar.git"))
+        if hasattr(self, 'remote_toggle_btn'):
+            self.remote_toggle_btn.setText(t("remote.title"))
+            self._sync_remote_toggle_tooltip()
+        if hasattr(self, 'vscode_open_btn'):
+            self.vscode_open_btn.setText(t("toolbar.vscode"))
+            self.vscode_open_btn.setToolTip(t("toolbar.vscode_tooltip"))
+        if hasattr(self, 'cursor_open_btn'):
+            self.cursor_open_btn.setText(t("toolbar.cursor"))
+            self.cursor_open_btn.setToolTip(t("toolbar.cursor_tooltip"))
+        if hasattr(self, 'log_toggle_btn'):
+            self.log_toggle_btn.setText(t("toolbar.log"))
+
+        # 管理预设按钮
+        if hasattr(self, 'manage_preset_btn'):
+            self.manage_preset_btn.setText(t("toolbar.manage_preset"))
+        if hasattr(self, 'preset_switch_btn'):
+            self.preset_switch_btn.setText(t("toolbar.switch_preset"))
+            self.preset_switch_btn.setToolTip(t("toolbar.switch_preset_tooltip"))
+
+        # 主题组
+        if hasattr(self, 'theme_label'):
+            self.theme_label.setText(t("theme.label"))
+        if hasattr(self, 'theme_combo'):
+            # 更新主题 combo 的显示文本（保持内部 key 不变）
+            for i in range(self.theme_combo.count()):
+                theme_key = self.theme_combo.itemData(i)
+                if theme_key:
+                    self.theme_combo.setItemText(i, t(f"theme.{theme_key}"))
+        if hasattr(self, 'icon_tint_checkbox'):
+            self.icon_tint_checkbox.setText(t("toolbar.icon_tint"))
+            self.icon_tint_checkbox.setToolTip(t("toolbar.icon_tint_tooltip"))
+
+        # LLM 配置
+        if hasattr(self, 'llm_config_btn'):
+            self.llm_config_btn.setToolTip(t("toolbar.llm_config_tooltip"))
+        self.toolbar_settings_btn.setToolTip(t("toolbar.settings_tooltip"))
+
+        # GUI 字体大小
+        if hasattr(self, 'gui_font_label'):
+            self.gui_font_label.setText(t("toolbar.gui_font_label"))
+        if hasattr(self, 'gui_font_spin'):
+            self.gui_font_spin.setItemText(0, t("toolbar.gui_font_auto"))
+            self.gui_font_spin.setToolTip(t("toolbar.gui_font_tooltip"))
+
+        # 语言
+        if hasattr(self, 'lang_label'):
+            self.lang_label.setText(t("toolbar.lang_label"))
+
+        # 窗口透明度
+        if hasattr(self, 'opacity_label'):
+            self.opacity_label.setText(t("toolbar.opacity_label"))
+        if hasattr(self, 'opacity_spin'):
+            self.opacity_spin.setToolTip(t("toolbar.opacity_tooltip"))
+
+        # 固定第二排
+        if hasattr(self, 'pin_row2_checkbox'):
+            self.pin_row2_checkbox.setText(t("toolbar.pin_row2"))
+            self.pin_row2_checkbox.setToolTip(t("toolbar.pin_row2_tooltip"))
+
     def _refresh_toolbar_window_name(self):
         if hasattr(self, 'title_label'):
             self.title_label.set_window_name(self.nav_panel.window_display_name(self))

@@ -805,7 +805,7 @@ else:
             # 唤醒管道：stop() 往里写一个字节，读取线程的 select 立刻返回，
             # 不必等 100ms 轮询周期。stop 走的是 GUI 线程且要 join 读取线程，
             # 关一批终端（退出程序）时这些等待是串行相加的。
-            self._wake_r, self._wake_w = os.pipe()
+            self._wake_r = self._wake_w = None
             # stop() 已发起：读取线程退出时不再为"子进程还没被回收"轮询 1 秒
             # （交互式 shell / 全屏程序普遍忽略 SIGTERM，那 1 秒几乎必等满）
             self._stop_requested = False
@@ -821,32 +821,33 @@ else:
             if self._child_pid is not None:
                 return None
 
+            # A naturally exited shell can already be reaped while its I/O
+            # resources still belong to this backend. Never overwrite live fds.
+            if self._master_fd is not None:
+                self._cleanup()
+            self._interrupt_suffix_pending = b''
+
             self._cols = cols
             self._rows = rows
 
             try:
-                # 创建 PTY
+                # Allocate per launch: stop and failed launches close both ends.
+                self.start_error = ""
+                self._stop_requested = False
+                env = self._child_environment(cols, rows)
+                self._wake_r, self._wake_w = os.pipe()
                 self._master_fd, slave_fd = pty.openpty()
-
-                # 设置 PTY 大小
-                self._set_pty_size(slave_fd, cols, rows)
-
-                # 在 fork 之前抓取 Smart Terminal app 的 PID（python app.py）。
-                # 必须在这里取——fork 之后子进程里调用 os.getpid() 拿到的是
-                # 子进程（shell/Claude Code）的 PID，AppleScript 无法据此
-                # 激活到 GUI 窗口，会导致通知点击无响应。
-                smart_terminal_pid = os.getpid()
 
                 # The non-inheritable write end closes on exec. A child that cannot
                 # start reports its OS error here before the parent announces success.
                 try:
+                    self._set_pty_size(slave_fd, cols, rows)
                     self._exec_status_fd, error_write = os.pipe()
                     try:
                         self._child_pid = os.fork()
                         if self._child_pid == 0:
                             try:
-                                self._child_exec(slave_fd, command, cwd, cols, rows,
-                                                 smart_terminal_pid)
+                                self._child_exec(slave_fd, command, cwd, env)
                             except BaseException as exc:
                                 os.write(error_write, str(exc).encode("utf-8", "replace")[:1024])
                             finally:
@@ -880,25 +881,9 @@ else:
                 self._cleanup()
                 return False
 
-        def _child_exec(self, slave_fd, command, cwd, cols, rows,
-                        smart_terminal_pid):
-            """fork 之后的子进程：接管 PTY、设环境、exec。只会以 exec 或异常结束。"""
-            os.close(self._master_fd)
-            os.setsid()
-
-            fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
-
-            os.dup2(slave_fd, 0)
-            os.dup2(slave_fd, 1)
-            os.dup2(slave_fd, 2)
-
-            if slave_fd > 2:
-                os.close(slave_fd)
-
-            # 切换工作目录
-            if cwd:
-                os.chdir(cwd)
-
+        @staticmethod
+        def _child_environment(cols, rows):
+            """Build the shell environment in the parent, including its notification PID."""
             # 设置环境变量
             env = scrub_packaging_env(os.environ.copy())
             env['TERM'] = 'xterm-256color'
@@ -920,7 +905,7 @@ else:
             # 通知 → 用 SMART_TERMINAL_PID 把对应那个 Smart Terminal
             # 窗口（Python 进程）拉到前台。
             env['SMART_TERMINAL'] = '1'
-            env['SMART_TERMINAL_PID'] = str(smart_terminal_pid)
+            env['SMART_TERMINAL_PID'] = str(os.getpid())
             # 清除其他终端的标识，避免冲突的检测
             for stale in ('LC_TERMINAL', 'LC_TERMINAL_VERSION', 'KITTY_WINDOW_ID'):
                 env.pop(stale, None)
@@ -948,6 +933,26 @@ else:
             ]
             for var in session_vars:
                 env.pop(var, None)
+
+            return env
+
+        def _child_exec(self, slave_fd, command, cwd, env):
+            """fork 之后的子进程：接管 PTY、设环境、exec。只会以 exec 或异常结束。"""
+            os.close(self._master_fd)
+            os.setsid()
+
+            fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+
+            os.dup2(slave_fd, 0)
+            os.dup2(slave_fd, 1)
+            os.dup2(slave_fd, 2)
+
+            if slave_fd > 2:
+                os.close(slave_fd)
+
+            # 切换工作目录
+            if cwd:
+                os.chdir(cwd)
 
             # execvpe 失败会抛异常，由调用方统一 os._exit(127)
             os.execvpe(command[0], command, env)
@@ -1146,7 +1151,9 @@ else:
                     self._input_writer = None
             # 先等待线程退出（已被唤醒管道叫醒，通常瞬间返回）
             if self._reader_thread is not None:
-                self._reader_thread.join(timeout=2.0)
+                # An on_exit callback may itself stop or restart the backend.
+                if self._reader_thread is not threading.current_thread():
+                    self._reader_thread.join(timeout=2.0)
                 self._reader_thread = None
 
             # 然后关闭文件描述符。关 master 会让内核给 shell 发 SIGHUP——
