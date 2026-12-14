@@ -879,6 +879,9 @@ TRANSLATIONS = {
 
     "editor.no_file": "開いているファイルはありません",
     "editor.save_menu": "保存  ⌘S",
+    "editor.locate": "ソース行へ移動",
+    "editor.live": "編集とライブプレビューを並べる",
+    "editor.outline": "見出し一覧",
     "editor.md_preview_tooltip": "Markdownプレビュー（クリックでプレビューとソースを切り替え）。プレビューは読み取り専用です。",
     "editor.html_preview_tooltip": "このHTMLファイルを既定のブラウザーでプレビューします。未保存の変更は先に保存されます。",
     "editor.ai_toggle_tooltip": "AIインライン補完：入力が止まると候補を薄く表示します。Tabで採用、Escで閉じ、Alt+\\で手動表示します。魔法使いの帽子ボタンで設定した補完モデルを使用します。",

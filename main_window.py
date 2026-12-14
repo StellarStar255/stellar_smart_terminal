@@ -4662,6 +4662,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         这样左侧栏的任何面板——包括 Git 面板内部本来就有的横向 splitter、
         以及日后新增的面板——都不会被误伤。
         """
+        # 同一文档的源码与预览共用一个窗格，切换焦点时保持阅读宽度。
+        if splitter.property('linkedEditorViews'):
+            return False
         for name in ('_main_content_stack', 'editor_area'):
             anchor = getattr(self, name, None)
             if anchor is None:

@@ -18,9 +18,10 @@ from pathlib import Path
 
 from file_persistence import atomic_writer, file_sha256
 from remote_edit import REMOTE_MISSING
+from markdown_browser import MarkdownBrowser, PAD, fenced_sections, preview_lines, source_headings
 from utils import utf16_length
 from editor_highlighting import (
-    MarkdownHighlighter, SourceHighlighter, _MdCodeHighlighter,
+    readable_color, code_background, MarkdownHighlighter, SourceHighlighter, _MdCodeHighlighter,
     _shell_rules, _json_rules, _yaml_rules, _js_ts_rules,
     _dockerfile_rules, _makefile_rules, _ini_rules, _python_rules,
 )
@@ -28,7 +29,7 @@ from editor_highlighting import (
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPlainTextEdit, QPlainTextDocumentLayout,
     QPushButton, QLabel, QFrame, QMessageBox,
-    QSplitter, QLineEdit, QTextEdit, QTextBrowser, QStackedWidget, QScrollArea,
+    QSplitter, QLineEdit, QTextEdit, QStackedWidget, QScrollArea,
     QSizePolicy, QMenu, QFileDialog, QTabBar, QApplication, QMainWindow, QToolTip,
 )
 from PyQt6.QtCore import (
@@ -40,7 +41,7 @@ from PyQt6.QtGui import (
     QKeySequence, QPalette, QShortcut, QPainter, QTextCursor, QTextDocument,
     QPixmap, QImage, QImageReader, QCursor, QGuiApplication, QIcon, QWheelEvent,
     QDesktopServices, QTextBlockFormat, QTextFormat, QTextFrameFormat,
-    QTextTable, QFontDatabase, QTextImageFormat, QTextLength,
+    QTextTable, QTextImageFormat,
 )
 
 
@@ -64,8 +65,7 @@ _VIEW_STATE_MAX = 200  # 防无限增长；超限时淘汰最早记录的文件
 # Markdown 超过此大小算"大文档"：手动切预览时给沙漏光标。
 # 预览渲染是 GUI 线程同步做的：setMarkdown + 六道排版精修 + 代码高亮，
 # 全部线性但常数不小（实测 2.3MB/11 万行约 3 秒，慢机器成倍）。
-# （历史上这也是"打开即自动进预览"的上限；现在 .md 打开一律停在源码
-# 视图，见 open_file，该阈值只剩沙漏一个用途。）
+# 用于可选的默认预览上限、大文档忙光标与实时预览防抖。
 _MD_AUTO_PREVIEW_MAX_BYTES = 512 * 1024
 
 
@@ -1131,18 +1131,33 @@ class _SearchBar(QFrame):
                 return True
         return super().eventFilter(obj, event)
 
+    def set_target(self, target):
+        if self.editor is target:
+            return
+        self._debounce.stop()
+        self.editor.set_search_selections([])
+        self.editor.textChanged.disconnect(self._on_document_changed)
+        self.editor = target
+        target.textChanged.connect(self._on_document_changed)
+        self._matched_revision = -1
+        self._matches.clear()
+        self._set_replace_visible(False)
+
     def _toggle_replace_row(self):
+        if isinstance(self.editor, MarkdownBrowser):
+            self.parentWidget()._open_search_with_replace()
+            return
         self._set_replace_visible(self.replace_row_widget.isHidden())
 
     def _set_replace_visible(self, visible: bool):
         self.replace_row_widget.setVisible(visible)
         self.toggle_replace_btn.setText("▾" if visible else "▸")
 
-    def open_search(self, with_replace: bool = False):
+    def open_search(self, with_replace: bool = False, *, seed_selection=True):
         # 用编辑器当前选中文本作为初始查找内容（若存在且单行）
         cursor = self.editor.textCursor()
         seed = ""
-        if cursor.hasSelection():
+        if seed_selection and cursor.hasSelection():
             sel = cursor.selectedText()
             # Qt 用 U+2029 段落分隔符表示换行，过滤多行选中
             if '\u2029' not in sel and 0 < len(sel) <= 200:
@@ -1252,6 +1267,8 @@ class _SearchBar(QFrame):
         all_match_color = QColor(self.theme.get('search_match_bg', '#5a4a1a'))
         current_match_color = QColor(self.theme.get('search_current_bg', '#c89020'))
         text_color = QColor(self.theme.get('text', '#eaeaea'))
+        match_fg = readable_color(text_color, all_match_color)
+        current_fg = readable_color(text_color, current_match_color)
 
         lo, hi = 0, len(self._matches)
         if hi > self._MAX_HIGHLIGHTS:
@@ -1265,7 +1282,7 @@ class _SearchBar(QFrame):
             sel = QTextEdit.ExtraSelection()
             fmt = QTextCharFormat()
             fmt.setBackground(current_match_color if i == self._current else all_match_color)
-            fmt.setForeground(text_color)
+            fmt.setForeground(current_fg if i == self._current else match_fg)
             sel.format = fmt
             cur = QTextCursor(doc)
             self._select_match(cur, self._matches[i])
@@ -1318,6 +1335,8 @@ class _SearchBar(QFrame):
 
     def _replace_one(self):
         """替换当前命中，再跳到下一个；无命中时仅触发一次匹配"""
+        if self.editor.isReadOnly():
+            return
         self._flush_pending()
         if not self._matches or self._current < 0:
             self._update_matches(reset_current=True)
@@ -1345,6 +1364,8 @@ class _SearchBar(QFrame):
         self.replace_input.setFocus()
 
     def _replace_all(self):
+        if self.editor.isReadOnly():
+            return
         self._flush_pending()
         if not self._matches:
             return
@@ -1582,6 +1603,13 @@ class FileEditorWidget(QWidget):
         self._autosave_timer.timeout.connect(self._flush_recovery)
 
         # markdown 预览视口 resize 防抖：停止变宽 200ms 后重渲染重算大图缩放
+        self._md_split = False
+        self._md_lines = None
+        self._md_scroll_generation = 0
+        self._md_render_ms = 0
+        self._md_live = QTimer(self)
+        self._md_live.setSingleShot(True)
+        self._md_live.timeout.connect(self._refresh_live_preview)
         self._md_refit_timer = QTimer(self)
         self._md_refit_timer.setSingleShot(True)
         self._md_refit_timer.setInterval(200)
@@ -1641,6 +1669,16 @@ class FileEditorWidget(QWidget):
         self.md_btn.setToolTip(t("editor.md_preview_tooltip"))
         self.md_btn.clicked.connect(self._on_preview_btn_clicked)
         self.md_btn.setVisible(False)
+        self.outline_btn = QPushButton("☰")
+        self.live_btn = QPushButton("◫")
+        self.live_btn.setCheckable(True)
+        self.outline_btn.clicked.connect(self._show_outline)
+        self.live_btn.clicked.connect(self._set_live_preview)
+        for button, label in ((self.outline_btn, 'editor.outline'), (self.live_btn, 'editor.live')):
+            button.setFixedSize(26, 26)
+            button.setToolTip(t(label))
+            button.hide()
+            header_layout.addWidget(button)
         header_layout.addWidget(self.md_btn)
 
         # AI 行内补全开关（灰字建议，Tab 接受 / Esc 取消）
@@ -1718,7 +1756,12 @@ class FileEditorWidget(QWidget):
 
         # 用 QStackedWidget 在 "文本编辑器" 和 "图片预览" 之间切换
         self._stack = QStackedWidget()
-        self._stack.addWidget(self.editor)  # index 0
+        self._edit_splitter = QSplitter(Qt.Orientation.Horizontal)
+        # Two views of one buffer share a user-adjustable width ratio.
+        self._edit_splitter.setProperty('linkedEditorViews', True)
+        self._edit_splitter.setChildrenCollapsible(False)
+        self._edit_splitter.addWidget(self.editor)
+        self._stack.addWidget(self._edit_splitter)  # index 0
 
         # 图片预览页：QScrollArea 包一个 QLabel，按视口大小等比缩放，不放大原图
         self._image_scroll = QScrollArea()
@@ -1751,7 +1794,7 @@ class FileEditorWidget(QWidget):
         # 安全性：预览有自己独立的 QTextDocument，与编辑器缓冲区完全隔离，
         # 只做「源文本 → 预览」单向渲染，保存路径仍只序列化编辑器缓冲区原文，
         # 因此预览不可能改动文件内容。无 HTML 引擎、无 JS、不发网络请求。
-        self._md_browser = QTextBrowser()
+        self._md_browser = MarkdownBrowser()
         self._md_browser.setFrameShape(QFrame.Shape.NoFrame)
         # 不让浏览器自己跳转（防止预览页被导航到别的文档）；
         # 链接点击统一走 _on_md_link_clicked，只放行 http/https 到系统浏览器
@@ -1768,8 +1811,13 @@ class FileEditorWidget(QWidget):
         self._md_browser.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._md_browser.customContextMenuRequested.connect(self._show_md_context_menu)
         # 代码块语法高亮：常驻挂在预览文档上，随每次 setMarkdown 自动重跑
-        self._md_code_highlighter = _MdCodeHighlighter(self._md_browser.document())
-        self._stack.addWidget(self._md_browser)  # index 2
+        self._md_code_highlighter = _MdCodeHighlighter(self._md_browser.document(), self.theme)
+        page = QWidget()
+        self._preview_layout = QVBoxLayout(page)
+        self._preview_layout.setContentsMargins(0, 0, 0, 0)
+        self._preview_layout.addWidget(self._md_browser)
+        self._stack.addWidget(page)  # index 2
+        self._md_browser.sourceRequested.connect(self._locate_source)
 
         layout.addWidget(self._stack)
 
@@ -1827,38 +1875,42 @@ class FileEditorWidget(QWidget):
         esc_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         esc_shortcut.activated.connect(self._close_search_if_open)
 
+        preview_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self._md_browser)
+        preview_escape.activated.connect(self._close_search_if_open)
+
         # 缩放快捷键已移至主窗口全局处理（避免 ambiguous shortcut 冲突）
 
+    def _search_target(self):
+        if self._md_split:
+            if self.search_bar.isAncestorOf(QApplication.focusWidget()):
+                return self.search_bar.editor
+            return self._md_browser if self._md_browser.hasFocus() else self.editor
+        return self._md_browser if self._in_md_preview else self.editor
+
     def _open_search(self):
-        if hasattr(self, 'search_bar'):
-            # 查找作用于源码编辑器，预览模式下先切回源码
-            if self._in_md_preview:
-                self._set_md_preview(False)
-            self.search_bar.open_search()
+        self.search_bar.set_target(self._search_target())
+        self.search_bar.open_search()
 
     def _open_search_with_replace(self):
-        if hasattr(self, 'search_bar'):
-            if self._in_md_preview:
-                self._set_md_preview(False)
-            self.search_bar.open_search(with_replace=True)
+        keep_query = (not self.search_bar.isHidden()
+                      and self.search_bar.editor is self._md_browser)
+        if self._in_md_preview and not self._md_split:
+            self._set_md_preview(False)
+        self.search_bar.set_target(self.editor)
+        self.search_bar.open_search(with_replace=True, seed_selection=not keep_query)
 
     def _find_next_or_open(self):
-        if hasattr(self, 'search_bar'):
-            if self._in_md_preview:
-                self._set_md_preview(False)
-            if self.search_bar.isHidden() or not self.search_bar.input.text():
-                self.search_bar.open_search()
-            else:
-                self.search_bar._goto_next()
+        self._find_in_view(False)
 
     def _find_prev_or_open(self):
-        if hasattr(self, 'search_bar'):
-            if self._in_md_preview:
-                self._set_md_preview(False)
-            if self.search_bar.isHidden() or not self.search_bar.input.text():
-                self.search_bar.open_search()
-            else:
-                self.search_bar._goto_prev()
+        self._find_in_view(True)
+
+    def _find_in_view(self, backwards):
+        bar = self.search_bar
+        if bar.isHidden() or not bar.input.text():
+            self._open_search()
+        else:
+            bar._navigate_match(backwards=backwards)
 
     def _close_search_if_open(self):
         if hasattr(self, 'search_bar') and not self.search_bar.isHidden():
@@ -2170,6 +2222,9 @@ class FileEditorWidget(QWidget):
         self.ai_btn.setStyleSheet(toggle_btn_style)
         # Markdown 预览开关与 AI 开关同款样式
         self.md_btn.setStyleSheet(toggle_btn_style)
+        self.outline_btn.setStyleSheet(toggle_btn_style)
+        self.live_btn.setStyleSheet(toggle_btn_style)
+        self._edit_splitter.setStyleSheet(f"QSplitter::handle {{ background: {border}; }}")
 
         # 关闭按钮特殊样式
         self.close_btn.setStyleSheet(f"""
@@ -2205,6 +2260,7 @@ class FileEditorWidget(QWidget):
 
         # Markdown 预览页：与编辑器同底色，用系统比例字体（阅读视图），
         # 字号跟随编辑器字号联动（标题等的相对缩放由 Qt 渲染时按默认字号换算）
+        button_fg = readable_color(text_dim, code_background(self.theme)).name()
         self._md_browser.setStyleSheet(f"""
             QTextBrowser {{
                 background-color: {editor_bg};
@@ -2215,7 +2271,14 @@ class FileEditorWidget(QWidget):
                 selection-background-color: {accent};
                 selection-color: white;
             }}
+            QPushButton {{
+                color: {button_fg};
+                background: transparent; border: none; padding: 0 6px;
+                font-size: {max(9, self._editor_point_size - 1)}pt;
+            }}
+            QPushButton:hover {{ background: {border}; color: {text}; }}
         """)
+        self._md_browser.rule_color = QColor(border)
         md_palette = self._md_browser.palette()
         md_palette.setColor(QPalette.ColorRole.Link, QColor(accent))
         self._md_browser.setPalette(md_palette)
@@ -2233,7 +2296,7 @@ class FileEditorWidget(QWidget):
         if not gutter_fg:
             gutter_fg = "#888" if self.theme.get('is_light_theme') else "#5c6370"
         if isinstance(self.editor, CodeEditor):
-            self.editor.set_line_number_colors(gutter_fg, gutter_bg)
+            self.editor.set_line_number_colors(readable_color(gutter_fg, gutter_bg).name(), gutter_bg)
             current_line = self.theme.get('editor_current_line_bg')
             if not current_line:
                 current_line = "#eaeaf2" if self.theme.get('is_light_theme') else "#2c313a"
@@ -2243,6 +2306,9 @@ class FileEditorWidget(QWidget):
         """应用新主题"""
         self.theme = theme
         self._apply_theme()
+        self._md_code_highlighter.apply_theme(theme)
+        if self._in_md_preview:
+            self._render_md_preview()
         if isinstance(self._highlighter, SourceHighlighter):
             self._highlighter.apply_theme(theme)
         if hasattr(self, 'search_bar'):
@@ -2255,6 +2321,9 @@ class FileEditorWidget(QWidget):
         self.split_v_btn.setToolTip(t("editor.split_v_tooltip"))
         if hasattr(self, 'ai_btn'):
             self.ai_btn.setToolTip(t("editor.ai_toggle_tooltip"))
+        self.live_btn.setToolTip(t('editor.live'))
+        self.outline_btn.setToolTip(t('editor.outline'))
+        self._md_browser.viewport().update()
         if hasattr(self, 'md_btn'):
             self.md_btn.setToolTip(t(
                 "editor.html_preview_tooltip"
@@ -2691,6 +2760,8 @@ class FileEditorWidget(QWidget):
         open_file 在装载新内容前调用（见那里的注释）；与 _set_md_preview(False)
         的区别是后者会 editor.setFocus()——装载中间态不应挂任何焦点变化。
         """
+        self._leave_split()
+        self.search_bar.set_target(self.editor)
         self._in_md_preview = False
         if self.md_btn.isChecked():
             self.md_btn.blockSignals(True)
@@ -2701,6 +2772,8 @@ class FileEditorWidget(QWidget):
         """标记当前文件是否支持 Markdown 预览，并同步按钮可见性。"""
         supported = bool(supported)
         self._md_preview_supported = supported
+        self.live_btn.setVisible(supported)
+        self.outline_btn.setVisible(supported)
         self.md_btn.setVisible(supported)
         if not supported:
             self._reset_md_preview_state()
@@ -2750,7 +2823,99 @@ class FileEditorWidget(QWidget):
         if getattr(self, '_html_preview_supported', False) and not self._in_image_mode:
             self._open_html_preview()
         elif self._md_preview_supported and not self._in_image_mode:
-            self._set_md_preview(not self._in_md_preview)
+            self._set_md_preview(self._md_split or not self._in_md_preview)
+
+    def _leave_split(self):
+        self._md_live.stop()
+        self._md_refit_timer.stop()
+        self._md_scroll_generation += 1
+        self._md_lines = None
+        if self._md_split:
+            self._md_split = False
+            self.live_btn.setChecked(False)
+            self._preview_layout.addWidget(self._md_browser)
+            self._md_browser.show()
+
+    def _set_live_preview(self, enabled):
+        if not enabled or not self._md_preview_supported:
+            self._set_md_preview(False, sync_scroll=False)
+            return
+        if self._md_split:
+            return
+        if not self.search_bar.isHidden():
+            self.search_bar.close_search()
+        was_preview = self._in_md_preview
+        self._md_split = self._in_md_preview = True
+        self.live_btn.setChecked(True)
+        self.md_btn.setChecked(False)
+        self._stack.setCurrentIndex(0)
+        self._edit_splitter.addWidget(self._md_browser)
+        self._md_browser.show()
+        self._edit_splitter.setSizes([self.width()] * 2)
+        self._render_md_preview()
+        self._sync_md_scroll(to_preview=not was_preview)
+        self.editor.setFocus()
+
+    def _refresh_live_preview(self):
+        if self._md_split and not self._loading:
+            self._render_md_preview()
+            # Follow edits outside the visible preview without moving the source
+            # caret or interrupting a reader scrolling the preview independently.
+            if self.editor.hasFocus():
+                source = self.editor.verticalScrollBar()
+                preview = self._md_browser.verticalScrollBar()
+                if source.maximum() and preview.maximum():
+                    bound = round(source.value() * preview.maximum() / source.maximum())
+                    if abs(bound - preview.value()) > preview.pageStep() // 2:
+                        preview.setValue(bound)
+
+    def _locate_source(self, block):
+        if not self._in_md_preview:
+            return
+        self._md_scroll_generation += 1
+        if self._md_live.isActive():
+            self._render_md_preview()
+        if self._md_lines is None:
+            self._md_lines = preview_lines(self._md_browser.document(),
+                                           self.editor.toPlainText().split('\n'))
+        if 0 <= block < len(self._md_lines):
+            self.goto_line(self._md_lines[block] + 1)
+
+    def _show_outline(self):
+        if self._md_live.isActive():
+            self._render_md_preview()
+        menu = QMenu(self)
+        try:
+            if self._in_md_preview:
+                block = self._md_browser.document().begin()
+                while block.isValid():
+                    level = block.blockFormat().headingLevel()
+                    if level:
+                        label = '    ' * (level - 1) + block.text().replace('&', '&&')
+                        menu.addAction(label).setData(block.blockNumber())
+                    block = block.next()
+            else:
+                for line, level, title in source_headings(self.editor.toPlainText().split('\n')):
+                    label = '    ' * (level - 1) + title.replace('&', '&&')
+                    menu.addAction(label).setData(line)
+            if not menu.actions():
+                menu.addAction(t('editor.search_no_results')).setEnabled(False)
+            chosen = menu.exec(self.outline_btn.mapToGlobal(self.outline_btn.rect().bottomLeft()))
+            if chosen is None:
+                return
+            if self._in_md_preview:
+                block = self._md_browser.document().findBlockByNumber(chosen.data())
+                if block.isValid():
+                    if self._md_split:
+                        self._locate_source(chosen.data())
+                    cursor = QTextCursor(block)
+                    self._md_browser.setTextCursor(cursor)
+                    scroll = self._md_browser.verticalScrollBar()
+                    scroll.setValue(scroll.value() + self._md_browser.cursorRect(cursor).top() - 8)
+            else:
+                self.goto_line(chosen.data() + 1)
+        finally:
+            menu.deleteLater()
 
     def _set_md_preview(self, on: bool, sync_scroll: bool = True):
         """切换 源码编辑 / 渲染预览。预览为只读，不触碰编辑器缓冲区。
@@ -2759,6 +2924,7 @@ class FileEditorWidget(QWidget):
         open_file 的程序性切换传 False——那时源码还在顶部，同步的延迟校正
         会把 _restore_view_state 刚恢复的预览位置踩回去。
         """
+        self._leave_split()
         on = bool(on) and self._md_preview_supported
         if self.md_btn.isChecked() != on:
             self.md_btn.blockSignals(True)
@@ -2767,7 +2933,7 @@ class FileEditorWidget(QWidget):
         was = self._in_md_preview
         self._in_md_preview = on
         if on:
-            # 查找栏作用于源码编辑器，预览下先收起
+            # 关闭旧视图的查找栏，下次查找按当前焦点绑定目标文档。
             if hasattr(self, 'search_bar') and not self.search_bar.isHidden():
                 self.search_bar.close_search()
             self._render_md_preview()
@@ -2775,6 +2941,9 @@ class FileEditorWidget(QWidget):
             if not was and sync_scroll:
                 self._sync_md_scroll(to_preview=True)
         elif not self._in_image_mode:
+            if was and not self.search_bar.isHidden():
+                self.search_bar.close_search()
+            self.search_bar.set_target(self.editor)
             self._stack.setCurrentIndex(0)
             if was and sync_scroll:
                 self._sync_md_scroll(to_preview=False)
@@ -2795,9 +2964,13 @@ class FileEditorWidget(QWidget):
         src, dst = (esb, psb) if to_preview else (psb, esb)
         frac = src.value() / src.maximum() if src.maximum() > 0 else 0.0
 
+        self._md_scroll_generation += 1
+        generation = self._md_scroll_generation
+
         def apply():
             try:
-                dst.setValue(round(frac * dst.maximum()))
+                if generation == self._md_scroll_generation:
+                    dst.setValue(round(frac * dst.maximum()))
             except RuntimeError:
                 pass   # 窗格已销毁
         # 立即设一次，再延迟一拍校正：刚从 QStackedWidget 隐藏页切出来时
@@ -2835,6 +3008,8 @@ class FileEditorWidget(QWidget):
         baseUrl 指向文件所在目录，使相对路径的本地图片能显示（只读加载）。
         重渲染尽量保留预览页滚动位置（外部变更重载时不跳回顶部）。
         """
+        self._md_live.stop()
+        self._md_lines = None
         self._md_last_render_width = self._md_browser.viewport().width()
         self._md_has_images = False   # 由 _preload_md_images 遍历时重新判定
         doc = self._md_browser.document()
@@ -2848,7 +3023,9 @@ class FileEditorWidget(QWidget):
         if big:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
+            started = time.perf_counter()
             self._render_md_document(doc, text)
+            self._md_render_ms = int((time.perf_counter() - started) * 1000)
         finally:
             if big:
                 QApplication.restoreOverrideCursor()
@@ -2879,7 +3056,7 @@ class FileEditorWidget(QWidget):
             self._apply_md_html_layout(doc)
             self._fit_md_images(doc)
             self._preload_md_images(doc)
-            self._prepare_md_blocks(doc)
+            self._prepare_md_blocks(doc, text)
             self._polish_md_document(doc)
         finally:
             edit.endEditBlock()
@@ -3243,9 +3420,9 @@ class FileEditorWidget(QWidget):
                 c.insertText(repl)
 
     # 代码块 padding 块的标记属性（UserProperty 起始位，值 'top'/'bottom'）
-    _MD_PAD_PROP = QTextFormat.Property.UserProperty
+    _MD_PAD_PROP = PAD
 
-    def _prepare_md_blocks(self, doc):
+    def _prepare_md_blocks(self, doc, text):
         """排版结构准备（在精修之前做的文档手术，仅预览文档）。
 
         1. 代码块面板内边距：Qt 的块背景不含 padding，在每个代码围栏
@@ -3272,32 +3449,35 @@ class FileEditorWidget(QWidget):
         runs = []      # (first_pos, last_block_end_pos, indent)
         quotes = []    # block_pos
         code_line_starts = []   # 每个代码行行首位置（插入左内边距空格用）
+        sections = iter(fenced_sections(text))
+        section = next(sections, None)
         block = doc.begin()
         while block.isValid():
-            bf = block.blockFormat()
-            if bf.hasProperty(QTextFormat.Property.BlockQuoteLevel):
-                quotes.append(block.position())
-            if _is_code(block):
-                prev = block.previous()
-                if not (_is_code(prev) and _lang(prev) == _lang(block)):
-                    first = block
-                    last = block
-                    nxt = block.next()
-                    while _is_code(nxt) and _lang(nxt) == _lang(block):
-                        last = nxt
-                        nxt = nxt.next()
-                    # 记录围栏的缩进：列表内嵌代码块 indent=1，块背景从
-                    # 缩进位置才开始画——pad 块必须继承同样的缩进，否则
-                    # 面板左缘错位出现黑色缺口
-                    runs.append((first.position(),
-                                 last.position() + last.length() - 1,
-                                 first.blockFormat().indent()))
-                    ln = first
-                    while True:
-                        code_line_starts.append(ln.position())
-                        if ln == last:
-                            break
-                        ln = ln.next()
+            if not _is_code(block):
+                if block.blockFormat().hasProperty(QTextFormat.Property.BlockQuoteLevel):
+                    quotes.append(block.position())
+                block = block.next()
+                continue
+
+            first = block
+            # Qt may merge neighbouring fences with the same language. Verify
+            # each line before using a source boundary, including repeated lines.
+            matched = 0
+            while True:
+                code_line_starts.append(block.position())
+                if section and section[matched].strip() == block.text().strip():
+                    matched += 1
+                    if matched == len(section):
+                        section = next(sections, None)
+                        break
+                else:
+                    matched = 0
+                nxt = block.next()
+                if not _is_code(nxt) or _lang(nxt) != _lang(first):
+                    break
+                block = nxt
+            runs.append((first.position(), block.position() + block.length() - 1,
+                         first.blockFormat().indent()))
             block = block.next()
 
         # 从后往前做插入，避免位置失效
@@ -3306,6 +3486,8 @@ class FileEditorWidget(QWidget):
             edits.append((last_end, 'pad-bottom', indent))
             if first_pos > 0:
                 edits.append((first_pos - 1, 'pad-top', indent))
+            else:
+                edits.append((0, 'first-header', indent))
         for qpos in quotes:
             edits.append((qpos, 'quote-bar', 0))
         for cpos in code_line_starts:
@@ -3334,7 +3516,14 @@ class FileEditorWidget(QWidget):
                 nbf.setProperty(self._MD_PAD_PROP,
                                 'top' if kind == 'pad-top' else 'bottom')
                 nbf.setIndent(indent)   # 与围栏同缩进，面板左缘对齐
-                c.insertBlock(nbf, pad_char)
+                if kind == 'first-header':
+                    original = c.blockFormat()
+                    nbf.setProperty(self._MD_PAD_PROP, 'top')
+                    c.setBlockFormat(nbf)
+                    c.setBlockCharFormat(pad_char)
+                    c.insertBlock(original)
+                else:
+                    c.insertBlock(nbf, pad_char)
 
     # 标题排版表：级别 → (字号倍率, 上留白, 下留白)，留白以正文字号为单位。
     # 仿 GitHub 阅读视图的比例：H1 约 1.7 倍正文而非 Qt 默认的 2 倍。
@@ -3361,18 +3550,13 @@ class FileEditorWidget(QWidget):
         heading_fg = QColor(self.theme.get('text', '#eaeaea'))
         dim_fg = QColor(self.theme.get('text_dim', '#888888'))
         editor_bg = QColor(self.theme.get('terminal_bg', '#282c34'))
-        # 代码底色：深色主题上提亮、浅色主题上压暗，保证与正文底色可感知区分
-        # 深色主题用「加法」提亮而不是 lighter()（乘法）：Midnight Black 等
-        # 接近纯黑的底色乘完仍是黑，面板完全看不出来；固定增量保证任何
-        # 暗度下都有可感知的对比（略偏蓝灰，贴近 GitHub 代码面板的色感）
-        if editor_bg.lightness() < 128:
-            code_bg = QColor(min(255, editor_bg.red() + 18),
-                             min(255, editor_bg.green() + 21),
-                             min(255, editor_bg.blue() + 30))
-        else:
-            code_bg = editor_bg.darker(107)
-        mono_family = QFontDatabase.systemFont(
-            QFontDatabase.SystemFont.FixedFont).family()
+        code_bg = code_background(self.theme)
+        subtle_bg = QColor(*(round((a + b) / 2) for a, b in
+                            zip(editor_bg.getRgb()[:3], code_bg.getRgb()[:3])))
+        dim_fg = readable_color(dim_fg, subtle_bg)
+        link_fg = readable_color(self.theme.get('accent', '#667eea'), editor_bg)
+        inline_fg = readable_color(heading_fg, code_bg)
+        mono_families = self.editor.font().families() or default_editor_font().families()
         prop_h = QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
 
         def _is_code_block(blk):
@@ -3424,16 +3608,15 @@ class FileEditorWidget(QWidget):
                 nbf.setTopMargin(base * top)
                 nbf.setBottomMargin(base * bottom)
                 nbf.setLineHeight(125, prop_h)
-                if lvl <= 2:
-                    # GitHub 风格：H1/H2 下方一条全宽分隔线
-                    nbf.setProperty(
-                        QTextFormat.Property.BlockTrailingHorizontalRulerWidth,
-                        QTextLength(QTextLength.Type.PercentageLength, 100))
             elif block.blockFormat().hasProperty(self._MD_PAD_PROP):
                 # 代码面板的上/下内边距块（_prepare_md_blocks 插入）：
                 # 固定小高度 + 代码底色；外边距承接整个围栏的段间距
                 kind = block.blockFormat().stringProperty(self._MD_PAD_PROP)
                 nbf.setBackground(code_bg)
+                if kind == 'top':
+                    header_font = QTextCharFormat()
+                    header_font.setFontPointSize(base * 1.25)
+                    sel.setBlockCharFormat(header_font)
                 nbf.setTopMargin(base * 0.7 if kind == 'top' else 0.0)
                 nbf.setBottomMargin(base * 0.7 if kind == 'bottom' else 0.0)
             elif _is_code_block(block):
@@ -3446,11 +3629,12 @@ class FileEditorWidget(QWidget):
                 # 一并右移 textIndent 宽度（纯 ASCII 行不移），面板左缘出现
                 # 参差缺口。左内边距改由每行行首的真实空格观感承担（无）
                 # ——保持背景完全平齐优先
+                nbf.setNonBreakableLines(False)
                 nbf.setTextIndent(0.0)
                 nbf.setTopMargin(0.0)
                 nbf.setBottomMargin(0.0)
                 ccf = QTextCharFormat()
-                ccf.setFontFamilies([mono_family])
+                ccf.setFontFamilies(mono_families)
                 ccf.setFontPointSize(base * 0.9)
                 sel.mergeCharFormat(ccf)
             elif bf.hasProperty(QTextFormat.Property.BlockQuoteLevel):
@@ -3462,9 +3646,16 @@ class FileEditorWidget(QWidget):
                 nbf.setTopMargin(base * 0.4)
                 nbf.setBottomMargin(base * 0.4)
                 nbf.setLineHeight(150, prop_h)
+                nbf.setBackground(subtle_bg)
                 qcf = QTextCharFormat()
                 qcf.setForeground(dim_fg)
                 sel.mergeCharFormat(qcf)
+                if block.text().startswith('▎'):
+                    bar = QTextCursor(block)
+                    bar.movePosition(QTextCursor.MoveOperation.NextCharacter,
+                                     QTextCursor.MoveMode.KeepAnchor)
+                    qcf.setForeground(QColor(self.theme.get('accent', '#667eea')))
+                    bar.mergeCharFormat(qcf)
             elif bf.hasProperty(
                     QTextFormat.Property.BlockTrailingHorizontalRulerWidth):
                 nbf.setTopMargin(base * 0.9)
@@ -3493,7 +3684,7 @@ class FileEditorWidget(QWidget):
                 nbf.setTopMargin(0.0)
                 nbf.setBottomMargin(0.0)
             else:
-                nbf.setLineHeight(152, prop_h)
+                nbf.setLineHeight(158, prop_h)
                 nbf.setTopMargin(0.0)
                 nbf.setBottomMargin(base * 0.6)
             # 含内嵌图片（U+FFFC）的行禁用比例行距：Qt 按“行内最高元素×比例”
@@ -3518,13 +3709,12 @@ class FileEditorWidget(QWidget):
                     if fcf.fontFixedPitch():
                         patch = QTextCharFormat()
                         patch.setBackground(code_bg)
-                        patch.setForeground(heading_fg)
-                        patch.setFontFamilies([mono_family])
-                        patch.setFontPointSize(base * 0.9)
+                        patch.setForeground(inline_fg)
+                        patch.setFontFamilies(mono_families)
+                        patch.setFontPointSize(base * 0.96)
                     elif fcf.isAnchor():
                         patch = QTextCharFormat()
-                        patch.setForeground(
-                            QColor(self.theme.get('accent', '#667eea')))
+                        patch.setForeground(link_fg)
                     if patch is not None:
                         patches.append(
                             (frag.position(), frag.length(), patch))
@@ -3554,6 +3744,12 @@ class FileEditorWidget(QWidget):
                     tf.setTopMargin(base * 0.6)
                     tf.setBottomMargin(base * 0.6)
                     child.setFormat(tf)
+                    for row in range(0, child.rows(), 2):
+                        for col in range(child.columns()):
+                            cell = child.cellAt(row, col)
+                            cf = cell.format()
+                            cf.setBackground(code_bg if row == 0 else subtle_bg)
+                            cell.setFormat(cf)
 
         _fix_tables(doc.rootFrame())
         edit_cursor.endEditBlock()
@@ -3604,6 +3800,8 @@ class FileEditorWidget(QWidget):
         源码编辑器冒泡到本窗格，与源码页路径一致。
         """
         menu = self._md_browser.createStandardContextMenu(pos)
+        block = self._md_browser.cursorForPosition(pos).blockNumber()
+        menu.addAction(t('editor.locate'), lambda: self._locate_source(block))
         self.editor.append_pane_actions(menu)
         menu.exec(self._md_browser.mapToGlobal(pos))
 
@@ -3613,8 +3811,8 @@ class FileEditorWidget(QWidget):
         if self._in_image_mode or line_no is None or line_no < 1:
             return
         # 预览模式下先切回源码，行号跳转才可见
-        if self._in_md_preview:
-            self._set_md_preview(False)
+        if self._in_md_preview and not self._md_split:
+            self._set_md_preview(False, sync_scroll=False)
         doc = self.editor.document()
         block = doc.findBlockByNumber(line_no - 1)
         if not block.isValid():
@@ -3782,7 +3980,7 @@ class FileEditorWidget(QWidget):
         if ext == '.py':
             factory = _python_rules
         elif ext in ('.md', '.markdown'):
-            self._highlighter = MarkdownHighlighter(doc, self.theme)
+            self._highlighter = MarkdownHighlighter(self.editor, self.theme)
             return
         elif ext in ('.sh', '.bash', '.zsh', '.ksh', '.fish') or \
                 name in ('.bashrc', '.bash_profile', '.zshrc', '.profile', '.zprofile'):
@@ -4040,11 +4238,17 @@ class FileEditorWidget(QWidget):
             self._preview_path = None
             self._refresh_tab_strip_visibility()
         self._update_title()
-        # 预览可见时缓冲区只可能被程序改动（外部变更重载/恢复备份）→ 同步重渲染。
+        # 分屏编辑停顿后统一刷新，避免每个按键都重排整篇文档。
         # open_file 装载中的 setPlainText 不算：那时是否进预览还没决定，
         # 由 open_file 装载完成后统一处理（避免同一次打开渲染多遍）。
         if self._in_md_preview and not self._loading:
-            self._render_md_preview()
+            if self._md_split:
+                big = self.editor.document().characterCount() > _MD_AUTO_PREVIEW_MAX_BYTES
+                # When a full render is slow, wait for a longer typing pause.
+                delay = max(1200 if big else 250, 3 * self._md_render_ms)
+                self._md_live.start(min(4000, delay))
+            else:
+                self._render_md_preview()
 
     def _update_title(self):
         """更新标题"""

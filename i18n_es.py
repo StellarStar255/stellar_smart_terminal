@@ -879,6 +879,9 @@ TRANSLATIONS = {
 
     "editor.no_file": "No hay ningún archivo abierto",
     "editor.save_menu": "Guardar  ⌘S",
+    "editor.locate": "Ir a la línea de origen",
+    "editor.live": "Editar con vista previa en directo",
+    "editor.outline": "Esquema del documento",
     "editor.md_preview_tooltip": "Vista previa de Markdown (pulse para alternar entre la vista previa y el código fuente). La vista previa es de solo lectura.",
     "editor.html_preview_tooltip": "Ver este archivo HTML en el navegador del sistema. Los cambios pendientes se guardan primero.",
     "editor.ai_toggle_tooltip": "Autocompletado en línea con IA. Al dejar de escribir aparece una sugerencia tenue. Tab la acepta, Esc la descarta y Alt+\\ la solicita. Se usa el proveedor de autocompletado configurado en el botón del sombrero de mago.",

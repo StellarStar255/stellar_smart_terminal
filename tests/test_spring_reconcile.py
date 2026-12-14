@@ -322,6 +322,10 @@ class TestSpringInnerPanes(unittest.TestCase):
                    if before.get(id(sp)) != sp.sizes()]
         self.assertFalse(changed, "点击侧栏不应触发任何重排")
 
+    def test_linked_editor_views_keep_their_widths(self):
+        pane = self.w.editor_area.active_pane
+        self.assertFalse(self.w._spring_allowed_splitter(pane._edit_splitter))
+
     def test_terminal_splits_still_allowed(self):
         """白名单不能误伤正常功能：终端区内部的分屏仍要参与弹簧。"""
         from PyQt6.QtCore import Qt

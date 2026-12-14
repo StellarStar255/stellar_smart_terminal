@@ -63,6 +63,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **Multi-tab Terminal / 多标签终端** — session management / 会话管理
 - **Project Quick Launch (⚡) / 项目快速启动** — 粘贴文件夹路径，自动新建标签并运行预设；最近目录一键复用
 - **File Explorer & Editor / 文件管理与编辑器**
+  - 编辑 Markdown 时，用 **☰** 跳转到标题，**◫** 并排编辑和实时预览，**◎** 切换阅读模式。查找作用于当前聚焦的视图。点击代码块上方的「复制」即可复制整段代码。按住 Ctrl（macOS 用 ⌘）点击预览正文可定位到源码。
 - **Git GUI** — stage, commit, push, pull, diff, branch
 - **LLM Proxy / LLM 代理** — OpenAI-compatible / 兼容 OpenAI 接口
 - **VS Code Extensions / VS Code 扩展浏览**

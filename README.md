@@ -59,6 +59,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **Multi-tab Terminal** — session management
 - **Project Quick Launch (⚡)** — paste a folder path to open a tab and run your preset; reuse recent directories
 - **File Explorer & Editor**
+  - In Markdown files, use **☰** to jump to a heading, **◫** to edit alongside a live preview, or **◎** to toggle reading mode. Find searches the focused view. Use **Copy** above a code block, or Ctrl-click preview text (⌘-click on macOS) to jump to its source.
 - **Git GUI** — stage, commit, push, pull, diff, branch
 - **LLM Proxy** — OpenAI-compatible
 - **VS Code Extensions**

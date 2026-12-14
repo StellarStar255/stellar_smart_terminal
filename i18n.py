@@ -1163,6 +1163,9 @@ TRANSLATIONS = {
     # ===== 文件编辑器 =====
     "editor.no_file": {"zh": "未打开文件", "en": "No file open", "fr": "Aucun fichier ouvert"},
     "editor.save_menu": {"zh": "保存  ⌘S", "en": "Save  ⌘S", "fr": "Enregistrer  ⌘S"},
+    "editor.locate": {"zh": "定位到源码行", "en": "Go to source line", "fr": "Aller à la ligne source"},
+    "editor.live": {"zh": "并排编辑与实时预览", "en": "Edit with live preview", "fr": "Édition et aperçu en direct"},
+    "editor.outline": {"zh": "标题目录", "en": "Document outline", "fr": "Plan du document"},
     "editor.md_preview_tooltip": {"zh": "Markdown 预览（点击切换 渲染/源码）。预览是只读的，不会改动文件内容。", "en": "Markdown preview (click to toggle rendered/source). The preview is read-only and never modifies the file.", "fr": "Aperçu Markdown (cliquez pour basculer entre rendu et source). L’aperçu est en lecture seule et ne modifie jamais le fichier."},
     "editor.html_preview_tooltip": {"zh": "在系统浏览器中预览此 HTML 文件（有未保存的修改会先保存）。", "en": "Preview this HTML file in the system browser (unsaved changes are saved first).", "fr": "Afficher ce fichier HTML dans le navigateur système (les modifications sont enregistrées au préalable)."},
     "editor.ai_toggle_tooltip": {"zh": "AI 行内补全（输入停顿后出现灰字建议；Tab 接受，Esc 取消，Alt+\\ 手动触发）。使用工具栏魔法帽按钮里配置的补全模型。", "en": "AI inline completion (ghost suggestion after you pause typing; Tab to accept, Esc to dismiss, Alt+\\ to trigger). Uses the completion provider configured under the wizard-hat button.", "fr": "Complétion IA intégrée (suggestion après une pause de frappe ; Tab pour accepter, Échap pour ignorer, Alt+\\ pour déclencher). Utilise le modèle de complétion configuré via le chapeau de magicien."},

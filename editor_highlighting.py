@@ -3,6 +3,8 @@
 This module depends on Qt text documents, not editor panes or file persistence.
 """
 import re
+from functools import lru_cache, partial
+from themes import _rel_luminance
 
 from PyQt6.QtCore import QEvent
 from PyQt6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextFormat
@@ -23,8 +25,34 @@ def _make_format(color, bold=False, italic=False, underline=False):
 _SYNTAX_ROLE = QTextFormat.Property.UserProperty + 1
 
 
+def readable_color(color, background, minimum=4.5):
+    """Preserve the hue and move towards black or white until readable."""
+    def luminance(c):
+        return _rel_luminance(c.redF(), c.greenF(), c.blueF()) + .05
+
+    bg = luminance(QColor(background))
+    original = QColor(color)
+    target = 0 if bg > .229 else 255
+    result = original
+    for step in range(1, 101):
+        fg = luminance(result)
+        if max(bg, fg) >= minimum * min(bg, fg):
+            break
+        result = QColor(*(round(v + (target - v) * step / 100)
+                          for v in original.getRgb()[:3]))
+    return result
+
+
+def code_background(theme):
+    bg = QColor(theme.get('terminal_bg', '#282c34'))
+    if bg.lightness() >= 128:
+        return bg.darker(107)
+    return QColor(*(min(255, v + delta) for v, delta in
+                    zip(bg.getRgb(), (18, 21, 30))))
+
+
 class _CodeFormats:
-    def __init__(self, *, graphite=False):
+    def __init__(self, *, graphite=False, background="#282c34"):
         self.keyword = _make_format("#ff7b72" if graphite else "#c678dd", bold=not graphite)
         self.string = _make_format("#a5d6ff" if graphite else "#98c379")
         self.comment = _make_format("#8b949e" if graphite else "#5c6370", italic=not graphite)
@@ -38,146 +66,29 @@ class _CodeFormats:
         self.variable = _make_format("#79c0ff" if graphite else "#e06c75")
         self.operator = _make_format("#bfbfbf" if graphite else "#56b6c2")
         self.receiver = QTextCharFormat() if graphite else QTextCharFormat(self.keyword)
+        self.heading = _make_format("#e06c75", bold=True)
+        self.link = _make_format(function, underline=True)
+        self.bold = QTextCharFormat()
+        self.bold.setFontWeight(QFont.Weight.Bold)
+        self.italic = QTextCharFormat()
+        self.italic.setFontItalic(True)
         for role, fmt in vars(self).items():
+            if fmt.hasProperty(QTextFormat.Property.ForegroundBrush):
+                fmt.setForeground(readable_color(fmt.foreground().color(), background))
             fmt.setProperty(_SYNTAX_ROLE, role)
 
 
 _DEFAULT_FORMATS = _CodeFormats()
-_GRAPHITE_FORMATS = _CodeFormats(graphite=True)
 
 
-class MarkdownHighlighter(QSyntaxHighlighter):
-    """Markdown 语法高亮器"""
+@lru_cache(maxsize=32)
+def _formats_for(background, graphite):
+    return _CodeFormats(background=background, graphite=graphite)
 
-    def __init__(self, document, theme=None):
-        super().__init__(document)
-        self.theme = theme or {}
-        self._init_formats()
 
-    def _init_formats(self):
-        """初始化格式"""
-        import re
-        self.re = re
-
-        # 标题格式 — 红色加粗
-        self.heading_format = QTextCharFormat()
-        self.heading_format.setForeground(QColor("#e06c75"))
-        self.heading_format.setFontWeight(QFont.Weight.Bold)
-
-        # 粗体格式
-        self.bold_format = QTextCharFormat()
-        self.bold_format.setFontWeight(QFont.Weight.Bold)
-
-        # 斜体格式
-        self.italic_format = QTextCharFormat()
-        self.italic_format.setFontItalic(True)
-
-        # 代码块围栏格式 — 灰色
-        self.fence_format = QTextCharFormat()
-        self.fence_format.setForeground(QColor("#5c6370"))
-
-        # 代码块内容格式 — 绿色
-        self.code_block_format = QTextCharFormat()
-        self.code_block_format.setForeground(QColor("#98c379"))
-
-        # 行内代码格式 — 绿色
-        self.inline_code_format = QTextCharFormat()
-        self.inline_code_format.setForeground(QColor("#98c379"))
-
-        # 链接格式 — 蓝色下划线
-        self.link_format = QTextCharFormat()
-        self.link_format.setForeground(QColor("#61afef"))
-        self.link_format.setFontUnderline(True)
-
-        # 列表标记格式 — 橙色
-        self.list_format = QTextCharFormat()
-        self.list_format.setForeground(QColor("#d19a66"))
-
-        # 引用格式 — 灰色斜体
-        self.blockquote_format = QTextCharFormat()
-        self.blockquote_format.setForeground(QColor("#5c6370"))
-        self.blockquote_format.setFontItalic(True)
-
-        # 分隔线格式 — 灰色
-        self.hr_format = QTextCharFormat()
-        self.hr_format.setForeground(QColor("#5c6370"))
-
-    def highlightBlock(self, text):
-        """高亮一行文本"""
-        re = self.re
-
-        # --- 代码块跨行状态管理 ---
-        # state: -1 = 不在代码块中, 1 = 在代码块中
-        prev_state = self.previousBlockState()
-        in_code_block = (prev_state == 1)
-
-        # 检查本行是否是围栏行
-        fence_match = re.match(r'^(`{3,}|~{3,})(.*)?$', text)
-
-        if fence_match:
-            # 围栏行始终用围栏格式
-            self.setFormat(0, len(text), self.fence_format)
-            if in_code_block:
-                # 关闭代码块
-                self.setCurrentBlockState(-1)
-            else:
-                # 打开代码块
-                self.setCurrentBlockState(1)
-            return
-
-        if in_code_block:
-            # 代码块内容全行绿色
-            self.setFormat(0, len(text), self.code_block_format)
-            self.setCurrentBlockState(1)
-            return
-
-        # 不在代码块中
-        self.setCurrentBlockState(-1)
-
-        # --- 分隔线 ---
-        if re.match(r'^\s*([-*_])\s*\1\s*\1[\s\1]*$', text) and len(text.strip()) >= 3:
-            self.setFormat(0, len(text), self.hr_format)
-            return
-
-        # --- 标题 ---
-        heading_match = re.match(r'^(#{1,6})\s', text)
-        if heading_match:
-            self.setFormat(0, len(text), self.heading_format)
-            return
-
-        # --- 引用 ---
-        if re.match(r'^\s*>', text):
-            self.setFormat(0, len(text), self.blockquote_format)
-            # 引用内部继续匹配其他元素（不 return）
-
-        # --- 列表标记 ---
-        list_match = re.match(r'^(\s*)([-*+]|\d+\.)\s', text)
-        if list_match:
-            start = list_match.start(2)
-            length = list_match.end(2) - start
-            self.setFormat(start, length, self.list_format)
-
-        # --- 行内代码 ---
-        for m in re.finditer(r'`([^`]+)`', text):
-            self.setFormat(m.start(), m.end() - m.start(), self.inline_code_format)
-
-        # --- 粗体 **text** 或 __text__ ---
-        for m in re.finditer(r'(\*\*|__)(.+?)\1', text):
-            self.setFormat(m.start(), m.end() - m.start(), self.bold_format)
-
-        # --- 斜体 *text* 或 _text_ (不匹配已被粗体匹配的) ---
-        for m in re.finditer(r'(?<!\*)(\*(?!\*)(.+?)(?<!\*)\*)(?!\*)', text):
-            self.setFormat(m.start(), m.end() - m.start(), self.italic_format)
-        for m in re.finditer(r'(?<!_)(_(?!_)(.+?)(?<!_)_)(?!_)', text):
-            self.setFormat(m.start(), m.end() - m.start(), self.italic_format)
-
-        # --- 链接 [text](url) ---
-        for m in re.finditer(r'\[([^\]]*)\]\(([^)]*)\)', text):
-            self.setFormat(m.start(), m.end() - m.start(), self.link_format)
-
-        # --- 裸 URL ---
-        for m in re.finditer(r'https?://[^\s<>\)]+', text):
-            self.setFormat(m.start(), m.end() - m.start(), self.link_format)
+def syntax_formats(theme, preview=False):
+    bg = code_background(theme).name() if preview else theme.get('terminal_bg', '#282c34')
+    return _formats_for(bg, theme.get('editor_syntax') == 'graphite')
 
 
 class GenericHighlighter(QSyntaxHighlighter):
@@ -198,6 +109,9 @@ class GenericHighlighter(QSyntaxHighlighter):
         self.block_rules = block_rules or []
 
     def highlightBlock(self, text):
+        self._highlight_code(text, self.previousBlockState())
+
+    def _highlight_code(self, text, previous):
         self.setCurrentBlockState(0)
         blocked = []
 
@@ -205,7 +119,7 @@ class GenericHighlighter(QSyntaxHighlighter):
             state_id = idx
             cursor = 0
 
-            if self.previousBlockState() == state_id:
+            if previous == state_id:
                 end_m = end_re.search(text)
                 if end_m:
                     length = end_m.end()
@@ -273,7 +187,7 @@ class SourceHighlighter(GenericHighlighter):
 
     @staticmethod
     def _theme_formats(theme):
-        return _GRAPHITE_FORMATS if theme.get('editor_syntax') == 'graphite' else _DEFAULT_FORMATS
+        return syntax_formats(theme)
 
     def apply_theme(self, theme):
         formats = self._theme_formats(theme)
@@ -549,18 +463,22 @@ class _MdCodeHighlighter(GenericHighlighter):
         'zsh': _shell_rules, 'console': _shell_rules,
         'json': _json_rules, 'jsonc': _json_rules,
         'yaml': _yaml_rules, 'yml': _yaml_rules,
-        'js': lambda: _js_ts_rules(False), 'javascript': lambda: _js_ts_rules(False),
-        'jsx': lambda: _js_ts_rules(False), 'mjs': lambda: _js_ts_rules(False),
-        'ts': lambda: _js_ts_rules(True), 'typescript': lambda: _js_ts_rules(True),
-        'tsx': lambda: _js_ts_rules(True),
+        'js': _js_ts_rules, 'javascript': _js_ts_rules,
+        'jsx': _js_ts_rules, 'mjs': _js_ts_rules,
+        'ts': partial(_js_ts_rules, True), 'typescript': partial(_js_ts_rules, True),
+        'tsx': partial(_js_ts_rules, True),
         'dockerfile': _dockerfile_rules, 'docker': _dockerfile_rules,
         'makefile': _makefile_rules, 'make': _makefile_rules,
         'toml': _ini_rules, 'ini': _ini_rules, 'conf': _ini_rules,
         'properties': _ini_rules,
     }
 
-    def __init__(self, document):
+    def __init__(self, document, theme=None):
         super().__init__(document, rules=[], block_rules=[])
+        self.apply_theme(theme or {})
+
+    def apply_theme(self, theme):
+        self._formats = syntax_formats(theme, preview=True)
         self._cache = {}   # lang → (rules, block_rules)
 
     def highlightBlock(self, text):
@@ -573,8 +491,106 @@ class _MdCodeHighlighter(GenericHighlighter):
             self.setCurrentBlockState(0)
             return
         if lang not in self._cache:
-            self._cache[lang] = factory()
+            self._cache[lang] = factory(formats=self._formats)
         self.rules, self.block_rules = self._cache[lang]
         super().highlightBlock(text)
 
 
+
+class MarkdownHighlighter(SourceHighlighter):
+    """Share code colours and lazy theme changes with ordinary source files."""
+
+    def __init__(self, editor, theme):
+        self._states = [None]
+        self._state_ids = {}
+        self._cache = {}
+        super().__init__(editor, self._reset_rules, theme)
+
+    def _reset_rules(self, formats):
+        self._cache.clear()
+        return [], []
+
+    def _state(self, marker, lang, inner):
+        key = marker, lang, inner
+        if key not in self._state_ids:
+            self._state_ids[key] = len(self._states)
+            self._states.append(key)
+        return self._state_ids[key]
+
+    def highlightBlock(self, text):
+        previous = self.previousBlockState()
+        if 0 < previous < len(self._states):
+            marker, lang, inner = self._states[previous]
+            stripped = text.lstrip(' ')
+            if (len(text) - len(stripped) <= 3 and stripped.startswith(marker)
+                    and not stripped.rstrip().strip(marker[0])):
+                self.setFormat(0, len(text), self._formats.comment)
+                self.setCurrentBlockState(0)
+                return
+            if lang:
+                if lang not in self._cache:
+                    factory = _MdCodeHighlighter._LANG_FACTORY[lang]
+                    self._cache[lang] = factory(formats=self._formats)
+                self.rules, self.block_rules = self._cache[lang]
+                self._highlight_code(text, inner)
+                inner = self.currentBlockState()
+            else:
+                self.setFormat(0, len(text), self._formats.string)
+            self.setCurrentBlockState(self._state(marker, lang, inner))
+            return
+
+        fence = re.match(r'^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)', text)
+        if fence:
+            marker, lang = fence.groups()
+            lang = lang.lower()
+            if lang not in _MdCodeHighlighter._LANG_FACTORY:
+                lang = ''
+            self.setFormat(0, len(text), self._formats.comment)
+            self.setCurrentBlockState(self._state(marker, lang, 0))
+            return
+        self.setCurrentBlockState(0)
+
+        # --- 分隔线 ---
+        if re.match(r'^\s*([-*_])\s*\1\s*\1[\s\1]*$', text) and len(text.strip()) >= 3:
+            self.setFormat(0, len(text), self._formats.comment)
+            return
+
+        # --- 标题 ---
+        heading_match = re.match(r'^(#{1,6})\s', text)
+        if heading_match:
+            self.setFormat(0, len(text), self._formats.heading)
+            return
+
+        # --- 引用 ---
+        if re.match(r'^\s*>', text):
+            self.setFormat(0, len(text), self._formats.comment)
+            # 引用内部继续匹配其他元素（不 return）
+
+        # --- 列表标记 ---
+        list_match = re.match(r'^(\s*)([-*+]|\d+\.)\s', text)
+        if list_match:
+            start = list_match.start(2)
+            length = list_match.end(2) - start
+            self.setFormat(start, length, self._formats.number)
+
+        # --- 行内代码 ---
+        for m in re.finditer(r'`([^`]+)`', text):
+            self.setFormat(m.start(), m.end() - m.start(), self._formats.string)
+
+        # --- 粗体 **text** 或 __text__ ---
+        for m in re.finditer(r'(\*\*|__)(.+?)\1', text):
+            self.setFormat(m.start(), m.end() - m.start(), self._formats.bold)
+
+        # --- 斜体 *text* 或 _text_ (不匹配已被粗体匹配的) ---
+        for m in re.finditer(r'(?<!\*)(\*(?!\*)(.+?)(?<!\*)\*)(?!\*)', text):
+            self.setFormat(m.start(), m.end() - m.start(), self._formats.italic)
+        for m in re.finditer(r'(?<!_)(_(?!_)(.+?)(?<!_)_)(?!_)', text):
+            self.setFormat(m.start(), m.end() - m.start(), self._formats.italic)
+
+        # --- 链接 [text](url) ---
+        for m in re.finditer(r'\[([^\]]*)\]\(([^)]*)\)', text):
+            self.setFormat(m.start(), m.end() - m.start(), self._formats.link)
+
+        # --- 裸 URL ---
+        for m in re.finditer(r'https?://[^\s<>\)]+', text):
+            self.setFormat(m.start(), m.end() - m.start(), self._formats.link)
