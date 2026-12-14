@@ -424,7 +424,7 @@ class InlineCompletionController(QObject):
             return
         ed = self._editor
         # 仅在编辑器获焦时请求，避免打开文件/后台窗格也发请求浪费 API
-        if not ed.hasFocus():
+        if not ed.hasFocus() or getattr(ed, '_ime_composing', False):
             return
         cursor = ed.textCursor()
         if cursor.hasSelection():

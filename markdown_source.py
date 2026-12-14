@@ -126,11 +126,17 @@ def links(lines, *, unresolved=False, cancelled=None):
                     pos = end + len(match[0])
             elif match[3] is not None:
                 dest = Destination(number, match.start(3), match.end(3), match[3])
+                closing = text.find('>', pos)
+                if closing >= 0:
+                    pos = closing + 1
                 pending.append((number, match.start(), pos, image, dest))
             elif text.startswith('(', pos):
                 dest = _destination(number, text, pos + 1)
                 if dest:
                     pos = dest.end
+                    tail = re.match(r"""(?:>)?\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\([^)]*\))?\s*\)""", text[pos:])
+                    if tail:
+                        pos += tail.end()
                     pending.append((number, match.start(), pos, image, dest))
             else:
                 label = match[1]
@@ -140,6 +146,19 @@ def links(lines, *, unresolved=False, cancelled=None):
                         label = text[pos + 1:end] or label
                         pos = end + 1
                 pending.append((number, match.start(), pos, image, _label(label)))
+            # The destination wrapping a linked image is independent of its src.
+            if image and match.start() and text[match.start() - 1] == '[' and text.startswith(']', pos):
+                outer = match.start() - 1
+                if text.startswith('](', pos):
+                    target = _destination(number, text, pos + 2)
+                    if target:
+                        pending.append((number, outer, target.end, False, target))
+                        pos = target.end
+                elif text.startswith('][', pos):
+                    end = text.find(']', pos + 2)
+                    if end > pos + 2:
+                        pending.append((number, outer, end + 1, False, _label(text[pos + 2:end])))
+                        pos = end + 1
     for number, start, end, image, item in pending:
         reference = isinstance(item, str)
         dest = definitions.get(item) if reference else item
@@ -258,3 +277,51 @@ def format_table(rows, operation, row, col):
                 before = extra // 2 if left and right else extra if right else 0
                 values[j] = ' ' * before + values[j] + ' ' * (extra - before)
     return ['| ' + ' | '.join(r) + ' |' for r in rows]
+
+
+def reorder_section(lines, headings, origin, target, after):
+    """Move a subtree among siblings. Preserve whitespace at section boundaries."""
+    if origin == target or not (0 <= origin < len(headings) and 0 <= target < len(headings)):
+        return
+    level = headings[origin][1]
+    lo, hi = sorted((origin, target))
+    if headings[target][1] != level or any(h[1] < level for h in headings[lo:hi]):
+        return
+
+    def stop(i):
+        return next((n for n, depth, _ in headings[i + 1:] if depth <= level), len(lines))
+
+    start, end = headings[origin][0], stop(origin)
+    destination = stop(target) if after else headings[target][0]
+    if start <= destination <= end:
+        return
+    left, middle, right = sorted((start, end, destination))
+
+    def split(a, b):
+        pos = b
+        while pos > a and not lines[pos - 1].strip():
+            pos -= 1
+        return lines[a:pos], lines[pos:b]
+
+    first, gap = split(left, middle)
+    second, tail = split(middle, right)
+    return left, right, second + gap + first + tail, left if destination < start else left + len(second) + len(gap)
+
+
+IMAGE_WIDTH = re.compile(r'\{width=(\d{1,5})px\}')
+
+
+def resize_image(text, link, width):
+    """Keep the original image and reference definition. Resize this invocation only."""
+    original = text[link.start:link.end]
+    if original.lower().startswith('<img'):
+        if not original.endswith('>'):
+            return
+        tag = re.sub(r"""\s+(?:width|height)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", '', original, flags=re.I)
+        if width:
+            tag = re.sub(r'(?=/?>$)', f' width="{width}"', tag, count=1)
+        return text[:link.start] + tag + text[link.end:]
+    current = IMAGE_WIDTH.match(text, link.end)
+    end = current.end() if current else link.end
+    attribute = f'{{width={width}px}}' if width else ''
+    return text[:link.end] + attribute + text[end:]

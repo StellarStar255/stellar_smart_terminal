@@ -383,7 +383,7 @@ def task_lines(lines):
     return result
 
 
-def paste_table(editor, text, *, probe=False):
+def paste_table(editor, text, *, probe=False, literal=False):
     import csv
     import io
     from markdown_source import format_table
@@ -398,8 +398,14 @@ def paste_table(editor, text, *, probe=False):
     if (len(rows) < 2 or not 2 <= len(rows[0]) <= 128 or not rows[0][0].strip()
             or any(len(row) != len(rows[0]) for row in rows)):
         return False
-    rows = [[' '.join(cell.splitlines()).replace('\\', '\\\\').replace('|', '\\|')
-             for cell in row] for row in rows]
+    def escape(cell):
+        text = ' '.join(cell.splitlines())
+        if literal:
+            # Keep the source legible and prevent automatic links and markup.
+            return ''.join(f'&#{ord(c)};' if c in '*_~[]<>|&\\!:#' or c == chr(96)
+                           else c for c in text)
+        return text.replace('\\', '\\\\').replace('|', '\\|')
+    rows = [[escape(cell) for cell in row] for row in rows]
     rows.insert(1, ['---'] * len(rows[0]))
     # Cap the cost of padding sparse, very wide clipboard data.
     if len(rows) * sum(max(map(len, column)) + 4 for column in zip(*rows)) > 2_000_000:
@@ -451,33 +457,55 @@ def list_changes(editor, cursor):
         if item and item['indent'] == indent:
             return 0 if n in allowed and match['marker'][-1] == item['marker'][-1] else -1
         tail = lines[n][len(indent):]
-        return 1 if tail.startswith((' ', '\t')) and tail.strip() else -1
+        if not tail.strip():
+            return 2
+        if tail.startswith((' ', '\t')):
+            return 1
+        # Markdown also permits unindented paragraph continuations.
+        if (not indent and not item and n and lines[n - 1].strip() and n in allowed
+                and not re.match(r'(?:#|>|[-=*_]{3,}|\|)', tail)):
+            return 1
+        return -1
 
-    def move(start, middle, stop, destination, op):
-        moved = lines[middle:stop] + lines[start:middle]
+    def move(start, middle, stop, op):
+        split = middle
+        while split > start and not lines[split - 1].strip():
+            split -= 1
+        moved = lines[middle:stop] + lines[split:middle] + lines[start:split]
         if match['number']:
             numbers = iter(_LIST.fullmatch(lines[n])['number'] for n in range(start, stop) if depth(n) == 0)
+            delta = 0
             for i, text in enumerate(moved):
                 m = _LIST.fullmatch(text)
                 if m and m['indent'] == indent:
-                    moved[i] = indent + next(numbers) + text[m.end('number'):]
-        changes[op] = start, stop, moved, destination, destination + end - first
+                    number = next(numbers)
+                    delta = len(number) - len(m['number'])
+                    moved[i] = indent + number + text[m.end('number'):]
+                elif delta and text.startswith(indent + ' '):
+                    moved[i] = indent + ' ' * max(0, delta) + text[len(indent) + max(0, -delta):]
+        dest, size = (start, stop - middle) if op == 'up' else (start + stop - split, split - start)
+        changes[op] = start, stop, moved, dest, dest + size
+
+    def item_end(n):
+        while depth(n) > 0:
+            n += 1
+        while n > 0 and not lines[n - 1].strip():
+            n -= 1
+        return n
 
     if any(depth(n) < 0 for n in range(first, last + 1)):
         return changes
-    end = last + 1
-    while depth(end) > 0:
-        end += 1
+    end = item_end(last + 1)
     previous = first - 1
     while depth(previous) > 0:
         previous -= 1
     if depth(previous) == 0:
-        move(previous, first, end, previous, 'up')
-    if depth(end) == 0:
-        after = end + 1
-        while depth(after) > 0:
-            after += 1
-        move(first, end, after, first + after - end, 'down')
+        move(previous, first, end, 'up')
+    following = end
+    while depth(following) == 2:
+        following += 1
+    if depth(following) == 0:
+        move(first, following, item_end(following + 1), 'down')
     return changes
 
 

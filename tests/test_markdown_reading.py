@@ -1422,7 +1422,7 @@ def test_gutter_fold_edit_undo_and_switch(pane, tmp_path):
     pane.open_file(str(other))
     assert e.document().find('Leaf').block().isVisible()
     pane.open_file(original)
-    assert e.document().find('Pear').block().isVisible()
+    assert not e.document().find('Pear').block().isVisible()
     assert 'Apple' in e.toPlainText()
 
 
@@ -1502,3 +1502,172 @@ def test_large_grid_keeps_cells_scrollable_and_sticky(pane):
     view.grab()
     assert view.sticky_table == table
     assert pane._cell_text(table.cellAt(64, 63)) == 'Pear'
+
+
+@pytest.mark.parametrize('body', ['\n\n  Apple notes', '\nApple notes', '\n  - Leaf\n\n  Apple notes'])
+def test_move_list_paragraph_and_back(pane, body):
+    import markdown_editing as edit
+    e = pane.editor
+    source = '- Pear\n- Apple' + body + '\n- Plum'
+    e.setPlainText(source)
+    for op in ['down', 'up']:
+        change = edit.list_changes(e, e.document().find('Pear'))[op]
+        edit.apply_list_change(e, change, e.document().revision())
+        if op == 'down':
+            assert e.toPlainText() == '- Apple' + body + '\n- Pear\n- Plum'
+    assert e.toPlainText() == source
+
+
+def test_completion_replaces_path_preserving_fragment_and_title(pane, tmp_path):
+    (tmp_path / 'fruit list.md').write_text('# Pear')
+    e = pane.editor
+    for raw, typed, result in [('old.md#pear', 'fru', 'fruit%20list.md#pear'), ('#old', '#', '#pear')]:
+        e.setPlainText('# [Pear](fruit.md)\n\n🍐 [Go](' + raw + ' "Fruit")')
+        c = e.document().find('[Go](')
+        c.clearSelection()
+        e.setTextCursor(c)
+        QTest.keyClicks(e, typed)
+        QTest.keyClick(e, Qt.Key.Key_Return)
+        assert e.toPlainText().endswith('[Go](' + result + ' "Fruit")')
+
+
+def test_nested_link_check(pane):
+    pane.editor.setPlainText('[![Tree](missing.png)](lost.md)\n[![Seed][photo]][guide]\n\n'
+                             '[photo]: leaf.png\n[guide]: fruit.md')
+    assert [name for _, _, name in pane._link_issues()] == ['missing.png', 'lost.md', 'leaf.png', 'fruit.md']
+
+
+@pytest.mark.parametrize('preview', [False, True])
+def test_drag_outline_preserves_subtree(pane, preview):
+    from PyQt6.QtCore import QPoint
+    e = pane.editor
+    original = '# Trees\n## Pear\n### Green\nNotes\n## Apple\n## Plum\n'
+    e.setPlainText(original)
+    pane.resize(960, 540)
+    if preview:
+        pane.live_btn.click()
+    pane.outline_btn.click()
+    QTest.qWait(100)
+    tree = pane.outline.tree
+    a = tree.visualItemRect(pane.outline.items[1]).center()
+    b = tree.visualItemRect(pane.outline.items[-1]).center() + QPoint(0, 4)
+    QTest.mousePress(tree.viewport(), Qt.MouseButton.LeftButton, pos=a)
+    QTest.mouseMove(tree.viewport(), b)
+    QTest.mouseRelease(tree.viewport(), Qt.MouseButton.LeftButton, pos=b)
+    moved = '# Trees\n## Apple\n## Plum\n## Pear\n### Green\nNotes\n'
+    assert e.toPlainText() == moved
+    e.undo()
+    assert e.toPlainText() == original
+    e.redo()
+    assert e.toPlainText() == moved
+
+
+def test_literal_table_text(pane):
+    import markdown_editing as edit
+    e = pane.editor
+    e.clear()
+    assert edit.paste_table(e, 'Fruit\tNote\nPear\t**ripe** | fruit', literal=True)
+    pane.md_btn.click()
+    assert '**ripe** | fruit' in pane._md_browser.toPlainText()
+    e.undo()
+    assert e.toPlainText() == ''
+
+
+def test_source_state_across_windows(pane, tmp_path):
+    path = tmp_path / 'harvest.md'
+    path.write_text('# Pear\nNotes\n# Apple\n' + 'Plum\n' * 130)
+    with patch('app_config.get_config_path', return_value=tmp_path / 'settings.json'):
+        pane.open_file(str(path))
+        pane.editor.fold_source(0)
+        pane.goto_line(95)
+        pane.editor.verticalScrollBar().setValue(65)
+        pane._save_view_state()
+        with patch('file_editor._VIEW_STATE_REGISTRY', {}):
+            fresh = FileEditorWidget(THEMES['浅色'])
+            fresh.resize(480, 530)
+            fresh.show()
+            try:
+                fresh.open_file(str(path))
+                QTest.qWait(50)
+                assert fresh.editor.textCursor().blockNumber() == 94
+                assert fresh.editor.verticalScrollBar().value() == 65
+                assert not fresh.editor.document().find('Notes').block().isVisible()
+                fresh.editor.insertPlainText('Mixed')
+                assert 'Mixed' not in pane.editor.toPlainText()
+                fresh.editor.undo()
+                assert fresh.editor.toPlainText() == pane.editor.toPlainText()
+            finally:
+                fresh._stop_watching()
+                fresh.deleteLater()
+
+
+def test_ime_hides_completion_and_commits_once(pane, app):
+    from PyQt6.QtGui import QInputMethodEvent
+    e = pane.editor
+    app.setActiveWindow(pane)
+    e.setFocus()
+    e.setPlainText('# 梨树\n\n[详情]()')
+    c = e.document().find(')')
+    c.setPosition(c.selectionStart())
+    e.setTextCursor(c)
+    QTest.keyClicks(e, '#')
+    assert e._link_popup.isVisible()
+    app.sendEvent(e, QInputMethodEvent('li', []))
+    assert e._ime_composing and not e._link_popup.isVisible()
+    event = QInputMethodEvent()
+    event.setCommitString('梨')
+    app.sendEvent(e, event)
+    assert not e._ime_composing and e.toPlainText().endswith('(#梨)')
+    assert e._link_popup.isVisible()
+    QTest.keyClick(e, Qt.Key.Key_Return)
+    assert e.toPlainText().endswith('(#梨树)')
+
+
+@pytest.mark.parametrize('source', ['![Tree](tree.png "Note")', '![Tree][ref]\n\n[ref]: tree.png',
+                                    '🍐 <img src="tree.png">'])
+def test_width_menu_round_trip(pane, tmp_path, source):
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QImage
+    from PyQt6.QtWidgets import QInputDialog, QMenu
+    image = QImage(240, 100, QImage.Format.Format_RGB32)
+    image.fill(QColor('green'))
+    path = tmp_path / 'tree.png'
+    assert image.save(str(path))
+    before = path.read_bytes()
+    pane.editor.setPlainText(source)
+    pane.md_btn.click()
+    v = pane._md_browser
+    for index in (0, 1):
+        QTest.qWait(50)
+        c = v.document().find('\ufffc')
+        c.setPosition(c.selectionStart())
+        pos = v.cursorRect(c).center() + QPoint(7, 0)
+        menu = QMenu(pane)
+        pane._image_width_actions(menu, pos, 'tree.png')
+        with patch.object(QInputDialog, 'getInt', return_value=(90, True)):
+            menu.actions()[index].trigger()
+        if index == 0:
+            assert 'width=' in pane.editor.toPlainText()
+            assert '{width=' not in v.toPlainText()
+    assert pane.editor.toPlainText() == source and path.read_bytes() == before
+    pane.editor.undo()
+    assert 'width=' in pane.editor.toPlainText()
+
+
+def test_export_expands_hidden_content_and_embeds_images(pane, tmp_path):
+    from PyQt6.QtGui import QImage
+    import markdown_export
+    image = QImage(80, 50, QImage.Format.Format_RGB32)
+    image.fill(QColor('green'))
+    assert image.save(str(tmp_path / 'tree.png'))
+    source = '# 果园\n\n![Tree](tree.png)\n\n~~~python\ndef harvest():\n    return 42\n~~~\n\n[bad](javascript:alert)'
+    pane.editor.setPlainText(source)
+    pane.md_btn.click()
+    pane._md_browser.fold_sections(True)
+    html = markdown_export.render(pane, False).decode()
+    assert 'data:image/png;base64,' in html and 'harvest' in html and '果园' in html
+    assert 'javascript:' not in html
+    assert markdown_export.render(pane, True).startswith(b'%PDF-')
+    assert pane._md_browser.collapsed and pane.editor.toPlainText() == source
+    with pytest.raises(ValueError):
+        markdown_export.save(pane, pane._current_file, False)

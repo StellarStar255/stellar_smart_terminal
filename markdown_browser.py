@@ -206,14 +206,18 @@ class MarkdownBrowser(QTextBrowser):
             return True
         return False
 
-    def image_at(self, pos):
+    def image_offset(self, pos):
         point = QPointF(pos) + QPointF(self.horizontalScrollBar().value(),
                                       self.verticalScrollBar().value())
         doc = self.document()
         offset = doc.documentLayout().hitTest(point, Qt.HitTestAccuracy.ExactHit)
-        if offset < 0 or doc.characterAt(offset) != '\ufffc':
+        return offset if offset >= 0 and doc.characterAt(offset) == '\ufffc' else -1
+
+    def image_at(self, pos):
+        offset = self.image_offset(pos)
+        if offset < 0:
             return ''
-        cursor = QTextCursor(doc)
+        cursor = QTextCursor(self.document())
         cursor.setPosition(offset)
         cursor.movePosition(QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor)
         fmt = cursor.charFormat()
@@ -601,6 +605,53 @@ def _line_change(doc, old, new, mapping, line):
     return cursor, after
 
 
+class HeadingTree(QTreeWidget):
+    """Drag within one outline. The document edit, never Qt, reorders the items."""
+    moved = pyqtSignal(int, int, bool)
+
+    def __init__(self):
+        super().__init__()
+        self._pressed = None
+        self._line = QFrame(self.viewport())
+        self._line.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._line.hide()
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        self._pressed = None
+        item = self.itemAt(event.pos())
+        if event.button() == Qt.MouseButton.LeftButton and item:
+            self._pressed = (item.data(0, Qt.ItemDataRole.UserRole), event.pos())
+
+    def mouseMoveEvent(self, event):
+        if self._pressed is None or not event.buttons() & Qt.MouseButton.LeftButton:
+            super().mouseMoveEvent(event)
+            return
+        if (event.pos() - self._pressed[1]).manhattanLength() < 6:
+            return
+        item = self.itemAt(event.pos())
+        if not item:
+            self._line.hide()
+            return
+        rect = self.visualItemRect(item)
+        y = rect.bottom() if event.pos().y() >= rect.center().y() else rect.top()
+        self._line.setGeometry(rect.left(), y - 1, rect.width(), 2)
+        self._line.setStyleSheet('background:' + self.palette().highlight().color().name())
+        self._line.show()
+
+    def mouseReleaseEvent(self, event):
+        pressed, self._pressed = self._pressed, None
+        dragged = self._line.isVisible()
+        self._line.hide()
+        if not pressed or not dragged:
+            super().mouseReleaseEvent(event)
+            return
+        item = self.itemAt(event.pos())
+        if item and event.button() == Qt.MouseButton.LeftButton:
+            after = event.pos().y() >= self.visualItemRect(item).center().y()
+            self.moved.emit(pressed[0], item.data(0, Qt.ItemDataRole.UserRole), after)
+
+
 class HeadingPanel(QFrame):
     """Navigable tree, keyed by document position so duplicate titles work."""
     jump = pyqtSignal(int)
@@ -618,7 +669,7 @@ class HeadingPanel(QFrame):
         row.addWidget(self.query, 1)
         row.addWidget(self.pin)
         layout.addLayout(row)
-        self.tree = QTreeWidget()
+        self.tree = HeadingTree()
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(13)
         self.tree.setUniformRowHeights(True)

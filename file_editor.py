@@ -205,6 +205,7 @@ class CodeEditor(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self._ime_composing = False
         self._link_popup = None
         self.cursorPositionChanged.connect(self._hide_links)
         self.verticalScrollBar().valueChanged.connect(self._hide_links)
@@ -299,7 +300,17 @@ class CodeEditor(QPlainTextEdit):
             finally:
                 painter.end()
 
+    def inputMethodEvent(self, event):
+        self._ime_composing = bool(event.preeditString())
+        if self._ime_composing:
+            self._hide_links()
+            self._ai.dismiss()
+        super().inputMethodEvent(event)
+        if event.commitString() and not self._ime_composing and '](' in self.textCursor().block().text():
+            self._suggest_links()
+
     def focusOutEvent(self, event):
+        self._ime_composing = False
         # 失焦时撤掉灰字建议，避免残留
         if self._ai is not None:
             self._ai.dismiss()
@@ -723,6 +734,9 @@ class CodeEditor(QPlainTextEdit):
         key = event.key()
         mods = event.modifiers()
         text = event.text()
+        if self._ime_composing:
+            super().keyPressEvent(event)
+            return
         popup = self._link_popup
         if popup and popup.isVisible():
             if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
@@ -839,7 +853,15 @@ class CodeEditor(QPlainTextEdit):
         if prefix is None or not item or not self._markdown_pane():
             return
         cursor = self.textCursor()
-        cursor.setPosition(cursor.position() - utf16_length(prefix), QTextCursor.MoveMode.KeepAnchor)
+        start = cursor.position() - utf16_length(prefix)
+        suffix = QTextCursor(cursor)
+        suffix.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+        remainder = suffix.selectedText()
+        # Retain a heading fragment and optional title when replacing a file.
+        pattern = r'[^\s)]*' if prefix.startswith('#') else r'[^#\s)]*'
+        end = cursor.position() + utf16_length(re.match(pattern, remainder)[0])
+        cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         cursor.insertText(item.data(Qt.ItemDataRole.UserRole))
         self.setTextCursor(cursor)
         if item.text().endswith('/'):
@@ -850,13 +872,21 @@ class CodeEditor(QPlainTextEdit):
         from urllib.parse import unquote
         pane = self._markdown_pane()
         prefix = markdown_editing.link_prefix(self)
-        if not pane or not prefix:
+        if not pane or not prefix or self._ime_composing:
             return
         choices = []
         if prefix.startswith('#'):
-            lines, _, _ = markdown_editing.source_index(self)
-            titles = (text for _, _, text in source_headings(lines))
-            for slug in pane._unique_slugs(titles):
+            # Use rendered titles, including links, emphasis and duplicate suffixes.
+            start = self.textCursor().position() - utf16_length(prefix)
+            key = (self.document(), start, self.document().characterCount() - utf16_length(prefix))
+            if prefix == '#' or getattr(self, '_slug_key', None) != key:
+                doc = QTextDocument()
+                doc.setLayoutEnabled(False)
+                doc.setMarkdown(self.toPlainText(), QTextDocument.MarkdownFeature.MarkdownDialectGitHub
+                                | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+                self._slug_choices = [slug for slug, _ in pane._heading_slugs(doc)]
+                self._slug_key = key
+            for slug in self._slug_choices:
                 if slug and ('#' + slug).startswith(prefix.lower()):
                     choices.append(('#' + slug, '#' + slug))
                     if len(choices) == 50:
@@ -2153,6 +2183,7 @@ class FileEditorWidget(QWidget):
         self._reading_row.setSpacing(0)
         self.outline = HeadingPanel()
         self.outline.jump.connect(self._jump_heading)
+        self.outline.tree.moved.connect(self._drag_section)
         self.outline.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.outline.tree.customContextMenuRequested.connect(self._section_menu)
         self._reading_row.addWidget(self.outline)
@@ -2692,7 +2723,7 @@ class FileEditorWidget(QWidget):
             QPushButton {{
                 color: {button_fg};
                 background: transparent; border: none; padding: 0 6px;
-                font-size: {max(9, self._editor_point_size - 1)}pt;
+                font-size: {min(12, max(9, self._editor_point_size - 1))}pt;
             }}
             QPushButton:hover {{ background: {border}; color: {text}; }}
         """)
@@ -2803,6 +2834,10 @@ class FileEditorWidget(QWidget):
             if hint:
                 QToolTip.showText(event.globalPos(), html.escape(hint).replace('\n', '<br>'), obj)
                 return True
+        elif (obj is self.editor and self.editor._ime_composing
+              and event.type() == QEvent.Type.ShortcutOverride):
+            event.accept()
+            return True
         elif obj is self.editor and event.type() in (QEvent.Type.FocusOut, QEvent.Type.Hide, QEvent.Type.Resize):
             self._format_bar.hide()
             self.editor._hide_links()
@@ -2840,21 +2875,48 @@ class FileEditorWidget(QWidget):
         path = os.path.normcase(os.path.abspath(self._current_file))
         return hashlib.sha256(os.fsencode(path)).hexdigest()
 
+    def _source_state(self):
+        return [hashlib.sha256(self.editor.toPlainText().encode('utf-8')).hexdigest(),
+                self.editor.textCursor().position(), self.editor.verticalScrollBar().value(),
+                self.editor.horizontalScrollBar().value(),
+                sorted(c.blockNumber() for c in self.editor._source_folds)[:2000]]
+
+    def _restore_source_state(self, state):
+        if (not isinstance(state, list) or len(state) != 5 or not isinstance(state[4], list)
+                or not all(type(n) is int and 0 <= n < 2**30 for n in state[1:4] + state[4])
+                or state[0] != hashlib.sha256(self.editor.toPlainText().encode('utf-8')).hexdigest()):
+            return
+        _, pos, vertical, horizontal, folds = state
+        doc = self.editor.document()
+        cursor = QTextCursor(doc)
+        cursor.setPosition(min(pos, doc.characterCount() - 1))
+        self.editor.setTextCursor(cursor)
+        if folds:
+            self.editor._source_folds = [QTextCursor(doc.findBlockByNumber(n))
+                                         for n in folds[:2000] if n < doc.blockCount()]
+            self.editor._refresh_folds()
+        self.editor.verticalScrollBar().setValue(vertical)
+        self.editor.horizontalScrollBar().setValue(horizontal)
+
     def _save_reading_position(self):
         key = self._reading_key()
-        if not key or not self._in_md_preview or not self._md_snapshot or self._loading:
+        if not key or not self._md_preview_supported or self._loading:
             return
-        location = list(self._md_location()[1:])
+        source = self._source_state()
+        location = list(self._md_location()[1:]) if self._in_md_preview and self._md_snapshot else None
 
         def store(cfg):
-            history = cfg.get('markdown_positions')
-            if not isinstance(history, dict):
-                history = {}
-            if history.get(key) == location:
-                return False
-            history.pop(key, None)
-            history[key] = location
-            cfg['markdown_positions'] = dict(list(history.items())[-100:])
+            changed = False
+            for field, value in (('markdown_source_positions', source), ('markdown_positions', location)):
+                history = cfg.get(field)
+                if not isinstance(history, dict):
+                    history = {}
+                if value is not None and history.get(key) != value:
+                    history.pop(key, None)
+                    history[key] = value
+                    cfg[field] = dict(list(history.items())[-100:])
+                    changed = True
+            return changed
 
         app_config.update_config_with(store)
 
@@ -2918,6 +2980,7 @@ class FileEditorWidget(QWidget):
         """Detach the outgoing document without destroying its undo stack."""
         self.editor.fold_source(collapse=False)
         self.editor._markdown_index = None
+        self.editor._slug_key = self.editor._slug_choices = None
         old = self.editor.document()
         if self._external_change_timer:
             self._external_change_timer.stop()
@@ -3083,6 +3146,8 @@ class FileEditorWidget(QWidget):
             self.editor.setTextCursor(buffer.cursor)
             self.editor.verticalScrollBar().setValue(buffer.scroll)
 
+        if is_md:
+            self._restore_source_state(self._source_resume)
         if self._in_md_preview:
             self._resume_reading()
         # 更新标题
@@ -3276,6 +3341,8 @@ class FileEditorWidget(QWidget):
         if supported:
             cfg = app_config.read_config()
             mode = cfg.get('editor_markdown_word_wrap')
+            sources = cfg.get('markdown_source_positions')
+            self._source_resume = sources.get(self._reading_key()) if isinstance(sources, dict) else None
             positions = cfg.get('markdown_positions')
             saved = positions.get(self._reading_key()) if isinstance(positions, dict) else None
             if (isinstance(saved, list) and len(saved) == 8
@@ -3655,6 +3722,22 @@ class FileEditorWidget(QWidget):
         menu.exec(tree.viewport().mapToGlobal(pos))
         menu.deleteLater()
 
+    def _drag_section(self, start, target, after):
+        if self.editor.isReadOnly() or self.outline.query.text():
+            return
+        source = self.editor.toPlainText().split('\n')
+        headings = list(source_headings(source))
+        positions = self.outline.positions
+        if (self._md_live.isActive() or start not in positions or target not in positions
+                or [h[1] for h in headings] != [h[1] for h in self.outline.entries]
+                or (self._in_md_preview and self._md_snapshot != source)
+                or (not self._in_md_preview and self.outline.entries != headings)):
+            self._populate_outline()
+            return
+        change = markdown_source.reorder_section(source, headings, positions.index(start),
+                                                 positions.index(target), after)
+        self._move_section(change, self.editor.document().revision())
+
     def _move_section(self, change, revision):
         if not change or revision != self.editor.document().revision() or self.editor.isReadOnly():
             return
@@ -3986,6 +4069,7 @@ class FileEditorWidget(QWidget):
         edit = QTextCursor(doc)
         edit.beginEditBlock()
         try:
+            self._apply_image_widths(doc)
             self._inline_md_html_images(doc)
             self._apply_md_html_layout(doc)
             self._fit_md_images(doc)
@@ -4039,6 +4123,81 @@ class FileEditorWidget(QWidget):
             menu.addAction(t('explorer.open_default'), open_default)
         key = {'darwin': 'finder', 'win32': 'explorer'}.get(sys.platform, 'file_manager')
         menu.addAction(t('explorer.reveal_in_' + key), lambda: pasted_images_dialog._reveal_in_file_manager(path))
+
+    def _image_width_actions(self, menu, pos, name):
+        if self.editor.isReadOnly() or self._md_live.isActive():
+            return
+        offset = self._md_browser.image_offset(pos)
+        if offset < 0:
+            return
+        doc = self._md_browser.document()
+        positions = []
+        block = doc.begin()
+        while block.isValid():
+            if '\ufffc' in block.text():
+                it = block.begin()
+                while not it.atEnd():
+                    frag = it.fragment()
+                    fmt = frag.charFormat()
+                    if fmt.isImageFormat() and QUrl(fmt.toImageFormat().name()) == QUrl(name):
+                        positions.extend(range(frag.position(), frag.position() + frag.length()))
+                    it += 1
+            block = block.next()
+        links = [link for link in markdown_source.links(self._md_snapshot)
+                 if link.image and QUrl(link.destination.name) == QUrl(name)]
+        if len(positions) != len(links) or offset not in positions:
+            return
+        link = links[positions.index(offset)]
+        source = self.editor.document()
+        revision = source.revision()
+        line = self._md_snapshot[link.line]
+
+        def set_width(reset=False):
+            from PyQt6.QtWidgets import QInputDialog
+            width = 0
+            if not reset:
+                size = QImageReader(self._md_image_path(name)).size()
+                width, ok = QInputDialog.getInt(self._focus_dialog or self, t('editor.image_width'),
+                                                t('editor.image_width'), max(1, size.width()), 1, 16384)
+                if not ok:
+                    return
+            if (source is not self.editor.document() or source.revision() != revision
+                    or source.findBlockByNumber(link.line).text() != line):
+                return
+            new = markdown_source.resize_image(line, link, width)
+            if new and new != line:
+                markdown_editing.replace_lines(self.editor, link.line, link.line + 1, [new])
+                if self._md_live.isActive():
+                    self._md_live.stop()
+                    self._refresh_live_preview()
+        menu.addAction(t('editor.image_width'), lambda: set_width())
+        menu.addAction(t('editor.image_reset'), lambda: set_width(True))
+
+    @staticmethod
+    def _apply_image_widths(doc):
+        changes = []
+        block = doc.begin()
+        while block.isValid():
+            text = block.text()
+            if '\ufffc{width=' in text:
+                for match in markdown_source.IMAGE_WIDTH.finditer(text):
+                    if not match.start() or text[match.start() - 1] != '\ufffc':
+                        continue
+                    pos = block.position() + utf16_length(text[:match.start()])
+                    c = QTextCursor(block)
+                    c.setPosition(pos)
+                    if c.charFormat().isImageFormat():
+                        changes.append((pos, len(match[0]), min(16384, int(match[1]))))
+            block = block.next()
+        for pos, length, width in reversed(changes):
+            c = QTextCursor(doc)
+            c.setPosition(pos)
+            fmt = c.charFormat().toImageFormat()
+            c.setPosition(pos + length, QTextCursor.MoveMode.KeepAnchor)
+            c.removeSelectedText()
+            c.setPosition(pos - 1, QTextCursor.MoveMode.KeepAnchor)
+            fmt.setWidth(width)
+            c.setCharFormat(fmt)
 
     def _fit_md_images(self, doc):
         """把宽于视口的内嵌图片等比缩到视口宽（GitHub 风格），消除横向滚动。
@@ -4278,7 +4437,9 @@ class FileEditorWidget(QWidget):
             if not is_code:
                 text = block.text()
                 for m in self._MD_IMG_TAG_RE.finditer(text):
-                    if _overlaps_mono(block, m.start(), m.end()):
+                    start = utf16_length(text[:m.start()])
+                    end = start + utf16_length(m[0])
+                    if _overlaps_mono(block, start, end):
                         continue
                     attrs = {k.lower(): (v1 if v1 is not None else v2)
                              for k, v1, v2 in
@@ -4293,8 +4454,7 @@ class FileEditorWidget(QWidget):
                         val = (attrs.get(attr) or '').rstrip('px')
                         if val.isdigit():
                             setter(float(val))
-                    replacements.append((block.position() + m.start(),
-                                         block.position() + m.end(), fmt))
+                    replacements.append((block.position() + start, block.position() + end, fmt))
             block = block.next()
 
         # 从后往前替换，避免前面的替换使后面记录的位置失效
@@ -4671,7 +4831,7 @@ class FileEditorWidget(QWidget):
         spacing.setFontLetterSpacing((self._editor_point_size + 1) * .16)
         return spacing
 
-    def _polish_md_document(self, doc):
+    def _polish_md_document(self, doc, export_theme=None):
         """setMarkdown 之后的排版精修（只改预览文档的显示格式，不碰编辑器缓冲区）。
 
         Qt 原生 markdown 排版直接看很粗糙：H1 是正文 2 倍大且上下零留白、
@@ -4681,15 +4841,16 @@ class FileEditorWidget(QWidget):
         改浅色窄缩进、表格加内边距。字号全部相对正文字号计算，缩放时
         set_editor_point_size 会重渲染，各级字号随之重算。
         """
+        theme = export_theme or self.theme
         base = float(self._editor_point_size + 1)   # 与 QSS 里预览正文字号一致
-        heading_fg = QColor(self.theme.get('text', '#eaeaea'))
-        dim_fg = QColor(self.theme.get('text_dim', '#888888'))
-        editor_bg = QColor(self.theme.get('terminal_bg', '#282c34'))
-        code_bg = code_background(self.theme)
+        heading_fg = QColor(theme.get('text', '#eaeaea'))
+        dim_fg = QColor(theme.get('text_dim', '#888888'))
+        editor_bg = QColor(theme.get('terminal_bg', '#282c34'))
+        code_bg = code_background(theme)
         subtle_bg = QColor(*(round((a + b) / 2) for a, b in
                             zip(editor_bg.getRgb()[:3], code_bg.getRgb()[:3])))
         dim_fg = readable_color(dim_fg, subtle_bg, 5.5)
-        accent = self.theme.get('accent', '#667eea')
+        accent = theme.get('accent', '#667eea')
         link_fg = readable_color(accent, editor_bg, 5.0)
         quote_link = readable_color(accent, subtle_bg, 5.0)
         inline_fg = readable_color(heading_fg, code_bg, 6.0)
@@ -4792,7 +4953,7 @@ class FileEditorWidget(QWidget):
                     bar = QTextCursor(block)
                     bar.movePosition(QTextCursor.MoveOperation.NextCharacter,
                                      QTextCursor.MoveMode.KeepAnchor)
-                    qcf.setForeground(QColor(self.theme.get('accent', '#667eea')))
+                    qcf.setForeground(QColor(theme.get('accent', '#667eea')))
                     bar.mergeCharFormat(qcf)
             elif bf.hasProperty(
                     QTextFormat.Property.BlockTrailingHorizontalRulerWidth):
@@ -4872,7 +5033,7 @@ class FileEditorWidget(QWidget):
             block = block.next()
 
         # 表格：默认零内边距 + 2px 缝隙灰线 → 实线边框 + 内边距 + 上下留白
-        border_col = QColor(self.theme.get('border', '#3d3d5c'))
+        border_col = QColor(theme.get('border', '#3d3d5c'))
 
         def _fix_tables(frame):
             for child in frame.childFrames():
@@ -4903,8 +5064,12 @@ class FileEditorWidget(QWidget):
                     tf.setTopMargin(base * 0.6)
                     tf.setBottomMargin(base * 0.6)
                     child.setFormat(tf)
-                    self._md_tables.append((child, widths))
-                    self._size_table(child, widths)
+                    if export_theme is None:
+                        self._md_tables.append((child, widths))
+                        self._size_table(child, widths)
+                    else:
+                        tf.setCellPadding(4)
+                        child.setFormat(tf)
                     for row in range(0, 1 if large_grid else child.rows(), 2):
                         for col in range(child.columns()):
                             cell = child.cellAt(row, col)
@@ -5306,6 +5471,29 @@ class FileEditorWidget(QWidget):
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
 
+    def _export_actions(self, menu):
+        for suffix in ('html', 'pdf'):
+            menu.addAction(t('editor.export_' + suffix), partial(self._export_markdown, suffix))
+
+    def _export_markdown(self, suffix):
+        import markdown_export
+        parent = self._focus_dialog or self
+        filename = Path(self._current_file).with_suffix('.' + suffix)
+        path, _ = QFileDialog.getSaveFileName(parent, t('editor.export_' + suffix),
+                                              str(filename), f'{suffix.upper()} (*.{suffix})')
+        if not path:
+            return
+        error = None
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            markdown_export.save(self, path, suffix == 'pdf')
+        except (OSError, ValueError) as exc:
+            error = str(exc)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if error:
+            QMessageBox.warning(parent, t('editor.export_failed'), error)
+
     def _source_fold_actions(self, menu, line):
         if line is not None:
             menu.addAction(t('editor.fold_section'), lambda: self.editor.fold_source(line))
@@ -5314,6 +5502,7 @@ class FileEditorWidget(QWidget):
 
     def _source_actions(self, menu, cursor):
         editor = self.editor
+        self._export_actions(menu)
         if self._reading_key():
             menu.addAction(t('editor.check_links'), self._check_links)
             menu.addAction(t('editor.assets'), self._asset_review)
@@ -5323,6 +5512,8 @@ class FileEditorWidget(QWidget):
             menu.addAction(t('editor.paste_plain'), partial(markdown_editing.paste_plain, editor, text))
             if markdown_editing.paste_table(editor, text, probe=True):
                 menu.addAction(t('editor.paste_table'), partial(markdown_editing.paste_table, editor, text))
+                menu.addAction(t('editor.literal_table'),
+                               partial(markdown_editing.paste_table, editor, text, literal=True))
         if cursor.block().previous().userState() > 0 or cursor.block().userState() > 0:
             return
         block = cursor.block()
@@ -5420,6 +5611,7 @@ class FileEditorWidget(QWidget):
             menu.addSeparator()
             menu.addAction(t('editor.fold_all'), lambda: self._md_browser.fold_sections(True))
             menu.addAction(t('editor.unfold_all'), lambda: self._md_browser.fold_sections(False))
+        self._export_actions(menu)
         if self._reading_key():
             menu.addAction(t('editor.check_links'), self._check_links)
             menu.addAction(t('editor.assets'), self._asset_review)
@@ -5430,6 +5622,7 @@ class FileEditorWidget(QWidget):
             menu.addSeparator()
             menu.addAction(t('editor.view_image'), lambda: self._view_md_image(name))
             self._md_image_actions(menu, path)
+            self._image_width_actions(menu, pos, name)
             menu.addSeparator()
         block = self._md_browser.cursorForPosition(pos).blockNumber()
         menu.addAction(t('editor.locate'), lambda: self._locate_source(block))
