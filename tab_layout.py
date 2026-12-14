@@ -41,6 +41,7 @@ def leaves(node):
 # Avoid executor shutdown joins on unreachable network mounts. In-flight
 # checks are shared by all windows, and late replies never update stale UI.
 _probes = {}
+_probe_lock = threading.Lock()
 _slots = threading.BoundedSemaphore(4)
 
 
@@ -60,14 +61,15 @@ def check_paths(owner, paths, done, *, timeout=2.0, priority_groups=None):
     pending = deque(dict.fromkeys(paths))
     running = {}
     results = {}
-    started = time.monotonic()
-    deadline = started + timeout
-    fallback_at = None
+    deadline = time.monotonic() + timeout
+    fallback = None
+    allow_older = False
     timer = QTimer(owner)
     timer.setInterval(10)
 
-    def poll():
-        nonlocal fallback_at
+    def advance():
+        # Only ordinary Python data is touched here. The UI and the delayed
+        # fallback share probes, but directory I/O never holds the lock.
         for path, future in list(_probes.items()):
             if future.done():
                 del _probes[path]
@@ -87,7 +89,7 @@ def check_paths(owner, paths, done, *, timeout=2.0, priority_groups=None):
                 pending.extend(dict.fromkeys(path for path in group if path not in results and path not in running))
                 if not pending and all(results.get(path) for path in group):
                     running.clear()
-                elif fallback_at is not None and time.monotonic() >= fallback_at:
+                elif allow_older:
                     # Prepare fallbacks while a more recent mount is stalled.
                     pending.extend(dict.fromkeys(p for g in priority_groups for p in g
                                                  if p not in results and p not in running and p not in pending))
@@ -101,18 +103,37 @@ def check_paths(owner, paths, done, *, timeout=2.0, priority_groups=None):
                 threading.Thread(target=_probe, args=(path, future), daemon=True,
                                  name='layout-directory').start()
             running[path] = _probes[path]
-            if priority_groups and fallback_at is None:
-                # A blocked GUI can deliver the first timer tick late. Count
-                # the head start from dispatch, keeping the original deadline.
-                now = time.monotonic()
-                fallback_at = now + min(.1, (deadline - now) / 2)
             pending.popleft()
-        if (running or pending) and time.monotonic() < deadline:
-            return
+        return not (running or pending) or time.monotonic() >= deadline
+
+    def start_older():
+        nonlocal allow_older
+        with _probe_lock:
+            allow_older = True
+            advance()
+
+    def poll():
+        with _probe_lock:
+            if not advance():
+                return
+            if fallback is not None:
+                fallback.cancel()
+            snapshot = results.copy()
         timer.stop()
         timer.deleteLater()
         if not getattr(owner, '_closing_in_progress', False):
-            done(results)  # absent paths timed out
+            done(snapshot)  # absent paths timed out
+
+    if priority_groups:
+        # Start the newest directory immediately. A busy event loop must not
+        # consume the entire deadline before a stalled mount gets a fallback.
+        with _probe_lock:
+            advance()
+        if len(priority_groups) > 1:
+            fallback = threading.Timer(min(.1, timeout / 2), start_older)
+            fallback.daemon = True
+            timer.destroyed.connect(fallback.cancel)
+            fallback.start()
 
     timer.timeout.connect(poll)
     timer.start()

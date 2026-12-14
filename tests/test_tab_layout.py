@@ -437,10 +437,9 @@ def test_delayed_first_poll_gives_recent_directory_a_head_start(window, tmp_path
     results = []
     timer = tab_layout.check_paths(win, [recent, old], results.append,
                                    priority_groups=[[recent], [old]])
-    now[0] = .25
-    timer.timeout.emit()
-    assert old not in tab_layout._probes
     tab_layout._probes[recent].result(timeout=2)
+    now[0] = .25
+    assert old not in tab_layout._probes
     timer.timeout.emit()
     assert results == [{recent: True}]
 
@@ -501,11 +500,14 @@ def test_slow_newest_tab_keeps_older_fallback(window, tmp_path, monkeypatch):
     win, _ = window
     unavailable, valid = str(tmp_path / 'waiting'), str(tmp_path)
     release = threading.Event()
+    fallback = threading.Event()
     original = tab_layout.os.path.isdir
 
     def check(path):
         if path == unavailable:
             release.wait(2)
+        if path == valid:
+            fallback.set()
         return original(path)
 
     monkeypatch.setattr(tab_layout.os.path, 'isdir', check)
@@ -513,6 +515,10 @@ def test_slow_newest_tab_keeps_older_fallback(window, tmp_path, monkeypatch):
     try:
         tab_layout.check_paths(win, [unavailable, valid], results.append, timeout=.25,
                                priority_groups=[[unavailable], [valid]])
+        # Simulate an occupied UI thread. The filesystem work must still
+        # start on time, but the callback must run on the UI thread.
+        assert fallback.wait(1)
+        assert not results
         QTest.qWait(400)
         assert results == [{valid: True}]
     finally:

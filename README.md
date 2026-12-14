@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.186 release notes](docs/releases/v1.35.186.md) — Edit Markdown beside a live preview, navigate by heading and switch to a focused reader. Export to HTML or preview a PDF with wide tables split into readable groups.
+[v1.35.187 release notes](docs/releases/v1.35.187.md) — Edit Markdown beside a live preview, navigate by heading and switch to a focused reader. Export to HTML or preview a PDF with wide tables split into readable groups.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
