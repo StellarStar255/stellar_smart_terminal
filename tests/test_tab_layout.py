@@ -318,6 +318,46 @@ def test_directory_timeout_coalesces_and_ignores_late_reply(window, tmp_path, mo
     assert results == [{str(tmp_path): True}]
 
 
+def test_shared_directory_reply_uses_each_deadline_when_ui_poll_is_delayed(window, tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    win, _ = window
+    path = str(tmp_path)
+    release = threading.Event()
+    started = threading.Event()
+    clock = [0.0]
+    original = tab_layout.os.path.isdir
+
+    def delayed_check(candidate):
+        if candidate == path:
+            started.set()
+            release.wait(3)
+        return original(candidate)
+
+    monkeypatch.setattr(tab_layout, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(tab_layout.os.path, 'isdir', delayed_check)
+    early, late = [], []
+    first = tab_layout.check_paths(win, [path], early.append, timeout=1)
+    second = tab_layout.check_paths(win, [path], late.append, timeout=3)
+    try:
+        first.timeout.emit()
+        assert started.wait(2)
+        second.timeout.emit()
+        future = tab_layout._probes[path]
+        clock[0] = 2.0
+    finally:
+        release.set()
+    future.result(timeout=2)
+    # Both UI callbacks run after their deadlines. Only the second request
+    # received the shared result in time.
+    clock[0] = 4.0
+    first.timeout.emit()
+    second.timeout.emit()
+    assert early == [{}]
+    assert late == [{path: True}]
+
+
 def test_template_batch_cancel_and_retry_only_failed(window, monkeypatch):
     import workspace_templates as templates
     win, starts = window

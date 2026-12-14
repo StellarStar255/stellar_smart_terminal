@@ -46,11 +46,14 @@ _slots = threading.BoundedSemaphore(4)
 
 def _probe(path, future):
     try:
-        future.set_result(os.path.isdir(path))
+        exists = os.path.isdir(path)
     except (ValueError, OSError, TypeError):
-        future.set_result(False)
+        exists = False
     finally:
         _slots.release()
+    # A delayed Qt timer may observe replies from both sides of its deadline.
+    # Each subscriber has its own deadline for the shared probe.
+    future.set_result((exists, time.monotonic()))
 
 
 def check_paths(owner, paths, done, *, timeout=2.0, priority_groups=None):
@@ -68,7 +71,9 @@ def check_paths(owner, paths, done, *, timeout=2.0, priority_groups=None):
                 del _probes[path]
         for path, future in list(running.items()):
             if future.done():
-                results[path] = future.result()
+                exists, completed = future.result()
+                if completed <= deadline:
+                    results[path] = exists
                 del running[path]
         if priority_groups:
             # Give the newest candidate a head start. A stale older mount
