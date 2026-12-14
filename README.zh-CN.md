@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.187 更新说明](docs/releases/v1.35.187.md) — 在源码旁实时预览 Markdown，按标题跳转，或切换到专注阅读模式。支持导出 HTML 和保存前预览 PDF，超宽表格会自动分组。
+[v1.35.188 更新说明](docs/releases/v1.35.188.md) — 在 Codex 对话中跨屏拖选时，置顶提问不再反复插入复制内容或覆盖正文。在 tmux 中同样生效。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

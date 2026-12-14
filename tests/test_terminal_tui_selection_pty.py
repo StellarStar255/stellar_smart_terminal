@@ -5,8 +5,8 @@ import shlex
 import shutil
 import subprocess
 import sys
-import uuid
 import time
+import uuid
 from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -58,17 +58,21 @@ def test_timer_drag_across_real_pty_pages(tmp_path, start_row, going_up, reverse
     _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down)
 
 
+def test_prompt_pins_during_drag(tmp_path):
+    _drag_pages(tmp_path, 4, False, False, False, pin_prompt=True)
+
+
 @pytest.mark.skipif(os.name == 'nt' or not shutil.which('tmux'), reason='requires tmux')
 def test_tmux_prompt_pins_during_drag(tmp_path):
     # Use a private server and no user config, even when run inside tmux.
     server = [shutil.which('tmux'), '-L', 'drag-' + uuid.uuid4().hex]
     try:
-        _drag_pages(tmp_path, 4, False, False, False, server)
+        _drag_pages(tmp_path, 4, False, False, False, pin_prompt=True, server=server)
     finally:
         subprocess.run([*server, 'kill-server'], capture_output=True, timeout=5)
 
 
-def _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down, server=None):
+def _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down, *, pin_prompt=False, server=None):
     global _APP
     _APP = QApplication.instance() or QApplication([])
     app = _APP
@@ -107,8 +111,9 @@ def _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down, server=Non
         late_frame = going_up and not reverse
         if late_frame:
             command.append('--delay-last-frame')
-        if server:
+        if pin_prompt:
             command.append('--pin-prompt')
+        if server:
             config = tmp_path / 'tmux.conf'
             config.write_text('set -g mouse on\nset -g status off\n', encoding='utf-8')
             command = [*server, '-u', '-f', str(config), 'new-session', '-s', 'orchard',
@@ -160,7 +165,7 @@ def _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down, server=Non
         expected = '\n'.join(f'row {i:04d} 中文 sample'
                              for i in range(100 + max(1, start_row),
                                             100 + origin + widget.term_rows - 5))
-        if server:
+        if pin_prompt:
             expected = expected.replace('row 0104 中文 sample', '› Weekly orchard report')
         if delayed_down:
             # Release the pending three-row scroll after freezing the endpoint.

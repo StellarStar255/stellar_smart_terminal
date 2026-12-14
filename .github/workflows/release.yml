@@ -148,6 +148,12 @@ jobs:
             echo "no python crash report found"
           fi
 
+      - name: Verify cross-page drag and clipboard with pinned prompts (Cocoa)
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: |
+          .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py -k "prompt_pins_during_drag"
+
       - name: Verify packaged Markdown export and native editing (Cocoa)
         env:
           QT_QPA_PLATFORM: cocoa
@@ -243,6 +249,12 @@ jobs:
           .venv-build\Scripts\python.exe -m pip install pytest pytest-timeout --quiet || exit /b 1
           set QT_QPA_PLATFORM=offscreen
           .venv-build\Scripts\python.exe -m pytest tests/ -q --timeout=60 --timeout-method=thread
+
+      - name: Verify cross-page drag and clipboard with pinned prompts (Windows)
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          .venv-build/Scripts/python.exe -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py -k "prompt_pins_during_drag"
 
       - name: Verify packaged Markdown export and native editing (Windows)
         env:
@@ -373,6 +385,13 @@ jobs:
           .venv-build/bin/python -m pip install pytest pytest-timeout --quiet
           QT_QPA_PLATFORM=offscreen .venv-build/bin/python -m pytest tests/ -q \
             --timeout=60 --timeout-method=thread
+
+      - name: Verify cross-page drag and clipboard with pinned prompts (X11)
+        env:
+          QT_QPA_PLATFORM: xcb
+        run: |
+          command -v tmux
+          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py -k "prompt_pins_during_drag"'
 
       - name: Verify packaged Markdown export and native editing (X11)
         env:
