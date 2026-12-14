@@ -17,6 +17,96 @@ class MarkdownBrowser(QTextBrowser):
     copyRequested = pyqtSignal(int)
     navigate = pyqtSignal(bool)
     imageRequested = pyqtSignal(str)
+    taskRequested = pyqtSignal(int)
+    undoRequested = pyqtSignal(bool)
+
+    def index_content(self):
+        self.decorations = []
+        self.headings = []
+        self.code_counts = {}
+        block = self.document().begin()
+        first = None
+        while block.isValid():
+            fmt = block.blockFormat()
+            if fmt.headingLevel() in (1, 2) or fmt.stringProperty(PAD) == 'top':
+                self.decorations.append(block.blockNumber())
+            if fmt.headingLevel():
+                self.headings.append(block.blockNumber())
+            if fmt.stringProperty(PAD) == 'top':
+                first = block.blockNumber() + 1
+            elif fmt.stringProperty(PAD) == 'bottom' and first is not None:
+                self.code_counts[first] = block.blockNumber() - first
+                first = None
+            block = block.next()
+        if self.folded_lines:
+            for number in self.code_counts:
+                fmt = self.document().findBlockByNumber(number - 1).blockFormat()
+                if fmt.hasProperty(FENCE_LINE) and fmt.intProperty(FENCE_LINE) in self.folded_lines:
+                    self.set_fold(number, True)
+        self.update_progress()
+
+    def reveal_match(self, cursor):
+        if not cursor.block().isVisible():
+            for first, count in self.code_counts.items():
+                if first <= cursor.blockNumber() < first + count:
+                    self.set_fold(first, False)
+                    break
+
+    def update_progress(self):
+        bar = self.verticalScrollBar()
+        self.progress.setVisible(bar.maximum() > 0)
+        if not bar.maximum():
+            return
+        position = self.cursorForPosition(QPoint(self.viewport().width() // 2, 18)).blockNumber()
+        index = bisect_right(self.headings, position) - 1
+        title = self.document().findBlockByNumber(self.headings[index]).text() if index >= 0 else ''
+        short = self.progress.fontMetrics().elidedText(
+            title, Qt.TextElideMode.ElideRight, max(0, self.viewport().width() - 105))
+        self.progress.setText(f'{short.replace("&", "&&")}   {bar.value()/bar.maximum():.0%}   ↑')
+        self.progress.setToolTip(title + '  ' + t('editor.to_top'))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'progress'):
+            self.progress.setGeometry(0, self.height() - 23, self.width(), 22)
+            self.update_progress()
+
+    def _toggle_fold(self):
+        first = self.sender().property('firstLine')
+        self.set_fold(first, self.document().findBlockByNumber(first).isVisible())
+
+    def set_fold(self, first, folded):
+        doc = self.document()
+        block = doc.findBlockByNumber(first)
+        header = block.previous().blockFormat()
+        if header.hasProperty(FENCE_LINE):
+            line = header.intProperty(FENCE_LINE)
+            if folded:
+                self.folded_lines.add(line)
+            else:
+                self.folded_lines.discard(line)
+        start = block.position()
+        for _ in range(self.code_counts.get(first, 0)):
+            block.setVisible(not folded)
+            block.setLineCount(0 if folded else 1)
+            block = block.next()
+        doc.markContentsDirty(start, block.position() - start)
+        doc.size()
+        self.viewport().update()
+
+    def _task_hit(self, pos):
+        block = self.cursorForPosition(pos).block()
+        if not block.blockFormat().marker().value:
+            return False
+        cursor = QTextCursor(block)
+        rect = self.cursorRect(cursor)
+        # Qt paints list markers immediately before the first text line.
+        if (rect.top() <= pos.y() <= rect.bottom()
+                and 0 < rect.left() - pos.x() <= max(22, rect.height() * 1.5)):
+            self.setFocus()
+            self.taskRequested.emit(block.blockNumber())
+            return True
+        return False
 
     def image_at(self, pos):
         point = QPointF(pos) + QPointF(self.horizontalScrollBar().value(),
@@ -31,8 +121,11 @@ class MarkdownBrowser(QTextBrowser):
         fmt = cursor.charFormat()
         return fmt.toImageFormat().name() if fmt.isImageFormat() else ''
 
-
     def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Undo) or event.matches(QKeySequence.StandardKey.Redo):
+            self.undoRequested.emit(event.matches(QKeySequence.StandardKey.Redo))
+            event.accept()
+            return
         if (event.modifiers() == Qt.KeyboardModifier.AltModifier
                 and event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right)):
             self.navigate.emit(event.key() == Qt.Key.Key_Right)
@@ -50,6 +143,9 @@ class MarkdownBrowser(QTextBrowser):
             return
         if (event.button() == Qt.MouseButton.LeftButton and not event.modifiers()
                 and not self.anchorAt(pos)):
+            if self._task_hit(pos):
+                event.accept()
+                return
             name = self.image_at(pos)
             if name:
                 event.accept()
@@ -60,6 +156,18 @@ class MarkdownBrowser(QTextBrowser):
     def __init__(self):
         super().__init__()
         self._buttons = []
+        self._fold_buttons = []
+        self.folded_lines = set()
+        self.decorations = []
+        self.headings = []
+        self.code_counts = {}
+        self.progress = QPushButton(self)
+        self.progress.hide()
+        self.progress.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.progress.clicked.connect(lambda: self.verticalScrollBar().setValue(0))
+        self.setViewportMargins(0, 0, 0, 23)
+        self.verticalScrollBar().valueChanged.connect(self.update_progress)
+        self.verticalScrollBar().rangeChanged.connect(self.update_progress)
         self._copied = None
         self._feedback = QTimer(self)
         self._feedback.setSingleShot(True)
@@ -82,14 +190,22 @@ class MarkdownBrowser(QTextBrowser):
         super().paintEvent(event)
         # Pool buttons for visible headers only, including on very long documents.
         viewport = self.viewport()
-        block = self.cursorForPosition(QPoint(0, 0)).block()
-        if block.previous().isValid():
-            block = block.previous()
+        # A hit at x=0 beside a large table may point to its very first
+        # cell. Visit only indexed headings and code headers, never all cells.
+        start = 0
+        if self.decorations:
+            visible = self.cursorForPosition(QPoint(0, 0)).blockNumber()
+            start = max(0, bisect_left(self.decorations, visible) - 1)
         used = 0
         painter = QPainter(viewport)
         painter.setPen(self.rule_color)
-        while block.isValid():
+        for index in range(start, len(self.decorations)):
+            block = self.document().findBlockByNumber(self.decorations[index])
+            if not block.isValid():
+                break
             rect = self.cursorRect(QTextCursor(block))
+            if rect.bottom() < 0:
+                continue
             if rect.top() > viewport.height():
                 break
             fmt = block.blockFormat()
@@ -101,6 +217,10 @@ class MarkdownBrowser(QTextBrowser):
                     button.setCursor(Qt.CursorShape.PointingHandCursor)
                     button.clicked.connect(self._copy_code)
                     self._buttons.append(button)
+                    fold = QPushButton(viewport)
+                    fold.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                    fold.clicked.connect(self._toggle_fold)
+                    self._fold_buttons.append(fold)
                 button = self._buttons[used]
                 used += 1
                 language = first.blockFormat().stringProperty(
@@ -113,7 +233,17 @@ class MarkdownBrowser(QTextBrowser):
                 if button.text() != label:
                     button.setText(label)
                 button.setProperty('firstLine', first.blockNumber())
-                width = min(viewport.width() - 12, button.sizeHint().width())
+                fold = self._fold_buttons[used - 1]
+                count = self.code_counts.get(first.blockNumber(), 0)
+                fold.setProperty('firstLine', first.blockNumber())
+                summary = ('▾ ' if first.isVisible() else '▸ ') + str(count)
+                if fold.text() != summary:
+                    fold.setText(summary)
+                fold.setToolTip(t('editor.fold_code'))
+                fw = min(viewport.width() // 3, fold.sizeHint().width()) if count > 1 else 0
+                fold.setGeometry(5, rect.top(), fw, rect.height())
+                fold.setVisible(fw > 0)
+                width = min(viewport.width() - 14 - fw, button.sizeHint().width())
                 button.setGeometry(viewport.width() - width - 8, rect.top(),
                                    max(1, width), rect.height())
                 button.show()
@@ -122,9 +252,8 @@ class MarkdownBrowser(QTextBrowser):
                 cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
                 y = self.cursorRect(cursor).bottom() + 2
                 painter.drawLine(4, y, viewport.width() - 5, y)
-            block = block.next()
         painter.end()
-        for button in self._buttons[used:]:
+        for button in self._buttons[used:] + self._fold_buttons[used:]:
             button.hide()
 
 
@@ -226,12 +355,26 @@ def patch_line(doc, old, new, mapping):
     """Patch unambiguous plain text or code edits. Reparse structural changes."""
     if len(old) != len(new):
         return False
-    changed = (i for i, pair in enumerate(zip(old, new)) if pair[0] != pair[1])
-    line = next(changed, None)
-    if line is None:
-        return True
-    if next(changed, None) is not None:
-        return False
+    edits = []
+    for line, (before, after) in enumerate(zip(old, new)):
+        if before == after:
+            continue
+        if len(edits) >= 128:
+            return False
+        edit = _line_change(doc, old, new, mapping, line)
+        if not edit:
+            return False
+        edits.append(edit)
+    if edits:
+        batch = QTextCursor(doc)
+        batch.beginEditBlock()
+        for cursor, text in reversed(edits):
+            cursor.insertText(text, cursor.charFormat())
+        batch.endEditBlock()
+    return True
+
+
+def _line_change(doc, old, new, mapping, line):
     pos = bisect_left(mapping, line)
     while pos < len(mapping) and mapping[pos] == line:
         block = doc.findBlockByNumber(pos)
@@ -250,16 +393,17 @@ def patch_line(doc, old, new, mapping):
         before, after = '  ' + old[line], '  ' + new[line]
     else:
         prefix = r'(#{1,6}[ \t]+)' if fmt.headingLevel() else '()'
-        pattern = re.compile(prefix + r'([^\W_][\w ,，。！？!、；：]*)(?<! )')
+        pattern = re.compile(prefix + r'([^\W_][\w .,，。！？!、；：]*)(?<! )')
         a, b = pattern.fullmatch(old[line]), pattern.fullmatch(new[line])
         if not a or not b or a[1] != b[1] or '_' in old[line] + new[line]:
+            return False
+        if any(re.match(r'^\d{1,9}\.\s', m[2]) for m in (a, b)):
             return False
         before, after = a[2], b[2]
     if block.text() != before:
         return False
     cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
-    cursor.insertText(after, cursor.charFormat())
-    return True
+    return cursor, after
 
 
 class HeadingPanel(QFrame):

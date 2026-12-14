@@ -104,7 +104,8 @@ def _line_edit(editor, operation):
     else:
         items = [_LIST.fullmatch(line) for line in lines]
         if operation == 'task':
-            remove = all(item and item['task'] for item in items)
+            remove = any(items) and all(item and item['task'] for item, line in zip(items, lines)
+                                        if line.strip())
             for i, (line, item) in enumerate(zip(lines, items)):
                 if item:
                     prefix = item['indent'] + item['marker'] + item['space']
@@ -116,18 +117,41 @@ def _line_edit(editor, operation):
         else:
             if not all(items):
                 return False
+            # An ordered parent can have a wider marker than the sibling above.
+            # The first space after each > belongs to the quote, not the list.
+            def parts(item):
+                prefix = item['indent']
+                quote = re.match(r'(?:[ \t]*>[ \t]?)*', prefix)[0]
+                return quote, prefix[len(quote):]
+
+            quote, indent = parts(items[0])
+            level = len(indent.expandtabs(4))
+            width = min(2, level) if operation == 'outdent' else 2
             prev = blocks[0].previous()
-            parent = _LIST.fullmatch(prev.text()) if prev.isValid() else None
-            width = len(parent['marker'] + parent['space']) if parent else 2
+            while prev.isValid():
+                parent = _LIST.fullmatch(prev.text())
+                if not parent:
+                    break
+                container, spaces = parts(parent)
+                if container != quote:
+                    break
+                depth = len(spaces.expandtabs(4))
+                if operation == 'outdent' and depth < level:
+                    width = level - depth
+                    break
+                if operation == 'indent':
+                    width = max(2, depth + len(parent['marker'] + parent['space']) - level)
+                    break
+                prev = prev.previous()
+            if not width:
+                return True
             for i, item in enumerate(items):
-                indent = item['indent']
-                level = len(indent) - len(indent.rstrip(' \t'))
+                prefix, spaces = parts(item)
                 if operation == 'outdent':
-                    n = 1 if indent.endswith('\t') else min(width, level)
-                    indent = indent[:len(indent) - n]
+                    spaces = ' ' * max(0, len(spaces.expandtabs(4)) - width)
                 else:
-                    indent += ' ' * width
-                lines[i] = indent + lines[i][len(item['indent']):]
+                    spaces += ' ' * width
+                lines[i] = prefix + spaces + lines[i][len(item['indent']):]
         replacement = '\n'.join(lines)
         left, right = start, start + utf16_length(replacement)
         if not selected:

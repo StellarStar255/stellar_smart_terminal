@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import uuid
+from urllib.parse import quote
 from pathlib import Path
 
 from file_persistence import atomic_writer, file_sha256
@@ -45,7 +46,7 @@ from PyQt6.QtGui import (
     QKeySequence, QPalette, QShortcut, QPainter, QTextCursor, QTextDocument,
     QPixmap, QImage, QImageReader, QCursor, QGuiApplication, QIcon, QWheelEvent,
     QDesktopServices, QTextBlockFormat, QTextFormat, QTextFrameFormat,
-    QTextTable, QTextImageFormat,
+    QTextTable, QTextImageFormat, QTextLength,
 )
 
 
@@ -1231,6 +1232,10 @@ class _SearchBar(QFrame):
 
     def _on_document_changed(self):
         if not self.isHidden():
+            # A preview refit must not reset the pending user query or its deadline.
+            if (isinstance(self.editor, MarkdownBrowser)
+                    and self._debounce.isActive() and self._select_on_update):
+                return
             self._select_on_update = False
             self._debounce.start()
 
@@ -1339,6 +1344,8 @@ class _SearchBar(QFrame):
             return
         cur = QTextCursor(self.editor.document())
         self._select_match(cur, self._matches[self._current])
+        if isinstance(self.editor, MarkdownBrowser):
+            self.editor.reveal_match(cur)
         self.editor.setTextCursor(cur)
         self.editor.ensureCursorVisible()
 
@@ -1608,10 +1615,10 @@ class FileEditorWidget(QWidget):
         self._highlighter = None
         self._in_image_mode = False  # 当前显示的是否是图片预览
         self._image_pixmap: QPixmap | None = None  # 原始未缩放的 QPixmap
-        # Markdown 预览：只读渲染页（源文本 → 预览单向转换，绝不写回缓冲区/文件）
+        # 预览渲染使用独立文档。任务框和图片操作只通过源码光标修改。
+        self._missing_images = {}
         self._md_back = []
         self._md_forward = []
-        self._md_navigating = False
         self._global_wrap = False
         self._md_wrap = 'inherit'
         self._md_preview_supported = False  # 当前文件是否为 Markdown
@@ -1805,6 +1812,26 @@ class FileEditorWidget(QWidget):
 
         # 编辑器
         self.editor = CodeEditor()
+        self._format_bar = QFrame(self.editor.viewport())
+        self._format_bar.hide()
+        self._format_buttons = {}
+        tools = QHBoxLayout(self._format_bar)
+        tools.setContentsMargins(3, 3, 3, 3)
+        tools.setSpacing(1)
+        for name, label in [('bold', 'B'), ('italic', 'I'), ('strike', 'S̶'), ('inline_code', '<>'),
+                            ('add_link', '↗'), ('task', '☑'), ('fence', '{ }')]:
+            button = QPushButton(label)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setFixedSize(28, 25)
+            button.clicked.connect(lambda checked, n=name: markdown_editing.format_selection(self.editor, n))
+            tools.addWidget(button)
+            self._format_buttons[name] = button
+        self._format_timer = QTimer(self)
+        self._format_timer.setSingleShot(True)
+        self._format_timer.timeout.connect(self._show_format_bar)
+        self.editor.selectionChanged.connect(self._queue_format_bar)
+        self.editor.verticalScrollBar().valueChanged.connect(self._format_bar.hide)
+        self.editor.horizontalScrollBar().valueChanged.connect(self._format_bar.hide)
         self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.editor.textChanged.connect(self._on_text_changed)
         # 点击 / 聚焦编辑器 → 通知 EditorArea 把本窗格设为活动窗格
@@ -1871,7 +1898,7 @@ class FileEditorWidget(QWidget):
         # Markdown 渲染预览页：只读 QTextBrowser + Qt 原生 setMarkdown（GitHub 方言）。
         # 安全性：预览有自己独立的 QTextDocument，与编辑器缓冲区完全隔离，
         # 只做「源文本 → 预览」单向渲染，保存路径仍只序列化编辑器缓冲区原文，
-        # 因此预览不可能改动文件内容。无 HTML 引擎、无 JS、不发网络请求。
+        # 勾选任务、修复图片等显式操作通过源码光标修改，支持撤销。
         self._md_browser = MarkdownBrowser()
         self._md_browser.setFrameShape(QFrame.Shape.NoFrame)
         # 不让浏览器自己跳转（防止预览页被导航到别的文档）；
@@ -1879,6 +1906,13 @@ class FileEditorWidget(QWidget):
         self._md_browser.setOpenLinks(False)
         self._md_browser.setOpenExternalLinks(False)
         self._md_browser.imageRequested.connect(self._view_md_image)
+        self._image_timer = QTimer(self)
+        self._image_timer.setSingleShot(True)
+        self._image_timer.timeout.connect(self._load_visible_images)
+        self._image_rows = []
+        self._md_browser.verticalScrollBar().valueChanged.connect(self._queue_visible_images)
+        self._md_browser.taskRequested.connect(self._toggle_md_task)
+        self._md_browser.undoRequested.connect(self._preview_undo)
         self._md_browser.navigate.connect(self._navigate_md)
         self._md_browser.anchorClicked.connect(self._on_md_link_clicked)
         # 预览只读、每次重渲染都整篇重建：撤销栈纯属白记（大文档上还要
@@ -1913,6 +1947,41 @@ class FileEditorWidget(QWidget):
         outline_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.outline)
         outline_escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         outline_escape.activated.connect(self._show_outline)
+
+    def _queue_format_bar(self):
+        self._format_bar.hide()
+        self._format_timer.stop()
+        if self._md_preview_supported and self.editor.textCursor().hasSelection():
+            self._format_timer.start(180)
+
+    def _show_format_bar(self):
+        editor = self.editor
+        if (not self._md_preview_supported or not editor.hasFocus() or not editor.isVisible()
+                or not editor.textCursor().hasSelection() or editor.isReadOnly()):
+            return
+        if QApplication.mouseButtons():
+            self._format_timer.start(120)
+            return
+        rect = editor.cursorRect()
+        viewport = editor.viewport()
+        if not rect.intersects(viewport.rect()):
+            return
+        shown = False
+        for name, shortcut in markdown_editing.format_actions():
+            button = self._format_buttons[name]
+            visible = markdown_editing.can_format(editor, name)
+            button.setVisible(visible)
+            button.setToolTip(t('editor.' + name) + '  ' + shortcut)
+            shown |= visible
+        if not shown:
+            return
+        bar = self._format_bar
+        bar.adjustSize()
+        x = min(rect.left() - bar.width() // 2, viewport.width() - bar.width())
+        y = rect.top() - bar.height() - 4
+        bar.move(max(0, x), y if y >= 0 else rect.bottom() + 4)
+        bar.show()
+        bar.raise_()
 
     def _setup_shortcuts(self):
         """设置快捷键"""
@@ -2376,6 +2445,11 @@ class FileEditorWidget(QWidget):
         # Markdown 预览页：与编辑器同底色，用系统比例字体（阅读视图），
         # 字号跟随编辑器字号联动（标题等的相对缩放由 Qt 渲染时按默认字号换算）
         button_fg = readable_color(text_dim, code_background(self.theme)).name()
+        self._format_bar.setStyleSheet(f"""
+            QFrame {{ background: {editor_bg}; border: 1px solid {border}; border-radius: 5px; }}
+            QPushButton {{ background: transparent; border: none; color: {editor_fg}; padding: 0; }}
+            QPushButton:hover {{ background: {border}; }}
+        """)
         self._md_browser.setStyleSheet(f"""
             QTextBrowser {{
                 background-color: {editor_bg};
@@ -2442,7 +2516,10 @@ class FileEditorWidget(QWidget):
         self.read_btn.setToolTip(t('editor.focus'))
         self.outline.apply_language()
         self.outline_btn.setToolTip(t('editor.outline'))
+        self._md_browser.update_progress()
         self._md_browser.viewport().update()
+        if self._in_md_preview and self._missing_images:
+            self._render_md_preview()
         if hasattr(self, 'md_btn'):
             self.md_btn.setToolTip(t(
                 "editor.html_preview_tooltip"
@@ -2490,6 +2567,8 @@ class FileEditorWidget(QWidget):
             QEvent.Type.MouseButtonPress,
         ):
             self.pane_focused.emit()
+        elif obj is self.editor and event.type() in (QEvent.Type.FocusOut, QEvent.Type.Hide, QEvent.Type.Resize):
+            self._format_bar.hide()
         elif (event.type() == QEvent.Type.Resize
                 and getattr(self, '_md_browser', None) is not None
                 and obj is self._md_browser.viewport()):
@@ -2898,6 +2977,7 @@ class FileEditorWidget(QWidget):
         self.outline.hide()
         self.outline.query.clear()
         self.outline.populate([])
+        self._md_browser.folded_lines.clear()
         self._leave_split()
         self.search_bar.set_target(self.editor)
         self._in_md_preview = False
@@ -2910,7 +2990,7 @@ class FileEditorWidget(QWidget):
         """标记当前文件是否支持 Markdown 预览，并同步按钮可见性。"""
         supported = bool(supported)
         self._md_preview_supported = supported
-        if not self._md_navigating:
+        if not self._current_file:
             self._md_back.clear()
             self._md_forward.clear()
         self._sync_nav_buttons()
@@ -2929,6 +3009,8 @@ class FileEditorWidget(QWidget):
             self._reset_md_preview_state()
             self._md_browser.clear()
             self._md_tables.clear()
+            self._image_rows.clear()
+            self._md_img_cache.clear()
 
     def _set_html_support(self, supported: bool):
         """标记当前文件是否为 HTML（预览走系统浏览器），并调整 ◎ 按钮语义。
@@ -3106,6 +3188,8 @@ class FileEditorWidget(QWidget):
             self._md_snapshot = lines
             self._md_pending_edits.clear()
             self._md_last_full_edit = False
+            self._md_browser.update_progress()
+            self._queue_visible_images()
             if not self.outline.isHidden():
                 self._outline_refresh.start(80)
         else:
@@ -3114,6 +3198,30 @@ class FileEditorWidget(QWidget):
         # Only a source scroll should interrupt independent reading.
         if self._md_follow_pending:
             self._queue_follow()
+
+    def _preview_undo(self, redo):
+        if not self.editor.isReadOnly():
+            (self.editor.redo if redo else self.editor.undo)()
+            if self._md_live.isActive():
+                self._md_live.stop()
+                self._refresh_live_preview()
+
+    def _toggle_md_task(self, number):
+        if self.editor.isReadOnly() or not self._md_snapshot:
+            return
+        original = self._line_map()[number]
+        block = self.editor.document().findBlockByNumber(self._source_line_now(original))
+        match = re.match(r'^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d+[.)])\s+\[([xX ])\](?=\s|$)', block.text())
+        if not match or block.previous().userState() > 0 or block.text() != self._md_snapshot[original]:
+            self._render_md_preview()
+            return
+        cursor = QTextCursor(block)
+        cursor.setPosition(block.position() + match.start(1))
+        cursor.movePosition(QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor)
+        cursor.insertText('x' if match[1] == ' ' else ' ')
+        if self._md_live.isActive():
+            self._md_live.stop()
+            self._refresh_live_preview()
 
     def _copy_md_code(self, first):
         view = self._md_browser
@@ -3386,7 +3494,10 @@ class FileEditorWidget(QWidget):
         """
         self._md_live.stop()
         self._md_lines = None
+        if self._md_browser.folded_lines and self._md_pending_edits:
+            self._md_browser.folded_lines = {self._source_line_now(n) for n in self._md_browser.folded_lines}
         self._md_last_render_width = self._md_browser.viewport().width()
+        self._missing_images = {}
         self._md_tables.clear()
         self._md_last_full_edit = False
         self._md_has_images = False   # 由 _preload_md_images 遍历时重新判定
@@ -3402,14 +3513,20 @@ class FileEditorWidget(QWidget):
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             started = time.perf_counter()
-            self._render_md_document(doc, text)
+            doc.setLayoutEnabled(False)
+            try:
+                self._render_md_document(doc, text)
+            finally:
+                doc.setLayoutEnabled(True)
             self._md_snapshot = text.split("\n")
+            self._md_browser.index_content()
             self._md_pending_edits.clear()
             self._md_render_ms = int((time.perf_counter() - started) * 1000)
         finally:
             if big:
                 QApplication.restoreOverrideCursor()
         self._md_browser.verticalScrollBar().setValue(scroll_pos)
+        self._load_visible_images()
         self._populate_outline()
 
     def _render_md_document(self, doc, text: str):
@@ -3436,9 +3553,9 @@ class FileEditorWidget(QWidget):
             self._inline_md_html_images(doc)
             self._apply_md_html_layout(doc)
             self._fit_md_images(doc)
-            self._preload_md_images(doc)
             self._prepare_md_blocks(doc, text)
             self._polish_md_document(doc)
+            self._preload_md_images(doc)
         finally:
             edit.endEditBlock()
 
@@ -3504,10 +3621,13 @@ class FileEditorWidget(QWidget):
         """
         avail = float(self._md_browser.viewport().width()
                       - 2 * doc.documentMargin() - 8)
-        if avail < 100:   # 视口还没布局好（宽度无意义）时不缩放
-            return
+        # Keep intrinsic dimensions even before the initial splitter layout.
+        if avail < 100:
+            avail = float('inf')
 
         fits = []   # (pos, len, new_fmt)
+        missing = []
+        seen = {}
         block = doc.begin()
         while block.isValid():
             it = block.begin()
@@ -3517,14 +3637,17 @@ class FileEditorWidget(QWidget):
                 if cf.isImageFormat():
                     fmt = cf.toImageFormat()
                     w, h = fmt.width(), fmt.height()
+                    name = fmt.name()
+                    self._md_has_images = True
+                    path = self._md_image_path(name)
+                    size = QImageReader(path).size() if path else QSize()
+                    if not size.isValid() and not QUrl(name).scheme():
+                        index = seen.get(name, 0)
+                        seen[name] = index + 1
+                        missing.append((frag.position(), name, index))
+                        it += 1
+                        continue
                     if w <= 0:
-                        # 无显式宽度 → 读自然尺寸（本地文件才读得到）
-                        name = fmt.name()
-                        path = self._md_image_path(name)
-                        if not path:
-                            it += 1
-                            continue
-                        size = QImageReader(path).size()
                         if not size.isValid():
                             it += 1
                             continue
@@ -3533,11 +3656,12 @@ class FileEditorWidget(QWidget):
                             h = float(size.height())
                         else:
                             h = 0.0  # 显式高度 + 自然宽度的组合极罕见，交给 Qt
-                    if w > avail:
+                    if size.isValid():
+                        # Reserve exact space before any pixels are decoded.
                         nf = QTextImageFormat(fmt)
-                        nf.setWidth(avail)
-                        if h > 0:
-                            nf.setHeight(h * avail / w)
+                        nf.setWidth(min(w, avail))
+                        natural_h = h if h > 0 else size.height() * w / max(1, size.width())
+                        nf.setHeight(natural_h * min(1., avail / max(1., w)))
                         fits.append((frag.position(), frag.length(), nf))
                 it += 1
             block = block.next()
@@ -3548,63 +3672,151 @@ class FileEditorWidget(QWidget):
             c.setPosition(pos + ln, QTextCursor.MoveMode.KeepAnchor)
             c.setCharFormat(nf)
 
-    def _preload_md_images(self, doc):
-        """渲染时一次性解码文档引用的本地图片，预缩放后注册为文档资源。
+        for pos, name, index in reversed(missing):
+            cursor = QTextCursor(doc)
+            cursor.setPosition(pos)
+            cursor.movePosition(QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor)
+            key = 'missing-image:' + str(pos)
+            self._missing_images[key] = (name, index)
+            fmt = QTextCharFormat()
+            fmt.setAnchor(True)
+            fmt.setAnchorHref(key)
+            fmt.setFontUnderline(True)
+            label = os.path.basename(QUrl(name).path()) or name
+            cursor.insertText(f"⚠ {t('editor.missing_image')} · {label} · {t('editor.relink')}", fmt)
 
-        Qt 默认在图片首次滚入视口被绘制时才同步解码文件（实测 README 里
-        数 MB 的截图 PNG 首帧 19–90ms，弱机器更久），表现为滚动到图片处
-        明显卡一下；且每次重渲染（setMarkdown）都清空文档资源缓存，视口
-        resize 防抖重渲染后卡顿会反复出现。这里把解码挪到渲染时一次做完，
-        有显式显示宽度的图按 显示宽 × DPR 预缩放（只缩不放，省内存也省
-        每帧缩放），结果缓存在窗格上跨重渲染复用——滚动路径只剩贴图。
-        """
-        dpr = self._md_browser.devicePixelRatioF() or 1.0
-        used = {}
+    def _relink_image(self, name, index):
+        if self.editor.isReadOnly():
+            return
+        doc = self.editor.document()
+        root = os.path.dirname(os.path.abspath(self._current_file))
+        if self._md_live.isActive():
+            self._md_live.stop()
+            self._refresh_live_preview()
+            return
+        # Match only destinations, never replace alt text or paths in code samples.
+        matches = []
+        pattern = re.compile(
+            r"`+.*?`+|!\[[^\]]*\]\(\s*<?([^>\s]+?)>?(?=\s+[\"']|\))"
+            r"|<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.I)
+        for line, text in enumerate(self._md_snapshot):
+            if name not in text and QUrl(name).path() not in text:
+                continue
+            block = doc.findBlockByNumber(line)
+            if block.previous().userState() > 0 or block.userState() > 0:
+                continue
+            for match in pattern.finditer(text):
+                group = match.lastindex
+                if group and QUrl(match[group]) == QUrl(name):
+                    start = block.position() + utf16_length(text[:match.start(group)])
+                    matches.append((start, utf16_length(match[group])))
+        if index >= len(matches) or len(matches) != sum(n == name for n, _ in self._missing_images.values()):
+            line = next((n for n, text in enumerate(self._md_snapshot, 1) if name in text), 1)
+            if self._focus_dialog:
+                self._focus_dialog.reject()
+            self.goto_line(line)
+            return
+        revision = doc.revision()
+        parent = self._focus_dialog or self
+        path, _ = QFileDialog.getOpenFileName(parent, t('editor.relink'), root,
+                                              ' '.join('*' + ext for ext in sorted(_IMAGE_EXTENSIONS)))
+        if not path or doc is not self.editor.document() or revision != doc.revision():
+            return
+        if not QImageReader(path).canRead():
+            QMessageBox.warning(parent, t('editor.error'), t('editor.read_error', error=path))
+            return
+        try:
+            reference = quote(Path(os.path.relpath(path, root)).as_posix(), safe='/.-_')
+        except ValueError:  # Windows drive boundary
+            reference = QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded)
+        start, length = matches[index]
+        cursor = QTextCursor(doc)
+        cursor.setPosition(start)
+        cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+        cursor.insertText(reference)
+
+    def _preload_md_images(self, doc):
+        """Index local images and suppress Qt's unbounded full-resolution cache."""
+        self._image_timer.stop()
+        self._image_rows = []
+        self._loaded_images = set()
+        if not self._md_has_images:
+            self._md_img_cache.clear()
+            return
+        dpr = self._md_browser.devicePixelRatioF() or 1.
         block = doc.begin()
         while block.isValid():
-            it = block.begin()
-            while not it.atEnd():
-                frag = it.fragment()
-                cf = frag.charFormat()
-                if cf.isImageFormat():
-                    self._md_has_images = True
-                    name = cf.toImageFormat().name()
-                    path = self._md_image_path(name)
+            if '\ufffc' in block.text():
+                it = block.begin()
+                while not it.atEnd():
+                    cf = it.fragment().charFormat()
+                    it += 1
+                    if not cf.isImageFormat():
+                        continue
+                    fmt = cf.toImageFormat()
+                    path = self._md_image_path(fmt.name())
                     if not path:
-                        it += 1
                         continue
                     try:
-                        mtime = os.stat(path).st_mtime_ns
+                        stamp = os.stat(path).st_mtime_ns
                     except OSError:
-                        it += 1
-                        continue   # 网络图/不存在的路径维持原行为
-                    disp_w = cf.toImageFormat().width()
-                    target_w = int(disp_w * dpr) if disp_w > 0 else 0
-                    key = (path, mtime, target_w)
-                    img = self._md_img_cache.get(key)
-                    if img is None:
-                        img = QImage(path)
-                        if img.isNull():
-                            it += 1
-                            continue
-                        if 0 < target_w < img.width():
-                            img = img.scaledToWidth(
-                                target_w,
-                                Qt.TransformationMode.SmoothTransformation)
-                            # 布局尺寸由 QTextImageFormat 的显式宽高决定，
-                            # DPR 标记只为让 1:1 贴图路径成立（Retina 不糊）
-                            img.setDevicePixelRatio(dpr)
-                    used[key] = img
-                    # 同时按原始名与 baseUrl 解析后的 URL 注册：绘制端以
-                    # QUrl(name) 查询，QTextDocument 内部又可能先做解析
-                    doc.addResource(QTextDocument.ResourceType.ImageResource,
-                                    QUrl(name), img)
-                    doc.addResource(QTextDocument.ResourceType.ImageResource,
-                                    doc.baseUrl().resolved(QUrl(name)), img)
-                it += 1
+                        continue
+                    url = doc.baseUrl().resolved(QUrl(fmt.name()))
+                    key = (path, stamp, round(fmt.width() * dpr))
+                    self._image_rows.append((block.blockNumber(), url, key))
+                    doc.addResource(QTextDocument.ResourceType.ImageResource, url, self._placeholder())
             block = block.next()
-        # 只保留本轮仍在用的条目，文件切换/图片删除后不积压内存
-        self._md_img_cache = used
+
+    @staticmethod
+    def _placeholder():
+        image = QImage(1, 1, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        return image
+
+    def _queue_visible_images(self):
+        if self._image_rows and not self._image_timer.isActive():
+            self._image_timer.start(16)
+
+    def _load_visible_images(self):
+        if not self._image_rows:
+            self._md_img_cache.clear()
+            return
+        if not self._in_md_preview:
+            return
+        view = self._md_browser
+        doc = view.document()
+        height = view.viewport().height()
+        x = view.viewport().width() // 2
+        first = view.cursorForPosition(QPoint(x, -height // 2)).blockNumber()
+        last = view.cursorForPosition(QPoint(x, height * 2)).blockNumber()
+        rows = self._image_rows
+        lo = max(0, bisect_left(rows, (first,)) - 1)
+        hi = bisect_left(rows, (last + 1,)) + 1
+        active = {}
+        keep = set()
+        for _, url, key in rows[lo:hi]:
+            if url in keep:
+                continue
+            image = self._md_img_cache.get(key)
+            if image is None:
+                path, _, width = key
+                reader = QImageReader(path)
+                size = reader.size()
+                if 0 < width < size.width():
+                    reader.setScaledSize(size.scaled(width, 100000, Qt.AspectRatioMode.KeepAspectRatio))
+                image = reader.read()
+                if image.isNull():
+                    continue
+            active[key] = image
+            keep.add(url)
+            if url not in self._loaded_images:
+                doc.addResource(QTextDocument.ResourceType.ImageResource, url, image)
+        for url in self._loaded_images - keep:
+            doc.addResource(QTextDocument.ResourceType.ImageResource, url, self._placeholder())
+        if keep != self._loaded_images:
+            view.viewport().update()
+        self._loaded_images = keep
+        self._md_img_cache = active
 
     # 匹配按字面显示的 <img ...> 标签（NoHTML 模式的产物）及其属性
     _MD_IMG_TAG_RE = re.compile(r'<img\b[^<>]*?>', re.IGNORECASE)
@@ -4012,8 +4224,15 @@ class FileEditorWidget(QWidget):
             finally:
                 cursor.endEditBlock()
         tf.setProperty(QTextFormat.Property.UserProperty + 12, scale)
+        # Keep compact tables fitted, but stop shrinking very wide tables.
+        minimum = sum(max(base * 4, n * .85) for n in widths) + (2 * padding + 2) * len(widths)
+        if minimum > width and len(widths) >= 7:
+            tf.setWidth(QTextLength(QTextLength.Type.FixedLength, minimum))
+        else:
+            tf.setWidth(QTextLength(QTextLength.Type.VariableLength, 0))
         tf.setCellPadding(padding)
-        table.setFormat(tf)
+        if tf != table.format():
+            table.setFormat(tf)
 
     def _polish_md_document(self, doc):
         """setMarkdown 之后的排版精修（只改预览文档的显示格式，不碰编辑器缓冲区）。
@@ -4262,24 +4481,34 @@ class FileEditorWidget(QWidget):
             for button, stack, key, shortcut in zip(
                     pair, (self._md_back, self._md_forward),
                     ('editor.nav_back', 'editor.nav_forward'), ('Alt+Left', 'Alt+Right')):
-                button.setVisible(bool(self._md_back or self._md_forward))
+                button.setVisible(self._md_preview_supported and bool(self._md_back or self._md_forward))
                 button.setEnabled(bool(stack))
                 button.setToolTip(t(key) + '  ' + QKeySequence(shortcut).toString(
                     QKeySequence.SequenceFormat.NativeText))
 
     def _md_location(self):
-        return (self._current_file, self._md_browser.verticalScrollBar().value(),
-                self._md_browser.horizontalScrollBar().value(),
+        view = self._md_browser
+        cursor = view.cursorForPosition(QPoint(6, 12))
+        return (self._current_file, cursor.blockNumber(), cursor.positionInBlock(),
+                view.cursorRect(cursor).top(), view.horizontalScrollBar().value(),
                 self.editor.verticalScrollBar().value())
 
     def _navigate_md(self, forward):
         source, dest = self._md_forward, self._md_back
         if not forward:
             source, dest = dest, source
+        # Closed or removed tabs must not block the rest of the history.
+        # An open buffer may still own the only copy of an unsaved document.
+        while source:
+            target = source[-1][0]
+            if target in self._buffers or target == self._current_file or os.path.isfile(target):
+                break
+            source.pop()
         if not source:
+            self._sync_nav_buttons()
             return
         current = self._md_location()
-        path, y, x, line = source[-1]
+        path, number, offset, top, x, line = source[-1]
         if not self._open_md_target(path):
             return
         dest.append(current)
@@ -4288,9 +4517,15 @@ class FileEditorWidget(QWidget):
         self._sync_nav_buttons()
         self.editor.verticalScrollBar().setValue(line)
         self._md_follow.stop()
-        self._md_browser.document().size()
-        self._md_browser.verticalScrollBar().setValue(y)
-        self._md_browser.horizontalScrollBar().setValue(x)
+        view = self._md_browser
+        doc = view.document()
+        doc.size()
+        block = doc.findBlockByNumber(min(number, doc.blockCount() - 1))
+        cursor = QTextCursor(block)
+        cursor.setPosition(block.position() + min(offset, block.length() - 1))
+        bar = view.verticalScrollBar()
+        bar.setValue(bar.value() + view.cursorRect(cursor).top() - top)
+        view.horizontalScrollBar().setValue(x)
 
     def _visit_md(self, path, fragment):
         current = self._md_location()
@@ -4303,6 +4538,9 @@ class FileEditorWidget(QWidget):
 
     def _on_md_link_clicked(self, url: QUrl):
         """Keep local Markdown navigation in the same pane and its existing buffers."""
+        if url.scheme() == 'missing-image' and url.toString() in self._missing_images:
+            self._relink_image(*self._missing_images[url.toString()])
+            return
         if url.scheme() in ('http', 'https'):
             QDesktopServices.openUrl(url)
             return
@@ -4330,12 +4568,8 @@ class FileEditorWidget(QWidget):
             previous_mode = self._previous_mode
             split = previous_mode == 'split'
         if path != self._current_file:
-            self._md_navigating = True
-            try:
-                if not self.open_file(path):
-                    return False
-            finally:
-                self._md_navigating = False
+            if not self.open_file(path):
+                return False
             if split:
                 self._set_live_preview(True)
             elif not self._in_md_preview:
@@ -4394,6 +4628,29 @@ class FileEditorWidget(QWidget):
             return True
         return False
 
+    @staticmethod
+    def _cell_text(cell):
+        cursor = cell.firstCursorPosition()
+        cursor.setPosition(cell.lastCursorPosition().position(), QTextCursor.MoveMode.KeepAnchor)
+        return cursor.selectedText().replace('\u2029', ' ').replace('\u2028', ' ').replace('\t', ' ')
+
+    def _table_actions(self, menu, cursor):
+        table = cursor.currentTable()
+        if table is None:
+            return
+        cell = table.cellAt(cursor)
+        if not cell.isValid():
+            return
+
+        def copy_table():
+            rows = ('\t'.join(self._cell_text(table.cellAt(r, c)) for c in range(table.columns()))
+                    for r in range(table.rows()))
+            QApplication.clipboard().setText('\n'.join(rows))
+
+        menu.addSeparator()
+        menu.addAction(t('editor.copy_cell'), lambda: QApplication.clipboard().setText(self._cell_text(cell)))
+        menu.addAction(t('editor.copy_table'), copy_table)
+
     def _show_md_context_menu(self, pos):
         """预览页右键菜单：Qt 标准项（复制/全选）+ 源码页同款窗格级动作。
 
@@ -4401,6 +4658,7 @@ class FileEditorWidget(QWidget):
         源码编辑器冒泡到本窗格，与源码页路径一致。
         """
         menu = self._md_browser.createStandardContextMenu(pos)
+        self._table_actions(menu, self._md_browser.cursorForPosition(pos))
         name = self._md_browser.image_at(pos)
         path = self._md_image_path(name)
         if path and QImageReader(path).canRead():
@@ -5519,6 +5777,14 @@ class FileEditorWidget(QWidget):
 
     def _apply_path_renamed(self, old: str, new: str):
         """文件树里改名/移动后把本窗格的路径换过去：不重载缓冲区、不改脏状态。"""
+        for stack in (self._md_back, self._md_forward):
+            updated = []
+            for path, *position in stack:
+                target = self._map_renamed(path, old, new) or path
+                if Path(target).suffix.lower() in ('.md', '.markdown'):
+                    updated.append((target, *position))
+            stack[:] = updated
+        self._sync_nav_buttons()
         # 1) 标签条：tabData 是唯一事实来源，逐个映射
         self._tab_guard = True
         try:

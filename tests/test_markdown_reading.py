@@ -655,3 +655,218 @@ def test_task_insertion_and_selected_list_indent(pane):
     assert e.toPlainText() == '  - [x] Pear\n  - Apple\nEnd'
     QTest.keyClick(e, Qt.Key.Key_Backtab)
     assert e.toPlainText() == '- [x] Pear\n- Apple\nEnd'
+
+
+def test_navigation_reflow_and_tab_switch(pane, tmp_path):
+    from PyQt6.QtCore import QPoint, QUrl
+    pane.resize(1000, 560)
+    original = pane._current_file
+    pane.editor.setPlainText(''.join(f'## Orchard {n}\n\n' + 'Pear trees grow here. ' * 14 +
+                                     '\n\n' for n in range(45)))
+    for name in ['spring.md', 'notes.txt']:
+        (tmp_path / name).write_text('Notes')
+    pane.md_btn.click()
+    QTest.qWait(60)
+    pane._md_scroll_to_heading('orchard-20')
+    pane._on_md_link_clicked(QUrl('spring.md'))
+    pane.open_file(str(tmp_path / 'notes.txt'))
+    assert pane._nav_buttons[0].isHidden()
+    pane.open_file(str(tmp_path / 'spring.md'))
+    pane.resize(480, 560)
+    QTest.qWait(80)
+    pane._nav_buttons[0].click()
+    QTest.qWait(90)
+    assert pane._current_file == original
+    assert pane._md_browser.cursorForPosition(QPoint(15, 23)).block().text() == 'Orchard 20'
+
+
+def test_quoted_ordered_and_loose_tasks(pane):
+    from PyQt6.QtGui import QKeySequence
+    e = pane.editor
+    e.setPlainText('10. Plant\n    - Pear\n    - Apple')
+    e.moveCursor(QTextCursor.MoveOperation.End)
+    QTest.keyClick(e, Qt.Key.Key_Backtab)
+    assert e.toPlainText().endswith('\n- Apple')
+    e.setPlainText('> - Pear\n> - Apple')
+    e.moveCursor(QTextCursor.MoveOperation.End)
+    QTest.keyClick(e, Qt.Key.Key_Backtab)
+    assert e.toPlainText().endswith('\n> - Apple')
+    e.setPlainText('- [x] Pear\n\n- [ ] Apple')
+    e.selectAll()
+    QTest.keySequence(e, QKeySequence('Ctrl+Shift+L'))
+    assert e.toPlainText() == '- Pear\n\n- Apple'
+
+
+@pytest.mark.parametrize('mode', ['live_btn', 'md_btn', 'read_btn'])
+def test_click_task_and_undo(pane, mode):
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QKeySequence
+    source = '- [ ] Pear\n- [ ] Pear\n\n```\n- [x] Pear\n```'
+    pane.editor.setPlainText(source)
+    getattr(pane, mode).click()
+    QTest.qWait(80)
+    view = pane._md_browser
+    block = view.document().findBlockByNumber(1)
+    rect = view.cursorRect(QTextCursor(block))
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=rect.center() - QPoint(12, 0))
+    assert pane.editor.toPlainText().startswith('- [ ] Pear\n- [x] Pear')
+    QTest.keySequence(view, QKeySequence.StandardKey.Undo)
+    assert pane.editor.toPlainText() == source
+    if pane._focus_dialog:
+        pane._focus_dialog.reject()
+
+
+def test_fold_copy_and_progress(pane):
+    code = '\n'.join('tree = ' + str(n) for n in range(80))
+    pane.editor.setPlainText('# Orchard\n\n```python\n' + code + '\n```\n\n## Apple\n\n' + 'A\n\n' * 40)
+    pane.md_btn.click()
+    view = pane._md_browser
+    QTest.qWait(60)
+    view.grab()
+    bar = view.verticalScrollBar()
+    height = bar.maximum()
+    fold = view._fold_buttons[0]
+    assert fold.isVisible() and '80' in fold.text()
+    fold.click()
+    QTest.qWait(70)
+    assert bar.maximum() < height - 500
+    with patch.object(QApplication, 'clipboard') as cb:
+        view._buttons[0].click()
+        cb.return_value.setText.assert_called_once_with(code)
+    fold.click()
+    QTest.qWait(60)
+    assert bar.maximum() == height
+    bar.setValue(bar.maximum())
+    assert '100%' in view.progress.text() and 'Apple' in view.progress.text()
+    view.progress.click()
+    assert bar.value() == 0
+
+
+def test_wide_table_copy(pane):
+    from PyQt6.QtWidgets import QMenu
+    cells = ['Tree' + str(n) for n in range(10)]
+    pane.editor.setPlainText('|'.join(cells) + '\n' + '|'.join(['---'] * 10) + '\n' + '|'.join(cells))
+    pane.md_btn.click()
+    QTest.qWait(180)
+    assert pane._md_browser.horizontalScrollBar().maximum() > 0
+    menu = QMenu(pane)
+    pane._table_actions(menu, pane._md_browser.document().find('Tree2'))
+    with patch.object(QApplication, 'clipboard') as cb:
+        menu.actions()[-2].trigger()
+        cb.return_value.setText.assert_called_with('Tree2')
+        menu.actions()[-1].trigger()
+        cb.return_value.setText.assert_called_with('\n'.join(['\t'.join(cells)] * 2))
+
+
+def test_relink_image(pane, tmp_path):
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QImage
+    target = tmp_path / 'apple tree.png'
+    img = QImage(30, 40, QImage.Format.Format_RGB32)
+    img.fill(QColor('#556688'))
+    assert img.save(str(target))
+    text = '🍐 ![Pear](tree.png)\n\n`![Pear](tree.png)`'
+    pane.editor.setPlainText(text)
+    pane.md_btn.click()
+    QTest.qWait(70)
+    view = pane._md_browser
+    cursor = view.document().find('tree.png')
+    point = view.cursorRect(cursor).center() - QPoint(5, 0)
+    assert view.anchorAt(point)
+    with patch('file_editor.QFileDialog.getOpenFileName', return_value=(str(target), '')):
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert pane.editor.toPlainText() == text.replace('tree.png', 'apple%20tree.png', 1)
+    pane.editor.undo()
+    assert pane.editor.toPlainText() == text
+
+
+def test_floating_format_toolbar(pane, app):
+    app.setActiveWindow(pane)
+    e = pane.editor
+    e.setFocus()
+    e.setTextCursor(e.document().find('Apples'))
+    QTest.qWait(260)
+    assert pane._format_bar.isVisible()
+    pane._format_buttons['bold'].click()
+    assert '**Apples**' in e.toPlainText()
+    e.moveCursor(QTextCursor.MoveOperation.End)
+    assert pane._format_bar.isHidden()
+
+
+def test_image_cache_tracks_viewport(pane, tmp_path):
+    from PyQt6.QtGui import QImage, QTextDocument
+    from PyQt6.QtCore import QUrl
+    image = QImage(800, 550, QImage.Format.Format_RGB32)
+    for n in range(24):
+        image.fill(QColor(n + 20, 70, 100))
+        assert image.save(str(tmp_path / f'tree{n}.png'))
+    pane.editor.setPlainText(''.join(f'![Tree](tree{n}.png)\n\n' for n in range(24)))
+    pane.md_btn.click()
+    QTest.qWait(260)
+    view = pane._md_browser
+    doc = view.document()
+    bar = view.verticalScrollBar()
+    maximum = bar.maximum()
+    assert maximum > 1000
+    for index in (0, 23, 0):
+        bar.setValue(maximum if index else 0)
+        QTest.qWait(130)
+        assert 0 < len(pane._md_img_cache) < 12
+        assert bar.maximum() == maximum
+        url = doc.baseUrl().resolved(QUrl(f'tree{index}.png'))
+        found = doc.resource(QTextDocument.ResourceType.ImageResource, url)
+        assert found.width() > 1 and found.pixelColor(3, 3).red() == 20 + index
+        other = doc.baseUrl().resolved(QUrl(f'tree{23-index}.png'))
+        assert doc.resource(QTextDocument.ResourceType.ImageResource, other).width() == 1
+
+
+def test_incremental_batch_is_atomic(pane):
+    e = pane.editor
+    e.setPlainText('# Orchard\n\nOne tree.\n\nTwo trees.\n\nThree trees.')
+    pane.live_btn.click()
+    with patch.object(pane, '_render_md_document', wraps=pane._render_md_document) as render:
+        for word in ('One', 'Two', 'Three'):
+            e.document().find(word).insertText(word + ' green')
+        pane._md_live.stop()
+        pane._refresh_live_preview()
+        render.assert_not_called()
+        assert pane._md_browser.toPlainText().count('green') == 3
+        e.document().find('One').insertText('Four')
+        e.document().find('Three').insertText('**Five**')
+        pane._md_live.stop()
+        pane._refresh_live_preview()
+        render.assert_called_once()
+        assert 'Four' in pane._md_browser.toPlainText()
+        assert 'Five' in pane._md_browser.toPlainText()
+
+
+def test_search_opens_folded_code_after_refresh(pane):
+    pane.md_btn.click()
+    view = pane._md_browser
+    first = next(iter(view.code_counts))
+    view.set_fold(first, True)
+    pane._render_md_preview()
+    assert not view.document().findBlockByNumber(first).isVisible()
+    pane._open_search()
+    pane.search_bar.input.setText('pick')
+    pane.search_bar._flush_pending()
+    assert view.textCursor().selectedText() == 'pick'
+    assert view.textCursor().block().isVisible()
+
+
+def test_navigation_after_rename_and_removal(pane, tmp_path):
+    from PyQt6.QtCore import QUrl
+    original = tmp_path / 'orchard.md'
+    renamed = tmp_path / 'garden.md'
+    chapter = tmp_path / 'chapter.md'
+    chapter.write_text('# Orchard')
+    (tmp_path / 'end.md').write_text('# Fruit')
+    pane.md_btn.click()
+    pane._on_md_link_clicked(QUrl('chapter.md'))
+    pane._on_md_link_clicked(QUrl('end.md'))
+    original.rename(renamed)
+    pane._apply_path_renamed(str(original), str(renamed))
+    chapter.unlink()
+    pane._apply_path_deleted(str(chapter))
+    pane._nav_buttons[0].click()
+    assert pane._current_file == str(renamed)
