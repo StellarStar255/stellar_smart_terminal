@@ -216,7 +216,14 @@ class ExplorerRefreshTest(unittest.TestCase):
         self.assertEqual(self._norm(self.panel._proxy.filePath(tree.indexAt(top))), self._norm(target))
         (root / '000-new.txt').touch()
         self.panel.refresh()
-        QTest.qWait(100)
+        # The directory worker and the queued scroll restoration complete
+        # separately. Check the final sorted tree, never an intermediate row.
+        for _ in range(300):
+            QTest.qWait(10)
+            if self.panel._refresh_scroll is None and tree.model().rowCount(tree.rootIndex()) == 161:
+                break
+        self.assertIsNone(self.panel._refresh_scroll)
+        self.assertEqual(tree.model().rowCount(tree.rootIndex()), 161)
         self.assertEqual(self._norm(self.panel._proxy.filePath(tree.indexAt(top))), self._norm(target))
 
         # Changing the root during asynchronous loading takes priority.

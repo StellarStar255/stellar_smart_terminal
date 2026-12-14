@@ -497,6 +497,11 @@ def test_skip_then_open_only_repaired_pane(window, tmp_path, monkeypatch):
 
 def test_slow_newest_tab_keeps_older_fallback(window, tmp_path, monkeypatch):
     import threading
+    from types import SimpleNamespace
+    # Keep the real workers and fallback timer. Control only the request
+    # deadline so runner scheduling cannot consume it before the probe starts.
+    clock = [0.0]
+    monkeypatch.setattr(tab_layout, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
     win, _ = window
     unavailable, valid = str(tmp_path / 'waiting'), str(tmp_path)
     release = threading.Event()
@@ -505,7 +510,7 @@ def test_slow_newest_tab_keeps_older_fallback(window, tmp_path, monkeypatch):
 
     def check(path):
         if path == unavailable:
-            release.wait(2)
+            release.wait(8)
         if path == valid:
             fallback.set()
         return original(path)
@@ -513,13 +518,15 @@ def test_slow_newest_tab_keeps_older_fallback(window, tmp_path, monkeypatch):
     monkeypatch.setattr(tab_layout.os.path, 'isdir', check)
     results = []
     try:
-        tab_layout.check_paths(win, [unavailable, valid], results.append, timeout=.25,
-                               priority_groups=[[unavailable], [valid]])
+        timer = tab_layout.check_paths(win, [unavailable, valid], results.append, timeout=.25,
+                                       priority_groups=[[unavailable], [valid]])
         # Simulate an occupied UI thread. The filesystem work must still
         # start on time, but the callback must run on the UI thread.
-        assert fallback.wait(1)
+        assert fallback.wait(3)
+        tab_layout._probes[valid].result(timeout=2)
         assert not results
-        QTest.qWait(400)
+        clock[0] = .4
+        timer.timeout.emit()
         assert results == [{valid: True}]
     finally:
         release.set()

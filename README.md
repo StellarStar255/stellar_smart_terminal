@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.188 release notes](docs/releases/v1.35.188.md) — Drag across multiple screens of a Codex conversation, including inside tmux. Pinned prompts no longer repeat in the copied text or replace lines of output.
+[v1.35.189 release notes](docs/releases/v1.35.189.md) — Drag across multiple screens of a Codex conversation, including inside tmux. Pinned prompts no longer repeat in the copied text or replace lines of output.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
