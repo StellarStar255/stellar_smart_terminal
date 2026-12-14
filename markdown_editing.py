@@ -383,7 +383,7 @@ def task_lines(lines):
     return result
 
 
-def paste_table(editor, text):
+def paste_table(editor, text, *, probe=False):
     import csv
     import io
     from markdown_source import format_table
@@ -404,28 +404,41 @@ def paste_table(editor, text):
     # Cap the cost of padding sparse, very wide clipboard data.
     if len(rows) * sum(max(map(len, column)) + 4 for column in zip(*rows)) > 2_000_000:
         return False
+    if probe:
+        return True
     cursor.select(QTextCursor.SelectionType.LineUnderCursor)
     cursor.insertText('\n'.join(format_table(rows, 'format_table', 0, 0)) + '\n')
     return True
 
 
+def source_index(editor):
+    """Keep source data on the owning editor and invalidate on document swaps or edits."""
+    from markdown_source import content_lines
+    doc = editor.document()
+    cache = getattr(editor, '_markdown_index', None)
+    if cache is None or cache[0] is not doc or cache[1] != doc.revision():
+        lines = editor.toPlainText().split('\n')
+        cache = editor._markdown_index = (doc, doc.revision(), lines, {n for n, _ in content_lines(lines)}, {})
+    return cache[2:]
+
+
 def list_changes(editor, cursor):
-    """Move adjacent list siblings as units, keeping nested items with them."""
+    """Move whole sibling items including continuations. Keep numbers at their positions."""
     from markdown_source import TASK
     blocks = list(_blocks(cursor))
     first, last = blocks[0].blockNumber(), blocks[-1].blockNumber()
     match = _LIST.fullmatch(blocks[0].text())
     if not match or any(_inside_fence(b) or b.userState() > 0 for b in blocks):
         return {}
-    lines = editor.toPlainText().split('\n')
+    lines, allowed, _ = source_index(editor)
+    if first not in allowed:
+        return {}
     changes = {}
-    tasks = []
-    if any(TASK.match(b.text()) for b in blocks):
-        tasks = [n for n in task_lines(lines) if first <= n <= last]
+    tasks = [(n, m.start(1)) for n in range(first, last + 1)
+             if n in allowed and (m := TASK.match(lines[n]))]
     for op, value in [('check_tasks', 'x'), ('uncheck_tasks', ' ')]:
         updated = lines[first:last + 1]
-        for n in tasks:
-            offset = TASK.match(lines[n]).start(1)
+        for n, offset in tasks:
             updated[n - first] = lines[n][:offset] + value + lines[n][offset + 1:]
         if updated != lines[first:last + 1]:
             changes[op] = first, last + 1, updated, first, last + 1
@@ -435,9 +448,20 @@ def list_changes(editor, cursor):
         if not 0 <= n < len(lines) or not lines[n].startswith(indent):
             return -1
         item = _LIST.fullmatch(lines[n])
-        if not item:
-            return -1
-        return len(item['indent']) - len(indent)
+        if item and item['indent'] == indent:
+            return 0 if n in allowed and match['marker'][-1] == item['marker'][-1] else -1
+        tail = lines[n][len(indent):]
+        return 1 if tail.startswith((' ', '\t')) and tail.strip() else -1
+
+    def move(start, middle, stop, destination, op):
+        moved = lines[middle:stop] + lines[start:middle]
+        if match['number']:
+            numbers = iter(_LIST.fullmatch(lines[n])['number'] for n in range(start, stop) if depth(n) == 0)
+            for i, text in enumerate(moved):
+                m = _LIST.fullmatch(text)
+                if m and m['indent'] == indent:
+                    moved[i] = indent + next(numbers) + text[m.end('number'):]
+        changes[op] = start, stop, moved, destination, destination + end - first
 
     if any(depth(n) < 0 for n in range(first, last + 1)):
         return changes
@@ -448,13 +472,12 @@ def list_changes(editor, cursor):
     while depth(previous) > 0:
         previous -= 1
     if depth(previous) == 0:
-        changes['up'] = (previous, end, lines[first:end] + lines[previous:first],
-                         previous, previous + end - first)
+        move(previous, first, end, previous, 'up')
     if depth(end) == 0:
         after = end + 1
         while depth(after) > 0:
             after += 1
-        changes['down'] = first, after, lines[end:after] + lines[first:end], first + after - end, after
+        move(first, end, after, first + after - end, 'down')
     return changes
 
 
@@ -468,3 +491,70 @@ def apply_list_change(editor, change, revision):
     last = doc.findBlockByNumber(stop - 1)
     cursor.setPosition(last.position() + last.length() - 1, QTextCursor.MoveMode.KeepAnchor)
     editor.setTextCursor(cursor)
+
+
+def source_tables(editor):
+    from markdown_source import tables
+    lines, _, cache = source_index(editor)
+    if 'tables' not in cache:
+        cache['tables'] = list(tables(lines))
+    return cache['tables']
+
+
+def table_tab(editor, reverse):
+    from markdown_source import cell_ranges
+    cursor = editor.textCursor()
+    block = cursor.block()
+    if ('|' not in block.text() or _inside_fence(block) or editor.isReadOnly()
+            or cursor.selectionStart() < block.position() or cursor.selectionEnd() >= block.position() + block.length()):
+        return False
+    for first, rows in source_tables(editor):
+        row = block.blockNumber() - first
+        if not 0 <= row < len(rows):
+            continue
+        ranges = cell_ranges(block.text())
+        column = next((i for i, (_, end) in enumerate(ranges)
+                       if cursor.positionInBlock() <= utf16_length(block.text()[:end])), len(ranges) - 1)
+        if row == 1:
+            row, column = (0, len(ranges) - 1) if reverse else (2, 0)
+        elif reverse:
+            column -= 1
+            if column < 0:
+                if not row:
+                    return True
+                row, column = (0 if row == 2 else row - 1), len(ranges) - 1
+        else:
+            column += 1
+            if column == len(ranges):
+                row, column = (2 if not row else row + 1), 0
+        if row == len(rows):
+            cursor = QTextCursor(editor.document().findBlockByNumber(first + row - 1))
+            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+            cursor.insertText('\n|' + '   |' * len(ranges))
+        target = editor.document().findBlockByNumber(first + row)
+        line = target.text()
+        start, end = cell_ranges(line)[column]
+        cell = line[start:end]
+        start += len(cell) - len(cell.lstrip()) if cell.strip() else min(1, len(cell))
+        cursor = QTextCursor(target)
+        cursor.setPosition(target.position() + utf16_length(line[:start]))
+        cursor.setPosition(cursor.position() + utf16_length(cell.strip()), QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+        return True
+    return False
+
+
+def paste_plain(editor, text):
+    if not editor.isReadOnly():
+        editor.insertPlainText(text.replace('\r\n', '\n').replace('\r', '\n')
+                               .replace('\u2028', '\n').replace('\u2029', '\n'))
+
+
+def link_prefix(editor):
+    cursor = editor.textCursor()
+    if cursor.hasSelection() or editor.isReadOnly() or _inside_fence(cursor.block()):
+        return
+    cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock, QTextCursor.MoveMode.KeepAnchor)
+    match = re.search(r'\]\(([^()\s]*)$', cursor.selectedText())
+    if match and cursor.selectedText()[:match.start()].count(chr(96)) % 2 == 0:
+        return match[1]

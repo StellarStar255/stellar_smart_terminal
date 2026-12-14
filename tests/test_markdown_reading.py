@@ -1195,6 +1195,11 @@ def test_check_local_targets_and_jump(pane, tmp_path):
     pane.md_btn.click()
     pane._check_links()
     items = pane.findChild(QListWidget)
+    for _ in range(100):
+        if items.count() == 4:
+            break
+        QTest.qWait(20)
+    assert items.count() == 4
     items.itemClicked.emit(items.item(1))
     assert not pane._in_md_preview and pane.editor.textCursor().blockNumber() == 3
     assert pane.editor.toPlainText() == source
@@ -1249,6 +1254,7 @@ def test_spreadsheet_paste_and_table_changes(pane):
     e = pane.editor
     e.clear()
     mime = QMimeData()
+    mime.setHtml('<table><tr><td>品种</td></tr></table>')
     mime.setText('品种\t数量\r\n"梨|树"\t3\r\n"青\n苹果"\t5\r\n')
     e.insertFromMimeData(mime)
     rows = next(tables(e.toPlainText().splitlines()))[1]
@@ -1312,3 +1318,187 @@ def test_live_mixed_spacing_preserves_offsets(pane):
     doc = pane._md_browser.document()
     assert doc.find('梨').charFormat().fontLetterSpacing() > 0
     assert doc.toPlainText() == '果园\n梨Tree'
+
+
+def test_move_item_body_numbers_and_code(pane):
+    import markdown_editing as edit
+    e = pane.editor
+    source = '09) Pear\n10) Apple\n    Details\n    - Leaf\n11) Plum'
+    e.setPlainText(source)
+    changes = edit.list_changes(e, e.document().find('Pear'))
+    edit.apply_list_change(e, changes['down'], e.document().revision())
+    assert e.toPlainText() == '09) Apple\n    Details\n    - Leaf\n10) Pear\n11) Plum'
+    e.undo()
+    assert e.toPlainText() == source
+    e.setPlainText('    - [ ] Pear\n    - [ ] Plum')
+    assert not edit.list_changes(e, e.document().find('Pear'))
+
+
+def test_task_context_does_not_reparse_preview(pane):
+    import markdown_editing as edit
+    e = pane.editor
+    e.setPlainText('- [ ] Pear\n' * 1000)
+    with patch.object(edit, 'task_lines', side_effect=AssertionError):
+        c = e.document().find('Pear')
+        assert 'check_tasks' in edit.list_changes(e, c)
+        assert edit.source_index(e)[0] is edit.source_index(e)[0]
+        e.document().find('[ ]').insertText('[x]')
+        assert 'uncheck_tasks' in edit.list_changes(e, c)
+
+
+def test_nested_link_and_undefined_reference(pane):
+    pane.editor.setPlainText('- Tree\n    [Pear](gone.md)\n\n[Apple][fruit]\n![Plum][image]\n\n    [skip](other.md)')
+    assert [line for line, _, _ in pane._link_issues()] == [1, 3, 4]
+
+
+def test_cancel_link_scan(pane):
+    from threading import Event
+    from PyQt6.QtWidgets import QDialog
+    started, stopped = Event(), Event()
+
+    def scan(source, path, buffers, cancelled):
+        started.set()
+        for _ in range(100):
+            if cancelled():
+                stopped.set()
+                break
+            stopped.wait(.01)
+        return []
+
+    with patch.object(FileEditorWidget, '_scan_links', side_effect=scan):
+        pane._check_links()
+        assert started.wait(1)
+        pane.findChild(QDialog).reject()
+        assert stopped.wait(1)
+
+
+def test_plain_tab_logs_and_explicit_table(pane):
+    import markdown_editing as edit
+    from PyQt6.QtCore import QMimeData
+    e = pane.editor
+    e.clear()
+    mime = QMimeData()
+    mime.setText('INFO\tstart\nWARN\tstop')
+    e.insertFromMimeData(mime)
+    assert e.toPlainText() == mime.text()
+    e.undo()
+    assert edit.paste_table(e, mime.text())
+    assert '| INFO' in e.toPlainText()
+    e.undo()
+    edit.paste_plain(e, 'Tree\r\nLeaf')
+    assert e.toPlainText() == 'Tree\nLeaf'
+
+
+def test_table_keyboard_and_undo(pane):
+    e = pane.editor
+    source = '| Tree | Count |\n|---|---|\n| 🍐梨 | 3 |'
+    e.setPlainText(source)
+    e.setTextCursor(e.document().find('Count'))
+    QTest.keyClick(e, Qt.Key.Key_Tab)
+    assert e.textCursor().selectedText() == '🍐梨'
+    QTest.keyClick(e, Qt.Key.Key_Backtab)
+    assert e.textCursor().selectedText() == 'Count'
+    e.setTextCursor(e.document().find('3'))
+    QTest.keyClick(e, Qt.Key.Key_Tab)
+    assert e.toPlainText().endswith('\n|   |   |')
+    assert e.textCursor().positionInBlock() == 2
+    e.undo()
+    assert e.toPlainText() == source
+
+
+def test_gutter_fold_edit_undo_and_switch(pane, tmp_path):
+    from PyQt6.QtCore import QPoint
+    e = pane.editor
+    e.setPlainText('# Orchard\nPear\n# Grove\nApple')
+    QTest.mouseClick(e._line_number_area, Qt.MouseButton.LeftButton, pos=QPoint(6, e.cursorRect().center().y()))
+    assert not e.document().find('Pear').block().isVisible()
+    e.document().find('Apple').insertText('Plum')
+    e.undo()
+    QTest.qWait(130)
+    assert not e.document().find('Pear').block().isVisible()
+    other = tmp_path / 'grove.md'
+    other.write_text('# Grove\nLeaf')
+    original = pane._current_file
+    pane.open_file(str(other))
+    assert e.document().find('Leaf').block().isVisible()
+    pane.open_file(original)
+    assert e.document().find('Pear').block().isVisible()
+    assert 'Apple' in e.toPlainText()
+
+
+def test_progress_reveals_unfinished(pane):
+    e, v = pane.editor, pane._md_browser
+    e.setPlainText('# Fruit\n- [x] Apple\n- [ ] Pear\n- [ ] Plum')
+    pane.md_btn.click()
+    assert '1/3' in v.task_progress.text()
+    v.fold_sections(True)
+    v.task_progress.click()
+    assert v.textCursor().block().text() == 'Pear'
+    assert v.textCursor().block().isVisible()
+    v.task_progress.click()
+    assert v.textCursor().block().text() == 'Plum'
+
+
+def test_link_suggestions(pane, tmp_path):
+    e = pane.editor
+    (tmp_path / 'fruit list.md').write_text('# Pear')
+    for prefix, expected in [('#', '#pear'), ('fru', 'fruit%20list.md')]:
+        e.setPlainText('# Pear\n\n[Tree]()')
+        c = e.document().find(')')
+        c.setPosition(c.selectionStart())
+        e.setTextCursor(c)
+        QTest.keyClicks(e, prefix)
+        assert e._link_popup and e._link_popup.isVisible()
+        QTest.keyClick(e, Qt.Key.Key_Return)
+        assert e.toPlainText().endswith('[Tree](' + expected + ')')
+
+
+def test_wrapped_source_follows_inside_paragraph(pane):
+    pane.resize(900, 410)
+    e = pane.editor
+    e.setPlainText('Orchard fruit ' * 800 + '\n\n# End')
+    pane.live_btn.click()
+    e.setLineWrapMode(e.LineWrapMode.WidgetWidth)
+    QTest.qWait(150)
+    bar = e.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    QTest.qWait(80)
+    assert e.firstVisibleBlock().blockNumber() == 0
+    preview = pane._md_browser.verticalScrollBar()
+    assert .2 * preview.maximum() < preview.value() < .8 * preview.maximum()
+
+
+def test_hidden_images_reloaded_on_unfold(pane, tmp_path):
+    from PyQt6.QtGui import QImage
+    image = QImage(20, 30, QImage.Format.Format_RGB32)
+    image.fill(QColor('green'))
+    assert image.save(str(tmp_path / 'tree.png'))
+    pane.editor.setPlainText('# Orchard\n\n![Tree](tree.png)')
+    pane.md_btn.click()
+    QTest.qWait(90)
+    assert pane._loaded_images
+    pane._md_browser.fold_sections(True)
+    QTest.qWait(90)
+    assert not pane._loaded_images
+    pane._md_browser.fold_sections(False)
+    QTest.qWait(90)
+    assert pane._loaded_images
+
+
+def test_large_grid_keeps_cells_scrollable_and_sticky(pane):
+    columns = 64
+    source = ('| Fruit ' * columns + '|\n' + '| --- ' * columns + '|\n'
+              + ('| Pear ' * columns + '|\n') * 64)
+    pane.editor.setPlainText(source)
+    pane.md_btn.click()
+    view = pane._md_browser
+    table = view.tables[0][0]
+    assert not table.format().borderCollapse()
+    assert table.columns() == columns and table.rows() == 65
+    view.verticalScrollBar().setValue(200)
+    bar = view.horizontalScrollBar()
+    assert bar.maximum() > 0
+    bar.setValue(bar.maximum())
+    view.grab()
+    assert view.sticky_table == table
+    assert pane._cell_text(table.cellAt(64, 63)) == 'Pear'

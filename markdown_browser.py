@@ -20,11 +20,14 @@ class MarkdownBrowser(QTextBrowser):
     imageRequested = pyqtSignal(str)
     taskRequested = pyqtSignal(int)
     foldChanged = pyqtSignal(int, bool)
+    sectionsChanged = pyqtSignal()
     undoRequested = pyqtSignal(bool)
 
     def index_content(self):
         self.decorations = []
         self.tasks = []
+        self.pending_tasks = []
+        self.pending_index = 0
         self.headings = []
         self.code_counts = {}
         block = self.document().begin()
@@ -33,6 +36,8 @@ class MarkdownBrowser(QTextBrowser):
             fmt = block.blockFormat()
             if fmt.marker().value and block.textList():
                 self.tasks.append(block.blockNumber())
+                if fmt.marker().name == 'Unchecked':
+                    self.pending_tasks.append(block.blockNumber())
             if fmt.headingLevel() or fmt.stringProperty(PAD) == 'top':
                 self.decorations.append(block.blockNumber())
             if fmt.headingLevel():
@@ -119,6 +124,7 @@ class MarkdownBrowser(QTextBrowser):
         doc.markContentsDirty(0, doc.characterCount())
         doc.size()
         self.viewport().update()
+        self.sectionsChanged.emit()
 
     def reveal_match(self, cursor):
         if not cursor.block().isVisible() and self.collapsed:
@@ -137,6 +143,15 @@ class MarkdownBrowser(QTextBrowser):
 
     def update_progress(self):
         bar = self.verticalScrollBar()
+        count = len(self.tasks)
+        width = min(125, self.width() // 2) if count else 0
+        self.task_progress.setVisible(bool(count))
+        if count:
+            self.task_progress.setGeometry(0, self.height() - 23, width, 22)
+            self.task_progress.setText(f'☑ {count - len(self.pending_tasks)}/{count}')
+            self.task_progress.setEnabled(bool(self.pending_tasks))
+            self.task_progress.setToolTip(t('editor.next_task'))
+        self.progress.setGeometry(width, self.height() - 23, self.width() - width, 22)
         self.progress.setVisible(bar.maximum() > 0)
         if not bar.maximum():
             return
@@ -144,14 +159,13 @@ class MarkdownBrowser(QTextBrowser):
         index = bisect_right(self.headings, position) - 1
         title = self.document().findBlockByNumber(self.headings[index]).text() if index >= 0 else ''
         short = self.progress.fontMetrics().elidedText(
-            title, Qt.TextElideMode.ElideRight, max(0, self.viewport().width() - 105))
+            title, Qt.TextElideMode.ElideRight, max(0, self.viewport().width() - width - 105))
         self.progress.setText(f'{short.replace("&", "&&")}   {bar.value()/bar.maximum():.0%}   ↑')
         self.progress.setToolTip(title + '  ' + t('editor.to_top'))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'progress'):
-            self.progress.setGeometry(0, self.height() - 23, self.width(), 22)
             self.update_progress()
 
     def _toggle_fold(self):
@@ -250,8 +264,13 @@ class MarkdownBrowser(QTextBrowser):
         self.sticky_table = None
         self.decorations = []
         self.tasks = []
+        self.pending_tasks = []
+        self.pending_index = 0
         self.headings = []
         self.code_counts = {}
+        self.task_progress = QPushButton(self)
+        self.task_progress.hide()
+        self.task_progress.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.progress = QPushButton(self)
         self.progress.hide()
         self.progress.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -393,6 +412,10 @@ class MarkdownBrowser(QTextBrowser):
                 cell = layout.blockBoundingRect(cursor.block())
                 left = round(cell.left()) - self.horizontalScrollBar().value() - pad
                 rect = QRect(left, top, round(cell.width()) + 2 * pad, height)
+                if rect.right() < 0:
+                    continue
+                if rect.left() >= self.viewport().width():
+                    break
                 painter.fillRect(rect, self.palette().base())
                 painter.setPen(self.rule_color)
                 painter.drawRect(rect)

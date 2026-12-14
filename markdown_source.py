@@ -21,6 +21,30 @@ def prose(lines):
             yield number, line
 
 
+_ITEM = re.compile(r'([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+')
+
+
+def content_lines(lines):
+    """Ignore indented examples, retaining indented continuations inside lists."""
+    parents = []
+    previous = -1
+    for n, text in prose(lines):
+        if n != previous + 1:
+            parents.clear()
+        previous = n
+        if not text.strip():
+            continue
+        expanded = text.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip(' '))
+        while parents and indent < parents[-1]:
+            parents.pop()
+        if indent >= (parents[-1] if parents else 0) + 4:
+            continue
+        if match := _ITEM.match(expanded):
+            parents.append(match.end())
+        yield n, text
+
+
 @dataclass(frozen=True)
 class Destination:
     line: int
@@ -80,18 +104,18 @@ def images(lines):
             yield link.destination
 
 
-def links(lines):
+def links(lines, *, unresolved=False, cancelled=None):
     definitions = {}
     pending = []
-    for number, text in prose(lines):
+    for number, text in content_lines(lines):
+        if cancelled and cancelled():
+            return
         definition = _DEFINITION.match(text)
         if definition:
             dest = _destination(number, text, definition.end(), True)
             if dest:
                 definitions.setdefault(_label(definition[1]), dest)
                 continue
-        if text.startswith(('    ', '\t')):
-            continue
         pos = 0
         while match := _LINK.search(text, pos):
             pos = match.end()
@@ -119,6 +143,8 @@ def links(lines):
     for number, start, end, image, item in pending:
         reference = isinstance(item, str)
         dest = definitions.get(item) if reference else item
+        if not dest and unresolved and reference and '][' in lines[number][start:end]:
+            dest = Destination(number, start, end, lines[number][start:end])
         if dest:
             yield Link(number, start, end, image, dest, reference)
 
@@ -149,22 +175,26 @@ def swap_sections(lines, headings, line, direction):
     return start, end, b + gap + a + tail, start if direction < 0 else start + len(b) + len(gap)
 
 
-def cells(line):
+def cell_ranges(line):
     """Split on unescaped pipes outside inline code, retaining literal escapes."""
     parts = []
     start = 0
     for match in re.finditer(r'\\.|`+[^\n]*?`+|\|', line):
         if match[0] == '|':
-            parts.append(line[start:match.start()].strip())
+            parts.append((start, match.start()))
             start = match.end()
     if not parts:
         return []
-    parts.append(line[start:].strip())
-    if not parts[0]:
+    parts.append((start, len(line)))
+    if not line[:parts[0][1]].strip():
         parts.pop(0)
-    if parts and not parts[-1]:
+    if parts and not line[parts[-1][0]:].strip():
         parts.pop()
     return parts
+
+
+def cells(line):
+    return [line[a:b].strip() for a, b in cell_ranges(line)]
 
 
 def tables(lines):

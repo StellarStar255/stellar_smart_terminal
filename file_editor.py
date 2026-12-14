@@ -179,6 +179,15 @@ class _LineNumberArea(QWidget):
     def sizeHint(self):
         return QSize(self._editor.line_number_area_width(), 0)
 
+    def mousePressEvent(self, event):
+        editor = self._editor
+        if event.button() == Qt.MouseButton.LeftButton and event.pos().x() < 15 and editor._markdown_pane():
+            block = editor.cursorForPosition(QPoint(0, event.pos().y())).block()
+            if editor._foldable(block):
+                editor.fold_source(block.blockNumber())
+                return
+        super().mousePressEvent(event)
+
     def paintEvent(self, event):
         self._editor.line_number_area_paint_event(event)
 
@@ -196,6 +205,9 @@ class CodeEditor(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self._link_popup = None
+        self.cursorPositionChanged.connect(self._hide_links)
+        self.verticalScrollBar().valueChanged.connect(self._hide_links)
         self._source_folds = []
         self._fold_refresh = QTimer(self)
         self._fold_refresh.setSingleShot(True)
@@ -556,6 +568,29 @@ class CodeEditor(QPlainTextEdit):
         # 之前就被 Qt 焦点遍历机制吃掉，导致 Shift+Tab 反缩进失效。
         return False
 
+    def _image_drag(self, event):
+        if (not self.isReadOnly() and self._markdown_pane() and self._markdown_image_files(event.mimeData())
+                and event.possibleActions() & Qt.DropAction.CopyAction):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return True
+        return False
+
+    def dragEnterEvent(self, event):
+        if not self._image_drag(event):
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if not self._image_drag(event):
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        if self._image_drag(event):
+            self.setTextCursor(self.cursorForPosition(event.position().toPoint()))
+            self._markdown_pane()._paste_markdown_images(event.mimeData())
+            return
+        super().dropEvent(event)
+
     def insertFromMimeData(self, source):
         """粘贴归一化：U+2028/U+2029/\\r 一律替换为真实换行 \\n。
 
@@ -566,7 +601,10 @@ class CodeEditor(QPlainTextEdit):
         if self.isReadOnly():
             return
         pane = self._markdown_pane()
-        if pane and source and source.hasText() and markdown_editing.paste_table(self, source.text()):
+        if (pane and source and source.hasText()
+                and (source.hasFormat('text/tab-separated-values')
+                     or (source.hasHtml() and re.search(r'<table\b', source.html(), re.I)))
+                and markdown_editing.paste_table(self, source.text())):
             return
         if pane is not None and self._has_markdown_image(source):
             pane._paste_markdown_images(source)
@@ -611,6 +649,11 @@ class CodeEditor(QPlainTextEdit):
             return True
         return super().canInsertFromMimeData(source)
 
+    @staticmethod
+    def _foldable(block):
+        return (block.isValid() and block.next().isValid() and block.previous().userState() <= 0
+                and next(source_headings([block.text(), block.next().text()]), (None,))[0] == 0)
+
     def line_number_area_paint_event(self, event):
         painter = QPainter(self._line_number_area)
         painter.fillRect(event.rect(), self._line_number_bg)
@@ -624,15 +667,18 @@ class CodeEditor(QPlainTextEdit):
         line_height = self.fontMetrics().height()
         right_pad = 6
         width = self._line_number_area.width() - right_pad
+        markdown = self._markdown_pane() is not None
 
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
                 painter.drawText(
                     0, top, width, line_height,
                     Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                    ('▸' if block.next().isValid() and not block.next().isVisible() else '')
-                    + str(block_number + 1),
+                    str(block_number + 1),
                 )
+                if markdown and self._foldable(block):
+                    painter.drawText(0, top, 14, line_height, Qt.AlignmentFlag.AlignCenter,
+                                     '▾' if block.next().isVisible() else '▸')
             block = block.next()
             top = bottom
             bottom = top + int(self.blockBoundingRect(block).height())
@@ -677,6 +723,17 @@ class CodeEditor(QPlainTextEdit):
         key = event.key()
         mods = event.modifiers()
         text = event.text()
+        popup = self._link_popup
+        if popup and popup.isVisible():
+            if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                popup.setCurrentRow((popup.currentRow() + (1 if key == Qt.Key.Key_Down else -1)) % popup.count())
+                return
+            if key in (Qt.Key.Key_Enter, Qt.Key.Key_Return, Qt.Key.Key_Tab):
+                self._accept_link(popup.currentItem())
+                return
+            if key == Qt.Key.Key_Escape:
+                self._hide_links()
+                return
         plain_modifier = not (
             mods & (Qt.KeyboardModifier.ControlModifier
                     | Qt.KeyboardModifier.MetaModifier
@@ -726,9 +783,10 @@ class CodeEditor(QPlainTextEdit):
 
         if (key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab)
                 and mods in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier)
-                and self._markdown_pane() and markdown_editing.indent_list(
-                    self, key == Qt.Key.Key_Backtab or bool(mods & Qt.KeyboardModifier.ShiftModifier))):
-            return
+                and self._markdown_pane()):
+            reverse = key == Qt.Key.Key_Backtab or bool(mods & Qt.KeyboardModifier.ShiftModifier)
+            if markdown_editing.table_tab(self, reverse) or markdown_editing.indent_list(self, reverse):
+                return
 
         # Shift+Tab 在 Qt 中通常表现为 Key_Backtab
         if key == Qt.Key.Key_Backtab or (
@@ -768,6 +826,78 @@ class CodeEditor(QPlainTextEdit):
             return
 
         super().keyPressEvent(event)
+        if (text or key == Qt.Key.Key_Backspace) and '](' in self.textCursor().block().text():
+            self._suggest_links()
+
+    def _hide_links(self):
+        if self._link_popup:
+            self._link_popup.hide()
+
+    def _accept_link(self, item):
+        prefix = markdown_editing.link_prefix(self)
+        self._hide_links()
+        if prefix is None or not item or not self._markdown_pane():
+            return
+        cursor = self.textCursor()
+        cursor.setPosition(cursor.position() - utf16_length(prefix), QTextCursor.MoveMode.KeepAnchor)
+        cursor.insertText(item.data(Qt.ItemDataRole.UserRole))
+        self.setTextCursor(cursor)
+        if item.text().endswith('/'):
+            self._suggest_links()
+
+    def _suggest_links(self):
+        from PyQt6.QtWidgets import QListWidget, QListWidgetItem
+        from urllib.parse import unquote
+        pane = self._markdown_pane()
+        prefix = markdown_editing.link_prefix(self)
+        if not pane or not prefix:
+            return
+        choices = []
+        if prefix.startswith('#'):
+            lines, _, _ = markdown_editing.source_index(self)
+            titles = (text for _, _, text in source_headings(lines))
+            for slug in pane._unique_slugs(titles):
+                if slug and ('#' + slug).startswith(prefix.lower()):
+                    choices.append(('#' + slug, '#' + slug))
+                    if len(choices) == 50:
+                        break
+        elif pane._reading_key() and not re.search(r'[:#\\]|^/', prefix):
+            parent, sep, query = prefix.rpartition('/')
+            directory = unquote(parent)
+            if directory.startswith(('/', '\\')) or ':' in directory or '\x00' in directory:
+                return
+            try:
+                with os.scandir(Path(pane._current_file).parent / directory) as entries:
+                    for entry in entries:
+                        if entry.name.startswith('.') or not entry.name.casefold().startswith(unquote(query).casefold()):
+                            continue
+                        name = entry.name + ('/' if entry.is_dir() else '')
+                        choices.append((name, parent + sep + quote(name)))
+                        if len(choices) == 50:
+                            break
+            except OSError:
+                return
+            choices.sort()
+        if not choices:
+            return
+        if self._link_popup is None:
+            self._link_popup = QListWidget(self.viewport())
+            self._link_popup.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self._link_popup.itemClicked.connect(self._accept_link)
+        popup = self._link_popup
+        popup.clear()
+        for name, value in choices:
+            QListWidgetItem(name, popup).setData(Qt.ItemDataRole.UserRole, value)
+        popup.setCurrentRow(0)
+        rect = self.cursorRect()
+        height = min(6, len(choices)) * popup.sizeHintForRow(0) + 6
+        width = min(self.viewport().width(), 320)
+        y = rect.bottom() + 3
+        if y + height > self.viewport().height() and rect.top() > height:
+            y = rect.top() - height - 3
+        popup.setGeometry(min(rect.x(), self.viewport().width() - width), y, width, height)
+        popup.show()
+        popup.raise_()
 
     def _insert_newline_with_indent(self):
         cursor = self.textCursor()
@@ -1994,7 +2124,9 @@ class FileEditorWidget(QWidget):
         self._md_browser.verticalScrollBar().valueChanged.connect(self._queue_visible_images)
         self._fold_cursors = {}
         self._md_browser.foldChanged.connect(self._remember_fold)
+        self._md_browser.sectionsChanged.connect(self._queue_visible_images)
         self._md_browser.taskRequested.connect(self._toggle_md_task)
+        self._md_browser.task_progress.clicked.connect(self._next_pending_task)
         self._md_browser.undoRequested.connect(self._preview_undo)
         self._md_browser.navigate.connect(self._navigate_md)
         self._md_browser.anchorClicked.connect(self._on_md_link_clicked)
@@ -2173,7 +2305,9 @@ class FileEditorWidget(QWidget):
             bar._navigate_match(backwards=backwards)
 
     def _close_search_if_open(self):
-        if hasattr(self, 'search_bar') and not self.search_bar.isHidden():
+        if self.editor._link_popup and self.editor._link_popup.isVisible():
+            self.editor._hide_links()
+        elif hasattr(self, 'search_bar') and not self.search_bar.isHidden():
             self.search_bar.close_search()
         elif self._format_bar.isVisible() or self._format_timer.isActive():
             self._format_timer.stop()
@@ -2671,6 +2805,7 @@ class FileEditorWidget(QWidget):
                 return True
         elif obj is self.editor and event.type() in (QEvent.Type.FocusOut, QEvent.Type.Hide, QEvent.Type.Resize):
             self._format_bar.hide()
+            self.editor._hide_links()
         elif (event.type() == QEvent.Type.Resize
                 and getattr(self, '_md_browser', None) is not None
                 and obj is self._md_browser.viewport()):
@@ -2782,6 +2917,7 @@ class FileEditorWidget(QWidget):
     def _switch_document(self, target=None):
         """Detach the outgoing document without destroying its undo stack."""
         self.editor.fold_source(collapse=False)
+        self.editor._markdown_index = None
         old = self.editor.document()
         if self._external_change_timer:
             self._external_change_timer.stop()
@@ -3250,12 +3386,22 @@ class FileEditorWidget(QWidget):
         elif source.value() == source.maximum():
             bar.setValue(bar.maximum())
         else:
-            line = self.editor.firstVisibleBlock().blockNumber()
+            first = self.editor.firstVisibleBlock()
+            line = first.blockNumber()
             mapping = self._line_map()
             index = min(len(mapping) - 1, bisect_left(mapping, line))
+            if index and mapping[index] > line:
+                index -= 1
             block = view.document().findBlockByNumber(index)
+            while block.isValid() and not block.isVisible():
+                block = block.previous()
             if block.isValid():
                 top = view.cursorRect(QTextCursor(block)).top()
+                # A wrapped source paragraph can cover many screenfuls.
+                if first.lineCount() > 1 and mapping[index] == line:
+                    hidden = max(0, -self.editor.cursorRect(QTextCursor(first)).top())
+                    fraction = min(1, hidden / max(1, self.editor.blockBoundingRect(first).height()))
+                    top += round(fraction * view.document().documentLayout().blockBoundingRect(block).height())
                 bar.setValue(bar.value() + top - 4)
 
     def _leave_split(self, *, keep_preview=False):
@@ -3386,6 +3532,16 @@ class FileEditorWidget(QWidget):
             lines = markdown_editing.task_lines(self._md_snapshot)
         if len(lines) == len(rendered):
             self._tasks = dict(zip(rendered, lines))
+
+    def _next_pending_task(self):
+        if self._md_live.isActive():
+            self._refresh_live_preview()
+        view = self._md_browser
+        if not view.pending_tasks:
+            return
+        i = view.pending_index % len(view.pending_tasks)
+        self._jump_heading(view.pending_tasks[i])
+        view.pending_index = i + 1
 
     def _toggle_md_task(self, number):
         if self.editor.isReadOnly() or not self._md_snapshot:
@@ -4057,11 +4213,15 @@ class FileEditorWidget(QWidget):
         hi = bisect_left(rows, (last + 1,)) + 1
         active = {}
         keep = set()
-        for _, url, key in rows[lo:hi]:
-            if url in keep:
+        decoded = 0
+        for number, url, key in rows[lo:hi]:
+            if url in keep or not doc.findBlockByNumber(number).isVisible():
                 continue
-            image = self._md_img_cache.get(key)
+            image = active.get(key) or self._md_img_cache.get(key)
             if image is None:
+                if decoded >= 4:
+                    self._queue_visible_images()
+                    continue
                 path, _, width = key
                 reader = QImageReader(path)
                 size = reader.size()
@@ -4070,6 +4230,7 @@ class FileEditorWidget(QWidget):
                 image = reader.read()
                 if image.isNull():
                     continue
+                decoded += 1
             active[key] = image
             keep.add(url)
             if url not in self._loaded_images:
@@ -4471,6 +4632,9 @@ class FileEditorWidget(QWidget):
                                / max(1, sum(widths))))
         tf = table.format()
         previous = tf.doubleProperty(QTextFormat.Property.UserProperty + 12) or 1.0
+        if table.rows() * table.columns() > 4000:
+            # Avoid formatting every cell again on each resize of a large grid.
+            scale = 1.0
         if scale != previous:
             char = QTextCharFormat()
             char.setFontPointSize(base * scale)
@@ -4490,6 +4654,8 @@ class FileEditorWidget(QWidget):
         # Keep compact tables fitted, but stop shrinking very wide tables.
         minimum = sum(max(base * 4, n * .85) for n in widths) + (2 * padding + 2) * len(widths)
         if minimum > width and len(widths) >= 7:
+            if len(widths) >= 20:
+                minimum = max(minimum, base * 6 * len(widths))
             tf.setWidth(QTextLength(QTextLength.Type.FixedLength, minimum))
         else:
             tf.setWidth(QTextLength(QTextLength.Type.VariableLength, 0))
@@ -4724,6 +4890,11 @@ class FileEditorWidget(QWidget):
                                 metrics = QFontMetrics(start.charFormat().font())
                                 longest = max(metrics.horizontalAdvance(word[:18]) for word in words)
                                 widths[col] = max(widths[col], min(base * 10, longest + 3))
+                    # Resolving collapsed borders makes Qt repaint an entire large grid
+                    # on every horizontal scroll, including cells outside the viewport.
+                    large_grid = child.rows() * child.columns() > 4000
+                    if large_grid:
+                        tf.setBorderCollapse(False)
                     tf.setCellSpacing(0.0)
                     tf.setBorder(1.0)
                     tf.setBorderBrush(border_col)
@@ -4734,7 +4905,7 @@ class FileEditorWidget(QWidget):
                     child.setFormat(tf)
                     self._md_tables.append((child, widths))
                     self._size_table(child, widths)
-                    for row in range(0, child.rows(), 2):
+                    for row in range(0, 1 if large_grid else child.rows(), 2):
                         for col in range(child.columns()):
                             cell = child.cellAt(row, col)
                             cf = cell.format()
@@ -4951,34 +5122,49 @@ class FileEditorWidget(QWidget):
             return True
         return False
 
-    def _heading_slugs(self, doc):
+    @classmethod
+    def _unique_slugs(cls, titles):
         used = set()
         counts = {}
+        for title in titles:
+            base = cls._md_github_slug(title)
+            n = counts.get(base, 0)
+            slug = base if not n else f'{base}-{n}'
+            while slug in used:
+                n += 1
+                slug = f'{base}-{n}'
+            used.add(slug)
+            counts[base] = n + 1
+            yield slug
+
+    @classmethod
+    def _heading_slugs(cls, doc):
+        headings = {}
         block = doc.begin()
         while block.isValid():
             if block.blockFormat().headingLevel():
-                base = self._md_github_slug(block.text())
-                n = counts.get(base, 0)
-                slug = base if not n else f'{base}-{n}'
-                while slug in used:
-                    n += 1
-                    slug = f'{base}-{n}'
-                used.add(slug)
-                counts[base] = n + 1
-                yield slug, block.blockNumber()
+                headings[block.blockNumber()] = block.text()
             block = block.next()
+        return zip(cls._unique_slugs(headings.values()), headings)
 
     def _link_issues(self):
-        source = self.editor.toPlainText()
-        current = os.path.abspath(self._current_file)
+        return self._scan_links(*self._link_snapshot())
+
+    def _link_snapshot(self):
+        return (self.editor.toPlainText(), os.path.abspath(self._current_file),
+                {os.path.abspath(path): buf.document.toPlainText() for path, buf in self._buffers.items()
+                 if Path(path).suffix.lower() in ('.md', '.markdown')})
+
+    @classmethod
+    def _scan_links(cls, source, current, buffers, cancelled=None):
         cache = {}
 
         def anchors(path):
             if path not in cache:
                 if path == current:
                     text = source
-                elif path in self._buffers:
-                    text = self._buffers[path].document.toPlainText()
+                elif path in buffers:
+                    text = buffers[path]
                 else:
                     with open(path, 'rb') as stream:
                         data = stream.read(8 * 1024 * 1024 + 1)
@@ -4989,18 +5175,23 @@ class FileEditorWidget(QWidget):
                 doc.setLayoutEnabled(False)
                 doc.setMarkdown(text, QTextDocument.MarkdownFeature.MarkdownDialectGitHub
                                 | QTextDocument.MarkdownFeature.MarkdownNoHTML)
-                cache[path] = {re.sub('-+', '-', slug) for slug, _ in self._heading_slugs(doc)}
+                cache[path] = {re.sub('-+', '-', slug) for slug, _ in cls._heading_slugs(doc)}
             return cache[path]
 
-        for link in markdown_source.links(source.split('\n')):
+        for link in markdown_source.links(source.split('\n'), unresolved=True, cancelled=cancelled):
+            if cancelled and cancelled():
+                return
             name = link.destination.name
+            if link.reference and link.destination.line == link.line and link.destination.start == link.start:
+                yield link.line, t('editor.undefined_ref'), name
+                continue
             url = QUrl(name)
             if url.authority() or (url.scheme() and not url.isLocalFile()):
                 continue
             if link.image:
                 if not markdown_assets.local_paths(current, name):
                     continue
-                path = self._md_image_path(name)
+                path = markdown_assets.image_path(current, name)
                 if not path or not QImageReader(path).size().isValid():
                     yield link.line, t('editor.missing_image'), name
                 continue
@@ -5018,31 +5209,76 @@ class FileEditorWidget(QWidget):
                     yield link.line, t('editor.unchecked'), name
 
     def _check_links(self):
+        from queue import Empty, SimpleQueue
+        from threading import Event
+        from PyQt6.QtCore import QThreadPool
         from PyQt6.QtWidgets import QListWidget
+
         dialog = QDialog(self._focus_dialog or self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.setWindowTitle(t('editor.check_links'))
         layout = QVBoxLayout(dialog)
         items = QListWidget()
         layout.addWidget(items)
-        issues = list(self._link_issues())
-        for line, kind, name in issues:
-            items.addItem(f'{line + 1}   {kind}   {name}')
-        if not issues:
-            items.addItem(t('editor.links_ok'))
+        status = QLabel(t('editor.checking_links'))
+        layout.addWidget(status)
+        close = QPushButton(t('paste.btn_cancel'))
+        close.setAutoDefault(False)
+        close.clicked.connect(dialog.reject)
+        layout.addWidget(close)
+        snapshot = self._link_snapshot()
+        revision = self.editor.document().revision()
+        cancelled = Event()
+        results = SimpleQueue()
+        timer = QTimer(dialog)
+        dialog.finished.connect(lambda: cancelled.set())
+        dialog.destroyed.connect(lambda: cancelled.set())
+
+        def scan():
+            # Only immutable source snapshots cross the GUI thread boundary.
+            try:
+                for issue in FileEditorWidget._scan_links(*snapshot, cancelled.is_set):
+                    results.put(issue)
+            except Exception as exc:
+                results.put((None, t('editor.read_error', error=str(exc)), ''))
+            finally:
+                results.put(None)
+
+        def drain():
+            for _ in range(250):
+                try:
+                    issue = results.get_nowait()
+                except Empty:
+                    break
+                if issue is None:
+                    timer.stop()
+                    close.setText(t('common.close'))
+                    status.setVisible(not items.count())
+                    status.setText(t('editor.links_ok'))
+                    break
+                line, kind, name = issue
+                items.addItem(f'{line + 1}   {kind}   {name}' if line is not None else kind)
+                items.item(items.count() - 1).setData(Qt.ItemDataRole.UserRole, line)
 
         def jump(item):
-            if issues:
-                line = issues[items.row(item)][0]
-                dialog.accept()
-                if self._focus_dialog:
-                    self._focus_dialog.reject()
-                self.goto_line(line + 1)
+            line = item.data(Qt.ItemDataRole.UserRole)
+            if line is None or cancelled.is_set():
+                return
+            dialog.accept()
+            if (not self._current_file or os.path.abspath(self._current_file) != snapshot[1]
+                    or revision != self.editor.document().revision()):
+                return
+            if self._focus_dialog:
+                self._focus_dialog.reject()
+            self.goto_line(line + 1)
 
         items.itemClicked.connect(jump)
         items.itemActivated.connect(jump)
         dialog.resize(540, 340)
         dialog.open()
+        timer.timeout.connect(drain)
+        timer.start(20)
+        QThreadPool.globalInstance().start(scan)
 
     @staticmethod
     def _cell_text(cell):
@@ -5081,6 +5317,12 @@ class FileEditorWidget(QWidget):
         if self._reading_key():
             menu.addAction(t('editor.check_links'), self._check_links)
             menu.addAction(t('editor.assets'), self._asset_review)
+        mime = QApplication.clipboard().mimeData()
+        if mime and mime.hasText():
+            text = mime.text()
+            menu.addAction(t('editor.paste_plain'), partial(markdown_editing.paste_plain, editor, text))
+            if markdown_editing.paste_table(editor, text, probe=True):
+                menu.addAction(t('editor.paste_table'), partial(markdown_editing.paste_table, editor, text))
         if cursor.block().previous().userState() > 0 or cursor.block().userState() > 0:
             return
         block = cursor.block()
@@ -5103,7 +5345,7 @@ class FileEditorWidget(QWidget):
                 markdown_editing.renumber(editor)
             menu.addAction(t('editor.renumber'), renumber)
         if '|' in cursor.block().text():
-            for first, rows in markdown_source.tables(editor.toPlainText().split('\n')):
+            for first, rows in markdown_editing.source_tables(editor):
                 row = cursor.blockNumber() - first
                 if 0 <= row < len(rows):
                     before = QTextCursor(cursor)

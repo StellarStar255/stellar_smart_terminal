@@ -50,6 +50,31 @@ class TestMarkdownImagePaste(unittest.TestCase):
     def links(self):
         return re.findall(r'!\[image\]\((assets/[^)]+)\)', self.editor.toPlainText())
 
+    def test_image_drop_copies_at_pointer_and_undo_preserves_original(self):
+        from PyQt6.QtCore import QPointF, Qt
+        from PyQt6.QtGui import QDragEnterEvent, QDropEvent
+        path = self.root / 'pear tree.png'
+        self.image.save(str(path))
+        original = path.read_bytes()
+        self.pane.show()
+        self.app.processEvents()
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path))])
+        point = self.editor.cursorRect(QTextCursor(self.editor.document())).center()
+        args = (Qt.DropAction.CopyAction | Qt.DropAction.MoveAction, mime,
+                Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        enter = QDragEnterEvent(point, *args)
+        self.app.sendEvent(self.editor.viewport(), enter)
+        assert enter.isAccepted()
+        drop = QDropEvent(QPointF(point), *args)
+        self.app.sendEvent(self.editor.viewport(), drop)
+        assert drop.isAccepted() and drop.dropAction() == Qt.DropAction.CopyAction
+        assert self.editor.toPlainText().startswith('![image]')
+        assert (self.path.parent / self.links()[0]).read_bytes() == original
+        self.editor.undo()
+        assert self.editor.toPlainText() == 'before\n'
+        assert path.read_bytes() == original
+
     def test_image_only_clipboard_paste_enabled_and_saves_png_beside_document(self):
         self.app.clipboard().setMimeData(self.mime())
         self.assertTrue(self.editor.canPaste())
