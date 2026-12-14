@@ -252,3 +252,90 @@ def format_selection(editor, name):
     c.setPosition(selected_start)
     c.setPosition(selected_end, QTextCursor.MoveMode.KeepAnchor)
     editor.setTextCursor(c)
+
+
+def paste_link(editor, text):
+    from PyQt6.QtCore import QUrl
+    if not can_format(editor) or not re.fullmatch(r'https?://[^\s<>]+', text, re.I):
+        return False
+    url = QUrl(text)
+    if not url.isValid() or not url.host():
+        return False
+    cursor = editor.textCursor()
+    label = cursor.selectedText()
+    if not label.strip() or re.match(r'https?://', label, re.I):
+        return False
+    block = cursor.block()
+    start = cursor.selectionStart() - block.position()
+    end = cursor.selectionEnd() - block.position()
+    for match in re.finditer(r'`+.+?`+|!?\[[^\]]*\]\([^)]+\)', block.text()):
+        if utf16_length(block.text()[:match.start()]) < end and utf16_length(block.text()[:match.end()]) > start:
+            return False
+    label = label.replace('\\', '\\\\').replace('[', '\\[').replace(']', '\\]')
+    safe = text.replace('(', '%28').replace(')', '%29')
+    cursor.insertText(f'[{label}]({safe})')
+    return True
+
+
+def replace_lines(editor, start, end, lines, focus=None):
+    if editor.isReadOnly():
+        return
+    doc = editor.document()
+    first = doc.findBlockByNumber(start)
+    last = doc.findBlockByNumber(end - 1)
+    if not first.isValid() or not last.isValid():
+        return
+    cursor = QTextCursor(first)
+    cursor.setPosition(last.position() + last.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+    cursor.beginEditBlock()
+    cursor.insertText('\n'.join(lines))
+    cursor.endEditBlock()
+    if focus is not None:
+        editor.setTextCursor(QTextCursor(doc.findBlockByNumber(focus)))
+
+
+def renumber(editor):
+    """Renumber siblings, preserving the first number, nested items and delimiters."""
+    cursor = editor.textCursor()
+    start = cursor.document().findBlock(cursor.selectionStart())
+    item = _LIST.fullmatch(start.text())
+    if editor.isReadOnly() or not item or not item['number'] or _inside_fence(start):
+        return
+    prefix = item['indent']
+    delimiter = item['marker'][-1]
+    block = start
+    if not cursor.hasSelection():
+        while block.previous().isValid():
+            prev = block.previous()
+            match = _LIST.fullmatch(prev.text())
+            if _inside_fence(prev) or not match or not match['indent'].startswith(prefix):
+                break
+            if match['indent'] == prefix:
+                if match['marker'][-1] != delimiter:
+                    break
+                start = prev
+            block = prev
+    current = start
+    number = None
+    edits = []
+    while current.isValid() and (not cursor.hasSelection() or current.position() < cursor.selectionEnd()):
+        match = _LIST.fullmatch(current.text())
+        if _inside_fence(current) or not match or not match['indent'].startswith(prefix):
+            break
+        if match['indent'] == prefix:
+            if match['marker'][-1] != delimiter:
+                break
+            digits = match['number']
+            number = int(digits) if number is None else number + 1
+            replacement = str(number).zfill(len(digits) if digits.startswith('0') else 1)
+            if digits != replacement:
+                edits.append((current.position() + utf16_length(prefix), len(digits), replacement))
+        current = current.next()
+    if edits:
+        change = QTextCursor(editor.document())
+        change.beginEditBlock()
+        for pos, length, value in reversed(edits):
+            change.setPosition(pos)
+            change.setPosition(pos + length, QTextCursor.MoveMode.KeepAnchor)
+            change.insertText(value)
+        change.endEditBlock()

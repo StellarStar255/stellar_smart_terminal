@@ -74,6 +74,8 @@ py-modules = [
     "file_editor",
     "markdown_browser",
     "markdown_editing",
+    "markdown_source",
+    "markdown_assets",
     "file_persistence",
     "font_dialog",
     "local_command_categories",

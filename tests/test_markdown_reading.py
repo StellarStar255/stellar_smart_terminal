@@ -870,3 +870,273 @@ def test_navigation_after_rename_and_removal(pane, tmp_path):
     pane._apply_path_deleted(str(chapter))
     pane._nav_buttons[0].click()
     assert pane._current_file == str(renamed)
+
+
+@pytest.mark.parametrize('source, index, line', [
+    ('说明\n备注\n\n- [ ] 🍐\n- [ ] 🍎', 1, 4),
+    ('说明\n采摘\n\n- [ ] 采摘\n- [ ] 采摘', 0, 3),
+    ('- [ ] Pear\n  Apple\n- [ ] Apple\n- [ ] 🍊', 1, 2),
+    ('```\n- [ ] Pear\n```\n\n- [ ] Pear\n- [ ] Pear', 1, 5),
+])
+def test_markers_are_structural(pane, source, index, line):
+    from PyQt6.QtCore import QPoint
+    pane.editor.setPlainText(source)
+    pane.live_btn.click()
+    QTest.qWait(70)
+    view = pane._md_browser
+    block = view.document().findBlockByNumber(view.tasks[index])
+    point = view.cursorRect(QTextCursor(block)).center() - QPoint(12, 0)
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    lines = source.splitlines()
+    lines[line] = lines[line].replace('[ ]', '[x]')
+    assert pane.editor.toPlainText() == '\n'.join(lines)
+
+
+@pytest.mark.parametrize('source, old', [
+    ('🍐 ![Pear](fruit(1).png "Title")', 'fruit(1).png'),
+    ('![Pear](<pear tree.png>)', 'pear tree.png'),
+    ('![Pear][Tree]\n\n![Apple][tree]\n\n[tree]: old.png "Fruit"', 'old.png'),
+])
+def test_image_repair_destinations(pane, tmp_path, source, old):
+    from PyQt6.QtCore import QUrl
+    from PyQt6.QtGui import QImage
+    target = tmp_path / 'new tree.png'
+    img = QImage(20, 20, QImage.Format.Format_RGB32)
+    img.fill(QColor('#558877'))
+    assert img.save(str(target))
+    pane.editor.setPlainText(source)
+    pane.md_btn.click()
+    with patch('file_editor.QFileDialog.getOpenFileName', return_value=(str(target), '')):
+        pane._on_md_link_clicked(QUrl(next(iter(pane._missing_images))))
+    assert pane.editor.toPlainText() == source.replace(old, 'new%20tree.png')
+    assert not pane._missing_images
+    pane.editor.undo()
+    assert pane.editor.toPlainText() == source
+
+
+def test_history_and_fold_follow_insertions(pane):
+    from PyQt6.QtCore import QPoint, QUrl
+    pane.editor.setPlainText('# Orchard\n\n```\npear\napple\n```\n\n' + 'Tree\n\n' * 30 +
+                             '## Harvest\n\n' + 'Fruit\n\n' * 35)
+    pane.md_btn.click()
+    view = pane._md_browser
+    view.set_fold(next(iter(view.code_counts)), True)
+    pane._md_scroll_to_heading('harvest')
+    pane._on_md_link_clicked(QUrl('#orchard'))
+    pane._set_md_preview(False, False)
+    QTextCursor(pane.editor.document()).insertText('Leaf\n\n' * 10)
+    pane._set_md_preview(True, False)
+    pane._navigate_md(False)
+    assert view.cursorForPosition(QPoint(20, 23)).block().text() == 'Harvest'
+    assert not view.document().findBlockByNumber(next(iter(view.code_counts))).isVisible()
+
+
+def test_section_controls_search_and_table_header(pane):
+    pane.editor.setPlainText('# Trees\n\n## Spring\n\nPear\n\n## Fall\n\nFruit\n\n'
+                             '# Yield\n\n| Name | Count |\n|---|---|\n' + '| Pear | 3 |\n' * 80)
+    pane.md_btn.click()
+    QTest.qWait(100)
+    view = pane._md_browser
+    view.grab()
+    assert view._section_buttons[0].isVisible()
+    view._section_buttons[0].click()
+    assert not view.document().find('Spring').block().isVisible()
+    assert view.document().find('Yield').block().isVisible()
+    view.fold_sections(True)
+    assert view.verticalScrollBar().maximum() == 0
+    assert view.hidden_tables
+    view.reveal_match(view.document().find('Pear'))
+    assert view.document().find('Pear').block().isVisible()
+    assert not view.document().find('Fruit').block().isVisible()
+    view.fold_sections(False)
+    bar = view.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    view.grab()
+    assert view.sticky_table == pane._md_tables[0][0]
+    bar.setValue(0)
+    view.grab()
+    assert view.sticky_table is None
+
+
+def test_hover_and_focus_layout(pane, tmp_path):
+    from PyQt6.QtCore import QUrl
+    (tmp_path / 'pear.md').write_text('# Trees\n\n## Pear Trees')
+    assert 'Pear Trees' in pane._link_preview(QUrl('pear.md#pear-trees'))
+    assert 'missing.md' in pane._link_preview(QUrl('missing.md'))
+    assert pane._link_preview(QUrl('file:///other.md')) == ''
+    with patch('app_config.get_config_path', return_value=tmp_path / 'settings.json'):
+        pane.read_btn.click()
+        pane._set_reading_style('width', 680)
+        pane._set_reading_style('lines', 180)
+        pane._set_reading_style('spacing', 90)
+        assert pane._md_browser.maximumWidth() == 680
+        assert pane._md_browser.document().find('Apples').blockFormat().lineHeight() > 0
+        pane._focus_dialog.reject()
+
+
+def test_gallery_navigation(pane, tmp_path, app):
+    from PyQt6.QtGui import QImage
+    from markdown_browser import MarkdownImageViewer
+    for n in range(3):
+        img = QImage(50 + n, 60, QImage.Format.Format_RGB32)
+        img.fill(QColor('#448855'))
+        assert img.save(str(tmp_path / f'{n}.png'))
+    pane.editor.setPlainText('\n\n'.join(f'![Tree]({n}.png)' for n in range(3)))
+    pane.md_btn.click()
+    pane._view_md_image('1.png')
+    viewer = pane.findChild(MarkdownImageViewer)
+    app.setActiveWindow(viewer)
+    viewer.canvas.setFocus()
+    QTest.keyClick(viewer.canvas, Qt.Key.Key_Right)
+    assert viewer.image.width() == 52
+    QTest.keyClick(viewer.canvas, Qt.Key.Key_Left)
+    assert viewer.image.width() == 51
+    viewer.reject()
+
+
+def test_restore_reading_from_disk(pane, tmp_path):
+    from PyQt6.QtCore import QPoint
+    path = tmp_path / 'guide.md'
+    path.write_text('Pear\n\n' * 32 + '## Harvest\n\n' + 'Apple\n\n' * 35)
+    settings = tmp_path / 'settings.json'
+    with patch('app_config.get_config_path', return_value=settings), patch('file_editor._VIEW_STATE_REGISTRY', {}):
+        pane.open_file(str(path))
+        pane.md_btn.click()
+        pane._md_scroll_to_heading('harvest')
+        pane._close_editor()
+        assert 'Harvest' not in settings.read_text() and str(path) not in settings.read_text()
+        with patch('file_editor._VIEW_STATE_REGISTRY', {}):
+            fresh = FileEditorWidget(THEMES['深蓝'])
+            fresh.resize(660, 520)
+            fresh.show()
+            fresh.open_file(str(path))
+            assert not fresh._in_md_preview
+            fresh.md_btn.click()
+            QTest.qWait(90)
+            assert fresh._md_browser.cursorForPosition(QPoint(20, 23)).block().text() == 'Harvest'
+            fresh._stop_watching()
+            fresh.deleteLater()
+
+
+def test_paste_website_over_selected_label(pane):
+    from PyQt6.QtCore import QMimeData
+    e = pane.editor
+    mime = QMimeData()
+    mime.setText('https://catalog.example.invalid/fruit(1)')
+    source = '🍐 采摘[一]'
+    e.setPlainText(source)
+    e.setTextCursor(e.document().find('采摘[一]'))
+    e.insertFromMimeData(mime)
+    assert e.toPlainText() == r'🍐 [采摘\[一\]](https://catalog.example.invalid/fruit%281%29)'
+    e.undo()
+    assert e.toPlainText() == source
+    e.setPlainText('```\nPear\n```')
+    e.setTextCursor(e.document().find('Pear'))
+    e.insertFromMimeData(mime)
+    assert e.toPlainText() == '```\n' + mime.text() + '\n```'
+
+
+def test_number_list_and_undo(pane):
+    from PyQt6.QtWidgets import QMenu
+    from i18n import t
+    e = pane.editor
+    original = '08) First\n    1. Nested\n08) Second\n01) Last'
+    e.setPlainText(original)
+    menu = QMenu(e)
+    pane._source_actions(menu, e.document().find('Second'))
+    next(a for a in menu.actions() if a.text() == t('editor.renumber')).trigger()
+    assert e.toPlainText() == '08) First\n    1. Nested\n09) Second\n10) Last'
+    e.undo()
+    assert e.toPlainText() == original
+
+
+@pytest.mark.parametrize('preview', [False, True])
+def test_table_operations_and_undo(pane, preview):
+    from PyQt6.QtWidgets import QMenu
+    import markdown_source
+    e = pane.editor
+    original = '| Trees | Count |\n| --- | --- |\n| 梨 | 7 |\n| Apple | 4 |'
+    e.setPlainText(original)
+    if preview:
+        pane.md_btn.click()
+        QApplication.processEvents()
+    for operation in range(6):
+        menu = QMenu(pane)
+        if preview:
+            pane._table_actions(menu, pane._md_browser.document().find('7'))
+        else:
+            pane._source_actions(menu, e.document().find('7'))
+        submenu = next(a.menu() for a in menu.actions() if a.menu())
+        submenu.actions()[operation].trigger()
+        rows = list(markdown_source.tables(e.toPlainText().splitlines()))[0][1]
+        assert len(rows) == (5 if operation == 0 else 4)
+        assert len(rows[0]) == (3 if operation == 1 else 2)
+        assert rows[2][0] == '梨' and rows[2][1] == '7'
+        if 2 <= operation <= 4:
+            assert rows[1][1].startswith(':') == (operation != 4)
+            assert rows[1][1].endswith(':') == (operation != 2)
+        e.undo()
+        assert e.toPlainText() == original
+    assert markdown_source.cells(r'| a\|b | `x|y` |') == [r'a\|b', '`x|y`']
+
+
+def test_move_whole_subtree_via_outline(pane):
+    from PyQt6.QtWidgets import QMenu
+    from i18n import t
+    text = '# Trees\n\n## A\n\n### Fruit\n\nPear\n\n## B\n\nApple\n'
+    pane.editor.setPlainText(text)
+    pane.live_btn.click()
+    pane.outline_btn.click()
+    QTest.qWait(70)
+    tree = pane.outline.tree
+    item = pane.outline.items[1]
+    def trigger(menu, pos):
+        next(a for a in menu.actions() if a.text() == t('dirhistory.move_down')).trigger()
+    with patch.object(QMenu, 'exec', trigger):
+        pane._section_menu(tree.visualItemRect(item).center())
+    assert pane.editor.toPlainText() == '# Trees\n\n## B\n\nApple\n\n## A\n\n### Fruit\n\nPear\n'
+    pane.editor.undo()
+    assert pane.editor.toPlainText() == text
+
+
+def test_asset_review_protects_shared_and_rechecks(pane, tmp_path):
+    from markdown_assets import AssetReview
+    from PyQt6.QtWidgets import QMessageBox
+    folder = tmp_path / 'assets'
+    folder.mkdir()
+    for name in ['pear.png', 'apple tree.png', 'fruit.png', 'spare.png']:
+        (folder / name).write_bytes(b'fixture')
+    (tmp_path / 'other.md').write_text('![apple](assets/apple%20tree.png)')
+    (folder / 'link.png').symlink_to(folder / 'pear.png')
+    pane.editor.setPlainText('![pear](assets/pear.png)\n![missing](assets/lost.png)')
+    pane._asset_review()
+    dialog = pane.findChild(AssetReview)
+    assert dialog.missing.item(0).text() == 'assets/lost.png'
+    assert {p.name for p in dialog.files} == {'fruit.png', 'spare.png'}
+    assert not dialog.trash.isEnabled()
+    def choose(name):
+        dialog.unused.item(list(dialog.files).index(folder / name)).setCheckState(Qt.CheckState.Checked)
+    choose('fruit.png')
+    (tmp_path / 'third.md').write_text('![fruit](assets/fruit.png)')
+    with patch('markdown_assets.QFile.moveToTrash', return_value=(True, '')) as trash, patch.object(
+            QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), patch.object(
+            QMessageBox, 'warning') as warn:
+        dialog.trash.click()
+        trash.assert_not_called()
+        warn.assert_called_once()
+        choose('spare.png')
+        dialog.trash.click()
+        trash.assert_called_once_with(str(folder / 'spare.png'))
+    dialog.reject()
+
+
+def test_stale_task_click_cannot_change_identical_sibling(pane):
+    e = pane.editor
+    e.setPlainText('- [ ] Apple\n- [ ] Apple')
+    pane.live_btn.click()
+    cursor = QTextCursor(e.document())
+    cursor.movePosition(QTextCursor.MoveOperation.NextBlock, QTextCursor.MoveMode.KeepAnchor)
+    cursor.removeSelectedText()
+    assert pane._md_live.isActive()
+    pane._toggle_md_task(0)
+    assert e.toPlainText() == '- [ ] Apple'

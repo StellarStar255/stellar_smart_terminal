@@ -1,9 +1,9 @@
 """Read-only Markdown surface. Keep controls outside selectable document text."""
 import re
 from bisect import bisect_left, bisect_right
-from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QPointF, QTimer
-from PyQt6.QtGui import QTextCursor, QTextFormat, QColor, QPixmap, QPainter, QShortcut, QKeySequence
-from PyQt6.QtWidgets import (QApplication, QDialog, QGraphicsView, QGraphicsScene, QPushButton, QTextBrowser, QFrame, QHBoxLayout,
+from PyQt6.QtCore import Qt, QRect, pyqtSignal, QPoint, QPointF, QTimer
+from PyQt6.QtGui import QTextCursor, QTextFormat, QTextLength, QColor, QImage, QPixmap, QPainter, QShortcut, QKeySequence
+from PyQt6.QtWidgets import (QDialog, QGraphicsView, QGraphicsScene, QPushButton, QTextBrowser, QFrame, QHBoxLayout,
                              QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from i18n import t
@@ -18,17 +18,21 @@ class MarkdownBrowser(QTextBrowser):
     navigate = pyqtSignal(bool)
     imageRequested = pyqtSignal(str)
     taskRequested = pyqtSignal(int)
+    foldChanged = pyqtSignal(int, bool)
     undoRequested = pyqtSignal(bool)
 
     def index_content(self):
         self.decorations = []
+        self.tasks = []
         self.headings = []
         self.code_counts = {}
         block = self.document().begin()
         first = None
         while block.isValid():
             fmt = block.blockFormat()
-            if fmt.headingLevel() in (1, 2) or fmt.stringProperty(PAD) == 'top':
+            if fmt.marker().value and block.textList():
+                self.tasks.append(block.blockNumber())
+            if fmt.headingLevel() or fmt.stringProperty(PAD) == 'top':
                 self.decorations.append(block.blockNumber())
             if fmt.headingLevel():
                 self.headings.append(block.blockNumber())
@@ -43,9 +47,74 @@ class MarkdownBrowser(QTextBrowser):
                 fmt = self.document().findBlockByNumber(number - 1).blockFormat()
                 if fmt.hasProperty(FENCE_LINE) and fmt.intProperty(FENCE_LINE) in self.folded_lines:
                     self.set_fold(number, True)
+        self.collapsed.intersection_update(self.headings)
+        if self.collapsed:
+            self._apply_sections()
         self.update_progress()
 
+    def fold_sections(self, collapsed):
+        self.collapsed = set(self.headings) if collapsed else set()
+        self._apply_sections()
+
+    def toggle_section(self, number):
+        self.collapsed.symmetric_difference_update({number})
+        self._apply_sections()
+
+    def _section_clicked(self):
+        self.toggle_section(self.sender().property('heading'))
+
+    def _apply_sections(self):
+        # Keep nested section state and explicit code folds independent.
+        doc = self.document()
+        block = doc.begin()
+        level = 0
+        code_hidden = False
+        while block.isValid():
+            fmt = block.blockFormat()
+            heading = fmt.headingLevel()
+            if heading and heading <= level:
+                level = 0
+            pad = fmt.stringProperty(PAD)
+            if pad:
+                code_hidden = False
+            visible = not (level or code_hidden)
+            if visible != block.isVisible():
+                block.setVisible(visible)
+                block.setLineCount(int(visible))
+            if not level and block.blockNumber() in self.collapsed:
+                level = heading
+            if pad == 'top' and fmt.hasProperty(FENCE_LINE):
+                code_hidden = fmt.intProperty(FENCE_LINE) in self.folded_lines
+            block = block.next()
+        # Hidden blocks alone still leave Qt table borders and cell padding.
+        # Remove the empty grid too, restoring its exact format when revealed.
+        for table, _ in self.tables:
+            if not table.firstCursorPosition().block().isVisible():
+                if table not in self.hidden_tables:
+                    self.hidden_tables[table] = table.format()
+                    fmt = table.format()
+                    fmt.setCellPadding(0)
+                    fmt.setCellSpacing(0)
+                    fmt.setBorder(0)
+                    fmt.setTopMargin(0)
+                    fmt.setBottomMargin(0)
+                    fmt.setWidth(QTextLength(QTextLength.Type.VariableLength, 0))
+                    table.setFormat(fmt)
+            elif table in self.hidden_tables:
+                table.setFormat(self.hidden_tables.pop(table))
+        doc.markContentsDirty(0, doc.characterCount())
+        doc.size()
+        self.viewport().update()
+
     def reveal_match(self, cursor):
+        if not cursor.block().isVisible() and self.collapsed:
+            depth = 7
+            for n in reversed(self.headings[:bisect_left(self.headings, cursor.blockNumber())]):
+                level = self.document().findBlockByNumber(n).blockFormat().headingLevel()
+                if level < depth:
+                    self.collapsed.discard(n)
+                    depth = level
+            self._apply_sections()
         if not cursor.block().isVisible():
             for first, count in self.code_counts.items():
                 if first <= cursor.blockNumber() < first + count:
@@ -85,6 +154,7 @@ class MarkdownBrowser(QTextBrowser):
                 self.folded_lines.add(line)
             else:
                 self.folded_lines.discard(line)
+            self.foldChanged.emit(line, folded)
         start = block.position()
         for _ in range(self.code_counts.get(first, 0)):
             block.setVisible(not folded)
@@ -96,7 +166,7 @@ class MarkdownBrowser(QTextBrowser):
 
     def _task_hit(self, pos):
         block = self.cursorForPosition(pos).block()
-        if not block.blockFormat().marker().value:
+        if not block.blockFormat().marker().value or not block.textList():
             return False
         cursor = QTextCursor(block)
         rect = self.cursorRect(cursor)
@@ -158,7 +228,13 @@ class MarkdownBrowser(QTextBrowser):
         self._buttons = []
         self._fold_buttons = []
         self.folded_lines = set()
+        self.collapsed = set()
+        self._section_buttons = []
+        self.tables = []
+        self.hidden_tables = {}
+        self.sticky_table = None
         self.decorations = []
+        self.tasks = []
         self.headings = []
         self.code_counts = {}
         self.progress = QPushButton(self)
@@ -196,13 +272,15 @@ class MarkdownBrowser(QTextBrowser):
         if self.decorations:
             visible = self.cursorForPosition(QPoint(0, 0)).blockNumber()
             start = max(0, bisect_left(self.decorations, visible) - 1)
-        used = 0
+        used = sections = 0
         painter = QPainter(viewport)
         painter.setPen(self.rule_color)
         for index in range(start, len(self.decorations)):
             block = self.document().findBlockByNumber(self.decorations[index])
             if not block.isValid():
                 break
+            if not block.isVisible():
+                continue
             rect = self.cursorRect(QTextCursor(block))
             if rect.bottom() < 0:
                 continue
@@ -247,14 +325,67 @@ class MarkdownBrowser(QTextBrowser):
                 button.setGeometry(viewport.width() - width - 8, rect.top(),
                                    max(1, width), rect.height())
                 button.show()
-            elif fmt.headingLevel() in (1, 2):
+            elif fmt.headingLevel():
+                if sections == len(self._section_buttons):
+                    button = QPushButton(self)
+                    button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                    button.clicked.connect(self._section_clicked)
+                    self._section_buttons.append(button)
+                button = self._section_buttons[sections]
+                sections += 1
+                button.setProperty('heading', block.blockNumber())
+                button.setText('▸' if block.blockNumber() in self.collapsed else '▾')
+                button.setToolTip(t('editor.fold_section'))
+                point = viewport.mapTo(self, rect.topLeft())
+                button.setGeometry(max(0, point.x() - 24), point.y(), 23, rect.height())
+                button.setVisible(point.y() >= viewport.y() and rect.bottom() <= viewport.height()
+                                  and self.horizontalScrollBar().value() == 0)
+                if fmt.headingLevel() > 2:
+                    continue
                 cursor = QTextCursor(block)
                 cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
                 y = self.cursorRect(cursor).bottom() + 2
                 painter.drawLine(4, y, viewport.width() - 5, y)
+        self._paint_table_header(painter)
         painter.end()
+        for button in self._section_buttons[sections:]:
+            button.hide()
         for button in self._buttons[used:] + self._fold_buttons[used:]:
             button.hide()
+
+
+    def _paint_table_header(self, painter):
+        self.sticky_table = None
+        if not self.tables:
+            return
+        layout = self.document().documentLayout()
+        y = self.verticalScrollBar().value()
+        for table, _ in self.tables:
+            if table.rows() < 2 or not table.firstCursorPosition().block().isVisible():
+                continue
+            bounds = layout.frameBoundingRect(table)
+            if not bounds.top() < y < bounds.bottom():
+                continue
+            second = self.cursorRect(table.cellAt(1, 0).firstCursorPosition())
+            if second.top() > 0:
+                continue
+            height = self.fontMetrics().height() + 12
+            top = min(0, int(bounds.bottom() - y) - height)
+            self.sticky_table = table
+            pad = round(table.format().cellPadding()) + 1
+            for col in range(table.columns()):
+                cursor = table.cellAt(0, col).firstCursorPosition()
+                cell = layout.blockBoundingRect(cursor.block())
+                left = round(cell.left()) - self.horizontalScrollBar().value() - pad
+                rect = QRect(left, top, round(cell.width()) + 2 * pad, height)
+                painter.fillRect(rect, self.palette().base())
+                painter.setPen(self.rule_color)
+                painter.drawRect(rect)
+                painter.setPen(self.palette().text().color())
+                title = painter.fontMetrics().elidedText(cursor.block().text(),
+                    Qt.TextElideMode.ElideRight, max(0, rect.width() - pad * 2))
+                painter.drawText(rect.adjusted(pad, 0, -pad, 0), Qt.AlignmentFlag.AlignVCenter, title)
+            break
 
 
 def source_headings(lines):
@@ -333,6 +464,7 @@ def preview_lines(doc, lines):
 def fenced_sections(lines):
     """Yield opener, exclusive body end and body, before Qt expands tabs."""
     marker = ''
+    start = 0
     for index, line in enumerate(lines):
         if marker:
             stripped = line.lstrip(' ')
@@ -551,10 +683,13 @@ class _ImageCanvas(QGraphicsView):
 
 
 class MarkdownImageViewer(QDialog):
-    def __init__(self, parent, image, title, context_menu):
+    def __init__(self, parent, image, title, context_menu, paths=()):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(title)
+        self.paths = paths
+        self.index = 0
+        self.image = image
         screen = self.screen().availableGeometry()
         self.resize(min(1100, int(screen.width() * .85)), min(800, int(screen.height() * .85)))
         layout = QVBoxLayout(self)
@@ -568,6 +703,14 @@ class MarkdownImageViewer(QDialog):
         label = QLabel()
         canvas.zoomChanged.connect(lambda factor: label.setText(f'{factor:.0%}'))
         bar.addWidget(label)
+        if len(paths) > 1:
+            for step, key, text in [(-1, Qt.Key.Key_Left, '←'), (1, Qt.Key.Key_Right, '→')]:
+                button = QPushButton(text)
+                button.setAutoDefault(False)
+                button.clicked.connect(lambda checked, n=step: self.advance(n))
+                bar.addWidget(button)
+                shortcut = QShortcut(QKeySequence(key), self)
+                shortcut.activated.connect(lambda n=step: self.advance(n))
         bar.addStretch()
         for text, slot in [('−', lambda: canvas.set_zoom(canvas.transform().m11() / 1.25)),
                            ('+', lambda: canvas.set_zoom(canvas.transform().m11() * 1.25)),
@@ -579,3 +722,19 @@ class MarkdownImageViewer(QDialog):
             button.clicked.connect(slot)
             bar.addWidget(button)
         canvas.set_zoom()
+
+    def advance(self, step):
+        from pathlib import Path
+        for distance in range(1, len(self.paths)):
+            index = (self.index + distance * step) % len(self.paths)
+            image = QImage(self.paths[index])
+            if image.isNull():
+                continue
+            self.index, self.image = index, image
+            scene = self.canvas.scene()
+            scene.clear()
+            scene.addPixmap(QPixmap.fromImage(image))
+            scene.setSceneRect(scene.itemsBoundingRect())
+            self.canvas.set_zoom()
+            self.setWindowTitle(f'{Path(self.paths[index]).name}   {index + 1}/{len(self.paths)}')
+            break
