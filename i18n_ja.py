@@ -307,6 +307,7 @@ TRANSLATIONS = {
     "window.embed_checkbox": "サイドバーに組み込む",
     "window.embed_checkbox_tooltip": "オンにすると各ウィンドウの左側でエクスプローラー、Git、リモートと一緒に表示します。オフにすると独立したフローティングウィンドウになります。設定は自動保存されます。",
     "window.search_placeholder": "検索…",
+    "window.search_windows": "ウィンドウを検索",
     "window.no_matches": "一致するウィンドウがありません",
     "window.compact_display": "コンパクト",
     "window.compact_tooltip": "フォルダー名のみ表示",

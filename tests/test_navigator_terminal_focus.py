@@ -2594,3 +2594,126 @@ def test_filtered_drag_keeps_hidden_window_number(windows):
         last._force_closing = True
         last.close()
         last.deleteLater()
+
+
+@pytest.mark.parametrize("mode", ["embed", "float"])
+def test_search_windows_shortcut(windows, activate_test_window, mode):
+    _, (first, second) = windows
+    MainWindow._set_navigator_dock_mode(mode)
+    try:
+        activate_test_window(first)
+        first.terminal.setFocus()
+        wait_for_keyboard_focus(first.terminal)
+        action = first.shortcut_actions["search_windows"]
+        assert action.shortcut() == QKeySequence("Ctrl+Shift+P")
+        key = action.shortcut()[0]
+        QTest.keyClick(first.terminal, key.key(), key.keyboardModifiers())
+        nav = first.nav_panel if mode == "embed" else MainWindow._global_window_navigator
+        edit = nav.search_input
+        wait_for_keyboard_focus(edit)
+        QTest.keyClicks(edit, "orchard")
+        QTest.keyClick(edit, key.key(), key.keyboardModifiers())
+        assert edit.selectedText() == "orchard"
+        QTest.keyClick(edit, Qt.Key.Key_Escape)
+        wait_for_keyboard_focus(first.terminal)
+        assert not edit.text() and not edit.isVisible()
+        action.setShortcut(QKeySequence("F7"))
+        QTest.keyClick(first.terminal, Qt.Key.Key_F7)
+        wait_for_keyboard_focus(edit)
+        first.setWindowTitle("Orchard North")
+        second.setWindowTitle("Orchard South")
+        nav._compact_mode = False
+        nav._force_refresh()
+        QTest.keyClicks(edit, "south")
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        wait_for_activated_terminal(second.terminal)
+    finally:
+        MainWindow._set_navigator_dock_mode("embed")
+
+
+def test_search_keyboard_ignores_stationary_pointer(windows, activate_test_window):
+    app, (first, _) = windows
+    activate_test_window(first)
+    nav = WindowNavigatorPanel()
+    try:
+        focus_floating_search(nav, activate_test_window)
+        nav._force_refresh()
+        listing = nav.window_list
+        listing.setCurrentRow(0)
+        top, bottom = listing.item(0), listing.item(1)
+        app.processEvents()
+        assert listing.isVisible()
+
+        from PyQt6.QtGui import QMouseEvent
+
+        viewport = listing.viewport()
+        point = listing.visualItemRect(top).center()
+
+        def move_to(global_point):
+            event = QMouseEvent(QEvent.Type.MouseMove, QPointF(viewport.mapFromGlobal(global_point)),
+                                QPointF(global_point), Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                                Qt.KeyboardModifier.NoModifier)
+            app.sendEvent(viewport, event)
+
+        move_to(viewport.mapToGlobal(point))
+        assert nav._hovered_item is top
+        QTest.keyClick(nav.search_input, Qt.Key.Key_Down)
+        listing.itemEntered.emit(top)
+        move_to(nav._keyboard_pointer)
+        assert listing.currentItem() is bottom
+        assert nav._hovered_item is None
+        assert top.background().style() == Qt.BrushStyle.NoBrush
+        target = viewport.mapToGlobal(point)
+        move_to(target if target != nav._keyboard_pointer else target + QPoint(6, 0))
+        assert nav._hovered_item is top
+        assert top.background().style() != Qt.BrushStyle.NoBrush
+        QTest.keyClicks(nav.search_input, "orchard")
+        assert nav._hovered_item is None
+    finally:
+        nav.close()
+        nav.deleteLater()
+
+
+def test_search_windows_preview_and_existing_binding(windows, activate_test_window, monkeypatch):
+    _, (first, _) = windows
+    MainWindow._set_navigator_dock_mode("embed")
+    if first.explorer_panel_visible:
+        first._toggle_explorer_panel()
+    if first.git_panel_visible:
+        first._toggle_git_panel()
+    MainWindow._set_embed_enabled_all(False)
+    first.nav_panel.fold_button.setChecked(True)
+    activate_test_window(first)
+    monkeypatch.setattr(first, "_custom_shortcuts", {"history": "Ctrl+Shift+P"})
+    assert first._effective_shortcut("search_windows", "Ctrl+Shift+P") == ""
+    first._search_windows()
+    wait_for_keyboard_focus(first.nav_panel.search_input)
+    assert first._nav_sidebar_preview and not first.nav_embed_enabled
+    QTest.keyClick(first.nav_panel.search_input, Qt.Key.Key_Escape)
+    wait_for_keyboard_focus(first.terminal)
+    assert not first.left_panel_container.isVisible()
+    assert first.nav_panel.fold_button.isChecked()
+
+
+def test_navigator_hover_updates_only_changed_rows(windows, monkeypatch):
+    _, (first, second) = windows
+    nav = first.nav_panel
+    nav._force_refresh()
+    top, bottom = (nav._items_by_window[id(w)] for w in (first, second))
+    calls = []
+    update = nav._update_item_color
+
+    def record(item):
+        if item is not None:
+            calls.append(item)
+        update(item)
+
+    monkeypatch.setattr(nav, "_update_item_color", record)
+    nav._on_item_entered(bottom)
+    nav._on_item_entered(bottom)
+    assert calls == [bottom]
+    calls.clear()
+    nav._on_item_entered(top)
+    assert calls == [bottom, top]
+    assert bottom.background().style() == Qt.BrushStyle.NoBrush
+    assert top.background().style() != Qt.BrushStyle.NoBrush

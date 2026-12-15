@@ -587,7 +587,7 @@ class TerminalInputMixin:
                 pressed = QKeySequence(key_event.keyCombination())
                 if key == Qt.Key.Key_Backtab:
                     pressed = QKeySequence((modifiers | Qt.KeyboardModifier.ShiftModifier) | Qt.Key.Key_Tab)
-                for action_id in ('toggle_navigator', 'focus_tab_1', 'focus_tab_2', 'focus_tab_3',
+                for action_id in ('toggle_navigator', 'search_windows', 'focus_tab_1', 'focus_tab_2', 'focus_tab_3',
                                   'prev_window', 'next_window', 'prev_tab', 'next_tab',
                                   'new_terminal', 'new_tab', 'new_window', 'live_search', 'reopen_tab'):
                     action = actions.get(action_id)

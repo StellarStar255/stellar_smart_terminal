@@ -1938,6 +1938,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("split_v",         "Ctrl+Shift+-",   "shortcuts.act.split_v",         "_split_vertical_current_terminal"),
         ("close_split",     "Ctrl+Shift+X",   "shortcuts.act.close_split",     "_close_current_split"),
         ("toggle_explorer", "Ctrl+1",         "shortcuts.act.toggle_explorer", "_toggle_explorer_panel"),
+        ("search_windows", "Ctrl+Shift+P",   "window.search_windows",           "_search_windows"),
         ("toggle_navigator", "Ctrl+4",         "toolbar.window_nav",             "_toggle_window_navigator"),
         ("toggle_git",      "Ctrl+2",         "shortcuts.act.toggle_git",      "_toggle_git_panel"),
         ("switch_remote_view", "Ctrl+3",      "shortcuts.act.switch_remote_view", "_switch_remote_view"),
@@ -1963,7 +1964,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.shortcut_actions = {}
         for action_id, default_seq, _label_key, slot_name in self._SHORTCUT_SPECS:
             action = QAction(self)
-            if action_id in ("toggle_navigator", "prev_window", "next_window"):
+            if action_id in ("toggle_navigator", "search_windows", "prev_window", "next_window"):
                 action.setAutoRepeat(False)
             action.setShortcuts(self._shortcut_keys(action_id, default_seq))
             if action_id == "close_tab":
@@ -2192,7 +2193,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         overrides = self._custom_shortcuts or {}
         # Explicit shortcuts saved before these defaults take priority.
         new_navigation_default = action_id in (
-            "prev_window", "next_window", "prev_tab", "next_tab", "opacity_up", "opacity_down")
+            "search_windows", "prev_window", "next_window", "prev_tab", "next_tab", "opacity_up", "opacity_down")
         if ((action_id.startswith("focus_tab_") or new_navigation_default)
                 and action_id not in overrides and default_seq):
             if any(QKeySequence(seq) == QKeySequence(default_seq) for seq in overrides.values()):
@@ -6840,6 +6841,23 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self.window_nav_checkbox.setChecked(True)
         else:
             self._open_floating_navigator()
+
+    def _search_windows(self):
+        """Reveal the navigator in its configured location and start typing."""
+        if MainWindow._navigator_dock_mode == 'embed':
+            nav = self.nav_panel
+            if self._file_sidebar_open():
+                self.window_nav_checkbox.setChecked(True)
+                nav.set_folded(False)
+                self._sync_embedded_nav()
+            elif not self._nav_sidebar_preview:
+                self._toggle_nav_sidebar_preview()
+        else:
+            self._show_floating_navigator()
+            nav = MainWindow._global_window_navigator
+            if nav.isMinimized():
+                nav.showNormal()
+        nav.focus_search()
 
     def _toggle_window_navigator(self):
         """切换共享导航列表；导航未启用且文件侧栏关闭时提供临时预览。"""

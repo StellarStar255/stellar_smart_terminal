@@ -287,6 +287,7 @@ TRANSLATIONS = {
     "window.embed_checkbox": "사이드바에 포함",
     "window.embed_checkbox_tooltip": "켜면 탐색기를 각 창의 왼쪽 패널에 파일 탐색기/Git/원격 패널과 함께 표시합니다. 끄면 떠 있는 창으로 분리합니다. 설정은 자동 저장됩니다.",
     "window.search_placeholder": "검색…",
+    "window.search_windows": "창 검색",
     "window.no_matches": "일치하는 창이 없습니다",
     "window.compact_display": "간결하게",
     "window.compact_tooltip": "폴더 이름만 표시",

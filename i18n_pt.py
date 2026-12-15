@@ -287,6 +287,7 @@ TRANSLATIONS = {
     "window.embed_checkbox": "Incorporar na barra lateral",
     "window.embed_checkbox_tooltip": "Verificado: atracar o navegador no painel esquerdo de cada janela (mostrado junto com Explorer/Git/Remote). Sem controle: separe como uma janela flutuante. Lembrado automaticamente.",
     "window.search_placeholder": "Procure...",
+    "window.search_windows": "Pesquisar janelas",
     "window.no_matches": "Nenhuma janela correspondente",
     "window.compact_display": "Compacto",
     "window.compact_tooltip": "Mostrar apenas o nome da pasta",

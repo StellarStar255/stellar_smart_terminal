@@ -287,6 +287,7 @@ TRANSLATIONS = {
     "window.embed_checkbox": "Встроить в боковую панель",
     "window.embed_checkbox_tooltip": "Включите параметр, чтобы встроить навигатор в левую панель каждого окна рядом с панелями файлов, Git и удалённого доступа. Выключите, чтобы вынести его в отдельное плавающее окно. Выбор сохраняется автоматически.",
     "window.search_placeholder": "Поиск…",
+    "window.search_windows": "Поиск окон",
     "window.no_matches": "Нет подходящих окон",
     "window.compact_display": "Компактно",
     "window.compact_tooltip": "Показывать только имя папки",

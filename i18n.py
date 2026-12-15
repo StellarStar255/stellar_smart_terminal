@@ -335,6 +335,7 @@ TRANSLATIONS = {
     "window.embed_checkbox": {"zh": "嵌入到侧栏", "en": "Embed in sidebar", "fr": "Intégrer à la barre latérale"},
     "window.embed_checkbox_tooltip": {"zh": "勾选：把导航嵌入到每个窗口左侧栏（与 Explorer/Git/Remote 一起出现）；取消：改回独立浮动窗口。选择会自动记住。", "en": "Checked: dock the navigator into each window's left panel (shown together with Explorer/Git/Remote). Unchecked: detach as a floating window. Remembered automatically.", "fr": "Coché : intégrer le navigateur au panneau gauche de chaque fenêtre (avec Explorateur/Git/Distant). Décoché : détacher en fenêtre flottante. Choix mémorisé automatiquement."},
     "window.search_placeholder": {"zh": "搜索...", "en": "Search...", "fr": "Rechercher…"},
+    "window.search_windows": {"zh": "搜索窗口", "en": "Search Windows", "fr": "Rechercher une fenêtre"},
     "window.no_matches": {"zh": "没有匹配的窗口", "en": "No matching windows", "fr": "Aucune fenêtre correspondante"},
     "window.compact_display": {"zh": "简洁显示", "en": "Compact", "fr": "Compact"},
     "window.compact_tooltip": {"zh": "只显示文件夹名", "en": "Show folder name only", "fr": "Afficher uniquement le nom du dossier"},

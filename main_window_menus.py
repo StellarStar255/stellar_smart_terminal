@@ -191,6 +191,7 @@ class MenusMixin:
         nav = self._shortcut_menu_action(menu, "toggle_navigator", "toolbar.window_nav")
         nav.setCheckable(True)
         menu.aboutToShow.connect(lambda a=nav: self._sync_nav_menu_state(a))
+        self._shortcut_menu_action(menu, "search_windows", "window.search_windows")
         self._own_action(menu, "window.show_floating", self._show_floating_navigator)
         self._add_full_height_sidebar_action(menu)
         self._add_toolbar_switcher_action(menu)

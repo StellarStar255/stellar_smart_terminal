@@ -307,6 +307,7 @@ TRANSLATIONS = {
     "window.embed_checkbox": "Integrar en la barra lateral",
     "window.embed_checkbox_tooltip": "Si se activa, el navegador se integra en el panel izquierdo junto al explorador, Git y el panel remoto. Si se desactiva, se abre como ventana flotante. La preferencia se guarda automáticamente.",
     "window.search_placeholder": "Buscar…",
+    "window.search_windows": "Buscar ventanas",
     "window.no_matches": "No hay ventanas coincidentes",
     "window.compact_display": "Compacto",
     "window.compact_tooltip": "Mostrar solo el nombre de la carpeta",

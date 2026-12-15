@@ -287,6 +287,7 @@ TRANSLATIONS = {
     "window.embed_checkbox": "دمج في الشريط الجانبي",
     "window.embed_checkbox_tooltip": "فعّل الخيار لدمج مستعرض النوافذ في اللوحة الجانبية لكل نافذة مع مستعرض الملفات أو Git أو الاتصال البعيد. عطّله لفصله كنافذة عائمة. يُحفظ الاختيار تلقائيًا.",
     "window.search_placeholder": "بحث…",
+    "window.search_windows": "البحث عن نافذة",
     "window.no_matches": "لا توجد نوافذ مطابقة",
     "window.compact_display": "عرض مضغوط",
     "window.compact_tooltip": "عرض اسم المجلد فقط",

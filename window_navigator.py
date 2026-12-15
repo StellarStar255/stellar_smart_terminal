@@ -1944,6 +1944,9 @@ class _NavigatorEdgeTab(QWidget):
 
     def check_pointer(self):
         panel = self.panel
+        if panel._shortcut_search and panel.search_input.hasFocus():
+            self._outside_since = None
+            return
         # X11 can report button-up and the old frame while the WM is still
         # dragging. Stowing here would unmap the window under the pointer.
         if panel._client_drag_active() or (panel._x11_focus and panel._x11_focus.grabbed):
@@ -2554,7 +2557,7 @@ class WindowNavigatorPanel(QWidget):
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
             self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
             self._toggle_action = None
-            self._cycle_shortcut_actions = ()
+            self._search_shortcut_actions = ()
             self.setWindowTitle(t("window.navigator_title"))
             self.setMinimumSize(200, 150)
             self.resize(250, 300)
@@ -2702,6 +2705,7 @@ class WindowNavigatorPanel(QWidget):
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
         self.search_input.setClearButtonEnabled(True)
         self.search_input.installEventFilter(self)
+        self.search_input.textEdited.connect(self._begin_keyboard_navigation)
         self.search_input.textChanged.connect(self._filter_window_list)
         layout.addWidget(self.search_input)
 
@@ -2738,6 +2742,8 @@ class WindowNavigatorPanel(QWidget):
         # 启用鼠标追踪以支持悬停效果
         self.window_list.setMouseTracking(True)
         self.window_list.itemEntered.connect(self._on_item_entered)
+        self._keyboard_pointer = None
+        self._shortcut_search = False
         self._hovered_item = None
         self._hover_visible_rect = QRect()
         self._hover_layout_timer = QTimer(self)
@@ -3775,10 +3781,27 @@ class WindowNavigatorPanel(QWidget):
         QTimer.singleShot(
             0, lambda: None if sip.isdeleted(self) else self._check_and_refresh())
 
+    def _activate_search(self, reason):
+        # Change the native hint in place. QWidget.setWindowFlag would remap the panel.
+        if not self._embedded:
+            handle = self.windowHandle()
+            if handle is not None:
+                if handle.flags() & Qt.WindowType.WindowDoesNotAcceptFocus:
+                    handle.setFlag(Qt.WindowType.WindowDoesNotAcceptFocus, False)
+                handle.requestActivate()
+        self.search_input.setFocus(reason)
+
+    def focus_search(self):
+        self._activate_search(Qt.FocusReason.ShortcutFocusReason)
+        self._begin_keyboard_navigation()
+        self._shortcut_search = True
+        self.search_input.selectAll()
+
     def _dismiss_search(self):
         if self.search_input.text():
             self.search_input.clear()
-            return
+            if not self._shortcut_search:
+                return
         window = self._pinned_window() or self._viewed_window()
         if self._embedded:
             if window is not None and window.nav_panel is self and window._nav_sidebar_preview:
@@ -3814,6 +3837,7 @@ class WindowNavigatorPanel(QWidget):
         if key == Qt.Key.Key_Escape:
             self._dismiss_search()
         elif key in arrows:
+            self._begin_keyboard_navigation()
             step = 1 if key == Qt.Key.Key_Down else -1
             row = listing.currentRow()
             if row < 0 and step < 0:
@@ -4206,6 +4230,7 @@ class WindowNavigatorPanel(QWidget):
 
         # 更新列表
         self._items_by_window.clear()
+        self._hovered_item = None
         self.window_list.clear()
         # 钉死的内嵌面板只显示与宿主同屏的窗口：分散在不同显示器时，各屏的
         # 列表只关心本屏的工作区（跨屏跳转用浮动导航面板）。编号仍按全局
@@ -4255,9 +4280,6 @@ class WindowNavigatorPanel(QWidget):
                         target_row = i
                         break
             self.window_list.setCurrentRow(target_row)
-            current_item = self.window_list.currentItem()
-            if current_item:
-                self._update_item_colors(current_item)
 
         self._filter_window_list(self.search_input.text(), preserve=True)
         if scroll_position and not self.search_input.text().strip():
@@ -4331,7 +4353,8 @@ class WindowNavigatorPanel(QWidget):
 
     def _on_current_item_changed(self, current, previous):
         """选中项变化时更新颜色"""
-        self._update_all_item_colors()
+        self._update_item_color(previous)
+        self._update_item_color(current)
 
     def _on_item_clicked(self, item):
         """单击切换窗口"""
@@ -4368,10 +4391,23 @@ class WindowNavigatorPanel(QWidget):
 
         QTimer.singleShot(0, check)
 
+    def _begin_keyboard_navigation(self):
+        # Filtering and scrolling can emit itemEntered under a stationary pointer.
+        self._keyboard_pointer = QCursor.pos()
+        self.window_list.itemDelegate().clear_clipped_tooltip()
+        self._set_hovered_item(None)
+
     def _on_item_entered(self, item):
-        """鼠标进入某个项时"""
+        if self._keyboard_pointer is None:
+            self._set_hovered_item(item)
+
+    def _set_hovered_item(self, item):
+        if item is self._hovered_item:
+            return
+        previous = self._hovered_item
         self._hovered_item = item
-        self._update_all_item_colors()
+        self._update_item_color(previous)
+        self._update_item_color(item)
 
     def _queue_hover_refresh(self):
         if (self.window_list.viewport().underMouse()
@@ -4379,6 +4415,8 @@ class WindowNavigatorPanel(QWidget):
             self._hover_layout_timer.start(0)
 
     def _refresh_hover_tooltip(self):
+        if self._keyboard_pointer is not None:
+            return
         viewport = self.window_list.viewport()
         position = QCursor.pos()
         local = viewport.mapFromGlobal(position)
@@ -4410,23 +4448,19 @@ class WindowNavigatorPanel(QWidget):
                 elif isinstance(obj, _NavigatorMoveTitle) and obj._drag_offset is not None:
                     obj._drag_offset = None
                     self._sync_floating_visibility(QApplication.applicationState())
-            if (self._passive_clicks and obj is self.search_input
-                    and event.type() == QEvent.Type.MouseButtonPress):
-                # Change the native hint in place. QWidget.setWindowFlag would
-                # hide the panel and remap it in the middle of this click.
-                handle = self.windowHandle()
-                if handle is not None and handle.flags() & Qt.WindowType.WindowDoesNotAcceptFocus:
-                    handle.setFlag(Qt.WindowType.WindowDoesNotAcceptFocus, False)
-                    handle.requestActivate()
-                    self.search_input.setFocus(Qt.FocusReason.MouseFocusReason)
+            if obj is self.search_input:
+                if event.type() in (QEvent.Type.FocusOut, QEvent.Type.Hide):
+                    self._shortcut_search = False
+                elif self._passive_clicks and event.type() == QEvent.Type.MouseButtonPress:
+                    self._activate_search(Qt.FocusReason.MouseFocusReason)
             if (not self._embedded and obj is self.search_input
                     and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)):
                 sequence = QKeySequence(event.keyCombination())
-                action = next((action for action in self._cycle_shortcut_actions
+                action = next((action for action in self._search_shortcut_actions
                                if not sip.isdeleted(action) and action.isEnabled()
                                and action.shortcut() == sequence), None)
                 if action is not None:
-                    # Run window cycling from KeyPress so the search box
+                    # Run navigator actions from KeyPress so the search box
                     # finishes its shortcut override before focus moves.
                     event.accept()
                     if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
@@ -4439,17 +4473,22 @@ class WindowNavigatorPanel(QWidget):
                 self._fit_title_switcher_width()
             if obj == self.window_list.viewport():
                 if event.type() == QEvent.Type.MouseMove and not event.buttons():
+                    if self._keyboard_pointer == event.globalPosition().toPoint():
+                        return False
+                    self._keyboard_pointer = None
                     item = self.window_list.itemAt(event.position().toPoint())
                     if item is not self._hovered_item:
                         self.window_list.itemDelegate().show_clipped_tooltip(
                             self.window_list, item)
-                        self._hovered_item = item
-                        self._update_all_item_colors()
+                        self._set_hovered_item(item)
                 elif event.type() == QEvent.Type.ToolTip:
+                    if self._keyboard_pointer is not None:
+                        return True
                     self.window_list.itemDelegate().show_clipped_tooltip(
                         self.window_list, self.window_list.itemAt(event.pos()), show_full=True)
                     return True
                 elif event.type() == QEvent.Type.MouseButtonPress:
+                    self._keyboard_pointer = None
                     self.window_list.itemDelegate().clear_clipped_tooltip()
                 elif event.type() == QEvent.Type.Paint:
                     # The parent splitter can clip a fixed-size viewport without resizing it.
@@ -4459,54 +4498,37 @@ class WindowNavigatorPanel(QWidget):
                         self._queue_hover_refresh()
                 elif event.type() in (QEvent.Type.Leave, QEvent.Type.Hide):
                     self.window_list.itemDelegate().clear_clipped_tooltip()
-                    self._hovered_item = None
-                    self._update_all_item_colors()
+                    if event.type() == QEvent.Type.Hide:
+                        self._keyboard_pointer = None
+                    self._set_hovered_item(None)
         except Exception:
             logger.debug("eventFilter: suppressed exception", exc_info=True)
         return super().eventFilter(obj, event)
 
-    def _update_item_colors(self, selected_item):
-        """兼容旧方法"""
-        self._update_all_item_colors()
-
     def _update_all_item_colors(self):
-        """更新所有项的颜色，根据选中和悬停状态显示主题色背景 - 优化版本"""
-        selected_item = self.window_list.currentItem()
-        hovered_item = getattr(self, '_hovered_item', None)
+        for row in range(self.window_list.count()):
+            self._update_item_color(self.window_list.item(row))
 
-        # 缓存无背景画刷，避免重复创建
-        no_brush = QBrush(Qt.BrushStyle.NoBrush)
-
-        # 只更新需要更新的项（选中项、悬停项、以及之前的选中/悬停项）
-        for i in range(self.window_list.count()):
-            item = self.window_list.item(i)
+    def _update_item_color(self, item):
+        if item is None or sip.isdeleted(item):
+            return
+        try:
             window = self._resolve_window(item)
             if window is None:
-                continue
-
-            try:
-                is_highlighted = (item == selected_item or item == hovered_item)
-                color = self._item_text_color(window.get_window_color())
-
-                # 只在颜色变化时更新前景色
-                current_fg = item.foreground().color().name()
-                if current_fg != color:
-                    item.setForeground(QColor(color))
-
-                # 根据高亮状态设置背景
-                if is_highlighted:
-                    bg_color = self._get_faded_bg_color(color, hover=item != selected_item)
-                    if item.background().color() != bg_color:
-                        item.setBackground(QBrush(bg_color))
-                else:
-                    # 只在有背景时清除
-                    if item.background().style() != Qt.BrushStyle.NoBrush:
-                        item.setBackground(no_brush)
-            except Exception:
-                # 窗口已被删除或处于不稳定状态（不止 RuntimeError）——
-                # 这是非关键的 UI 刷新，任何异常都直接跳过该项，
-                # 绝不能让它逃逸到 Qt 回调外触发 abort 闪退
-                continue
+                return
+            color = self._item_text_color(window.get_window_color())
+            if item.foreground().color() != QColor(color):
+                item.setForeground(QColor(color))
+            selected = item is self.window_list.currentItem()
+            if selected or item is self._hovered_item:
+                background = QBrush(self._get_faded_bg_color(color, hover=not selected))
+                if item.background() != background:
+                    item.setBackground(background)
+            elif item.background().style() != Qt.BrushStyle.NoBrush:
+                item.setBackground(QBrush(Qt.BrushStyle.NoBrush))
+        except Exception:
+            # A window can be destroyed while Qt dispatches a selection change.
+            logger.debug("Navigator row color refresh failed", exc_info=True)
 
     def _show_window_context_menu(self, pos):
         """窗口列表右键菜单：提供强制关闭等操作"""
@@ -5021,8 +5043,8 @@ class WindowNavigatorPanel(QWidget):
                     self.removeAction(self._toggle_action)
                 self.addAction(action)
                 self._toggle_action = action
-            self._cycle_shortcut_actions = (window.shortcut_actions['prev_window'],
-                                            window.shortcut_actions['next_window'])
+            self._search_shortcut_actions = tuple(
+                window.shortcut_actions[key] for key in ('prev_window', 'next_window', 'search_windows'))
             self.apply_gui_font_scale(window._current_gui_font_scale())
         if self.window_list.viewed_window_id != target_id:
             previous_id = self.window_list.viewed_window_id
@@ -5038,14 +5060,12 @@ class WindowNavigatorPanel(QWidget):
             else:
                 self._edge_tab.sync_markers()
             self.window_list.viewport().update()
-        for i in range(self.window_list.count()):
-            item = self.window_list.item(i)
-            if item and item.data(Qt.ItemDataRole.UserRole) == target_id and not item.isHidden():
-                self.window_list.blockSignals(True)
-                self.window_list.setCurrentRow(i)
-                self.window_list.blockSignals(False)
-                self._update_all_item_colors()
-                break
+        item = self._items_by_window.get(target_id)
+        previous = self.window_list.currentItem()
+        if item is not None and item is not previous and not item.isHidden():
+            with QSignalBlocker(self.window_list):
+                self.window_list.setCurrentItem(item)
+            self._on_current_item_changed(item, previous)
 
 
 # main_window re-exports WindowNavigatorPanel, so define it before importing either way.
