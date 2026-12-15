@@ -580,6 +580,87 @@ class DirectoryNewWindowTest(unittest.TestCase):
                         bottom = listing.visualItemRect(listing.item(first + 5)).bottom()
                         self.assertEqual(bottom, listing.viewport().rect().bottom())
 
+    def _wait_for_path_hint(self):
+        for _ in range(100):
+            if self.win._ql_path_request is None:
+                return
+            QTest.qWait(20)
+        self.fail("Path validation did not finish")
+
+    def test_quick_launch_open_path_hint_click_and_keys(self):
+        from i18n import t
+        win = self.win
+        folder = Path(self.tmp.name) / 'Garden notes'
+        folder.mkdir()
+        win.working_dir_history = [str(folder)]
+        self.app.processEvents()
+        for action in ('click', 'enter', 'shift'):
+            win._show_quick_launch_menu()
+            listing = win._ql_list
+            win._ql_search.setText(str(folder))
+            self._wait_for_path_hint()
+            self.assertEqual(listing.count(), 1)
+            item = listing.currentItem()
+            self.assertIn(t('quick_launch.open', name=folder.name), item.text())
+            self.assertIn('↵ Enter', item.text())
+            self.assertEqual(item.toolTip(), str(folder))
+            self.assertFalse(win._ql_empty.isVisible())
+            if action == 'click':
+                QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton,
+                                 pos=listing.visualItemRect(item).center())
+            else:
+                mods = Qt.KeyboardModifier.ShiftModifier if action == 'shift' else Qt.KeyboardModifier.NoModifier
+                QTest.keyClick(win._ql_search, Qt.Key.Key_Return, mods)
+            self.assertFalse(win._ql_popup.isVisible())
+            self.assertEqual(self.started[-1][0], str(folder))
+            self.assertEqual(len(win.detached_windows), int(action == 'shift'))
+        self.assertEqual(len(self.started), 3)
+
+    def test_quick_launch_path_feedback_and_stale_results(self):
+        from i18n import t
+        win = self.win
+        root = Path(self.tmp.name)
+        missing = root / 'removed'
+        document = root / 'index.txt'
+        document.touch()
+        win.working_dir_history = [str(missing)]
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        for path in (missing, document):
+            win._ql_search.setText(str(path))
+            self._wait_for_path_hint()
+            self.assertTrue(win._ql_empty.isVisible())
+            self.assertEqual(win._ql_empty.text(), t('quick_launch.missing'))
+            self.assertIsNone(win._ql_list.currentItem())
+        win._ql_search.setText(str(root))
+        old = win._ql_path_request
+        win._ql_search.setText('absent-keyword')
+        win._ql_apply_path(old, str(root), True)
+        self.assertTrue(win._ql_empty.isVisible())
+        self.assertEqual(win._ql_empty.text(), t('quick_launch.no_matches'))
+        self.assertEqual(win._ql_list.count(), 0)
+        win._ql_search.clear()
+        self.assertFalse(win._ql_empty.isVisible())
+        self.assertIsNotNone(win._ql_list.currentItem())
+        self.assertFalse(self.started)
+
+    def test_quick_launch_partial_path_needs_explicit_selection(self):
+        win = self.win
+        folder = Path(self.tmp.name) / 'arboretum'
+        folder.mkdir()
+        win.working_dir_history = [str(folder)]
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        win._ql_search.setText(str(folder)[:-2])
+        self._wait_for_path_hint()
+        self.assertEqual(win._ql_list.count(), 1)
+        QTest.keyClick(win._ql_search, Qt.Key.Key_Return)
+        self.assertFalse(self.started)
+        QTest.keyClick(win._ql_search, Qt.Key.Key_Down)
+        self._wait_for_path_hint()
+        QTest.keyClick(win._ql_search, Qt.Key.Key_Return)
+        self.assertEqual(self.started[0][0], str(folder))
+
     def test_quick_launch_browse_stays_available(self):
         win = self.win
         folder = Path(self.tmp.name) / 'orchard'

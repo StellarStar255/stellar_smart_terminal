@@ -1565,6 +1565,9 @@ TRANSLATIONS = {
     "terminal.new_in_current_dir": "Nuevo terminal en el directorio actual",
     "terminal.default_name": "Terminal {n}",
 
+    "quick_launch.open": "Abrir {name}",
+    "quick_launch.missing": "Directorio no encontrado",
+    "quick_launch.no_matches": "No hay directorios coincidentes",
     "quick_launch.placeholder": "Buscar o pegar una ruta…",
 
     "openai.stop_server": "Detener el servidor de la API de OpenAI (puerto {port})",

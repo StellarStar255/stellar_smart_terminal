@@ -146,6 +146,10 @@ class _QuitEventFilter(QObject):
         return True   # 已替 Qt 处理过，别再送一遍
 
 
+class _QuickLaunchPathResult(QObject):
+    ready = pyqtSignal(object, str, bool)
+
+
 class _QuickCommandHostResult(QObject):
     ready = pyqtSignal(object, object, object)
 
@@ -2921,6 +2925,19 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         hints.addWidget(self._ql_window_hint)
         layout.addWidget(footer)
 
+        self._ql_empty = QLabel()
+        self._ql_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._ql_empty.setWordWrap(True)
+        self._ql_empty.setStyleSheet("color: #a6a8c1; background: transparent; border: none;")
+        self._ql_empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        QVBoxLayout(list_widget.viewport()).addWidget(self._ql_empty)
+        self._ql_empty.hide()
+
+        self._ql_path_result = _QuickLaunchPathResult()
+        self._ql_path_result.ready.connect(self._ql_apply_path)
+        self._ql_path_timer = QTimer(popup)
+        self._ql_path_timer.setSingleShot(True)
+        self._ql_path_timer.timeout.connect(self._ql_check_path)
         search_input.textChanged.connect(self._ql_update_list)
         search_input.returnPressed.connect(self._ql_do_launch)
         list_widget.itemClicked.connect(self._ql_on_item_activated)
@@ -2945,6 +2962,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         finally:
                             self.positioning = False
                 elif kind == QEvent.Type.Hide and obj is popup:
+                    mw._ql_path_timer.stop()
+                    mw._ql_path_request = None
                     QApplication.instance().removeEventFilter(self)
                 elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.NonClientAreaMouseButtonPress) and isinstance(obj, QWidget):
                     if obj is mw.quick_launch_btn and (
@@ -3020,25 +3039,90 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         lst = self._ql_list
         lst.setUpdatesEnabled(False)
         lst.clear()
-        keywords = [kw.lower() for kw in search_text.split() if kw]
-        for item_type, dir_path, display in getattr(self, '_ql_dirs', []):
+        self._ql_empty.hide()
+        self._ql_path_timer.stop()
+        self._ql_path_request = None
+        text = search_text.strip()
+        if self._ql_is_path(text):
+            self._ql_path_request = object()
+            self._ql_path_timer.start(80)
+        keywords = text.lower().split()
+        for item_type, dir_path, display in self._ql_dirs:
             if item_type == "manage":
-                if not keywords:
-                    it = QListWidgetItem(display)
-                    it.setData(Qt.ItemDataRole.UserRole, (item_type, dir_path))
-                    lst.addItem(it)
+                if keywords:
+                    continue
+            elif keywords:
+                haystack = (dir_path + " " + display).lower()
+                if not all(kw in haystack for kw in keywords):
+                    continue
+            item = QListWidgetItem(display, lst)
+            item.setData(Qt.ItemDataRole.UserRole, (item_type, dir_path))
+            if dir_path:
+                item.setToolTip(dir_path)
+        # A partial path must not silently launch a different history entry.
+        if self._ql_path_request is None:
+            if lst.count():
+                lst.setCurrentRow(0)
             else:
-                txt = (dir_path + " " + display).lower()
-                if not keywords or all(kw in txt for kw in keywords):
-                    it = QListWidgetItem(display)
-                    it.setData(Qt.ItemDataRole.UserRole, (item_type, dir_path))
-                    it.setToolTip(dir_path)
-                    lst.addItem(it)
-        if lst.count() > 0:
-            lst.setCurrentRow(0)
+                self._ql_empty.setText(t("quick_launch.no_matches"))
+                self._ql_empty.show()
         lst.setUpdatesEnabled(True)
         if self._ql_popup.isVisible():
             self._ql_fit_rows()
+
+    @staticmethod
+    def _ql_is_path(text):
+        return ('/' in text or '\\' in text or text.startswith('~')
+                or (len(text) >= 2 and text[1] == ':' and text[0].isalpha()))
+
+    def _ql_check_path(self):
+        # A network volume can take seconds to respond. Never block typing.
+        request = self._ql_path_request
+        text = self._ql_search.text().strip()
+        result = self._ql_path_result
+
+        def probe():
+            path = os.path.normpath(os.path.expanduser(text))
+            result.ready.emit(request, path, os.path.isdir(path))
+
+        QThreadPool.globalInstance().start(probe)
+
+    @pyqtSlot(object, str, bool)
+    def _ql_apply_path(self, request, path, valid):
+        if request is not self._ql_path_request or not self._ql_popup.isVisible():
+            return
+        self._ql_path_request = None
+        lst = self._ql_list
+        # Also remove stale exact matches if the directory has been deleted.
+        key = os.path.normcase(path)
+        selected = lst.currentItem()
+        for row in reversed(range(lst.count())):
+            _, directory = lst.item(row).data(Qt.ItemDataRole.UserRole)
+            if os.path.normcase(os.path.normpath(directory)) == key:
+                if lst.item(row) is selected:
+                    selected = None
+                lst.takeItem(row)
+        if selected is None:
+            lst.setCurrentRow(-1)
+        if not valid:
+            if not lst.count():
+                self._ql_empty.setText(t("quick_launch.missing"))
+                self._ql_empty.show()
+            return
+
+        name = os.path.basename(path) or path
+        label = "📂 " + t("quick_launch.open", name=name)
+        hint = "     ↵ Enter"
+        metrics = lst.fontMetrics()
+        width = lst.width() - 40 - metrics.horizontalAdvance(hint)
+        item = QListWidgetItem(metrics.elidedText(label, Qt.TextElideMode.ElideMiddle, max(0, width)) + hint)
+        item.setData(Qt.ItemDataRole.UserRole, ("path", path))
+        item.setData(Qt.ItemDataRole.AccessibleTextRole, label + hint)
+        item.setToolTip(path)
+        lst.insertItem(0, item)
+        if selected is None:
+            lst.setCurrentRow(0)
+        self._ql_fit_rows()
 
     def _ql_fit_rows(self):
         """Keep six whole rows while filtering, including when long names need a scrollbar."""
@@ -3068,22 +3152,17 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._quick_launch_with_dir(dir_path, detach=detach)
 
     def _ql_do_launch(self):
-        """回车：输入是路径则直接启动，否则激活当前选中项。"""
+        """Honor immediate Enter on paste, then follow the visible selection."""
         text = self._ql_search.text().strip()
-        is_path = False
-        if text:
-            if '/' in text or text.startswith('~'):
-                is_path = True
-            elif '\\' in text or (len(text) >= 2 and text[1] == ':' and text[0].isalpha()):
-                is_path = True
-        if is_path:
+        cur = self._ql_list.currentItem()
+        if cur is not None:
+            self._ql_on_item_activated(cur)
+        elif self._ql_path_request is not None:
             detach = self._ql_detach_modifier_held()
             self._ql_hide()
             self._quick_launch_with_dir(text, detach=detach)
-            return
-        cur = self._ql_list.currentItem()
-        if cur:
-            self._ql_on_item_activated(cur)
+        elif self._ql_is_path(text):
+            self._ql_update_list(text)
 
     def _show_quick_launch_menu(self):
         """显示快速启动菜单（复用同一个弹窗，避免每次新建造成的延迟/闪烁）。"""

@@ -1565,6 +1565,9 @@ TRANSLATIONS = {
     "terminal.new_in_current_dir": "現在のディレクトリに新しいターミナルを開く",
     "terminal.default_name": "ターミナル {n}",
 
+    "quick_launch.open": "{name} を開く",
+    "quick_launch.missing": "ディレクトリが見つかりません",
+    "quick_launch.no_matches": "一致するディレクトリはありません",
     "quick_launch.placeholder": "パスを検索または貼り付け…",
 
     "openai.stop_server": "OpenAI APIサーバーを停止（ポート {port}）",
