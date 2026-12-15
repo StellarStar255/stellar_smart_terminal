@@ -2211,6 +2211,120 @@ def focus_floating_search(nav, activate_test_window):
     wait_for_keyboard_focus(nav.search_input)
 
 
+@pytest.mark.parametrize("embedded", [False, True])
+def test_search_keyboard_selects_visible_windows(windows, activate_test_window, embedded):
+    app, (first, second) = windows
+    activate_test_window(first)
+    nav = WindowNavigatorPanel(parent=first if embedded else None, embedded=embedded, pin_to=first if embedded else None)
+    try:
+        if embedded:
+            nav.set_folded(False)
+            nav.show()
+            nav.search_input.setFocus()
+        else:
+            focus_floating_search(nav, activate_test_window)
+        app.processEvents()
+        first.setWindowTitle("Orchard North")
+        second.setWindowTitle("Orchard South")
+        nav._compact_mode = False
+        nav._sort_mode = 'name'
+        nav._force_refresh()
+        nav.select_window(first)
+        edit = nav.search_input
+        listing = nav.window_list
+        switched = QSignalSpy(nav.window_switch_requested)
+        edit.setText("South")
+        assert nav._resolve_window(listing.currentItem()) is second
+        edit.setText("absent-orchard")
+        assert nav._no_matches.isVisible()
+        assert listing.currentItem() is None
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        assert not switched
+        edit.setText("Orchard")
+        assert not nav._no_matches.isVisible()
+        assert nav._resolve_window(listing.currentItem()) is first
+        QTest.keyClick(edit, Qt.Key.Key_Down)
+        assert nav._resolve_window(listing.currentItem()) is second
+        QTest.keyClick(edit, Qt.Key.Key_Up)
+        assert nav._resolve_window(listing.currentItem()) is first
+        QTest.keyClick(edit, Qt.Key.Key_Down)
+        assert not switched
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        assert len(switched) == 1 and switched[0][0] is second
+        wait_for_keyboard_focus(second.terminal)
+        assert_keyboard_reaches(second.terminal)
+    finally:
+        nav.close()
+        nav.deleteLater()
+
+
+def test_search_escape_clears_then_stows(windows, activate_test_window):
+    app, (first, _) = windows
+    activate_test_window(first)
+    nav = WindowNavigatorPanel()
+    try:
+        focus_floating_search(nav, activate_test_window)
+        nav.select_window(first)
+        nav._edge_tab.auto_hide = True
+        nav.move(first.screen().availableGeometry().topLeft())
+        app.processEvents()
+        nav.search_input.setText('no-matching-window')
+        QTest.keyClick(nav.search_input, Qt.Key.Key_Escape)
+        assert not nav.search_input.text() and nav.isVisible()
+        QTest.keyClick(nav.search_input, Qt.Key.Key_Escape)
+        assert not nav.isVisible() and nav.navigator_visible()
+        if nav.supports_screen_edge_hiding():
+            assert nav._edge_tab.isVisible()
+        wait_for_keyboard_focus(first.terminal)
+    finally:
+        nav.close()
+        nav.deleteLater()
+
+
+def test_escape_undocked_search_can_reopen(windows, activate_test_window, monkeypatch):
+    _, (first, _) = windows
+    activate_test_window(first)
+    monkeypatch.setattr(MainWindow, '_navigator_dock_mode', 'float')
+    nav = WindowNavigatorPanel()
+    monkeypatch.setattr(MainWindow, '_global_window_navigator', nav)
+    try:
+        nav._edge_tab.auto_hide = False
+        focus_floating_search(nav, activate_test_window)
+        nav.select_window(first)
+        QTest.keyClick(nav.search_input, Qt.Key.Key_Escape)
+        assert not nav.isVisible() and nav.navigator_visible()
+        wait_for_keyboard_focus(first.terminal)
+        first._toggle_window_navigator()
+        assert nav.isVisible()
+    finally:
+        nav.close()
+        nav.deleteLater()
+
+
+def test_escape_search_folds_sidebar_and_dismisses_preview(windows, activate_test_window):
+    app, (first, _) = windows
+    activate_test_window(first)
+    MainWindow._set_navigator_dock_mode('embed')
+    if not first.explorer_panel_visible:
+        first._toggle_explorer_panel()
+    MainWindow._set_embed_enabled_all(True)
+    nav = first.nav_panel
+    nav.fold_button.setChecked(False)
+    app.processEvents()
+    nav.search_input.setFocus()
+    QTest.keyClick(nav.search_input, Qt.Key.Key_Escape)
+    assert nav.fold_button.isChecked() and nav.navigator_body.isHidden()
+    wait_for_keyboard_focus(first.terminal)
+    first._toggle_explorer_panel()
+    first._toggle_window_navigator()
+    app.processEvents()
+    assert first._nav_sidebar_preview and nav.search_input.isVisible()
+    nav.search_input.setFocus()
+    QTest.keyClick(nav.search_input, Qt.Key.Key_Escape)
+    assert not first._nav_sidebar_preview and not first.left_panel_container.isVisible()
+    wait_for_keyboard_focus(first.terminal)
+
+
 def test_number_shortcut_from_floating_search(windows, activate_test_window):
     _, (first, second) = windows
     activate_test_window(first)

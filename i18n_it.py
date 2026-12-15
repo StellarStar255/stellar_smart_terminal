@@ -287,6 +287,7 @@ TRANSLATIONS = {
     "window.embed_checkbox": "Integra nella barra laterale",
     "window.embed_checkbox_tooltip": "Controllato: attraccare il navigatore nel pannello sinistro di ogni finestra (presentato insieme a Explorer/Git/Remote). Incontrollato: staccare come una finestra galleggiante. Ricordati automaticamente.",
     "window.search_placeholder": "Cerca...",
+    "window.no_matches": "Nessuna finestra corrispondente",
     "window.compact_display": "Compatto",
     "window.compact_tooltip": "Mostra il nome della cartella solo",
     "window.font_size_tooltip": "Dimensione carattere elenco",

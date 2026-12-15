@@ -287,6 +287,7 @@ TRANSLATIONS = {
     "window.embed_checkbox": "In Seitenleiste einbetten",
     "window.embed_checkbox_tooltip": "Angekreuzt: Andocken des Navigators an das linke Fenster jedes Fensters (zusammen mit Explorer/Git/Remote angezeigt). Ungeprüft: Trennen Sie sich als schwimmendes Fenster. Automatisch erinnert.",
     "window.search_placeholder": "Suche ...",
+    "window.no_matches": "Keine passenden Fenster",
     "window.compact_display": "Kompakt",
     "window.compact_tooltip": "Nur Ordnername anzeigen",
     "window.font_size_tooltip": "Schriftgröße der Liste",

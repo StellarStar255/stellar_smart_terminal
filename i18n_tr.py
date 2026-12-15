@@ -287,6 +287,7 @@ TRANSLATIONS = {
     "window.embed_checkbox": "Kenar çubuğuna yerleştir",
     "window.embed_checkbox_tooltip": "Seçiliyse gezgin her pencerenin sol panelinde Gezgin, Git ve Uzak bağlantı ile birlikte görünür. Aksi hâlde ayrı bir yüzen pencere olur. Ayar otomatik kaydedilir.",
     "window.search_placeholder": "Ara…",
+    "window.no_matches": "Eşleşen pencere yok",
     "window.compact_display": "Kompakt",
     "window.compact_tooltip": "Yalnızca klasör adını göster",
     "window.font_size_tooltip": "Liste yazı boyutu",

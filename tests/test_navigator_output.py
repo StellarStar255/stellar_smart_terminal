@@ -793,6 +793,56 @@ def test_background_codex_composer_animation_after_startup(panels):
     assert first.has_nav_output
 
 
+def test_navigator_search_matches_alias_title_and_path_together(panels, tmp_path):
+    first, second, floating, embedded = panels
+    first._window_cwd = str(tmp_path / 'Field Atlas' / 'orchids')
+    second._window_cwd = str(tmp_path / 'Marine' / 'coral')
+    first.setWindowTitle('Greenhouse')
+    for nav in (floating, embedded):
+        nav._compact_mode = True
+        nav._folder_aliases = {nav._folder_key(first): 'Bloom'}
+        nav._force_refresh()
+        for query in ('bloom ATLAS greenhouse', first._window_cwd, r'Atlas\orchids'):
+            nav.search_input.setText(query)
+            assert nav.window_list.currentItem() is row(nav, first)
+            assert row(nav, second).isHidden()
+        nav.search_input.setText('Bloom greenhouse')
+    first.setWindowTitle('Nursery')
+    for nav in (floating, embedded):
+        assert nav.window_list.currentItem() is None
+        assert not nav._no_matches.isHidden()
+    first.setWindowTitle('Greenhouse')
+    for nav in (floating, embedded):
+        assert nav.window_list.currentItem() is row(nav, first)
+        assert nav._no_matches.isHidden()
+
+
+def test_duplicate_directories_show_distinguishing_parents(panels, tmp_path):
+    first, second, floating, embedded = panels
+    first._window_cwd = str(tmp_path / 'A & B' / 'tools' / 'server')
+    second._window_cwd = str(tmp_path / 'Garden' / 'tools' / 'server')
+    for nav in (floating, embedded):
+        nav._compact_mode = True
+        nav._force_refresh()
+        assert row(nav, first).text().endswith('server · ' + os.path.join('A & B', 'tools'))
+        assert row(nav, second).text().endswith('server · ' + os.path.join('Garden', 'tools'))
+        assert 'A &amp; B' in row(nav, first).toolTip()
+        nav.search_input.setText('garden')
+        assert row(nav, first).isHidden()
+        assert nav.window_list.currentItem() is row(nav, second)
+    second._window_cwd = str(tmp_path / 'Orchard' / 'server')
+    for nav in (floating, embedded):
+        nav._check_and_refresh()
+        assert row(nav, first).text().endswith('server · tools')
+        assert row(nav, second).text().endswith('server · Orchard')
+        assert not nav._no_matches.isHidden()
+    second._window_cwd = str(tmp_path / 'Orchard' / 'client')
+    for nav in (floating, embedded):
+        nav._check_and_refresh()
+        assert row(nav, first).text().endswith('. server')
+        assert row(nav, second).text().endswith('. client')
+
+
 def test_folder_alias_menu_persists_and_follows_directory(panels, tmp_path):
     from PyQt6.QtWidgets import QInputDialog, QMenu
     from i18n import t

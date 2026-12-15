@@ -287,6 +287,7 @@ TRANSLATIONS = {
     "window.embed_checkbox": "嵌入到側欄",
     "window.embed_checkbox_tooltip": "勾選：把導航嵌入到每個視窗左側欄（與 Explorer/Git/Remote 一起出現）；取消：改回獨立浮動視窗。選擇會自動記住。",
     "window.search_placeholder": "搜尋...",
+    "window.no_matches": "沒有相符的視窗",
     "window.compact_display": "簡潔顯示",
     "window.compact_tooltip": "只顯示資料夾名",
     "window.font_size_tooltip": "列表字型大小",

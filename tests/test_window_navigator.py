@@ -401,9 +401,11 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 view.itemDelegate().clear_clipped_tooltip()
                 event = QHelpEvent(QEvent.Type.ToolTip, pt, view.viewport().mapToGlobal(pt))
                 with patch.object(view.itemDelegate(), '_show_name_tip') as show:
+                    view.itemDelegate().show_clipped_tooltip(view, item)
+                    self.assertEqual(show.called, clipped)
                     self.app.sendEvent(view.viewport(), event)
-                    self.assertEqual(show.called, clipped, (width, scroll, view.horizontalScrollBar().value(),
-                                                            view.viewport().visibleRegion().boundingRect(), item.text()))
+                    show.assert_called_once()
+                    self.assertIn(windows[0]._window_cwd, show.call_args.args[1])
                     if clipped:
                         self.assertEqual(show.call_args.args[1], item.toolTip())
                         for offset in (2, 4, 1):
@@ -439,7 +441,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.app.sendEvent(view.viewport(), move)
             tip = view.itemDelegate()._name_tip
             self.assertTrue(tip.isVisible())
-            self.assertEqual(tip.text(), '<qt>' + os.path.basename(windows[0]._window_cwd) + '</qt>')
+            self.assertEqual(tip.text(), '<qt>' + windows[0]._window_cwd + '</qt>')
             self.assertTrue(tip.windowFlags() & Qt.WindowType.WindowTransparentForInput)
             self.assertTrue(tip.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
             image = tip.grab().toImage()

@@ -9,6 +9,7 @@ import ctypes
 import math
 import os
 from html import escape
+from pathlib import Path
 import re
 import time
 import weakref
@@ -484,7 +485,7 @@ class NoHighlightDelegate(QStyledItemDelegate):
             return QPoint(x, y)
         return None
 
-    def show_clipped_tooltip(self, view, item):
+    def show_clipped_tooltip(self, view, item, *, show_full=False):
         if item and item.toolTip():
             index = view.indexFromItem(item)
             opt = QStyleOptionViewItem()
@@ -499,7 +500,7 @@ class NoHighlightDelegate(QStyledItemDelegate):
             if index.data(NAV_ATTENTION_ROLE) or _shows_output_marker(index, view.viewed_window_id):
                 right = min(view.viewport().rect().right(), opt.rect.right())
                 visible.setRight(min(visible.right(), right - _LIST_MARKER_TEXT_RESERVE - 1))
-            if (rect.left() < visible.left() or
+            if (show_full or rect.left() < visible.left() or
                     rect.left() + opt.fontMetrics.horizontalAdvance(opt.text) - 1 >
                     min(rect.right(), visible.right())):
                 row_rect = opt.rect.intersected(view.viewport().visibleRegion().boundingRect())
@@ -2559,6 +2560,7 @@ class WindowNavigatorPanel(QWidget):
             self.resize(250, 300)
 
         self._show_on_activate = False
+        self._search_dismissed = False
         self._x11_focus = _X11NavigatorFocus(self) if not embedded and QApplication.platformName() == 'xcb' else None
         self._edge_tab = None if embedded else _NavigatorEdgeTab(self)
         # 排序方式: 'time' (按创建时间) / 'name' (按名称) / 'manual' (手动排序)
@@ -2697,8 +2699,7 @@ class WindowNavigatorPanel(QWidget):
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
         self.search_input.setClearButtonEnabled(True)
-        if not self._embedded:
-            self.search_input.installEventFilter(self)
+        self.search_input.installEventFilter(self)
         self.search_input.textChanged.connect(self._filter_window_list)
         layout.addWidget(self.search_input)
 
@@ -2706,6 +2707,12 @@ class WindowNavigatorPanel(QWidget):
         self.window_list = NavListWidget()
         self.window_list.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.window_list.setHorizontalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self._no_matches = QLabel(t("window.no_matches"))
+        self._no_matches.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._no_matches.setWordWrap(True)
+        self._no_matches.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        QVBoxLayout(self.window_list.viewport()).addWidget(self._no_matches)
+        self._no_matches.hide()
         # 拖出列表、在另一块显示器上松手 → 把该窗口搬过去
         self.window_list.dropped_outside.connect(self._on_item_dropped_outside)
         self.window_list.thumbnail_provider = self._window_thumbnail
@@ -3025,6 +3032,7 @@ class WindowNavigatorPanel(QWidget):
             self.title_label.setText(t("window.navigator_list_title"))
         self.group_move_grip.setToolTip(t("window.group_move_tooltip"))
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
+        self._no_matches.setText(t("window.no_matches"))
         self.maximize_all_btn.setAccessibleName(t("window.maximize_all"))
         self.maximize_all_btn.setToolTip(t("window.maximize_all"))
         self.settings_btn.setToolTip(t("window.settings_tooltip"))
@@ -3193,9 +3201,11 @@ class WindowNavigatorPanel(QWidget):
             tab.check_pointer()
 
     def navigator_visible(self):
-        return self.isVisible() or self._show_on_activate or (self._edge_tab is not None and self._edge_tab.docked_screen is not None)
+        return (self.isVisible() or self._show_on_activate or self._search_dismissed
+                or (self._edge_tab is not None and self._edge_tab.docked_screen is not None))
 
     def setVisible(self, visible):
+        self._search_dismissed = False
         tab = getattr(self, '_edge_tab', None)
         anchor = None
         if tab is not None and (not visible or tab.docked_screen is not None):
@@ -3712,6 +3722,9 @@ class WindowNavigatorPanel(QWidget):
         # Compact labels and tooltips use the directory. Name sorting still
         # depends on the title even when the visible label stays the same.
         window = self.sender()
+        # Compact rows can keep their labels while their searchable titles change.
+        if self._compact_mode and self.search_input.text().strip():
+            self._filter_window_list(self.search_input.text(), preserve=True)
         if (self._sort_mode != 'name' and self._last_window_info
                 and window in self._cached_windows and window.isVisible()
                 and not getattr(window, '_closing_in_progress', False)
@@ -3755,17 +3768,89 @@ class WindowNavigatorPanel(QWidget):
         QTimer.singleShot(
             0, lambda: None if sip.isdeleted(self) else self._check_and_refresh())
 
-    def _filter_window_list(self, text: str):
-        """根据搜索文本过滤窗口列表（支持空格分隔的多关键词）"""
-        keywords = text.lower().split()
+    def _dismiss_search(self):
+        if self.search_input.text():
+            self.search_input.clear()
+            return
+        window = self._pinned_window() or self._viewed_window()
+        if self._embedded:
+            if window is not None and window.nav_panel is self and window._nav_sidebar_preview:
+                window._toggle_nav_sidebar_preview()
+            else:
+                self.set_folded(True)
+                if window is not None and window.nav_panel is self:
+                    window._sync_embedded_nav()
+        else:
+            edge = self._edge_tab.edge()
+            if edge:
+                self._edge_tab.stow(self.screen(), edge, self.frameGeometry())
+            else:
+                # Closing disables the navigator globally. Keep it available
+                # for the next toggle without changing the saved preference.
+                self.hide()
+                self._search_dismissed = True
+        if window is not None:
+            self._activate_window(window)
+            self._focus_window_terminal(window)
+
+    def _search_key(self, event):
+        key = event.key()
+        if (event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+                or key not in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Return,
+                               Qt.Key.Key_Enter, Qt.Key.Key_Escape)):
+            return False
+        event.accept()
+        arrows = (Qt.Key.Key_Up, Qt.Key.Key_Down)
+        if event.type() == QEvent.Type.ShortcutOverride or (event.isAutoRepeat() and key not in arrows):
+            return True
+        listing = self.window_list
+        if key == Qt.Key.Key_Escape:
+            self._dismiss_search()
+        elif key in arrows:
+            step = 1 if key == Qt.Key.Key_Down else -1
+            row = listing.currentRow()
+            if row < 0 and step < 0:
+                row = listing.count()
+            row += step
+            while 0 <= row < listing.count():
+                if not listing.isRowHidden(row):
+                    listing.setCurrentRow(row)
+                    listing.scrollToItem(listing.item(row))
+                    break
+                row += step
+        else:
+            item = listing.currentItem()
+            if item is not None and not item.isHidden():
+                self._on_item_clicked(item)
+        return True
+
+    def _filter_window_list(self, text: str, *, preserve=False):
+        """Match every word across the displayed name, title and directory."""
+        keywords = text.casefold().replace('\\', '/').split()
+        first = None
         for i in range(self.window_list.count()):
             item = self.window_list.item(i)
             if not keywords:
                 item.setHidden(False)
             else:
-                item_text = item.text().lower()
-                # 所有关键词都必须匹配
-                item.setHidden(not all(kw in item_text for kw in keywords))
+                fields = [item.text()]  # Includes a configured alias and number.
+                window = self._resolve_window(item)
+                if window is not None:
+                    fields.extend((window.windowTitle(), str(window._window_cwd or '')))
+                haystack = '\n'.join(fields).casefold().replace('\\', '/')
+                item.setHidden(not all(word in haystack for word in keywords))
+            if first is None and not item.isHidden():
+                first = item
+        self._no_matches.setVisible(bool(keywords) and first is None)
+        current = self.window_list.currentItem()
+        if keywords and (not preserve or current is None or current.isHidden()):
+            self.window_list.setCurrentItem(first)
+            if first is not None:
+                self.window_list.scrollToItem(first)
+        elif not keywords and not preserve:
+            viewed = self._items_by_window.get(self.window_list.viewed_window_id)
+            if viewed is not None:
+                self.window_list.setCurrentItem(viewed)
         self.window_list.sync_pulse()
         self._queue_hover_refresh()
 
@@ -3851,6 +3936,8 @@ class WindowNavigatorPanel(QWidget):
             self._edge_tab._fade.stop()  # Discard any target color from the previous theme.
             self._edge_tab.sync_markers()
 
+        self._no_matches.setStyleSheet(
+            f"background: transparent; color: {th['text_dim']}; border: none; font-size: {self._sf(13)}px;")
         self.search_input.setStyleSheet(f"""
             QLineEdit {{
                 background-color: {th['bg_medium']};
@@ -3958,11 +4045,39 @@ class WindowNavigatorPanel(QWidget):
             windows.sort(key=manual_sort_key)
         return windows
 
-    def _set_row_label(self, item, window, number):
-        item.setText(f"{number}. {self.window_display_name(window)}")
+    def _sync_row_labels(self, windows):
+        # Group before filtering so typing never changes the names or numbering.
+        groups = {}
+        for number, window in enumerate(windows, 1):
+            item = self._items_by_window.get(id(window))
+            if item is None:
+                continue
+            name = self.window_display_name(window)
+            path = Path(window._window_cwd) if window._window_cwd else None
+            groups.setdefault(name, []).append((item, number, path))
+
+        for name, rows in groups.items():
+            paths = {path for _, _, path in rows if path}
+            labels = {}
+            if len(paths) > 1:
+                # For identical aliases under one parent, include the folder too.
+                parents = {path.parent for path in paths}
+                parts = {path: (path.parent if len(parents) == len(paths) else path).parts
+                         for path in paths}
+                for path, components in parts.items():
+                    for depth in range(1, len(components) + 1):
+                        suffix = components[-depth:]
+                        if all(other == path or peer[-depth:] != suffix for other, peer in parts.items()):
+                            labels[path] = f"{name} · {Path(*suffix)}"
+                            break
+            for item, number, path in rows:
+                self._set_row_label(item, number, labels.get(path, name), path)
+
+    def _set_row_label(self, item, number, name, path):
+        item.setText(f"{number}. {name}")
         hints = []
-        if window._window_cwd:
-            hints.append(escape(self._extract_folder_name(window.windowTitle(), window)))
+        if path:
+            hints.append(escape(str(path)))
         shortcut = getattr(self, "_number_shortcuts", {}).get(number)
         if shortcut and shortcut.isEnabled():
             keys = escape(shortcut.key().toString(QKeySequence.SequenceFormat.NativeText))
@@ -3974,27 +4089,23 @@ class WindowNavigatorPanel(QWidget):
         previous = self._last_window_info
         if not previous or len(previous) != len(current):
             return False
-        changes = []
-        for number, (old, new) in enumerate(zip(previous, current), 1):
+        changed = False
+        for old, new in zip(previous, current):
             if old == new:
                 continue
             # Identity/order, color and screen membership require a full layout.
             if old[0] != new[0] or old[2:4] != new[2:4]:
                 return False
-            item = self._items_by_window.get(new[0])
-            if item is not None:
-                changes.append((item, windows[number - 1], number))
+            if new[0] in self._items_by_window:
+                changed = True
         self._last_window_info = current
-        keywords = self.search_input.text().lower().split()
-        for item, window, number in changes:
-            self._set_row_label(item, window, number)
-            if keywords:
-                text = item.text().lower()
-                item.setHidden(not all(word in text for word in keywords))
-        if changes:
-            if keywords:
-                self.window_list.sync_pulse()
-            self._queue_hover_refresh()
+        if changed:
+            # A rename can also remove or add a suffix on an unchanged peer.
+            self._sync_row_labels(windows)
+            if self.search_input.text().strip():
+                self._filter_window_list(self.search_input.text(), preserve=True)
+            else:
+                self._queue_hover_refresh()
             if self._folded_menu is not None:
                 self._folded_menu._sync_actions()
             if self._embedded:
@@ -4071,7 +4182,7 @@ class WindowNavigatorPanel(QWidget):
         # 重建 id → weakref 映射；旧的失效项会自然淘汰
         import weakref as _weakref
         new_refs: dict = {}
-        for idx, window in enumerate(windows, 1):
+        for window in windows:
             try:
                 if sip.isdeleted(window):
                     continue
@@ -4080,7 +4191,6 @@ class WindowNavigatorPanel(QWidget):
                     continue
                 color = self._item_text_color(window.get_window_color())
                 item = QListWidgetItem()
-                self._set_row_label(item, window, idx)
                 wid = id(window)
                 # 只把 id（Python int）塞进 UserRole；真正的对象通过 weakref 解
                 item.setData(Qt.ItemDataRole.UserRole, wid)
@@ -4094,6 +4204,7 @@ class WindowNavigatorPanel(QWidget):
             except Exception:
                 continue  # 窗口在处理过程中被删除/不稳定，跳过
         self._window_refs = new_refs
+        self._sync_row_labels(windows)
 
         self.window_list.blockSignals(False)
 
@@ -4101,7 +4212,7 @@ class WindowNavigatorPanel(QWidget):
         # 钉死模式（内嵌面板）永远高亮宿主窗口自己
         if self.window_list.count() > 0:
             pinned = self._pinned_window()
-            if pinned is not None:
+            if pinned is not None and not self.search_input.text().strip():
                 prev_id = id(pinned)
             target_row = 0
             if prev_id is not None:
@@ -4115,8 +4226,8 @@ class WindowNavigatorPanel(QWidget):
             if current_item:
                 self._update_item_colors(current_item)
 
-        self._filter_window_list(self.search_input.text())
-        if scroll_position:
+        self._filter_window_list(self.search_input.text(), preserve=True)
+        if scroll_position and not self.search_input.text().strip():
             # Restoring the selection can scroll an off-screen row into view.
             # Recompute the range after filtering before restoring the viewport.
             self.window_list.doItemsLayout()
@@ -4260,6 +4371,9 @@ class WindowNavigatorPanel(QWidget):
                     if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
                         action.trigger()
                     return True
+            if (obj is self.search_input and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
+                    and self._search_key(event)):
+                return True
             if obj is self._toolbar_viewport and event.type() == QEvent.Type.Resize:
                 self._fit_title_switcher_width()
             if obj == self.window_list.viewport():
@@ -4272,7 +4386,7 @@ class WindowNavigatorPanel(QWidget):
                         self._update_all_item_colors()
                 elif event.type() == QEvent.Type.ToolTip:
                     self.window_list.itemDelegate().show_clipped_tooltip(
-                        self.window_list, self.window_list.itemAt(event.pos()))
+                        self.window_list, self.window_list.itemAt(event.pos()), show_full=True)
                     return True
                 elif event.type() == QEvent.Type.MouseButtonPress:
                     self.window_list.itemDelegate().clear_clipped_tooltip()
@@ -4871,7 +4985,7 @@ class WindowNavigatorPanel(QWidget):
             self.window_list.viewport().update()
         for i in range(self.window_list.count()):
             item = self.window_list.item(i)
-            if item and item.data(Qt.ItemDataRole.UserRole) == target_id:
+            if item and item.data(Qt.ItemDataRole.UserRole) == target_id and not item.isHidden():
                 self.window_list.blockSignals(True)
                 self.window_list.setCurrentRow(i)
                 self.window_list.blockSignals(False)
