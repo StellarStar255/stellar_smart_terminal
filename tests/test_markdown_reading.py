@@ -1987,7 +1987,8 @@ def test_round30_heading_cache_and_unicode(pane, tmp_path):
     pane.goto_line(3)
     e.insertPlainText('~~~')
     assert pane.status.timer.isActive()
-    QTest.qWait(450)
+    from PyQt6.QtTest import QSignalSpy
+    assert QSignalSpy(pane.status.timer.timeout).wait(2000)
     assert pane.status.headings == list(source_headings(e.toPlainText().split('\n')))
     path = tmp_path / 'rain.md'
     path.write_text('# Rain', encoding='utf8')
