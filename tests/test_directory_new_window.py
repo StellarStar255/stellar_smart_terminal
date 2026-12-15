@@ -658,7 +658,14 @@ class DirectoryNewWindowTest(unittest.TestCase):
             try:
                 QTest.keyClick(field, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
                 old = win._ql_path_request
-                QTest.qWait(470)
+                self.assertIsNotNone(old)
+                self.assertTrue(win._ql_timeout.isActive())
+                # Wait for actual timer delivery, still well before the
+                # simulated filesystem request can return on its own.
+                for _ in range(150):
+                    if win._ql_retry.isVisible():
+                        break
+                    QTest.qWait(10)
                 self.assertTrue(win._ql_retry.isVisible())
                 self.assertIsNone(win._ql_path_request)
                 self.assertEqual(field.text(), 'lake-shore')
