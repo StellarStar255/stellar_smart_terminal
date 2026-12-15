@@ -494,6 +494,49 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertEqual(popup.pos(), origin)
             self.assertTrue(popup.isVisible())
 
+    def test_quick_launch_footer_cannot_stretch_on_external_resize(self):
+        win = self.win
+        win.working_dir_history = [str(Path(self.tmp.name, f'plot-{n}')) for n in range(12)]
+        self.app.processEvents()
+        for _ in range(2):
+            win._show_quick_launch_menu()
+            self.app.processEvents()
+            popup = win._ql_popup
+            for query in ('', 'plot', 'no-such-garden'):
+                win._ql_search.setText(query)
+                self.app.processEvents()
+                size = popup.size()
+                footer_height = win._ql_footer.height()
+                popup.resize(size.width() + 20, size.height() + 390)
+                self.app.processEvents()
+                self.assertEqual(win._ql_footer.height(), footer_height)
+                self.assertEqual(popup.size(), size)
+                self.assertEqual(popup.minimumSize(), popup.maximumSize())
+                self.assertLessEqual(footer_height, win._ql_footer.sizeHint().height() + 2)
+            win._ql_hide()
+
+    def test_quick_launch_recovers_from_native_resize(self):
+        if self.app.platformName() != 'cocoa':
+            self.skipTest('Requires a macOS native window')
+        win = self.win
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        QTest.qWait(100)
+        popup = win._ql_popup
+        native = win._native_ns_window(popup)
+        if native is None:
+            self.skipTest('Requires the AppKit bridge')
+        size = popup.size()
+        footer_height = win._ql_footer.height()
+        frame = native.frame()
+        frame.origin.y -= 320
+        frame.size.height += 320
+        native.setFrame_display_(frame, True)
+        QTest.qWait(150)
+        self.assertEqual(popup.size(), size)
+        self.assertEqual(native.frame().size.height, size.height())
+        self.assertEqual(win._ql_footer.height(), footer_height)
+
     def test_quick_launch_follows_window_geometry(self):
         from PyQt6.QtCore import QPoint
         win = self.win

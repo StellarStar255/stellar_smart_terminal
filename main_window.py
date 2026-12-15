@@ -46,7 +46,7 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QMainWindow, QWidget, QLayout, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QStatusBar,
     QMessageBox, QFileDialog, QSplitter,
     QTextEdit, QFrame, QDialog, QLineEdit, QListWidget,
@@ -2840,6 +2840,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             }
         """)
         popup_layout = QVBoxLayout(popup)
+        # Follow content changes (font, locale, scrollbar) but reject external
+        # resizes that would otherwise stretch the footer below the six rows.
+        popup_layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
         popup_layout.setContentsMargins(0, 0, 0, 0)
         popup_layout.addWidget(container)
 
@@ -2990,6 +2993,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         class _QuickLaunchFilter(QObject):
             positioning = False
 
+            resize_pending = False
+
+            def restore_content_size(self):
+                self.resize_pending = False
+                if popup.isVisible() and popup.size() != popup.sizeHint():
+                    popup.resize(popup.sizeHint())
+                    mw._position_quick_launch()
+
             def eventFilter(self, obj, event):
                 kind = event.type()
                 if obj is viewport and kind in (QEvent.Type.MouseMove, QEvent.Type.HoverMove, QEvent.Type.HoverEnter):
@@ -3000,6 +3011,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 elif kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Shift:
                     mw._ql_highlight_window(kind == QEvent.Type.KeyPress)
                 elif kind in (QEvent.Type.Move, QEvent.Type.Resize) and isinstance(obj, QWidget):
+                    # Cocoa can bypass Qt's size constraints. Wait until native
+                    # resize delivery finishes before restoring the layout size.
+                    if (obj is popup and kind == QEvent.Type.Resize and not self.resize_pending
+                            and popup.size() != popup.sizeHint()):
+                        self.resize_pending = True
+                        QTimer.singleShot(0, self.restore_content_size)
                     # The corner widget can move independently when toolbars wrap.
                     button = mw.quick_launch_btn
                     if not self.positioning and (obj is popup or obj is button or obj.isAncestorOf(button)):
