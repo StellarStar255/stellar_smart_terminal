@@ -1713,7 +1713,9 @@ def _export_pdf(pane, path, options=None):
         # including on Windows when the parent uses the offscreen plugin.
         if not finished.wait(40000):
             warning.assert_not_called()
-            pytest.fail(f'PDF export timeout: {dialog.process.state()}, progress={dialog.value()}')
+            detail = f'{dialog.process.state()}, progress={dialog.value()}'
+            dialog.cancel_render()
+            pytest.fail(f'PDF export timeout: {detail}')
         warning.assert_not_called()
         assert finished[0][0] == 0
         assert path.is_file()
@@ -1859,13 +1861,15 @@ def test_round27_export_job(pane, tmp_path, pdf):
         progress.close()
         QTest.qWait(120)
         assert target.read_bytes() == b'unchanged'
-        start_export(pane, pane, target, pdf, PageOptions())
+        from PyQt6.QtTest import QSignalSpy
+        retry = start_export(pane, pane, target, pdf, PageOptions())
+        finished = QSignalSpy(retry.process.finished)
         pane.editor.setPlainText('Newer')
-        for _ in range(200):
-            QTest.qWait(15)
-            if target.read_bytes() != b'unchanged' or warning.called:
-                break
+        if not finished.wait(40000):
+            retry.cancel_render()
+            pytest.fail('Export retry did not finish')
         warning.assert_not_called()
+        assert finished[0][0] == 0
     data = target.read_bytes()
     if pdf:
         assert data.startswith(b'%PDF')

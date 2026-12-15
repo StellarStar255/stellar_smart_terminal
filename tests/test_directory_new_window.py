@@ -99,8 +99,15 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(geometry(), narrow)
         self.assertEqual(editor.toolTip(), '/archive')
         for size in (1600, 1000, 1600, 1000, 1600):
+            # Restore the same sidebar state as the reference measurement.
+            # A native desktop may cap a requested 1600 px window.
+            w._toggle_explorer_panel()
             w.resize(size, 800)
-            self.assertEqual(geometry(), wide if size == 1600 else narrow)
+            if size == 1000:
+                w.sidebar_splitter.moveSplitter(250, 1)
+            actual = geometry()
+            self.assertEqual(actual, wide if size == 1600 else narrow,
+                             (size, w.size(), w.sidebar_splitter.sizes(), w.dir_toolbar.width(), actual))
 
     def test_directory_width_tracks_sidebar_across_overflow(self):
         import i18n

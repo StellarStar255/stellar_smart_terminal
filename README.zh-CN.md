@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.193 更新说明](docs/releases/v1.35.193.md) — 目录输入框随窗口和侧栏宽度调整，切换长短路径时保持稳定。悬停可查看完整路径。
+[v1.35.194 更新说明](docs/releases/v1.35.194.md) — 目录输入框随窗口和侧栏宽度调整，切换长短路径时保持稳定。悬停可查看完整路径。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
