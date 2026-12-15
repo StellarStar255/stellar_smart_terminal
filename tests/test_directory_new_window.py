@@ -981,8 +981,12 @@ class DirectoryNewWindowTest(unittest.TestCase):
         win._show_quick_launch_menu()
         field = win._ql_search
         count = win._ql_list.count()
+        width = win._ql_popup.width()
+        hint = field.sizeHint().width()
         field.setText('missing-orchard')
         QTest.qWait(200)
+        self.assertEqual(field.sizeHint().width(), hint)
+        self.assertEqual(win._ql_popup.width(), width)
         self.assertTrue(win._ql_empty.isVisible())
         button = field.findChild(QToolButton)
         self.assertTrue(button.isVisible())

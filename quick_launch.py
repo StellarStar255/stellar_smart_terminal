@@ -80,6 +80,14 @@ class DirectorySearch(QLineEdit):
         self.clear_button.clicked.connect(self.clear)
         self.textChanged.connect(self._update_clear)
 
+    def sizeHint(self):
+        # Text margins protect the input from the clear button. They must
+        # not widen the popup and move the history buttons while typing.
+        size = super().sizeHint()
+        margins = self.textMargins()
+        size.setWidth(size.width() - margins.left() - margins.right())
+        return size
+
     def _update_clear(self, text):
         self.clear_button.setVisible(bool(text))
         margin = self.clear_button.width() if text else 0
