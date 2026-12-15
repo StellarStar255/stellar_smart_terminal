@@ -24,6 +24,20 @@ Say your tests are running and you need to fix something in another repo. Click 
 
 Recent folders are saved across restarts. Click **⚡** and choose a folder to run your selected preset in a new tab, or **Shift-click** it for a separate window. You can also paste an existing folder path into the **Directory** field and click **Open as New Window**.
 
+## Split panes and resize them with Spring
+
+Click **Split** to put two terminals side by side. Select the terminal on the right and click **V-Split** to divide it into two stacked panes.
+
+Open a file beside the terminals. With **Spring** on, click the editor to give your code more room, then click a terminal to give it more room. Both stay visible. Spring is on by default and pauses when there's plenty of space. To toggle it, right-click a terminal and choose **Spring (All Windows)**.
+
+![Splitting a terminal into three panes, then clicking between the editor and terminal to see Spring resize them](assets/split-spring-en.gif)
+
+## Drag tabs to split or merge windows
+
+With two or more tabs open, drag one to an empty spot on your desktop to give it its own window. Drag it back to the tab bar to rejoin the original window. To see both terminals at once, drag the tab to an edge of the terminal area and release when the side you want lights up.
+
+![Dragging the Changes tab out to a new window, back to the tab bar, then to the right edge for a side-by-side view](assets/drag-merge-en.gif)
+
 ## Switch projects with Window Navigator
 
 With several projects open and the file sidebar visible, check **Window Navigator** in the toolbar to show the window list. You can also open it from **View → Window Navigator**. Type part of a window name, such as `api`, then click `api-server` to return to that terminal and keep typing. To keep a separate navigator above your project windows, choose **View → Show Floating Window Navigator**.
