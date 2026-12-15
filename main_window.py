@@ -2904,7 +2904,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         list_widget.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerItem)
         layout.addWidget(list_widget)
 
-        self._ql_remove = QPushButton("×", list_widget.viewport())
+        viewport = list_widget.viewport()
+        self._ql_remove_path = None
+        self._ql_remove = QPushButton("×", viewport)
         self._ql_remove.setAutoDefault(False)
         self._ql_remove.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._ql_remove.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2985,9 +2987,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
             def eventFilter(self, obj, event):
                 kind = event.type()
-                if obj is list_widget.viewport() and kind == QEvent.Type.MouseMove:
+                if obj is viewport and kind == QEvent.Type.MouseMove and isinstance(event, QMouseEvent):
                     mw._ql_position_remove(event.position().toPoint())
-                elif obj is list_widget.viewport() and kind == QEvent.Type.Leave:
+                elif obj is viewport and kind == QEvent.Type.Leave:
                     mw._ql_remove.hide()
                 elif kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Shift:
                     mw._ql_highlight_window(kind == QEvent.Type.KeyPress)
@@ -3191,11 +3193,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _ql_position_remove(self, pos):
         listing = self._ql_list
         button = self._ql_remove
+        if button.isDown():
+            return
         item = listing.itemAt(pos) if listing.viewport().rect().contains(pos) else None
         data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         if not data or data[0] != "history" or not listing.isVisible():
             button.hide()
             return
+        self._ql_remove_path = data[1]
         rect = listing.visualItemRect(item)
         size = min(rect.height() - 4, max(22, button.fontMetrics().height() + 4))
         button.setGeometry(listing.viewport().width() - size - 4, rect.y() + (rect.height() - size) // 2,
@@ -3208,7 +3213,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if item is None:
             return
         kind, path = item.data(Qt.ItemDataRole.UserRole)
-        if kind != "history" or path == self._window_cwd:
+        if kind != "history" or path == self._window_cwd or path != self._ql_remove_path:
             return
         self._reload_dir_history_from_config()
         paths = self.working_dir_history
@@ -3216,7 +3221,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             index = paths.index(path)
             following = paths[index + 1] if index + 1 < len(paths) else None
             self._ql_removed.append((path, following, self._working_dir_freq.get(path, 1)))
-            self._apply_dir_history_edit(paths[:index] + paths[index + 1:])
+            self._apply_dir_history_edit(paths, paths[:index] + paths[index + 1:])
         self._ql_refresh_history()
 
     def _ql_undo_history(self):
@@ -3227,14 +3232,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if path not in self.working_dir_history:
             self._dir_history_restores[path] = following
             self._working_dir_freq[path] = frequency
-            self._apply_dir_history_edit(self.working_dir_history + [path], restoring=True)
+            paths = self.working_dir_history
+            self._apply_dir_history_edit(paths, paths + [path], restoring=True)
         self._ql_refresh_history()
 
     def _ql_refresh_history(self):
         listing = self._ql_list
         scroll = listing.verticalScrollBar().value()
+        current = listing.currentItem()
+        selected = current.data(Qt.ItemDataRole.UserRole) if current else None
         self._ql_rebuild_dirs()
         self._ql_update_list(self._ql_search.text())
+        if selected and selected[0] == "history":
+            for row in range(listing.count()):
+                if listing.item(row).data(Qt.ItemDataRole.UserRole) == selected:
+                    listing.setCurrentRow(row)
+                    break
         listing.verticalScrollBar().setValue(scroll)
         self._ql_sync_remove()
         self._ql_show_undo()
@@ -3399,10 +3412,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         dialog = DirectoryHistoryDialog(original, self, theme=self.THEMES.get(self.current_theme, self.THEMES["午夜黑"]))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        self._apply_dir_history_edit(dialog.get_directories())
+        self._apply_dir_history_edit(original, dialog.get_directories())
 
-    def _apply_dir_history_edit(self, new_dirs, *, restoring=False):
-        original = self.working_dir_history
+    def _apply_dir_history_edit(self, original, new_dirs, *, restoring=False):
         if new_dirs == original:
             return
         added = set(new_dirs) - set(original)

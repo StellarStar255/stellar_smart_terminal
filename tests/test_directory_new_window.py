@@ -561,7 +561,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.app.processEvents()
         win._show_quick_launch_menu()
         listing = win._ql_list
-        footer = win._ql_window_hint.parentWidget()
+        footer = win._ql_footer
         self.assertLess(listing.geometry().bottom(), footer.y())
         for size in (0, 14, 18, 12):
             win._gui_font_size = size
@@ -579,6 +579,112 @@ class DirectoryNewWindowTest(unittest.TestCase):
                         self.assertEqual(listing.visualItemRect(listing.item(first)).top(), 0)
                         bottom = listing.visualItemRect(listing.item(first + 5)).bottom()
                         self.assertEqual(bottom, listing.viewport().rect().bottom())
+
+    def test_quick_launch_remove_and_undo_history(self):
+        import app_config
+        from i18n import t
+
+        win = self.win
+        paths = [str(Path(self.tmp.name, name)) for name in ('north/maps', 'notes', 'south/maps')]
+        for path in paths:
+            Path(path).mkdir(parents=True)
+        app_config.update_config({
+            'working_dir_history': paths, 'working_dir_freq': dict.fromkeys(paths, 5),
+            'working_dir_removed': [os.getcwd()], 'working_dir_manual_order': True,
+        })
+        win._reload_dir_history_from_config()
+        stale = self.MW()
+        win.detached_windows.append(stale)
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        listing = win._ql_list
+        button = win._ql_remove
+
+        def hover(row):
+            QTest.mouseMove(win._ql_popup.windowHandle(), listing.viewport().mapTo(
+                win._ql_popup, listing.visualItemRect(listing.item(row)).center()))
+            self.app.processEvents()
+
+        hover(0)
+        self.assertFalse(button.isVisible())
+        hover(1)
+        self.assertTrue(button.isVisible())
+        self.assertEqual(button.toolTip(), t('quick_launch.remove'))
+        hover(listing.count() - 1)
+        self.assertFalse(button.isVisible())
+        win._ql_search.setText('maps')
+        for count in (1, 0):
+            hover(0)
+            self.assertTrue(button.isVisible())
+            pos = button.mapTo(win._ql_popup, button.rect().center())
+            QTest.mouseMove(win._ql_popup.windowHandle(), pos)
+            QTest.mouseClick(win._ql_popup.windowHandle(), Qt.MouseButton.LeftButton, pos=pos)
+            self.app.processEvents()
+            self.assertTrue(win._ql_popup.isVisible())
+            self.assertTrue(win._ql_undo.isVisible())
+            self.assertEqual(win._ql_search.text(), 'maps')
+            self.assertEqual(listing.count(), count)
+        self.assertTrue(win._ql_empty.isVisible())
+        stale._save_config()
+        self.assertEqual(app_config.read_config()['working_dir_history'], [paths[1]])
+        self.assertTrue(all(Path(p).is_dir() for p in paths))
+        for expected in (paths[1:], paths):
+            QTest.mouseClick(win._ql_undo, Qt.MouseButton.LeftButton)
+            config = app_config.read_config()
+            self.assertEqual(config['working_dir_history'], expected)
+            self.assertTrue(config['working_dir_manual_order'])
+            self.assertEqual(config['working_dir_freq'][expected[-1]], 5)
+        self.assertTrue(win._ql_window_hint.isVisible())
+        self.assertEqual(self.started, [])
+
+    def test_quick_launch_remove_preserves_scroll_and_keyboard_selection(self):
+        win = self.win
+        paths = [str(Path(self.tmp.name, f'fern-{i}')) for i in range(15)]
+        win.working_dir_history = paths.copy()
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        listing = win._ql_list
+        listing.setCurrentRow(8)
+        listing.verticalScrollBar().setValue(5)
+        pos = listing.viewport().mapTo(win._ql_popup, listing.visualItemRect(listing.item(6)).center())
+        QTest.mouseMove(win._ql_popup.windowHandle(), pos)
+        self.assertTrue(win._ql_remove.isVisible())
+        QTest.mouseClick(win._ql_remove, Qt.MouseButton.LeftButton)
+        self.assertNotIn(paths[5], win.working_dir_history)
+        self.assertEqual(listing.verticalScrollBar().value(), 5)
+        self.assertEqual(listing.currentItem().toolTip(), paths[7])
+        win._ql_hide()
+        self.assertFalse(win._ql_removed)
+        win._show_quick_launch_menu()
+        self.assertTrue(win._ql_tab_hint.isVisible())
+
+    def test_quick_launch_removal_timeout_and_path_hint(self):
+        import app_config
+        win = self.win
+        folder = Path(self.tmp.name, 'fern-study')
+        folder.mkdir()
+        win.working_dir_history = [str(folder)]
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        listing = win._ql_list
+        win._ql_search.setText(str(folder))
+        self._wait_for_path_hint()
+        QTest.mouseMove(win._ql_popup.windowHandle(), listing.viewport().mapTo(
+                win._ql_popup, listing.visualItemRect(listing.item(0)).center()))
+        self.assertFalse(win._ql_remove.isVisible())
+        win._ql_search.clear()
+        QTest.mouseMove(win._ql_popup.windowHandle(), listing.viewport().mapTo(
+                win._ql_popup, listing.visualItemRect(listing.item(1)).center()))
+        self.assertTrue(win._ql_remove.isVisible())
+        QTest.mouseClick(win._ql_remove, Qt.MouseButton.LeftButton)
+        self.assertTrue(win._ql_undo.isVisible())
+        win._ql_undo_timer.start(20)
+        QTest.qWait(60)
+        self.assertTrue(win._ql_tab_hint.isVisible())
+        self.assertFalse(win._ql_removed)
+        config = app_config.read_config()
+        self.assertFalse(config.get('working_dir_manual_order'))
+        self.assertIn(str(folder), config['working_dir_removed'])
 
     def _wait_for_path_hint(self):
         for _ in range(100):
