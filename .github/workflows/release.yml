@@ -161,6 +161,12 @@ jobs:
         run: |
           .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed"
 
+      - name: Verify Git drafts, commit language and Explorer gestures (Cocoa)
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: |
+          .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_git_async_ops.py tests/test_git_workspace_repositories.py tests/test_editor_tabs.py tests/test_explorer_dblclick_toggle.py tests/test_directory_new_window.py -k "shift_double_click or reveal_editor_file or reveal_uses_clicked or generated_draft or edited_draft or worktree_draft or generated_messages_undo or commit_language or generate_requests_commit or generate_tooltip or bounds_large_diff or cancel_generation or cancel_during_initial or waits_for_all_pending or language_refresh_keeps"
+
       - name: Verify forwarding, quick menus and navigator (Cocoa)
         env:
           QT_QPA_PLATFORM: cocoa
@@ -264,6 +270,12 @@ jobs:
           STELLAR_MARKDOWN_EXE: "dist/StellarSmartTerminal/StellarSmartTerminal.exe"
         run: |
           .venv-build/Scripts/python.exe -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed"
+
+      - name: Verify Git drafts, commit language and Explorer gestures (Windows)
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          .venv-build/Scripts/python.exe -m pytest -v --timeout=60 --timeout-method=thread tests/test_git_async_ops.py tests/test_git_workspace_repositories.py tests/test_editor_tabs.py tests/test_explorer_dblclick_toggle.py tests/test_directory_new_window.py -k "shift_double_click or reveal_editor_file or reveal_uses_clicked or generated_draft or edited_draft or worktree_draft or generated_messages_undo or commit_language or generate_requests_commit or generate_tooltip or bounds_large_diff or cancel_generation or cancel_during_initial or waits_for_all_pending or language_refresh_keeps"
 
       - name: Verify forwarding, quick menus and navigator (Windows)
         env:
@@ -403,6 +415,12 @@ jobs:
           STELLAR_MARKDOWN_EXE: "dist/StellarSmartTerminal/StellarSmartTerminal"
         run: |
           xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed"'
+
+      - name: Verify Git drafts, commit language and Explorer gestures (X11)
+        env:
+          QT_QPA_PLATFORM: xcb
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_git_async_ops.py tests/test_git_workspace_repositories.py tests/test_editor_tabs.py tests/test_explorer_dblclick_toggle.py tests/test_directory_new_window.py -k "shift_double_click or reveal_editor_file or reveal_uses_clicked or generated_draft or edited_draft or worktree_draft or generated_messages_undo or commit_language or generate_requests_commit or generate_tooltip or bounds_large_diff or cancel_generation or cancel_during_initial or waits_for_all_pending or language_refresh_keeps"'
 
       - name: Verify forwarding, quick menus and navigator (X11)
         env:

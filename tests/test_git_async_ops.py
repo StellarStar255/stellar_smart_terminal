@@ -558,6 +558,41 @@ class TestGitAsyncOps(unittest.TestCase):
         widget.set_message('another repository')
         self.assertFalse(edit.document().isUndoAvailable())
 
+    def test_commit_language_upgrade_and_restart(self):
+        import json
+
+        directory = Path(self.repo, '.git', 'preferences')
+        directory.mkdir()
+        path = directory / '.smart_terminal_config.json'
+        env = dict(os.environ, STELLAR_DATA_DIR=str(directory))
+        script = """
+import sys
+from PyQt6.QtWidgets import QApplication
+from git_widget import GitPanel
+from i18n import set_language
+app = QApplication([])
+set_language('tr')
+panel = GitPanel()
+assert panel._generation_language() == sys.argv[1]
+if len(sys.argv) > 2:
+    panel._set_commit_language(sys.argv[2])
+panel.shutdown()
+"""
+
+        def run(*args):
+            subprocess.run([sys.executable, '-c', script, *args], check=True,
+                           cwd=Path(__file__).resolve().parents[1], env=env, timeout=20)
+
+        run('tr')
+        old = {'language': 'tr', 'editor_word_wrap': False}
+        path.write_text(json.dumps(old), encoding='utf-8')
+        run('tr', 'en')
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual({k: saved[k] for k in old}, old)
+        self.assertEqual(saved['git_commit_language'], 'en')
+        run('en', 'auto')
+        run('tr')
+
     def test_commit_language_shared_menu_persistence_and_generation(self):
         from PyQt6.QtWidgets import QMenu
         from git_widget import GitPanel
