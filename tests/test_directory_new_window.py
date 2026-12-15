@@ -11,7 +11,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMainWindow
 
 
 class DirectoryNewWindowTest(unittest.TestCase):
@@ -459,6 +459,28 @@ class DirectoryNewWindowTest(unittest.TestCase):
             if opened:
                 self.assertIs(popup.focusWidget(), win._ql_search)
         self.assertIs(win._ql_popup, popup)
+
+    def test_quick_launch_toggle_after_owner_activation(self):
+        win = self.win
+        self.app.processEvents()
+        button = win.quick_launch_btn
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        popup = win._ql_popup
+        # Native activation reaches embedded main windows before the second press.
+        embedded = QMainWindow(win)
+        embedded.setWindowFlags(Qt.WindowType.Widget)
+        self.assertFalse(embedded.isWindow())
+        self.app.sendEvent(embedded, QEvent(QEvent.Type.WindowActivate))
+        self.assertTrue(popup.isVisible())
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        self.app.processEvents()
+        self.assertFalse(popup.isVisible())
+
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        self.assertTrue(popup.isVisible())
+        other = QMainWindow()
+        self.app.sendEvent(other, QEvent(QEvent.Type.WindowActivate))
+        self.assertFalse(popup.isVisible())
 
     def test_quick_launch_dismisses_on_outside_press_without_consuming_click(self):
         win = self.win

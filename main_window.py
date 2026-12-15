@@ -3073,8 +3073,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 elif (kind == QEvent.Type.ApplicationStateChange
                       and QApplication.applicationState() != Qt.ApplicationState.ApplicationActive):
                     mw._ql_hide()
+                # Qt also forwards activation to embedded QMainWindows before
+                # the launcher receives its press. Only a new top-level window
+                # should dismiss the picker here.
                 elif (kind == QEvent.Type.WindowActivate and isinstance(obj, QMainWindow)
-                      and obj is not mw):
+                      and obj.isWindow() and obj is not mw):
                     mw._ql_hide()
                 elif (kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
                       and obj in (popup, search_input, list_widget)
