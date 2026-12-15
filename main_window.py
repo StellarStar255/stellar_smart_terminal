@@ -3337,6 +3337,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def eventFilter(self, obj, event):
         """事件过滤器 - 监听终端焦点变化"""
+        if obj is getattr(self, 'dir_toolbar', None) and event.type() in (
+                QEvent.Type.Resize, QEvent.Type.LayoutRequest, QEvent.Type.Show):
+            self._fit_directory_input()
         # 侧栏拖宽时只有工具栏内容变窄，主窗口不会收到 resizeEvent。
         if obj is self._pinned_flow_widget:
             if event.type() == self._flow_height_event:

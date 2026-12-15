@@ -54,6 +54,46 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
+    def test_directory_width_tracks_available_space_only(self):
+        w = self.win
+        combo = w.working_dir_combo
+        editor = combo.lineEdit()
+        long_path = '/archive/' + 'illustrations/' * 20 + 'index'
+
+        def geometry():
+            QTest.qWait(30)
+            self.assertTrue(w.open_dir_window_btn.isVisible())
+            return combo.width(), w.dir_dropdown_btn.x(), w.open_dir_window_btn.x()
+
+        w.resize(1600, 800)
+        w.current_dir_label.setText('/archive')
+        wide = geometry()
+        self.assertEqual(wide[0], 600)
+        w.working_dir_history = [long_path]
+        w._populate_working_dirs()
+        combo.setCurrentText(long_path)
+        w.current_dir_label.setText(long_path)
+        self.assertEqual(geometry(), wide)
+        self.assertEqual(editor.toolTip(), long_path)
+        editor.home(False)
+        editor.end(False)
+        self.assertEqual(editor.cursorPosition(), len(long_path))
+        self.assertEqual(editor.text(), long_path)
+
+        w._set_full_height_sidebar(True)
+        w._toggle_explorer_panel()
+        w.resize(1000, 800)
+        w.sidebar_splitter.moveSplitter(250, 1)
+        narrow = geometry()
+        self.assertLess(narrow[0], 600)
+        self.assertGreaterEqual(narrow[0], 240)
+        combo.setCurrentText('/archive')
+        w.current_dir_label.setText('/archive')
+        self.assertEqual(geometry(), narrow)
+        self.assertEqual(editor.toolTip(), '/archive')
+        w.resize(1600, 800)
+        self.assertEqual(geometry(), wide)
+
     def test_managed_paths_survive_filter_save_restart_and_stale_window(self):
         import app_config
         from dialogs import DirectoryHistoryDialog

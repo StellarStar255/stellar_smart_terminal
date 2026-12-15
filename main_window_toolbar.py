@@ -1281,7 +1281,7 @@ class ToolbarMixin:
         self.working_dir_combo = QuietPopupComboBox()
         self.working_dir_combo.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         self.working_dir_combo.setEditable(True)
-        self.working_dir_combo.setMinimumWidth(400)
+        self.working_dir_combo.setFixedWidth(600)
         self.working_dir_combo.setStyleSheet("""
             QComboBox {
                 background-color: #1a1a2e;
@@ -1343,6 +1343,7 @@ class ToolbarMixin:
         select_all_edit = SelectAllLineEdit(popup_owner=self.working_dir_combo)
         select_all_edit.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.working_dir_combo.setLineEdit(select_all_edit)
+        select_all_edit.textChanged.connect(select_all_edit.setToolTip)
         select_all_edit.setPlaceholderText(t("dir.input_hint"))
         self.working_dir_combo.setToolTip(t("dir.input_hint"))
         # 目录历史多关键词补全：输入 "llm train" 即过滤出同时含两词的历史目录
@@ -1409,6 +1410,7 @@ class ToolbarMixin:
         self.current_dir_label.setStyleSheet("color: #667eea; font-size: 11px;")
         self.current_dir_label.setToolTip(self._window_cwd)
         self.dir_toolbar.addWidget(self.current_dir_label)
+        self.dir_toolbar.installEventFilter(self)
 
         # 工具栏所有按钮已就绪 → 注册到命令面板
         self._register_palette_commands()
@@ -1416,6 +1418,22 @@ class ToolbarMixin:
         # ⌘K / Ctrl+K 聚焦搜索框
         sc = QShortcut(QKeySequence("Ctrl+K"), self)
         sc.activated.connect(self.command_palette.focus_search)
+
+    def _fit_directory_input(self):
+        # Reserve the action buttons and the overflow arrow. The current path
+        # can move into overflow, so neither it nor history determines width.
+        bar = self.dir_toolbar
+        controls = (self.dir_label, self.dir_dropdown_btn, self.dir_back_btn,
+                    self.browse_btn, self.open_dir_window_btn)
+        # LayoutRequest can arrive while layout().geometry() is still invalid.
+        margins = bar.layout().contentsMargins()
+        remaining = bar.width() - margins.left() - margins.right() - bar._extension.sizeHint().width()
+        for widget in controls:
+            remaining -= min(widget.maximumWidth(), widget.sizeHint().width())
+        remaining -= (len(controls) + 1) * bar.layout().spacing()
+        width = max(240, min(600, remaining))
+        if self.working_dir_combo.minimumWidth() != width:
+            self.working_dir_combo.setFixedWidth(width)
 
     def _detach_main_toolbar_actions(self):
         for action in self.main_toolbar.actions():
