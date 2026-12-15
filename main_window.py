@@ -61,7 +61,7 @@ from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QPointF, QRect, QObject, Q
                           QTextBoundaryFinder, pyqtSignal, pyqtSlot)
 from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence, QMouseEvent, QCursor, QHoverEvent
 
-from quick_launch import (DETAIL_ROLE, CrossButton, DirectoryDelegate, DirectorySearch,
+from quick_launch import (DETAIL_ROLE, STATUS_ROLE, CrossButton, DirectoryDelegate, DirectorySearch,
                           directory_results, parent_hints)
 from terminal_mouse import TerminalTabWidget
 from terminal_widget import TerminalWidget
@@ -2904,13 +2904,15 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             QScrollBar::handle:hover, QScrollBar::handle:pressed { background: #9092b0; }
             QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; border: none; }
         """)
-        list_widget.setItemDelegate(DirectoryDelegate(list_widget))
+        list_widget.setHorizontalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        list_widget.setTextElideMode(Qt.TextElideMode.ElideNone)
         list_widget.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerItem)
         layout.addWidget(list_widget)
 
         viewport = list_widget.viewport()
         self._ql_remove_path = None
         self._ql_remove = CrossButton(viewport, listing=list_widget)
+        list_widget.setItemDelegate(DirectoryDelegate(list_widget, self._ql_remove))
         self._ql_remove.setToolTip(t("quick_launch.remove"))
         self._ql_remove.setAccessibleName(t("quick_launch.remove"))
         self._ql_remove.hide()
@@ -2924,6 +2926,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_hover_timer.timeout.connect(self._ql_check_pointer)
         list_widget.verticalScrollBar().valueChanged.connect(self._ql_sync_hover)
         list_widget.horizontalScrollBar().valueChanged.connect(self._ql_sync_hover)
+        list_widget.horizontalScrollBar().valueChanged.connect(viewport.update)
 
         footer = self._ql_footer = QStackedWidget()
         footer.setObjectName("quickLaunchFooter")
@@ -3053,6 +3056,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_list = list_widget
         self._ql_filter = filt
         self._ql_dirs = []
+        self._ql_missing = set()
 
         # 弹层是惰性创建的：若此时 GUI Font 已选了显式字号，上一轮缩放没赶上它，
         # 这里补跑一次，让搜索框的 14px 基准立刻按当前字号缩放（缓存会记下基准，
@@ -3103,6 +3107,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             item.setData(Qt.ItemDataRole.UserRole, (item_type, dir_path))
             if dir_path:
                 item.setToolTip(dir_path)
+                if dir_path in self._ql_missing:
+                    self._ql_mark_missing(item)
         # A partial path must not silently launch a different history entry.
         if self._ql_path_request is None:
             if lst.count():
@@ -3119,6 +3125,18 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _ql_is_path(text):
         return ('/' in text or '\\' in text or text.startswith('~')
                 or (len(text) >= 2 and text[1] == ':' and text[0].isalpha()))
+
+    def _ql_mark_missing(self, item):
+        if item.data(STATUS_ROLE):
+            return
+        _, path = item.data(Qt.ItemDataRole.UserRole)
+        self._ql_missing.add(path)
+        prefix = t("quick_launch.missing") + "   "
+        split = item.data(DETAIL_ROLE)
+        if split is not None:
+            item.setData(DETAIL_ROLE, split + len(prefix))
+        item.setData(STATUS_ROLE, len(prefix))
+        item.setText(prefix + item.text())
 
     def _ql_check_path(self):
         # A network volume can take seconds to respond. Never block typing.
@@ -3139,30 +3157,33 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_path_request = None
         self._ql_remove.hide()
         lst = self._ql_list
-        # Also remove stale exact matches if the directory has been deleted.
+        # Keep a missing history row available for removal or retry.
         key = os.path.normcase(path)
         selected = lst.currentItem()
         for row in reversed(range(lst.count())):
-            _, directory = lst.item(row).data(Qt.ItemDataRole.UserRole)
+            kind, directory = lst.item(row).data(Qt.ItemDataRole.UserRole)
             if os.path.normcase(os.path.normpath(directory)) == key:
+                if not valid and kind in ("history", "current"):
+                    self._ql_mark_missing(lst.item(row))
+                    continue
                 if lst.item(row) is selected:
                     selected = None
                 lst.takeItem(row)
         if selected is None:
             lst.setCurrentRow(-1)
         if not valid:
+            self._ql_fit_rows()
             if not lst.count():
                 self._ql_empty.setText(t("quick_launch.missing"))
                 self._ql_empty.show()
             self._ql_sync_hover()
             return
 
+        self._ql_missing.discard(path)
         name = os.path.basename(path) or path
         label = "📂 " + t("quick_launch.open", name=name)
         hint = "     ↵ Enter"
-        metrics = lst.fontMetrics()
-        width = lst.width() - 40 - metrics.horizontalAdvance(hint)
-        item = QListWidgetItem(metrics.elidedText(label, Qt.TextElideMode.ElideMiddle, max(0, width)) + hint)
+        item = QListWidgetItem(label + hint)
         item.setData(Qt.ItemDataRole.UserRole, ("path", path))
         item.setData(Qt.ItemDataRole.AccessibleTextRole, label + hint)
         item.setToolTip(path)
@@ -3220,7 +3241,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return
         self._ql_remove_path = data[1]
         rect = listing.visualItemRect(item)
-        size = min(rect.height() - 4, max(22, button.fontMetrics().height() + 4))
+        size = listing.itemDelegate().remove_size(rect.height())
         button.setGeometry(listing.viewport().width() - size - 4, rect.y() + (rect.height() - size) // 2,
                            size, size)
         button.show()
@@ -3257,6 +3278,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _ql_refresh_history(self):
         listing = self._ql_list
         scroll = listing.verticalScrollBar().value()
+        horizontal = listing.horizontalScrollBar().value()
         current = listing.currentItem()
         selected = current.data(Qt.ItemDataRole.UserRole) if current else None
         self._ql_rebuild_dirs()
@@ -3267,6 +3289,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                     listing.setCurrentRow(row)
                     break
         listing.verticalScrollBar().setValue(scroll)
+        listing.horizontalScrollBar().setValue(horizontal)
         self._ql_sync_hover()
         self._ql_show_undo()
 
@@ -3293,11 +3316,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """列表项被点击/回车选中。"""
         item_type, dir_path = item.data(Qt.ItemDataRole.UserRole)
         detach = self._ql_detach_modifier_held()
-        self._ql_hide()
         if item_type == "manage":
+            self._ql_hide()
             self._manage_quick_launch_dirs()
         else:
-            self._quick_launch_with_dir(dir_path, detach=detach)
+            self._quick_launch_with_dir(dir_path, detach=detach, from_picker=True)
 
     def _ql_do_launch(self):
         """Honor immediate Enter on paste, then follow the visible selection."""
@@ -3307,8 +3330,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._ql_on_item_activated(cur)
         elif self._ql_path_request is not None:
             detach = self._ql_detach_modifier_held()
-            self._ql_hide()
-            self._quick_launch_with_dir(text, detach=detach)
+            self._quick_launch_with_dir(text, detach=detach, from_picker=True)
         elif self._ql_is_path(text):
             self._ql_update_list(text)
 
@@ -3319,6 +3341,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ensure_quick_launch_popup()
         popup = self._ql_popup
 
+        self._ql_missing.clear()
         # 重建内容（当前目录可能已变）+ 清空搜索
         self._ql_rebuild_dirs()
         if self._ql_search.text():
@@ -3371,7 +3394,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
 
     def _quick_launch_with_dir(self, dir_path: str, detach: bool = False,
-                               on_detached=None):
+                               on_detached=None, *, from_picker=False):
         """以指定目录快速启动新终端标签页并自动启动预设
 
         注意：不改变当前窗口的工作目录，新tab使用指定目录
@@ -3387,9 +3410,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         dir_path = os.path.normpath(dir_path)
 
         if not os.path.isdir(dir_path):
+            if from_picker:
+                item = self._ql_list.currentItem()
+                if item is None or item.data(Qt.ItemDataRole.UserRole)[0] == "path":
+                    # Enter may beat the asynchronous probe or the path may have vanished.
+                    self._ql_update_list(self._ql_search.text())
+                else:
+                    self._ql_mark_missing(item)
+                    self._ql_fit_rows()
+                    self._ql_list.horizontalScrollBar().setValue(0)
+                    self._ql_search.setFocus()
+                return
             self._styled_message_box(QMessageBox.Icon.Warning, t("msg.error"), t("msg.dir_not_found", path=dir_path))
             return
 
+        if from_picker:
+            self._ql_hide()
         try:
             # 添加到目录历史
             self._add_to_dir_history(dir_path)

@@ -580,6 +580,57 @@ class DirectoryNewWindowTest(unittest.TestCase):
                         bottom = listing.visualItemRect(listing.item(first + 5)).bottom()
                         self.assertEqual(bottom, listing.viewport().rect().bottom())
 
+    def test_quick_launch_scroll_moves_only_overflowing_names(self):
+        win = self.win
+        root = Path(self.tmp.name)
+        win.working_dir_history = [str(root / ('garden-' * 14 + 'atlas')), str(root / 'fern')]
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        listing = win._ql_list
+        bar = listing.horizontalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+
+        def snapshot(row):
+            rect = listing.visualItemRect(listing.item(row)).intersected(listing.viewport().rect())
+            rect.setWidth(180)
+            return listing.viewport().grab(rect).toImage()
+
+        long_row, short_row = snapshot(1), snapshot(2)
+        bar.setValue(bar.maximum())
+        self.assertNotEqual(snapshot(1), long_row)
+        self.assertEqual(snapshot(2), short_row)
+        win._ql_search.setText('fern')
+        self.assertFalse(bar.isVisible())
+        self.assertEqual(bar.value(), 0)
+
+    def test_quick_launch_long_label_keeps_suffix_and_full_path(self):
+        win = self.win
+        name = 'orchard-' + '苗圃-' * 18 + 'atlas'
+        folder = Path(self.tmp.name, name)
+        folder.mkdir()
+        win.working_dir_history = [str(folder)]
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        win._ql_search.setText('atlas')
+        listing = win._ql_list
+        item = listing.currentItem()
+        self.assertEqual(item.toolTip(), str(folder))
+        self.assertEqual(item.text(), '📁 ' + name)
+        bar = listing.horizontalScrollBar()
+        self.assertTrue(bar.isVisible())
+        self.assertGreater(bar.maximum(), 0)
+        pos = listing.viewport().rect().center()
+        pos.setY(listing.visualItemRect(item).center().y())
+        win._ql_position_remove(pos)
+        button_rect = win._ql_remove.geometry()
+        bar.setValue(bar.maximum())
+        win._ql_position_remove(pos)
+        self.assertEqual(win._ql_remove.geometry(), button_rect)
+        self.assertLess(listing.visualItemRect(item).left(), 0)
+        self.assertEqual(listing.itemAt(button_rect.center()), item)
+        QTest.keyClick(win._ql_search, Qt.Key.Key_Return)
+        self.assertEqual(self.started[-1][0], str(folder))
+
     def test_quick_launch_parent_match_keeps_text_style(self):
         win = self.win
         root = Path(self.tmp.name)
@@ -603,6 +654,18 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertEqual(listing.viewport().grab().toImage(), before)
         win._ql_search.setText('苗')
         self.assertNotIn('River[2]', listing.item(0).text())
+
+    def test_quick_launch_word_start_beats_interior_match(self):
+        from quick_launch import directory_results
+
+        names = ['pineapple', 'red_apple', 'green-apple', 'wild apple', 'applewood',
+                 'apple', 'apple/notes', 'crabapple']
+        dirs = [('history', os.path.normpath(name), name.split('/')[-1]) for name in names]
+        results = directory_results(dirs, 'APPle', {})
+        self.assertEqual([row[1] for row in results],
+                         [dirs[i][1] for i in (5, 4, 1, 2, 3, 0, 7, 6)])
+        self.assertEqual([row[1] for row in directory_results(dirs, '', {})],
+                         [row[1] for row in dirs])
 
     def test_quick_launch_rank_and_enter(self):
         win = self.win
@@ -862,6 +925,38 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertEqual(len(win.detached_windows), int(action == 'shift'))
         self.assertEqual(len(self.started), 3)
 
+    def test_quick_launch_missing_history_remove_undo_and_retry(self):
+        from i18n import t
+        win = self.win
+        path = Path(self.tmp.name, 'seasonal-plot')
+        win.working_dir_history = [str(path)]
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        field = win._ql_search
+        field.setText('seasonal')
+        listing = win._ql_list
+        item = listing.currentItem()
+        self.assertNotIn(t('quick_launch.missing'), item.text())
+        with patch.object(win, '_styled_message_box') as warning:
+            QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton,
+                             pos=listing.visualItemRect(item).center())
+            QTest.keyClick(field, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+            warning.assert_not_called()
+        self.assertEqual(item.text().count(t('quick_launch.missing')), 1)
+        self.assertTrue(win._ql_popup.isVisible())
+        self.assertEqual(field.text(), 'seasonal')
+        self.assertEqual(self.started, [])
+        self.assertFalse(win.detached_windows)
+        win._ql_position_remove(listing.visualItemRect(item).center())
+        QTest.mouseClick(win._ql_remove, Qt.MouseButton.LeftButton)
+        self.assertEqual(listing.count(), 0)
+        QTest.mouseClick(win._ql_undo, Qt.MouseButton.LeftButton)
+        self.assertIn(t('quick_launch.missing'), listing.currentItem().text())
+        path.mkdir()
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        self.assertFalse(win._ql_popup.isVisible())
+        self.assertEqual(self.started[-1][0], str(path))
+
     def test_quick_launch_path_feedback_and_stale_results(self):
         from i18n import t
         win = self.win
@@ -875,8 +970,13 @@ class DirectoryNewWindowTest(unittest.TestCase):
         for path in (missing, document):
             win._ql_search.setText(str(path))
             self._wait_for_path_hint()
-            self.assertTrue(win._ql_empty.isVisible())
-            self.assertEqual(win._ql_empty.text(), t('quick_launch.missing'))
+            if path == missing:
+                self.assertFalse(win._ql_empty.isVisible())
+                self.assertIn(t('quick_launch.missing'), win._ql_list.item(0).text())
+                self.assertEqual(win._ql_list.item(0).toolTip(), str(missing))
+            else:
+                self.assertTrue(win._ql_empty.isVisible())
+                self.assertEqual(win._ql_empty.text(), t('quick_launch.missing'))
             self.assertIsNone(win._ql_list.currentItem())
         win._ql_search.setText(str(root))
         old = win._ql_path_request

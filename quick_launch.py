@@ -9,6 +9,7 @@ from PyQt6.QtGui import QColor, QPainter, QPen, QTextLayout, QTextOption
 from PyQt6.QtWidgets import QHBoxLayout, QLineEdit, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolButton
 
 DETAIL_ROLE = Qt.ItemDataRole.UserRole + 1
+STATUS_ROLE = Qt.ItemDataRole.UserRole + 2
 
 
 class CrossButton(QToolButton):
@@ -94,6 +95,7 @@ def directory_results(directories, query, hints):
     needle = query.lower()
     words = needle.split()
     fragments = re.findall(r'[^/\\\s]+', needle)
+    starts = [re.compile(r'(?:^|[_\s-])' + re.escape(word)) for word in words]
     results = []
     for kind, path, label in directories:
         detail = hints.get(path, '')
@@ -109,10 +111,12 @@ def directory_results(directories, query, hints):
                 rank = 0
             elif name.startswith(needle):
                 rank = 1
-            elif all(word in name for word in words):
+            elif all(pattern.search(name) for pattern in starts):
                 rank = 2
-            else:
+            elif all(word in name for word in words):
                 rank = 3
+            else:
+                rank = 4
             missing = [word for word in fragments if word not in label.lower()]
             if missing and not all(word in detail.lower() for word in missing):
                 parent = Path(path).parent
@@ -131,17 +135,44 @@ def directory_results(directories, query, hints):
 
 
 class DirectoryDelegate(QStyledItemDelegate):
-    """Dim parent hints while leaving directory names unformatted."""
+    """Scroll complete labels behind a fixed remove-button column."""
+
+    def __init__(self, listing, remove_button):
+        super().__init__(listing)
+        self.remove_button = remove_button
+
+    def remove_size(self, height):
+        return min(height - 4, max(22, self.remove_button.fontMetrics().height() + 4))
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        data = index.data(Qt.ItemDataRole.UserRole)
+        if data and data[0] == 'history':
+            size.setWidth(size.width() + self.remove_size(size.height()))
+        return size
 
     def paint(self, painter, option, index):
-        split = index.data(DETAIL_ROLE)
-        if split is None:
-            return super().paint(painter, option, index)
         opt = QStyleOptionViewItem(option)
+        viewport = opt.widget.viewport().rect()
+        # Clamp each row separately so short neighbours never scroll out of sight.
+        row = opt.rect
+        if row.left() < 0:
+            overflow = max(0, self.sizeHint(option, index).width() - viewport.width())
+            row.setLeft(max(row.left(), -overflow))
+        row.setRight(viewport.right())
+        opt.rect = row
+        data = index.data(Qt.ItemDataRole.UserRole)
+        if not data or data[0] not in ('current', 'history'):
+            return super().paint(painter, opt, index)
         self.initStyleOption(opt, index)
         style = opt.widget.style()
         rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, opt.widget)
+        clip = rect.intersected(viewport)
+        if data[0] == 'history':
+            limit = opt.widget.viewport().width() - self.remove_size(opt.rect.height()) - 8
+            clip.setRight(min(clip.right(), limit))
         text = opt.text
+        split = index.data(DETAIL_ROLE) or len(text)
         opt.text = ''
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
         selected = bool(opt.state & QStyle.StateFlag.State_Selected)
@@ -150,18 +181,23 @@ class DirectoryDelegate(QStyledItemDelegate):
         options.setWrapMode(QTextOption.WrapMode.NoWrap)
         options.setTextDirection(opt.direction)
         layout.setTextOption(options)
-        hint = QTextLayout.FormatRange()
-        # Qt offsets count UTF-16 units, including the leading folder emoji.
-        hint.start = len(text[:split].encode('utf-16-le')) // 2
-        hint.length = len(text[split:].encode('utf-16-le')) // 2
-        hint.format.setForeground(QColor('#e1e7ff' if selected else '#a6a8c1'))
-        layout.setFormats([hint])
+        formats = []
+        for start, end in ((0, index.data(STATUS_ROLE) or 0), (split, len(text))):
+            if start == end:
+                continue
+            hint = QTextLayout.FormatRange()
+            # Qt offsets count UTF-16 units, including the leading folder emoji.
+            hint.start = len(text[:start].encode('utf-16-le')) // 2
+            hint.length = len(text[start:end].encode('utf-16-le')) // 2
+            hint.format.setForeground(QColor('#e1e7ff' if selected else '#a6a8c1'))
+            formats.append(hint)
+        layout.setFormats(formats)
         layout.beginLayout()
         line = layout.createLine()
         line.setLineWidth(rect.width())
         layout.endLayout()
         painter.save()
-        painter.setClipRect(rect)
+        painter.setClipRect(clip)
         painter.setPen(QColor('#ffffff' if selected else '#eaeaea'))
         layout.draw(painter, QPointF(rect.x() + 5, rect.y() + (rect.height() - line.height()) / 2))
         painter.restore()
