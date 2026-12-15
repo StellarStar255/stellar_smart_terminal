@@ -1348,7 +1348,7 @@ class _NavigatorEdgeTab(QWidget):
     THICKNESS = 30
     HOVER_MARGIN = 3
     HOVER_END_MARGIN = 4
-    SIDE_HOVER_BELOW = 16
+    SIDE_HOVER_BELOW = 32
     HOVER_EXIT_DELAY = 0.12
 
     def __init__(self, panel):

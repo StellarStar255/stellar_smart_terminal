@@ -709,7 +709,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 handle = tab.geometry()
                 axis = QPoint(0, 1) if inward.x() else QPoint(1, 0)
                 first = handle.topLeft() - axis * 4
-                last = handle.bottomRight() + axis * (16 if inward.x() else 4)
+                last = handle.bottomRight() + axis * (32 if inward.x() else 4)
                 for point, matches in ((first - axis, False), (first, True),
                                        (last, True), (last + axis, False)):
                     self.assertEqual(tab.in_hover_target(point, tab.docked_edge), matches)
@@ -1152,7 +1152,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             with patch('window_navigator.QCursor.pos', return_value=area.center()):
                 tab.stow(panel.screen(), 'right', panel.frameGeometry())
             handle = tab.geometry()
-            boundary = QPoint(handle.right() - 20, handle.bottom() + 16)
+            boundary = QPoint(handle.right() - 20, handle.bottom() + 32)
             with patch('window_navigator.QCursor.pos', return_value=boundary + QPoint(0, 1)):
                 tab.check_edge_hover()
                 self.assertFalse(panel.isVisible())
