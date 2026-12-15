@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.191 更新说明](docs/releases/v1.35.191.md) — 新增土耳其语界面，Git 也能用土耳其语生成提交信息。在任意终端右键即可为所有窗口开启或关闭弹簧模式。
+[v1.35.192 更新说明](docs/releases/v1.35.192.md) — 切换标签时，窗口导航保留滚动位置和选中项。macOS 和 Linux 的空闲终端减少了后台唤醒，关闭窗口时多个 Git 任务共享等待时限。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
