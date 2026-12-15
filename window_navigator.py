@@ -1427,6 +1427,9 @@ class _NavigatorEdgeTab(QWidget):
         self._handle_visible_since = None
         self._last_restore = None
         self._restore_retried = False
+        self._focus_recovery_pending = False
+        self._focus_recovery_used = False
+        self._waiting_for_input = False
         self._focus_settle = QTimer(self)
         self._focus_settle.setSingleShot(True)
         self._focus_settle.setInterval(500)
@@ -1450,7 +1453,21 @@ class _NavigatorEdgeTab(QWidget):
             except ImportError:
                 pass
 
+    def _stop_input_recovery(self):
+        if self._waiting_for_input:
+            self._waiting_for_input = False
+            QApplication.instance().removeEventFilter(self)
+
     def eventFilter(self, obj, event):
+        if self._waiting_for_input:
+            # Only installed application-wide after all automatic retries have
+            # failed. A real interaction is independent of tool-window ordering.
+            if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel)
+                    and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
+                self._stop_input_recovery()
+                self._focus_recovery_pending = True
+                self._visibility_check.start()
+            return False
         # AppKit may order a tool out without a QWidget hide event. A covered
         # window also loses exposure, so confirm native visibility after settling.
         if event.type() == QEvent.Type.Show or (event.type() == QEvent.Type.Expose and not obj.isExposed()):
@@ -1462,6 +1479,15 @@ class _NavigatorEdgeTab(QWidget):
                 or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive
                 or QApplication.platformName() != 'cocoa'):
             return
+        # Rapid stage switches can leave Qt itself hidden with both pointer
+        # timers stopped. Reconcile the requested mode before inspecting AppKit.
+        if self._focus_recovery_pending:
+            self._focus_recovery_pending = False
+            if self.panel.navigator_visible() and not self.panel.isMinimized():
+                self._focus_recovery_used = True
+                self._last_restore = time.monotonic()
+                self.panel._sync_floating_visibility(Qt.ApplicationState.ApplicationActive)
+                return
         surface = self if self.docked_screen is not None else self.panel
         if not surface.isVisible() or surface.isMinimized():
             return
@@ -1504,19 +1530,28 @@ class _NavigatorEdgeTab(QWidget):
                 self._stop_background_checks()
                 return
             if active:
+                self._stop_input_recovery()
                 self._last_restore = now
                 self._restore_retried = False
+                self._focus_recovery_pending = False
+                self._focus_recovery_used = False
         self.panel._sync_floating_visibility(state)
 
     def _finish_focus_change(self):
         if sip.isdeleted(self.panel):
             return
-        # If the delayed restore itself caused another burst, wait for a
-        # fresh activation instead of creating a slower hide/show loop.
+        # A second burst can be a real user switch or feedback from ordering
+        # the panel in. Allow one final check after a longer quiet interval.
         state = QApplication.applicationState()
         if state == Qt.ApplicationState.ApplicationActive:
             if self._restore_retried:
-                logger.warning("Navigator automatic restore paused after repeated focus changes")
+                if not self._focus_recovery_used:
+                    self._focus_recovery_pending = True
+                    self._visibility_check.start()
+                elif self.panel.navigator_visible() and not self._waiting_for_input:
+                    self._waiting_for_input = True
+                    QApplication.instance().installEventFilter(self)
+                    logger.warning("Navigator waiting for input after repeated focus changes")
                 return
             self._restore_retried = True
             self._last_restore = time.monotonic()
@@ -2039,6 +2074,8 @@ class _NavigatorEdgeTab(QWidget):
         self.setGeometry(strip)
 
     def dismiss(self):
+        self._stop_input_recovery()
+        self._focus_recovery_pending = False
         self._visibility_check.stop()
         self._screen_settle.stop()
         self._companion = None

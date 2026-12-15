@@ -36,8 +36,9 @@ def test_coalesce_repeated_native_activation(monkeypatch):
     clock = SimpleNamespace(monotonic=lambda: now)
     monkeypatch.setattr(navigator, 'time', clock)
     tab = SimpleNamespace(panel=Mock(), timer=Timer(), hover_timer=Timer(),
-                          _last_restore=None, _focus_settle=Timer(),
-                          _stop_background_checks=lambda: None)
+                          _last_restore=None, _focus_settle=Timer(), _visibility_check=Timer(),
+                          _waiting_for_input=False, _stop_background_checks=lambda: None)
+    tab._stop_input_recovery = lambda: navigator._NavigatorEdgeTab._stop_input_recovery(tab)
     tab._application_state_changed = lambda state: navigator._NavigatorEdgeTab._application_state_changed(tab, state)
     for i in range(1000):
         now = i / 60
@@ -60,6 +61,26 @@ def test_coalesce_repeated_native_activation(monkeypatch):
     navigator._NavigatorEdgeTab._finish_focus_change(tab)
     assert sync.call_count == 4
     sync.assert_called_with(INACTIVE)
+    assert tab._visibility_check.pending
+    tab.panel.isMinimized.return_value = False
+    tab._visibility_check.stop()
+    now += 1
+    navigator._NavigatorEdgeTab._check_native_visibility(tab)
+    assert sync.call_count == 5
+    sync.assert_called_with(ACTIVE)
+    # If even this restore generates focus churn, do not start another loop.
+    tab._application_state_changed(INACTIVE)
+    tab._application_state_changed(ACTIVE)
+    now += 1
+    tab._focus_settle.stop()
+    navigator._NavigatorEdgeTab._finish_focus_change(tab)
+    assert sync.call_count == 6
+    assert not tab._visibility_check.pending
+    assert tab._waiting_for_input
+    event = navigator.QEvent(navigator.QEvent.Type.KeyPress)
+    assert not navigator._NavigatorEdgeTab.eventFilter(tab, None, event)
+    assert not tab._waiting_for_input
+    assert tab._visibility_check.pending
     tab._application_state_changed(ACTIVE)
     sync.assert_called_with(ACTIVE)
     assert not tab._restore_retried

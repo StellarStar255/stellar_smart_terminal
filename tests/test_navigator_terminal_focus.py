@@ -1900,6 +1900,58 @@ def test_startup_restores_float_and_quit_preserves_explicit_choice(windows, monk
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+@pytest.mark.parametrize("docked", [False, True])
+def test_startup_recovers_after_repeated_stage_switches(windows, monkeypatch, activate_test_window, docked):
+    app, (w, _) = windows
+    if app.platformName() != "cocoa":
+        pytest.skip("macOS focus settling")
+    activate_test_window(w)
+    monkeypatch.setattr(MainWindow, '_navigator_dock_mode', 'float')
+    monkeypatch.setattr(MainWindow, '_global_window_navigator', None)
+    w._saved_navigator_enabled = True
+    active = Qt.ApplicationState.ApplicationActive
+    inactive = Qt.ApplicationState.ApplicationInactive
+    with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
+            'app_config.update_config'), patch('window_navigator.QCursor.pos',
+                                              return_value=w.screen().availableGeometry().topLeft()):
+        w._restore_navigator_on_startup()
+        panel = MainWindow._global_window_navigator
+        try:
+            tab = panel._edge_tab
+            if docked:
+                tab.stow(w.screen(), 'right', panel.frameGeometry())
+            surface = tab if docked else panel
+            native = w._native_ns_window(surface)
+            focus = app.focusWindow()
+            tab._application_state_changed(active)
+            # Switch away and back just after each restore, including the
+            # delayed one. The second switch used to stop both pointer timers.
+            for _ in range(2):
+                tab._application_state_changed(inactive)
+                tab._application_state_changed(active)
+                QTest.qWait(570)
+            assert not surface.isVisible()
+            QTest.qWait(750)
+            assert surface.isVisible() and native.isVisible()
+            assert app.focusWindow() is focus
+            assert tab.hover_timer.isActive() == docked
+
+            # Exhaust the automatic budget, then interact without switching apps.
+            import time
+            tab._last_restore = time.monotonic()
+            tab._application_state_changed(inactive)
+            tab._application_state_changed(active)
+            QTest.qWait(570)
+            assert not surface.isVisible()
+            QTest.keyClick(w, Qt.Key.Key_Shift)
+            QTest.qWait(750)
+            assert surface.isVisible() and native.isVisible()
+            assert not tab._waiting_for_input
+            assert app.focusWindow() is focus
+        finally:
+            panel.close()
+
+
 @pytest.mark.parametrize("docked,background", [(False, False), (True, False), (True, True)])
 def test_startup_recovers_ordered_out_navigator(windows, monkeypatch, activate_test_window, docked, background):
     app, (w, _) = windows
