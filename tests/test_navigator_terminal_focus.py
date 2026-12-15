@@ -8,7 +8,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
-from PyQt6.QtGui import QCursor, QEnterEvent, QKeySequence
+from PyQt6.QtGui import QCursor, QKeySequence
 from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtWidgets import QApplication, QWidget
 from main_window import MainWindow
@@ -1881,7 +1881,7 @@ def test_startup_restores_float_and_quit_preserves_explicit_choice(windows, monk
         w._saved_navigator_enabled = True
         w._restore_navigator_on_startup()
         panel = MainWindow._global_window_navigator
-        assert panel.isVisible() and other.window_nav_checkbox.isChecked()
+        assert (panel.isVisible() or panel._edge_tab.isVisible()) and other.window_nav_checkbox.isChecked()
         persist.assert_not_called()
 
         panel.close()
@@ -1963,15 +1963,14 @@ def test_startup_recovers_ordered_out_navigator(windows, monkeypatch, activate_t
     w._saved_navigator_enabled = True
     area = w.screen().availableGeometry()
     config = {'navigator_geometry': [area.right() - 319, area.top() + 80, 320, 240],
-              'navigator_edge_auto_hide': True}
+              'navigator_edge_auto_hide': docked}
     with patch('app_config.read_config', return_value=config), patch('app_config.update_config'), patch(
             'window_navigator.QCursor.pos', return_value=area.topLeft()):
         w._restore_navigator_on_startup()
         panel = MainWindow._global_window_navigator
         try:
             tab = panel._edge_tab
-            if docked:
-                tab.stow(w.screen(), 'right', panel.frameGeometry())
+            assert (tab.docked_edge == 'right') == docked
             surface = tab if docked else panel
             native = w._native_ns_window(surface)
             QTest.qWait(100)
@@ -2002,55 +2001,49 @@ def test_startup_recovers_ordered_out_navigator(windows, monkeypatch, activate_t
 
 
 @pytest.mark.parametrize('edge', ['left', 'right'])
-def test_startup_shows_restored_edge_until_first_mouse_visit(windows, monkeypatch, edge, activate_test_window):
+def test_startup_restores_handle_without_showing_panel(windows, monkeypatch, edge, activate_test_window):
     _, (w, _) = windows
     activate_test_window(w)
     area = w.screen().availableGeometry()
-    # At 125% or above a 320-point panel can cover the screen center.
     outside = QPoint(area.right() if edge == 'left' else area.left(), area.center().y())
     x = area.left() if edge == 'left' else area.right() - 319
     config = {'navigator_geometry': [x, area.center().y() - 100, 320, 200],
               'navigator_edge_auto_hide': True}
     monkeypatch.setattr(MainWindow, '_navigator_dock_mode', 'float')
     monkeypatch.setattr(MainWindow, '_global_window_navigator', None)
-    if edge == 'left':
-        raise_panel = WindowNavigatorPanel.raise_
-
-        def raise_with_inset(panel):
-            raise_panel(panel)
-            # Stage Manager may shift a tool window when it is ordered in.
-            panel.move(area.left() + 120, panel.y())
-
-        monkeypatch.setattr(WindowNavigatorPanel, 'raise_', raise_with_inset)
     w._saved_navigator_enabled = True
+    inside = QPoint(x + 150, area.center().y())
     with patch('app_config.read_config', return_value=config), patch('app_config.update_config'), patch(
-            'window_navigator.QCursor.pos', return_value=outside) as pointer:
-        w._restore_navigator_on_startup()
+            'window_navigator.QCursor.pos', return_value=inside) as pointer:
+        with patch.object(WindowNavigatorPanel, 'show', autospec=True) as show:
+            w._restore_navigator_on_startup()
+            show.assert_not_called()
         nav = MainWindow._global_window_navigator
         try:
-            # Cocoa can defer a tool window until the launching window becomes active.
             activate_test_window(w)
-            stale_enter = QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(outside))
-            QApplication.sendEvent(nav, stale_enter)
-            QTest.qWait(350)
-            assert nav.isVisible()
-            assert nav._edge_tab.edge() == edge
-            assert not nav._edge_tab.isVisible()
+            tab = nav._edge_tab
+            QTest.qWait(100)
+            assert not nav.isVisible() and tab.isVisible()
+            assert tab.docked_edge == edge
             assert w.window_nav_checkbox.isChecked()
-            panel_top = nav.frameGeometry().top()
-            pointer.return_value = nav.frameGeometry().center()
-            nav._edge_tab.check_pointer()
-            assert not nav.frameGeometry().adjusted(-6, -6, 6, 6).contains(outside)
+            original = tab.geometry()
+            assert (original.width(), original.height()) == (tab.THICKNESS, tab.LENGTH)
+            pointer.return_value = original.center()
+            tab.check_edge_hover()
+            assert nav.isVisible() and not tab.isVisible()
+            assert tab.edge() == edge
             pointer.return_value = outside
-            for _ in range(40):
-                if nav._edge_tab.isVisible():
-                    break
-                QTest.qWait(50)
-            assert nav._edge_tab.isVisible()
-            assert nav._edge_tab.docked_edge == edge
-            assert nav._edge_tab.y() == panel_top
-            assert not nav.isVisible()
-            assert w.window_nav_checkbox.isChecked()
+            tab.check_pointer()
+            assert not nav.isVisible() and tab.isVisible()
+            assert tab.geometry() == original
+            w._show_floating_navigator()
+            tab.check_pointer()
+            assert nav.isVisible() and tab.wait_for_visit
+            pointer.return_value = nav.frameGeometry().center()
+            tab.check_pointer()
+            pointer.return_value = outside
+            tab.check_pointer()
+            assert tab.isVisible() and not nav.isVisible()
         finally:
             nav.close()
 

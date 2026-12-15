@@ -1347,7 +1347,7 @@ class _NavigatorEdgeTab(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
-        _configure_passive_panel(self, hide_on_deactivate=False, edge_handle=True)
+        self._native_handle_ready = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(t("window.navigator_title"))
         self.setToolTip(self.accessibleName())
@@ -1855,7 +1855,9 @@ class _NavigatorEdgeTab(QWidget):
             return None
         if use_anchor and self.revealed_anchor and self.revealed_anchor[0] is screen:
             return self.revealed_anchor[1]
-        frame, area = self.panel.frameGeometry(), _navigator_work_area(screen)
+        return self._edge_for_frame(self.panel.frameGeometry(), _navigator_work_area(screen))
+
+    def _edge_for_frame(self, frame, area):
         if not frame.intersects(area):
             return None
         distances = {'top': frame.top() - area.top(), 'left': frame.left() - area.left(),
@@ -2072,6 +2074,13 @@ class _NavigatorEdgeTab(QWidget):
             extent = area.width() if horizontal else area.height()
             self._stow_fraction = (self._stow_center - start) / max(1, extent)
         self.setGeometry(strip)
+        # Creating the NSPanel before its first placement queues a 640x480
+        # resize that can overwrite the handle geometry during cold startup.
+        if not self._native_handle_ready and QApplication.platformName() == 'cocoa':
+            _configure_passive_panel(self, hide_on_deactivate=False, edge_handle=True)
+            if self.windowHandle() is not None:
+                self.windowHandle().installEventFilter(self)
+                self._native_handle_ready = True
 
     def dismiss(self):
         self._stop_input_recovery()
@@ -2588,9 +2597,8 @@ class WindowNavigatorPanel(QWidget):
             # the outset: its queued initial resize can arrive before show().
             position = self.pos() if self.testAttribute(Qt.WidgetAttribute.WA_Moved) else None
             _configure_passive_panel(self, hide_on_deactivate=False)
-            for surface in (self, self._edge_tab):
-                if surface.windowHandle() is not None:
-                    surface.windowHandle().installEventFilter(self._edge_tab)
+            if self.windowHandle() is not None:
+                self.windowHandle().installEventFilter(self._edge_tab)
             if position is not None:
                 # Native frame margins are now known; move by the frame origin.
                 self.move(position)
@@ -3112,10 +3120,26 @@ class WindowNavigatorPanel(QWidget):
             tab.arm()
 
     def show_floating(self, *, wait_for_visit=True, restore_position=False):
-        self._edge_tab.wait_for_visit = wait_for_visit and self._edge_tab.auto_hide
+        tab = self._edge_tab
+        tab.wait_for_visit = wait_for_visit and not restore_position and tab.auto_hide
         # Stage Manager may inset a restored tool window while ordering it in.
         position = (self.pos() if (restore_position or not wait_for_visit) and self._edge_tab.auto_hide
                     and self.testAttribute(Qt.WidgetAttribute.WA_Moved) else None)
+        if restore_position and position is not None and tab.supports_edge_docking:
+            # Restore the handle without mapping the expanded panel, even when
+            # the pointer starts inside the saved panel or the app is inactive.
+            screen = QApplication.screenAt(position)
+            if screen is not None:
+                self.ensurePolished()
+                self.winId()  # Obtain native frame margins before testing the edge.
+                frame = self.frameGeometry()
+                frame.moveTopLeft(position)
+                edge = tab._edge_for_frame(frame, _navigator_work_area(screen))
+                if edge:
+                    self._refresh_window_list()
+                    self._show_on_activate = False
+                    tab.stow(screen, edge, frame)
+                    return
         self.show()
         if self.isVisible():
             self.raise_()

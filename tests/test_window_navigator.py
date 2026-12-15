@@ -1517,6 +1517,34 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                         self.assertTrue(area.contains(tab.geometry()))
                     tab.dismiss()
 
+    def test_startup_respects_auto_hide_and_current_geometry(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from window_navigator import WindowNavigatorPanel
+
+        area = self.app.primaryScreen().availableGeometry()
+        for enabled, at_edge in ((False, True), (True, False), (True, True)):
+            x = area.left() if at_edge else area.center().x() - 110
+            config = {'navigator_geometry': [x, area.center().y() - 80, 220, 160],
+                      'navigator_dock_edge': 'left', 'navigator_edge_auto_hide': enabled}
+            with self.subTest(enabled=enabled, at_edge=at_edge), patch(
+                    'app_config.read_config', return_value=config), patch('app_config.update_config'), patch(
+                    'window_navigator.QApplication.applicationState',
+                    return_value=Qt.ApplicationState.ApplicationInactive) as state:
+                panel = WindowNavigatorPanel()
+                self.addCleanup(panel.deleteLater)
+                tab = panel._edge_tab
+                panel.show_floating(restore_position=True)
+                self.assertFalse(panel.isVisible())
+                self.assertFalse(tab.isVisible())
+                state.return_value = Qt.ApplicationState.ApplicationActive
+                panel._sync_floating_visibility(state.return_value)
+                stowed = enabled and at_edge and tab.supports_edge_docking
+                self.assertEqual(tab.isVisible(), stowed)
+                self.assertEqual(panel.isVisible(), not stowed)
+                self.assertTrue(panel.navigator_visible())
+                panel.close()
+
     def test_side_handle_height_survives_restart(self):
         import json
         from unittest.mock import patch
@@ -1553,13 +1581,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.addCleanup(restored.deleteLater)
                     restored.show_floating(restore_position=True)
                     tab = restored._edge_tab
-                    self.assertEqual(tab.edge(), edge)
-                    top = restored.frameGeometry().top()
-                    outside = area.bottomRight() if edge == 'left' else area.bottomLeft()
-                    with patch('window_navigator.QCursor.pos', return_value=restored.frameGeometry().center()) as cursor:
-                        tab.check_pointer()
-                        cursor.return_value = outside
-                        tab.check_pointer()
+                    self.assertFalse(restored.isVisible())
+                    self.assertTrue(tab.isVisible())
+                    top = frame.top()
                     self.assertEqual(tab.docked_edge, edge)
                     self.assertEqual(tab.y(), top if legacy else original.top())
                     tab.reveal()
@@ -1598,11 +1622,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                         restored.show_floating(restore_position=True)
                         tab = restored._edge_tab
                         try:
-                            self.assertEqual(tab.edge(), edge)
-                            with patch('window_navigator.QCursor.pos', return_value=restored.frameGeometry().center()) as cursor:
-                                tab.check_pointer()
-                                cursor.return_value = area.bottomRight() if side == 'left' else area.topLeft()
-                                tab.check_pointer()
+                            self.assertFalse(restored.isVisible())
+                            self.assertTrue(tab.isVisible())
                             self.assertEqual(tab.docked_edge, edge)
                             self.assertEqual(tab.geometry(), original)
                         finally:
