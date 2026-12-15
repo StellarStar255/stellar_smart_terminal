@@ -325,7 +325,7 @@ class TestGitAsyncOps(unittest.TestCase):
             host.statusbar.showMessage.assert_called_once()
             self.assertEqual(widget.message_input.toPlainText(), state[0])
             widget.message_input.insertPlainText(' manually edited')
-            self.assertFalse(widget.staged_changed)
+            self.assertTrue(widget.staged_changed)
             widget.message_input.undo()
             self.assertTrue(widget.staged_changed)
             stage('chapter A')
@@ -343,6 +343,91 @@ class TestGitAsyncOps(unittest.TestCase):
             self._wait_workers()
             self.assertFalse(widget.staged_changed)
             self.assertEqual(_git(self.repo, 'log', '-1', '--format=%s'), state[0])
+
+    def test_worktree_draft_matches_full_stage_but_not_partial_or_unseen_content(self):
+        repo = Path(self.repo)
+        first, second = repo / 'a.txt', repo / 'pear #2.txt'
+        second.write_text('pear', encoding='utf-8')
+        _git(self.repo, 'add', second.name)
+        _git(self.repo, 'commit', '-m', 'add pear')
+        first.write_text('apple', encoding='utf-8')
+        second.write_text('ripe pear', encoding='utf-8')
+        panel = self.panel
+        widget = panel.commit_widget
+        host = SimpleNamespace(get_git_llm_config=lambda: {'cli': 'codex'}, statusbar=Mock())
+
+        def refresh():
+            panel._refresh_all_async()
+            self._wait_workers()
+
+        with (patch.object(panel, '_find_main_window', return_value=host),
+              patch('local_ai_cli.executable', return_value='codex'),
+              patch('local_ai_cli.generate', return_value='docs: describe fruit')):
+            widget.generate_btn.click()
+            self._wait_workers()
+            widget.message_input.insertPlainText('.')
+            _git(self.repo, 'add', '-A')
+            refresh()
+            self.assertFalse(widget.staged_changed)
+            host.statusbar.showMessage.assert_not_called()
+            with patch.object(panel, '_check_staged_patch') as compare:
+                refresh()
+                compare.assert_not_called()
+            _git(self.repo, 'restore', '--staged', second.name)
+            refresh()
+            self.assertTrue(widget.staged_changed)
+            _git(self.repo, 'add', second.name)
+            refresh()
+            self.assertFalse(widget.staged_changed)
+            first.write_text('different apple', encoding='utf-8')
+            _git(self.repo, 'add', first.name)
+            refresh()
+            self.assertTrue(widget.staged_changed)
+            widget.generate_btn.click()
+            self._wait_workers()
+            self.assertFalse(widget.staged_changed)
+            widget.message_input.undo()
+            self.assertTrue(widget.staged_changed)
+            widget.message_input.redo()
+            self.assertFalse(widget.staged_changed)
+
+    def test_edited_draft_tracks_new_files_until_cleared(self):
+        repo = Path(self.repo)
+        (repo / 'a.txt').write_text('guide', encoding='utf-8')
+        (repo / 'appendix.txt').write_text('unseen contents', encoding='utf-8')
+        panel = self.panel
+        widget = panel.commit_widget
+        editor = widget.message_input
+        host = SimpleNamespace(get_git_llm_config=lambda: {'cli': 'codex'})
+        with (patch.object(panel, '_find_main_window', return_value=host),
+              patch('local_ai_cli.executable', return_value='codex'),
+              patch('local_ai_cli.generate', return_value='docs: edit guide')):
+            widget.generate_btn.click()
+            self._wait_workers()
+            editor.insertPlainText('.')
+            panel._on_stage_all()
+            self._wait_workers()
+            panel._refresh_all_async()
+            self._wait_workers()
+            self.assertTrue(widget.staged_changed)
+            editor.undo()
+            self.assertTrue(widget.staged_changed)
+            editor.undo()
+            self.assertFalse(widget.staged_changed)
+            editor.redo()
+            self.assertTrue(widget.staged_changed)
+            editor.selectAll()
+            editor.insertPlainText('')
+            self.assertFalse(widget.staged_changed)
+            editor.insertPlainText('docs: edit guide')
+            self.assertFalse(widget.staged_changed)
+            editor.undo()
+            editor.undo()
+            self.assertTrue(widget.staged_changed)
+            editor.clear()
+            editor.insertPlainText('new manual message')
+            self.assertIsNone(panel.draft_state()[1])
+            self.assertFalse(widget.staged_changed)
 
     def test_generate_tooltip_tracks_displayed_scope_and_model(self):
         from PyQt6.QtCore import QEvent, QPoint

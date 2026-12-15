@@ -2,6 +2,7 @@
 Git 面板 UI 组件
 提供类似 Cursor IDE 的 Git 管理界面
 """
+import hashlib
 import math
 import time
 from collections import deque
@@ -207,7 +208,7 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
     p.end()
     return QIcon(pm)
 
-from git_manager import GitManager, GitFile, FileStatus, worktree_git_dir
+from git_manager import MAX_DIFF_CHARS, GitManager, GitFile, FileStatus, worktree_git_dir
 from widgets import SIDEBAR_ACTION_RIGHT_MARGIN, SIDEBAR_ACTION_SPACING
 from i18n import SUPPORTED_LANGUAGES, t, get_language
 import app_config
@@ -2994,6 +2995,21 @@ class _CheckoutRequest:
 
 
 _COMMIT_DIFF_LIMIT = 16_000
+_MESSAGE_DIFF_OPTIONS = ('--no-ext-diff', '--no-textconv', '--no-color', '--full-index', '--patch-with-stat')
+_WORKTREE_HEADER = "# Working tree diff\n"
+
+
+def _patch_digest(patch):
+    # Never accept matching prefixes as proof that two patches are identical.
+    if not patch or len(patch) > MAX_DIFF_CHARS:
+        return None
+    return hashlib.sha256(patch.encode("utf-8")).digest()
+
+
+@dataclass(frozen=True)
+class _DraftSource:
+    staged: bytes
+    worktree_patch: bytes | None = None
 
 
 class GitPanel(QWidget):
@@ -3038,7 +3054,10 @@ class GitPanel(QWidget):
         self._waiting_generation = None
         self._generation_worker = None
         self._staged_digest = None
-        self._generated_drafts = {}
+        self._draft_sources = {}
+        self._draft_step = 0
+        self._checked_patch = None
+        self._checking_patch = None
         self._checkout_running = False
         self._checkout_request = None
         self._checkout_retry = None
@@ -3136,7 +3155,9 @@ class GitPanel(QWidget):
 
         self.commit_widget = GitCommitWidget(self.theme)
         self.commit_widget.generate_btn.installEventFilter(self)
-        self.commit_widget.message_input.textChanged.connect(self._update_draft_warning)
+        editor = self.commit_widget.message_input
+        editor.document().undoCommandAdded.connect(self._discard_redo_sources)
+        editor.textChanged.connect(self._draft_changed)
         self.commit_widget.setMinimumHeight(150)
         self.body_splitter.addWidget(self.commit_widget)
 
@@ -3323,7 +3344,8 @@ class GitPanel(QWidget):
         if self._git_manager._repo_path != prev_repo:
             self.cancel_detail_request()
             self._staged_digest = None
-            self._generated_drafts.clear()
+            self._checked_patch = self._checking_patch = None
+            self._draft_sources.clear()
             self._update_draft_warning()
             self._head_ref = ('unknown', '')   # 换仓库：旧 HEAD 缓存作废，等刷新
             self._displayed_ref_state = None
@@ -3468,6 +3490,8 @@ class GitPanel(QWidget):
             self._show_status_timer.start(0)
 
     def _apply_status_snapshot(self, status, merging):
+        if self._staged_digest != status.staged_digest:
+            self._checked_patch = None
         self._staged_digest = status.staged_digest
         self._update_draft_warning()
         self.changes_widget.update_files(status.staged, status.unstaged)
@@ -4252,7 +4276,7 @@ class GitPanel(QWidget):
             editor = self.commit_widget.message_input
             if (editor.document().revision() == self._submitted_revision
                     and editor.toPlainText().strip() == self._submitted_message):
-                self._generated_drafts.clear()
+                self._draft_sources.clear()
                 self.commit_widget.clear_message()
             self._refresh_all_async()
 
@@ -4317,10 +4341,68 @@ class GitPanel(QWidget):
 
     # ---------- ✨ 用大模型生成提交信息 ----------
 
+    def _discard_redo_sources(self):
+        # A new edit after Undo discards the redo branch, including its origins.
+        for step in tuple(self._draft_sources):
+            if step > self._draft_step:
+                del self._draft_sources[step]
+
+    def _draft_changed(self):
+        document = self.commit_widget.message_input.document()
+        self._draft_step = document.availableUndoSteps()
+        if not self._draft_step and not document.isRedoAvailable():
+            self._draft_sources.clear()
+        elif document.isEmpty() and not document.isRedoAvailable() and self._draft_sources:
+            self._draft_sources[self._draft_step] = None
+        self._update_draft_warning()
+
+    def _draft_source(self):
+        # Ordinary edits inherit the most recent generation until the box is cleared.
+        step = max((n for n in self._draft_sources if n <= self._draft_step), default=None)
+        return self._draft_sources.get(step)
+
+    def _check_staged_patch(self):
+        # Compare once per changed index, outside the UI thread. A partial stage
+        # or a newly added file has a different patch even if filenames match.
+        key = (self._git_manager.repo_path, self._staged_digest)
+        if self._checking_patch is not None or self._shutting_down:
+            return
+        self._checking_patch = key
+
+        def read():
+            ok, patch = self._git_manager._run_git(
+                'diff', '--cached', *_MESSAGE_DIFF_OPTIONS, repo_path=key[0])
+            if not ok:
+                return None
+            # An external git add may have raced the panel's status snapshot.
+            # Do not attach the newer patch to an older index fingerprint.
+            status = self._git_manager.get_status_snapshot(with_branch=False, repo_path=key[0])
+            if status is None or status.staged_digest != key[1]:
+                return None
+            return key[1], _patch_digest(patch)
+
+        def done(result, _kind):
+            if self._shutting_down or self._checking_patch is not key:
+                return
+            self._checking_patch = None
+            if key == (self._git_manager.repo_path, self._staged_digest):
+                if result is None:
+                    # A later status refresh will retry, without looping on a Git error.
+                    return
+                self._checked_patch = result
+            self._update_draft_warning()
+
+        self._run_git_async(read, 'compare_staged_patch', done)
+
     def _update_draft_warning(self):
         widget = self.commit_widget
-        expected = self._generated_drafts.get(widget.message_input.toPlainText()) if self._generated_drafts else None
-        changed = expected is not None and self._staged_digest is not None and expected != self._staged_digest
+        source = self._draft_source()
+        changed = source is not None and self._staged_digest is not None and source.staged != self._staged_digest
+        if changed and source.worktree_patch is not None:
+            if self._checked_patch is None or self._checked_patch[0] != self._staged_digest:
+                self._check_staged_patch()
+                return
+            changed = self._checked_patch[1] != source.worktree_patch
         if widget.staged_changed == changed:
             return
         widget.staged_changed = changed
@@ -4335,13 +4417,13 @@ class GitPanel(QWidget):
                     status.clearMessage()
 
     def draft_state(self):
-        text = self.commit_widget.message_input.toPlainText()
-        return text, self._generated_drafts.get(text)
+        return self.commit_widget.message_input.toPlainText(), self._draft_source()
 
-    def restore_draft(self, text, digest):
-        if digest is not None:
-            self._generated_drafts[text] = digest
+    def restore_draft(self, text, source):
         self.commit_widget.set_message(text)
+        if source is not None:
+            self._draft_sources[self._draft_step] = source
+            self._update_draft_warning()
 
     def _generation_config(self):
         window = self._find_main_window()
@@ -4503,7 +4585,16 @@ class GitPanel(QWidget):
         def verify():
             snapshot = self._git_manager.get_status_snapshot(with_branch=False, repo_path=repo_path)
             current, error = self._collect_diff_for_message(repo_path)
-            return current, error, snapshot.staged_digest if snapshot is not None else None
+            source = None
+            if snapshot is not None:
+                patch = None
+                if not snapshot.staged and not current.startswith("# Staged changes"):
+                    if current.startswith(_WORKTREE_HEADER):
+                        patch = _patch_digest(current[len(_WORKTREE_HEADER):])
+                    else:
+                        patch = _patch_digest(current.partition('\n\n' + _WORKTREE_HEADER)[2])
+                source = _DraftSource(snapshot.staged_digest, patch)
+            return current, error, source
 
         self._run_git_async(
             verify, 'verify_generation_diff',
@@ -4523,13 +4614,10 @@ class GitPanel(QWidget):
             QMessageBox.information(
                 self, t("git.generate_changes_updated_title"), t("git.generate_changes_updated_msg"))
         else:
-            self._staged_digest = result[2]
-            self._generated_drafts.pop(message, None)
-            if self._staged_digest is not None:
-                self._generated_drafts[message] = self._staged_digest
-                if len(self._generated_drafts) > 32:
-                    self._generated_drafts.pop(next(iter(self._generated_drafts)))
+            source = result[2]
             self.commit_widget.replace_with_generated_message(message)
+            self._staged_digest = source.staged if source else None
+            self._draft_sources[self._draft_step] = source
             self._update_draft_warning()
             if len(diff) > _COMMIT_DIFF_LIMIT:
                 status = getattr(self._find_main_window(), 'statusbar', None)
@@ -4563,14 +4651,13 @@ class GitPanel(QWidget):
         unresolved = sum(bool(path.strip()) for path in conflicts.splitlines())
         if unresolved:
             return '', t("git.generate_unresolved_conflicts", n=unresolved)
-        diff_options = ('--no-ext-diff', '--no-textconv', '--no-color', '--full-index', '--patch-with-stat')
-        ok, staged = gm._run_git('diff', '--cached', *diff_options, repo_path=repo_path)
+        ok, staged = gm._run_git('diff', '--cached', *_MESSAGE_DIFF_OPTIONS, repo_path=repo_path)
         if not ok:
             return '', staged or t("git.generate_diff_unknown")
         if staged.strip():
             text = "# Staged changes\n" + staged
         else:
-            ok, body = gm._run_git('diff', *diff_options, repo_path=repo_path)
+            ok, body = gm._run_git('diff', *_MESSAGE_DIFF_OPTIONS, repo_path=repo_path)
             if not ok:
                 return '', body or t("git.generate_diff_unknown")
             ok, status = gm._run_git('status', '--short', repo_path=repo_path)
@@ -4580,7 +4667,7 @@ class GitPanel(QWidget):
             if status.strip():
                 sections.append("# Changed files (git status --short)\n" + status.strip())
             if body.strip():
-                sections.append("# Working tree diff\n" + body)
+                sections.append(_WORKTREE_HEADER + body)
             text = "\n\n".join(sections)
         return text, ''
 

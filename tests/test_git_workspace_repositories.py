@@ -89,6 +89,7 @@ def test_generated_draft_follows_repository_after_external_restage(window, tmp_p
     panel = window.git_panel
     panel.commit_widget.generate_btn.click()
     until(lambda: panel.commit_widget.message_input.toPlainText() == 'docs: revise notes')
+    panel.commit_widget.message_input.insertPlainText(' (edited)')
     choose(picker, other)
     until(lambda: str(root) in window._git_drafts)
     assert not window.git_panel.commit_widget.staged_changed
@@ -96,7 +97,7 @@ def test_generated_draft_follows_repository_after_external_restage(window, tmp_p
     git(root, 'add', 'notes.txt')
     choose(picker, root)
     until(lambda: window.git_panel.commit_widget.staged_changed)
-    assert window.git_panel.commit_widget.message_input.toPlainText() == 'docs: revise notes'
+    assert window.git_panel.commit_widget.message_input.toPlainText() == 'docs: revise notes (edited)'
     choose(picker, other)
     assert not window.git_panel.commit_widget.staged_changed
 
