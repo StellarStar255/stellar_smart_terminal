@@ -2838,7 +2838,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         search_input = QLineEdit()
         search_input.setPlaceholderText(t("quick_launch.placeholder"))
-        search_input.setMinimumWidth(350)
+        container.setMinimumWidth(366)
         search_input.setStyleSheet("""
             QLineEdit {
                 background-color: #2a2a4e;
@@ -2850,7 +2850,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             }
             QLineEdit:focus { border-color: #667eea; }
         """)
-        layout.addWidget(search_input)
+        self._ql_browse = QPushButton(t("dir.browse"))
+        self._ql_browse.setAutoDefault(False)
+        self._ql_browse.setToolTip(t("quick_launch.browse"))
+        self._ql_browse.setStyleSheet("""
+            QPushButton {
+                color: #e0e1f2; background: #30304b; border: 1px solid #525273;
+                border-radius: 4px; padding: 8px 10px; font-size: 14px;
+            }
+            QPushButton:hover, QPushButton:focus { background: #404068; border-color: #849aff; }
+            QPushButton:pressed { background: #465aba; }
+        """)
+        self._ql_browse.clicked.connect(self._quick_launch_browse)
+        search_row = QHBoxLayout()
+        search_row.addWidget(search_input, 1)
+        search_row.addWidget(self._ql_browse)
+        layout.addLayout(search_row)
 
         list_widget = QListWidget()
         list_widget.setStyleSheet("""
@@ -2871,6 +2886,36 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         list_widget.setMaximumHeight(400)
         layout.addWidget(list_widget)
 
+        footer = QWidget()
+        footer.setObjectName("quickLaunchFooter")
+        footer.setStyleSheet("""
+            #quickLaunchFooter { border: none; border-top: 1px solid #3d3d5c; border-radius: 0; }
+            QLabel { color: #b9bbd2; background: transparent; border: none; font-size: 12px; }
+            QLabel[keycap="true"] {
+                color: #e0e1f2; background: #30304b; border: 1px solid #525273;
+                border-radius: 4px; padding: 2px 5px;
+            }
+            QLabel[highlight="true"] { color: #b4c5ff; }
+            QLabel[keycap="true"][highlight="true"] {
+                background: #465aba; border-color: #849aff; color: white;
+            }
+        """)
+        hints = QHBoxLayout(footer)
+        hints.setContentsMargins(2, 7, 2, 1)
+        hints.setSpacing(6)
+        enter = QLabel("Enter")
+        self._ql_window_key = QLabel("Shift+Enter")
+        self._ql_tab_hint = QLabel(t("shortcuts.act.new_tab"))
+        self._ql_window_hint = QLabel(t("menu.new_window"))
+        for key, label in ((enter, self._ql_tab_hint), (self._ql_window_key, self._ql_window_hint)):
+            key.setProperty("keycap", True)
+            hints.addWidget(key)
+            hints.addWidget(label)
+            if key is enter:
+                hints.addStretch()
+                hints.addSpacing(14)
+        layout.addWidget(footer)
+
         search_input.textChanged.connect(self._ql_update_list)
         search_input.returnPressed.connect(self._ql_do_launch)
         list_widget.itemClicked.connect(self._ql_on_item_activated)
@@ -2881,7 +2926,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         class _QuickLaunchFilter(QObject):
             def eventFilter(self, obj, event):
                 kind = event.type()
-                if kind == QEvent.Type.Hide and obj is popup:
+                if kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Shift:
+                    mw._ql_highlight_window(kind == QEvent.Type.KeyPress)
+                elif kind == QEvent.Type.Hide and obj is popup:
                     QApplication.instance().removeEventFilter(self)
                 elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.NonClientAreaMouseButtonPress) and isinstance(obj, QWidget):
                     if obj is mw.quick_launch_btn and (
@@ -2931,6 +2978,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if self._gui_font_size > 0:
             self._scale_gui_font_sizes(self._gui_font_size)
 
+    def _ql_highlight_window(self, active):
+        for label in (self._ql_window_key, self._ql_window_hint):
+            if label.property("highlight") != active:
+                label.setProperty("highlight", active)
+                label.style().unpolish(label)
+                label.style().polish(label)
+                label.update()
+
     def _ql_rebuild_dirs(self):
         """重建快速启动目录数据（当前目录 + 历史 + 特殊项）。"""
         current_dir = self._window_cwd
@@ -2941,7 +2996,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if dir_path != current_dir:
                 dn = os.path.basename(dir_path) or dir_path
                 dirs.append(("history", dir_path, f"📁 {dn}"))
-        dirs.append(("browse", "", t("quick_launch.browse")))
         dirs.append(("manage", "", t("quick_launch.manage_paths")))
         self._ql_dirs = dirs
 
@@ -2952,7 +3006,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         lst.clear()
         keywords = [kw.lower() for kw in search_text.split() if kw]
         for item_type, dir_path, display in getattr(self, '_ql_dirs', []):
-            if item_type in ("browse", "manage"):
+            if item_type == "manage":
                 if not keywords:
                     it = QListWidgetItem(display)
                     it.setData(Qt.ItemDataRole.UserRole, (item_type, dir_path))
@@ -2974,9 +3028,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         item_type, dir_path = item.data(Qt.ItemDataRole.UserRole)
         detach = self._ql_detach_modifier_held()
         self._ql_hide()
-        if item_type == "browse":
-            self._quick_launch_browse()
-        elif item_type == "manage":
+        if item_type == "manage":
             self._manage_quick_launch_dirs()
         else:
             self._quick_launch_with_dir(dir_path, detach=detach)
@@ -3012,6 +3064,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_search.clear()
         self._ql_search.blockSignals(False)
         self._ql_update_list()
+        self._ql_highlight_window(bool(QApplication.queryKeyboardModifiers() & Qt.KeyboardModifier.ShiftModifier))
         QApplication.instance().installEventFilter(self._ql_filter)
 
         # 定位到按钮下方（先算尺寸再定位，避免位移闪烁）
@@ -3090,6 +3143,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _quick_launch_browse(self):
         """浏览选择目录并快速启动"""
+        detach = self._ql_detach_modifier_held()
+        self._ql_hide()
         current = self.working_dir_combo.currentText() or self._window_cwd
         dir_path = QFileDialog.getExistingDirectory(
             self,
@@ -3097,7 +3152,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             current
         )
         if dir_path:
-            self._quick_launch_with_dir(dir_path)
+            self._quick_launch_with_dir(dir_path, detach=detach)
 
     def _manage_quick_launch_dirs(self):
         """打开快速启动路径管理对话框"""
@@ -5860,6 +5915,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.quick_launch_btn.setToolTip(t("toolbar.quick_launch_tooltip"))
         if hasattr(self, '_ql_search'):
             self._ql_search.setPlaceholderText(t("quick_launch.placeholder"))
+            self._ql_browse.setText(t("dir.browse"))
+            self._ql_browse.setToolTip(t("quick_launch.browse"))
+            self._ql_tab_hint.setText(t("shortcuts.act.new_tab"))
+            self._ql_window_hint.setText(t("menu.new_window"))
             item = self._ql_list.currentItem()
             selected = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
             self._ql_rebuild_dirs()

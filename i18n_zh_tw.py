@@ -1489,7 +1489,7 @@ TRANSLATIONS = {
     "dir.current": "目前: {cwd}",
     "terminal.new_in_current_dir": "在目前目錄新建終端機",
     "terminal.default_name": "終端機 {n}",
-    "quick_launch.placeholder": "搜尋或貼上路徑後按回車...",
+    "quick_launch.placeholder": "搜尋或貼上路徑…",
     "openai.stop_server": "停止 OpenAI API 伺服器 (埠 {port})",
     "openai.copy_url": "複製 API URL",
     "openai.clear_session": "每次 Query 後清除會話",

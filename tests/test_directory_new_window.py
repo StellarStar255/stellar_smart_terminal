@@ -487,7 +487,53 @@ class DirectoryNewWindowTest(unittest.TestCase):
         listing.setCurrentRow(listing.count() - 1)
         win.lang_combo.setCurrentIndex(win.lang_combo.findData('es'))
         self.assertEqual(listing.currentItem().text(), t('quick_launch.manage_paths'))
-        self.assertEqual(listing.item(listing.count() - 2).text(), t('quick_launch.browse'))
+        self.assertEqual(win._ql_browse.text(), t('dir.browse'))
+        self.assertEqual(win._ql_tab_hint.text(), t('shortcuts.act.new_tab'))
+        self.assertEqual(win._ql_window_hint.text(), t('menu.new_window'))
+
+    def test_quick_launch_hints_and_shift_return(self):
+        win = self.win
+        folder = Path(self.tmp.name) / 'arboretum'
+        folder.mkdir()
+        win._show_quick_launch_menu()
+        field = win._ql_search
+        field.setText(str(folder))
+        self.assertTrue(win._ql_window_hint.isVisible())
+        QTest.keyPress(field, Qt.Key.Key_Shift)
+        self.assertTrue(win._ql_window_hint.property('highlight'))
+        QTest.keyRelease(field, Qt.Key.Key_Shift)
+        self.assertFalse(win._ql_window_hint.property('highlight'))
+        QTest.keyClick(field, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(len(win.detached_windows), 1)
+        self.assertEqual(self.started[-1][0], str(folder))
+        QTest.mouseClick(win.quick_launch_btn, Qt.MouseButton.LeftButton)
+        self.assertTrue(win._ql_popup.isVisible())
+        self.assertFalse(win._ql_window_hint.property('highlight'))
+        field.setText('arboretum')
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        self.assertEqual(len(win.detached_windows), 1)
+        self.assertEqual(len(self.started), 2)
+
+    def test_quick_launch_browse_stays_available(self):
+        win = self.win
+        folder = Path(self.tmp.name) / 'orchard'
+        folder.mkdir()
+        win.working_dir_history = [str(folder / f'plot-{i}') for i in range(30)]
+        for choice in ('', str(folder)):
+            win._show_quick_launch_menu()
+            hint_pos = win._ql_window_hint.mapToGlobal(win._ql_window_hint.rect().center())
+            win._ql_list.scrollToBottom()
+            self.assertGreater(win._ql_list.verticalScrollBar().value(), 0)
+            self.assertEqual(win._ql_window_hint.mapToGlobal(win._ql_window_hint.rect().center()), hint_pos)
+            win._ql_search.setText('no-matching-directory')
+            self.assertEqual(win._ql_list.count(), 0)
+            self.assertTrue(win._ql_browse.isVisible())
+            with patch('main_window.QFileDialog.getExistingDirectory', return_value=choice) as picker:
+                QTest.mouseClick(win._ql_browse, Qt.MouseButton.LeftButton)
+                picker.assert_called_once()
+            self.assertFalse(win._ql_popup.isVisible())
+            self.assertEqual(len(self.started), int(bool(choice)))
+        self.assertEqual(self.started[0][0], str(folder))
 
     def test_empty_path_does_not_start_a_session(self):
         self.win.working_dir_combo.setCurrentText('  ')

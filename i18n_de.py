@@ -1489,7 +1489,7 @@ TRANSLATIONS = {
     "dir.current": "Aktuell: {cwd}",
     "terminal.new_in_current_dir": "Neues Terminal im aktuellen Verzeichnis",
     "terminal.default_name": "Terminal {n}",
-    "quick_launch.placeholder": "Suchen oder Einfügen Pfad und drücken Enter...",
+    "quick_launch.placeholder": "Pfad suchen oder einfügen…",
     "openai.stop_server": "Stop OpenAI API Server (Port {port})",
     "openai.copy_url": "API URL kopieren",
     "openai.clear_session": "Klare Sitzung nach jeder Abfrage",

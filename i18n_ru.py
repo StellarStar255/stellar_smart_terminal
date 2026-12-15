@@ -1489,7 +1489,7 @@ TRANSLATIONS = {
     "dir.current": "Текущая папка: {cwd}",
     "terminal.new_in_current_dir": "Новый терминал в текущей папке",
     "terminal.default_name": "Терминал {n}",
-    "quick_launch.placeholder": "Найдите или вставьте путь и нажмите Enter…",
+    "quick_launch.placeholder": "Найти или вставить путь…",
     "openai.stop_server": "Остановить сервер API OpenAI (порт {port})",
     "openai.copy_url": "Скопировать URL API",
     "openai.clear_session": "Очищать сеанс после каждого запроса",

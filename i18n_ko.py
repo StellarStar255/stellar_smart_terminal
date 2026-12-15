@@ -1489,7 +1489,7 @@ TRANSLATIONS = {
     "dir.current": "현재: {cwd}",
     "terminal.new_in_current_dir": "현재 디렉터리에 새 터미널",
     "terminal.default_name": "터미널 {n}",
-    "quick_launch.placeholder": "경로를 검색하거나 붙여넣고 Enter를 누르세요…",
+    "quick_launch.placeholder": "경로 검색 또는 붙여넣기…",
     "openai.stop_server": "OpenAI API 서버 중지(포트 {port})",
     "openai.copy_url": "API URL 복사",
     "openai.clear_session": "각 요청 후 세션 지우기",

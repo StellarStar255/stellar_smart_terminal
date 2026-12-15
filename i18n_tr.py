@@ -1508,7 +1508,7 @@ TRANSLATIONS = {
     "dir.current": "Geçerli: {cwd}",
     "terminal.new_in_current_dir": "Geçerli dizinde yeni terminal",
     "terminal.default_name": "Terminal {n}",
-    "quick_launch.placeholder": "Yol arayın veya yapıştırıp Enter'a basın…",
+    "quick_launch.placeholder": "Yol ara veya yapıştır…",
     "openai.stop_server": "OpenAI API sunucusunu durdur (port {port})",
     "openai.copy_url": "API URL'sini kopyala",
     "openai.clear_session": "Her sorgudan sonra oturumu temizle",

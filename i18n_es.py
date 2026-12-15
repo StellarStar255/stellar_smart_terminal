@@ -1565,7 +1565,7 @@ TRANSLATIONS = {
     "terminal.new_in_current_dir": "Nuevo terminal en el directorio actual",
     "terminal.default_name": "Terminal {n}",
 
-    "quick_launch.placeholder": "Busque o pegue una ruta y pulse Intro…",
+    "quick_launch.placeholder": "Buscar o pegar una ruta…",
 
     "openai.stop_server": "Detener el servidor de la API de OpenAI (puerto {port})",
     "openai.copy_url": "Copiar la URL de la API",

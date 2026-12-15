@@ -1489,7 +1489,7 @@ TRANSLATIONS = {
     "dir.current": "الحالي: \u2066{cwd}\u2069",
     "terminal.new_in_current_dir": "طرفية جديدة في المجلد الحالي",
     "terminal.default_name": "الطرفية {n}",
-    "quick_launch.placeholder": "ابحث عن مسار أو ألصقه ثم اضغط Enter…",
+    "quick_launch.placeholder": "ابحث عن مسار أو ألصقه…",
     "openai.stop_server": "إيقاف خادم OpenAI API (المنفذ {port})",
     "openai.copy_url": "نسخ عنوان API",
     "openai.clear_session": "مسح الجلسة بعد كل طلب",

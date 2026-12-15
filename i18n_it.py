@@ -1489,7 +1489,7 @@ TRANSLATIONS = {
     "dir.current": "Corrente: {cwd}",
     "terminal.new_in_current_dir": "Nuovo terminale nella directory corrente",
     "terminal.default_name": "Terminale {n}",
-    "quick_launch.placeholder": "Cerca o incolla il percorso e premi Invio...",
+    "quick_launch.placeholder": "Cerca o incolla un percorso…",
     "openai.stop_server": "Stop OpenAI API Server (porta {port})",
     "openai.copy_url": "Copiare l'URL API",
     "openai.clear_session": "Sessione chiara dopo ogni query",
