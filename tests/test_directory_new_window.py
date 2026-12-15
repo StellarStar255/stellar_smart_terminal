@@ -114,6 +114,18 @@ class DirectoryNewWindowTest(unittest.TestCase):
         bar = w.dir_toolbar
         combo = w.working_dir_combo
         w.current_dir_label.setText('/archive/' * 60)
+        def wait_for_restored_row():
+            for _ in range(50):
+                QTest.qWait(20)
+                if w.open_dir_window_btn.isVisible() and not bar._expanded_actions:
+                    return
+            self.fail((w.size(), w.sidebar_splitter.sizes(), bar.geometry(),
+                       [(x.geometry(), x.sizeHint(), x.isVisible()) for x in
+                        (w.dir_label, combo, w.dir_dropdown_btn, w.dir_back_btn,
+                         w.browse_btn, w.open_dir_window_btn, bar._extension)]))
+
+        w.sidebar_splitter.moveSplitter(200, 1)
+        wait_for_restored_row()
         for position in range(200, 651, 10):
             w.sidebar_splitter.moveSplitter(position, 1)
             QTest.qWait(15)
@@ -126,8 +138,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertTrue(w.open_dir_window_btn.isVisible())
         bar.collapse()
         w.sidebar_splitter.moveSplitter(200, 1)
-        QTest.qWait(30)
-        self.assertTrue(w.open_dir_window_btn.isVisible())
+        wait_for_restored_row()
 
     def test_managed_paths_survive_filter_save_restart_and_stale_window(self):
         import app_config
