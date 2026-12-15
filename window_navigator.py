@@ -1239,6 +1239,20 @@ class _NavigatorMoveTitle(QLabel):
 _RESIZE_MARGIN = 8  # Client-side resize target and clearance around the native frame.
 
 
+def _navigator_cursor_pos(screen):
+    # Cocoa can round the last fractional point (e.g. 1511.984) to 1512.
+    # Correct only the outer screen boundary, never a Dock or a display seam.
+    pos = QCursor.pos()
+    if screen is None:
+        return pos
+    bounds = screen.geometry()
+    if (not bounds.contains(pos) and bounds.adjusted(-1, -1, 1, 1).contains(pos)
+            and QApplication.screenAt(pos) is None):
+        return QPoint(max(bounds.left(), min(pos.x(), bounds.right())),
+                      max(bounds.top(), min(pos.y(), bounds.bottom())))
+    return pos
+
+
 def _navigator_work_area(screen, available=None):
     # XWayland can report a work area extending beyond the scaled screen.
     bounds = screen.geometry()
@@ -1759,7 +1773,7 @@ class _NavigatorEdgeTab(QWidget):
     def _sync_hover_timer(self):
         if (self.docked_screen is not None and not self._focus_settle.isActive()
                 and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
-            self._last_pointer = QCursor.pos()
+            self._last_pointer = _navigator_cursor_pos(self.docked_screen)
             self.hover_timer.setInterval(16)
             self.hover_timer.start()
         else:
@@ -1778,7 +1792,7 @@ class _NavigatorEdgeTab(QWidget):
                 return
             self._handle_retries += 1
             # Restoring a handle under a stationary cursor is not a fresh visit.
-            self._stow_pointer = QCursor.pos()
+            self._stow_pointer = _navigator_cursor_pos(self.docked_screen)
             self._show_at_edge(self)
             if (self._focus_settle.isActive() or not self.isVisible() or self.docked_screen is None
                     or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive):
@@ -1792,7 +1806,7 @@ class _NavigatorEdgeTab(QWidget):
                 self._handle_visible_since = now
             elif now - self._handle_visible_since >= 0.5:
                 self._handle_retries = 0
-        pos = QCursor.pos()
+        pos = _navigator_cursor_pos(self.docked_screen)
         previous, self._last_pointer = self._last_pointer, pos
         screen = self.docked_screen
         if screen is None or not screen.geometry().contains(pos):
@@ -1921,14 +1935,14 @@ class _NavigatorEdgeTab(QWidget):
         if not edge:
             self.timer.stop()
             return
-        frame, pos = panel.frameGeometry(), QCursor.pos()
+        screen = panel.screen()
+        frame, pos = panel.frameGeometry(), _navigator_cursor_pos(screen)
         # Keep the original hover point through native show/move events, even
         # if the window manager is still adjusting the panel frame.
         hover_open = edge == 'top' and self._hover_origin is not None
         at_origin = hover_open and (pos - self._hover_origin).manhattanLength() <= 3
         # After an overshoot, keep the panel open while the pointer travels
         # back from the system edge into its title bar.
-        screen = panel.screen()
         area = _navigator_work_area(screen)
         if screen.geometry().contains(pos):
             if edge == 'top':
@@ -1959,7 +1973,7 @@ class _NavigatorEdgeTab(QWidget):
         self._restore_x11_reveal = False
         self._hover_origin = None
         self._outside_since = None
-        self._stow_pointer = QCursor.pos()
+        self._stow_pointer = _navigator_cursor_pos(screen)
         self.last_docked_edge = edge
         if self.side_handle and self.side_handle[0] != edge:
             self.side_handle = None
@@ -2420,7 +2434,7 @@ class _NavigatorEdgeTab(QWidget):
     def _move_stowed_handle(self, screen):
         self._set_docked_screen(screen)
         self.revealed_anchor = None
-        self._stow_pointer = QCursor.pos()
+        self._stow_pointer = _navigator_cursor_pos(self.docked_screen)
         self.place_on_edge(screen.availableGeometry())
 
     def _settle_screen(self):
@@ -2471,7 +2485,7 @@ class _NavigatorEdgeTab(QWidget):
                     and QApplication.applicationState() == Qt.ApplicationState.ApplicationInactive):
                 from AppKit import NSApplication
                 NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
-            self._stow_pointer = QCursor.pos()
+            self._stow_pointer = _navigator_cursor_pos(self.docked_screen)
             self._click_animation.stop()
             self._click_animation.start()
             self.panel._jump_to_task()
@@ -3111,7 +3125,7 @@ class WindowNavigatorPanel(QWidget):
                 tab._reveal_on_activate = False
                 QTimer.singleShot(0, tab.reveal)
                 return
-            tab._stow_pointer = QCursor.pos()
+            tab._stow_pointer = _navigator_cursor_pos(tab.docked_screen)
             tab._handle_retries = 0
             if not tab.isVisible():
                 tab._show_at_edge(tab)

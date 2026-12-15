@@ -1178,6 +1178,48 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertTrue(panel.isVisible())
             panel.close()
 
+    def test_rounded_outer_edge_reveals_handle_but_not_across_displays(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtGui import QScreen
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={'navigator_edge_auto_hide': True}), patch(
+                'app_config.update_config'), patch('window_navigator.QApplication.applicationState',
+                                                   return_value=Qt.ApplicationState.ApplicationActive):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            screen = panel.screen()
+            bounds = screen.geometry()
+            tab = panel._edge_tab
+            with patch.object(QScreen, 'availableGeometry', return_value=bounds), patch(
+                    'window_navigator.QCursor.pos', return_value=bounds.center()) as cursor:
+                for edge, step in [('right', QPoint(1, 0)), ('bottom', QPoint(0, 1))]:
+                    panel.show()
+                    frame = panel.frameGeometry()
+                    frame.moveCenter(bounds.center())
+                    cursor.return_value = bounds.center()
+                    tab.stow(screen, edge, frame)
+                    point = tab.geometry().center()
+                    if edge == 'right':
+                        point.setX(bounds.right())
+                    else:
+                        point.setY(bounds.bottom())
+                    cursor.return_value = point + step
+                    with patch('window_navigator.QApplication.screenAt', return_value=screen):
+                        tab.check_edge_hover()
+                        self.assertFalse(panel.isVisible())
+                    with patch('window_navigator.QApplication.screenAt', return_value=None):
+                        cursor.return_value = point + step * 2
+                        tab.check_edge_hover()
+                        self.assertFalse(panel.isVisible())
+                        cursor.return_value = point + step
+                        tab.check_edge_hover()
+                        self.assertTrue(panel.isVisible())
+                        tab.check_pointer()
+                        self.assertTrue(panel.isVisible())
+            panel.close()
+
     def test_corner_hover_extensions_stop_at_the_work_area(self):
         from unittest.mock import patch
         from PyQt6.QtCore import QPoint, Qt
