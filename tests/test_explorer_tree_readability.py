@@ -180,6 +180,62 @@ class TestJunkFilter(_Base):
 
 
 class TestFileListLayout(_Base):
+    def test_scrollbar_insets_keep_full_drag_target(self):
+        from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+        from PyQt6.QtGui import QEnterEvent, QHoverEvent
+        from PyQt6.QtTest import QTest
+
+        panel = self._panel()
+        root = Path(self._tmp.name)
+        for i in range(60):
+            name = f"chapter-{i:02d}-" + "orchard-" * 6 + ".txt"
+            (root / name).touch()
+            panel.search_results.addItem("garden/" * 15 + name)
+        panel.set_root_path(str(root))
+        panel.resize(280, 400)
+        panel.show()
+        tree = panel.tree_view
+        tree.header().setStretchLastSection(False)
+        tree.setColumnWidth(0, 700)
+        for _ in range(100):
+            if tree.verticalScrollBar().maximum():
+                break
+            QTest.qWait(10)
+
+        for view in panel.file_lists:
+            tree.setVisible(view is tree)
+            view.show()
+            for bg, color in (('#171729', '#555577'), ('#eeeeff', '#ababbb')):
+                panel.apply_theme({'bg_dark': bg, 'border': color, 'text_dim': '#82839c'})
+                self.app.processEvents()
+                for bar in (view.verticalScrollBar(), view.horizontalScrollBar()):
+                    vertical = bar.orientation() == Qt.Orientation.Vertical
+                    with self.subTest(view=view.objectName(), bg=bg, vertical=vertical):
+                        self.assertTrue(bar.isVisible())
+                        self.assertEqual(bar.width() if vertical else bar.height(), 10)
+                        bar.setValue(0)
+
+                        def point(cross, along):
+                            return QPoint(cross, along) if vertical else QPoint(along, cross)
+
+                        self.app.sendEvent(bar, QEvent(QEvent.Type.Leave))
+                        image = bar.grab().toImage()
+                        scale = image.devicePixelRatio()
+                        pixels = [image.pixelColor(point(int((i + .5) * scale), int(10 * scale))).name()
+                                  for i in range(10)]
+                        self.assertEqual(pixels, [bg] * 2 + [color] * 6 + [bg] * 2)
+                        pos = QPointF(point(5, 10))
+                        self.app.sendEvent(bar, QEnterEvent(pos, pos, bar.mapToGlobal(pos)))
+                        self.app.sendEvent(bar, QHoverEvent(QEvent.Type.HoverMove, pos, QPointF()))
+                        hover = bar.grab().toImage()
+                        self.assertEqual(hover.pixelColor(point(int(5 * scale), int(10 * scale))).name(),
+                                         '#82839c')
+                        QTest.mousePress(bar, Qt.MouseButton.LeftButton, pos=point(1, 10))
+                        self.assertTrue(bar.isSliderDown())
+                        QTest.mouseMove(bar, point(1, 55))
+                        QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, pos=point(1, 55))
+                        self.assertGreater(bar.value(), 0)
+
     def test_hover_shows_full_elided_file_and_folder_names(self):
         from html import escape
         from unittest.mock import patch

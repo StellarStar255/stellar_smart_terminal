@@ -1161,6 +1161,18 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             }}
         """)
 
+        # Inset the painted handle only, keeping the full 10px drag target.
+        scrollbar_css = f"""
+            QScrollBar {{ background-color: {bg_dark}; border: none; margin: 0; }}
+            QScrollBar:vertical {{ width: 10px; }}
+            QScrollBar:horizontal {{ height: 10px; }}
+            QScrollBar::handle {{ background-color: {border}; border-radius: 3px; }}
+            QScrollBar::handle:vertical {{ margin: 0 2px; min-height: 20px; }}
+            QScrollBar::handle:horizontal {{ margin: 2px 0; min-width: 20px; }}
+            QScrollBar::handle:hover, QScrollBar::handle:pressed {{ background-color: {text_dim}; }}
+            QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none; }}
+            QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+        """
         explorer_common.style_file_list(self.tree_view, theme_css=f"""
             QTreeView {{
                 padding-left: 15px;
@@ -1191,40 +1203,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 selection-background-color: {accent};
                 selection-color: white;
             }}
-            QScrollBar:vertical {{
-                background-color: {bg_dark};
-                width: 10px;
-                border: none;
-            }}
-            QScrollBar::handle:vertical {{
-                background-color: {border};
-                border-radius: 5px;
-                min-height: 20px;
-            }}
-            QScrollBar::handle:vertical:hover {{
-                background-color: {text_dim};
-            }}
-            QScrollBar::add-line:vertical,
-            QScrollBar::sub-line:vertical {{
-                height: 0px;
-            }}
-            QScrollBar:horizontal {{
-                background-color: {bg_dark};
-                height: 10px;
-                border: none;
-            }}
-            QScrollBar::handle:horizontal {{
-                background-color: {border};
-                border-radius: 5px;
-                min-width: 20px;
-            }}
-            QScrollBar::handle:horizontal:hover {{
-                background-color: {text_dim};
-            }}
-            QScrollBar::add-line:horizontal,
-            QScrollBar::sub-line:horizontal {{
-                width: 0px;
-            }}
+            {scrollbar_css}
         """)
 
         # 搜索框（已置于带 4px 外边距的 search_bar 里，故自身不再加 margin）
@@ -1268,14 +1247,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QListWidget::item {{ padding: 4px 8px; }}
             QListWidget::item:hover {{ background-color: {bg_hover}; }}
             QListWidget::item:selected {{ background-color: {selection_bg}; color: white; }}
-            QScrollBar:vertical {{
-                background-color: {bg_dark}; width: 10px; border: none;
-            }}
-            QScrollBar::handle:vertical {{
-                background-color: {border}; border-radius: 5px; min-height: 20px;
-            }}
-            QScrollBar::handle:vertical:hover {{ background-color: {text_dim}; }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
+            {scrollbar_css}
         """)
 
     @staticmethod
