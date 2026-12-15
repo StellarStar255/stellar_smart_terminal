@@ -137,7 +137,8 @@ class TestBreadcrumbContextMenu(_Base):
         menu = self.panel._build_context_menu(tree.visualRect(index).center())
         with patch.object(QDesktopServices, "openUrl", return_value=False) as launch, patch.object(
                 QMessageBox, "warning") as warning:
-            _action(menu, self.t("explorer.open_default")).trigger()
+            label = self.t("explorer.open_default") + "\tShift + " + self.t("explorer.double_click")
+            _action(menu, label).trigger()
             self.assertEqual(os.path.normpath(launch.call_args.args[0].toLocalFile()), path)
             warning.assert_called_once()
 

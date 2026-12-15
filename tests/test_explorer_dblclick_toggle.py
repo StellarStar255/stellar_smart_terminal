@@ -340,6 +340,63 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
         self.panel.set_root_path(str(folder))
         self.assertIn('*.tmp', self.panel.project_filters)
 
+    def test_shift_double_click_opens_only_clicked_file_in_tree_and_search(self):
+        from pathlib import Path
+        from unittest.mock import patch
+
+        panel = self.panel
+        panel.single_preview = True
+        folder = Path(self.tmp) / 'recipes'
+        folder.mkdir()
+        for name in ('apple.txt', 'bread.txt', 'tea #1.txt'):
+            (folder / name).write_text(name)
+        panel.set_root_path(str(folder))
+        self._wait_loaded(str(folder))
+        tree = panel.tree_view
+        target = str(folder / 'tea #1.txt')
+        opened = []
+        panel.file_preview_requested.connect(lambda path, line: opened.append(path))
+        panel.file_edit_requested.connect(lambda path, line: opened.append(path))
+        left = Qt.MouseButton.LeftButton
+        shift = Qt.KeyboardModifier.ShiftModifier
+        for _ in range(100):
+            if tree.model().rowCount(tree.rootIndex()) == 3:
+                break
+            QTest.qWait(10)
+        tree.setCurrentIndex(tree.model().index(0, 0, tree.rootIndex()))
+        index = panel._proxy.mapFromSource(panel.model.index(target))
+        pos = tree.visualRect(index).center()
+        self.assertEqual(tree.indexAt(pos), index)
+        with patch.object(panel, '_open_file') as launch:
+            QTest.mouseClick(tree.viewport(), left, shift, pos)
+            self.assertEqual(len(tree.selectionModel().selectedRows()), 3)
+            launch.assert_not_called()
+            QTest.mouseDClick(tree.viewport(), left, shift, pos)
+            launch.assert_called_once_with(target)
+            self.assertFalse(tree._rename_timer.isActive())
+            launch.reset_mock()
+            panel._on_search_results(panel._search_gen, [(target, False, 'tea #1.txt', 8, 'tea')], False)
+            results = panel.search_results
+            tree.hide()
+            results.show()
+            self.app.processEvents()
+            pos = results.visualItemRect(results.item(0)).center()
+            QTest.mouseClick(results.viewport(), left, shift, pos)
+            QTest.mouseDClick(results.viewport(), left, shift, pos)
+            launch.assert_called_once_with(target)
+            self.assertEqual(opened, [])
+
+    def test_shift_double_click_folder_still_expands(self):
+        from unittest.mock import patch
+        tree = self.panel.tree_view
+        self.panel._dblclick_enter = False
+        pos = tree.visualRect(self._sub_index()).center()
+        with patch.object(self.panel, '_open_file') as launch:
+            for click in (QTest.mouseClick, QTest.mouseDClick):
+                click(tree.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier, pos)
+            launch.assert_not_called()
+            self.assertTrue(tree.isExpanded(self._sub_index()))
+
     def test_double_click_toggles_loaded_folder(self):
         # 预热：第一下双击 Qt 可能因 pressedIndex 未就绪而当成单击，
         # 最多两下把目录弄到展开态并装载子项

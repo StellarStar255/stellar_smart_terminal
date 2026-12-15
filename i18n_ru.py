@@ -566,6 +566,7 @@ TRANSLATIONS = {
     "explorer.title": "Файлы",
     "explorer.open_default_failed": "Системе не удалось открыть {name} в приложении по умолчанию.",
     "remote.open_temp_copy": "Открыть временную копию в приложении по умолчанию",
+    "explorer.double_click": "Двойной щелчок",
     "explorer.open_default": "Открыть в приложении по умолчанию",
     "explorer.open": "Открыть",
     "explorer.run": "Выполнить",

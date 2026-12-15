@@ -599,6 +599,7 @@ TRANSLATIONS = {
 
     "remote.open_temp_copy": "一時コピーを既定のアプリで開く",
 
+    "explorer.double_click": "ダブルクリック",
     "explorer.open_default": "既定のアプリで開く",
     "explorer.open": "開く",
     "explorer.run": "実行",

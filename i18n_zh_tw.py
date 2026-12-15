@@ -566,6 +566,7 @@ TRANSLATIONS = {
     "explorer.title": "檔案總管",
     "explorer.open_default_failed": "系統無法用預設程式開啟 {name}。",
     "remote.open_temp_copy": "用預設程式開啟臨時副本",
+    "explorer.double_click": "按兩下",
     "explorer.open_default": "預設程式開啟",
     "explorer.open": "開啟",
     "explorer.run": "執行",

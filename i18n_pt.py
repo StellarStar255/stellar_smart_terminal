@@ -566,6 +566,7 @@ TRANSLATIONS = {
     "explorer.title": "Explorador",
     "explorer.open_default_failed": "O sistema não poderia abrir {name} com seu aplicativo padrão.",
     "remote.open_temp_copy": "Abra cópia temporária com aplicativo padrão",
+    "explorer.double_click": "Clique duplo",
     "explorer.open_default": "Abra com o aplicativo padrão",
     "explorer.open": "Abrir",
     "explorer.run": "Corra",

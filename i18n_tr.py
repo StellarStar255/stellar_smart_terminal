@@ -566,6 +566,7 @@ TRANSLATIONS = {
     "explorer.title": "Gezgin",
     "explorer.open_default_failed": "Sistem {name} öğesini varsayılan uygulamayla açamadı.",
     "remote.open_temp_copy": "Geçici kopyayı varsayılan uygulamayla aç",
+    "explorer.double_click": "Çift tıklama",
     "explorer.open_default": "Varsayılan uygulamayla aç",
     "explorer.open": "Aç",
     "explorer.run": "Çalıştır",

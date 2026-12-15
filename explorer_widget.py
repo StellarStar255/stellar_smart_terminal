@@ -45,6 +45,10 @@ from PyQt6.QtCore import QUrl
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
 
 
+def _default_app_label():
+    return f"{t('explorer.open_default')}\tShift + {t('explorer.double_click')}"
+
+
 def _hidden_entry(directory, name):
     return name.startswith('.') or (
         sys.platform in ('darwin', 'win32')
@@ -802,6 +806,25 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if self._refresh_scroll and event.type() in (
                 QEvent.Type.Wheel, QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
             self._refresh_scroll = None
+        # Use the actual double-click target, never the Shift-selected range.
+        if (event.type() == QEvent.Type.MouseButtonDblClick
+                and event.button() == Qt.MouseButton.LeftButton
+                and event.modifiers() == Qt.KeyboardModifier.ShiftModifier):
+            pos = event.position().toPoint()
+            path = None
+            if obj is self.tree_view.viewport():
+                self.tree_view._cancel_pending_rename()
+                index = self.tree_view.indexAt(pos)
+                if index.isValid():
+                    path = self._proxy.filePath(index)
+            elif obj is self.search_results.viewport():
+                item = self.search_results.itemAt(pos)
+                data = item.data(Qt.ItemDataRole.UserRole) if item else None
+                if data and not data[1]:
+                    path = data[0]
+            if path and os.path.isfile(path):
+                self._open_file(path)
+                return True
         # Cocoa treats Command-Up as a text navigation key in the search field.
         if (sys.platform == 'darwin' and obj is getattr(self, 'search_edit', None)
                 and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
@@ -978,6 +1001,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 搜索结果列表（扁平展示命中项；默认隐藏，搜索时替换 tree_view）。
         # 在此处先创建，确保 _update_style() 引用时已存在；稍后再加入布局。
         self.search_results = explorer_common.ExplorerSearchResults()
+        self.search_results.viewport().installEventFilter(self)
         self.search_results.setObjectName("explorerSearchResults")
         self.search_results.folder_requested.connect(self._new_folder_from_result)
         self.search_results.setUniformItemSizes(True)
@@ -1902,7 +1926,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         path = data[0]
         menu = QMenu()
         menu.setStyleSheet(self._menu_qss())
-        action = menu.addAction(t("explorer.open_default"))
+        action = menu.addAction(_default_app_label())
         if menu.exec(self.search_results.viewport().mapToGlobal(pos)) is action:
             self._open_file(path)
 
@@ -2258,7 +2282,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 open_action = menu.addAction(t("explorer.open"))
                 open_action.triggered.connect(lambda: self._open_for_editing(file_path))
 
-                default_action = menu.addAction(t("explorer.open_default"))
+                default_action = menu.addAction(_default_app_label())
                 default_action.triggered.connect(lambda: self._open_file(file_path))
 
                 # 运行（针对可执行脚本）

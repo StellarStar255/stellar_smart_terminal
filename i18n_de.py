@@ -566,6 +566,7 @@ TRANSLATIONS = {
     "explorer.title": "Dateibrowser",
     "explorer.open_default_failed": "Das System konnte {name} mit seiner Standard-App nicht öffnen.",
     "remote.open_temp_copy": "Offene temporäre Kopie mit Standard-App",
+    "explorer.double_click": "Doppelklick",
     "explorer.open_default": "Geöffnet mit Default App",
     "explorer.open": "Öffnen",
     "explorer.run": "Lauf",

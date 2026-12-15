@@ -566,6 +566,7 @@ TRANSLATIONS = {
     "explorer.title": "المستعرض",
     "explorer.open_default_failed": "تعذّر على النظام فتح {name} بالتطبيق الافتراضي.",
     "remote.open_temp_copy": "فتح نسخة مؤقتة بالتطبيق الافتراضي",
+    "explorer.double_click": "نقر مزدوج",
     "explorer.open_default": "فتح بالتطبيق الافتراضي",
     "explorer.open": "فتح",
     "explorer.run": "تشغيل",

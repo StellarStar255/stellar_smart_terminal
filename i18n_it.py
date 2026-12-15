@@ -566,6 +566,7 @@ TRANSLATIONS = {
     "explorer.title": "Esplora file",
     "explorer.open_default_failed": "Il sistema non poteva aprire {name} con la sua app predefinita.",
     "remote.open_temp_copy": "Copia temporanea aperta con l'app predefinita",
+    "explorer.double_click": "Doppio clic",
     "explorer.open_default": "Aprire con App di default",
     "explorer.open": "Apri",
     "explorer.run": "Corri!",

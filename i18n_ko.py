@@ -566,6 +566,7 @@ TRANSLATIONS = {
     "explorer.title": "탐색기",
     "explorer.open_default_failed": "기본 앱으로 {name}을(를) 열지 못했습니다.",
     "remote.open_temp_copy": "기본 앱으로 임시 사본 열기",
+    "explorer.double_click": "더블 클릭",
     "explorer.open_default": "기본 앱으로 열기",
     "explorer.open": "열기",
     "explorer.run": "실행",
