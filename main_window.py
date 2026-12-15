@@ -720,11 +720,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         except Exception as e:
             logger.warning(f"设置 macOS 窗口属性失败: {e}")
 
-    def _native_ns_window(self):
-        """本窗口对应的 NSWindow（经 winId → NSView → window()）；拿不到返回 None。"""
+    def _native_ns_window(self, widget=None):
+        """指定控件所在的 NSWindow（默认主窗口）（经 winId → NSView → window()）；拿不到返回 None。"""
+        if QApplication.platformName() != "cocoa":
+            return None
         try:
             import objc
-            view = objc.objc_object(c_void_p=int(self.winId()))
+            view = objc.objc_object(c_void_p=int((self if widget is None else widget).winId()))
             ns_window = view.window()
             return ns_window if ns_window is not None else None
         except Exception:
@@ -2919,6 +2921,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 kind = event.type()
                 if kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Shift:
                     mw._ql_highlight_window(kind == QEvent.Type.KeyPress)
+                elif kind in (QEvent.Type.Move, QEvent.Type.Resize) and isinstance(obj, QWidget):
+                    # The corner widget can move independently when toolbars wrap.
+                    if obj is popup or obj is mw.quick_launch_btn or obj.isAncestorOf(mw.quick_launch_btn):
+                        mw._position_quick_launch()
                 elif kind == QEvent.Type.Hide and obj is popup:
                     QApplication.instance().removeEventFilter(self)
                 elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.NonClientAreaMouseButtonPress) and isinstance(obj, QWidget):
@@ -3056,18 +3062,28 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_search.blockSignals(False)
         self._ql_update_list()
         self._ql_highlight_window(bool(QApplication.queryKeyboardModifiers() & Qt.KeyboardModifier.ShiftModifier))
+        if not popup.isVisible():
+            popup.setWindowOpacity(0)
+            popup.adjustSize()
+            self._position_quick_launch()
+            popup.show()
+            if sys.platform == "darwin":
+                native = self._native_ns_window(popup)
+                if native is not None:
+                    native.setMovable_(False)
+        popup.adjustSize()
+        self._position_quick_launch()
         QApplication.instance().installEventFilter(self._ql_filter)
+        popup.setWindowOpacity(1)
+        popup.activateWindow()
+        popup.raise_()
+        self._ql_search.setFocus(Qt.FocusReason.PopupFocusReason)
 
-        # 定位到按钮下方（先算尺寸再定位，避免位移闪烁）
+    def _position_quick_launch(self):
+        popup = self._ql_popup
         btn_global_pos = self.quick_launch_btn.mapToGlobal(QPoint(0, self.quick_launch_btn.height()))
         window_rect = self.geometry()
         window_global_pos = self.mapToGlobal(QPoint(0, 0))
-        popup.adjustSize()
-        popup.move(btn_global_pos.x(), btn_global_pos.y())
-        if not popup.isVisible():
-            popup.setWindowOpacity(0)
-            popup.show()
-        popup.adjustSize()
         popup_size = popup.size()
 
         x = btn_global_pos.x()
@@ -3081,11 +3097,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if x < window_global_pos.x():
             x = window_global_pos.x() + 10
 
-        popup.move(x, y)
-        popup.setWindowOpacity(1)
-        popup.activateWindow()
-        popup.raise_()
-        self._ql_search.setFocus(Qt.FocusReason.PopupFocusReason)
+        if popup.pos() != QPoint(x, y):
+            popup.move(x, y)
 
 
     def _quick_launch_with_dir(self, dir_path: str, detach: bool = False,

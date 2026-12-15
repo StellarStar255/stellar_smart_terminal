@@ -493,6 +493,27 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertEqual(popup.pos(), origin)
             self.assertTrue(popup.isVisible())
 
+    def test_quick_launch_follows_window_geometry(self):
+        from PyQt6.QtCore import QPoint
+        win = self.win
+        win.resize(900, 600)
+        win.move(60, 60)
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        self.app.processEvents()
+        popup = win._ql_popup
+        if self.app.platformName() == 'cocoa':
+            native = win._native_ns_window(popup)
+            if native is not None:
+                self.assertFalse(native.isMovable())
+        for change in (lambda: win.move(120, 110), lambda: win.resize(780, 600),
+                       lambda: popup.move(popup.pos() + QPoint(-80, 90))):
+            change()
+            self.app.processEvents()
+            self.assertEqual(popup.y(), win.quick_launch_btn.mapToGlobal(
+                QPoint(0, win.quick_launch_btn.height())).y())
+            self.assertLessEqual(popup.geometry().right(), win.geometry().right())
+
     def test_quick_launch_popup_retranslates_without_losing_selection(self):
         from i18n import get_language, set_language, t
 
