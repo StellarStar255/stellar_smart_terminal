@@ -2304,7 +2304,10 @@ def test_floating_result_clears_only_after_success(windows, activate_test_window
             if not edit.text():
                 break
             QTest.qWait(10)
-        assert not edit.text()
+        assert not edit.text(), (
+            app.activeWindow() is first, app.focusWindow() is first.windowHandle(),
+            app.focusWidget() is first.terminal, nav._pending_search is not None,
+        )
         assert not any(listing.isRowHidden(i) for i in range(listing.count()))
         assert nav._resolve_window(listing.currentItem()) is first
     finally:
