@@ -765,6 +765,8 @@ TRANSLATIONS = {
     "git.confirm_reset_hard_msg": "⚠️ Se restablecerá la rama a {short} en modo hard.\n¡Se perderán definitivamente TODOS los cambios posteriores! ¿Continuar?",
     "git.diff_no_content": "(Sin diferencias: archivo sin seguimiento o sin cambios)",
     "git.generate_msg": "✨ Generar mensaje",
+    "git.untracked_paths_only": "Solo se incluyen las rutas de los archivos sin seguimiento",
+    "git.diff_truncated": "El mensaje se generó con los primeros {n} caracteres de los cambios.",
     "git.generate_msg_tooltip": "Generar un mensaje de commit a partir de los cambios con el modelo configurado",
     "git.generating": "✨ Generando…",
     "git.generate_no_config_title": "No hay un modelo configurado",
@@ -880,6 +882,8 @@ TRANSLATIONS = {
     "git_mgr.err_auth_failed": "Falló la autenticación en {host}. Las credenciales guardadas podrían haber caducado o carecer de permisos.\n\nElimine la línea correspondiente de ~/.git-credentials, ejecute git push en un terminal del sistema e introduzca las nuevas credenciales.",
     "git_mgr.err_host_unreachable": "No se puede acceder a {host}. Compruebe la conexión de red o los ajustes del proxy.",
 
+    "editor.reveal_tree": "Mostrar en el árbol de archivos",
+    "editor.reveal_unavailable": "No se encontró el archivo en el árbol actual. Comprueba la ruta y los filtros.",
     "editor.no_file": "No hay ningún archivo abierto",
     "editor.save_menu": "Guardar  ⌘S",
     "editor.locate": "Ir a la línea de origen",

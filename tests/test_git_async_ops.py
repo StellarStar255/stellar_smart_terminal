@@ -244,6 +244,35 @@ class TestGitAsyncOps(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(_CommitMessageWorker._clean(raw), expected)
 
+    def test_generate_tooltip_tracks_displayed_scope_and_model(self):
+        from PyQt6.QtCore import QEvent, QPoint
+        from PyQt6.QtGui import QHelpEvent
+        from git_manager import GitFile, FileStatus
+        from i18n import t
+
+        cfg = {'cli': 'codex', 'cli_options': {'codex': {'model': 'sample-model'}}}
+        host = SimpleNamespace(get_git_llm_config=lambda: cfg)
+        changes = self.panel.changes_widget
+        btn = self.panel.commit_widget.generate_btn
+        new = GitFile('notes.txt', FileStatus.UNTRACKED)
+        with (patch.object(self.panel, '_find_main_window', return_value=host),
+              patch.object(self.panel, '_commit_language', return_value='en')):
+            changes.update_files([], [new])
+            self.app.sendEvent(btn, QHelpEvent(QEvent.Type.ToolTip, QPoint(), QPoint()))
+            self.assertIn('English', btn.toolTip())
+            self.assertIn('codex · sample-model', btn.toolTip())
+            self.assertIn(t('git.untracked_paths_only'), btn.toolTip())
+            cfg.clear()
+            cfg.update(model='example-model')
+            changes.update_files([GitFile('guide.txt', FileStatus.MODIFIED)], [new])
+            tip = self.panel._generation_tooltip()
+            self.assertIn(t('git.staged_changes', n=1), tip)
+            self.assertNotIn(t('git.untracked_paths_only'), tip)
+            self.assertIn('example-model', tip)
+            new.is_conflict = True
+            changes.update_files([], [new])
+            self.assertIn(t('git.generate_unresolved_conflicts', n=1), self.panel._generation_tooltip())
+
     def test_generate_bounds_large_diff_and_detects_change_beyond_prompt(self):
         path = Path(self.repo, 'a.txt')
         prefix = ''.join(f'第 {i:04d} 行文本\n' for i in range(2300))
@@ -273,6 +302,16 @@ class TestGitAsyncOps(unittest.TestCase):
             self.assertNotIn('original tail', trimmed)
             info.assert_called_once()
             self.assertEqual(widget.message_input.toPlainText(), 'keep existing draft')
+
+        host.statusbar = Mock()
+        with (patch.object(self.panel, '_find_main_window', return_value=host),
+              patch('requests.post', return_value=response)):
+            widget.generate_btn.click()
+            self._wait_workers()
+        from i18n import t
+        host.statusbar.showMessage.assert_called_once_with(t('git.diff_truncated', n=16000), 8000)
+        widget.message_input.undo()
+        self.assertEqual(widget.message_input.toPlainText(), 'keep existing draft')
 
     def test_generate_shows_provider_errors_returned_with_http_200(self):
         Path(self.repo, 'a.txt').write_text('ready\n', encoding='utf-8')
@@ -316,6 +355,23 @@ class TestGitAsyncOps(unittest.TestCase):
                 self.assertEqual(request.call_args.args[0], expected)
                 self.assertEqual(request.call_args.kwargs['json']['model'], 'chat-model')
                 completed.assert_called_once_with('fix: sample')
+
+    def test_generated_messages_undo_to_manual_draft_one_by_one(self):
+        widget = self.panel.commit_widget
+        edit = widget.message_input
+        edit.insertPlainText('draft')
+        versions = ['draft', 'docs: add guide\n\n- Add glossary', 'docs: update glossary']
+        for text in versions[1:]:
+            widget.replace_with_generated_message(text)
+        widget.replace_with_generated_message(versions[-1])
+        for expected in reversed(versions[:-1]):
+            edit.undo()
+            self.assertEqual(edit.toPlainText(), expected)
+        for expected in versions[1:]:
+            edit.redo()
+            self.assertEqual(edit.toPlainText(), expected)
+        widget.set_message('another repository')
+        self.assertFalse(edit.document().isUndoAvailable())
 
     def test_commit_language_shared_menu_persistence_and_generation(self):
         from PyQt6.QtWidgets import QMenu

@@ -513,6 +513,19 @@ class TestTabContextMenu(_Base):
             bar.contextMenuEvent(ev)
         self.app.processEvents()
 
+    def test_reveal_uses_clicked_tab_and_skips_remote_paths(self):
+        from i18n import t
+        paths = self._four_files()
+        seen = []
+        self.pane.reveal_requested.connect(seen.append)
+        actions, menu = self._menu_actions(1)
+        actions[t('editor.reveal_tree')].trigger()
+        self.assertEqual(seen, [paths[1]])
+        self.assertEqual(self.pane.get_current_file(), paths[-1])
+        self.assertEqual(self._paths(), paths)
+        self.pane.set_remote_location(paths[1], 'demo', '/garden/maple.txt')
+        self.assertNotIn(t('editor.reveal_tree'), self._menu_actions(1)[0])
+
     def test_close_others_keeps_only_the_clicked_tab(self):
         paths = self._four_files()
         self._trigger(1, "tab.close_others")

@@ -73,6 +73,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **Multi-tab Terminal** — session management
 - **Project Quick Launch (⚡)** — paste a folder path to open a tab and run your preset; reuse recent directories
 - **File Explorer & Editor**
+  - Right-click a local file tab or its name in the editor header and choose **Reveal in File Tree** to expand its folders and select it in the current tree.
   - **Markdown reading** — Use **☰** to search, collapse or pin the heading tree. **◫** opens a live preview alongside the source and remembers the divider position. **↕** lets the preview follow source scrolling. Scroll the preview independently or turn off tracking. **◎** switches views. **⛶** opens a distraction-free reader. Esc returns to the previous layout.
   - **Navigation** — Find searches the focused view. Ctrl-click preview text (⌘-click on macOS) to jump to the source. Use **Copy** above a code block to preserve tabs and blank lines, including edits made before the preview refreshes.
   - **Links and images** — Follow relative Markdown links such as `notes.md#harvest-1` in the same pane. Use ← and → or Alt+Left/Right to return to a reading position. Click a local image, zoom with the wheel, drag to pan and press Esc to return. Right-click to copy the original, open it or show it in your file manager.
@@ -93,6 +94,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
   - **Lists and formatting** — Tab and Shift+Tab change list nesting. Ctrl+Shift+L toggles task markers, Ctrl+Shift+S toggles strikethrough and Ctrl+Shift+J wraps selected lines in a code block. Right-click to set Markdown source wrapping independently or keep the global setting.
 - **Git GUI** — stage, commit, push, pull, diff, branch
   - In the Git panel, open **⚙ → Commit message language** to choose a language for AI-generated messages across all windows and repositories. The default follows the interface language.
+  - Hover over **Generate message** to see the language, model and changes in scope. Staged changes take priority. If the result replaces a draft, focus the message box and press **⌘Z** on macOS or **Ctrl+Z** on Windows and Linux to restore it.
 - **LLM Proxy** — OpenAI-compatible
 - **VS Code Extensions**
 - **Interface languages** — English, Simplified Chinese, Traditional Chinese, French, Japanese, Spanish, Korean, Arabic, German, Italian, Brazilian Portuguese, Russian, and Turkish

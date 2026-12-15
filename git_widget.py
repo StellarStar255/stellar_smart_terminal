@@ -604,6 +604,8 @@ class GitChangesWidget(QScrollArea):
     def __init__(self, theme: dict = None, parent=None):
         super().__init__(parent)
         self.theme = theme or {}
+        self.has_untracked = False
+        self.conflicts = 0
         self._setup_ui()
 
     def _setup_ui(self):
@@ -658,6 +660,8 @@ class GitChangesWidget(QScrollArea):
         if fp == getattr(self, '_files_fingerprint', None):
             return
         self._files_fingerprint = fp
+        self.has_untracked = any(f.status == FileStatus.UNTRACKED for f in unstaged)
+        self.conflicts = sum(bool(getattr(f, 'is_conflict', False)) for f in unstaged)
 
         # 清空现有列表
         self._clear_layout(self.staged_layout)
@@ -1282,12 +1286,19 @@ class GitCommitWidget(QFrame):
         self.generate_btn.setText(t("git.generating") if generating else t("git.generate_msg"))
 
     def set_message(self, text: str):
-        """把生成的提交信息填进输入框。
-
-        注意：生成是异步的，完成时用户很可能正在别处（如终端）打字，
-        这里绝不能 setFocus()，否则会把光标从用户正在输入的地方抢走。
-        只填文本，用户想编辑时自行点进来即可。"""
+        """Restore a repository draft without carrying over undo history."""
         self.message_input.setPlainText(text)
+
+    def replace_with_generated_message(self, text: str):
+        """Keep each generation as one undo step without taking keyboard focus."""
+        if text == self.message_input.toPlainText():
+            return
+        cursor = self.message_input.textCursor()
+        cursor.beginEditBlock()
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.insertText(text)
+        cursor.endEditBlock()
+        self.message_input.setTextCursor(cursor)
 
     def set_busy(self, kind: str, busy: bool):
         """push/pull/commit 进行中：禁用相关按钮并显示忙碌文案，避免重复点击。"""
@@ -2969,6 +2980,9 @@ class _CheckoutRequest:
     start_point: str | None = None
 
 
+_COMMIT_DIFF_LIMIT = 16_000
+
+
 class GitPanel(QWidget):
     """Git 管理面板"""
 
@@ -3104,6 +3118,7 @@ class GitPanel(QWidget):
         self.body_splitter.addWidget(self.changes_widget)
 
         self.commit_widget = GitCommitWidget(self.theme)
+        self.commit_widget.generate_btn.installEventFilter(self)
         self.commit_widget.setMinimumHeight(150)
         self.body_splitter.addWidget(self.commit_widget)
 
@@ -4273,6 +4288,49 @@ class GitPanel(QWidget):
 
     # ---------- ✨ 用大模型生成提交信息 ----------
 
+    def _generation_config(self):
+        window = self._find_main_window()
+        if window is None:
+            return None
+        if hasattr(window, 'get_git_llm_config'):
+            return window.get_git_llm_config()
+        return window.get_llm_config()
+
+    def _generation_tooltip(self):
+        cfg = self._generation_config() or {}
+        provider = cfg.get('cli')
+        if provider:
+            profiles = cfg.get('cli_options')
+            options = profiles.get(provider) if isinstance(profiles, dict) else None
+            explicit = options.get('model') if isinstance(options, dict) else None
+            model = f'{provider} · {explicit}' if explicit else provider
+        else:
+            model = cfg.get('model') or t('git.generate_no_config_title')
+        language = SUPPORTED_LANGUAGES[self._generation_language()]
+        changes = self.changes_widget
+        lines = [t('git.generate_msg_tooltip'), f"{t('git.commit_language')}: {language}",
+                 f"{t('llm.model_label')} {model}"]
+        if changes.conflicts:
+            lines.append(t('git.generate_unresolved_conflicts', n=changes.conflicts))
+        elif changes.staged_layout.count():
+            lines.append(t('git.staged_changes', n=changes.staged_layout.count()))
+        elif changes.unstaged_layout.count():
+            lines.append(t('git.changes', n=changes.unstaged_layout.count()))
+            if changes.has_untracked:
+                lines.append(t('git.untracked_paths_only'))
+        else:
+            lines.append(t('git.generate_no_changes_title'))
+        return '\n'.join(lines)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.ToolTip and obj is self.commit_widget.generate_btn:
+            obj.setToolTip(self._generation_tooltip())
+        return super().eventFilter(obj, event)
+
+    def _generation_language(self):
+        lang = self._commit_language()
+        return get_language() if lang == 'auto' else lang
+
     def _on_generate_message(self):
         """根据当前改动调用大模型生成提交信息，填进输入框。
 
@@ -4282,13 +4340,7 @@ class GitPanel(QWidget):
         if not repo_path or self._message_generation is not None or self._checkout_running or self._commit_running:
             return
         main_window = self._find_main_window()
-        # 优先用「设为 Git 模型」指派的配置，否则回退默认配置
-        config = None
-        if main_window is not None:
-            if hasattr(main_window, 'get_git_llm_config'):
-                config = main_window.get_git_llm_config()
-            else:
-                config = main_window.get_llm_config()
+        config = self._generation_config()
         problem = None
         if isinstance(config, dict) and config.get('cli'):
             if not local_ai_cli.executable(config['cli']):
@@ -4320,9 +4372,7 @@ class GitPanel(QWidget):
 
         request = self._message_generation = object()
         revision = self.commit_widget.message_input.document().revision()
-        lang = self._commit_language()
-        if lang == 'auto':
-            lang = get_language()
+        lang = self._generation_language()
         self.commit_widget.set_generating(True)
         self._run_git_async(
             lambda: self._collect_diff_for_message(repo_path), 'collect_diff',
@@ -4350,7 +4400,7 @@ class GitPanel(QWidget):
                 t("git.generate_no_changes_msg")
             )
             return
-        prompt_diff = diff[:16000] + ("\n...[truncated]..." if len(diff) > 16000 else "")
+        prompt_diff = diff[:_COMMIT_DIFF_LIMIT] + ("\n...[truncated]..." if len(diff) > _COMMIT_DIFF_LIMIT else "")
         worker = _CommitMessageWorker(config, prompt_diff, lang, self)
         worker.succeeded.connect(lambda message: self._verify_generated_context(
             request, revision, repo_path, diff, message))
@@ -4390,7 +4440,11 @@ class GitPanel(QWidget):
             QMessageBox.information(
                 self, t("git.generate_changes_updated_title"), t("git.generate_changes_updated_msg"))
         else:
-            self.commit_widget.set_message(message)
+            self.commit_widget.replace_with_generated_message(message)
+            if len(diff) > _COMMIT_DIFF_LIMIT:
+                status = getattr(self._find_main_window(), 'statusbar', None)
+                if status is not None:
+                    status.showMessage(t('git.diff_truncated', n=_COMMIT_DIFF_LIMIT), 8000)
 
     def _notify_generation_attention(self):
         """生成提交信息完成（成功或失败）：窗口不在前台时点亮导航绿点，

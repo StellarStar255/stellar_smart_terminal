@@ -1001,6 +1001,8 @@ TRANSLATIONS = {
     "git.confirm_reset_hard_msg": {"zh": "⚠️ 将分支硬重置到 {short}（hard）。\n该提交之后的所有改动将被永久丢弃，不可恢复！继续？", "en": "⚠️ Hard reset branch to {short}.\nALL changes after it will be permanently lost! Continue?", "fr": "⚠️ Réinitialiser la branche sur {short} (hard).\nTOUTES les modifications suivantes seront définitivement perdues ! Continuer ?"},
     "git.diff_no_content": {"zh": "（无差异内容，可能是未跟踪文件或无改动）", "en": "(No diff — untracked file or no changes)", "fr": "(Aucune différence : fichier non suivi ou aucune modification)"},
     "git.generate_msg": {"zh": "✨ 生成提交信息", "en": "✨ Generate message", "fr": "✨ Générer un message"},
+    "git.untracked_paths_only": {"zh": "未跟踪文件只提供路径", "en": "Only paths are included for untracked files", "fr": "Fichiers non suivis : chemins uniquement"},
+    "git.diff_truncated": {"zh": "提交信息仅参考了改动的前 {n} 个字符。", "en": "The commit message used only the first {n} characters of the changes.", "fr": "Seuls les {n} premiers caractères des modifications ont servi à générer le message."},
     "git.generate_msg_tooltip": {"zh": "用已配置的大模型根据改动自动生成提交信息", "en": "Use the configured LLM to write a commit message from your changes", "fr": "Utiliser le LLM configuré pour rédiger un message de commit à partir des modifications"},
     "git.generating": {"zh": "✨ 生成中…", "en": "✨ Generating…", "fr": "✨ Génération…"},
     "git.generate_no_config_title": {"zh": "未配置大模型", "en": "No LLM configured", "fr": "Aucun LLM configuré"},
@@ -1166,6 +1168,8 @@ TRANSLATIONS = {
     "git_mgr.err_host_unreachable": {"zh": "无法连接到 {host}，请检查网络连接或代理设置。", "en": "Cannot reach {host}. Check your network connection or proxy settings.", "fr": "Impossible de joindre {host}. Vérifiez le réseau ou les paramètres du proxy."},
 
     # ===== 文件编辑器 =====
+    "editor.reveal_tree": {"zh": "在文件树中定位", "en": "Reveal in File Tree", "fr": "Afficher dans l’arborescence"},
+    "editor.reveal_unavailable": {"zh": "无法在当前文件树中定位该文件，请检查路径和筛选条件。", "en": "Cannot locate this file in the current tree. Check the path and filters.", "fr": "Fichier introuvable dans l’arborescence actuelle. Vérifiez le chemin et les filtres."},
     "editor.no_file": {"zh": "未打开文件", "en": "No file open", "fr": "Aucun fichier ouvert"},
     "editor.save_menu": {"zh": "保存  ⌘S", "en": "Save  ⌘S", "fr": "Enregistrer  ⌘S"},
     "editor.locate": {"zh": "定位到源码行", "en": "Go to source line", "fr": "Aller à la ligne source"},

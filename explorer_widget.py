@@ -653,6 +653,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._search_mode = 'name'
 
         self._refresh_after_edit = False
+        self._reveal_index = None
         self._refresh_scroll = None
         self._setup_ui()
         self._connect_signals()
@@ -803,9 +804,10 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         return parent
 
     def eventFilter(self, obj, event):        # noqa: N802 — Qt 回调
-        if self._refresh_scroll and event.type() in (
+        if event.type() in (
                 QEvent.Type.Wheel, QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
             self._refresh_scroll = None
+            self._reveal_index = None
         # Use the actual double-click target, never the Shift-selected range.
         if (event.type() == QEvent.Type.MouseButtonDblClick
                 and event.button() == Qt.MouseButton.LeftButton
@@ -1034,6 +1036,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.file_lists = (self.tree_view, self.search_results)
         self.tree_view.setUniformRowHeights(True)
         self.tree_view.setModel(self._proxy)
+        self._proxy.layoutChanged.connect(self._keep_reveal_visible)
+        self.tree_view.verticalScrollBar().rangeChanged.connect(self._keep_reveal_visible)
         self.tree_view.setRootIndex(self._proxy.mapFromSource(self.model.index(self._current_path)))
 
         # 隐藏不需要的列（只显示文件名）
@@ -1442,6 +1446,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 # 路径未变，无需重新加载
                 return
             self._refresh_scroll = None
+            self._reveal_index = None
             self._refresh_after_edit = False
             self._current_path = path
             self.project_filters = self._load_project_filters(app_config.read_config(), path)
@@ -1583,6 +1588,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def _on_search_text_changed(self, _text: str):
         """输入变化：空 → 立即退出搜索；非空 → 防抖后发起后台搜索。"""
+        self._reveal_index = None
         # 每次输入都让上一轮后台结果作废
         self._local_search.invalidate()
         if not self.search_edit.text().strip():
@@ -2048,6 +2054,47 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.up_btn.setToolTip(f'{t("explorer.go_up")} ({shortcut})')
         self.home_btn.setAccessibleName(t("explorer.go_home"))
         self.home_btn.setToolTip(t("explorer.go_home"))
+
+    def file_index_in_tree(self, path):
+        """Only reveal files below the current root, respecting all filters."""
+        if not os.path.isfile(path):
+            return QModelIndex()
+        index = self._proxy.mapFromSource(self.model.index(path))
+        root = self.tree_view.rootIndex()
+        parent = index.parent()
+        while parent.isValid():
+            if parent == root:
+                return index
+            parent = parent.parent()
+        return QModelIndex()
+
+    def reveal_file_index(self, index):
+        self.search_edit.clear()
+        self._refresh_scroll = None
+        tree = self.tree_view
+        tree._cancel_pending_rename()
+        parents = []
+        parent = index.parent()
+        while parent.isValid() and parent != tree.rootIndex():
+            parents.append(parent)
+            parent = parent.parent()
+        for parent in reversed(parents):
+            tree.expand(parent)
+        tree.setCurrentIndex(index)
+        self._reveal_index = QPersistentModelIndex(index)
+        tree.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
+        tree.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _keep_reveal_visible(self):
+        # Newly expanded directories load and sort after the initial scroll.
+        if self._reveal_index is None:
+            return
+        tree = self.tree_view
+        index = tree.currentIndex()
+        if not index.isValid() or index != self._reveal_index:
+            self._reveal_index = None
+        elif not tree.viewport().rect().intersects(tree.visualRect(index)):
+            tree.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
 
     def set_editing_file(self, file_path: str):
         """设置当前正在编辑的文件路径"""

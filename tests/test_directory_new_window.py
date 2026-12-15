@@ -54,6 +54,69 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
+    def test_reveal_editor_file_from_header_with_closed_sidebar_and_search(self):
+        from PyQt6.QtWidgets import QMenu
+        from PyQt6.QtCore import QPoint
+        from i18n import t
+
+        w = self.win
+        root = Path(self.tmp.name).resolve() / 'garden'
+        target = root / 'plants' / 'trees' / 'maple.txt'
+        target.parent.mkdir(parents=True)
+        target.write_text('maple', encoding='utf-8')
+        for n in range(60):
+            (target.parent / f'leaf{n}.txt').touch()
+        w._window_cwd = str(root)
+        if w.explorer_panel_visible:
+            w._toggle_explorer_panel(sync_visibility=False)
+        w._open_file_in_editor(str(target))
+        pane = w.editor_area.active_pane
+        def select(menu, pos):
+            action = next(a for a in menu.actions() if a.text() == t('editor.reveal_tree'))
+            action.trigger()
+            return action
+        with patch.object(QMenu, 'exec', select):
+            pane.file_label.customContextMenuRequested.emit(QPoint())
+        self.assertTrue(w.explorer_panel_visible)
+        panel = w.explorer_panel
+        tree = panel.tree_view
+        for _ in range(150):
+            if tree.currentIndex().row() == 60 and tree.viewport().rect().intersects(
+                    tree.visualRect(tree.currentIndex())):
+                break
+            QTest.qWait(20)
+        self.assertEqual(tree.currentIndex().row(), 60)
+
+        def check():
+            idx = tree.currentIndex()
+            self.assertTrue(idx.isValid())
+            self.assertEqual(Path(panel._proxy.filePath(idx)), target)
+            self.assertTrue(tree.isExpanded(idx.parent()))
+            self.assertTrue(tree.isExpanded(idx.parent().parent()))
+            self.assertTrue(tree.viewport().rect().intersects(tree.visualRect(idx)))
+        check()
+        # Once the user scrolls away, later layout changes must not pull them back.
+        bar = tree.verticalScrollBar()
+        QTest.mouseClick(bar, Qt.MouseButton.LeftButton)
+        bar.setValue(0)
+        panel._keep_reveal_visible()
+        self.assertEqual(bar.value(), 0)
+        tree.collapseAll()
+        panel.search_edit.setText('leaf')
+        w._reveal_editor_file(str(target))
+        self.assertEqual(panel.search_edit.text(), '')
+        check()
+        panel.search_edit.setText('preserve')
+        outside = root.parent / 'outside.txt'
+        outside.touch()
+        for path in (outside, root / 'missing.txt'):
+            w._reveal_editor_file(str(path))
+            self.assertEqual(w.statusbar.currentMessage(), t('editor.reveal_unavailable'))
+            self.assertEqual(panel.search_edit.text(), 'preserve')
+        self.assertEqual(w._window_cwd, str(root))
+        panel.set_project_filters(['trees'])
+        self.assertFalse(panel.file_index_in_tree(str(target)).isValid())
+
     def test_directory_width_tracks_available_space_only(self):
         w = self.win
         combo = w.working_dir_combo

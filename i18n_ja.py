@@ -765,6 +765,8 @@ TRANSLATIONS = {
     "git.confirm_reset_hard_msg": "⚠️ ブランチを {short} にハードリセットします。\nそれ以降の変更はすべて失われ、元に戻せません。続けますか？",
     "git.diff_no_content": "（差分なし：未追跡のファイル、または変更なし）",
     "git.generate_msg": "✨ メッセージを生成",
+    "git.untracked_paths_only": "未追跡ファイルはパスのみ",
+    "git.diff_truncated": "変更の先頭 {n} 文字のみを使ってコミットメッセージを生成しました。",
     "git.generate_msg_tooltip": "設定済みのLLMで変更内容からコミットメッセージを生成",
     "git.generating": "✨ 生成中…",
     "git.generate_no_config_title": "LLMが未設定です",
@@ -880,6 +882,8 @@ TRANSLATIONS = {
     "git_mgr.err_auth_failed": "{host} の認証に失敗しました。保存済みの認証情報が期限切れか、権限が不足している可能性があります。\n\n~/.git-credentials から該当行を削除し、システムのターミナルで git push を実行して新しい認証情報を入力してください。",
     "git_mgr.err_host_unreachable": "{host} に接続できません。ネットワーク接続またはプロキシの設定を確認してください。",
 
+    "editor.reveal_tree": "ファイルツリーで表示",
+    "editor.reveal_unavailable": "現在のツリーにファイルが見つかりません。パスとフィルターを確認してください。",
     "editor.no_file": "開いているファイルはありません",
     "editor.save_menu": "保存  ⌘S",
     "editor.locate": "ソース行へ移動",

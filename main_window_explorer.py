@@ -137,6 +137,7 @@ class ExplorerPanelMixin:
         # 内置文件编辑器（编辑器组：支持无限层级 split / v-split 并排查看不同文件）
         self.editor_area = EditorArea(theme=current_theme)
         self.editor_area.set_editor_font_family(self._editor_font_family)
+        self.editor_area.reveal_requested.connect(self._reveal_editor_file)
         self.editor_area.all_closed.connect(self._on_editor_closed)
         self.editor_area.active_changed.connect(self._on_active_pane_changed)
         self.editor_area.ai_completion_toggled.connect(self._on_ai_completion_toggled)
@@ -357,6 +358,18 @@ class ExplorerPanelMixin:
         """清空全部快捷方式。"""
         explorer_favorites.clear()
         self._on_explorer_favorites_changed()
+
+    def _reveal_editor_file(self, path):
+        panel = self._ensure_explorer_panel()
+        if not self.explorer_panel_visible:
+            panel.set_root_path(self._window_cwd)
+        index = panel.file_index_in_tree(path)
+        if not index.isValid():
+            self.statusbar.showMessage(t('editor.reveal_unavailable'), 5000)
+            return
+        if not self.explorer_panel_visible:
+            self._toggle_explorer_panel(sync_visibility=False)
+        panel.reveal_file_index(index)
 
     def _refresh_explorer_panel(self):
         """刷新文件浏览器（等价于 Explorer 头部的 ↻ 按钮，绑定 Cmd+R）。"""

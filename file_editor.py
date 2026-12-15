@@ -1712,6 +1712,7 @@ class _PaneTabBar(QTabBar):
 
     # 右键菜单请求关闭一批标签（按路径，不按索引）
     close_paths_requested = pyqtSignal(list)
+    file_menu_requested = pyqtSignal(object, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1761,6 +1762,10 @@ class _PaneTabBar(QTabBar):
             return
         paths = [self.tabData(i) for i in range(self.count())]
         menu = QMenu(self)
+        if paths[idx]:
+            self.file_menu_requested.emit(menu, paths[idx])
+            if menu.actions():
+                menu.addSeparator()
         act_close = menu.addAction(t("tab.close"))
         act_others = menu.addAction(t("tab.close_others"))
         menu.addSeparator()
@@ -1775,6 +1780,7 @@ class _PaneTabBar(QTabBar):
         act_right.setEnabled(bool(right))
 
         chosen = menu.exec(event.globalPos())
+        menu.deleteLater()
         if chosen is None:
             return
         if chosen is act_close:
@@ -1783,8 +1789,10 @@ class _PaneTabBar(QTabBar):
             target = others
         elif chosen is act_left:
             target = left
-        else:
+        elif chosen is act_right:
             target = right
+        else:
+            return
         if target:
             self.close_paths_requested.emit(target)
 
@@ -1819,6 +1827,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
     remote_save_requested = pyqtSignal(str, object)
     remote_file_closed = pyqtSignal(str)
     remote_file_loaded = pyqtSignal(str, str)
+    reveal_requested = pyqtSignal(str)
     file_saved = pyqtSignal(str)  # 文件保存信号
     editor_closed = pyqtSignal()  # 编辑器关闭信号
     split_h_requested = pyqtSignal()  # 请求左右分屏（并排）
@@ -1958,6 +1967,8 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         # 文件名标签
         self.file_label = QLabel(t("editor.no_file"))
         self.file_label.setStyleSheet("font-weight: bold;")
+        self.file_label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.file_label.customContextMenuRequested.connect(self._show_file_label_menu)
         # 远程文件会把 "· [remote] host:/很长的/路径" 追加到这里。若让标签按文字
         # 首选宽度参与布局，长标题会把整个编辑窗格 / 外层 splitter 撑宽、挤压终端，
         # 表现为「打开某些文件后窗口宽度变了」。Ignored 水平策略 = 布局给多少用多少、
@@ -2060,6 +2071,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         self.tab_bar.currentChanged.connect(self._on_file_tab_changed)
         self.tab_bar.tabCloseRequested.connect(self._on_file_tab_close_requested)
         self.tab_bar.tabBarDoubleClicked.connect(self._pin_preview_tab)
+        self.tab_bar.file_menu_requested.connect(self._add_reveal_action)
         self.tab_bar.close_paths_requested.connect(self._close_tab_paths)
         layout.addWidget(self.tab_bar)
 
@@ -3166,6 +3178,17 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         return True
 
     # ---------- 窗格内文件标签 ----------
+
+    def _add_reveal_action(self, menu, path):
+        if path and path not in self._remote_locations and path not in self._remote_sync_states:
+            menu.addAction(t('editor.reveal_tree'), lambda: self.reveal_requested.emit(path))
+
+    def _show_file_label_menu(self, pos):
+        menu = QMenu(self)
+        self._add_reveal_action(menu, self._current_file)
+        if menu.actions():
+            menu.exec(self.file_label.mapToGlobal(pos))
+        menu.deleteLater()
 
     def _tab_paths(self) -> list:
         """当前标签条上的文件路径列表（tabData 为唯一事实来源）。"""
@@ -6100,6 +6123,7 @@ class EditorArea(QWidget):
     等"容器级"操作针对 EditorArea 本身，open/save/字体等"窗格级"操作针对活动窗格。
     """
 
+    reveal_requested = pyqtSignal(str)
     all_closed = pyqtSignal()       # 最后一个窗格被关闭
     active_changed = pyqtSignal()   # 活动窗格发生变化
     file_saved = pyqtSignal(str)    # 任一窗格保存文件（转发）
@@ -6143,6 +6167,7 @@ class EditorArea(QWidget):
         pane.editor_closed.connect(lambda p=pane: self._on_pane_close_requested(p))
         pane.pane_focused.connect(lambda p=pane: self._set_active(p))
         pane.file_saved.connect(self.file_saved)
+        pane.reveal_requested.connect(self.reveal_requested)
         pane.ai_completion_toggled.connect(self.ai_completion_toggled)
         self._panes.append(pane)
         if self._font_family:

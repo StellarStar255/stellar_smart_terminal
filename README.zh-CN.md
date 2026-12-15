@@ -77,6 +77,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **Multi-tab Terminal / 多标签终端** — session management / 会话管理
 - **Project Quick Launch (⚡) / 项目快速启动** — 粘贴文件夹路径，自动新建标签并运行预设；最近目录一键复用
 - **File Explorer & Editor / 文件管理与编辑器**
+  - 右键点击本地文件的编辑器标签或标题栏文件名，选择「在文件树中定位」，就能在当前文件树中展开所在目录并选中该文件。
   - **Markdown 阅读** — 用 **☰** 搜索标题、折叠章节或固定目录。**◫** 并排显示源码和实时预览，记住拖动后的分屏比例。开启 **↕** 后，预览跟随源码滚动，仍可单独滚动预览。**◎** 切换源码和预览。**⛶** 进入专注阅读，按 Esc 回到之前的布局。
   - **定位与复制** — 查找作用于当前聚焦的视图。按住 Ctrl（macOS 用 ⌘）点击预览正文可定位到源码。点击代码块上方的「复制」可保留 Tab 和空行，尚未刷新到预览的修改也会一起复制。
   - **链接与图片** — 点击 `notes.md#harvest-1` 这类相对链接，在当前窗格跳到另一篇文档的同名标题。用 ← 和 → 或 Alt+左右方向键往返。点击本地图片后可滚轮缩放、拖动查看，按 Esc 返回原处。右键可复制原图、用默认程序打开或在文件管理器中定位。
@@ -97,6 +98,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
   - **列表与格式** — Tab 和 Shift+Tab 调整列表层级，Ctrl+Shift+L 切换任务列表，Ctrl+Shift+S 切换删除线，Ctrl+Shift+J 把选中行包成代码块。右键可单独设置 Markdown 源码自动换行，默认跟随全局设置。
 - **Git GUI** — stage, commit, push, pull, diff, branch
   - 在 Git 面板打开 **⚙ → 提交信息语言**，可以为所有窗口和仓库指定 AI 生成提交信息时使用的语言，默认跟随界面语言。
+  - 悬停在「生成提交信息」上，查看语言、模型和改动范围。有暂存改动时只使用暂存内容。想恢复上一版草稿，点进提交信息框，按 **⌘Z**（macOS）或 **Ctrl+Z**（Windows、Linux）。
 - **LLM Proxy / LLM 代理** — OpenAI-compatible / 兼容 OpenAI 接口
 - **VS Code Extensions / VS Code 扩展浏览**
 - **界面语言** — 简体中文、繁体中文、英语、法语、日语、西班牙语、韩语、阿拉伯语、德语、意大利语、葡萄牙语（巴西）、俄语和土耳其语
