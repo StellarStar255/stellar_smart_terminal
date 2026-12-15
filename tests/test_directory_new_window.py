@@ -580,6 +580,90 @@ class DirectoryNewWindowTest(unittest.TestCase):
                         bottom = listing.visualItemRect(listing.item(first + 5)).bottom()
                         self.assertEqual(bottom, listing.viewport().rect().bottom())
 
+    def test_quick_launch_parent_match_and_literal_highlight(self):
+        win = self.win
+        root = Path(self.tmp.name)
+        folder = str(root / 'River[2]' / '苗圃')
+        win.working_dir_history = [folder, str(root / 'river2' / 'seeds')]
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        win._ql_search.setText('rivER[2] 苗')
+        listing = win._ql_list
+        self.assertEqual(listing.count(), 1)
+        self.assertEqual(listing.item(0).toolTip(), folder)
+        self.assertIn('River[2]', listing.item(0).text())
+        self.assertNotIn(str(root), listing.item(0).text())
+        listing.setCurrentRow(-1)
+        image = listing.viewport().grab().toImage()
+        colors = {image.pixelColor(x, y).name() for y in range(image.height() // 6)
+                  for x in range(image.width())}
+        self.assertIn('#ffdb91', colors)
+        self.assertNotIn('#ffda80', colors)
+        win._ql_search.setText('苗')
+        self.assertNotIn('River[2]', listing.item(0).text())
+
+    def test_quick_launch_rank_and_enter(self):
+        win = self.win
+        root = Path(self.tmp.name)
+        paths = [str(root / part) for part in
+                 ('cedar/archive', 'red-cedar', 'cedar-west', 'cedar-east', 'cedar')]
+        Path(paths[-1]).mkdir()
+        win.working_dir_history = paths.copy()
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        listing = win._ql_list
+        original = [listing.item(i).text() for i in range(listing.count())]
+        win._ql_search.setText('CEDAR')
+        self.assertEqual([listing.item(i).toolTip() for i in range(listing.count())],
+                         [paths[i] for i in (4, 2, 3, 1, 0)])
+        win._ql_search.clear()
+        self.assertEqual([listing.item(i).text() for i in range(listing.count())], original)
+        win._ql_search.setText('cedar')
+        QTest.keyClick(win._ql_search, Qt.Key.Key_Return)
+        self.assertEqual(self.started[-1][0], paths[-1])
+
+    def test_quick_launch_clear_button_preserves_popup_and_focus(self):
+        from PyQt6.QtWidgets import QToolButton
+        win = self.win
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        field = win._ql_search
+        count = win._ql_list.count()
+        field.setText('missing-orchard')
+        QTest.qWait(200)
+        self.assertTrue(win._ql_empty.isVisible())
+        button = field.findChild(QToolButton)
+        self.assertTrue(button.isVisible())
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        self.assertEqual(field.text(), '')
+        self.assertEqual(win._ql_list.count(), count)
+        self.assertTrue(win._ql_popup.isVisible())
+        self.assertIs(win._ql_popup.focusWidget(), field)
+        self.assertFalse(self.started)
+
+    def test_quick_launch_shortest_unique_parent_hints(self):
+        win = self.win
+        root = Path(self.tmp.name)
+        paths = [str(root / part) for part in
+                 ('east/plots/maps', 'west/plots/maps', 'garden/maps', 'seeds')]
+        win._window_cwd = paths[0]
+        win.working_dir_history = paths.copy()
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        listing = win._ql_list
+        for query in ('', 'maps'):
+            win._ql_search.setText(query)
+            for row, suffix in enumerate(('east/plots', 'west/plots', 'garden')):
+                item = listing.item(row)
+                self.assertEqual(item.toolTip(), paths[row])
+                self.assertTrue(item.text().endswith(os.path.normpath(suffix)))
+                self.assertNotIn(str(root), item.text())
+            if not query:
+                self.assertEqual(listing.item(3).text(), '📁 seeds')
+        win._ql_search.setText('west maps')
+        self.assertEqual(listing.count(), 1)
+        self.assertEqual(listing.currentItem().toolTip(), paths[1])
+
     def test_quick_launch_hover_without_mouse_move_and_after_filter(self):
         win = self.win
         root = Path(self.tmp.name)

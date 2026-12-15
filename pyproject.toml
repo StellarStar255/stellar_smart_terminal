@@ -58,6 +58,7 @@ py-modules = [
     "app_logging",
     "task_guard",
     "live_search",
+    "quick_launch",
     "tab_layout",
     "workspace_templates",
     "ui_watchdog",

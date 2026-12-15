@@ -61,6 +61,7 @@ from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QPointF, QRect, QObject, Q
                           QTextBoundaryFinder, pyqtSignal, pyqtSlot)
 from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence, QMouseEvent, QCursor, QHoverEvent
 
+from quick_launch import DETAIL_ROLE, DirectoryDelegate, directory_results, parent_hints
 from terminal_mouse import TerminalTabWidget
 from terminal_widget import TerminalWidget
 from session_manager import SessionManager, Session, SessionEntry
@@ -2847,6 +2848,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         search_input = QLineEdit()
         search_input.setPlaceholderText(t("quick_launch.placeholder"))
+        search_input.setClearButtonEnabled(True)
         container.setMinimumWidth(366)
         search_input.setStyleSheet("""
             QLineEdit {
@@ -2901,6 +2903,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             QScrollBar::handle:hover, QScrollBar::handle:pressed { background: #9092b0; }
             QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; border: none; }
         """)
+        list_widget.setItemDelegate(DirectoryDelegate(list_widget))
         list_widget.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerItem)
         layout.addWidget(list_widget)
 
@@ -3084,6 +3087,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 dirs.append(("history", dir_path, f"📁 {dn}"))
         dirs.append(("manage", "", t("quick_launch.manage_paths")))
         self._ql_dirs = dirs
+        self._ql_parent_hints = parent_hints(dirs)
 
     def _ql_update_list(self, search_text: str = ""):
         """按搜索词刷新快速启动列表。"""
@@ -3098,16 +3102,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if self._ql_is_path(text):
             self._ql_path_request = object()
             self._ql_path_timer.start(80)
-        keywords = text.lower().split()
-        for item_type, dir_path, display in self._ql_dirs:
-            if item_type == "manage":
-                if keywords:
-                    continue
-            elif keywords:
-                haystack = (dir_path + " " + display).lower()
-                if not all(kw in haystack for kw in keywords):
-                    continue
-            item = QListWidgetItem(display, lst)
+        lst.itemDelegate().set_query(text)
+        for item_type, dir_path, display, detail in directory_results(self._ql_dirs, text, self._ql_parent_hints):
+            label = f"{display}   {detail}" if detail else display
+            item = QListWidgetItem(label, lst)
+            if text or detail:
+                item.setData(DETAIL_ROLE, len(display))
             item.setData(Qt.ItemDataRole.UserRole, (item_type, dir_path))
             if dir_path:
                 item.setToolTip(dir_path)
