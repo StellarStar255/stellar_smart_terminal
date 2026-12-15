@@ -108,12 +108,18 @@ class DirectoryNewWindowTest(unittest.TestCase):
         i18n.set_language('de')
         w = self.win
         w._apply_language()
-        w.resize(1200, 800)
         w._set_full_height_sidebar(True)
         w._toggle_explorer_panel()
         bar = w.dir_toolbar
         combo = w.working_dir_combo
         w.current_dir_label.setText('/archive/' * 60)
+        # The Windows offscreen font can make the German action alone 300 px
+        # wide. Sweep across the overflow threshold for the actual font.
+        controls = (w.dir_label, w.dir_dropdown_btn, w.dir_back_btn,
+                    w.browse_btn, w.open_dir_window_btn)
+        buttons = sum(max(x.minimumWidth(), x.sizeHint().width()) for x in controls)
+        w.resize(buttons + 740, 800)
+
         def wait_for_restored_row():
             for _ in range(50):
                 QTest.qWait(20)
