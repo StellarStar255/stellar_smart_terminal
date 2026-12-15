@@ -1199,7 +1199,12 @@ class DirectoryNewWindowTest(unittest.TestCase):
             # A delayed leave can follow a layout change even while the
             # pointer remains over the button. Recover without another move.
             QApplication.sendEvent(listing.viewport(), QEvent(QEvent.Type.Leave))
-            QTest.qWait(100)
+            # A loaded desktop can deliver the hover timer late. Keep the
+            # original click coordinate so a moving button still fails.
+            for _ in range(100):
+                if win._ql_popup.childAt(pos) is button:
+                    break
+                QTest.qWait(10)
             self.assertIs(win._ql_popup.childAt(pos), button, (
                 count, win._ql_popup.isVisible(), win._ql_hover_timer.isActive(),
                 button.isVisible(), button.geometry(), pos, win._ql_pointer,

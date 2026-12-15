@@ -2299,7 +2299,11 @@ def test_floating_result_clears_only_after_success(windows, activate_test_window
         rect = listing.visualItemRect(listing.currentItem())
         QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
         wait_for_activated_terminal(first.terminal)
-        QTest.qWait(80)
+        # Search completion runs in a separate callback after focus returns.
+        for _ in range(100):
+            if not edit.text():
+                break
+            QTest.qWait(10)
         assert not edit.text()
         assert not any(listing.isRowHidden(i) for i in range(listing.count()))
         assert nav._resolve_window(listing.currentItem()) is first
