@@ -1389,7 +1389,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         floating = MainWindow._global_window_navigator
         if floating is not None and sip.isdeleted(floating):
             floating = None
-        floating_visible = floating is not None and floating.navigator_visible()
+        floating_visible = floating is not None and floating.navigator_enabled()
         yield setting('window.show_floating', navigator, floating_visible,
                       'hide navigator hide navigation floating navigator show navigator 悬浮导航 浮动导航 显示导航 隐藏导航',
                       self._set_palette_floating_navigator)
@@ -6821,7 +6821,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if nav is not None and sip.isdeleted(nav):
             MainWindow._global_window_navigator = None
 
-    def _open_floating_navigator(self, *, wait_for_visit=True, restore_position=False):
+    def _open_floating_navigator(self, *, wait_for_visit=True, restore_position=False, search=False):
         nav = MainWindow._global_window_navigator
         if nav is None or sip.isdeleted(nav):
             nav = WindowNavigatorPanel()
@@ -6832,7 +6832,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             nav.apply_theme(self.THEMES.get(self.current_theme))
         nav.bind_number_shortcuts(nav, self._window_number_modifier, self._active_action_shortcuts())
         nav.select_window(self)
-        nav.show_floating(wait_for_visit=wait_for_visit, restore_position=restore_position)
+        if search:
+            nav.focus_search()
+        else:
+            nav.show_floating(wait_for_visit=wait_for_visit, restore_position=restore_position)
 
     def _show_floating_navigator(self):
         if MainWindow._navigator_dock_mode != 'float':
@@ -6845,19 +6848,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _search_windows(self):
         """Reveal the navigator in its configured location and start typing."""
         if MainWindow._navigator_dock_mode == 'embed':
-            nav = self.nav_panel
-            if self._file_sidebar_open():
-                self.window_nav_checkbox.setChecked(True)
-                nav.set_folded(False)
-                self._sync_embedded_nav()
-            elif not self._nav_sidebar_preview:
-                self._toggle_nav_sidebar_preview()
+            self.nav_panel.focus_search()
         else:
-            self._show_floating_navigator()
-            nav = MainWindow._global_window_navigator
-            if nav.isMinimized():
-                nav.showNormal()
-        nav.focus_search()
+            self._open_floating_navigator(search=True)
 
     def _toggle_window_navigator(self):
         """切换共享导航列表；导航未启用且文件侧栏关闭时提供临时预览。"""
@@ -6927,7 +6920,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if self._nav_preview_unfolded and not self._nav_sidebar_preview:
             self.nav_panel.set_folded(True)
             self._nav_preview_unfolded = False
-        show = embedded and (self._nav_sidebar_preview or (self.nav_embed_enabled and file_panel_open))
+        show = embedded and (self._nav_sidebar_preview or
+                             (file_panel_open and (self.nav_embed_enabled or self.nav_panel.search_active)))
         in_toolbar = (embedded and self.nav_embed_enabled and self._toolbar_window_switcher
                       and self.nav_panel.fold_button.isChecked() and hasattr(self, '_title_color_container'))
         nav = self.nav_panel
@@ -7005,7 +6999,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if MainWindow._navigator_dock_mode == 'embed':
             return MainWindow._current_embed_enabled()
         nav = MainWindow._global_window_navigator
-        return nav is not None and not sip.isdeleted(nav) and nav.navigator_visible()
+        return nav is not None and not sip.isdeleted(nav) and nav.navigator_enabled()
 
     @staticmethod
     def _set_navigator_dock_mode(mode: str):
@@ -7018,7 +7012,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 if isinstance(w, MainWindow) and not sip.isdeleted(w)]
         if mode == 'embed':
             g = MainWindow._global_window_navigator
-            floating_on = (g is not None and not sip.isdeleted(g) and g.navigator_visible())
+            floating_on = (g is not None and not sip.isdeleted(g) and g.navigator_enabled())
             # 关闭浮动面板
             if g is not None:
                 MainWindow._global_window_navigator = None

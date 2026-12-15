@@ -42,6 +42,7 @@ NAV_COLORS = {1: "#2ecc71", 3: "#ef4444"}
 NAV_ATTENTION_ROLE = Qt.ItemDataRole.UserRole + 1
 NAV_OUTPUT_ROLE = Qt.ItemDataRole.UserRole + 2
 _NAV_PULSE_ROLE = Qt.ItemDataRole.UserRole + 3
+_NAV_NUMBER_ROLE = Qt.ItemDataRole.UserRole + 4
 _PULSE_EPOCH = time.monotonic()
 _MARKER_RADIUS = 4
 _LIST_MARKER_INSET = 14
@@ -1944,7 +1945,7 @@ class _NavigatorEdgeTab(QWidget):
 
     def check_pointer(self):
         panel = self.panel
-        if panel._shortcut_search and panel.search_input.hasFocus():
+        if panel.search_active and panel.search_input.hasFocus():
             self._outside_since = None
             return
         # X11 can report button-up and the old frame while the WM is still
@@ -2743,7 +2744,7 @@ class WindowNavigatorPanel(QWidget):
         self.window_list.setMouseTracking(True)
         self.window_list.itemEntered.connect(self._on_item_entered)
         self._keyboard_pointer = None
-        self._shortcut_search = False
+        self._search_layout = None
         self._hovered_item = None
         self._hover_visible_rect = QRect()
         self._hover_layout_timer = QTimer(self)
@@ -3791,19 +3792,84 @@ class WindowNavigatorPanel(QWidget):
                 handle.requestActivate()
         self.search_input.setFocus(reason)
 
+    @property
+    def search_active(self):
+        return self._search_layout is not None
+
+    def navigator_enabled(self):
+        # A temporary search must not enable the floating panel on next launch.
+        return self._search_layout != 'hidden' and self.navigator_visible()
+
     def focus_search(self):
+        # Repeating the shortcut selects the query without replacing the snapshot.
+        if not self.search_active:
+            self._original_search = self.search_input.text()
+            if self._embedded:
+                host = self._pinned_window()
+                if not host._file_sidebar_open() and not host._nav_sidebar_preview:
+                    self._search_layout = 'preview'
+                    host._toggle_nav_sidebar_preview()
+                else:
+                    self._search_layout = 'folded' if self.fold_button.isChecked() else 'expanded'
+                    self.set_folded(False)
+                    host._sync_embedded_nav()
+            else:
+                if self._edge_tab.docked_screen is not None:
+                    self._search_layout = 'stowed'
+                elif self._search_dismissed:
+                    self._search_layout = 'dismissed'
+                elif self.isMinimized():
+                    self._search_layout = 'minimized'
+                else:
+                    self._search_layout = 'visible' if self.navigator_visible() else 'hidden'
+                self.show_floating()
+                if self.isMinimized():
+                    self.showNormal()
         self._activate_search(Qt.FocusReason.ShortcutFocusReason)
         self._begin_keyboard_navigation()
-        self._shortcut_search = True
         self.search_input.selectAll()
 
-    def _dismiss_search(self):
-        if self.search_input.text():
-            self.search_input.clear()
-            if not self._shortcut_search:
-                return
-        window = self._pinned_window() or self._viewed_window()
+    def _finish_shortcut_search(self):
+        layout = self._search_layout
+        if layout is None:
+            return
+        self._search_layout = None
+        self.search_input.setText(self._original_search)
         if self._embedded:
+            host = self._pinned_window()
+            if host is None:
+                return
+            if layout == 'preview' and host._nav_sidebar_preview:
+                host._toggle_nav_sidebar_preview()
+            else:
+                if layout == 'folded':
+                    self.set_folded(True)
+                host._sync_embedded_nav()
+        elif layout in ('hidden', 'dismissed'):
+            self.hide()
+            self._search_dismissed = layout == 'dismissed'
+        elif layout == 'minimized':
+            self.showMinimized()
+        elif layout == 'stowed' and self.isVisible():
+            edge = self._edge_tab.edge()
+            if edge:
+                self._edge_tab.stow(self.screen(), edge, self.frameGeometry())
+
+    def _check_search_focus(self):
+        if sip.isdeleted(self) or not self.search_active:
+            return
+        focus = QApplication.focusWidget()
+        if focus is None or not self.isAncestorOf(focus):
+            self._finish_shortcut_search()
+
+    def _dismiss_search(self):
+        window = self._pinned_window() or self._viewed_window()
+        if self.search_active:
+            self._finish_shortcut_search()
+        elif self.search_input.text():
+            self.search_input.clear()
+            return
+        elif self._embedded:
             if window is not None and window.nav_panel is self and window._nav_sidebar_preview:
                 window._toggle_nav_sidebar_preview()
             else:
@@ -3839,16 +3905,17 @@ class WindowNavigatorPanel(QWidget):
         elif key in arrows:
             self._begin_keyboard_navigation()
             step = 1 if key == Qt.Key.Key_Down else -1
+            count = listing.count()
             row = listing.currentRow()
             if row < 0 and step < 0:
-                row = listing.count()
-            row += step
-            while 0 <= row < listing.count():
+                row = 0
+            # At most one pass, even when filtering hides every row.
+            for _ in range(count):
+                row = (row + step) % count
                 if not listing.isRowHidden(row):
                     listing.setCurrentRow(row)
                     listing.scrollToItem(listing.item(row))
                     break
-                row += step
         else:
             item = listing.currentItem()
             if item is not None and not item.isHidden():
@@ -3856,10 +3923,12 @@ class WindowNavigatorPanel(QWidget):
         return True
 
     def _search_rank(self, item, keywords, query):
-        """Prioritize names over incidental matches in paths and row numbers."""
+        """Prefer an exact window number, then names, then incidental path matches."""
         window = self._resolve_window(item)
         if window is None:
             return None
+        if query.isdecimal() and query == item.data(_NAV_NUMBER_ROLE):
+            return -1
         title = window.windowTitle()
         names = (self.window_display_name(window).casefold(),
                  title.removesuffix(' - Smart Terminal').casefold())
@@ -4131,6 +4200,8 @@ class WindowNavigatorPanel(QWidget):
                     self._set_row_label(item, number, label, path)
 
     def _set_row_label(self, item, number, name, path):
+        # Embedded panels can omit windows on other screens, leaving gaps.
+        item.setData(_NAV_NUMBER_ROLE, str(number))
         item.setText(f"{number}. {name}")
         hints = []
         if path:
@@ -4363,7 +4434,8 @@ class WindowNavigatorPanel(QWidget):
         if window is None or item.isHidden():
             return
         revision = self._search_revision
-        filtered = not self._embedded and bool(self.search_input.text())
+        filtered = not self._embedded and not self.search_active and bool(self.search_input.text())
+        self._finish_shortcut_search()
         self._switch_to_window(window)
         if filtered:
             self._clear_search_after_activation(window, revision)
@@ -4449,8 +4521,9 @@ class WindowNavigatorPanel(QWidget):
                     obj._drag_offset = None
                     self._sync_floating_visibility(QApplication.applicationState())
             if obj is self.search_input:
-                if event.type() in (QEvent.Type.FocusOut, QEvent.Type.Hide):
-                    self._shortcut_search = False
+                if event.type() == QEvent.Type.FocusOut and self.search_active:
+                    # Let a click inside the list reach its target before restoring.
+                    QTimer.singleShot(0, self._check_search_focus)
                 elif self._passive_clicks and event.type() == QEvent.Type.MouseButtonPress:
                     self._activate_search(Qt.FocusReason.MouseFocusReason)
             if (not self._embedded and obj is self.search_input

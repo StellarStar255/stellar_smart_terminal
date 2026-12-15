@@ -2717,3 +2717,137 @@ def test_navigator_hover_updates_only_changed_rows(windows, monkeypatch):
     assert calls == [bottom, top]
     assert bottom.background().style() == Qt.BrushStyle.NoBrush
     assert top.background().style() != Qt.BrushStyle.NoBrush
+
+
+@pytest.mark.parametrize("enabled,folded", [(False, True), (True, True), (True, False)])
+@pytest.mark.parametrize("exit_key", [Qt.Key.Key_Escape, Qt.Key.Key_Return])
+def test_search_windows_restores_sidebar(windows, activate_test_window, enabled, folded, exit_key):
+    app, (host, peer) = windows
+    MainWindow._set_navigator_dock_mode('embed')
+    if not host.explorer_panel_visible:
+        host._toggle_explorer_panel()
+    MainWindow._set_embed_enabled_all(enabled)
+    host.nav_panel.fold_button.setChecked(folded)
+    activate_test_window(host)
+    nav = host.nav_panel
+    original = (host.nav_panel_visible, nav.in_title_slot, nav.search_input.isVisible())
+    peer_state = (peer.window_nav_checkbox.isChecked(), peer.nav_panel.fold_button.isChecked())
+    nav.search_input.setText("meadow")
+    host._search_windows()
+    wait_for_keyboard_focus(nav.search_input)
+    assert host.window_nav_checkbox.isChecked() == enabled
+    assert (peer.window_nav_checkbox.isChecked(), peer.nav_panel.fold_button.isChecked()) == peer_state
+    QTest.keyClicks(nav.search_input, "grove")
+    host._search_windows()
+    nav.search_input.clear()
+    nav.window_list.setCurrentItem(nav._items_by_window[id(peer)])
+    QTest.keyClick(nav.search_input, exit_key)
+    wait_for_activated_terminal(peer.terminal if exit_key == Qt.Key.Key_Return else host.terminal)
+    app.processEvents()
+    assert not nav.search_active
+    assert nav.search_input.text() == "meadow"
+    assert nav.fold_button.isChecked() == folded
+    assert nav.search_input.isVisible() == (enabled and not folded)
+    assert (host.nav_panel_visible, nav.in_title_slot, nav.search_input.isVisible()) == original
+    assert (peer.window_nav_checkbox.isChecked(), peer.nav_panel.fold_button.isChecked()) == peer_state
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_search_windows_restores_floating(windows, activate_test_window, enabled):
+    _, (host, peer) = windows
+    MainWindow._set_navigator_dock_mode('float')
+    try:
+        host.window_nav_checkbox.setChecked(enabled)
+        if enabled:
+            host._show_floating_navigator()
+        activate_test_window(host)
+        host._search_windows()
+        nav = MainWindow._global_window_navigator
+        wait_for_keyboard_focus(nav.search_input)
+        assert host._navigator_is_enabled() == enabled
+        assert peer.window_nav_checkbox.isChecked() == enabled
+        QTest.keyClick(nav.search_input, Qt.Key.Key_Escape)
+        wait_for_keyboard_focus(host.terminal)
+        assert nav.isVisible() == enabled
+        assert host._navigator_is_enabled() == enabled
+    finally:
+        MainWindow._set_navigator_dock_mode('embed')
+
+
+def test_search_arrows_wrap_visible_results(windows):
+    _, (first, second) = windows
+    third = MainWindow()
+    try:
+        third.show()
+        for window, name in zip((first, second, third), ("Grove East", "Marsh", "Grove West")):
+            window.setWindowTitle(name)
+        nav = first.nav_panel
+        nav._compact_mode = False
+        nav._sort_mode = "manual"
+        nav._persisted_order = [w._workspace_id for w in (first, second, third)]
+        nav._force_refresh()
+        edit, listing = nav.search_input, nav.window_list
+        edit.setText("Grove")
+        assert listing.count() == 3 and listing.isRowHidden(1)
+        for key, row in [(Qt.Key.Key_Up, 2), (Qt.Key.Key_Down, 0),
+                         (Qt.Key.Key_Down, 2), (Qt.Key.Key_Up, 0)]:
+            QTest.keyClick(edit, key)
+            assert listing.currentRow() == row
+        for query, row in [("Marsh", 1), ("unmatched-fern", -1)]:
+            edit.setText(query)
+            for key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                QTest.keyClick(edit, key)
+                assert listing.currentRow() == row
+    finally:
+        third._force_closing = True
+        third.close()
+        third.deleteLater()
+
+
+def test_search_number_beats_numeric_name_and_partial_number(windows, activate_test_window):
+    _, (first, second) = windows
+    activate_test_window(first)
+    first.setWindowTitle("3")
+    second.setWindowTitle("Grove")
+    nav = first.nav_panel
+    nav._compact_mode = False
+    nav._force_refresh()
+    # Same gaps as a sidebar filtered to one display.
+    nav._set_row_label(nav._items_by_window[id(first)], 13, "3", None)
+    nav._set_row_label(nav._items_by_window[id(second)], 3, "Grove", None)
+    edit, listing = nav.search_input, nav.window_list
+    for query, target in [("13", first), ("3", second), ("3 grove", second), (" 3 ", second)]:
+        edit.setText(query)
+        assert nav._resolve_window(listing.currentItem()) is target
+    assert not nav._items_by_window[id(first)].isHidden()
+    QTest.keyClick(edit, Qt.Key.Key_Return)
+    wait_for_activated_terminal(second.terminal)
+
+
+def test_search_windows_returns_to_edge_after_mouse_switch(windows, activate_test_window):
+    app, (host, peer) = windows
+    if not WindowNavigatorPanel.supports_screen_edge_hiding():
+        pytest.skip("No screen edge docking")
+    MainWindow._set_navigator_dock_mode("float")
+    try:
+        activate_test_window(host)
+        host._show_floating_navigator()
+        nav = MainWindow._global_window_navigator
+        tab = nav._edge_tab
+        tab.auto_hide = True
+        screen = host.screen()
+        frame = nav.frameGeometry()
+        frame.moveRight(screen.availableGeometry().right())
+        tab.stow(screen, "right", frame)
+        host._search_windows()
+        wait_for_keyboard_focus(nav.search_input)
+        listing = nav.window_list
+        target = listing.visualItemRect(nav._items_by_window[id(peer)]).center()
+        QTest.mousePress(listing.viewport(), Qt.MouseButton.LeftButton, pos=target)
+        app.processEvents()
+        QTest.mouseRelease(listing.viewport(), Qt.MouseButton.LeftButton, pos=target)
+        wait_for_activated_terminal(peer.terminal)
+        assert not nav.isVisible() and nav.navigator_visible()
+        assert tab.docked_screen is screen and tab.docked_edge == "right"
+    finally:
+        MainWindow._set_navigator_dock_mode("embed")
