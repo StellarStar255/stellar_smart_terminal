@@ -811,9 +811,15 @@ def test_floating_format_toolbar(pane, app):
     app.setActiveWindow(pane)
     e = pane.editor
     e.setFocus()
+    assert QTest.qWaitForWindowActive(pane, 2000)
+    assert e.hasFocus()
     e.setTextCursor(e.document().find('Apples'))
-    QTest.qWait(260)
-    assert pane._format_bar.isVisible()
+    # The toolbar is debounced and waits for mouse release before appearing.
+    for _ in range(100):
+        if pane._format_bar.isVisible():
+            break
+        QTest.qWait(20)
+    assert pane._format_bar.isVisible(), (e.hasFocus(), app.mouseButtons(), pane._format_timer.isActive())
     pane._format_buttons['bold'].click()
     assert '**Apples**' in e.toPlainText()
     e.moveCursor(QTextCursor.MoveOperation.End)

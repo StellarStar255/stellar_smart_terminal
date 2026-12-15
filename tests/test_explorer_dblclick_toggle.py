@@ -367,12 +367,20 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
         index = panel._proxy.mapFromSource(panel.model.index(target))
         pos = tree.visualRect(index).center()
         self.assertEqual(tree.indexAt(pos), index)
-        with patch.object(panel, '_open_file') as launch:
+        def check_launch():
+            launch.assert_called_once()
+            url, = launch.call_args.args
+            self.assertTrue(url.isLocalFile())
+            self.assertFalse(url.hasFragment())
+            self.assertEqual(Path(url.toLocalFile()), Path(target))
+
+        with patch('explorer_widget.QDesktopServices.openUrl', return_value=True) as launch:
             QTest.mouseClick(tree.viewport(), left, shift, pos)
             self.assertEqual(len(tree.selectionModel().selectedRows()), 3)
             launch.assert_not_called()
             QTest.mouseDClick(tree.viewport(), left, shift, pos)
-            launch.assert_called_once_with(target)
+            QTest.mouseRelease(tree.viewport(), left, shift, pos)
+            check_launch()
             self.assertFalse(tree._rename_timer.isActive())
             launch.reset_mock()
             panel._on_search_results(panel._search_gen, [(target, False, 'tea #1.txt', 8, 'tea')], False)
@@ -383,7 +391,8 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
             pos = results.visualItemRect(results.item(0)).center()
             QTest.mouseClick(results.viewport(), left, shift, pos)
             QTest.mouseDClick(results.viewport(), left, shift, pos)
-            launch.assert_called_once_with(target)
+            QTest.mouseRelease(results.viewport(), left, shift, pos)
+            check_launch()
             self.assertEqual(opened, [])
 
     def test_shift_double_click_folder_still_expands(self):

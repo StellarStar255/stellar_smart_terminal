@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.195 更新说明](docs/releases/v1.35.195.md) — 可指定 AI 提交信息语言、取消或撤销生成，暂存内容变化时会提醒。Shift 双击用默认程序打开文件，右键编辑器标签可在文件树中定位。
+[v1.35.196 更新说明](docs/releases/v1.35.196.md) — 可指定 AI 提交信息语言、取消或撤销生成，暂存内容变化时会提醒。Shift 双击用默认程序打开文件，右键编辑器标签可在文件树中定位。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
