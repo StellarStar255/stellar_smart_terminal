@@ -3098,7 +3098,12 @@ def test_closed_search_result_preserves_query_and_allows_retry(windows, activate
         peer.close()
         app.processEvents()
         nav._force_refresh()
-        QTest.qWait(80)
+        # Deferred deletion and activation completion run on separate turns.
+        # Require prompt cancellation before the normal 3.2 s deadline.
+        for _ in range(100):
+            if nav._pending_search is None:
+                break
+            QTest.qWait(10)
     assert edit.text() == "Jade River" and nav.search_active
     assert nav.window_list.currentItem() is None
     assert nav._pending_search is None
