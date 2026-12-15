@@ -2856,7 +2856,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_browse.setStyleSheet("""
             QPushButton {
                 color: #e0e1f2; background: #30304b; border: 1px solid #525273;
-                border-radius: 4px; padding: 8px 10px; font-size: 14px;
+                border-radius: 4px; padding: 5px 8px; font-size: 12px;
             }
             QPushButton:hover, QPushButton:focus { background: #404068; border-color: #849aff; }
             QPushButton:pressed { background: #465aba; }
@@ -2864,7 +2864,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_browse.clicked.connect(self._quick_launch_browse)
         search_row = QHBoxLayout()
         search_row.addWidget(search_input, 1)
-        search_row.addWidget(self._ql_browse)
+        search_row.addWidget(self._ql_browse, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(search_row)
 
         list_widget = QListWidget()
