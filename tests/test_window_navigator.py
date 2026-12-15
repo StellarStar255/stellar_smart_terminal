@@ -306,6 +306,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             for embedded in (False, True):
                 panel = WindowNavigatorPanel(embedded=embedded)
                 self.addCleanup(panel.deleteLater)
+                if embedded:
+                    # A previous window may have saved a folded sidebar.
+                    panel.set_folded(False)
                 view = panel.window_list
                 view.setFixedSize(220, 150)
                 panel.show()

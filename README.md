@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.35.196 release notes](docs/releases/v1.35.196.md) — Choose a language for AI commit messages, cancel or undo generation, and see when staged content changes. Shift + double-click opens a file in its default app. Right-click an editor tab to reveal it in the file tree.
+[v1.35.197 release notes](docs/releases/v1.35.197.md) — Press ⌘⇧P on Mac or Ctrl+Shift+P on Windows and Linux to search windows. In ⚡ Quick Launch, paste a folder path and press Enter for a new tab or Shift+Enter for a new window.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
