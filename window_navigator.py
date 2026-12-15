@@ -6,6 +6,7 @@
 这里对 MainWindow 用延迟模块引用（只在方法内访问 main_window.MainWindow）。
 """
 import ctypes
+from dataclasses import dataclass
 import math
 import os
 from html import escape
@@ -48,6 +49,13 @@ _MARKER_RADIUS = 4
 _LIST_MARKER_INSET = 14
 # Leave twelve logical pixels between the clipped title and the dot's left edge.
 _LIST_MARKER_TEXT_RESERVE = _LIST_MARKER_INSET + _MARKER_RADIUS + 12
+
+
+@dataclass
+class _SearchActivation:
+    target: weakref.ReferenceType
+    deadline: float
+    request: object = None
 
 
 def _maximize_for_batch(window):
@@ -3803,7 +3811,7 @@ class WindowNavigatorPanel(QWidget):
 
     def focus_search(self):
         # Repeating the shortcut selects the query without replacing the snapshot.
-        self._pending_search = None
+        self._cancel_search_activation()
         if not self.search_active:
             self._original_search = self.search_input.text()
             if self._embedded:
@@ -3835,7 +3843,7 @@ class WindowNavigatorPanel(QWidget):
         layout = self._search_layout
         if layout is None:
             return
-        self._pending_search = None
+        self._cancel_search_activation()
         self._search_layout = None
         self.search_input.setText(self._original_search)
         if self._embedded:
@@ -3906,6 +3914,7 @@ class WindowNavigatorPanel(QWidget):
         if key == Qt.Key.Key_Escape:
             self._dismiss_search()
         elif key in arrows:
+            self._cancel_search_activation()
             self._begin_keyboard_navigation()
             step = 1 if key == Qt.Key.Key_Down else -1
             count = listing.count()
@@ -3933,15 +3942,22 @@ class WindowNavigatorPanel(QWidget):
         if query.isdecimal() and query == item.data(_NAV_NUMBER_ROLE):
             return -1
         title = window.windowTitle()
-        names = (self.window_display_name(window).casefold(),
-                 title.removesuffix(' - Smart Terminal').casefold())
+        # Remove app chrome from both the displayed label and the path fallback.
+        # Leave actual directory names and user aliases intact.
+        display = self.window_display_name(window)
+        label = item.text()
+        clean_title = title.removesuffix(' - Smart Terminal')
+        if display == title and clean_title != title:
+            display = clean_title
+            label = label.replace(title, clean_title, 1)
+        names = (display.casefold(), clean_title.casefold())
         if query in names:
             return 0
         if any(name.startswith(query) for name in names):
             return 1
         if all(any(word in name for name in names) for word in keywords):
             return 2
-        fields = (item.text(), title, str(window._window_cwd or ''))
+        fields = (label, clean_title, str(window._window_cwd or ''))
         haystack = '\n'.join(fields).casefold().replace('\\', '/')
         if all(word in haystack for word in keywords):
             return 3
@@ -3950,8 +3966,7 @@ class WindowNavigatorPanel(QWidget):
             return None
         # Match each name separately, without spanning unrelated path components.
         fuzzy = False
-        # The shared application suffix would otherwise match "smtra" on every row.
-        for name in dict.fromkeys(n.removesuffix(' - smart terminal') for n in names):
+        for name in dict.fromkeys(names):
             letters = iter(name)
             if not all(char in letters for char in query):
                 continue
@@ -3964,7 +3979,7 @@ class WindowNavigatorPanel(QWidget):
     def _filter_window_list(self, text: str, *, preserve=False):
         """Select the best match without changing manual order or numbering."""
         if not preserve:
-            self._pending_search = None
+            self._cancel_search_activation()
         keywords = text.casefold().replace('\\', '/').split()
         query = ' '.join(keywords)
         best, best_rank = None, math.inf
@@ -4356,22 +4371,18 @@ class WindowNavigatorPanel(QWidget):
 
         self.window_list.blockSignals(False)
 
-        # 恢复之前选中（活动）窗口的高亮，找不到时回退到第一项；
-        # 钉死模式（内嵌面板）永远高亮宿主窗口自己
-        if self.window_list.count() > 0:
-            pinned = self._pinned_window()
-            if pinned is not None and not self.search_input.text().strip():
-                prev_id = id(pinned)
-            target_row = 0
-            if prev_id is not None:
-                for i in range(self.window_list.count()):
-                    it = self.window_list.item(i)
-                    if it and it.data(Qt.ItemDataRole.UserRole) == prev_id:
-                        target_row = i
-                        break
-            self.window_list.setCurrentRow(target_row)
+        # Keep an explicit selection across refreshes. If it disappeared,
+        # let the filter pick the best match instead of pinning the first row.
+        query = self.search_input.text()
+        if pinned is not None and not query.strip():
+            prev_id = id(pinned)
+        previous = self._items_by_window.get(prev_id)
+        if previous is not None:
+            self.window_list.setCurrentItem(previous)
+        elif not query.strip() and self.window_list.count():
+            self.window_list.setCurrentRow(0)
 
-        self._filter_window_list(self.search_input.text(), preserve=True)
+        self._filter_window_list(query, preserve=True)
         if scroll_position and not self.search_input.text().strip():
             # Restoring the selection can scroll an off-screen row into view.
             # Recompute the range after filtering before restoring the viewport.
@@ -4446,6 +4457,18 @@ class WindowNavigatorPanel(QWidget):
         self._update_item_color(previous)
         self._update_item_color(current)
 
+    def _cancel_search_activation(self):
+        pending = self._pending_search
+        if pending is None:
+            return
+        self._pending_search = None
+        # Editing the query also cancels a delayed Dock restore. Never cancel
+        # a more recent request from another window or keyboard shortcut.
+        app = QApplication.instance()
+        if pending.request is not None and getattr(app, '_navigator_activation_request', None) is pending.request:
+            app._navigator_activation_request = None
+            self._focus_switch_generation += 1
+
     def _on_item_clicked(self, item):
         """单击切换窗口"""
         # currentItemChanged already refreshed the pressed row.
@@ -4455,28 +4478,27 @@ class WindowNavigatorPanel(QWidget):
         if not self.search_active and (self._embedded or not self.search_input.text()):
             self._switch_to_window(window)
             return
-        if self._pending_search is not None and self._pending_search[0]() is window:
+        if self._pending_search is not None and self._pending_search.target() is window:
             return
 
         # Set this before switching: activation can synchronously move focus.
-        pending = (weakref.ref(window), time.monotonic() + 3.2)
+        pending = _SearchActivation(weakref.ref(window), time.monotonic() + 3.2)
         self._pending_search = pending
         self._switch_to_window(window)
         self._finish_search_after_activation(pending)
 
     def _finish_search_after_activation(self, pending):
         # Dock restores are asynchronous. Never raise the target again here.
-        target_ref, deadline = pending
         nav_ref = weakref.ref(self)
         app = QApplication.instance()
-        request = getattr(app, '_navigator_activation_request', None)
+        pending.request = getattr(app, '_navigator_activation_request', None)
 
         def check():
-            nav, target = nav_ref(), target_ref()
+            nav, target = nav_ref(), pending.target()
             if nav is None or sip.isdeleted(nav) or nav._pending_search is not pending:
                 return
             if (target is None or sip.isdeleted(target)
-                    or getattr(app, '_navigator_activation_request', None) is not request):
+                    or getattr(app, '_navigator_activation_request', None) is not pending.request):
                 nav._pending_search = None
                 return
             if (app.activeWindow() is target and app.focusWindow() is target.windowHandle()
@@ -4487,10 +4509,10 @@ class WindowNavigatorPanel(QWidget):
                 else:
                     nav.search_input.clear()
                 nav.select_window(target)
-            elif time.monotonic() < deadline:
+            elif time.monotonic() < pending.deadline:
                 QTimer.singleShot(40, check)
             else:
-                nav._pending_search = None
+                nav._cancel_search_activation()
 
         QTimer.singleShot(0, check)
 
@@ -4554,6 +4576,8 @@ class WindowNavigatorPanel(QWidget):
             if obj is self.search_input:
                 if event.type() == QEvent.Type.InputMethod:
                     self._search_composing = bool(event.preeditString())
+                    if self._search_composing:
+                        self._cancel_search_activation()
                 elif event.type() in (QEvent.Type.FocusOut, QEvent.Type.Hide):
                     self._search_composing = False
                     if self.search_active and event.type() == QEvent.Type.FocusOut:

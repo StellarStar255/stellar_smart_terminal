@@ -261,6 +261,11 @@ class TestNavigatorGrip(unittest.TestCase):
         import weakref
         nav = WindowNavigatorPanel()
         self.addCleanup(nav.deleteLater)
+        # The stored panel position can overlap the simulated drop point.
+        # Show before seeding the reference: showEvent rebuilds the lookup.
+        nav.setGeometry(QRect(10, 10, 320, 340))
+        nav.show()
+        self.app.processEvents()
         w = QWidget()
         w.force_close_with_save = lambda: None
         w.window_output_marker_enabled = True
@@ -289,6 +294,7 @@ class TestNavigatorGrip(unittest.TestCase):
         nav, w = self._nav_with_window()
         scr = _FakeScreen(QRect(0, 0, 1000, 800))
         size = w.size()
+        self.assertFalse(nav.frameGeometry().contains(QPoint(700, 300)))
         with mock.patch.object(gm, '_screen_of', return_value=scr), \
                 mock.patch.object(wn.QApplication, 'screenAt', return_value=scr):
             nav._on_item_dropped_outside(id(w), QPoint(700, 300))
@@ -301,8 +307,6 @@ class TestNavigatorGrip(unittest.TestCase):
         import window_group_move as gm
         import window_navigator as wn
         nav, w = self._nav_with_window()
-        nav.show()
-        self.app.processEvents()
         scr = _FakeScreen(QRect(0, 0, 4000, 4000))
         before = w.geometry()
         with mock.patch.object(gm, '_screen_of', return_value=scr), \

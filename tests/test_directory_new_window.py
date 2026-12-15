@@ -1117,6 +1117,20 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertFalse(win._ql_removed)
         self.assertFalse(self.started)
 
+    def _quick_launch_pointer(self):
+        # QTest sends window events without moving the system cursor. Keep
+        # the hover timer and simulated events on the same popup coordinate.
+        popup = self.win._ql_popup
+        pointer = patch('main_window.QCursor')
+        cursor = pointer.start()
+        self.addCleanup(pointer.stop)
+
+        def move(pos):
+            cursor.pos.side_effect = lambda: popup.mapToGlobal(pos)
+            QTest.mouseMove(popup.windowHandle(), pos)
+
+        return move
+
     def test_quick_launch_remove_and_undo_history(self):
         import app_config
         from i18n import t
@@ -1136,15 +1150,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         win._show_quick_launch_menu()
         listing = win._ql_list
         button = win._ql_remove
-        # QTest sends window events without moving the OS pointer on Cocoa.
-        # Give the hover fallback the same position as the simulated mouse.
-        pointer = patch('main_window.QCursor')
-        cursor = pointer.start()
-        self.addCleanup(pointer.stop)
-
-        def move(pos):
-            cursor.pos.return_value = win._ql_popup.mapToGlobal(pos)
-            QTest.mouseMove(win._ql_popup.windowHandle(), pos)
+        move = self._quick_launch_pointer()
 
         def hover(row):
             move(listing.viewport().mapTo(win._ql_popup, listing.visualItemRect(listing.item(row)).center()))
@@ -1194,8 +1200,11 @@ class DirectoryNewWindowTest(unittest.TestCase):
         listing.setCurrentRow(8)
         listing.verticalScrollBar().setValue(5)
         pos = listing.viewport().mapTo(win._ql_popup, listing.visualItemRect(listing.item(6)).center())
-        QTest.mouseMove(win._ql_popup.windowHandle(), pos)
+        move = self._quick_launch_pointer()
+        move(pos)
+        QTest.qWait(win._ql_hover_timer.interval() + 20)
         self.assertTrue(win._ql_remove.isVisible())
+        self.assertEqual(win._ql_remove_path, paths[5])
         QTest.mouseClick(win._ql_remove, Qt.MouseButton.LeftButton)
         self.assertNotIn(paths[5], win.working_dir_history)
         self.assertEqual(listing.verticalScrollBar().value(), 5)
@@ -1216,12 +1225,11 @@ class DirectoryNewWindowTest(unittest.TestCase):
         listing = win._ql_list
         win._ql_search.setText(str(folder))
         self._wait_for_path_hint()
-        QTest.mouseMove(win._ql_popup.windowHandle(), listing.viewport().mapTo(
-                win._ql_popup, listing.visualItemRect(listing.item(0)).center()))
+        move = self._quick_launch_pointer()
+        move(listing.viewport().mapTo(win._ql_popup, listing.visualItemRect(listing.item(0)).center()))
         self.assertFalse(win._ql_remove.isVisible())
         win._ql_search.clear()
-        QTest.mouseMove(win._ql_popup.windowHandle(), listing.viewport().mapTo(
-                win._ql_popup, listing.visualItemRect(listing.item(1)).center()))
+        move(listing.viewport().mapTo(win._ql_popup, listing.visualItemRect(listing.item(1)).center()))
         self.assertTrue(win._ql_remove.isVisible())
         QTest.mouseClick(win._ql_remove, Qt.MouseButton.LeftButton)
         self.assertTrue(win._ql_undo.isVisible())

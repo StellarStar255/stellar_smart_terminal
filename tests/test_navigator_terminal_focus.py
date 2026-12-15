@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
+from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from PyQt6.QtGui import QCursor, QKeySequence
 from PyQt6.QtTest import QSignalSpy, QTest
@@ -426,6 +427,8 @@ def windows():
     _APP.processEvents()
     yield _APP, wins
     for w in wins:
+        if sip.isdeleted(w):
+            continue
         w._force_closing = True
         w.close()
         w.deleteLater()
@@ -1568,7 +1571,6 @@ def test_open_switcher_tracks_screen_changes_and_window_closure(windows, monkeyp
         nav._show_folded_windows()
         inspect(nav._folded_menu)
     finally:
-        from PyQt6 import sip
         if not sip.isdeleted(extra):
             extra._force_closing = True
             extra.close()
@@ -2883,7 +2885,7 @@ def test_shortcut_search_waits_for_activation_and_ignores_duplicate_enter(window
         assert nav._resolve_window(nav.window_list.currentItem()) is peer
         # Expire the activation deadline without delaying other Qt timers.
         with patch("window_navigator.time", wraps=time) as clock:
-            clock.monotonic.return_value = nav._pending_search[1] + 1
+            clock.monotonic.return_value = nav._pending_search.deadline + 1
             QTest.qWait(100)
         assert nav._pending_search is None and edit.text() == "Iris"
         QTest.keyClick(edit, Qt.Key.Key_Return)
@@ -2984,3 +2986,146 @@ def test_repeated_shortcut_search_switches_keep_terminal_focus(windows, activate
                 assert_keyboard_reaches(target.terminal)
     finally:
         MainWindow._set_navigator_dock_mode("embed")
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_search_ignores_app_suffix_but_matches_real_names(windows, compact):
+    _, (host, peer) = windows
+    nav = host.nav_panel
+    for window, name in [(host, "pine_grove"), (peer, "winter_garden")]:
+        window._window_cwd = f"/demo/{name}"
+        window.setWindowTitle(f"{name} - Smart Terminal")
+    nav._compact_mode = compact
+    nav._force_refresh()
+    nav.search_input.setText("ter")
+    assert nav._items_by_window[id(host)].isHidden()
+    assert nav._resolve_window(nav.window_list.currentItem()) is peer
+    nav.search_input.setText("smart")
+    assert nav.window_list.currentItem() is None
+
+
+@pytest.mark.parametrize("change", ["edit", "arrow", "reopen", "compose"])
+def test_search_change_cancels_delayed_activation(windows, activate_test_window, change):
+    from PyQt6.QtGui import QInputMethodEvent
+
+    app, (host, peer) = windows
+    MainWindow._set_navigator_dock_mode("embed")
+    activate_test_window(host)
+    host._search_windows()
+    nav = host.nav_panel
+    edit = nav.search_input
+    wait_for_keyboard_focus(edit)
+    host.setWindowTitle("Lagoon North")
+    peer.setWindowTitle("Lagoon South")
+    nav._compact_mode = False
+    nav._force_refresh()
+    edit.setText("Lagoon")
+    nav.window_list.setCurrentItem(nav._items_by_window[id(peer)])
+    request = object()
+
+    def defer(target):
+        assert target is peer
+        app._navigator_activation_request = request
+
+    with patch.object(nav, "_activate_window", side_effect=defer):
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        assert nav._pending_search is not None
+        if change == "edit":
+            QTest.keyClicks(edit, " N")
+        elif change == "arrow":
+            QTest.keyClick(edit, Qt.Key.Key_Up)
+        elif change == "compose":
+            app.sendEvent(edit, QInputMethodEvent("bei", []))
+        else:
+            host._search_windows()
+        assert getattr(app, "_navigator_activation_request", None) is not request
+        assert nav._pending_search is None
+        QTest.qWait(60)
+        assert nav.search_active and edit.hasFocus()
+
+
+@pytest.mark.skipif(os.environ.get("QT_QPA_PLATFORM") != "cocoa", reason="macOS Dock restore")
+def test_search_edit_during_dock_restore_keeps_focus(windows, activate_test_window):
+    _, (host, peer) = windows
+    MainWindow._set_navigator_dock_mode("embed")
+    activate_test_window(peer)
+    peer.showMinimized()
+    activate_test_window(host)
+    host._search_windows()
+    nav = host.nav_panel
+    edit = nav.search_input
+    wait_for_keyboard_focus(edit)
+    host.setWindowTitle("Lagoon North")
+    peer.setWindowTitle("Lagoon South")
+    nav._compact_mode = False
+    nav._force_refresh()
+    edit.setText("South")
+    assert nav._resolve_window(nav.window_list.currentItem()) is peer
+    QTest.keyClick(edit, Qt.Key.Key_Return)
+    edit.selectAll()
+    QTest.keyClicks(edit, "North")
+    QTest.qWait(900)
+    assert peer.isMinimized()
+    assert nav.search_active and edit.text() == "North"
+    assert nav._resolve_window(nav.window_list.currentItem()) is host
+    wait_for_keyboard_focus(edit)
+
+
+def test_closed_search_result_preserves_query_and_allows_retry(windows, activate_test_window):
+    app, (host, peer) = windows
+    MainWindow._set_navigator_dock_mode("embed")
+    activate_test_window(host)
+    host._search_windows()
+    nav = host.nav_panel
+    edit = nav.search_input
+    wait_for_keyboard_focus(edit)
+    host.setWindowTitle("Jade Valley")
+    peer.setWindowTitle("Jade River")
+    nav._compact_mode = False
+    nav._force_refresh()
+    edit.setText("Jade River")
+    with patch.object(nav, "_activate_window"):
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        assert nav._pending_search is not None
+        peer._force_closing = True
+        peer.close()
+        app.processEvents()
+        nav._force_refresh()
+        QTest.qWait(80)
+    assert edit.text() == "Jade River" and nav.search_active
+    assert nav.window_list.currentItem() is None
+    assert nav._pending_search is None
+    edit.setText("Jade Valley")
+    QTest.keyClick(edit, Qt.Key.Key_Return)
+    wait_for_activated_terminal(host.terminal)
+    wait_for_search_restoration(nav)
+
+
+def test_search_rebuild_reselects_best_when_selected_window_closes(windows):
+    app, (first, second) = windows
+    third = MainWindow()
+    try:
+        third.show()
+        first.setWindowTitle("River Delta")
+        second.setWindowTitle("Delta")
+        third.setWindowTitle("Delta Trail")
+        nav = first.nav_panel
+        nav._compact_mode = False
+        nav._sort_mode = "manual"
+        nav._persisted_order = [w._workspace_id for w in (first, second, third)]
+        nav._force_refresh()
+        nav.search_input.setText("Delta")
+        assert nav._resolve_window(nav.window_list.currentItem()) is second
+        nav.window_list.setCurrentItem(nav._items_by_window[id(third)])
+        nav._force_refresh()
+        assert nav._resolve_window(nav.window_list.currentItem()) is third
+        third._force_closing = True
+        third.close()
+        app.processEvents()
+        nav._force_refresh()
+        assert nav._resolve_window(nav.window_list.currentItem()) is second
+    finally:
+        if not sip.isdeleted(third):
+            third._force_closing = True
+            third.close()
+            third.deleteLater()
