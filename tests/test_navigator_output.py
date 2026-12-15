@@ -301,12 +301,17 @@ def test_long_title_leaves_clear_space_before_marker(panels, attention):
     item.setToolTip('Full window name')
     item.setForeground(QColor('white'))
     item.setBackground(QColor('black'))
+    item.setData(NAV_OUTPUT_ROLE, False)
+    item.setData(NAV_ATTENTION_ROLE, False)
+    listing.doItemsLayout()
+    title_width = listing.sizeHintForIndex(listing.indexFromItem(item)).width()
     item.setData(NAV_OUTPUT_ROLE, True)
     item.setData(NAV_ATTENTION_ROLE, attention)
     listing.doItemsLayout()
     listing.scrollToItem(item)
     scrollbar = listing.horizontalScrollBar()
     assert scrollbar.maximum() > 0
+    assert listing.sizeHintForIndex(listing.indexFromItem(item)).width() >= title_width + 30
     for scroll in (0, scrollbar.maximum() // 2, scrollbar.maximum()):
         scrollbar.setValue(scroll)
         image = listing.viewport().grab().toImage()
@@ -960,6 +965,19 @@ def test_edge_click_follows_priority_to_exact_pane(panels, activate_test_window,
         window._request_nav_attention(done)
         window._on_terminal_interaction(left)
         window._on_terminal_alert(right, 'example')
+    point = tab._marker_center().toPoint()
+    axis = {'left': QPoint(-1, 0), 'right': QPoint(1, 0),
+            'top': QPoint(0, -1), 'bottom': QPoint(0, 1)}[edge]
+    assert tab._in_marker_slot(point + axis * 10)
+    assert not tab._in_marker_slot(point + QPoint(8, 8))
+    tab._stow_pointer = None
+    with patch.object(tab, 'reveal') as reveal:
+        for distance in range(18, 0, -1):
+            tab._hover_reveal(tab.mapToGlobal(point - axis * distance))
+        tab._hover_reveal(tab.mapToGlobal(point + axis * 10))
+        reveal.assert_not_called()
+        tab._hover_reveal(tab.mapToGlobal(point + axis * 11))
+        reveal.assert_called_once()
     for term, remaining in [(right, 2), (left, 1), (done, 0)]:
         point = tab._marker_center().toPoint()
         tab._hover_reveal(tab.mapToGlobal(point))

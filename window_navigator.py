@@ -427,6 +427,13 @@ class NoHighlightDelegate(QStyledItemDelegate):
         self._tooltip_key = None
         self._name_tip = None
 
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        # Allow the title's last character to scroll past the pinned dot.
+        if index.data(NAV_ATTENTION_ROLE) or _shows_output_marker(index, getattr(option.widget, 'viewed_window_id', None)):
+            size.setWidth(size.width() + _LIST_MARKER_TEXT_RESERVE)
+        return size
+
     def clear_clipped_tooltip(self):
         if self._name_tip is not None:
             self._name_tip.hide()
@@ -1845,24 +1852,31 @@ class _NavigatorEdgeTab(QWidget):
                                      margin if edge == 'top' else 0)
         return target.contains(pos)
 
-    def _in_marker_slot(self, point):
-        # Leave the central 20 px for opening the panel. Include the approach
-        # margin so hover-to-open does not remove the button before a click.
+    def _in_marker_slot(self, point, *, approaching=False):
         delta = QPointF(point) - self._marker_center()
-        if self.docked_edge in ('left', 'right'):
-            return abs(delta.y()) <= 10 and abs(delta.x()) <= self.width() / 2 + self.HOVER_MARGIN
-        return abs(delta.x()) <= 10 and abs(delta.y()) <= self.height() / 2 + self.HOVER_MARGIN
+        if approaching:
+            # Let a slow pointer reach the dot from the desktop without first
+            # opening the panel. Keep this path only as wide as the dot itself.
+            if self.docked_edge in ('left', 'right'):
+                inward = delta.x() if self.docked_edge == 'left' else -delta.x()
+                along = delta.y()
+            else:
+                inward = delta.y() if self.docked_edge == 'top' else -delta.y()
+                along = delta.x()
+            if inward > 0 and abs(along) <= _MARKER_RADIUS:
+                return True
+        # Leave six points of click tolerance around the four-point dot.
+        return QPointF.dotProduct(delta, delta) <= (_MARKER_RADIUS + 6) ** 2
 
     def _hover_reveal(self, pos):
         point = self.mapFromGlobal(pos)
-        if (self._has_attention or self._output_seed is not None) and self._in_marker_slot(point):
+        if (self._has_attention or self._output_seed is not None) and self._in_marker_slot(point, approaching=True):
             return
         # Showing a handle under the stationary release point sends an enter event.
         if self._stow_pointer is not None and (pos - self._stow_pointer).manhattanLength() < 4:
             return
         if not (self.mouse_buttons_down() or QApplication.activePopupWidget() or QApplication.activeModalWidget()):
-            if self.docked_edge == 'top':
-                self._hover_origin = pos
+            self._hover_origin = pos
             self.reveal()
 
     def edge(self, *, use_anchor=True):
@@ -1942,8 +1956,8 @@ class _NavigatorEdgeTab(QWidget):
         frame, pos = panel.frameGeometry(), _navigator_cursor_pos(screen)
         # Keep the original hover point through native show/move events, even
         # if the window manager is still adjusting the panel frame.
-        hover_open = edge == 'top' and self._hover_origin is not None
-        at_origin = hover_open and (pos - self._hover_origin).manhattanLength() <= 3
+        hover_open = self._hover_origin is not None
+        at_origin = edge == 'top' and hover_open and (pos - self._hover_origin).manhattanLength() <= 3
         # After an overshoot, keep the panel open while the pointer travels
         # back from the system edge into its title bar.
         area = _navigator_work_area(screen)
@@ -2690,6 +2704,8 @@ class WindowNavigatorPanel(QWidget):
 
         # 窗口列表
         self.window_list = NavListWidget()
+        self.window_list.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.window_list.setHorizontalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         # 拖出列表、在另一块显示器上松手 → 把该窗口搬过去
         self.window_list.dropped_outside.connect(self._on_item_dropped_outside)
         self.window_list.thumbnail_provider = self._window_thumbnail
@@ -3624,6 +3640,15 @@ class WindowNavigatorPanel(QWidget):
             QListWidget::item:selected {{
                 background-color: {th['bg_light']};
             }}
+            QScrollBar, QScrollBar::add-page, QScrollBar::sub-page,
+            QAbstractScrollArea::corner {{ background: transparent; border: none; }}
+            QScrollBar:vertical {{ width: 10px; margin: 0; }}
+            QScrollBar:horizontal {{ height: 10px; margin: 0; }}
+            QScrollBar::handle {{ background: {th['border']}; border-radius: 3px; }}
+            QScrollBar::handle:vertical {{ min-height: 24px; margin: 0 2px; }}
+            QScrollBar::handle:horizontal {{ min-width: 24px; margin: 2px 0; }}
+            QScrollBar::handle:hover, QScrollBar::handle:pressed {{ background: {th['text_dim']}; }}
+            QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none; }}
         """)
         self.window_list.doItemsLayout()
         self.window_list.sync_pulse()
@@ -4831,7 +4856,11 @@ class WindowNavigatorPanel(QWidget):
                                             window.shortcut_actions['next_window'])
             self.apply_gui_font_scale(window._current_gui_font_scale())
         if self.window_list.viewed_window_id != target_id:
+            previous_id = self.window_list.viewed_window_id
             self.window_list.viewed_window_id = target_id
+            if any(item is not None and item.data(NAV_OUTPUT_ROLE)
+                   for item in (self._items_by_window.get(previous_id), self._items_by_window.get(target_id))):
+                self.window_list.scheduleDelayedItemsLayout()
             self.window_list.sync_pulse()
             if self._embedded:
                 self.window_menu_button.sync_marker()

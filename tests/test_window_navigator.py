@@ -296,6 +296,45 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         self.assertTrue(hint.isHidden())
         self.assertEqual(listing.viewportMargins().bottom(), 0)
 
+    def test_navigator_scrollbars_follow_overflow(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.update_config'), patch(
+                'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
+            for embedded in (False, True):
+                panel = WindowNavigatorPanel(embedded=embedded)
+                self.addCleanup(panel.deleteLater)
+                view = panel.window_list
+                view.setFixedSize(220, 150)
+                panel.show()
+                view.show()
+                self.app.processEvents()
+                view.clear()
+                view.addItem('Map')
+                view.doItemsLayout()
+                self.app.processEvents()
+                horizontal, vertical = view.horizontalScrollBar(), view.verticalScrollBar()
+                self.assertEqual((horizontal.maximum(), vertical.maximum()), (0, 0))
+                self.assertEqual(view.textElideMode(), Qt.TextElideMode.ElideNone)
+                view.addItems(['Garden' * 20] * 15)
+                view.doItemsLayout()
+                self.app.processEvents()
+                self.assertTrue(horizontal.isVisible() and vertical.isVisible())
+                self.assertGreater(horizontal.maximum(), 0)
+                self.assertGreater(vertical.maximum(), 0)
+                self.assertEqual(horizontal.sizeHint().height(), 10)
+                self.assertEqual(vertical.sizeHint().width(), 10)
+                horizontal.setValue(horizontal.maximum())
+                self.assertLessEqual(view.visualItemRect(view.item(1)).right(), view.viewport().rect().right())
+                for i in range(1, view.count()):
+                    view.item(i).setHidden(True)
+                view.doItemsLayout()
+                self.app.processEvents()
+                self.assertEqual((horizontal.maximum(), vertical.maximum()), (0, 0))
+                panel.close()
+
     def test_name_tip_placement_at_screen_edges(self):
         from PyQt6.QtCore import QRect, QSize
         from window_navigator import NoHighlightDelegate
@@ -728,6 +767,22 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                         tab.check_edge_hover()
                     self.assertEqual(panel.isVisible(), should_reveal)
                 self.assertFalse(tab.hover_timer.isActive())
+                with patch('window_navigator.QCursor.pos', return_value=outside) as cursor, patch(
+                        'window_navigator.time.monotonic', return_value=10.0) as now:
+                    tab.check_pointer()
+                    now.return_value = 10.10
+                    tab.check_pointer()
+                    self.assertTrue(panel.isVisible())
+                    cursor.return_value = handle.center()
+                    tab.check_pointer()
+                    cursor.return_value = outside
+                    now.return_value = 10.15
+                    tab.check_pointer()
+                    self.assertTrue(panel.isVisible())
+                    now.return_value = 10.28
+                    tab.check_pointer()
+                    self.assertTrue(tab.isVisible())
+                    tab.reveal()
             with patch('window_navigator.QCursor.pos', return_value=area.bottomRight()):
                 tab.check_pointer()
             panel.hide()
@@ -813,7 +868,10 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 panel.move(tab._reveal_position + QPoint(1, 0))
                 self.assertEqual(tab._hover_origin, cursor.return_value)
                 self.assertEqual(tab.revealed_anchor, (screen, 'top'))
-                panel.move(QPoint(area.right() - panel.width() - 24, area.top()))
+                # On small scaled desktops, right-aligning the panel can still
+                # cover its old handle. Move beyond the previous hover point.
+                x = max(area.right() - panel.width() - 24, cursor.return_value.x() + 24)
+                panel.move(QPoint(x, area.top()))
                 self.assertFalse(panel.frameGeometry().contains(cursor.return_value))
                 tab.check_pointer()
                 self.assertTrue(tab.isVisible())
@@ -1070,7 +1128,10 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                         self.assertTrue(panel.isVisible())
                         self.assertEqual(panel.frameGeometry().top(), work.top())
                         outside = area.bottomRight() if edge == 'left' else area.bottomLeft()
-                        with patch('window_navigator.QCursor.pos', return_value=outside):
+                        with patch('window_navigator.QCursor.pos', return_value=outside), patch(
+                                'window_navigator.time.monotonic', return_value=10.0) as now:
+                            tab.check_pointer()
+                            now.return_value += 0.13
                             tab.check_pointer()
                         self.assertTrue(tab.isVisible())
                         self.assertFalse(panel.isVisible())
@@ -1287,7 +1348,10 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     with patch('window_navigator.QCursor.pos', return_value=tab.geometry().center()):
                         tab.check_edge_hover()
                     self.assertTrue(panel.isVisible())
-                    with patch('window_navigator.QCursor.pos', return_value=dock_point):
+                    with patch('window_navigator.QCursor.pos', return_value=dock_point), patch(
+                            'window_navigator.time.monotonic', return_value=10.0) as now:
+                        tab.check_pointer()
+                        now.return_value += 0.13
                         tab.check_pointer()
                     self.assertTrue(tab.isVisible())
                     former_handle = tab.geometry().center()

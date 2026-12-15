@@ -2053,7 +2053,11 @@ def test_startup_restores_handle_without_showing_panel(windows, monkeypatch, edg
             assert nav.isVisible() and not tab.isVisible()
             assert tab.edge() == edge
             pointer.return_value = outside
-            tab.check_pointer()
+            with patch('window_navigator.time.monotonic', return_value=10.0) as now:
+                tab.check_pointer()
+                assert nav.isVisible()
+                now.return_value += 0.13
+                tab.check_pointer()
             assert not nav.isVisible() and tab.isVisible()
             assert tab.geometry() == original
             w._show_floating_navigator()

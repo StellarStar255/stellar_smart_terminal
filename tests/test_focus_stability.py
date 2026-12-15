@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QPoint, QRect, Qt
 
 import terminal_input
 import window_navigator as navigator
@@ -90,8 +90,9 @@ def test_hidden_edge_does_not_retry_forever(monkeypatch):
     app = Mock()
     app.applicationState.return_value = ACTIVE
     monkeypatch.setattr(navigator, 'QApplication', app)
-    monkeypatch.setattr(navigator, 'QCursor', Mock())
-    tab = SimpleNamespace(docked_screen=object(), isVisible=lambda: False,
+    monkeypatch.setattr(navigator, 'QCursor', SimpleNamespace(pos=lambda: QPoint(799, 300)))
+    screen = SimpleNamespace(geometry=lambda: QRect(0, 0, 800, 600))
+    tab = SimpleNamespace(docked_screen=screen, isVisible=lambda: False,
                           _handle_retries=0, _focus_settle=Timer(), hover_timer=Timer(), _show_at_edge=Mock())
     tab.hover_timer.start()
     tab._focus_settle.start()
