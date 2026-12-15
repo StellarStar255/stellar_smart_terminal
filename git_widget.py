@@ -57,6 +57,11 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
         p.drawLine(QPointF(cx, cy - m), QPointF(cx, cy + m))
         p.drawLine(QPointF(cx - m, cy), QPointF(cx + m, cy))
 
+    elif kind == 'stop':
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color))
+        p.drawRoundedRect(QRectF(0, 0, s, s), 2 * scale, 2 * scale)
+
     elif kind == 'close':
         m = s * 0.24
         p.drawLine(QPointF(cx - m, cy - m), QPointF(cx + m, cy + m))
@@ -1182,6 +1187,10 @@ class GitCommitWidget(QFrame):
 
         # ✨ 用大模型生成提交信息
         self.generate_btn = QPushButton(t("git.generate_msg"))
+        self._stop_icon = _make_git_tool_icon('stop', '#FFD166', 11)
+        self._stop_hover_icon = _make_git_tool_icon('stop', '#FFE29A', 11)
+        self.generate_btn.setIconSize(QSize(11, 11))
+        self.generate_btn.installEventFilter(self)
         self.generate_btn.setToolTip(t("git.generate_msg_tooltip"))
         self.generate_btn.setStyleSheet(self._generate_btn_style(self.theme))
         self.generate_btn.clicked.connect(self._on_generate)
@@ -1287,13 +1296,23 @@ class GitCommitWidget(QFrame):
         """生成提交信息按钮点击 —— 由 GitPanel 接管（它持有 GitManager 和 LLM 配置）"""
         self.generate_requested.emit()
 
+    def eventFilter(self, obj, event):
+        if obj is self.generate_btn and self._generating:
+            if event.type() == QEvent.Type.Enter:
+                self.generate_btn.setIcon(self._stop_hover_icon)
+            elif event.type() == QEvent.Type.Leave:
+                self.generate_btn.setIcon(self._stop_icon)
+        return super().eventFilter(obj, event)
+
     def set_generating(self, generating: bool):
         """Use the same button to cancel any phase of generation."""
         self._generating = generating
         label = t("git.generate_msg")
         if self.staged_changed:
             label = "⚠ " + label.removeprefix("✨ ")
-        self.generate_btn.setText("■ " + t("git.cancel_generation") if generating else label)
+        icon = self._stop_hover_icon if self.generate_btn.underMouse() else self._stop_icon
+        self.generate_btn.setIcon(icon if generating else QIcon())
+        self.generate_btn.setText(t("git.cancel_generation") if generating else label)
         self.generate_btn.setToolTip(t("git.generating") if generating else t("git.generate_msg_tooltip"))
 
     def set_message(self, text: str):

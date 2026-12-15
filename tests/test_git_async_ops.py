@@ -789,6 +789,28 @@ panel.shutdown()
             self.assertEqual(widget.message_input.toPlainText(), 'typed while waiting')
             warning.assert_not_called()
 
+    def test_cancel_icon_only_appears_during_generation(self):
+        from PyQt6.QtCore import QCoreApplication, QEvent, QPointF
+        from PyQt6.QtGui import QEnterEvent
+
+        widget = self.panel.commit_widget
+        button = widget.generate_btn
+
+        def icon_color():
+            image = button.icon().pixmap(button.iconSize()).toImage()
+            return image.pixelColor(image.rect().center()).name()
+
+        self.assertTrue(button.icon().isNull())
+        widget.set_generating(True)
+        QCoreApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
+        self.assertEqual(icon_color(), '#ffd166')
+        QCoreApplication.sendEvent(button, QEnterEvent(QPointF(), QPointF(), QPointF()))
+        self.assertEqual(icon_color(), '#ffe29a')
+        QCoreApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
+        self.assertEqual(icon_color(), '#ffd166')
+        widget.set_generating(False)
+        self.assertTrue(button.icon().isNull())
+
     def test_language_refresh_keeps_generate_button_busy(self):
         from i18n import get_language, set_language, t
 
