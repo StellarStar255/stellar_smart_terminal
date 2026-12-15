@@ -573,10 +573,67 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(win._ql_tab_hint.text(), t('shortcuts.act.new_tab'))
         self.assertEqual(win._ql_window_hint.text(), t('menu.new_window'))
 
+    def test_quick_launch_slow_check_is_cancelable_and_deduplicated(self):
+        from threading import Event, get_ident
+
+        win = self.win
+        folder = Path(self.tmp.name, 'wetland')
+        folder.mkdir()
+        win.working_dir_history = [str(folder)]
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        field = win._ql_search
+        field.setText('wetland')
+        real = os.path.isdir
+        release, done = Event(), Event()
+        calls = []
+
+        def slow_check(path):
+            if path == str(folder):
+                calls.append(get_ident())
+                release.wait(2)
+                done.set()
+            return real(path)
+
+        with patch('os.path.isdir', slow_check):
+            try:
+                QTest.keyClick(field, Qt.Key.Key_Return)
+                QTest.keyClick(field, Qt.Key.Key_Return)
+                QTest.qWait(100)
+                self.assertFalse(win._ql_checking.isVisible())
+                QTest.qWait(260)
+                self.assertTrue(win._ql_checking.isVisible())
+                self.assertEqual(len(calls), 1)
+                self.assertNotIn(get_ident(), calls)
+                field.setText('different')
+                self.assertFalse(win._ql_checking.isVisible())
+            finally:
+                release.set()
+            self.assertTrue(done.wait(1))
+            QTest.qWait(60)
+        self.assertFalse(self.started)
+        self.assertTrue(win._ql_popup.isVisible())
+        self.assertEqual(field.text(), 'different')
+
+    def test_quick_launch_escape_ignores_late_result_on_reopen(self):
+        win = self.win
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        with patch.object(win, '_ql_check_path'):
+            QTest.keyClick(win._ql_search, Qt.Key.Key_Return)
+            request = win._ql_path_request
+            self.assertIsNotNone(request)
+            QTest.keyClick(win._ql_search, Qt.Key.Key_Escape)
+            win._show_quick_launch_menu()
+            win._ql_apply_path(request, self.tmp.name, True)
+        self.assertFalse(self.started)
+        self.assertTrue(win._ql_popup.isVisible())
+
     def test_quick_launch_hints_and_shift_return(self):
         win = self.win
         folder = Path(self.tmp.name) / 'arboretum'
         folder.mkdir()
+        self.app.processEvents()
         win._show_quick_launch_menu()
         field = win._ql_search
         field.setText(str(folder))
@@ -586,6 +643,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         QTest.keyRelease(field, Qt.Key.Key_Shift)
         self.assertFalse(win._ql_window_hint.property('highlight'))
         QTest.keyClick(field, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        self._wait_for_path_hint()
         self.assertEqual(len(win.detached_windows), 1)
         self.assertEqual(self.started[-1][0], str(folder))
         QTest.mouseClick(win.quick_launch_btn, Qt.MouseButton.LeftButton)
@@ -593,6 +651,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertFalse(win._ql_window_hint.property('highlight'))
         field.setText('arboretum')
         QTest.keyClick(field, Qt.Key.Key_Return)
+        self._wait_for_path_hint()
         self.assertEqual(len(win.detached_windows), 1)
         self.assertEqual(len(self.started), 2)
 
@@ -672,6 +731,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertLess(listing.visualItemRect(item).left(), 0)
         self.assertEqual(listing.itemAt(button_rect.center()), item)
         QTest.keyClick(win._ql_search, Qt.Key.Key_Return)
+        self._wait_for_path_hint()
         self.assertEqual(self.started[-1][0], str(folder))
 
     def test_quick_launch_parent_match_keeps_text_style(self):
@@ -710,6 +770,28 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual([row[1] for row in directory_results(dirs, '', {})],
                          [row[1] for row in dirs])
 
+    def test_quick_launch_adjacent_ordered_and_reversed_keywords(self):
+        win = self.win
+        root = Path(self.tmp.name)
+        names = ('flower_blue', 'blue_spring_flower', 'local_blue-flower', 'blue_flower',
+                 'blue_flower/archive', 'blue flower-beds')
+        paths = [str(root / name) for name in names]
+        Path(paths[-1]).mkdir()
+        win.working_dir_history = paths.copy()
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        field, listing = win._ql_search, win._ql_list
+        field.setText('BLUE flo')
+        self.assertEqual([listing.item(i).toolTip() for i in range(listing.count())],
+                         [paths[i] for i in (5, 2, 3, 1, 0, 4)])
+        field.setText('flower  blue')
+        self.assertEqual(listing.currentItem().toolTip(), paths[0])
+        self.assertEqual(listing.count(), len(paths))
+        field.setText('blue flo')
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        self._wait_for_path_hint()
+        self.assertEqual(self.started[-1][0], paths[-1])
+
     def test_quick_launch_rank_and_enter(self):
         win = self.win
         root = Path(self.tmp.name)
@@ -728,6 +810,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual([listing.item(i).text() for i in range(listing.count())], original)
         win._ql_search.setText('cedar')
         QTest.keyClick(win._ql_search, Qt.Key.Key_Return)
+        self._wait_for_path_hint()
         self.assertEqual(self.started[-1][0], paths[-1])
 
     def test_quick_launch_clear_button_preserves_popup_and_focus(self):
@@ -826,6 +909,39 @@ class DirectoryNewWindowTest(unittest.TestCase):
         win._ql_hide()
         self.assertFalse(win._ql_hover_timer.isActive())
 
+    def test_quick_launch_shift_delete_uses_selection_and_supports_undo(self):
+        from PyQt6.QtGui import QKeyEvent
+
+        win = self.win
+        folders = [Path(self.tmp.name, 'plot-' + name) for name in ('east', 'west', 'north')]
+        for folder in folders:
+            folder.mkdir()
+        win.working_dir_history = [str(folder) for folder in folders]
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        field, listing = win._ql_search, win._ql_list
+        shift = Qt.KeyboardModifier.ShiftModifier
+        QTest.keyClick(field, Qt.Key.Key_Delete, shift)
+        self.assertFalse(win._ql_removed)
+        field.setText('plot-')
+        QTest.keyClick(field, Qt.Key.Key_Down)
+        win._ql_position_remove(listing.visualItemRect(listing.item(0)).center())
+        QTest.keyClick(field, Qt.Key.Key_Delete, shift)
+        self.assertEqual(win._ql_removed[-1][0], str(folders[1]))
+        self.assertEqual(listing.currentItem().toolTip(), str(folders[2]))
+        self.app.sendEvent(field, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Delete, shift, '', True))
+        self.assertEqual(len(win._ql_removed), 1)
+        self.assertTrue(win._ql_popup.isVisible())
+        self.assertEqual(field.text(), 'plot-')
+        QTest.mouseClick(win._ql_undo, Qt.MouseButton.LeftButton)
+        self.assertEqual(listing.count(), 3)
+        self.assertTrue(all(folder.is_dir() for folder in folders))
+        field.setText(str(folders[1]))
+        self._wait_for_path_hint()
+        QTest.keyClick(field, Qt.Key.Key_Delete, shift)
+        self.assertFalse(win._ql_removed)
+        self.assertFalse(self.started)
+
     def test_quick_launch_remove_and_undo_history(self):
         import app_config
         from i18n import t
@@ -845,10 +961,18 @@ class DirectoryNewWindowTest(unittest.TestCase):
         win._show_quick_launch_menu()
         listing = win._ql_list
         button = win._ql_remove
+        # QTest sends window events without moving the OS pointer on Cocoa.
+        # Give the hover fallback the same position as the simulated mouse.
+        pointer = patch('main_window.QCursor')
+        cursor = pointer.start()
+        self.addCleanup(pointer.stop)
+
+        def move(pos):
+            cursor.pos.return_value = win._ql_popup.mapToGlobal(pos)
+            QTest.mouseMove(win._ql_popup.windowHandle(), pos)
 
         def hover(row):
-            QTest.mouseMove(win._ql_popup.windowHandle(), listing.viewport().mapTo(
-                win._ql_popup, listing.visualItemRect(listing.item(row)).center()))
+            move(listing.viewport().mapTo(win._ql_popup, listing.visualItemRect(listing.item(row)).center()))
             self.app.processEvents()
 
         hover(0)
@@ -863,7 +987,9 @@ class DirectoryNewWindowTest(unittest.TestCase):
             hover(0)
             self.assertTrue(button.isVisible())
             pos = button.mapTo(win._ql_popup, button.rect().center())
-            QTest.mouseMove(win._ql_popup.windowHandle(), pos)
+            move(pos)
+            QTest.qWait(75)
+            self.assertIs(win._ql_popup.childAt(pos), button)
             QTest.mouseClick(win._ql_popup.windowHandle(), Qt.MouseButton.LeftButton, pos=pos)
             self.app.processEvents()
             self.assertTrue(win._ql_popup.isVisible())
@@ -963,6 +1089,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
             else:
                 mods = Qt.KeyboardModifier.ShiftModifier if action == 'shift' else Qt.KeyboardModifier.NoModifier
                 QTest.keyClick(win._ql_search, Qt.Key.Key_Return, mods)
+            self._wait_for_path_hint()
             self.assertFalse(win._ql_popup.isVisible())
             self.assertEqual(self.started[-1][0], str(folder))
             self.assertEqual(len(win.detached_windows), int(action == 'shift'))
@@ -984,6 +1111,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
             QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton,
                              pos=listing.visualItemRect(item).center())
             QTest.keyClick(field, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+            self._wait_for_path_hint()
             warning.assert_not_called()
         self.assertEqual(item.text().count(t('quick_launch.missing')), 1)
         self.assertTrue(win._ql_popup.isVisible())
@@ -997,6 +1125,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertIn(t('quick_launch.missing'), listing.currentItem().text())
         path.mkdir()
         QTest.keyClick(field, Qt.Key.Key_Return)
+        self._wait_for_path_hint()
         self.assertFalse(win._ql_popup.isVisible())
         self.assertEqual(self.started[-1][0], str(path))
 
@@ -1044,10 +1173,12 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self._wait_for_path_hint()
         self.assertEqual(win._ql_list.count(), 1)
         QTest.keyClick(win._ql_search, Qt.Key.Key_Return)
+        self._wait_for_path_hint()
         self.assertFalse(self.started)
         QTest.keyClick(win._ql_search, Qt.Key.Key_Down)
         self._wait_for_path_hint()
         QTest.keyClick(win._ql_search, Qt.Key.Key_Return)
+        self._wait_for_path_hint()
         self.assertEqual(self.started[0][0], str(folder))
 
     def test_quick_launch_browse_stays_available(self):
@@ -1067,6 +1198,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
             with patch('main_window.QFileDialog.getExistingDirectory', return_value=choice) as picker:
                 QTest.mouseClick(win._ql_browse, Qt.MouseButton.LeftButton)
                 picker.assert_called_once()
+            self._wait_for_path_hint()
             self.assertFalse(win._ql_popup.isVisible())
             self.assertEqual(len(self.started), int(bool(choice)))
         self.assertEqual(self.started[0][0], str(folder))

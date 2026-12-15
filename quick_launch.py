@@ -90,10 +90,24 @@ def parent_hints(directories):
     return hints
 
 
+def _word_order(name, words, phrase):
+    """Adjacent tokens, then ordered occurrences, then any order."""
+    if phrase in re.sub(r'[_\s-]+', ' ', name):
+        return 0
+    offset = 0
+    for word in words:
+        start = name.find(word, offset)
+        if start < 0:
+            return 2
+        offset = start + len(word)
+    return 1
+
+
 def directory_results(directories, query, hints):
     """Stable ranking keeps history order within each match category."""
     needle = query.lower()
     words = needle.split()
+    phrase = re.sub(r'[_\s-]+', ' ', needle)
     fragments = re.findall(r'[^/\\\s]+', needle)
     starts = [re.compile(r'(?:^|[_\s-])' + re.escape(word)) for word in words]
     results = []
@@ -128,6 +142,11 @@ def directory_results(directories, query, hints):
                         break
             if missing and detail and not detail.endswith(os.sep):
                 detail += os.sep
+            if len(words) > 1:
+                # All name matches precede parent-only matches. Within them
+                # prefer the query order, then use the existing boundary rank.
+                order = _word_order(path.lower() if rank == 4 else name, words, phrase)
+                rank = (rank == 4, order, rank)
         results.append((rank, (kind, path, label, detail)))
     if words:
         results.sort(key=lambda result: result[0])
