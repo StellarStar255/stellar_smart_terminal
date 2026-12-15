@@ -580,6 +580,52 @@ class DirectoryNewWindowTest(unittest.TestCase):
                         bottom = listing.visualItemRect(listing.item(first + 5)).bottom()
                         self.assertEqual(bottom, listing.viewport().rect().bottom())
 
+    def test_quick_launch_hover_without_mouse_move_and_after_filter(self):
+        win = self.win
+        root = Path(self.tmp.name)
+        paths = [str(root / name) for name in ('orchard', 'river-map', 'river-guide', 'river/notes')]
+        win.working_dir_history = paths.copy()
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        QTest.qWait(100)
+        listing = win._ql_list
+        viewport = listing.viewport()
+
+        def point(row):
+            return listing.visualItemRect(listing.item(row)).center()
+
+        def background(row):
+            pixmap = viewport.grab()
+            y = int(point(row).y() * pixmap.devicePixelRatio())
+            return pixmap.toImage().pixelColor(pixmap.width() // 2, y).name()
+
+        # Simulate a Tool window receiving no native mouse events.
+        with patch('main_window.QCursor') as cursor:
+            cursor.pos.return_value = viewport.mapToGlobal(point(2))
+            win._ql_check_pointer()
+            self.assertTrue(win._ql_remove.isVisible())
+            self.assertEqual(win._ql_remove_path, paths[1])
+            self.assertEqual(background(2), '#3d3d5c')
+            win._ql_search.setText('riv')
+            self.assertEqual(win._ql_remove_path, paths[3])
+            self.assertTrue(win._ql_remove.isVisible())
+            self.assertEqual(background(2), '#3d3d5c')
+            cursor.pos.return_value = viewport.mapToGlobal(point(1))
+            if sys.platform == 'darwin':
+                self.assertTrue(win._ql_hover_timer.isActive())
+                QTest.qWait(140)
+            else:
+                win._ql_check_pointer()
+            self.assertEqual(win._ql_remove_path, paths[2])
+            self.assertEqual(background(1), '#3d3d5c')
+            self.assertEqual(listing.currentRow(), 0)
+            cursor.pos.return_value = win._ql_search.mapToGlobal(win._ql_search.rect().center())
+            win._ql_check_pointer()
+            self.assertFalse(win._ql_remove.isVisible())
+            self.assertNotEqual(background(1), '#3d3d5c')
+        win._ql_hide()
+        self.assertFalse(win._ql_hover_timer.isActive())
+
     def test_quick_launch_remove_and_undo_history(self):
         import app_config
         from i18n import t

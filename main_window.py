@@ -56,10 +56,10 @@ from PyQt6.QtWidgets import (
 )
 import copy
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
-from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QRect, QObject, QSignalBlocker, QThreadPool,
+from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QPointF, QRect, QObject, QSignalBlocker, QThreadPool,
                           QLibraryInfo, QTranslator, QVariantAnimation, QEasingCurve, QAbstractAnimation,
                           QTextBoundaryFinder, pyqtSignal, pyqtSlot)
-from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence, QMouseEvent, QCursor
+from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence, QMouseEvent, QCursor, QHoverEvent
 
 from terminal_mouse import TerminalTabWidget
 from terminal_widget import TerminalWidget
@@ -2920,8 +2920,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_remove.hide()
         self._ql_remove.clicked.connect(self._ql_remove_history)
         list_widget.setMouseTracking(True)
-        list_widget.verticalScrollBar().valueChanged.connect(self._ql_sync_remove)
-        list_widget.horizontalScrollBar().valueChanged.connect(self._ql_sync_remove)
+        viewport.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        # An inactive macOS Tool can miss both mouse and hover events.
+        self._ql_pointer = None
+        self._ql_hover_timer = QTimer(popup)
+        self._ql_hover_timer.setInterval(60)
+        self._ql_hover_timer.timeout.connect(self._ql_check_pointer)
+        list_widget.verticalScrollBar().valueChanged.connect(self._ql_sync_hover)
+        list_widget.horizontalScrollBar().valueChanged.connect(self._ql_sync_hover)
 
         footer = self._ql_footer = QStackedWidget()
         footer.setObjectName("quickLaunchFooter")
@@ -2987,9 +2993,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
             def eventFilter(self, obj, event):
                 kind = event.type()
-                if obj is viewport and kind == QEvent.Type.MouseMove and isinstance(event, QMouseEvent):
+                if obj is viewport and kind in (QEvent.Type.MouseMove, QEvent.Type.HoverMove, QEvent.Type.HoverEnter):
                     mw._ql_position_remove(event.position().toPoint())
-                elif obj is viewport and kind == QEvent.Type.Leave:
+                elif obj is viewport and kind in (QEvent.Type.Leave, QEvent.Type.HoverLeave):
+                    mw._ql_pointer = None
                     mw._ql_remove.hide()
                 elif kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Shift:
                     mw._ql_highlight_window(kind == QEvent.Type.KeyPress)
@@ -3004,6 +3011,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                             self.positioning = False
                 elif kind == QEvent.Type.Hide and obj is popup:
                     mw._ql_remove.hide()
+                    mw._ql_hover_timer.stop()
                     mw._ql_clear_undo()
                     mw._ql_path_timer.stop()
                     mw._ql_path_request = None
@@ -3113,6 +3121,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         lst.setUpdatesEnabled(True)
         if self._ql_popup.isVisible():
             self._ql_fit_rows()
+            self._ql_sync_hover()
 
     @staticmethod
     def _ql_is_path(text):
@@ -3153,6 +3162,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if not lst.count():
                 self._ql_empty.setText(t("quick_launch.missing"))
                 self._ql_empty.show()
+            self._ql_sync_hover()
             return
 
         name = os.path.basename(path) or path
@@ -3168,6 +3178,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if selected is None:
             lst.setCurrentRow(0)
         self._ql_fit_rows()
+        self._ql_sync_hover()
 
     def _ql_fit_rows(self):
         """Keep six whole rows while filtering, including when long names need a scrollbar."""
@@ -3186,15 +3197,30 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._ql_popup.layout().activate()
             self._ql_popup.adjustSize()
 
-    def _ql_sync_remove(self):
+    def _ql_check_pointer(self):
         viewport = self._ql_list.viewport()
-        self._ql_position_remove(viewport.mapFromGlobal(QCursor.pos()))
+        pos = viewport.mapFromGlobal(QCursor.pos())
+        if pos != self._ql_pointer and (self._ql_pointer is not None or viewport.rect().contains(pos)):
+            self._ql_sync_hover()
+
+    def _ql_sync_hover(self):
+        # Refresh Qt's hover index and the remove button together, even when
+        # the results change under a stationary pointer. Never change selection.
+        viewport = self._ql_list.viewport()
+        if not viewport.isVisible():
+            return
+        pointer = QCursor.pos()
+        pos = viewport.mapFromGlobal(pointer)
+        old = self._ql_pointer or QPoint(-1, -1)
+        kind = QEvent.Type.HoverMove if viewport.rect().contains(pos) else QEvent.Type.HoverLeave
+        QApplication.sendEvent(viewport, QHoverEvent(kind, QPointF(pos), QPointF(pointer), QPointF(old)))
 
     def _ql_position_remove(self, pos):
         listing = self._ql_list
         button = self._ql_remove
         if button.isDown():
             return
+        self._ql_pointer = pos
         item = listing.itemAt(pos) if listing.viewport().rect().contains(pos) else None
         data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         if not data or data[0] != "history" or not listing.isVisible():
@@ -3249,7 +3275,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                     listing.setCurrentRow(row)
                     break
         listing.verticalScrollBar().setValue(scroll)
-        self._ql_sync_remove()
+        self._ql_sync_hover()
         self._ql_show_undo()
 
     def _ql_show_undo(self):
@@ -3325,6 +3351,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         popup.activateWindow()
         popup.raise_()
         self._ql_search.setFocus(Qt.FocusReason.PopupFocusReason)
+        self._ql_sync_hover()
+        if sys.platform == "darwin":
+            self._ql_hover_timer.start()
 
     def _position_quick_launch(self):
         popup = self._ql_popup
