@@ -3102,11 +3102,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if self._ql_is_path(text):
             self._ql_path_request = object()
             self._ql_path_timer.start(80)
-        lst.itemDelegate().set_query(text)
         for item_type, dir_path, display, detail in directory_results(self._ql_dirs, text, self._ql_parent_hints):
             label = f"{display}   {detail}" if detail else display
             item = QListWidgetItem(label, lst)
-            if text or detail:
+            if detail:
                 item.setData(DETAIL_ROLE, len(display))
             item.setData(Qt.ItemDataRole.UserRole, (item_type, dir_path))
             if dir_path:

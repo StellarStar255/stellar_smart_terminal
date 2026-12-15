@@ -580,7 +580,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
                         bottom = listing.visualItemRect(listing.item(first + 5)).bottom()
                         self.assertEqual(bottom, listing.viewport().rect().bottom())
 
-    def test_quick_launch_parent_match_and_literal_highlight(self):
+    def test_quick_launch_parent_match_keeps_text_style(self):
         win = self.win
         root = Path(self.tmp.name)
         folder = str(root / 'River[2]' / '苗圃')
@@ -593,12 +593,14 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(listing.item(0).toolTip(), folder)
         self.assertIn('River[2]', listing.item(0).text())
         self.assertNotIn(str(root), listing.item(0).text())
-        listing.setCurrentRow(-1)
-        image = listing.viewport().grab().toImage()
-        colors = {image.pixelColor(x, y).name() for y in range(image.height() // 6)
-                  for x in range(image.width())}
-        self.assertIn('#ffdb91', colors)
-        self.assertNotIn('#ffda80', colors)
+        # Changing the matched substring must not restyle either row state.
+        for row in (0, -1):
+            win._ql_search.setText('rivER[2] 苗')
+            listing.setCurrentRow(row)
+            before = listing.viewport().grab().toImage()
+            win._ql_search.setText('[2] 圃')
+            listing.setCurrentRow(row)
+            self.assertEqual(listing.viewport().grab().toImage(), before)
         win._ql_search.setText('苗')
         self.assertNotIn('River[2]', listing.item(0).text())
 

@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from PyQt6.QtCore import QPointF, Qt
-from PyQt6.QtGui import QColor, QFont, QTextLayout, QTextOption
+from PyQt6.QtGui import QColor, QTextLayout, QTextOption
 from PyQt6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
 DETAIL_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -78,11 +78,7 @@ def directory_results(directories, query, hints):
 
 
 class DirectoryDelegate(QStyledItemDelegate):
-    """Keep Qt selection and hover styling while formatting literal matches."""
-
-    def set_query(self, text):
-        words = sorted(set(re.findall(r'[^/\\\s]+', text)), key=len, reverse=True)
-        self.pattern = re.compile('|'.join(map(re.escape, words)), re.IGNORECASE) if words else None
+    """Dim parent hints while leaving directory names unformatted."""
 
     def paint(self, painter, option, index):
         split = index.data(DETAIL_ROLE)
@@ -101,24 +97,12 @@ class DirectoryDelegate(QStyledItemDelegate):
         options.setWrapMode(QTextOption.WrapMode.NoWrap)
         options.setTextDirection(opt.direction)
         layout.setTextOption(options)
-        formats = []
-
-        def color(start, end, foreground, *, bold=False):
-            span = QTextLayout.FormatRange()
-            # Qt offsets count UTF-16 units, including the leading folder emoji.
-            span.start = len(text[:start].encode('utf-16-le')) // 2
-            span.length = len(text[start:end].encode('utf-16-le')) // 2
-            span.format.setForeground(QColor(foreground))
-            if bold:
-                span.format.setFontWeight(QFont.Weight.Bold)
-            formats.append(span)
-
-        if split < len(text):
-            color(split, len(text), '#e1e7ff' if selected else '#a6a8c1')
-        if self.pattern:
-            for hit in self.pattern.finditer(text):
-                color(hit.start(), hit.end(), '#ffffff' if selected else '#ffdb91', bold=selected)
-        layout.setFormats(formats)
+        hint = QTextLayout.FormatRange()
+        # Qt offsets count UTF-16 units, including the leading folder emoji.
+        hint.start = len(text[:split].encode('utf-16-le')) // 2
+        hint.length = len(text[split:].encode('utf-16-le')) // 2
+        hint.format.setForeground(QColor('#e1e7ff' if selected else '#a6a8c1'))
+        layout.setFormats([hint])
         layout.beginLayout()
         line = layout.createLine()
         line.setLineWidth(rect.width())
