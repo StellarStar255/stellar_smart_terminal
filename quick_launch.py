@@ -5,10 +5,63 @@ import re
 from pathlib import Path
 
 from PyQt6.QtCore import QPointF, Qt
-from PyQt6.QtGui import QColor, QTextLayout, QTextOption
-from PyQt6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
+from PyQt6.QtGui import QColor, QPainter, QPen, QTextLayout, QTextOption
+from PyQt6.QtWidgets import QHBoxLayout, QLineEdit, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolButton
 
 DETAIL_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class CrossButton(QToolButton):
+    """A small, transparent cross with a larger click target."""
+
+    def __init__(self, parent, *, listing=None):
+        super().__init__(parent)
+        self.listing = listing
+        if listing is not None:
+            listing.itemSelectionChanged.connect(self.update)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setStyleSheet("background: transparent; border: none; padding: 0; font-size: 16px;")
+
+    def paintEvent(self, event):
+        item = self.listing.itemAt(self.geometry().center()) if self.listing is not None else None
+        if self.underMouse() or self.isDown():
+            color = QColor('#ff858d' if self.listing is not None else '#ffffff')
+        elif item is not None and item.isSelected():
+            color = QColor(255, 255, 255, 200)
+        else:
+            color = QColor('#c1c3d4')
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(self.width() / 2, self.height() / 2)
+        radius = min(self.width(), self.height()) * 0.135
+        pen = QPen(color, max(1.4, radius * 0.45))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.drawLine(QPointF(-radius, -radius), QPointF(radius, radius))
+        painter.drawLine(QPointF(-radius, radius), QPointF(radius, -radius))
+
+
+class DirectorySearch(QLineEdit):
+    def __init__(self):
+        super().__init__()
+        self.clear_button = CrossButton(self)
+        self.clear_button.setFixedSize(26, 26)
+        self.clear_button.hide()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(3, 0, 3, 0)
+        layout.addStretch()
+        layout.addWidget(self.clear_button)
+        self.clear_button.clicked.connect(self.clear)
+        self.textChanged.connect(self._update_clear)
+
+    def _update_clear(self, text):
+        self.clear_button.setVisible(bool(text))
+        margin = self.clear_button.width() if text else 0
+        if self.isRightToLeft():
+            self.setTextMargins(margin, 0, 0, 0)
+        else:
+            self.setTextMargins(0, 0, margin, 0)
 
 
 def parent_hints(directories):

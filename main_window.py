@@ -61,7 +61,8 @@ from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QPointF, QRect, QObject, Q
                           QTextBoundaryFinder, pyqtSignal, pyqtSlot)
 from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence, QMouseEvent, QCursor, QHoverEvent
 
-from quick_launch import DETAIL_ROLE, DirectoryDelegate, directory_results, parent_hints
+from quick_launch import (DETAIL_ROLE, CrossButton, DirectoryDelegate, DirectorySearch,
+                          directory_results, parent_hints)
 from terminal_mouse import TerminalTabWidget
 from terminal_widget import TerminalWidget
 from session_manager import SessionManager, Session, SessionEntry
@@ -2846,9 +2847,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
 
-        search_input = QLineEdit()
+        search_input = DirectorySearch()
         search_input.setPlaceholderText(t("quick_launch.placeholder"))
-        search_input.setClearButtonEnabled(True)
+        search_input.clear_button.setAccessibleName(t("log.clear"))
         container.setMinimumWidth(366)
         search_input.setStyleSheet("""
             QLineEdit {
@@ -2909,17 +2910,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         viewport = list_widget.viewport()
         self._ql_remove_path = None
-        self._ql_remove = QPushButton("×", viewport)
-        self._ql_remove.setAutoDefault(False)
-        self._ql_remove.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._ql_remove.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ql_remove = CrossButton(viewport, listing=list_widget)
         self._ql_remove.setToolTip(t("quick_launch.remove"))
         self._ql_remove.setAccessibleName(t("quick_launch.remove"))
-        self._ql_remove.setStyleSheet("""
-            QPushButton { color: #c1c3d4; background: #3d3d5c; border: none;
-                          border-radius: 5px; font-size: 16px; padding: 0; }
-            QPushButton:hover, QPushButton:pressed { background: #542f46; color: #ff929c; }
-        """)
         self._ql_remove.hide()
         self._ql_remove.clicked.connect(self._ql_remove_history)
         list_widget.setMouseTracking(True)
@@ -3328,10 +3321,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         # 重建内容（当前目录可能已变）+ 清空搜索
         self._ql_rebuild_dirs()
-        self._ql_search.blockSignals(True)
-        self._ql_search.clear()
-        self._ql_search.blockSignals(False)
-        self._ql_update_list()
+        if self._ql_search.text():
+            self._ql_search.clear()  # textChanged also resets the clear button.
+        else:
+            self._ql_update_list()
         self._ql_highlight_window(bool(QApplication.queryKeyboardModifiers() & Qt.KeyboardModifier.ShiftModifier))
         if not popup.isVisible():
             popup.setWindowOpacity(0)
@@ -6199,6 +6192,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.quick_launch_btn.setToolTip(t("toolbar.quick_launch_tooltip"))
         if hasattr(self, '_ql_search'):
             self._ql_search.setPlaceholderText(t("quick_launch.placeholder"))
+            self._ql_search.clear_button.setAccessibleName(t("log.clear"))
             self._ql_remove.setToolTip(t("quick_launch.remove"))
             self._ql_remove.setAccessibleName(t("quick_launch.remove"))
             self._ql_show_undo()

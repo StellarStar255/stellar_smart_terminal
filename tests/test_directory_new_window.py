@@ -641,6 +641,14 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(win._ql_list.count(), count)
         self.assertTrue(win._ql_popup.isVisible())
         self.assertIs(win._ql_popup.focusWidget(), field)
+        self.assertFalse(button.isVisible())
+        field.setText('orchard')
+        win._ql_hide()
+        win._show_quick_launch_menu()
+        self.assertEqual(field.text(), '')
+        self.assertFalse(button.isVisible())
+        self.assertEqual(field.textMargins().right(), 0)
+        self.assertEqual(win._ql_list.count(), count)
         self.assertFalse(self.started)
 
     def test_quick_launch_shortest_unique_parent_hints(self):
