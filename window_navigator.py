@@ -5198,6 +5198,11 @@ class WindowNavigatorPanel(QWidget):
             else:
                 self._edge_tab.sync_markers()
             self.window_list.viewport().update()
+        # OS activation (including focus returning after a close) changes
+        # the viewed marker, but must not replace the user's search result.
+        # Clearing the query selects the viewed window in _filter_window_list.
+        if self.search_input.text().strip():
+            return
         item = self._items_by_window.get(target_id)
         previous = self.window_list.currentItem()
         if item is not None and item is not previous and not item.isHidden():

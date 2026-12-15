@@ -100,6 +100,10 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
 
+      - name: Window search and quick launch (Windows)
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_directory_new_window.py tests/test_explorer_tree_readability.py tests/test_git_async_ops.py tests/test_window_navigator.py -k "search_windows_shortcut or search_windows_preview or search_arrows_wrap or search_number_beats or composition_precedes or search_abbreviations or shortcut_search_waits or search_change_cancels or search_rebuild_reselects or search_ignores_app_suffix or quick_launch_hints_and_shift_return or quick_launch_six_full_rows or quick_launch_mixed_font_heights or quick_launch_browse_stays or quick_launch_clear_button or quick_launch_remove_and_undo or quick_launch_open_path_hint or quick_launch_prepares_hidden or quick_launch_keyboard_suppresses or quick_launch_rank_and_enter or quick_launch_missing_history or quick_launch_timeout_ignores or cancel_icon_only or scrollbar_insets_keep or navigator_scrollbars_follow or rounded_outer_edge or corner_hover_extensions"
       - name: Markdown editor and PDF export (Windows)
         env:
           QT_QPA_PLATFORM: windows

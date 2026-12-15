@@ -3121,9 +3121,15 @@ def test_search_rebuild_reselects_best_when_selected_window_closes(windows):
         assert nav._resolve_window(nav.window_list.currentItem()) is third
         third._force_closing = True
         third.close()
+        # Windows can activate the owner before the closed row is removed.
+        nav.select_window(first)
         app.processEvents()
         nav._force_refresh()
         assert nav._resolve_window(nav.window_list.currentItem()) is second
+        nav.select_window(first)
+        assert nav._resolve_window(nav.window_list.currentItem()) is second
+        nav.search_input.clear()
+        assert nav._resolve_window(nav.window_list.currentItem()) is first
     finally:
         if not sip.isdeleted(third):
             third._force_closing = True
