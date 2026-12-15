@@ -1092,6 +1092,55 @@ class TestWorkspacePreferences(unittest.TestCase):
             window.tab_widget.setTabText(window.tab_widget.currentIndex(), 'Tulip')
             window._update_window_title_from_tab()
             scan.assert_called_once()
+            nav._sort_mode = 'time'
+            nav._force_refresh()
+            scan.reset_mock()
+            window.setWindowTitle('Tulip garden')
+            scan.assert_not_called()
+            self.assertTrue(any('Tulip garden' in nav.window_list.item(i).text()
+                                for i in range(nav.window_list.count())))
+
+    def test_full_title_preserves_scrolled_rows_filter_and_selection(self):
+        for _ in range(5):
+            window = MainWindow()
+            self.windows.append(window)
+            window.show()
+        self.app.processEvents()
+        nav = WindowNavigatorPanel()
+        self.navs.append(nav)
+        nav._sort_mode = 'time'
+        nav._apply_compact_mode(False)
+        listing = nav.window_list
+        listing.setFixedHeight(100)
+        nav.show()
+        self.app.processEvents()
+        listing.setCurrentRow(0)
+        listing.scrollToBottom()
+        bar = listing.verticalScrollBar()
+        before = bar.value()
+        self.assertGreater(before, 0)
+        rows = [listing.item(i) for i in range(listing.count())]
+        target = self.windows[1]
+        changed = next(row for row in rows if nav._resolve_window(row) is target)
+        for name in ('Juniper', 'River fern', 'Orchid'):
+            target.setWindowTitle(name)
+            self.app.processEvents()
+            self.assertEqual(bar.value(), before)
+            self.assertIs(listing.currentItem(), rows[0])
+            self.assertIn(name, changed.text())
+            for i, item in enumerate(rows):
+                self.assertIs(listing.item(i), item)
+        nav._force_refresh()
+        self.app.processEvents()
+        self.assertEqual(bar.value(), before)
+        changed = next(listing.item(i) for i in range(listing.count())
+                       if nav._resolve_window(listing.item(i)) is target)
+        nav.search_input.setText('river Fern')
+        self.assertTrue(changed.isHidden())
+        target.setWindowTitle('Fern by the river')
+        self.assertFalse(changed.isHidden())
+        target.setWindowTitle('Fern')
+        self.assertTrue(changed.isHidden())
 
     def test_same_folder_compact_navigation_preserves_rows(self):
         window, other = self.windows

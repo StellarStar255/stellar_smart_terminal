@@ -1847,10 +1847,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 加载新目录的本地快速命令
         self._load_local_commands()
 
-        # 立即刷新导航面板：列表项名按窗口工作目录显示（标题无文件夹名时回退到
-        # _window_cwd basename），改了目录就该马上跟着变，不必等 5 秒轮询。
+        # The toolbar and compact navigator can change without a title signal.
         try:
-            MainWindow._broadcast_navigator_refresh(invalidate_cache=True)
+            self._refresh_toolbar_window_name()
+            MainWindow._broadcast_navigator_refresh()
         except Exception:
             logger.debug("_apply_working_dir: suppressed exception", exc_info=True)
 

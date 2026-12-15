@@ -117,6 +117,34 @@ def test_reaped_child_is_forgotten_before_exit_callback(idle_exit):
         backend.stop()
 
 
+@pytest.mark.skipif(IS_WINDOWS, reason='Unix PTY wake pipe')
+def test_idle_reader_wakes_for_output_and_stop_before_reap_deadline():
+    import terminal_backend
+
+    backend = create_backend()
+    backend._master_fd, backend._wake_r = 11, 12
+    backend._child_pid = 12345
+    backend._running = True
+    received = []
+    backend.on_output = received.append
+    try:
+        with (patch.object(terminal_backend, 'time') as clock,
+              patch.object(terminal_backend.select, 'select',
+                           side_effect=[([11], [], []), ([], [], []), ([12], [], [])]) as wait,
+              patch.object(backend, '_read_master_once', return_value=b'fern'),
+              patch.object(backend, '_master_has_data', return_value=False),
+              patch.object(backend, '_reap_child'),
+              patch.object(terminal_backend.os, 'waitpid', return_value=(0, 0)) as reap):
+            clock.monotonic.side_effect = [0, 0, .75, 1, 1]
+            backend._read_loop()
+            assert received == [b'fern']
+            assert [call.args[3] for call in wait.call_args_list] == [1, .25, 1]
+            reap.assert_called_once_with(12345, os.WNOHANG)
+    finally:
+        backend._master_fd = backend._wake_r = backend._child_pid = None
+        backend.stop()
+
+
 @pytest.mark.skipif(IS_WINDOWS, reason='Unix PTY lifecycle')
 def test_backend_can_retry_after_failed_exec_and_restart_after_stop(tmp_path):
     import threading

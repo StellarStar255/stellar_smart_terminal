@@ -981,11 +981,13 @@ else:
 
         def _read_loop(self):
             """后台读取循环（攒批逻辑在基类 _pump_reads）"""
-            check_counter = 0  # 用于降低 waitpid 调用频率
+            # Output and stop both wake select directly. Only child reaping
+            # needs a timeout (a descendant can keep the PTY slave open).
+            next_check = time.monotonic() + 1.0
             while self._running:
                 try:
                     ready, _, _ = select.select(
-                        [self._master_fd, self._wake_r], [], [], 0.1)
+                        [self._master_fd, self._wake_r], [], [], max(0.0, next_check - time.monotonic()))
                     if self._wake_r in ready:
                         break       # stop() 叫醒的：不读，直接收尾
                     if ready:
@@ -1002,24 +1004,22 @@ else:
                             continue
                         except OSError:
                             break
-                    else:
-                        # 只在没有数据可读时检查子进程状态（大约每秒一次）
-                        check_counter += 1
-                        if check_counter >= 10 and self._child_pid:
-                            check_counter = 0
-                            try:
-                                pid, status = os.waitpid(self._child_pid, os.WNOHANG)
-                                if pid != 0:
-                                    self._child_pid = None
-                                    self._running = False
-                                    exit_code = self._decode_wait_status(status)
-                                    exit_callback = self.on_exit
-                                    if exit_callback:
-                                        exit_callback(exit_code)
-                                    return  # already reaped, skip post-loop reap
-                            except ChildProcessError:
-                                self._child_pid = None
-                                break
+                    elif self._child_pid:
+                        # Keep the deadline across bursts. Drain readable data
+                        # before waitpid so the last output reaches the terminal.
+                        next_check = time.monotonic() + 1.0
+                        try:
+                            pid, status = os.waitpid(self._child_pid, os.WNOHANG)
+                        except ChildProcessError:
+                            self._child_pid = None
+                            break
+                        if pid != 0:
+                            self._child_pid = None
+                            self._running = False
+                            exit_callback = self.on_exit
+                            if exit_callback:
+                                exit_callback(self._decode_wait_status(status))
+                            return
 
                 except ChildProcessError:
                     break

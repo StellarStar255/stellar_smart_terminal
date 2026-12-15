@@ -2492,6 +2492,7 @@ class WindowNavigatorPanel(QWidget):
         # 缓存上次的窗口信息，避免不必要的刷新
         self._last_window_info = []
         self._cached_windows = []  # 缓存窗口引用
+        self._items_by_window = {}
 
         # 刷新以事件驱动为主：建/关窗、换色、换目录、切 tab 走
         # _broadcast_navigator_refresh 主动推；标题变化/异常销毁由每个窗口的
@@ -3557,12 +3558,19 @@ class WindowNavigatorPanel(QWidget):
         # Compact labels and tooltips use the directory. Name sorting still
         # depends on the title even when the visible label stays the same.
         window = self.sender()
-        if self._compact_mode and self._sort_mode != 'name' and self._last_window_info:
+        if (self._sort_mode != 'name' and self._last_window_info
+                and window in self._cached_windows and window.isVisible()
+                and not getattr(window, '_closing_in_progress', False)
+                and not getattr(window, '_force_closing', False)):
+            index = self._cached_windows.index(window)
+            previous = self._last_window_info[index]
             cwd = getattr(window, '_window_cwd', None)
-            if cwd and any(wid == id(window) and folder == cwd
-                           for wid, _, _, _, folder in self._last_window_info):
+            if self._compact_mode and cwd and previous[4] == cwd:
                 return
-        # The rebuild already compares snapshots. Avoid a second global scan.
+            current = self._last_window_info.copy()
+            current[index] = _window_list_info([window], self._compact_mode)[0]
+            if self._update_changed_labels(self._cached_windows, current):
+                return
         self._refresh_window_list()
 
     def _check_and_refresh(self):
@@ -3796,6 +3804,49 @@ class WindowNavigatorPanel(QWidget):
             windows.sort(key=manual_sort_key)
         return windows
 
+    def _set_row_label(self, item, window, number):
+        item.setText(f"{number}. {self.window_display_name(window)}")
+        hints = []
+        if window._window_cwd:
+            hints.append(escape(self._extract_folder_name(window.windowTitle(), window)))
+        shortcut = getattr(self, "_number_shortcuts", {}).get(number)
+        if shortcut and shortcut.isEnabled():
+            keys = escape(shortcut.key().toString(QKeySequence.SequenceFormat.NativeText))
+            hints.append(f'<small>{keys}</small>')
+        item.setToolTip("<qt>" + "<br>".join(hints) + "</qt>" if hints else "")
+
+    def _update_changed_labels(self, windows, current):
+        """Keep existing items when only titles or directories have changed."""
+        previous = self._last_window_info
+        if not previous or len(previous) != len(current):
+            return False
+        changes = []
+        for number, (old, new) in enumerate(zip(previous, current), 1):
+            if old == new:
+                continue
+            # Identity/order, color and screen membership require a full layout.
+            if old[0] != new[0] or old[2:4] != new[2:4]:
+                return False
+            item = self._items_by_window.get(new[0])
+            if item is not None:
+                changes.append((item, windows[number - 1], number))
+        self._last_window_info = current
+        keywords = self.search_input.text().lower().split()
+        for item, window, number in changes:
+            self._set_row_label(item, window, number)
+            if keywords:
+                text = item.text().lower()
+                item.setHidden(not all(word in text for word in keywords))
+        if changes:
+            if keywords:
+                self.window_list.sync_pulse()
+            self._queue_hover_refresh()
+            if self._folded_menu is not None:
+                self._folded_menu._sync_actions()
+            if self._embedded:
+                self._measure_title_switcher()
+        return True
+
     def _refresh_window_list(self):
         """刷新窗口列表（优化：只在变化时更新）"""
         app = QApplication.instance()
@@ -3838,12 +3889,17 @@ class WindowNavigatorPanel(QWidget):
         if current_info == self._last_window_info:
             return  # 没有变化，跳过更新
 
+        if self._update_changed_labels(windows, current_info):
+            return
+
         # 更新缓存
         self._last_window_info = current_info
         self._cached_windows = windows
 
         # 记录当前选中（活动）窗口的 id，重建后据此恢复高亮，
         # 否则像切换 Compact 这类强制刷新会把高亮重置到第一项
+        scroll = self.window_list.verticalScrollBar()
+        scroll_position = scroll.value()
         prev_item = self.window_list.currentItem()
         prev_id = prev_item.data(Qt.ItemDataRole.UserRole) if prev_item else None
 
@@ -3851,6 +3907,7 @@ class WindowNavigatorPanel(QWidget):
         self.window_list.blockSignals(True)
 
         # 更新列表
+        self._items_by_window.clear()
         self.window_list.clear()
         # 钉死的内嵌面板只显示与宿主同屏的窗口：分散在不同显示器时，各屏的
         # 列表只关心本屏的工作区（跨屏跳转用浮动导航面板）。编号仍按全局
@@ -3867,19 +3924,9 @@ class WindowNavigatorPanel(QWidget):
                 if (pinned is not None and window is not pinned
                         and _window_screen_key(window) != pin_key):
                     continue
-                display_title = f"{idx}. {self.window_display_name(window)}"
                 color = self._item_text_color(window.get_window_color())
-                item = QListWidgetItem(display_title)
-                hints = []
-                if window._window_cwd:
-                    folder = self._extract_folder_name(window.windowTitle(), window)
-                    hints.append(escape(folder))
-                shortcut = getattr(self, "_number_shortcuts", {}).get(idx)
-                if shortcut and shortcut.isEnabled():
-                    keys = escape(shortcut.key().toString(QKeySequence.SequenceFormat.NativeText))
-                    hints.append(f'<small>{keys}</small>')
-                if hints:
-                    item.setToolTip("<qt>" + "<br>".join(hints) + "</qt>")
+                item = QListWidgetItem()
+                self._set_row_label(item, window, idx)
                 wid = id(window)
                 # 只把 id（Python int）塞进 UserRole；真正的对象通过 weakref 解
                 item.setData(Qt.ItemDataRole.UserRole, wid)
@@ -3889,6 +3936,7 @@ class WindowNavigatorPanel(QWidget):
                 new_refs[wid] = _weakref.ref(window)
                 item.setForeground(QColor(color))
                 self.window_list.addItem(item)
+                self._items_by_window[wid] = item
             except Exception:
                 continue  # 窗口在处理过程中被删除/不稳定，跳过
         self._window_refs = new_refs
@@ -3914,6 +3962,11 @@ class WindowNavigatorPanel(QWidget):
                 self._update_item_colors(current_item)
 
         self._filter_window_list(self.search_input.text())
+        if scroll_position:
+            # Restoring the selection can scroll an off-screen row into view.
+            # Recompute the range after filtering before restoring the viewport.
+            self.window_list.doItemsLayout()
+            scroll.setValue(scroll_position)
         if self._embedded:
             self.window_menu_button.sync_marker()
             self.window_list_rebuilt.emit()
@@ -3924,17 +3977,16 @@ class WindowNavigatorPanel(QWidget):
     def _update_status_row(self):
         window = self.sender()
         wid = id(window)
-        for row in range(self.window_list.count()):
-            item = self.window_list.item(row)
-            if item.data(Qt.ItemDataRole.UserRole) == wid:
-                item.setData(NAV_OUTPUT_ROLE, window.has_nav_output)
-                item.setData(NAV_ATTENTION_ROLE, NAV_PRIORITY.get(window._nav_kind, 0))
-                self.window_list.sync_pulse()
-                if self._embedded:
-                    self.window_menu_button.sync_marker()
-                else:
-                    self._edge_tab.sync_markers()
-                break
+        item = self._items_by_window.get(wid)
+        if item is None:
+            return
+        item.setData(NAV_OUTPUT_ROLE, window.has_nav_output)
+        item.setData(NAV_ATTENTION_ROLE, NAV_PRIORITY.get(window._nav_kind, 0))
+        self.window_list.sync_pulse()
+        if self._embedded:
+            self.window_menu_button.sync_marker()
+        else:
+            self._edge_tab.sync_markers()
 
     # 淡化背景色缓存（类级别缓存）
     _faded_bg_cache = {}
