@@ -482,6 +482,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.app.processEvents()
         win._show_quick_launch_menu()
         popup = win._ql_popup
+        self.app.processEvents()  # Let pending toolbar layout changes settle.
         origin = popup.pos()
         for target in (win._ql_window_hint, win._ql_tab_hint.parentWidget(), popup):
             start = target.rect().center()

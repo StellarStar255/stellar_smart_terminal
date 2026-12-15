@@ -721,7 +721,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             logger.warning(f"设置 macOS 窗口属性失败: {e}")
 
     def _native_ns_window(self, widget=None):
-        """指定控件所在的 NSWindow（默认主窗口）（经 winId → NSView → window()）；拿不到返回 None。"""
+        """通过 Cocoa 的 NSView 获取控件所在的 NSWindow，默认取主窗口。"""
         if QApplication.platformName() != "cocoa":
             return None
         try:
@@ -2917,14 +2917,21 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         mw = self
 
         class _QuickLaunchFilter(QObject):
+            positioning = False
+
             def eventFilter(self, obj, event):
                 kind = event.type()
                 if kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Shift:
                     mw._ql_highlight_window(kind == QEvent.Type.KeyPress)
                 elif kind in (QEvent.Type.Move, QEvent.Type.Resize) and isinstance(obj, QWidget):
                     # The corner widget can move independently when toolbars wrap.
-                    if obj is popup or obj is mw.quick_launch_btn or obj.isAncestorOf(mw.quick_launch_btn):
-                        mw._position_quick_launch()
+                    button = mw.quick_launch_btn
+                    if not self.positioning and (obj is popup or obj is button or obj.isAncestorOf(button)):
+                        self.positioning = True
+                        try:
+                            mw._position_quick_launch()
+                        finally:
+                            self.positioning = False
                 elif kind == QEvent.Type.Hide and obj is popup:
                     QApplication.instance().removeEventFilter(self)
                 elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.NonClientAreaMouseButtonPress) and isinstance(obj, QWidget):
@@ -3092,8 +3099,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if x + popup_size.width() > right_edge:
             x = right_edge - popup_size.width() - 10
         bottom_edge = window_global_pos.y() + window_rect.height()
-        if y + popup_size.height() > bottom_edge:
-            y = btn_global_pos.y() - self.quick_launch_btn.height() - popup_size.height()
+        above = y - self.quick_launch_btn.height() - popup_size.height()
+        if y + popup_size.height() > bottom_edge and above >= window_global_pos.y():
+            y = above
         if x < window_global_pos.x():
             x = window_global_pos.x() + 10
 
