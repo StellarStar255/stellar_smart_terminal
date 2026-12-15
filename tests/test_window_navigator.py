@@ -708,13 +708,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertTrue(tab.hover_timer.isActive())
                 handle = tab.geometry()
                 axis = QPoint(0, 1) if inward.x() else QPoint(1, 0)
-                first = handle.topLeft()
-                last = handle.bottomRight()
-                if inward.x():
-                    last += axis * handle.height()
-                else:
-                    first -= axis * handle.width()
-                    last += axis * handle.width()
+                first = handle.topLeft() - axis * 4
+                last = handle.bottomRight() + axis * (16 if inward.x() else 4)
                 for point, matches in ((first - axis, False), (first, True),
                                        (last, True), (last + axis, False)):
                     self.assertEqual(tab.in_hover_target(point, tab.docked_edge), matches)
@@ -723,7 +718,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     edge_point.setX(handle.left() if inward.x() > 0 else handle.right())
                 else:
                     edge_point.setY(handle.top() if inward.y() > 0 else handle.bottom())
-                for distance, should_reveal in ((40, False), (36, False), (35, True)):
+                for distance, should_reveal in ((35, False), (33, False), (32, True)):
                     point = edge_point + inward * distance
                     self.assertFalse(tab.geometry().contains(point))
                     with patch('window_navigator.QCursor.pos', return_value=point):
@@ -1157,14 +1152,14 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             with patch('window_navigator.QCursor.pos', return_value=area.center()):
                 tab.stow(panel.screen(), 'right', panel.frameGeometry())
             handle = tab.geometry()
-            boundary = QPoint(handle.right() - 20, handle.bottom() + handle.height())
+            boundary = QPoint(handle.right() - 20, handle.bottom() + 16)
             with patch('window_navigator.QCursor.pos', return_value=boundary + QPoint(0, 1)):
                 tab.check_edge_hover()
                 self.assertFalse(panel.isVisible())
             with patch('window_navigator.QCursor.pos', return_value=boundary):
                 tab.check_edge_hover()
                 self.assertTrue(panel.isVisible())
-            inside = QPoint(handle.left() - 6, handle.center().y())
+            inside = QPoint(handle.left() - 3, handle.center().y())
             outside = inside - QPoint(1, 0)
             with patch('window_navigator.QCursor.pos', return_value=inside) as cursor:
                 tab.stow(panel.screen(), 'right', panel.frameGeometry(), dropped=True)
@@ -1344,7 +1339,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 with patch('window_navigator.QCursor.pos', return_value=panel.frameGeometry().center()):
                     tab.check_pointer()
                 self.assertTrue(panel.isVisible())
-                near_handle = QPoint(tab.geometry().right() + 6, tab.geometry().center().y())
+                near_handle = QPoint(tab.geometry().right() + 3, tab.geometry().center().y())
                 with patch('window_navigator.QCursor.pos', return_value=near_handle):
                     tab.check_pointer()
                 self.assertTrue(panel.isVisible())  # The hover target stays open after the inset.
@@ -1466,12 +1461,12 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             with patch('window_navigator.QCursor.pos', return_value=release):
                 tab.stow(panel.screen(), 'right', panel.frameGeometry())
             # Approach below the icon, beyond the end of the original panel.
-            below = QPoint(area.right() - 35, tab.geometry().bottom() + 64)
+            below = QPoint(area.right() - 20, tab.geometry().bottom() + 64)
             self.assertTrue(area.contains(below))
             self.assertFalse(panel.frameGeometry().contains(below))
             with patch('window_navigator.QCursor.pos', return_value=below):
                 tab.check_edge_hover()
-            self.assertTrue(panel.isVisible())
+            self.assertFalse(panel.isVisible())
             panel.close()
 
     def test_horizontal_edge_guide_and_handle_follow_off_center_frame(self):

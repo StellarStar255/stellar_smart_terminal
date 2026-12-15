@@ -1346,7 +1346,9 @@ class _NavigatorEdgeTab(QWidget):
 
     LENGTH = 72
     THICKNESS = 30
-    HOVER_MARGIN = 6
+    HOVER_MARGIN = 3
+    HOVER_END_MARGIN = 4
+    SIDE_HOVER_BELOW = 16
     HOVER_EXIT_DELAY = 0.12
 
     def __init__(self, panel):
@@ -1833,12 +1835,13 @@ class _NavigatorEdgeTab(QWidget):
     def in_hover_target(self, pos, edge, allow_overshoot=False):
         handle = self.geometry()
         margin = self.HOVER_MARGIN
+        end = self.HOVER_END_MARGIN
         if edge in ('left', 'right'):
-            target = handle.adjusted(-margin if edge == 'right' else 0, 0,
-                                     margin if edge == 'left' else 0, handle.height())
+            target = handle.adjusted(-margin if edge == 'right' else 0, -end,
+                                     margin if edge == 'left' else 0, self.SIDE_HOVER_BELOW)
         else:
             top_margin = margin if edge == 'bottom' or allow_overshoot else 0
-            target = handle.adjusted(-handle.width(), -top_margin, handle.width(),
+            target = handle.adjusted(-end, -top_margin, end,
                                      margin if edge == 'top' else 0)
         return target.contains(pos)
 
