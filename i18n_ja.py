@@ -1565,6 +1565,8 @@ TRANSLATIONS = {
     "terminal.new_in_current_dir": "現在のディレクトリに新しいターミナルを開く",
     "terminal.default_name": "ターミナル {n}",
 
+    "quick_launch.remove": "履歴から削除",
+    "quick_launch.undo": "削除を取り消す",
     "quick_launch.open": "{name} を開く",
     "quick_launch.missing": "ディレクトリが見つかりません",
     "quick_launch.no_matches": "一致するディレクトリはありません",

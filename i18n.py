@@ -1856,6 +1856,8 @@ TRANSLATIONS = {
     "terminal.default_name": {"zh": "终端 {n}", "en": "Terminal {n}", "fr": "Terminal {n}"},
 
     # ===== main_window.py - 快速启动搜索 =====
+    "quick_launch.remove": {"zh": "从历史记录中移除", "en": "Remove from history", "fr": "Retirer de l’historique"},
+    "quick_launch.undo": {"zh": "撤销移除", "en": "Undo removal", "fr": "Annuler le retrait"},
     "quick_launch.open": {"zh": "打开 {name}", "en": "Open {name}", "fr": "Ouvrir {name}"},
     "quick_launch.missing": {"zh": "目录不存在", "en": "Directory not found", "fr": "Dossier introuvable"},
     "quick_launch.no_matches": {"zh": "没有匹配的目录", "en": "No matching directories", "fr": "Aucun dossier correspondant"},

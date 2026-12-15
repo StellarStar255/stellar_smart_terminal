@@ -1508,6 +1508,8 @@ TRANSLATIONS = {
     "dir.current": "Geçerli: {cwd}",
     "terminal.new_in_current_dir": "Geçerli dizinde yeni terminal",
     "terminal.default_name": "Terminal {n}",
+    "quick_launch.remove": "Geçmişten kaldır",
+    "quick_launch.undo": "Kaldırmayı geri al",
     "quick_launch.open": "{name} klasörünü aç",
     "quick_launch.missing": "Dizin bulunamadı",
     "quick_launch.no_matches": "Eşleşen dizin yok",

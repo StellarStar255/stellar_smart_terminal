@@ -1489,6 +1489,8 @@ TRANSLATIONS = {
     "dir.current": "Corrente: {cwd}",
     "terminal.new_in_current_dir": "Nuovo terminale nella directory corrente",
     "terminal.default_name": "Terminale {n}",
+    "quick_launch.remove": "Rimuovi dalla cronologia",
+    "quick_launch.undo": "Annulla rimozione",
     "quick_launch.open": "Apri {name}",
     "quick_launch.missing": "Cartella non trovata",
     "quick_launch.no_matches": "Nessuna cartella corrispondente",

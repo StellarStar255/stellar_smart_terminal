@@ -1489,6 +1489,8 @@ TRANSLATIONS = {
     "dir.current": "Текущая папка: {cwd}",
     "terminal.new_in_current_dir": "Новый терминал в текущей папке",
     "terminal.default_name": "Терминал {n}",
+    "quick_launch.remove": "Убрать из истории",
+    "quick_launch.undo": "Отменить удаление",
     "quick_launch.open": "Открыть {name}",
     "quick_launch.missing": "Папка не найдена",
     "quick_launch.no_matches": "Нет подходящих папок",

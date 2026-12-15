@@ -1565,6 +1565,8 @@ TRANSLATIONS = {
     "terminal.new_in_current_dir": "Nuevo terminal en el directorio actual",
     "terminal.default_name": "Terminal {n}",
 
+    "quick_launch.remove": "Quitar del historial",
+    "quick_launch.undo": "Deshacer eliminación",
     "quick_launch.open": "Abrir {name}",
     "quick_launch.missing": "Directorio no encontrado",
     "quick_launch.no_matches": "No hay directorios coincidentes",

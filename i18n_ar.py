@@ -1489,6 +1489,8 @@ TRANSLATIONS = {
     "dir.current": "الحالي: \u2066{cwd}\u2069",
     "terminal.new_in_current_dir": "طرفية جديدة في المجلد الحالي",
     "terminal.default_name": "الطرفية {n}",
+    "quick_launch.remove": "إزالة من السجل",
+    "quick_launch.undo": "التراجع عن الإزالة",
     "quick_launch.open": "فتح {name}",
     "quick_launch.missing": "لم يتم العثور على المجلد",
     "quick_launch.no_matches": "لا توجد مجلدات مطابقة",

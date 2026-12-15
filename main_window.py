@@ -59,7 +59,7 @@ from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
 from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QRect, QObject, QSignalBlocker, QThreadPool,
                           QLibraryInfo, QTranslator, QVariantAnimation, QEasingCurve, QAbstractAnimation,
                           QTextBoundaryFinder, pyqtSignal, pyqtSlot)
-from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence, QMouseEvent
+from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence, QMouseEvent, QCursor
 
 from terminal_mouse import TerminalTabWidget
 from terminal_widget import TerminalWidget
@@ -2904,14 +2904,33 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         list_widget.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerItem)
         layout.addWidget(list_widget)
 
-        footer = QWidget()
+        self._ql_remove = QPushButton("×", list_widget.viewport())
+        self._ql_remove.setAutoDefault(False)
+        self._ql_remove.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._ql_remove.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ql_remove.setToolTip(t("quick_launch.remove"))
+        self._ql_remove.setAccessibleName(t("quick_launch.remove"))
+        self._ql_remove.setStyleSheet("""
+            QPushButton { color: #c1c3d4; background: #3d3d5c; border: none;
+                          border-radius: 5px; font-size: 16px; padding: 0; }
+            QPushButton:hover, QPushButton:pressed { background: #542f46; color: #ff929c; }
+        """)
+        self._ql_remove.hide()
+        self._ql_remove.clicked.connect(self._ql_remove_history)
+        list_widget.setMouseTracking(True)
+        list_widget.verticalScrollBar().valueChanged.connect(self._ql_sync_remove)
+        list_widget.horizontalScrollBar().valueChanged.connect(self._ql_sync_remove)
+
+        footer = self._ql_footer = QStackedWidget()
         footer.setObjectName("quickLaunchFooter")
         footer.setStyleSheet("""
             #quickLaunchFooter { border: none; border-top: 1px solid #303049; border-radius: 0; }
             QLabel { color: #9698b0; background: transparent; border: none; font-size: 11px; }
             QLabel[highlight="true"] { color: #b4c5ff; }
         """)
-        hints = QHBoxLayout(footer)
+        shortcuts = QWidget()
+        footer.addWidget(shortcuts)
+        hints = QHBoxLayout(shortcuts)
         hints.setContentsMargins(4, 6, 4, 1)
         hints.setSpacing(6)
         self._ql_tab_hint = QLabel(t("shortcuts.act.new_tab"))
@@ -2923,6 +2942,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         hints.addSpacing(14)
         hints.addWidget(self._ql_window_key)
         hints.addWidget(self._ql_window_hint)
+        self._ql_undo = QPushButton()
+        self._ql_undo.setAutoDefault(False)
+        self._ql_undo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._ql_undo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ql_undo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._ql_undo.setStyleSheet("""
+            QPushButton { background: transparent; border: none; color: #b4c5ff;
+                          font-size: 12px; padding: 2px; }
+            QPushButton:hover { color: white; text-decoration: underline; }
+        """)
+        self._ql_undo.clicked.connect(self._ql_undo_history)
+        footer.addWidget(self._ql_undo)
+        self._ql_removed = []
+        self._ql_undo_timer = QTimer(popup)
+        self._ql_undo_timer.setSingleShot(True)
+        self._ql_undo_timer.timeout.connect(self._ql_clear_undo)
         layout.addWidget(footer)
 
         self._ql_empty = QLabel()
@@ -2950,7 +2985,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
             def eventFilter(self, obj, event):
                 kind = event.type()
-                if kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Shift:
+                if obj is list_widget.viewport() and kind == QEvent.Type.MouseMove:
+                    mw._ql_position_remove(event.position().toPoint())
+                elif obj is list_widget.viewport() and kind == QEvent.Type.Leave:
+                    mw._ql_remove.hide()
+                elif kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Shift:
                     mw._ql_highlight_window(kind == QEvent.Type.KeyPress)
                 elif kind in (QEvent.Type.Move, QEvent.Type.Resize) and isinstance(obj, QWidget):
                     # The corner widget can move independently when toolbars wrap.
@@ -2962,6 +3001,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         finally:
                             self.positioning = False
                 elif kind == QEvent.Type.Hide and obj is popup:
+                    mw._ql_remove.hide()
+                    mw._ql_clear_undo()
                     mw._ql_path_timer.stop()
                     mw._ql_path_request = None
                     QApplication.instance().removeEventFilter(self)
@@ -3040,6 +3081,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         lst.setUpdatesEnabled(False)
         lst.clear()
         self._ql_empty.hide()
+        self._ql_remove.hide()
         self._ql_path_timer.stop()
         self._ql_path_request = None
         text = search_text.strip()
@@ -3092,6 +3134,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if request is not self._ql_path_request or not self._ql_popup.isVisible():
             return
         self._ql_path_request = None
+        self._ql_remove.hide()
         lst = self._ql_list
         # Also remove stale exact matches if the directory has been deleted.
         key = os.path.normcase(path)
@@ -3140,6 +3183,80 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             listing.parentWidget().layout().activate()
             self._ql_popup.layout().activate()
             self._ql_popup.adjustSize()
+
+    def _ql_sync_remove(self):
+        viewport = self._ql_list.viewport()
+        self._ql_position_remove(viewport.mapFromGlobal(QCursor.pos()))
+
+    def _ql_position_remove(self, pos):
+        listing = self._ql_list
+        button = self._ql_remove
+        item = listing.itemAt(pos) if listing.viewport().rect().contains(pos) else None
+        data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if not data or data[0] != "history" or not listing.isVisible():
+            button.hide()
+            return
+        rect = listing.visualItemRect(item)
+        size = min(rect.height() - 4, max(22, button.fontMetrics().height() + 4))
+        button.setGeometry(listing.viewport().width() - size - 4, rect.y() + (rect.height() - size) // 2,
+                           size, size)
+        button.show()
+        button.raise_()
+
+    def _ql_remove_history(self):
+        item = self._ql_list.itemAt(self._ql_remove.geometry().center())
+        if item is None:
+            return
+        kind, path = item.data(Qt.ItemDataRole.UserRole)
+        if kind != "history" or path == self._window_cwd:
+            return
+        self._reload_dir_history_from_config()
+        paths = self.working_dir_history
+        if path in paths:
+            index = paths.index(path)
+            following = paths[index + 1] if index + 1 < len(paths) else None
+            self._ql_removed.append((path, following, self._working_dir_freq.get(path, 1)))
+            self._apply_dir_history_edit(paths[:index] + paths[index + 1:])
+        self._ql_refresh_history()
+
+    def _ql_undo_history(self):
+        if not self._ql_removed:
+            return
+        path, following, frequency = self._ql_removed.pop()
+        self._reload_dir_history_from_config()
+        if path not in self.working_dir_history:
+            self._dir_history_restores[path] = following
+            self._working_dir_freq[path] = frequency
+            self._apply_dir_history_edit(self.working_dir_history + [path], restoring=True)
+        self._ql_refresh_history()
+
+    def _ql_refresh_history(self):
+        listing = self._ql_list
+        scroll = listing.verticalScrollBar().value()
+        self._ql_rebuild_dirs()
+        self._ql_update_list(self._ql_search.text())
+        listing.verticalScrollBar().setValue(scroll)
+        self._ql_sync_remove()
+        self._ql_show_undo()
+
+    def _ql_show_undo(self):
+        if not self._ql_removed:
+            self._ql_clear_undo()
+            return
+        path = self._ql_removed[-1][0]
+        label = "↶ " + t("quick_launch.undo") + " · "
+        metrics = self._ql_undo.fontMetrics()
+        name = metrics.elidedText(os.path.basename(path) or path, Qt.TextElideMode.ElideMiddle,
+                                  max(0, self._ql_footer.width() - metrics.horizontalAdvance(label) - 16))
+        self._ql_undo.setText(label + name.replace("&", "&&"))
+        self._ql_undo.setToolTip(path)
+        self._ql_footer.setCurrentWidget(self._ql_undo)
+        self._ql_undo_timer.start(5000)
+
+    def _ql_clear_undo(self):
+        self._ql_undo_timer.stop()
+        self._ql_removed.clear()
+        self._ql_footer.setCurrentIndex(0)
 
     def _ql_on_item_activated(self, item):
         """列表项被点击/回车选中。"""
@@ -3282,18 +3399,23 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         dialog = DirectoryHistoryDialog(original, self, theme=self.THEMES.get(self.current_theme, self.THEMES["午夜黑"]))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        new_dirs = dialog.get_directories()
+        self._apply_dir_history_edit(dialog.get_directories())
+
+    def _apply_dir_history_edit(self, new_dirs, *, restoring=False):
+        original = self.working_dir_history
         if new_dirs == original:
             return
         added = set(new_dirs) - set(original)
         removed = set(original) - set(new_dirs)
+        for path in removed:
+            self._dir_history_restores.pop(path, None)
         self._dir_history_pending_removals.difference_update(added)
         self._dir_history_pending_removals.update(removed)
         self._dir_history_readded.difference_update(removed)
         self._dir_history_readded.update(added)
         # Deleting alone preserves the user's existing frequency or manual ordering.
         surviving = [path for path in original if path not in removed]
-        if new_dirs != surviving:
+        if not restoring and new_dirs != surviving:
             inserted = [path for path in new_dirs if path in added]
             before = inserted + surviving
             moved = [path for path, old in zip(new_dirs, before) if path != old]
@@ -6037,6 +6159,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.quick_launch_btn.setToolTip(t("toolbar.quick_launch_tooltip"))
         if hasattr(self, '_ql_search'):
             self._ql_search.setPlaceholderText(t("quick_launch.placeholder"))
+            self._ql_remove.setToolTip(t("quick_launch.remove"))
+            self._ql_remove.setAccessibleName(t("quick_launch.remove"))
+            self._ql_show_undo()
             self._ql_browse.setText(t("dir.browse"))
             self._ql_browse.setToolTip(t("quick_launch.browse"))
             self._ql_tab_hint.setText(t("shortcuts.act.new_tab"))
@@ -6297,6 +6422,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         merged = [path for path in dict.fromkeys(paths) if path not in self._dir_history_removed]
         freq = {path: max(disk_freq.get(path, 0), self._working_dir_freq.get(path, 0), 1)
                 for path in merged}
+        # Undo only the removed entry. Preserve concurrent edits and the sort mode.
+        for path, following in self._dir_history_restores.items():
+            if path in merged and following in merged:
+                merged.remove(path)
+                merged.insert(merged.index(following), path)
         manual = config.get('working_dir_manual_order') is True
         if not manual:
             merged.sort(key=freq.__getitem__, reverse=True)

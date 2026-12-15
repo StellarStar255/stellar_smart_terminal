@@ -1489,6 +1489,8 @@ TRANSLATIONS = {
     "dir.current": "Aktuell: {cwd}",
     "terminal.new_in_current_dir": "Neues Terminal im aktuellen Verzeichnis",
     "terminal.default_name": "Terminal {n}",
+    "quick_launch.remove": "Aus Verlauf entfernen",
+    "quick_launch.undo": "Entfernen rückgängig machen",
     "quick_launch.open": "{name} öffnen",
     "quick_launch.missing": "Verzeichnis nicht gefunden",
     "quick_launch.no_matches": "Keine passenden Verzeichnisse",

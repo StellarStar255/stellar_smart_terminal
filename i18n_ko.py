@@ -1489,6 +1489,8 @@ TRANSLATIONS = {
     "dir.current": "현재: {cwd}",
     "terminal.new_in_current_dir": "현재 디렉터리에 새 터미널",
     "terminal.default_name": "터미널 {n}",
+    "quick_launch.remove": "기록에서 제거",
+    "quick_launch.undo": "제거 취소",
     "quick_launch.open": "{name} 열기",
     "quick_launch.missing": "디렉터리를 찾을 수 없습니다",
     "quick_launch.no_matches": "일치하는 디렉터리가 없습니다",
