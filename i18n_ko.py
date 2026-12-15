@@ -728,6 +728,8 @@ TRANSLATIONS = {
     "git.untracked_paths_only": "추적되지 않은 파일은 경로만 포함됩니다",
     "git.diff_truncated": "변경 내용의 처음 {n}자만 사용하여 커밋 메시지를 생성했습니다.",
     "git.generate_msg_tooltip": "설정한 LLM으로 변경 사항을 바탕으로 커밋 메시지 작성",
+    "git.staged_updated": "스테이징된 내용이 변경되었습니다. 커밋 메시지를 다시 생성하는 것이 좋습니다.",
+    "git.cancel_generation": "생성 취소",
     "git.generating": "✨ 생성 중…",
     "git.generate_no_config_title": "설정된 LLM 없음",
     "git.generate_no_config_msg": "먼저 API URL과 모델 이름을 설정하세요. 열기를 눌러 모델을 설정할 수 있습니다.",

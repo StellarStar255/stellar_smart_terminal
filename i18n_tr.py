@@ -744,6 +744,8 @@ TRANSLATIONS = {
     "git.untracked_paths_only": "İzlenmeyen dosyaların yalnızca yolları kullanılır",
     "git.diff_truncated": "Commit mesajı için değişikliklerin yalnızca ilk {n} karakteri kullanıldı.",
     "git.generate_msg_tooltip": "Yapılandırılmış LLM ile değişikliklerden commit mesajı oluştur",
+    "git.staged_updated": "Hazırlanan içerik değişti. Commit mesajını yeniden oluşturmanız önerilir.",
+    "git.cancel_generation": "Oluşturmayı iptal et",
     "git.generating": "✨ Oluşturuluyor…",
     "git.generate_no_config_title": "LLM yapılandırılmadı",
     "git.generate_no_config_msg": "Önce API URL'sini ve model adını ayarlayın. Modeli yapılandırmak için Aç'ı seçin.",

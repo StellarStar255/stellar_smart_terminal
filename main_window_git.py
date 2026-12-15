@@ -145,6 +145,7 @@ class GitPanelMixin:
             self._toggle_git_panel(selected=path)
 
     def _activate_git_repository(self, root):
+        draft = None
         panel = getattr(self, 'git_panel', None)
         if panel is not None and (panel.git_manager._repo_path or '') != root:
             # Each in-flight operation keeps the panel and manager it started with.
@@ -162,10 +163,12 @@ class GitPanelMixin:
             panel = self._pending_git_panels.pop(root, None)
             if panel is None:
                 panel = self._ensure_git_panel()
-                panel.commit_widget.set_message(self._git_drafts.pop(root, ''))
+                draft = self._git_drafts.pop(root, None)
             else:
                 self._attach_git_panel(panel)
         panel.set_repository(root, exact=True, has_choices=bool(self._git_picker.count()))
+        if draft:
+            panel.restore_draft(*draft)
 
     def _on_git_repository_missing(self, root, message):
         if self.sender() is self.git_panel and root == self._git_picker.active_root:
@@ -183,8 +186,8 @@ class GitPanelMixin:
         if self._pending_git_panels.get(root) is not panel or panel._active_workers:
             return
         del self._pending_git_panels[root]
-        draft = panel.commit_widget.message_input.toPlainText()
-        if draft:
+        draft = panel.draft_state()
+        if draft[0]:
             self._git_drafts[root] = draft
         else:
             self._git_drafts.pop(root, None)

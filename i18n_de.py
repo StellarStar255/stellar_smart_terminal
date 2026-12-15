@@ -728,6 +728,8 @@ TRANSLATIONS = {
     "git.untracked_paths_only": "Nicht verfolgte Dateien: nur Pfade",
     "git.diff_truncated": "Für die Commit-Nachricht wurden nur die ersten {n} Zeichen der Änderungen verwendet.",
     "git.generate_msg_tooltip": "Verwenden Sie die konfigurierte LLM, um eine Commit-Nachricht aus Ihren Änderungen zu schreiben",
+    "git.staged_updated": "Der Index hat sich geändert. Erstellen Sie die Commit-Nachricht bei Bedarf erneut.",
+    "git.cancel_generation": "Generierung abbrechen",
     "git.generating": "✨ Generierung...",
     "git.generate_no_config_title": "Kein LLM eingerichtet",
     "git.generate_no_config_msg": "Legen Sie zuerst die API-URL und den Modellnamen fest. Wählen Sie Open, um das Modell zu konfigurieren.",

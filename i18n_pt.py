@@ -728,6 +728,8 @@ TRANSLATIONS = {
     "git.untracked_paths_only": "Arquivos não rastreados: apenas caminhos",
     "git.diff_truncated": "A mensagem usou apenas os primeiros {n} caracteres das alterações.",
     "git.generate_msg_tooltip": "Use o LLM configurado para escrever uma mensagem de commit de suas mudanças.",
+    "git.staged_updated": "O conteúdo preparado mudou. Considere gerar a mensagem de commit novamente.",
+    "git.cancel_generation": "Cancelar geração",
     "git.generating": "✨ Gerando...",
     "git.generate_no_config_title": "Nenhum LLM configurado",
     "git.generate_no_config_msg": "Defina o URL da API e o nome do modelo primeiro. Escolha Abrir para configurar o modelo.",

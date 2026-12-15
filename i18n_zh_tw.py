@@ -728,6 +728,8 @@ TRANSLATIONS = {
     "git.untracked_paths_only": "未追蹤的檔案僅提供路徑",
     "git.diff_truncated": "提交訊息僅參考了變更的前 {n} 個字元。",
     "git.generate_msg_tooltip": "用已設定的大模型根據改動自動生成提交資訊",
+    "git.staged_updated": "暫存內容已變更，建議重新產生提交訊息。",
+    "git.cancel_generation": "取消產生",
     "git.generating": "✨ 生成中…",
     "git.generate_no_config_title": "未設定大模型",
     "git.generate_no_config_msg": "請先設定 API 地址和模型名稱。點選「開啟」進入大模型設定。",

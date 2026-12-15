@@ -728,6 +728,8 @@ TRANSLATIONS = {
     "git.untracked_paths_only": "تُدرج مسارات الملفات غير المتتبعة فقط",
     "git.diff_truncated": "استُخدم أول {n} حرف فقط من التغييرات لإنشاء رسالة الالتزام.",
     "git.generate_msg_tooltip": "استخدام النموذج اللغوي المحدد لكتابة رسالة التزام تصف التغييرات",
+    "git.staged_updated": "تغيّرت الملفات المجهزة. يُنصح بإعادة إنشاء رسالة الالتزام.",
+    "git.cancel_generation": "إلغاء الإنشاء",
     "git.generating": "✨ جارٍ الإنشاء…",
     "git.generate_no_config_title": "لم يُضبط نموذج لغوي",
     "git.generate_no_config_msg": "اضبط عنوان API واسم النموذج أولًا. اختر «فتح» لضبط النموذج.",

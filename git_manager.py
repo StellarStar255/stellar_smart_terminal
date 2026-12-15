@@ -223,6 +223,7 @@ class GitStatus:
     ahead: int = 0
     behind: int = 0
     refs_digest: bytes | None = None
+    staged_digest: bytes | None = None
 
     @property
     def ref_state(self) -> tuple[str, str, str, int, int, bytes | None]:
@@ -734,6 +735,7 @@ class GitManager(QObject):
         self.status_ok.emit()
 
         status = GitStatus([], [])
+        staged_hash = hashlib.sha256()
         records = iter(output.split('\0'))
         for record in records:
             if record.startswith('# branch.'):
@@ -761,17 +763,23 @@ class GitManager(QObject):
                 continue
             path = fields[field_count]
             old_path = next(records, None) if kind == '2' else None
+            # Porcelain v2 includes HEAD/index modes and object IDs. Exclude
+            # worktree-only fields so an unstaged edit cannot invalidate a draft.
             if kind == 'u':
+                staged_hash.update((record + '\0').encode('utf-8'))
                 status.unstaged.append(GitFile(
                     path=path, status=FileStatus.UNMERGED, is_conflict=True))
                 continue
 
             index_status, worktree_status = map(self._parse_status, fields[1])
             if index_status:
+                fields_to_hash = (fields[1][0], fields[3], fields[4], fields[6], fields[7], path, old_path or '')
+                staged_hash.update(('\0'.join(fields_to_hash) + '\0').encode('utf-8'))
                 status.staged.append(GitFile(path=path, status=index_status, old_path=old_path))
             if worktree_status:
                 status.unstaged.append(GitFile(path=path, status=worktree_status, old_path=old_path))
 
+        status.staged_digest = staged_hash.digest()
         if with_branch:
             # A graph ref can change without affecting HEAD or ahead/behind counts.
             # Ask Git so packed refs and worktrees use the same refresh logic.

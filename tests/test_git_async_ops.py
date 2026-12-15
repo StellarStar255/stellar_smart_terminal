@@ -160,6 +160,53 @@ class TestGitAsyncOps(unittest.TestCase):
         self.assertEqual(_git(self.repo, 'log', '-1', '--format=%s'), 'Add example catalog')
         self.assertEqual(_git(self.repo, 'show', 'HEAD:catalog.txt'), 'Example entry')
 
+    def test_generate_waits_for_all_pending_stages_and_stops_on_failure(self):
+        panel = self.panel
+        widget = panel.commit_widget
+        manager = panel.git_manager
+        original = manager.stage_file
+        host = SimpleNamespace(get_git_llm_config=lambda: {'cli': 'codex'})
+        for outcome in ('failure', 'edited', 'cancel', 'success'):
+            with self.subTest(outcome=outcome):
+                entered, release = Event(), Event()
+                widget.message_input.setPlainText('draft')
+                for name in ('apples.txt', 'pears.txt'):
+                    Path(self.repo, name).write_text(outcome + ' ' + name, encoding='utf-8')
+
+                def slow_stage(path):
+                    entered.set()
+                    return release.wait(5) and outcome != 'failure' and original(path)
+
+                with (patch.object(manager, 'stage_file', slow_stage),
+                      patch.object(panel, '_find_main_window', return_value=host),
+                      patch('local_ai_cli.executable', return_value='codex'),
+                      patch('local_ai_cli.generate', return_value='docs: list fruits') as ai,
+                      patch.object(panel, '_collect_diff_for_message', wraps=panel._collect_diff_for_message) as read):
+                    panel._on_stage_file('apples.txt')
+                    try:
+                        self.assertTrue(entered.wait(4))
+                        panel._on_stage_file('pears.txt')
+                        widget.generate_btn.click()
+                        self.assertIsNotNone(panel._waiting_generation)
+                        if outcome == 'cancel':
+                            widget.generate_btn.click()
+                        if outcome == 'edited':
+                            widget.message_input.setPlainText('keep this')
+                        read.assert_not_called()
+                    finally:
+                        release.set()
+                    self._wait_workers()
+                    if outcome == 'success':
+                        ai.assert_called_once()
+                        for name in ('apples.txt', 'pears.txt'):
+                            self.assertIn('+success ' + name, ai.call_args.args[1])
+                        self.assertEqual(widget.message_input.toPlainText(), 'docs: list fruits')
+                    else:
+                        ai.assert_not_called()
+                        read.assert_not_called()
+                        self.assertEqual(widget.message_input.toPlainText(),
+                                         'keep this' if outcome == 'edited' else 'draft')
+
     def test_failed_staging_leaves_queued_commit_draft_and_index_intact(self):
         entered, release = Event(), Event()
 
@@ -243,6 +290,59 @@ class TestGitAsyncOps(unittest.TestCase):
         for raw, expected in examples:
             with self.subTest(raw=raw):
                 self.assertEqual(_CommitMessageWorker._clean(raw), expected)
+
+    def test_generated_draft_warns_on_index_content_changes_without_blocking_commit(self):
+        from i18n import t
+
+        path = Path(self.repo, 'a.txt')
+        panel = self.panel
+        widget = panel.commit_widget
+        host = SimpleNamespace(get_git_llm_config=lambda: {'cli': 'codex'}, statusbar=Mock())
+
+        def refresh():
+            panel._refresh_all_async()
+            self._wait_workers()
+
+        def stage(text):
+            path.write_text(text, encoding='utf-8')
+            _git(self.repo, 'add', 'a.txt')
+            refresh()
+
+        with (patch.object(panel, '_find_main_window', return_value=host),
+              patch('local_ai_cli.executable', return_value='codex'),
+              patch('local_ai_cli.generate', return_value='docs: add chapter')):
+            stage('chapter A')
+            widget.generate_btn.click()
+            self._wait_workers()
+            state = panel.draft_state()
+            self.assertIsNotNone(state[1])
+            path.write_text('chapter B', encoding='utf-8')
+            refresh()
+            self.assertFalse(widget.staged_changed)
+            stage('chapter B')
+            self.assertTrue(widget.staged_changed)
+            self.assertIn(t('git.staged_updated'), panel._generation_tooltip())
+            host.statusbar.showMessage.assert_called_once()
+            self.assertEqual(widget.message_input.toPlainText(), state[0])
+            widget.message_input.insertPlainText(' manually edited')
+            self.assertFalse(widget.staged_changed)
+            widget.message_input.undo()
+            self.assertTrue(widget.staged_changed)
+            stage('chapter A')
+            self.assertFalse(widget.staged_changed)
+            panel._on_unstage_all()
+            self._wait_workers()
+            refresh()
+            self.assertTrue(widget.staged_changed)
+            widget.generate_btn.click()
+            self._wait_workers()
+            self.assertFalse(widget.staged_changed)
+            stage('chapter C')
+            self.assertTrue(widget.staged_changed)
+            widget.commit_btn.click()
+            self._wait_workers()
+            self.assertFalse(widget.staged_changed)
+            self.assertEqual(_git(self.repo, 'log', '-1', '--format=%s'), state[0])
 
     def test_generate_tooltip_tracks_displayed_scope_and_model(self):
         from PyQt6.QtCore import QEvent, QPoint
@@ -459,6 +559,116 @@ class TestGitAsyncOps(unittest.TestCase):
                     prompt = post.call_args.kwargs['json']['messages'][0]['content']
                     self.assertIn(expected, prompt)
 
+    def test_cancel_during_initial_and_final_git_reads(self):
+        Path(self.repo, 'a.txt').write_text('revised note', encoding='utf-8')
+        panel = self.panel
+        widget = panel.commit_widget
+        host = SimpleNamespace(get_git_llm_config=lambda: {'cli': 'codex'})
+        original = panel._collect_diff_for_message
+        for stop_at in (1, 2):
+            entered, release = Event(), Event()
+            widget.message_input.setPlainText('manual draft')
+            calls = []
+
+            def read(path):
+                calls.append(path)
+                if len(calls) == stop_at:
+                    entered.set()
+                    release.wait(5)
+                return original(path)
+
+            with (patch.object(panel, '_find_main_window', return_value=host),
+                  patch.object(panel, '_collect_diff_for_message', side_effect=read),
+                  patch('local_ai_cli.executable', return_value='codex'),
+                  patch('local_ai_cli.generate', return_value='docs: old reply') as ai):
+                try:
+                    widget.generate_btn.click()
+                    self._wait_for_generation_event(entered.is_set)
+                    widget.generate_btn.click()
+                    self.assertIsNone(panel._message_generation)
+                finally:
+                    release.set()
+                self._wait_workers()
+                self.assertEqual(ai.call_count, stop_at - 1)
+                self.assertEqual(widget.message_input.toPlainText(), 'manual draft')
+
+    def test_cancel_generation_ignores_late_api_and_allows_immediate_retry(self):
+        import requests
+        from i18n import t
+
+        Path(self.repo, 'a.txt').write_text('revised chapter', encoding='utf-8')
+        widget = self.panel.commit_widget
+        host = SimpleNamespace(get_git_llm_config=lambda: {
+            'api_base': 'https://example.test/v1', 'model': 'test'})
+        for result in ('success', 'error'):
+            entered, release = Event(), Event()
+            widget.message_input.setPlainText('draft')
+
+            def respond(*args, **kwargs):
+                late = not entered.is_set()
+                if late:
+                    entered.set()
+                    release.wait(6)
+                    if result == 'error':
+                        raise requests.Timeout()
+                reply = Mock(status_code=200)
+                reply.json.return_value = {'choices': [{'message': {
+                    'content': 'docs: old' if late else 'docs: current'}}]}
+                return reply
+
+            with (patch.object(self.panel, '_find_main_window', return_value=host),
+                  patch('requests.post', side_effect=respond),
+                  patch('git_widget.QMessageBox.warning') as warning):
+                try:
+                    widget.generate_btn.click()
+                    self._wait_for_generation_event(entered.is_set)
+                    self.assertIn(t('git.cancel_generation'), widget.generate_btn.text())
+                    widget.generate_btn.click()
+                    self.assertEqual(widget.message_input.toPlainText(), 'draft')
+                    self.assertEqual(widget.generate_btn.text(), t('git.generate_msg'))
+                    widget.generate_btn.click()
+                    self._wait_for_generation_event(lambda: widget.message_input.toPlainText() == 'docs: current')
+                finally:
+                    release.set()
+                self._wait_workers()
+                self.assertEqual(widget.message_input.toPlainText(), 'docs: current')
+                warning.assert_not_called()
+
+    def _wait_for_generation_event(self, ready):
+        deadline = time.monotonic() + 4
+        while not ready() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.01)
+        self.assertTrue(ready())
+
+    def test_cancel_generation_interrupts_cli_and_preserves_manual_edits(self):
+        Path(self.repo, 'a.txt').write_text('new entry', encoding='utf-8')
+        widget = self.panel.commit_widget
+        host = SimpleNamespace(get_git_llm_config=lambda: {'cli': 'codex'})
+        entered, stopped = Event(), Event()
+
+        def slow_cli(provider, prompt, cancelled, **kwargs):
+            entered.set()
+            deadline = time.monotonic() + 5
+            while not cancelled() and time.monotonic() < deadline:
+                time.sleep(.01)
+            if cancelled():
+                stopped.set()
+            return ''
+
+        with (patch.object(self.panel, '_find_main_window', return_value=host),
+              patch('local_ai_cli.executable', return_value='codex'),
+              patch('local_ai_cli.generate', side_effect=slow_cli),
+              patch('git_widget.QMessageBox.warning') as warning):
+            widget.generate_btn.click()
+            self._wait_for_generation_event(entered.is_set)
+            widget.message_input.setPlainText('typed while waiting')
+            widget.generate_btn.click()
+            self._wait_workers()
+            self.assertTrue(stopped.is_set())
+            self.assertEqual(widget.message_input.toPlainText(), 'typed while waiting')
+            warning.assert_not_called()
+
     def test_language_refresh_keeps_generate_button_busy(self):
         from i18n import get_language, set_language, t
 
@@ -467,8 +677,8 @@ class TestGitAsyncOps(unittest.TestCase):
         widget.set_generating(True)
         set_language('fr')
         self.panel.apply_language()
-        self.assertFalse(widget.generate_btn.isEnabled())
-        self.assertEqual(widget.generate_btn.text(), t('git.generating'))
+        self.assertTrue(widget.generate_btn.isEnabled())
+        self.assertIn(t('git.cancel_generation'), widget.generate_btn.text())
         widget.set_generating(False)
         self.assertEqual(widget.generate_btn.text(), t('git.generate_msg'))
 

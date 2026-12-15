@@ -99,6 +99,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **Git GUI** — stage, commit, push, pull, diff, branch
   - 在 Git 面板打开 **⚙ → 提交信息语言**，可以为所有窗口和仓库指定 AI 生成提交信息时使用的语言，默认跟随界面语言。
   - 悬停在「生成提交信息」上，查看语言、模型和改动范围。有暂存改动时只使用暂存内容。想恢复上一版草稿，点进提交信息框，按 **⌘Z**（macOS）或 **Ctrl+Z**（Windows、Linux）。
+  - 生成前会等待暂存操作完成。点「取消生成」可保留草稿。生成后如果暂存内容有变，生成按钮上会出现 ⚠ 提醒。你可以重新生成、手动修改，也可以直接提交。
 - **LLM Proxy / LLM 代理** — OpenAI-compatible / 兼容 OpenAI 接口
 - **VS Code Extensions / VS Code 扩展浏览**
 - **界面语言** — 简体中文、繁体中文、英语、法语、日语、西班牙语、韩语、阿拉伯语、德语、意大利语、葡萄牙语（巴西）、俄语和土耳其语

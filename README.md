@@ -95,6 +95,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 - **Git GUI** — stage, commit, push, pull, diff, branch
   - In the Git panel, open **⚙ → Commit message language** to choose a language for AI-generated messages across all windows and repositories. The default follows the interface language.
   - Hover over **Generate message** to see the language, model and changes in scope. Staged changes take priority. If the result replaces a draft, focus the message box and press **⌘Z** on macOS or **Ctrl+Z** on Windows and Linux to restore it.
+  - Generation waits for pending staging operations. **Cancel generation** keeps your draft. If the staged content changes afterward, a warning appears on the generation button. You can regenerate, edit the message, or commit as written.
 - **LLM Proxy** — OpenAI-compatible
 - **VS Code Extensions**
 - **Interface languages** — English, Simplified Chinese, Traditional Chinese, French, Japanese, Spanish, Korean, Arabic, German, Italian, Brazilian Portuguese, Russian, and Turkish

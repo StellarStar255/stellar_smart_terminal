@@ -1004,6 +1004,8 @@ TRANSLATIONS = {
     "git.untracked_paths_only": {"zh": "未跟踪文件只提供路径", "en": "Only paths are included for untracked files", "fr": "Fichiers non suivis : chemins uniquement"},
     "git.diff_truncated": {"zh": "提交信息仅参考了改动的前 {n} 个字符。", "en": "The commit message used only the first {n} characters of the changes.", "fr": "Seuls les {n} premiers caractères des modifications ont servi à générer le message."},
     "git.generate_msg_tooltip": {"zh": "用已配置的大模型根据改动自动生成提交信息", "en": "Use the configured LLM to write a commit message from your changes", "fr": "Utiliser le LLM configuré pour rédiger un message de commit à partir des modifications"},
+    "git.staged_updated": {"zh": "暂存内容已变化，建议重新生成提交信息。", "en": "The staged content has changed. Consider regenerating the commit message.", "fr": "L’index a changé. Pensez à régénérer le message de commit."},
+    "git.cancel_generation": {"zh": "取消生成", "en": "Cancel generation", "fr": "Annuler la génération"},
     "git.generating": {"zh": "✨ 生成中…", "en": "✨ Generating…", "fr": "✨ Génération…"},
     "git.generate_no_config_title": {"zh": "未配置大模型", "en": "No LLM configured", "fr": "Aucun LLM configuré"},
     "git.generate_no_config_msg": {"zh": "请先设置 API 地址和模型名称。点击“打开”进入大模型配置。", "en": "Set the API URL and model name first. Choose Open to configure the model.", "fr": "Renseignez l’URL de l’API et le nom du modèle. Choisissez Ouvrir pour accéder aux réglages."},

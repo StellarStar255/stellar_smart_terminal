@@ -768,6 +768,8 @@ TRANSLATIONS = {
     "git.untracked_paths_only": "未追跡ファイルはパスのみ",
     "git.diff_truncated": "変更の先頭 {n} 文字のみを使ってコミットメッセージを生成しました。",
     "git.generate_msg_tooltip": "設定済みのLLMで変更内容からコミットメッセージを生成",
+    "git.staged_updated": "ステージ内容が変わりました。コミットメッセージの再生成をおすすめします。",
+    "git.cancel_generation": "生成をキャンセル",
     "git.generating": "✨ 生成中…",
     "git.generate_no_config_title": "LLMが未設定です",
     "git.generate_no_config_msg": "API の URL とモデル名を設定してください。「開く」で設定画面に移動します。",

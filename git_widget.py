@@ -846,6 +846,8 @@ class _CommitMessageWorker(QThread):
 
         timeout = cfg.get('timeout') or 30
 
+        if self.isInterruptionRequested():
+            return
         try:
             resp = requests.post(url, json=payload, headers=headers,
                                  timeout=timeout, proxies=proxies)
@@ -857,6 +859,8 @@ class _CommitMessageWorker(QThread):
             self._fail(t("git.generate_connection_failed", kind=kind), kind)
             return
 
+        if self.isInterruptionRequested():
+            return
         try:
             data = resp.json()
         except ValueError:
@@ -910,6 +914,8 @@ class _CommitMessageWorker(QThread):
                          if isinstance(part, (int, str)) and part)
 
     def _fail(self, message, reason):
+        if self.isInterruptionRequested():
+            return
         # Keep provider payloads, repository changes and credentials out of the log.
         logger.warning("Git commit message generation failed: %s", reason)
         self.failed.emit(self._redact_error(message)[:320])
@@ -1142,6 +1148,7 @@ class GitCommitWidget(QFrame):
         self._pull_busy = False
         self._commit_busy = False
         self._generating = False
+        self.staged_changed = False
         self._setup_ui()
 
     def _setup_ui(self):
@@ -1280,10 +1287,13 @@ class GitCommitWidget(QFrame):
         self.generate_requested.emit()
 
     def set_generating(self, generating: bool):
-        """切换生成中状态：禁用按钮并改文案，避免重复点击。"""
+        """Use the same button to cancel any phase of generation."""
         self._generating = generating
-        self.generate_btn.setEnabled(not generating)
-        self.generate_btn.setText(t("git.generating") if generating else t("git.generate_msg"))
+        label = t("git.generate_msg")
+        if self.staged_changed:
+            label = "⚠ " + label.removeprefix("✨ ")
+        self.generate_btn.setText("■ " + t("git.cancel_generation") if generating else label)
+        self.generate_btn.setToolTip(t("git.generating") if generating else t("git.generate_msg_tooltip"))
 
     def set_message(self, text: str):
         """Restore a repository draft without carrying over undo history."""
@@ -1297,6 +1307,9 @@ class GitCommitWidget(QFrame):
         cursor.beginEditBlock()
         cursor.select(QTextCursor.SelectionType.Document)
         cursor.insertText(text)
+        # A single insertion into an empty document otherwise merges with
+        # the user's next keystrokes, even across endEditBlock().
+        cursor.setBlockFormat(cursor.blockFormat())
         cursor.endEditBlock()
         self.message_input.setTextCursor(cursor)
 
@@ -1456,7 +1469,7 @@ class GitCommitWidget(QFrame):
         self.pull_btn.setToolTip(t("git.pull_tooltip"))
         self._update_sync_button_text()
         self.set_generating(self._generating)
-        self.generate_btn.setToolTip(t("git.generate_msg_tooltip"))
+        self.message_input.setToolTip(t('git.staged_updated') if self.staged_changed else '')
 
 
 class GitDiffDialog(QDialog):
@@ -3022,6 +3035,10 @@ class GitPanel(QWidget):
         self._index_operations = deque()
         self._index_operation_running = False
         self._message_generation = None
+        self._waiting_generation = None
+        self._generation_worker = None
+        self._staged_digest = None
+        self._generated_drafts = {}
         self._checkout_running = False
         self._checkout_request = None
         self._checkout_retry = None
@@ -3119,6 +3136,7 @@ class GitPanel(QWidget):
 
         self.commit_widget = GitCommitWidget(self.theme)
         self.commit_widget.generate_btn.installEventFilter(self)
+        self.commit_widget.message_input.textChanged.connect(self._update_draft_warning)
         self.commit_widget.setMinimumHeight(150)
         self.body_splitter.addWidget(self.commit_widget)
 
@@ -3304,6 +3322,9 @@ class GitPanel(QWidget):
         is_repo = self._git_manager.set_repository(path, exact=exact)
         if self._git_manager._repo_path != prev_repo:
             self.cancel_detail_request()
+            self._staged_digest = None
+            self._generated_drafts.clear()
+            self._update_draft_warning()
             self._head_ref = ('unknown', '')   # 换仓库：旧 HEAD 缓存作废，等刷新
             self._displayed_ref_state = None
             self.header.update_branches([], self._head_ref)
@@ -3447,6 +3468,8 @@ class GitPanel(QWidget):
             self._show_status_timer.start(0)
 
     def _apply_status_snapshot(self, status, merging):
+        self._staged_digest = status.staged_digest
+        self._update_draft_warning()
         self.changes_widget.update_files(status.staged, status.unstaged)
         self.commit_widget.set_ahead_behind(status.ahead, status.behind)
         self._update_merge_banner(status.unstaged, merging=merging)
@@ -4195,12 +4218,17 @@ class GitPanel(QWidget):
         if kind == 'commit':
             self._on_commit_done(bool(result), kind)
         elif not result and kind in ('stage', 'stage_all', 'unstage', 'unstage_all', 'hunk'):
+            if self._waiting_generation is not None:
+                self._finish_message_generation(self._message_generation)
             # A queued commit depends on the requested index changes having succeeded.
             if any(item[1] == 'commit' for item in self._index_operations):
                 self._index_operations = deque(item for item in self._index_operations if item[1] != 'commit')
                 self._on_commit_done(False, 'commit')
         self._index_operation_running = False
         self._start_index_operation()
+        if not self._index_operation_running and self._waiting_generation is not None:
+            start, self._waiting_generation = self._waiting_generation, None
+            start()
 
     def _on_commit(self, message: str):
         """提交处理：仅在提交成功后才清空输入框，失败时保留用户已写的信息。
@@ -4224,6 +4252,7 @@ class GitPanel(QWidget):
             editor = self.commit_widget.message_input
             if (editor.document().revision() == self._submitted_revision
                     and editor.toPlainText().strip() == self._submitted_message):
+                self._generated_drafts.clear()
                 self.commit_widget.clear_message()
             self._refresh_all_async()
 
@@ -4288,6 +4317,32 @@ class GitPanel(QWidget):
 
     # ---------- ✨ 用大模型生成提交信息 ----------
 
+    def _update_draft_warning(self):
+        widget = self.commit_widget
+        expected = self._generated_drafts.get(widget.message_input.toPlainText()) if self._generated_drafts else None
+        changed = expected is not None and self._staged_digest is not None and expected != self._staged_digest
+        if widget.staged_changed == changed:
+            return
+        widget.staged_changed = changed
+        widget.set_generating(widget._generating)
+        widget.message_input.setToolTip(t('git.staged_updated') if changed else '')
+        if not self._background:
+            status = getattr(self._find_main_window(), 'statusbar', None)
+            if status is not None:
+                if changed:
+                    status.showMessage(t('git.staged_updated'), 8000)
+                elif status.currentMessage() == t('git.staged_updated'):
+                    status.clearMessage()
+
+    def draft_state(self):
+        text = self.commit_widget.message_input.toPlainText()
+        return text, self._generated_drafts.get(text)
+
+    def restore_draft(self, text, digest):
+        if digest is not None:
+            self._generated_drafts[text] = digest
+        self.commit_widget.set_message(text)
+
     def _generation_config(self):
         window = self._find_main_window()
         if window is None:
@@ -4310,6 +4365,8 @@ class GitPanel(QWidget):
         changes = self.changes_widget
         lines = [t('git.generate_msg_tooltip'), f"{t('git.commit_language')}: {language}",
                  f"{t('llm.model_label')} {model}"]
+        if self.commit_widget.staged_changed:
+            lines.insert(0, t('git.staged_updated'))
         if changes.conflicts:
             lines.append(t('git.generate_unresolved_conflicts', n=changes.conflicts))
         elif changes.staged_layout.count():
@@ -4324,7 +4381,7 @@ class GitPanel(QWidget):
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.ToolTip and obj is self.commit_widget.generate_btn:
-            obj.setToolTip(self._generation_tooltip())
+            obj.setToolTip(t("git.generating") if self._message_generation else self._generation_tooltip())
         return super().eventFilter(obj, event)
 
     def _generation_language(self):
@@ -4337,7 +4394,10 @@ class GitPanel(QWidget):
         先校验模型配置，再在后台从点击时的仓库读取改动。
         """
         repo_path = self._git_manager._repo_path
-        if not repo_path or self._message_generation is not None or self._checkout_running or self._commit_running:
+        if self._message_generation is not None:
+            self._finish_message_generation(self._message_generation)
+            return
+        if not repo_path or self._shutting_down or self._checkout_running or self._commit_running:
             return
         main_window = self._find_main_window()
         config = self._generation_config()
@@ -4374,10 +4434,21 @@ class GitPanel(QWidget):
         revision = self.commit_widget.message_input.document().revision()
         lang = self._generation_language()
         self.commit_widget.set_generating(True)
-        self._run_git_async(
-            lambda: self._collect_diff_for_message(repo_path), 'collect_diff',
-            lambda result, _k: self._on_diff_collected(
-                request, revision, repo_path, config, lang, result))
+
+        def start():
+            if self.commit_widget.message_input.document().revision() != revision:
+                self._finish_message_generation(request)
+                return
+            self._run_git_async(
+                lambda: self._collect_diff_for_message(repo_path), 'collect_diff',
+                lambda result, _k: self._on_diff_collected(
+                    request, revision, repo_path, config, lang, result))
+
+        # Wait only for Git writes. Never hold the index queue while the AI runs.
+        if self._index_operation_running:
+            self._waiting_generation = start
+        else:
+            start()
 
     def _on_diff_collected(self, request, revision, repo_path, config, lang, result):
         if self._message_generation is not request:
@@ -4402,6 +4473,7 @@ class GitPanel(QWidget):
             return
         prompt_diff = diff[:_COMMIT_DIFF_LIMIT] + ("\n...[truncated]..." if len(diff) > _COMMIT_DIFF_LIMIT else "")
         worker = _CommitMessageWorker(config, prompt_diff, lang, self)
+        self._generation_worker = worker
         worker.succeeded.connect(lambda message: self._verify_generated_context(
             request, revision, repo_path, diff, message))
         worker.failed.connect(lambda error: self._on_generate_failed(request, error))
@@ -4412,6 +4484,10 @@ class GitPanel(QWidget):
         if request is None or self._message_generation is not request:
             return False
         self._message_generation = None
+        self._waiting_generation = None
+        worker, self._generation_worker = self._generation_worker, None
+        if worker is not None and not sip.isdeleted(worker) and worker.isRunning():
+            worker.requestInterruption()
         self.commit_widget.set_generating(False)
         return True
 
@@ -4422,8 +4498,15 @@ class GitPanel(QWidget):
             self._finish_message_generation(request)
             self._notify_generation_attention()
             return
+        self._generation_worker = None
+
+        def verify():
+            snapshot = self._git_manager.get_status_snapshot(with_branch=False, repo_path=repo_path)
+            current, error = self._collect_diff_for_message(repo_path)
+            return current, error, snapshot.staged_digest if snapshot is not None else None
+
         self._run_git_async(
-            lambda: self._collect_diff_for_message(repo_path), 'verify_generation_diff',
+            verify, 'verify_generation_diff',
             lambda result, _k: self._on_generate_done(request, revision, diff, message, result))
 
     def _on_generate_done(self, request, revision, diff, message, result):
@@ -4440,7 +4523,14 @@ class GitPanel(QWidget):
             QMessageBox.information(
                 self, t("git.generate_changes_updated_title"), t("git.generate_changes_updated_msg"))
         else:
+            self._staged_digest = result[2]
+            self._generated_drafts.pop(message, None)
+            if self._staged_digest is not None:
+                self._generated_drafts[message] = self._staged_digest
+                if len(self._generated_drafts) > 32:
+                    self._generated_drafts.pop(next(iter(self._generated_drafts)))
             self.commit_widget.replace_with_generated_message(message)
+            self._update_draft_warning()
             if len(diff) > _COMMIT_DIFF_LIMIT:
                 status = getattr(self._find_main_window(), 'statusbar', None)
                 if status is not None:

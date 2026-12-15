@@ -71,6 +71,36 @@ def choose(picker, path):
     picker.activated.emit(index)
 
 
+def test_generated_draft_follows_repository_after_external_restage(window, tmp_path, monkeypatch):
+    root = tmp_path.resolve() / 'books'
+    other = root / 'appendix'
+    init_repo(root)
+    init_repo(other)
+    (root / 'notes.txt').write_text('first edition', encoding='utf-8')
+    git(root, 'add', 'notes.txt')
+    monkeypatch.setattr(window, 'get_git_llm_config', lambda: {'cli': 'codex'})
+    monkeypatch.setattr('local_ai_cli.executable', lambda provider: provider)
+    monkeypatch.setattr('local_ai_cli.generate', lambda *args, **kwargs: 'docs: revise notes')
+    window.working_dir_combo.setCurrentText(str(root))
+    window._apply_working_dir()
+    window._toggle_git_panel(selected=str(root))
+    picker = window._git_picker
+    until(lambda: picker.count() == 2 and picker.currentData() == str(root))
+    panel = window.git_panel
+    panel.commit_widget.generate_btn.click()
+    until(lambda: panel.commit_widget.message_input.toPlainText() == 'docs: revise notes')
+    choose(picker, other)
+    until(lambda: str(root) in window._git_drafts)
+    assert not window.git_panel.commit_widget.staged_changed
+    (root / 'notes.txt').write_text('second edition', encoding='utf-8')
+    git(root, 'add', 'notes.txt')
+    choose(picker, root)
+    until(lambda: window.git_panel.commit_widget.staged_changed)
+    assert window.git_panel.commit_widget.message_input.toPlainText() == 'docs: revise notes'
+    choose(picker, other)
+    assert not window.git_panel.commit_widget.staged_changed
+
+
 def test_ignored_child_from_explorer_commit_diff_history_and_local_remotes(window, tmp_path):
     parent = tmp_path.resolve() / 'notebook'
     child = parent / 'appendix'
