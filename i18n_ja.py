@@ -1568,6 +1568,8 @@ TRANSLATIONS = {
     "quick_launch.remove": "履歴から削除",
     "quick_launch.undo": "削除を取り消す",
     "quick_launch.open": "{name} を開く",
+    "quick_launch.unavailable": "一時的にアクセスできません",
+    "quick_launch.retry": "確認がタイムアウトしました · 再試行",
     "quick_launch.missing": "ディレクトリが見つかりません",
     "quick_launch.no_matches": "一致するディレクトリはありません",
     "quick_launch.placeholder": "パスを検索または貼り付け…",

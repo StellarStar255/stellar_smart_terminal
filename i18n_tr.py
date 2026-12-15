@@ -1511,6 +1511,8 @@ TRANSLATIONS = {
     "quick_launch.remove": "Geçmişten kaldır",
     "quick_launch.undo": "Kaldırmayı geri al",
     "quick_launch.open": "{name} klasörünü aç",
+    "quick_launch.unavailable": "Geçici olarak erişilemiyor",
+    "quick_launch.retry": "Süre doldu · Yeniden dene",
     "quick_launch.missing": "Dizin bulunamadı",
     "quick_launch.no_matches": "Eşleşen dizin yok",
     "quick_launch.placeholder": "Yol ara veya yapıştır…",

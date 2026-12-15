@@ -1492,6 +1492,8 @@ TRANSLATIONS = {
     "quick_launch.remove": "Убрать из истории",
     "quick_launch.undo": "Отменить удаление",
     "quick_launch.open": "Открыть {name}",
+    "quick_launch.unavailable": "Временно недоступно",
+    "quick_launch.retry": "Время ожидания истекло · Повторить",
     "quick_launch.missing": "Папка не найдена",
     "quick_launch.no_matches": "Нет подходящих папок",
     "quick_launch.placeholder": "Найти или вставить путь…",

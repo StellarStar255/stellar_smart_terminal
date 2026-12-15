@@ -573,6 +573,101 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(win._ql_tab_hint.text(), t('shortcuts.act.new_tab'))
         self.assertEqual(win._ql_window_hint.text(), t('menu.new_window'))
 
+    def test_quick_launch_directory_error_types_and_retry(self):
+        from i18n import t
+        from quick_launch import directory_error
+
+        with patch('quick_launch.os.stat', side_effect=FileNotFoundError):
+            self.assertEqual(directory_error('/Volumes/Orchard/plots'), 'quick_launch.unavailable')
+            self.assertEqual(directory_error('missing-plot'), 'quick_launch.missing')
+        for failure, key in [(PermissionError(), 'msg.permission_denied'),
+                             (OSError(), 'quick_launch.unavailable')]:
+            with patch('quick_launch.os.stat', side_effect=failure):
+                self.assertEqual(directory_error('private-plot'), key)
+        win = self.win
+        folder = Path(self.tmp.name, 'greenhouse')
+        folder.mkdir()
+        win.working_dir_history = [str(folder)]
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        win._ql_search.setText('greenhouse')
+        for key in ('msg.permission_denied', 'quick_launch.unavailable'):
+            with patch('main_window.directory_error', return_value=key):
+                QTest.keyClick(win._ql_search, Qt.Key.Key_Return)
+                self._wait_for_path_hint()
+            self.assertEqual(win._ql_list.currentItem().text(), t(key) + '   📁 greenhouse')
+            self.assertIn(str(folder), win.working_dir_history)
+        QTest.keyClick(win._ql_search, Qt.Key.Key_Return)
+        self._wait_for_path_hint()
+        self.assertEqual(self.started[-1][0], str(folder))
+
+    def test_quick_launch_timeout_ignores_old_result_and_retries_selected_folder(self):
+        from threading import Event
+        win = self.win
+        folder = Path(self.tmp.name, 'lake-shore')
+        folder.mkdir()
+        win.working_dir_history = [str(folder)]
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        field = win._ql_search
+        field.setText('lake-shore')
+        self.assertEqual(win._ql_timeout.interval(), 8000)
+        win._ql_timeout.setInterval(400)
+        release = Event()
+        with patch('main_window.directory_error', side_effect=lambda path: release.wait(3) and ''):
+            try:
+                QTest.keyClick(field, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+                old = win._ql_path_request
+                QTest.qWait(470)
+                self.assertTrue(win._ql_retry.isVisible())
+                self.assertIsNone(win._ql_path_request)
+                self.assertEqual(field.text(), 'lake-shore')
+                self.assertIn(str(folder), win.working_dir_history)
+                win._ql_apply_path(old, str(folder), '')
+                self.assertFalse(self.started)
+                QTest.mouseClick(win._ql_retry, Qt.MouseButton.LeftButton)
+                self.assertFalse(win._ql_retry.isVisible())
+                self.assertIsNotNone(win._ql_path_request)
+                win._ql_apply_path(old, str(folder), '')
+                self.assertFalse(self.started)
+            finally:
+                release.set()
+            self._wait_for_path_hint()
+        self.assertEqual(len(self.started), 1)
+        self.assertEqual(len(win.detached_windows), 1)
+
+    def test_quick_launch_timeout_preview_never_auto_opens(self):
+        win = self.win
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        field = win._ql_search
+        field.setText(self.tmp.name)
+        win._ql_check_timed_out()
+        self.assertTrue(win._ql_retry.isVisible())
+        QTest.mouseClick(win._ql_retry, Qt.MouseButton.LeftButton)
+        self._wait_for_path_hint()
+        self.assertFalse(self.started)
+        self.assertEqual(win._ql_list.currentItem().toolTip(), self.tmp.name)
+        field.setText(self.tmp.name + os.sep)
+        win._ql_check_timed_out()
+        field.clear()
+        self.assertFalse(win._ql_retry.isVisible())
+        self.assertIsNone(win._ql_retry_target)
+
+    def test_quick_launch_browse_timeout_retry(self):
+        win = self.win
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        with patch('main_window.QFileDialog.getExistingDirectory', return_value=self.tmp.name):
+            win._quick_launch_browse()
+        win._ql_check_timed_out()
+        self.assertFalse(win._ql_popup.isVisible())
+        self.assertIsNotNone(win._ql_browse_retry)
+        win._ql_browse_retry.click()
+        self._wait_for_path_hint()
+        self.assertIsNone(win._ql_browse_retry)
+        self.assertEqual(self.started[0][0], self.tmp.name)
+
     def test_quick_launch_slow_check_is_cancelable_and_deduplicated(self):
         from threading import Event, get_ident
 
@@ -584,7 +679,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         win._show_quick_launch_menu()
         field = win._ql_search
         field.setText('wetland')
-        real = os.path.isdir
+        from quick_launch import directory_error as real
         release, done = Event(), Event()
         calls = []
 
@@ -595,7 +690,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 done.set()
             return real(path)
 
-        with patch('os.path.isdir', slow_check):
+        with patch('main_window.directory_error', slow_check):
             try:
                 QTest.keyClick(field, Qt.Key.Key_Return)
                 QTest.keyClick(field, Qt.Key.Key_Return)
@@ -625,7 +720,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertIsNotNone(request)
             QTest.keyClick(win._ql_search, Qt.Key.Key_Escape)
             win._show_quick_launch_menu()
-            win._ql_apply_path(request, self.tmp.name, True)
+            win._ql_apply_path(request, self.tmp.name, '')
         self.assertFalse(self.started)
         self.assertTrue(win._ql_popup.isVisible())
 
@@ -909,6 +1004,46 @@ class DirectoryNewWindowTest(unittest.TestCase):
         win._ql_hide()
         self.assertFalse(win._ql_hover_timer.isActive())
 
+    def test_quick_launch_keyboard_suppresses_hover_until_pointer_moves(self):
+        win = self.win
+        root = Path(self.tmp.name)
+        paths = [str(root / f'brook-{i}') for i in range(12)]
+        win.working_dir_history = paths.copy()
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        QTest.qWait(100)
+        listing = win._ql_list
+        viewport = listing.viewport()
+        point = listing.visualItemRect(listing.item(3)).center()
+
+        def hovered():
+            pixmap = viewport.grab()
+            y = int(point.y() * pixmap.devicePixelRatio())
+            return pixmap.toImage().pixelColor(pixmap.width() // 2, y).name() == '#3d3d5c'
+
+        with patch('main_window.QCursor') as cursor:
+            cursor.pos.return_value = viewport.mapToGlobal(point)
+            win._ql_sync_hover()
+            self.assertTrue(hovered())
+            self.assertTrue(win._ql_remove.isVisible())
+            QTest.keyClick(win._ql_search, Qt.Key.Key_Down)
+            self.assertEqual(listing.currentRow(), 1)
+            self.assertFalse(win._ql_remove.isVisible())
+            self.assertFalse(hovered())
+            listing.verticalScrollBar().setValue(1)
+            win._ql_sync_hover()
+            self.assertFalse(hovered())
+            self.assertFalse(win._ql_remove.isVisible())
+            point.setX(point.x() + 4)
+            cursor.pos.return_value = viewport.mapToGlobal(point)
+            win._ql_check_pointer()
+            self.assertTrue(hovered())
+            self.assertTrue(win._ql_remove.isVisible())
+            self.assertEqual(listing.currentRow(), 1)
+            QTest.keyClicks(win._ql_search, 'brook')
+            self.assertFalse(hovered())
+            self.assertFalse(win._ql_remove.isVisible())
+
     def test_quick_launch_shift_delete_uses_selection_and_supports_undo(self):
         from PyQt6.QtGui import QKeyEvent
 
@@ -1153,7 +1288,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         win._ql_search.setText(str(root))
         old = win._ql_path_request
         win._ql_search.setText('absent-keyword')
-        win._ql_apply_path(old, str(root), True)
+        win._ql_apply_path(old, str(root), '')
         self.assertTrue(win._ql_empty.isVisible())
         self.assertEqual(win._ql_empty.text(), t('quick_launch.no_matches'))
         self.assertEqual(win._ql_list.count(), 0)

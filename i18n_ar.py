@@ -1492,6 +1492,8 @@ TRANSLATIONS = {
     "quick_launch.remove": "إزالة من السجل",
     "quick_launch.undo": "التراجع عن الإزالة",
     "quick_launch.open": "فتح {name}",
+    "quick_launch.unavailable": "غير متاح مؤقتًا",
+    "quick_launch.retry": "انتهت مهلة الفحص · انقر لإعادة المحاولة",
     "quick_launch.missing": "لم يتم العثور على المجلد",
     "quick_launch.no_matches": "لا توجد مجلدات مطابقة",
     "quick_launch.placeholder": "ابحث عن مسار أو ألصقه…",

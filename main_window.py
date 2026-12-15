@@ -62,7 +62,7 @@ from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QPointF, QRect, QObject, Q
 from PyQt6.QtGui import QAction, QIcon, QColor, QKeySequence, QMouseEvent, QCursor, QHoverEvent
 
 from quick_launch import (DETAIL_ROLE, STATUS_ROLE, CrossButton, DirectoryDelegate, DirectorySearch,
-                          directory_results, parent_hints)
+                          directory_error, directory_results, parent_hints)
 from terminal_mouse import TerminalTabWidget
 from terminal_widget import TerminalWidget
 from session_manager import SessionManager, Session, SessionEntry
@@ -149,7 +149,7 @@ class _QuitEventFilter(QObject):
 
 
 class _QuickLaunchPathResult(QObject):
-    ready = pyqtSignal(object, str, bool)
+    ready = pyqtSignal(object, str, str)
 
 
 class _QuickCommandHostResult(QObject):
@@ -2967,6 +2967,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_checking = QLabel(t("layout.checking"))
         self._ql_checking.setAlignment(Qt.AlignmentFlag.AlignCenter)
         footer.addWidget(self._ql_checking)
+        self._ql_retry = QPushButton(t("quick_launch.retry"))
+        self._ql_retry.setAutoDefault(False)
+        self._ql_retry.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._ql_retry.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ql_retry.setStyleSheet(self._ql_undo.styleSheet())
+        self._ql_retry.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._ql_retry.clicked.connect(self._ql_retry_check)
+        footer.addWidget(self._ql_retry)
+        self._ql_retry_target = None
+        self._ql_browse_retry = None
+        self._ql_timeout = QTimer(popup)
+        self._ql_timeout.setSingleShot(True)
+        self._ql_timeout.setTimerType(Qt.TimerType.PreciseTimer)
+        self._ql_timeout.setInterval(8000)
+        self._ql_timeout.timeout.connect(self._ql_check_timed_out)
+        self._ql_deadline = None
         self._ql_checking_timer = QTimer(popup)
         self._ql_checking_timer.setSingleShot(True)
         self._ql_checking_timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -2992,6 +3008,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_path_timer = QTimer(popup)
         self._ql_path_timer.setSingleShot(True)
         self._ql_path_timer.timeout.connect(self._ql_check_path)
+        search_input.textEdited.connect(self._ql_keyboard_navigation)
         search_input.textChanged.connect(self._ql_update_list)
         search_input.returnPressed.connect(self._ql_do_launch)
         list_widget.itemClicked.connect(self._ql_on_item_activated)
@@ -3038,6 +3055,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 elif kind == QEvent.Type.Hide and obj is popup:
                     mw._ql_remove.hide()
                     mw._ql_hover_timer.stop()
+                    list_widget.itemDelegate().keyboard_pointer = None
                     mw._ql_clear_undo()
                     mw._ql_cancel_check()
                     QApplication.instance().removeEventFilter(self)
@@ -3063,10 +3081,15 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                       and event.modifiers() == Qt.KeyboardModifier.ShiftModifier):
                     event.accept()
                     if kind == QEvent.Type.KeyPress and not event.isAutoRepeat():
+                        mw._ql_keyboard_navigation()
                         mw._ql_remove_item(list_widget.currentItem())
                     return True
-                elif kind == QEvent.Type.KeyPress and obj in (popup, search_input):
+                elif kind == QEvent.Type.KeyPress and obj in (popup, search_input, list_widget):
                     key = event.key()
+                    if key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+                        mw._ql_keyboard_navigation()
+                    if obj is list_widget:
+                        return False
                     lst = mw._ql_list
                     if key == Qt.Key.Key_Down:
                         r = lst.currentRow()
@@ -3090,7 +3113,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_list = list_widget
         self._ql_filter = filt
         self._ql_dirs = []
-        self._ql_missing = set()
+        self._ql_errors = {}
 
         # 弹层是惰性创建的：若此时 GUI Font 已选了显式字号，上一轮缩放没赶上它，
         # 这里补跑一次，让搜索框的 14px 基准立刻按当前字号缩放（缓存会记下基准，
@@ -3140,8 +3163,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             item.setData(Qt.ItemDataRole.UserRole, (item_type, dir_path))
             if dir_path:
                 item.setToolTip(dir_path)
-                if dir_path in self._ql_missing:
-                    self._ql_mark_missing(item)
+                if dir_path in self._ql_errors:
+                    self._ql_mark_error(item, self._ql_errors[dir_path])
         # A partial path must not silently launch a different history entry.
         if self._ql_path_request is None:
             if lst.count():
@@ -3159,17 +3182,16 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         return ('/' in text or '\\' in text or text.startswith('~')
                 or (len(text) >= 2 and text[1] == ':' and text[0].isalpha()))
 
-    def _ql_mark_missing(self, item):
-        if item.data(STATUS_ROLE):
-            return
+    def _ql_mark_error(self, item, error):
         _, path = item.data(Qt.ItemDataRole.UserRole)
-        self._ql_missing.add(path)
-        prefix = t("quick_launch.missing") + "   "
+        self._ql_errors[path] = error
+        old = item.data(STATUS_ROLE) or 0
+        prefix = t(error) + "   "
         split = item.data(DETAIL_ROLE)
         if split is not None:
-            item.setData(DETAIL_ROLE, split + len(prefix))
+            item.setData(DETAIL_ROLE, split - old + len(prefix))
         item.setData(STATUS_ROLE, len(prefix))
-        item.setText(prefix + item.text())
+        item.setText(prefix + item.text()[old:])
 
     def _ql_show_checking(self):
         if self._ql_popup.isVisible():
@@ -3177,10 +3199,45 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         elif self._ql_pending_launch and self.isVisible():
             self.statusBar().showMessage(self._ql_checking.text())
 
+    def _ql_check_timed_out(self):
+        if self._ql_path_request is None:
+            return
+        target = self._ql_pending_launch or (self._ql_search.text().strip(), False, "preview")
+        # Invalidate the token before offering retry. An OS filesystem call
+        # may still finish after the user has retried or closed the picker.
+        self._ql_cancel_check()
+        if self._closing_in_progress or not self.isVisible():
+            return
+        self._ql_retry_target = target
+        if target[2] == "browse":
+            # Browse closes the picker before showing the native file dialog.
+            button = self._ql_browse_retry = QPushButton(t("quick_launch.retry"))
+            button.setToolTip(target[0])
+            button.clicked.connect(self._ql_retry_check)
+            self.statusBar().addWidget(button)
+        else:
+            self._ql_footer.setCurrentWidget(self._ql_retry)
+
+    def _ql_retry_check(self):
+        target = self._ql_retry_target
+        if target is None:
+            return
+        if target[2] == "preview":
+            self._ql_update_list(self._ql_search.text())
+        else:
+            self._ql_request_launch(*target)
+
     def _ql_cancel_check(self):
         self._ql_path_timer.stop()
         self._ql_checking_timer.stop()
-        if self._ql_footer.currentWidget() is self._ql_checking:
+        self._ql_timeout.stop()
+        self._ql_deadline = None
+        self._ql_retry_target = None
+        if self._ql_browse_retry is not None:
+            self.statusBar().removeWidget(self._ql_browse_retry)
+            self._ql_browse_retry.deleteLater()
+            self._ql_browse_retry = None
+        if self._ql_footer.currentWidget() in (self._ql_checking, self._ql_retry):
             self._ql_footer.setCurrentIndex(1 if self._ql_removed else 0)
         if self._ql_pending_launch and self._ql_pending_launch[2] == "browse":
             if self.statusBar().currentMessage() == self._ql_checking.text():
@@ -3189,7 +3246,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_path_request = None
 
     def _ql_selection_changed(self):
-        if self._ql_pending_launch:
+        if self._ql_pending_launch or self._ql_retry_target:
             self._ql_cancel_check()
 
     def _ql_request_launch(self, text, detach, kind):
@@ -3212,16 +3269,21 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         text = self._ql_pending_launch[0] if self._ql_pending_launch else self._ql_search.text().strip()
         result = self._ql_path_result
         self._ql_checking_timer.start(300)
+        self._ql_deadline = time.monotonic() + self._ql_timeout.interval() / 1000
+        self._ql_timeout.start()
 
         def probe():
             path = os.path.normpath(os.path.expanduser(text))
-            result.ready.emit(request, path, os.path.isdir(path))
+            result.ready.emit(request, path, directory_error(path))
 
         QThreadPool.globalInstance().start(probe)
 
-    @pyqtSlot(object, str, bool)
-    def _ql_apply_path(self, request, path, valid):
+    @pyqtSlot(object, str, str)
+    def _ql_apply_path(self, request, path, error):
         if request is not self._ql_path_request or request is None:
+            return
+        if self._ql_deadline is not None and time.monotonic() >= self._ql_deadline:
+            self._ql_check_timed_out()
             return
         pending = self._ql_pending_launch
         self._ql_cancel_check()
@@ -3231,18 +3293,18 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             _, detach, kind = pending
             if kind != "browse" and not self._ql_popup.isVisible():
                 return
-            if valid:
+            if not error:
                 self._ql_hide()
                 self._launch_checked_directory(path, detach)
                 return
             if kind == "browse":
                 self._styled_message_box(QMessageBox.Icon.Warning, t("msg.error"),
-                                         t("msg.dir_not_found", path=path))
+                                         f"{t(error)}\n{path}")
                 return
             if kind in ("history", "current"):
                 item = self._ql_list.currentItem()
                 if item is not None:
-                    self._ql_mark_missing(item)
+                    self._ql_mark_error(item, error)
                     self._ql_fit_rows()
                     self._ql_list.horizontalScrollBar().setValue(0)
                     self._ql_search.setFocus()
@@ -3257,23 +3319,23 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         for row in reversed(range(lst.count())):
             kind, directory = lst.item(row).data(Qt.ItemDataRole.UserRole)
             if os.path.normcase(os.path.normpath(directory)) == key:
-                if not valid and kind in ("history", "current"):
-                    self._ql_mark_missing(lst.item(row))
+                if error and kind in ("history", "current"):
+                    self._ql_mark_error(lst.item(row), error)
                     continue
                 if lst.item(row) is selected:
                     selected = None
                 lst.takeItem(row)
         if selected is None:
             lst.setCurrentRow(-1)
-        if not valid:
+        if error:
             self._ql_fit_rows()
             if not lst.count():
-                self._ql_empty.setText(t("quick_launch.missing"))
+                self._ql_empty.setText(t(error))
                 self._ql_empty.show()
             self._ql_sync_hover()
             return
 
-        self._ql_missing.discard(path)
+        self._ql_errors.pop(path, None)
         name = os.path.basename(path) or path
         label = "📂 " + t("quick_launch.open", name=name)
         hint = "     ↵ Enter"
@@ -3304,6 +3366,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._ql_popup.layout().activate()
             self._ql_popup.adjustSize()
 
+    def _ql_keyboard_navigation(self):
+        # The view can synthesize hover events when scrolling beneath a still cursor.
+        self._ql_list.itemDelegate().keyboard_pointer = QCursor.pos()
+        self._ql_remove.hide()
+        self._ql_list.viewport().update()
+
     def _ql_check_pointer(self):
         viewport = self._ql_list.viewport()
         pos = viewport.mapFromGlobal(QCursor.pos())
@@ -3328,6 +3396,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if button.isDown():
             return
         self._ql_pointer = pos
+        delegate = listing.itemDelegate()
+        if delegate.keyboard_pointer is not None:
+            if listing.viewport().mapToGlobal(pos) == delegate.keyboard_pointer:
+                return
+            delegate.keyboard_pointer = None
+            listing.viewport().update()
         item = listing.itemAt(pos) if listing.viewport().rect().contains(pos) else None
         data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         if not data or data[0] != "history" or not listing.isVisible():
@@ -3416,7 +3490,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _ql_clear_undo(self):
         self._ql_undo_timer.stop()
         self._ql_removed.clear()
-        if self._ql_footer.currentWidget() is not self._ql_checking:
+        if self._ql_footer.currentWidget() not in (self._ql_checking, self._ql_retry):
             self._ql_footer.setCurrentIndex(0)
 
     def _ql_on_item_activated(self, item):
@@ -3448,7 +3522,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ensure_quick_launch_popup()
         popup = self._ql_popup
 
-        self._ql_missing.clear()
+        self._ql_errors.clear()
         # 重建内容（当前目录可能已变）+ 清空搜索
         self._ql_rebuild_dirs()
         if self._ql_search.text():
@@ -6329,6 +6403,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.quick_launch_btn.setToolTip(t("toolbar.quick_launch_tooltip"))
         if hasattr(self, '_ql_search'):
             self._ql_checking.setText(t("layout.checking"))
+            self._ql_retry.setText(t("quick_launch.retry"))
             self._ql_search.setPlaceholderText(t("quick_launch.placeholder"))
             self._ql_search.clear_button.setAccessibleName(t("log.clear"))
             self._ql_remove.setToolTip(t("quick_launch.remove"))

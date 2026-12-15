@@ -1492,6 +1492,8 @@ TRANSLATIONS = {
     "quick_launch.remove": "Rimuovi dalla cronologia",
     "quick_launch.undo": "Annulla rimozione",
     "quick_launch.open": "Apri {name}",
+    "quick_launch.unavailable": "Temporaneamente non disponibile",
+    "quick_launch.retry": "Tempo scaduto · Riprova",
     "quick_launch.missing": "Cartella non trovata",
     "quick_launch.no_matches": "Nessuna cartella corrispondente",
     "quick_launch.placeholder": "Cerca o incolla un percorso…",

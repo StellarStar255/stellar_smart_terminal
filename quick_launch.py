@@ -2,6 +2,7 @@
 from collections import defaultdict
 import os
 import re
+import stat
 from pathlib import Path
 
 from PyQt6.QtCore import QPointF, Qt
@@ -10,6 +11,29 @@ from PyQt6.QtWidgets import QHBoxLayout, QLineEdit, QStyle, QStyledItemDelegate,
 
 DETAIL_ROLE = Qt.ItemDataRole.UserRole + 1
 STATUS_ROLE = Qt.ItemDataRole.UserRole + 2
+
+
+def directory_error(path):
+    """Return a localized message key, or an empty string for a usable directory."""
+    try:
+        info = os.stat(path)
+        if not stat.S_ISDIR(info.st_mode):
+            return "quick_launch.missing"
+        if os.name == "posix" and not os.access(path, os.X_OK):
+            return "msg.permission_denied"
+    except PermissionError:
+        return "msg.permission_denied"
+    except (FileNotFoundError, NotADirectoryError):
+        # Unmounted volumes and unavailable shares can also report ENOENT.
+        if path.startswith(("/Volumes/", "/media/", "/run/media/", "/mnt/", "//", "\\\\")):
+            return "quick_launch.unavailable"
+        drive, _ = os.path.splitdrive(path)
+        if drive and not os.path.isdir(drive + os.sep):
+            return "quick_launch.unavailable"
+        return "quick_launch.missing"
+    except (OSError, ValueError, OverflowError):
+        return "quick_launch.unavailable"
+    return ""
 
 
 class CrossButton(QToolButton):
@@ -159,6 +183,7 @@ class DirectoryDelegate(QStyledItemDelegate):
     def __init__(self, listing, remove_button):
         super().__init__(listing)
         self.remove_button = remove_button
+        self.keyboard_pointer = None
 
     def remove_size(self, height):
         return min(height - 4, max(22, self.remove_button.fontMetrics().height() + 4))
@@ -172,6 +197,8 @@ class DirectoryDelegate(QStyledItemDelegate):
 
     def paint(self, painter, option, index):
         opt = QStyleOptionViewItem(option)
+        if self.keyboard_pointer is not None:
+            opt.state &= ~QStyle.StateFlag.State_MouseOver
         viewport = opt.widget.viewport().rect()
         # Clamp each row separately so short neighbours never scroll out of sight.
         row = opt.rect

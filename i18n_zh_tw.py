@@ -1492,6 +1492,8 @@ TRANSLATIONS = {
     "quick_launch.remove": "從歷史記錄中移除",
     "quick_launch.undo": "復原移除",
     "quick_launch.open": "開啟 {name}",
+    "quick_launch.unavailable": "暫時無法存取",
+    "quick_launch.retry": "檢查逾時，點擊重試",
     "quick_launch.missing": "找不到目錄",
     "quick_launch.no_matches": "沒有符合的目錄",
     "quick_launch.placeholder": "搜尋或貼上路徑…",

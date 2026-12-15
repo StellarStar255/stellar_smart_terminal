@@ -1568,6 +1568,8 @@ TRANSLATIONS = {
     "quick_launch.remove": "Quitar del historial",
     "quick_launch.undo": "Deshacer eliminación",
     "quick_launch.open": "Abrir {name}",
+    "quick_launch.unavailable": "No disponible temporalmente",
+    "quick_launch.retry": "Tiempo agotado · Reintentar",
     "quick_launch.missing": "Directorio no encontrado",
     "quick_launch.no_matches": "No hay directorios coincidentes",
     "quick_launch.placeholder": "Buscar o pegar una ruta…",

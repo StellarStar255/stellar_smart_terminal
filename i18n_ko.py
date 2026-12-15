@@ -1492,6 +1492,8 @@ TRANSLATIONS = {
     "quick_launch.remove": "기록에서 제거",
     "quick_launch.undo": "제거 취소",
     "quick_launch.open": "{name} 열기",
+    "quick_launch.unavailable": "일시적으로 접근할 수 없음",
+    "quick_launch.retry": "확인 시간 초과 · 다시 시도",
     "quick_launch.missing": "디렉터리를 찾을 수 없습니다",
     "quick_launch.no_matches": "일치하는 디렉터리가 없습니다",
     "quick_launch.placeholder": "경로 검색 또는 붙여넣기…",

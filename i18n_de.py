@@ -1492,6 +1492,8 @@ TRANSLATIONS = {
     "quick_launch.remove": "Aus Verlauf entfernen",
     "quick_launch.undo": "Entfernen rückgängig machen",
     "quick_launch.open": "{name} öffnen",
+    "quick_launch.unavailable": "Vorübergehend nicht verfügbar",
+    "quick_launch.retry": "Zeitüberschreitung · Erneut versuchen",
     "quick_launch.missing": "Verzeichnis nicht gefunden",
     "quick_launch.no_matches": "Keine passenden Verzeichnisse",
     "quick_launch.placeholder": "Pfad suchen oder einfügen…",
