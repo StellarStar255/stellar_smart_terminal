@@ -2665,6 +2665,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if not styles_scaled:
                 self._scale_gui_font_sizes(self._gui_font_size)
             self._apply_gui_font_to_git_panel()
+            if hasattr(self, "_ql_popup") and self._ql_popup.isVisible():
+                self._ql_fit_rows()
         finally:
             if updates_enabled:
                 self.setUpdatesEnabled(True)
@@ -2823,8 +2825,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)  # 透明背景，圆角不闪
 
         container = QWidget(popup)
+        container.setObjectName("quickLaunchContainer")
         container.setStyleSheet("""
-            QWidget {
+            #quickLaunchContainer {
                 background-color: #1a1a2e;
                 border: 1px solid #3d3d5c;
                 border-radius: 8px;
@@ -2884,8 +2887,17 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             QListWidget::item:selected { background-color: #667eea; }
             /* 仅对「非选中项」应用悬停高亮：划过当前选中项保持蓝色不变，避免闪烁。 */
             QListWidget::item:hover:!selected { background-color: #3d3d5c; }
+            QScrollBar, QScrollBar::add-page, QScrollBar::sub-page,
+            QAbstractScrollArea::corner { background: transparent; border: none; }
+            QScrollBar:vertical { width: 10px; margin: 0; }
+            QScrollBar:horizontal { height: 10px; margin: 0; }
+            QScrollBar::handle { background: #50506b; border-radius: 3px; }
+            QScrollBar::handle:vertical { min-height: 24px; margin: 0 2px; }
+            QScrollBar::handle:horizontal { min-width: 24px; margin: 2px 0; }
+            QScrollBar::handle:hover, QScrollBar::handle:pressed { background: #9092b0; }
+            QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; border: none; }
         """)
-        list_widget.setMaximumHeight(400)
+        list_widget.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerItem)
         layout.addWidget(list_widget)
 
         footer = QWidget()
@@ -3025,7 +3037,25 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if lst.count() > 0:
             lst.setCurrentRow(0)
         lst.setUpdatesEnabled(True)
+        if self._ql_popup.isVisible():
+            self._ql_fit_rows()
 
+    def _ql_fit_rows(self):
+        """Keep six whole rows while filtering, including when long names need a scrollbar."""
+        listing = self._ql_list
+        if not listing.count():
+            return
+        listing.doItemsLayout()
+        row_height = listing.sizeHintForRow(0)
+        bar = listing.horizontalScrollBar()
+        height = 6 * row_height + 2 * listing.frameWidth()
+        if bar.maximum() > 0:
+            height += bar.sizeHint().height()
+        if listing.height() != height:
+            listing.setFixedHeight(height)
+            listing.parentWidget().layout().activate()
+            self._ql_popup.layout().activate()
+            self._ql_popup.adjustSize()
 
     def _ql_on_item_activated(self, item):
         """列表项被点击/回车选中。"""
@@ -3079,6 +3109,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 if native is not None:
                     native.setMovable_(False)
         popup.adjustSize()
+        self._ql_fit_rows()
         self._position_quick_launch()
         QApplication.instance().installEventFilter(self._ql_filter)
         popup.setWindowOpacity(1)

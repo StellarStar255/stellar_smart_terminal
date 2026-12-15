@@ -1856,7 +1856,7 @@ TRANSLATIONS = {
     "terminal.default_name": {"zh": "终端 {n}", "en": "Terminal {n}", "fr": "Terminal {n}"},
 
     # ===== main_window.py - 快速启动搜索 =====
-    "quick_launch.placeholder": {"zh": "搜索或粘贴路径…", "en": "Search or paste path…", "fr": "Rechercher ou coller un chemin…"},
+    "quick_launch.placeholder": {"zh": "搜索或粘贴路径…", "en": "Search or paste a path…", "fr": "Rechercher ou coller un chemin…"},
 
     # ===== main_window.py - OpenAI Server 相关 =====
     "openai.stop_server": {"zh": "停止 OpenAI API 服务器 (端口 {port})", "en": "Stop OpenAI API Server (port {port})", "fr": "Arrêter le serveur API OpenAI (port {port})"},

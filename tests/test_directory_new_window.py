@@ -553,6 +553,33 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(len(win.detached_windows), 1)
         self.assertEqual(len(self.started), 2)
 
+    def test_quick_launch_six_full_rows(self):
+        win = self.win
+        root = Path(self.tmp.name)
+        win.working_dir_history = [str(root / f'orchard-{i}') for i in range(25)]
+        win.working_dir_history.append(str(root / ('meadow-' * 15)))
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        listing = win._ql_list
+        footer = win._ql_window_hint.parentWidget()
+        self.assertLess(listing.geometry().bottom(), footer.y())
+        for size in (0, 14, 18, 12):
+            win._gui_font_size = size
+            win._apply_gui_font()
+            for query in ('orchard', ''):
+                win._ql_search.setText(query)
+                self.app.processEvents()
+                self.assertEqual(listing.horizontalScrollBar().isVisible(), not query)
+                self.assertEqual(listing.verticalScrollBar().width(), 10)
+                self.assertLess(listing.geometry().bottom(), footer.y())
+                for first in (0, 3, listing.count() - 6):
+                    listing.verticalScrollBar().setValue(first)
+                    self.app.processEvents()
+                    with self.subTest(size=size, query=query, first=first):
+                        self.assertEqual(listing.visualItemRect(listing.item(first)).top(), 0)
+                        bottom = listing.visualItemRect(listing.item(first + 5)).bottom()
+                        self.assertEqual(bottom, listing.viewport().rect().bottom())
+
     def test_quick_launch_browse_stays_available(self):
         win = self.win
         folder = Path(self.tmp.name) / 'orchard'
