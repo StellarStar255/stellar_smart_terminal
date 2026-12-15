@@ -1945,7 +1945,7 @@ class _NavigatorEdgeTab(QWidget):
 
     def check_pointer(self):
         panel = self.panel
-        if panel.search_active and panel.search_input.hasFocus():
+        if panel.search_active and (panel.search_input.hasFocus() or panel._pending_search is not None):
             self._outside_since = None
             return
         # X11 can report button-up and the old frame while the WM is still
@@ -2565,7 +2565,7 @@ class WindowNavigatorPanel(QWidget):
 
         self._show_on_activate = False
         self._search_dismissed = False
-        self._search_revision = 0
+        self._pending_search = None
         self._x11_focus = _X11NavigatorFocus(self) if not embedded and QApplication.platformName() == 'xcb' else None
         self._edge_tab = None if embedded else _NavigatorEdgeTab(self)
         # 排序方式: 'time' (按创建时间) / 'name' (按名称) / 'manual' (手动排序)
@@ -2702,6 +2702,7 @@ class WindowNavigatorPanel(QWidget):
             layout.setSpacing(6)
 
         # 搜索框
+        self._search_composing = False
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText(t("window.search_placeholder"))
         self.search_input.setClearButtonEnabled(True)
@@ -3802,6 +3803,7 @@ class WindowNavigatorPanel(QWidget):
 
     def focus_search(self):
         # Repeating the shortcut selects the query without replacing the snapshot.
+        self._pending_search = None
         if not self.search_active:
             self._original_search = self.search_input.text()
             if self._embedded:
@@ -3833,6 +3835,7 @@ class WindowNavigatorPanel(QWidget):
         layout = self._search_layout
         if layout is None:
             return
+        self._pending_search = None
         self._search_layout = None
         self.search_input.setText(self._original_search)
         if self._embedded:
@@ -3856,7 +3859,7 @@ class WindowNavigatorPanel(QWidget):
                 self._edge_tab.stow(self.screen(), edge, self.frameGeometry())
 
     def _check_search_focus(self):
-        if sip.isdeleted(self) or not self.search_active:
+        if sip.isdeleted(self) or not self.search_active or self._pending_search is not None:
             return
         focus = QApplication.focusWidget()
         if focus is None or not self.isAncestorOf(focus):
@@ -3940,15 +3943,31 @@ class WindowNavigatorPanel(QWidget):
             return 2
         fields = (item.text(), title, str(window._window_cwd or ''))
         haystack = '\n'.join(fields).casefold().replace('\\', '/')
-        return 3 if all(word in haystack for word in keywords) else None
+        if all(word in haystack for word in keywords):
+            return 3
+        # Keep numbers, short queries, paths and multi-word searches literal.
+        if len(query) < 3 or not query.isalnum() or query.isdecimal():
+            return None
+        # Match each name separately, without spanning unrelated path components.
+        fuzzy = False
+        # The shared application suffix would otherwise match "smtra" on every row.
+        for name in dict.fromkeys(n.removesuffix(' - smart terminal') for n in names):
+            letters = iter(name)
+            if not all(char in letters for char in query):
+                continue
+            initials = ''.join(word[0] for word in re.findall(r'[^\W_]+', name))
+            if initials.startswith(query):
+                return 4
+            fuzzy = True
+        return 5 if fuzzy else None
 
     def _filter_window_list(self, text: str, *, preserve=False):
         """Select the best match without changing manual order or numbering."""
         if not preserve:
-            self._search_revision += 1
+            self._pending_search = None
         keywords = text.casefold().replace('\\', '/').split()
         query = ' '.join(keywords)
-        best, best_rank = None, 4
+        best, best_rank = None, math.inf
         for i in range(self.window_list.count()):
             item = self.window_list.item(i)
             rank = self._search_rank(item, keywords, query) if keywords else 0
@@ -4433,33 +4452,45 @@ class WindowNavigatorPanel(QWidget):
         window = self._resolve_window(item)
         if window is None or item.isHidden():
             return
-        revision = self._search_revision
-        filtered = not self._embedded and not self.search_active and bool(self.search_input.text())
-        self._finish_shortcut_search()
-        self._switch_to_window(window)
-        if filtered:
-            self._clear_search_after_activation(window, revision)
+        if not self.search_active and (self._embedded or not self.search_input.text()):
+            self._switch_to_window(window)
+            return
+        if self._pending_search is not None and self._pending_search[0]() is window:
+            return
 
-    def _clear_search_after_activation(self, window, revision):
-        # Activation may arrive after the click, especially during a Dock restore.
-        # Observe it without raising the window again or stealing keyboard focus.
-        nav_ref, target_ref = weakref.ref(self), weakref.ref(window)
+        # Set this before switching: activation can synchronously move focus.
+        pending = (weakref.ref(window), time.monotonic() + 3.2)
+        self._pending_search = pending
+        self._switch_to_window(window)
+        self._finish_search_after_activation(pending)
+
+    def _finish_search_after_activation(self, pending):
+        # Dock restores are asynchronous. Never raise the target again here.
+        target_ref, deadline = pending
+        nav_ref = weakref.ref(self)
         app = QApplication.instance()
         request = getattr(app, '_navigator_activation_request', None)
-        deadline = time.monotonic() + 3.2
 
         def check():
             nav, target = nav_ref(), target_ref()
-            if (nav is None or sip.isdeleted(nav) or target is None or sip.isdeleted(target)
-                    or nav._search_revision != revision
+            if nav is None or sip.isdeleted(nav) or nav._pending_search is not pending:
+                return
+            if (target is None or sip.isdeleted(target)
                     or getattr(app, '_navigator_activation_request', None) is not request):
+                nav._pending_search = None
                 return
             if (app.activeWindow() is target and app.focusWindow() is target.windowHandle()
                     and target.isVisible() and not target.isMinimized()):
-                nav.search_input.clear()
+                nav._pending_search = None
+                if nav.search_active:
+                    nav._finish_shortcut_search()
+                else:
+                    nav.search_input.clear()
                 nav.select_window(target)
             elif time.monotonic() < deadline:
                 QTimer.singleShot(40, check)
+            else:
+                nav._pending_search = None
 
         QTimer.singleShot(0, check)
 
@@ -4521,9 +4552,19 @@ class WindowNavigatorPanel(QWidget):
                     obj._drag_offset = None
                     self._sync_floating_visibility(QApplication.applicationState())
             if obj is self.search_input:
-                if event.type() == QEvent.Type.FocusOut and self.search_active:
-                    # Let a click inside the list reach its target before restoring.
-                    QTimer.singleShot(0, self._check_search_focus)
+                if event.type() == QEvent.Type.InputMethod:
+                    self._search_composing = bool(event.preeditString())
+                elif event.type() in (QEvent.Type.FocusOut, QEvent.Type.Hide):
+                    self._search_composing = False
+                    if self.search_active and event.type() == QEvent.Type.FocusOut:
+                        # Let a click inside the list reach its target before restoring.
+                        QTimer.singleShot(0, self._check_search_focus)
+                elif self._search_composing and event.type() == QEvent.Type.ShortcutOverride:
+                    # Reserve candidate selection keys for the input method and line edit.
+                    event.accept()
+                    return True
+                elif self._search_composing and event.type() == QEvent.Type.KeyPress:
+                    return False
                 elif self._passive_clicks and event.type() == QEvent.Type.MouseButtonPress:
                     self._activate_search(Qt.FocusReason.MouseFocusReason)
             if (not self._embedded and obj is self.search_input
@@ -4955,7 +4996,7 @@ class WindowNavigatorPanel(QWidget):
             except RuntimeError:
                 self._refresh_window_list()
         # 钉死模式的列表高亮仍指向宿主，但键盘焦点交给被点击的终端。
-        if self._pinned_window() is not None:
+        if self._pinned_window() is not None and self._pending_search is None:
             self.select_window(None)
 
     def showEvent(self, event):

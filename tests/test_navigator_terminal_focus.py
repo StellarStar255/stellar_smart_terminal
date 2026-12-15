@@ -1,6 +1,7 @@
 """Clicking a navigator hands keyboard input to the destination's active pane."""
 import os
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -37,6 +38,14 @@ def press_cmd_shift_arrow(widget, key):
             0, window_number, None, char, char, False, code)
         NSApp.postEvent_atStart_(event, False)
     QTest.qWait(30)
+
+
+def wait_for_search_restoration(nav):
+    for _ in range(50):
+        if not nav.search_active:
+            return
+        QTest.qWait(10)
+    assert not nav.search_active
 
 
 def wait_for_activated_terminal(widget):
@@ -2722,7 +2731,7 @@ def test_navigator_hover_updates_only_changed_rows(windows, monkeypatch):
 @pytest.mark.parametrize("enabled,folded", [(False, True), (True, True), (True, False)])
 @pytest.mark.parametrize("exit_key", [Qt.Key.Key_Escape, Qt.Key.Key_Return])
 def test_search_windows_restores_sidebar(windows, activate_test_window, enabled, folded, exit_key):
-    app, (host, peer) = windows
+    _, (host, peer) = windows
     MainWindow._set_navigator_dock_mode('embed')
     if not host.explorer_panel_visible:
         host._toggle_explorer_panel()
@@ -2743,8 +2752,7 @@ def test_search_windows_restores_sidebar(windows, activate_test_window, enabled,
     nav.window_list.setCurrentItem(nav._items_by_window[id(peer)])
     QTest.keyClick(nav.search_input, exit_key)
     wait_for_activated_terminal(peer.terminal if exit_key == Qt.Key.Key_Return else host.terminal)
-    app.processEvents()
-    assert not nav.search_active
+    wait_for_search_restoration(nav)
     assert nav.search_input.text() == "meadow"
     assert nav.fold_button.isChecked() == folded
     assert nav.search_input.isVisible() == (enabled and not folded)
@@ -2847,7 +2855,132 @@ def test_search_windows_returns_to_edge_after_mouse_switch(windows, activate_tes
         app.processEvents()
         QTest.mouseRelease(listing.viewport(), Qt.MouseButton.LeftButton, pos=target)
         wait_for_activated_terminal(peer.terminal)
+        wait_for_search_restoration(nav)
         assert not nav.isVisible() and nav.navigator_visible()
         assert tab.docked_screen is screen and tab.docked_edge == "right"
+    finally:
+        MainWindow._set_navigator_dock_mode("embed")
+
+
+def test_shortcut_search_waits_for_activation_and_ignores_duplicate_enter(windows, activate_test_window):
+    app, (host, peer) = windows
+    MainWindow._set_navigator_dock_mode("embed")
+    activate_test_window(host)
+    host._search_windows()
+    nav = host.nav_panel
+    edit = nav.search_input
+    wait_for_keyboard_focus(edit)
+    peer.setWindowTitle("Iris Garden")
+    nav._compact_mode = False
+    nav._force_refresh()
+    edit.setText("Iris")
+    with patch.object(nav, "_activate_window") as activate:
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        QTest.qWait(60)
+        activate.assert_called_once_with(peer)
+        assert edit.text() == "Iris" and nav.search_active
+        assert nav._resolve_window(nav.window_list.currentItem()) is peer
+        # Expire the activation deadline without delaying other Qt timers.
+        with patch("window_navigator.time", wraps=time) as clock:
+            clock.monotonic.return_value = nav._pending_search[1] + 1
+            QTest.qWait(100)
+        assert nav._pending_search is None and edit.text() == "Iris"
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        assert activate.call_count == 2
+        edit.setText("Garden")
+        app.processEvents()
+        assert nav._pending_search is None and nav.search_active
+    QTest.keyClick(edit, Qt.Key.Key_Return)
+    wait_for_activated_terminal(peer.terminal)
+    wait_for_search_restoration(nav)
+    assert not edit.text()
+
+
+@pytest.mark.parametrize("mode", ["embed", "float"])
+def test_window_search_composition_precedes_navigation(windows, activate_test_window, mode):
+    from PyQt6.QtGui import QInputMethodEvent
+
+    app, (host, peer) = windows
+    MainWindow._set_navigator_dock_mode(mode)
+    try:
+        activate_test_window(host)
+        host._search_windows()
+        nav = host.nav_panel if mode == "embed" else MainWindow._global_window_navigator
+        edit = nav.search_input
+        wait_for_keyboard_focus(edit)
+        host.setWindowTitle("松林")
+        peer.setWindowTitle("竹林")
+        nav._compact_mode = False
+        nav._force_refresh()
+        selected = nav.window_list.currentItem()
+        switched = QSignalSpy(nav.window_switch_requested)
+        for key in (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Escape):
+            app.sendEvent(edit, QInputMethodEvent("zhu", []))
+            QTest.keyClick(edit, key)
+            assert nav.search_active and not switched
+            assert nav.window_list.currentItem() is selected
+        commit = QInputMethodEvent()
+        commit.setCommitString("竹")
+        app.sendEvent(edit, commit)
+        assert edit.text() == "竹"
+        assert nav._resolve_window(nav.window_list.currentItem()) is peer
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        wait_for_activated_terminal(peer.terminal)
+        assert len(switched) == 1
+    finally:
+        MainWindow._set_navigator_dock_mode("embed")
+
+
+def test_search_abbreviations_preserve_literal_matches_and_order(windows):
+    _, (first, second) = windows
+    first.setWindowTitle("Sunset Trail - Smart Terminal")
+    second.setWindowTitle("silver_summit_trail - Smart Terminal")
+    nav = first.nav_panel
+    nav._compact_mode = False
+    nav._sort_mode = 'manual'
+    nav._persisted_order = [first._workspace_id, second._workspace_id]
+    nav._force_refresh()
+    listing = nav.window_list
+    rows = [listing.item(i).text() for i in range(listing.count())]
+    for query in ("SST", "smtra", "summit tra"):
+        nav.search_input.setText(query)
+        assert nav._resolve_window(listing.currentItem()) is second
+        assert [listing.item(i).text() for i in range(listing.count())] == rows
+        if query == "smtra":
+            assert nav._items_by_window[id(first)].isHidden()
+    first.setWindowTitle("SST")
+    nav._force_refresh()
+    nav.search_input.setText("sst")
+    assert nav._resolve_window(listing.currentItem()) is first
+    assert not nav._items_by_window[id(second)].isHidden()
+    first.setWindowTitle("Field 1-2-3")
+    nav._force_refresh()
+    for query in ("123", "sv", "s/tra", "sstr z"):
+        nav.search_input.setText(query)
+        assert listing.currentItem() is None
+
+
+def test_repeated_shortcut_search_switches_keep_terminal_focus(windows, activate_test_window):
+    _, (first, second) = windows
+    MainWindow._set_navigator_dock_mode("float")
+    try:
+        activate_test_window(first)
+        for _ in range(5):
+            for source, target in ((first, second), (second, first)):
+                source._search_windows()
+                nav = MainWindow._global_window_navigator
+                wait_for_keyboard_focus(nav.search_input)
+                first.setWindowTitle("Wildflower Ridge - Smart Terminal")
+                second.setWindowTitle("Cedar Valley - Smart Terminal")
+                nav._compact_mode = False
+                nav._force_refresh()
+                QTest.keyClicks(nav.search_input, "cdval" if target is second else "wfrid")
+                assert nav._resolve_window(nav.window_list.currentItem()) is target
+                QTest.keyClick(nav.search_input, Qt.Key.Key_Return)
+                wait_for_activated_terminal(target.terminal)
+                wait_for_search_restoration(nav)
+                assert nav._pending_search is None
+                assert_keyboard_reaches(target.terminal)
     finally:
         MainWindow._set_navigator_dock_mode("embed")
