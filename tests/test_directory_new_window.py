@@ -1196,7 +1196,11 @@ class DirectoryNewWindowTest(unittest.TestCase):
             # pointer remains over the button. Recover without another move.
             QApplication.sendEvent(listing.viewport(), QEvent(QEvent.Type.Leave))
             QTest.qWait(100)
-            self.assertIs(win._ql_popup.childAt(pos), button)
+            self.assertIs(win._ql_popup.childAt(pos), button, (
+                count, win._ql_popup.isVisible(), win._ql_hover_timer.isActive(),
+                button.isVisible(), button.geometry(), pos, win._ql_pointer,
+                listing.viewport().geometry(), listing.visualItemRect(listing.item(0)),
+            ))
             QTest.mouseClick(win._ql_popup.windowHandle(), Qt.MouseButton.LeftButton, pos=pos)
             self.app.processEvents()
             self.assertTrue(win._ql_popup.isVisible())

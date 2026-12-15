@@ -96,7 +96,7 @@ jobs:
         run: |
           foreach ($backend in 'offscreen', 'windows') {
             $env:QT_QPA_PLATFORM = $backend
-            python -m pytest -v --timeout=40 --timeout-method=thread tests/test_directory_new_window.py -k "directory_width_tracks or new_window_uses_path"
+            python -m pytest -v --timeout=40 --timeout-method=thread tests/test_directory_new_window.py -k "directory_width_tracks or new_window_uses_path or quick_launch_remove_and_undo or quick_launch_six_full_rows or quick_launch_mixed_font_heights"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
 
