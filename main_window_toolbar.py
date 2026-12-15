@@ -1405,7 +1405,7 @@ class ToolbarMixin:
         self.dir_toolbar.addWidget(self.open_dir_window_btn)
 
         # 当前目录显示
-        self.dir_toolbar.addSeparator()
+        self._dir_separator = self.dir_toolbar.addSeparator()
         self.current_dir_label = QLabel(t("dir.current", cwd=self._window_cwd))
         self.current_dir_label.setStyleSheet("color: #667eea; font-size: 11px;")
         self.current_dir_label.setToolTip(self._window_cwd)
@@ -1429,11 +1429,17 @@ class ToolbarMixin:
         margins = bar.layout().contentsMargins()
         remaining = bar.width() - margins.left() - margins.right() - bar._extension.sizeHint().width()
         for widget in controls:
-            remaining -= min(widget.maximumWidth(), widget.sizeHint().width())
-        remaining -= (len(controls) + 1) * bar.layout().spacing()
+            # A fixed-width history button can be wider than its icon-based hint.
+            hint = widget.sizeHint().width()
+            remaining -= max(widget.minimumWidth(), min(widget.maximumWidth(), hint))
+        separator = bar.widgetForAction(self._dir_separator)
+        if separator is not None:
+            remaining -= separator.sizeHint().width()
+        remaining -= (len(controls) + 2) * bar.layout().spacing()
         width = max(240, min(600, remaining))
         if self.working_dir_combo.minimumWidth() != width:
             self.working_dir_combo.setFixedWidth(width)
+            bar.layout().activate()
 
     def _detach_main_toolbar_actions(self):
         for action in self.main_toolbar.actions():

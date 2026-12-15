@@ -62,7 +62,14 @@ class DirectoryNewWindowTest(unittest.TestCase):
 
         def geometry():
             QTest.qWait(30)
-            self.assertTrue(w.open_dir_window_btn.isVisible())
+            controls = (w.dir_label, combo, w.dir_dropdown_btn, w.dir_back_btn,
+                        w.browse_btn, w.open_dir_window_btn, w.dir_toolbar._extension)
+            visible = [control for control in controls if control.isVisible()]
+            self.assertIn(w.open_dir_window_btn, visible)
+            self.assertIn(combo, visible)
+            for left, right in zip(visible, visible[1:]):
+                self.assertFalse(left.geometry().intersects(right.geometry()),
+                                 (left.geometry(), right.geometry()))
             return combo.width(), w.dir_dropdown_btn.x(), w.open_dir_window_btn.x()
 
         w.resize(1600, 800)
@@ -91,8 +98,9 @@ class DirectoryNewWindowTest(unittest.TestCase):
         w.current_dir_label.setText('/archive')
         self.assertEqual(geometry(), narrow)
         self.assertEqual(editor.toolTip(), '/archive')
-        w.resize(1600, 800)
-        self.assertEqual(geometry(), wide)
+        for size in (1600, 1000, 1600, 1000, 1600):
+            w.resize(size, 800)
+            self.assertEqual(geometry(), wide if size == 1600 else narrow)
 
     def test_managed_paths_survive_filter_save_restart_and_stale_window(self):
         import app_config
