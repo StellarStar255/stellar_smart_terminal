@@ -2889,31 +2889,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         footer = QWidget()
         footer.setObjectName("quickLaunchFooter")
         footer.setStyleSheet("""
-            #quickLaunchFooter { border: none; border-top: 1px solid #3d3d5c; border-radius: 0; }
-            QLabel { color: #b9bbd2; background: transparent; border: none; font-size: 12px; }
-            QLabel[keycap="true"] {
-                color: #e0e1f2; background: #30304b; border: 1px solid #525273;
-                border-radius: 4px; padding: 2px 5px;
-            }
+            #quickLaunchFooter { border: none; border-top: 1px solid #303049; border-radius: 0; }
+            QLabel { color: #9698b0; background: transparent; border: none; font-size: 11px; }
             QLabel[highlight="true"] { color: #b4c5ff; }
-            QLabel[keycap="true"][highlight="true"] {
-                background: #465aba; border-color: #849aff; color: white;
-            }
         """)
         hints = QHBoxLayout(footer)
-        hints.setContentsMargins(2, 7, 2, 1)
+        hints.setContentsMargins(4, 6, 4, 1)
         hints.setSpacing(6)
-        enter = QLabel("Enter")
-        self._ql_window_key = QLabel("Shift+Enter")
         self._ql_tab_hint = QLabel(t("shortcuts.act.new_tab"))
+        self._ql_window_key = QLabel("Shift+Enter")
         self._ql_window_hint = QLabel(t("menu.new_window"))
-        for key, label in ((enter, self._ql_tab_hint), (self._ql_window_key, self._ql_window_hint)):
-            key.setProperty("keycap", True)
-            hints.addWidget(key)
-            hints.addWidget(label)
-            if key is enter:
-                hints.addStretch()
-                hints.addSpacing(14)
+        hints.addWidget(QLabel("Enter"))
+        hints.addWidget(self._ql_tab_hint)
+        hints.addStretch()
+        hints.addSpacing(14)
+        hints.addWidget(self._ql_window_key)
+        hints.addWidget(self._ql_window_hint)
         layout.addWidget(footer)
 
         search_input.textChanged.connect(self._ql_update_list)

@@ -476,6 +476,23 @@ class DirectoryNewWindowTest(unittest.TestCase):
         QTest.keyClick(win._ql_search, Qt.Key.Key_Escape)
         self.assertFalse(popup.isVisible())
 
+    def test_quick_launch_stays_anchored_when_dragging_footer(self):
+        from PyQt6.QtCore import QPoint
+        win = self.win
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        popup = win._ql_popup
+        origin = popup.pos()
+        for target in (win._ql_window_hint, win._ql_tab_hint.parentWidget(), popup):
+            start = target.rect().center()
+            end = start + QPoint(-95, 70)
+            QTest.mousePress(target, Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseMove(target, end)
+            QTest.mouseRelease(target, Qt.MouseButton.LeftButton, pos=end)
+            self.app.processEvents()
+            self.assertEqual(popup.pos(), origin)
+            self.assertTrue(popup.isVisible())
+
     def test_quick_launch_popup_retranslates_without_losing_selection(self):
         from i18n import get_language, set_language, t
 
