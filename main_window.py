@@ -2858,7 +2858,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_browse.setStyleSheet("""
             QPushButton {
                 color: #e0e1f2; background: #30304b; border: 1px solid #525273;
-                border-radius: 4px; padding: 5px 8px; font-size: 12px;
+                border-radius: 4px; padding: 5px; font-size: 12px;
             }
             QPushButton:hover, QPushButton:focus { background: #404068; border-color: #849aff; }
             QPushButton:pressed { background: #465aba; }
