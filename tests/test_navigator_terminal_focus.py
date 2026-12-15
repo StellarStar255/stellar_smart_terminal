@@ -1900,6 +1900,48 @@ def test_startup_restores_float_and_quit_preserves_explicit_choice(windows, monk
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+@pytest.mark.parametrize("docked", [False, True])
+def test_startup_recovers_ordered_out_navigator(windows, monkeypatch, activate_test_window, docked):
+    app, (w, _) = windows
+    if app.platformName() != "cocoa":
+        pytest.skip("AppKit can order out a window while Qt still marks it visible")
+    activate_test_window(w)
+    monkeypatch.setattr(MainWindow, '_navigator_dock_mode', 'float')
+    monkeypatch.setattr(MainWindow, '_global_window_navigator', None)
+    w._saved_navigator_enabled = True
+    area = w.screen().availableGeometry()
+    config = {'navigator_geometry': [area.right() - 319, area.top() + 80, 320, 240],
+              'navigator_edge_auto_hide': True}
+    with patch('app_config.read_config', return_value=config), patch('app_config.update_config'), patch(
+            'window_navigator.QCursor.pos', return_value=area.topLeft()):
+        w._restore_navigator_on_startup()
+        panel = MainWindow._global_window_navigator
+        try:
+            tab = panel._edge_tab
+            if docked:
+                tab.stow(w.screen(), 'right', panel.frameGeometry())
+            surface = tab if docked else panel
+            native = w._native_ns_window(surface)
+            QTest.qWait(100)
+            assert native.isVisible()
+            position = surface.pos()
+            focus = app.focusWindow()
+            native.orderOut_(None)
+            assert surface.isVisible() and not native.isVisible()
+            for _ in range(30):
+                QTest.qWait(50)
+                if native.isVisible():
+                    break
+            assert native.isVisible()
+            assert surface.pos() == position
+            assert app.focusWindow() is focus
+            panel.hide()
+            QTest.qWait(800)
+            assert not native.isVisible() and not panel.navigator_visible()
+        finally:
+            panel.close()
+
+
 @pytest.mark.parametrize('edge', ['left', 'right'])
 def test_startup_shows_restored_edge_until_first_mouse_visit(windows, monkeypatch, edge, activate_test_window):
     _, (w, _) = windows
