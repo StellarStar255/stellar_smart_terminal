@@ -1900,8 +1900,8 @@ def test_startup_restores_float_and_quit_preserves_explicit_choice(windows, monk
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
-@pytest.mark.parametrize("docked", [False, True])
-def test_startup_recovers_ordered_out_navigator(windows, monkeypatch, activate_test_window, docked):
+@pytest.mark.parametrize("docked,background", [(False, False), (True, False), (True, True)])
+def test_startup_recovers_ordered_out_navigator(windows, monkeypatch, activate_test_window, docked, background):
     app, (w, _) = windows
     if app.platformName() != "cocoa":
         pytest.skip("AppKit can order out a window while Qt still marks it visible")
@@ -1928,6 +1928,13 @@ def test_startup_recovers_ordered_out_navigator(windows, monkeypatch, activate_t
             focus = app.focusWindow()
             native.orderOut_(None)
             assert surface.isVisible() and not native.isVisible()
+            if background:
+                # A check that expires in the background must not order the
+                # handle in until the terminal returns to the foreground.
+                with patch.object(QApplication, 'applicationState', return_value=Qt.ApplicationState.ApplicationInactive):
+                    QTest.qWait(850)
+                    assert not native.isVisible()
+                panel._sync_floating_visibility(Qt.ApplicationState.ApplicationActive)
             for _ in range(30):
                 QTest.qWait(50)
                 if native.isVisible():

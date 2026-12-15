@@ -1431,6 +1431,11 @@ class _NavigatorEdgeTab(QWidget):
         self._focus_settle.setSingleShot(True)
         self._focus_settle.setInterval(500)
         self._focus_settle.timeout.connect(self._finish_focus_change)
+        self._visibility_check = QTimer(self)
+        self._visibility_check.setSingleShot(True)
+        self._visibility_check.setInterval(650)
+        self._visibility_check.timeout.connect(self._check_native_visibility)
+        self._native_recovery_times = {}
         app = QApplication.instance()
         app.screenRemoved.connect(self.screen_removed)
         app.screenAdded.connect(self._screen_added)
@@ -1444,6 +1449,44 @@ class _NavigatorEdgeTab(QWidget):
                 app.aboutToQuit.connect(self._stop_background_checks)
             except ImportError:
                 pass
+
+    def eventFilter(self, obj, event):
+        # AppKit may order a tool out without a QWidget hide event. A covered
+        # window also loses exposure, so confirm native visibility after settling.
+        if event.type() == QEvent.Type.Show or (event.type() == QEvent.Type.Expose and not obj.isExposed()):
+            self._visibility_check.start()
+        return False
+
+    def _check_native_visibility(self):
+        if (sip.isdeleted(self.panel) or self._focus_settle.isActive()
+                or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive
+                or QApplication.platformName() != 'cocoa'):
+            return
+        surface = self if self.docked_screen is not None else self.panel
+        if not surface.isVisible() or surface.isMinimized():
+            return
+        handle = surface.windowHandle()
+        if handle is None or handle.isExposed():
+            return
+        try:
+            import objc
+            from AppKit import NSApplication
+            native = objc.objc_object(c_void_p=int(surface.winId())).window()
+            if (native is None or native.isVisible() or not native.isOnActiveSpace()
+                    or native.isMiniaturized() or NSApplication.sharedApplication().isHidden()):
+                return
+            # Never fight a compositor that repeatedly orders the tool out.
+            now = time.monotonic()
+            kind = "handle" if surface is self else "panel"
+            last = self._native_recovery_times.get(kind)
+            if last is not None and now - last < 5:
+                return
+            self._native_recovery_times[kind] = now
+            native.orderFront_(None)
+            logger.info("Navigator %s ordered out by AppKit, visible after recovery: %s",
+                        kind, native.isVisible())
+        except (ImportError, AttributeError, RuntimeError):
+            logger.debug("Native navigator visibility check unavailable", exc_info=True)
 
     def _application_state_changed(self, state):
         if sip.isdeleted(self.panel):
@@ -1996,6 +2039,7 @@ class _NavigatorEdgeTab(QWidget):
         self.setGeometry(strip)
 
     def dismiss(self):
+        self._visibility_check.stop()
         self._screen_settle.stop()
         self._companion = None
         self._placement_timer.stop()
@@ -2507,6 +2551,9 @@ class WindowNavigatorPanel(QWidget):
             # the outset: its queued initial resize can arrive before show().
             position = self.pos() if self.testAttribute(Qt.WidgetAttribute.WA_Moved) else None
             _configure_passive_panel(self, hide_on_deactivate=False)
+            for surface in (self, self._edge_tab):
+                if surface.windowHandle() is not None:
+                    surface.windowHandle().installEventFilter(self._edge_tab)
             if position is not None:
                 # Native frame margins are now known; move by the frame origin.
                 self.move(position)
@@ -2992,6 +3039,10 @@ class WindowNavigatorPanel(QWidget):
 
     def _sync_floating_visibility(self, state):
         tab = self._edge_tab
+        # A background exposure check can expire while inactive. Returning
+        # to the foreground need not produce a second native expose event.
+        if state == Qt.ApplicationState.ApplicationActive and QApplication.platformName() == 'cocoa':
+            tab._visibility_check.start()
         if state != Qt.ApplicationState.ApplicationActive:
             if self._client_drag_active():
                 return
