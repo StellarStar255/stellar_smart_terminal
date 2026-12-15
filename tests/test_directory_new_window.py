@@ -102,6 +102,33 @@ class DirectoryNewWindowTest(unittest.TestCase):
             w.resize(size, 800)
             self.assertEqual(geometry(), wide if size == 1600 else narrow)
 
+    def test_directory_width_tracks_sidebar_across_overflow(self):
+        import i18n
+        self.addCleanup(i18n.set_language, i18n.get_language())
+        i18n.set_language('de')
+        w = self.win
+        w._apply_language()
+        w.resize(1200, 800)
+        w._set_full_height_sidebar(True)
+        w._toggle_explorer_panel()
+        bar = w.dir_toolbar
+        combo = w.working_dir_combo
+        w.current_dir_label.setText('/archive/' * 60)
+        for position in range(200, 651, 10):
+            w.sidebar_splitter.moveSplitter(position, 1)
+            QTest.qWait(15)
+            self.assertTrue(combo.isVisible())
+            self.assertFalse(combo.geometry().intersects(w.dir_dropdown_btn.geometry())
+                             and w.dir_dropdown_btn.isVisible(), position)
+        self.assertTrue(bar._extension.isVisible())
+        QTest.keyClick(bar._extension, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertTrue(w.open_dir_window_btn.isVisible())
+        bar.collapse()
+        w.sidebar_splitter.moveSplitter(200, 1)
+        QTest.qWait(30)
+        self.assertTrue(w.open_dir_window_btn.isVisible())
+
     def test_managed_paths_survive_filter_save_restart_and_stale_window(self):
         import app_config
         from dialogs import DirectoryHistoryDialog

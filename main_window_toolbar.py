@@ -1428,14 +1428,23 @@ class ToolbarMixin:
         # LayoutRequest can arrive while layout().geometry() is still invalid.
         margins = bar.layout().contentsMargins()
         remaining = bar.width() - margins.left() - margins.right() - bar._extension.sizeHint().width()
+        widths = []
         for widget in controls:
             # A fixed-width history button can be wider than its icon-based hint.
             hint = widget.sizeHint().width()
-            remaining -= max(widget.minimumWidth(), min(widget.maximumWidth(), hint))
+            widths.append(max(widget.minimumWidth(), min(widget.maximumWidth(), hint)))
         separator = bar.widgetForAction(self._dir_separator)
         if separator is not None:
             remaining -= separator.sizeHint().width()
         remaining -= (len(controls) + 2) * bar.layout().spacing()
+        remaining -= sum(widths)
+        # When the row is full, Qt may squeeze a fixed-width editor under
+        # its neighbour to fit the extension. Leave the trailing actions
+        # in the foldout and size the editor for the controls that still fit.
+        for action_width in reversed(widths[1:]):
+            if remaining >= 240:
+                break
+            remaining += action_width + bar.layout().spacing()
         width = max(240, min(600, remaining))
         if self.working_dir_combo.minimumWidth() != width:
             self.working_dir_combo.setFixedWidth(width)
