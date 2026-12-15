@@ -752,6 +752,8 @@ TRANSLATIONS = {
     "git.proxy_label": "代理 URL:",
     "git.proxy_placeholder": "http://127.0.0.1:7897 (留空 = 不使用代理)",
     "git.proxy_help": "應用到本程式內的所有 Git HTTPS 操作（push/pull/fetch/clone 等）。\n僅影響本程式，不修改全域性 git config。\n注意：SSH 協議（git@host:...）的遠端不受 HTTP 代理影響，請在 ~/.ssh/config 設定。",
+    "git.commit_language": "提交訊息語言",
+    "git.follow_interface": "跟隨介面語言",
     "git.menu_proxy": "代理",
     "git.proxy_none": "(不使用代理)",
     "git.proxy_add_new": "新增新代理…",

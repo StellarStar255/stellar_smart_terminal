@@ -792,6 +792,8 @@ TRANSLATIONS = {
     "git.proxy_label": "プロキシURL：",
     "git.proxy_placeholder": "http://127.0.0.1:7897（空欄でプロキシなし）",
     "git.proxy_help": "このアプリ内のすべてのGit HTTPS操作（push、pull、fetch、cloneなど）に適用します。\nGitのグローバル設定には影響しません。\nSSHリモート（git@host:...）はHTTPプロキシを使用しません。~/.ssh/config で設定してください。",
+    "git.commit_language": "コミットメッセージの言語",
+    "git.follow_interface": "表示言語に合わせる",
     "git.menu_proxy": "プロキシ",
     "git.proxy_none": "（プロキシなし）",
     "git.proxy_add_new": "プロキシを追加…",

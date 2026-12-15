@@ -96,6 +96,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
   - **Markdown 编辑** — 列表行尾按回车，自动续写项目、递增编号或添加未勾选的任务。空项目上再按回车结束列表。代码围栏起始行按回车会补齐闭合围栏。Shift+Enter 可直接换行。选中单行文字后右键设置格式，也可用 Ctrl+B 加粗、Ctrl+I 斜体、Ctrl+Shift+C 行内代码、Ctrl+Shift+K 插入链接。macOS 将 Ctrl 换成 ⌘。
   - **列表与格式** — Tab 和 Shift+Tab 调整列表层级，Ctrl+Shift+L 切换任务列表，Ctrl+Shift+S 切换删除线，Ctrl+Shift+J 把选中行包成代码块。右键可单独设置 Markdown 源码自动换行，默认跟随全局设置。
 - **Git GUI** — stage, commit, push, pull, diff, branch
+  - 在 Git 面板打开 **⚙ → 提交信息语言**，可以为所有窗口和仓库指定 AI 生成提交信息时使用的语言，默认跟随界面语言。
 - **LLM Proxy / LLM 代理** — OpenAI-compatible / 兼容 OpenAI 接口
 - **VS Code Extensions / VS Code 扩展浏览**
 - **界面语言** — 简体中文、繁体中文、英语、法语、日语、西班牙语、韩语、阿拉伯语、德语、意大利语、葡萄牙语（巴西）、俄语和土耳其语

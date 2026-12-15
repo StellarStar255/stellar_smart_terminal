@@ -752,6 +752,8 @@ TRANSLATIONS = {
     "git.proxy_label": "프록시 URL:",
     "git.proxy_placeholder": "http://127.0.0.1:7897 (비워 두면 프록시 없음)",
     "git.proxy_help": "앱 내 모든 Git HTTPS 작업(push/pull/fetch/clone 등)에 적용됩니다.\n전역 Git 설정은 변경하지 않습니다.\nSSH 원격(git@host:...)에는 HTTP 프록시가 적용되지 않습니다. ~/.ssh/config에서 설정하세요.",
+    "git.commit_language": "커밋 메시지 언어",
+    "git.follow_interface": "화면 언어 따르기",
     "git.menu_proxy": "프록시",
     "git.proxy_none": "(프록시 없음)",
     "git.proxy_add_new": "새 프록시 추가…",

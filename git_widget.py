@@ -23,7 +23,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QFont, QColor, QBrush, QTextCursor, QTextCharFormat, QTextBlockFormat,
-    QFontMetrics, QPainter, QPen, QAction, QIcon, QPixmap, QPainterPath
+    QFontMetrics, QPainter, QPen, QAction, QActionGroup, QIcon, QPixmap, QPainterPath
 )
 
 import proxy_settings
@@ -209,7 +209,7 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
 
 from git_manager import GitManager, GitFile, FileStatus, worktree_git_dir
 from widgets import SIDEBAR_ACTION_RIGHT_MARGIN, SIDEBAR_ACTION_SPACING
-from i18n import t, get_language
+from i18n import SUPPORTED_LANGUAGES, t, get_language
 import app_config
 from app_logging import get_logger
 
@@ -3702,6 +3702,32 @@ class GitPanel(QWidget):
             self._git_manager.set_proxy(url)
             self.proxy_chosen.emit(url)
 
+    @staticmethod
+    def _commit_language():
+        # Read on demand so existing windows also pick up changes and imports.
+        return app_config.read_config().get('git_commit_language', 'auto')
+
+    def _set_commit_language(self, code):
+        if not app_config.update_config({'git_commit_language': code},
+                                        description='Git commit message language'):
+            QMessageBox.warning(self, t("msg.save_failed"), t("status.config_save_failed"))
+
+    def _add_commit_language_menu(self, menu):
+        current = self._commit_language()
+        label = SUPPORTED_LANGUAGES.get(current, t("git.follow_interface"))
+        languages = menu.addMenu(f"{t('git.commit_language')}  ({label})")
+        languages.setStyleSheet(menu.styleSheet())
+        group = QActionGroup(languages)
+        for code, name in [('auto', t("git.follow_interface")), *SUPPORTED_LANGUAGES.items()]:
+            action = languages.addAction(name)
+            action.setData(code)
+            action.setCheckable(True)
+            group.addAction(action)
+            action.setChecked(code == current)
+            if code == 'auto':
+                languages.addSeparator()
+        group.triggered.connect(lambda action: self._set_commit_language(action.data()))
+
     def _on_settings_clicked(self):
         """齿轮按钮 → 弹出快速切换菜单。"""
         active = self._git_manager.get_proxy()
@@ -3727,6 +3753,8 @@ class GitPanel(QWidget):
         act_new_branch = menu.addAction(t("git.menu_create_branch"))
         act_new_branch.triggered.connect(self._on_create_branch)
         menu.addSeparator()
+
+        self._add_commit_language_menu(menu)
 
         # 所有 proxy 相关项收进一个 "Proxy" 子菜单，保持顶层菜单简洁
         proxy_menu = menu.addMenu(t("git.menu_proxy"))
@@ -4292,7 +4320,9 @@ class GitPanel(QWidget):
 
         request = self._message_generation = object()
         revision = self.commit_widget.message_input.document().revision()
-        lang = get_language()
+        lang = self._commit_language()
+        if lang == 'auto':
+            lang = get_language()
         self.commit_widget.set_generating(True)
         self._run_git_async(
             lambda: self._collect_diff_for_message(repo_path), 'collect_diff',

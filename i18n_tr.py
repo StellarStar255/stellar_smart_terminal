@@ -768,6 +768,8 @@ TRANSLATIONS = {
     "git.proxy_label": "Proxy URL'si:",
     "git.proxy_placeholder": "http://127.0.0.1:7897 (boş = proxy yok)",
     "git.proxy_help": "Bu uygulamadaki tüm Git HTTPS işlemleri için geçerlidir (push/pull/fetch/clone vb.).\nGenel Git yapılandırmasını değiştirmez.\nHTTP proxy'si SSH uzak depolarını (git@host:...) etkilemez. Bunları ~/.ssh/config üzerinden yapılandırın.",
+    "git.commit_language": "Commit mesajı dili",
+    "git.follow_interface": "Arayüz dilini kullan",
     "git.menu_proxy": "Proxy",
     "git.proxy_none": "(Proxy yok)",
     "git.proxy_add_new": "Yeni proxy ekle…",

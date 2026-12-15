@@ -92,6 +92,7 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
   - **Markdown editing** — At the end of a list item, Enter continues the list, increments a number or starts an unchecked task. Enter on an empty item ends the list. Enter after an opening code fence adds its closing fence. Shift+Enter inserts a plain newline. Select text on one line and right-click to format it, or use Ctrl+B for bold, Ctrl+I for italic, Ctrl+Shift+C for inline code and Ctrl+Shift+K for a link. Use ⌘ instead of Ctrl on macOS.
   - **Lists and formatting** — Tab and Shift+Tab change list nesting. Ctrl+Shift+L toggles task markers, Ctrl+Shift+S toggles strikethrough and Ctrl+Shift+J wraps selected lines in a code block. Right-click to set Markdown source wrapping independently or keep the global setting.
 - **Git GUI** — stage, commit, push, pull, diff, branch
+  - In the Git panel, open **⚙ → Commit message language** to choose a language for AI-generated messages across all windows and repositories. The default follows the interface language.
 - **LLM Proxy** — OpenAI-compatible
 - **VS Code Extensions**
 - **Interface languages** — English, Simplified Chinese, Traditional Chinese, French, Japanese, Spanish, Korean, Arabic, German, Italian, Brazilian Portuguese, Russian, and Turkish

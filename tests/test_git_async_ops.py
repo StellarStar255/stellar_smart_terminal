@@ -317,6 +317,70 @@ class TestGitAsyncOps(unittest.TestCase):
                 self.assertEqual(request.call_args.kwargs['json']['model'], 'chat-model')
                 completed.assert_called_once_with('fix: sample')
 
+    def test_commit_language_shared_menu_persistence_and_generation(self):
+        from PyQt6.QtWidgets import QMenu
+        from git_widget import GitPanel
+        from i18n import SUPPORTED_LANGUAGES, get_language, set_language, t
+
+        self.addCleanup(set_language, get_language())
+        set_language('tr')
+        path = Path(self.repo, '.git', 'preferences.json')
+        config_path = patch('app_config.get_config_path', return_value=path)
+        config_path.start()
+        self.addCleanup(config_path.stop)
+        other = GitPanel()
+        self.addCleanup(other.deleteLater)
+        self.addCleanup(other.shutdown)
+
+        def choose(panel, expected, choice=None):
+            def inspect(menu, pos):
+                language_menu = next(a.menu() for a in menu.actions()
+                                     if a.text().startswith(t('git.commit_language')))
+                actions = {a.data(): a for a in language_menu.actions() if a.isCheckable()}
+                self.assertEqual(set(actions), {'auto', *SUPPORTED_LANGUAGES})
+                self.assertEqual([k for k, a in actions.items() if a.isChecked()], [expected])
+                if choice:
+                    actions[choice].trigger()
+            with patch.object(QMenu, 'exec', inspect):
+                panel.header.settings_btn.click()
+
+        widget = self.panel.commit_widget
+        widget.message_input.setPlainText('draft')
+        choose(other, 'auto', 'en')
+        choose(self.panel, 'en')
+        self.assertEqual(widget.message_input.toPlainText(), 'draft')
+        self.assertEqual(get_language(), 'tr')
+        with patch('app_config.update_config', return_value=False), patch('git_widget.QMessageBox.warning') as warn:
+            choose(other, 'en', 'de')
+            warn.assert_called_once()
+        choose(self.panel, 'en')
+        widget.message_input.clear()
+        Path(self.repo, 'guide.txt').write_text('New chapter', encoding='utf-8')
+        _git(self.repo, 'add', 'guide.txt')
+        config = {'api_base': 'https://example.test/v1', 'model': 'test'}
+        host = SimpleNamespace(get_git_llm_config=lambda: config)
+        response = Mock(status_code=200)
+        response.json.return_value = {'choices': [{'message': {'content': 'docs: add chapter'}}]}
+        with (patch.object(self.panel, '_find_main_window', return_value=host),
+              patch('requests.post', return_value=response) as post,
+              patch('local_ai_cli.executable', return_value='/example/bin/agy'),
+              patch('local_ai_cli.generate', return_value='docs: add chapter') as generate):
+            widget.generate_btn.click()
+            self._wait_workers()
+            self.assertIn('in English', post.call_args.kwargs['json']['messages'][0]['content'])
+            set_language('fr')
+            config.clear()
+            config.update(cli='agy', name='Catalog')
+            widget.generate_btn.click()
+            self._wait_workers()
+            self.assertIn('in English', generate.call_args.args[1])
+            choose(other, 'en', 'auto')
+            choose(self.panel, 'auto')
+            widget.generate_btn.click()
+            self._wait_workers()
+            self.assertEqual(generate.call_count, 2)
+            self.assertIn('en français', generate.call_args.args[1])
+
     def test_generate_requests_commit_in_selected_language(self):
         from i18n import get_language, set_language
 

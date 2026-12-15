@@ -752,6 +752,8 @@ TRANSLATIONS = {
     "git.proxy_label": "عنوان URL للوكيل:",
     "git.proxy_placeholder": "http://127.0.0.1:7897 (اتركه فارغًا لعدم استخدام وكيل)",
     "git.proxy_help": "يسري على عمليات Git عبر HTTPS داخل التطبيق، مثل push وpull وfetch وclone.\nتبقى إعدادات Git العامة كما هي.\nلا يسري وكيل HTTP على مستودعات SSH مثل git@host:...؛ اضبطها في ‎~/.ssh/config.",
+    "git.commit_language": "لغة رسالة الالتزام",
+    "git.follow_interface": "استخدام لغة الواجهة",
     "git.menu_proxy": "الوكيل",
     "git.proxy_none": "(بلا وكيل)",
     "git.proxy_add_new": "إضافة وكيل جديد…",

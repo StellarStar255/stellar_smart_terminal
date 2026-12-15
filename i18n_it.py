@@ -752,6 +752,8 @@ TRANSLATIONS = {
     "git.proxy_label": "URL del proxy:",
     "git.proxy_placeholder": "http://127.0.0.1:7897 (vuoto = nessun proxy)",
     "git.proxy_help": "Riguarda tutte le Git HTTPS operazioni all'interno di questa app (push/pull/fetch/clone, ecc.).\nIn-app solo — non modifica il globale git config.\nNota: SSH telecomandi (git@host:...) non sono influenzati da HTTP proxy; configurali via ~/.ssh/config.",
+    "git.commit_language": "Lingua dei messaggi di commit",
+    "git.follow_interface": "Usa la lingua dell’interfaccia",
     "git.menu_proxy": "Proxy",
     "git.proxy_none": "(Nessun proxy)",
     "git.proxy_add_new": "Aggiungi un nuovo proxy...",

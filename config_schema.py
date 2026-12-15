@@ -18,6 +18,7 @@ PORTABLE_KEYS = (
     'presets',
     'llm_configs',
     'default_llm_config',
+    'git_commit_language',
     # 外观
     'theme',
     'icon_tint',
@@ -137,6 +138,9 @@ def validate_settings(settings):
             _require(isinstance(value, str), key, 'string')
         elif key == 'editor_markdown_word_wrap':
             _require(value in ('inherit', 'on', 'off'), key, 'inherit, on, off')
+        elif key == 'git_commit_language':
+            _require(isinstance(value, str) and (value == 'auto' or value in SUPPORTED_LANGUAGES),
+                     key, 'auto, ' + ', '.join(SUPPORTED_LANGUAGES))
         elif key == 'language':
             _require(isinstance(value, str) and value in SUPPORTED_LANGUAGES,
                      key, ', '.join(SUPPORTED_LANGUAGES))

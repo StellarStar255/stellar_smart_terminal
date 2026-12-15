@@ -752,6 +752,8 @@ TRANSLATIONS = {
     "git.proxy_label": "URL прокси:",
     "git.proxy_placeholder": "http://127.0.0.1:7897 (пусто — без прокси)",
     "git.proxy_help": "Прокси применяется ко всем операциям Git по HTTPS в этом приложении (push, pull, fetch, clone и др.).\nГлобальные настройки git config остаются прежними.\nДля подключений по SSH (git@host:...) настройки HTTP-прокси не действуют. Настройте их в ~/.ssh/config.",
+    "git.commit_language": "Язык сообщений коммитов",
+    "git.follow_interface": "Использовать язык интерфейса",
     "git.menu_proxy": "Прокси",
     "git.proxy_none": "(без прокси)",
     "git.proxy_add_new": "Добавить прокси…",
