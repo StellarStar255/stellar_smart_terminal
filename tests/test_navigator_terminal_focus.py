@@ -2253,6 +2253,72 @@ def test_search_keyboard_selects_visible_windows(windows, activate_test_window, 
         assert len(switched) == 1 and switched[0][0] is second
         wait_for_keyboard_focus(second.terminal)
         assert_keyboard_reaches(second.terminal)
+        QTest.qWait(80)
+        assert edit.text() == ("Orchard" if embedded else "")
+    finally:
+        nav.close()
+        nav.deleteLater()
+
+
+def test_floating_result_clears_only_after_success(windows, activate_test_window):
+    app, (first, second) = windows
+    activate_test_window(first)
+    nav = WindowNavigatorPanel()
+    try:
+        focus_floating_search(nav, activate_test_window)
+        first.setWindowTitle("Glacier")
+        second.setWindowTitle("Lagoon")
+        nav._compact_mode = False
+        nav._force_refresh()
+        edit = nav.search_input
+        listing = nav.window_list
+        edit.setText("Lagoon")
+        target = listing.currentItem()
+        assert nav._resolve_window(target) is second
+        with patch.object(nav, '_activate_window'):
+            nav._on_item_clicked(target)
+            QTest.qWait(60)
+            assert edit.text() == "Lagoon"
+            edit.setText("Glacier")
+            activate_test_window(second)
+            QTest.qWait(80)
+            assert edit.text() == "Glacier"
+        focus_floating_search(nav, activate_test_window)
+        app.processEvents()
+        rect = listing.visualItemRect(listing.currentItem())
+        QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+        wait_for_activated_terminal(first.terminal)
+        QTest.qWait(80)
+        assert not edit.text()
+        assert not any(listing.isRowHidden(i) for i in range(listing.count()))
+        assert nav._resolve_window(listing.currentItem()) is first
+    finally:
+        nav.close()
+        nav.deleteLater()
+
+
+def test_floating_search_restores_minimized_result(windows, activate_test_window):
+    _, (source, target) = windows
+    activate_test_window(target)
+    target.setWindowTitle('Map room')
+    target.showMinimized()
+    activate_test_window(source)
+    nav = WindowNavigatorPanel()
+    try:
+        focus_floating_search(nav, activate_test_window)
+        nav._compact_mode = False
+        nav._force_refresh()
+        nav.search_input.setText('Map room')
+        assert nav._resolve_window(nav.window_list.currentItem()) is target
+        QTest.keyClick(nav.search_input, Qt.Key.Key_Return)
+        if target.isMinimized():
+            assert nav.search_input.text() == 'Map room'
+        for _ in range(180):
+            if not nav.search_input.text():
+                break
+            QTest.qWait(20)
+        assert not target.isMinimized() and not nav.search_input.text()
+        wait_for_activated_terminal(target.terminal)
     finally:
         nav.close()
         nav.deleteLater()

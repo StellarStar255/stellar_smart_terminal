@@ -793,6 +793,28 @@ def test_background_codex_composer_animation_after_startup(panels):
     assert first.has_nav_output
 
 
+def test_search_prefers_names_without_reordering(panels, tmp_path):
+    first, second, floating, embedded = panels
+    for nav in (floating, embedded):
+        nav._compact_mode = True
+        nav._sort_mode = 'manual'
+        nav._persisted_order = [first._workspace_id, second._workspace_id]
+        for early, later in [('notes', 'lake_atlas'), ('lake_atlas', 'atlas_maps'),
+                             ('atlas_maps', 'atlas'), ('atlas_east', 'atlas_west')]:
+            first._window_cwd = str(tmp_path / 'atlas' / early)
+            second._window_cwd = str(tmp_path / 'survey' / later)
+            nav.search_input.clear()
+            nav._force_refresh()
+            listing = nav.window_list
+            before = [listing.item(i).text() for i in range(listing.count())]
+            assert listing.item(0) is row(nav, first)
+            nav.search_input.setText('ATLAS')
+            preferred = first if early == 'atlas_east' else second
+            assert listing.currentItem() is row(nav, preferred)
+            assert [listing.item(i).text() for i in range(listing.count())] == before
+            assert not row(nav, first).isHidden() and not row(nav, second).isHidden()
+
+
 def test_navigator_search_matches_alias_title_and_path_together(panels, tmp_path):
     first, second, floating, embedded = panels
     first._window_cwd = str(tmp_path / 'Field Atlas' / 'orchids')
@@ -815,6 +837,33 @@ def test_navigator_search_matches_alias_title_and_path_together(panels, tmp_path
     for nav in (floating, embedded):
         assert nav.window_list.currentItem() is row(nav, first)
         assert nav._no_matches.isHidden()
+
+
+def test_shared_directory_tracks_active_tab_without_renumbering(panels, tmp_path):
+    first, second, floating, embedded = panels
+    directory = tmp_path / 'herbarium'
+    directory.mkdir()
+    for window, title in ((first, 'Leaves'), (second, 'Flowers')):
+        window.working_dir_combo.setCurrentText(str(directory))
+        window._apply_working_dir()
+        window._apply_tab_name(window.tab_widget.currentIndex(), title)
+    for nav in (floating, embedded):
+        nav._compact_mode = True
+        nav._force_refresh()
+        assert row(nav, first).text().endswith('herbarium · Leaves')
+        assert row(nav, second).text().endswith('herbarium · Flowers')
+    original = row(floating, first)
+    first._apply_tab_name(first.tab_widget.currentIndex(), 'Seeds')
+    assert row(floating, first) is original
+    assert original.text().endswith('herbarium · Seeds')
+    assert row(embedded, first).text().endswith('herbarium · Seeds')
+    first._add_new_tab(tab_name='Ferns', tab_cwd=str(directory))
+    assert row(floating, first).text().endswith('herbarium · Ferns')
+    first.tab_widget.setCurrentIndex(0)
+    assert row(floating, first).text().endswith('herbarium · Seeds')
+    second._window_cwd = str(tmp_path / 'meadow')
+    floating._check_and_refresh()
+    assert row(floating, first).text().endswith('. herbarium')
 
 
 def test_duplicate_directories_show_distinguishing_parents(panels, tmp_path):

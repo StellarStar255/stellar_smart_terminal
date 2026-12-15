@@ -155,8 +155,8 @@ def _window_screen_key(w):
 
 
 def _window_list_info(windows, compact):
-    # A compact row with a working directory uses that directory (or its
-    # alias) for both label and tooltip. Tab title changes cannot affect it.
+    # Compact rows normally ignore title changes. Shared folders update their
+    # tab suffix directly from windowTitleChanged without rebuilding the list.
     rows = []
     for window in windows:
         cwd = getattr(window, "_window_cwd", None)
@@ -2561,6 +2561,7 @@ class WindowNavigatorPanel(QWidget):
 
         self._show_on_activate = False
         self._search_dismissed = False
+        self._search_revision = 0
         self._x11_focus = _X11NavigatorFocus(self) if not embedded and QApplication.platformName() == 'xcb' else None
         self._edge_tab = None if embedded else _NavigatorEdgeTab(self)
         # 排序方式: 'time' (按创建时间) / 'name' (按名称) / 'manual' (手动排序)
@@ -2568,6 +2569,7 @@ class WindowNavigatorPanel(QWidget):
         # 简洁显示模式：只显示文件夹名
         self._compact_mode = True
         self._folder_aliases = {}
+        self._shared_folder_ids = set()
         # 快速关闭：勾选后右键"强制关闭"跳过确认弹窗
         self._quick_close = False
         self._show_maximize_button = False
@@ -2745,7 +2747,7 @@ class WindowNavigatorPanel(QWidget):
             bar.valueChanged.connect(self._queue_hover_refresh)
         # 安装事件过滤器处理鼠标离开
         self.window_list.viewport().installEventFilter(self)
-        self.window_list.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self.window_list.itemDoubleClicked.connect(self._on_item_clicked)
         self.window_list.itemClicked.connect(self._on_item_clicked)
         self.window_list.currentItemChanged.connect(self._on_current_item_changed)
         # 监听拖拽完成，自动切换到手动排序模式
@@ -3722,6 +3724,11 @@ class WindowNavigatorPanel(QWidget):
         # Compact labels and tooltips use the directory. Name sorting still
         # depends on the title even when the visible label stays the same.
         window = self.sender()
+        if self._compact_mode and id(window) in self._shared_folder_ids:
+            self._sync_row_labels(self._cached_windows)
+            self._queue_hover_refresh()
+            if self._folded_menu is not None:
+                self._folded_menu._sync_actions()
         # Compact rows can keep their labels while their searchable titles change.
         if self._compact_mode and self.search_input.text().strip():
             self._filter_window_list(self.search_input.text(), preserve=True)
@@ -3824,29 +3831,43 @@ class WindowNavigatorPanel(QWidget):
                 self._on_item_clicked(item)
         return True
 
+    def _search_rank(self, item, keywords, query):
+        """Prioritize names over incidental matches in paths and row numbers."""
+        window = self._resolve_window(item)
+        if window is None:
+            return None
+        title = window.windowTitle()
+        names = (self.window_display_name(window).casefold(),
+                 title.removesuffix(' - Smart Terminal').casefold())
+        if query in names:
+            return 0
+        if any(name.startswith(query) for name in names):
+            return 1
+        if all(any(word in name for name in names) for word in keywords):
+            return 2
+        fields = (item.text(), title, str(window._window_cwd or ''))
+        haystack = '\n'.join(fields).casefold().replace('\\', '/')
+        return 3 if all(word in haystack for word in keywords) else None
+
     def _filter_window_list(self, text: str, *, preserve=False):
-        """Match every word across the displayed name, title and directory."""
+        """Select the best match without changing manual order or numbering."""
+        if not preserve:
+            self._search_revision += 1
         keywords = text.casefold().replace('\\', '/').split()
-        first = None
+        query = ' '.join(keywords)
+        best, best_rank = None, 4
         for i in range(self.window_list.count()):
             item = self.window_list.item(i)
-            if not keywords:
-                item.setHidden(False)
-            else:
-                fields = [item.text()]  # Includes a configured alias and number.
-                window = self._resolve_window(item)
-                if window is not None:
-                    fields.extend((window.windowTitle(), str(window._window_cwd or '')))
-                haystack = '\n'.join(fields).casefold().replace('\\', '/')
-                item.setHidden(not all(word in haystack for word in keywords))
-            if first is None and not item.isHidden():
-                first = item
-        self._no_matches.setVisible(bool(keywords) and first is None)
+            rank = self._search_rank(item, keywords, query) if keywords else 0
+            item.setHidden(rank is None)
+            if rank is not None and rank < best_rank:
+                best, best_rank = item, rank
+        self._no_matches.setVisible(bool(keywords) and best is None)
         current = self.window_list.currentItem()
         if keywords and (not preserve or current is None or current.isHidden()):
-            self.window_list.setCurrentItem(first)
-            if first is not None:
-                self.window_list.scrollToItem(first)
+            self.window_list.setCurrentItem(best)
+            if best is not None:
+                self.window_list.scrollToItem(best)
         elif not keywords and not preserve:
             viewed = self._items_by_window.get(self.window_list.viewed_window_id)
             if viewed is not None:
@@ -4048,16 +4069,17 @@ class WindowNavigatorPanel(QWidget):
     def _sync_row_labels(self, windows):
         # Group before filtering so typing never changes the names or numbering.
         groups = {}
+        self._shared_folder_ids.clear()
         for number, window in enumerate(windows, 1):
             item = self._items_by_window.get(id(window))
-            if item is None:
+            if item is None or sip.isdeleted(window):
                 continue
             name = self.window_display_name(window)
             path = Path(window._window_cwd) if window._window_cwd else None
-            groups.setdefault(name, []).append((item, number, path))
+            groups.setdefault(name, {}).setdefault(path, []).append((item, number, window))
 
-        for name, rows in groups.items():
-            paths = {path for _, _, path in rows if path}
+        for name, folders in groups.items():
+            paths = folders.keys() - {None}
             labels = {}
             if len(paths) > 1:
                 # For identical aliases under one parent, include the folder too.
@@ -4070,8 +4092,19 @@ class WindowNavigatorPanel(QWidget):
                         if all(other == path or peer[-depth:] != suffix for other, peer in parts.items()):
                             labels[path] = f"{name} · {Path(*suffix)}"
                             break
-            for item, number, path in rows:
-                self._set_row_label(item, number, labels.get(path, name), path)
+            for path, rows in folders.items():
+                base = labels.get(path, name)
+                tabs = {}
+                if path and len(rows) > 1:
+                    for _, _, window in rows:
+                        index = window.tab_widget.currentIndex()
+                        tabs[id(window)] = window._editable_tab_title(index) if index >= 0 else ''
+                    self._shared_folder_ids.update(tabs)
+                distinct = len(set(tabs.values())) > 1
+                for item, number, window in rows:
+                    tab = tabs.get(id(window)) if distinct else None
+                    label = f"{base} · {tab}" if tab and tab != name else base
+                    self._set_row_label(item, number, label, path)
 
     def _set_row_label(self, item, number, name, path):
         item.setText(f"{number}. {name}")
@@ -4304,8 +4337,36 @@ class WindowNavigatorPanel(QWidget):
         """单击切换窗口"""
         # currentItemChanged already refreshed the pressed row.
         window = self._resolve_window(item)
-        if window is not None:
-            self._switch_to_window(window)
+        if window is None or item.isHidden():
+            return
+        revision = self._search_revision
+        filtered = not self._embedded and bool(self.search_input.text())
+        self._switch_to_window(window)
+        if filtered:
+            self._clear_search_after_activation(window, revision)
+
+    def _clear_search_after_activation(self, window, revision):
+        # Activation may arrive after the click, especially during a Dock restore.
+        # Observe it without raising the window again or stealing keyboard focus.
+        nav_ref, target_ref = weakref.ref(self), weakref.ref(window)
+        app = QApplication.instance()
+        request = getattr(app, '_navigator_activation_request', None)
+        deadline = time.monotonic() + 3.2
+
+        def check():
+            nav, target = nav_ref(), target_ref()
+            if (nav is None or sip.isdeleted(nav) or target is None or sip.isdeleted(target)
+                    or nav._search_revision != revision
+                    or getattr(app, '_navigator_activation_request', None) is not request):
+                return
+            if (app.activeWindow() is target and app.focusWindow() is target.windowHandle()
+                    and target.isVisible() and not target.isMinimized()):
+                nav.search_input.clear()
+                nav.select_window(target)
+            elif time.monotonic() < deadline:
+                QTimer.singleShot(40, check)
+
+        QTimer.singleShot(0, check)
 
     def _on_item_entered(self, item):
         """鼠标进入某个项时"""
@@ -4446,12 +4507,6 @@ class WindowNavigatorPanel(QWidget):
                 # 这是非关键的 UI 刷新，任何异常都直接跳过该项，
                 # 绝不能让它逃逸到 Qt 回调外触发 abort 闪退
                 continue
-
-    def _on_item_double_clicked(self, item):
-        """双击切换窗口"""
-        window = self._resolve_window(item)
-        if window is not None:
-            self._switch_to_window(window)
 
     def _show_window_context_menu(self, pos):
         """窗口列表右键菜单：提供强制关闭等操作"""
