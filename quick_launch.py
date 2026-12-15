@@ -183,6 +183,7 @@ class DirectoryDelegate(QStyledItemDelegate):
     def __init__(self, listing, remove_button):
         super().__init__(listing)
         self.remove_button = remove_button
+        self.row_height = None
         self.keyboard_pointer = None
 
     def remove_size(self, height):
@@ -190,6 +191,8 @@ class DirectoryDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option, index):
         size = super().sizeHint(option, index)
+        if self.row_height is not None:
+            size.setHeight(self.row_height)
         data = index.data(Qt.ItemDataRole.UserRole)
         if data and data[0] == 'history':
             size.setWidth(size.width() + self.remove_size(size.height()))

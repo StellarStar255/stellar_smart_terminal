@@ -2924,7 +2924,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_remove.clicked.connect(self._ql_remove_history)
         list_widget.setMouseTracking(True)
         viewport.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        # An inactive macOS Tool can miss both mouse and hover events.
+        # Recover missed moves and stale leave events after layout changes.
+        # Only poll while the popup is visible.
         self._ql_pointer = None
         self._ql_hover_timer = QTimer(popup)
         self._ql_hover_timer.setInterval(60)
@@ -3365,8 +3366,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         listing = self._ql_list
         if not listing.count():
             return
+        # Emoji, translated labels and folder names can use different fallback
+        # fonts. Equalize only the heights so long names retain their full width.
+        delegate = listing.itemDelegate()
+        delegate.row_height = None
+        row_height = max(listing.sizeHintForRow(row) for row in range(listing.count()))
+        delegate.row_height = row_height
         listing.doItemsLayout()
-        row_height = listing.sizeHintForRow(0)
         bar = listing.horizontalScrollBar()
         height = 6 * row_height + 2 * listing.frameWidth()
         if bar.maximum() > 0:
@@ -3549,8 +3555,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         popup.activateWindow()
         self._ql_search.setFocus(Qt.FocusReason.PopupFocusReason)
         self._ql_sync_hover()
-        if sys.platform == "darwin":
-            self._ql_hover_timer.start()
+        self._ql_hover_timer.start()
 
     def _position_quick_launch(self):
         popup = self._ql_popup

@@ -817,6 +817,32 @@ class DirectoryNewWindowTest(unittest.TestCase):
                         bottom = listing.visualItemRect(listing.item(first + 5)).bottom()
                         self.assertEqual(bottom, listing.viewport().rect().bottom())
 
+    def test_quick_launch_mixed_font_heights_keep_six_rows(self):
+        from PyQt6.QtGui import QFont
+
+        win = self.win
+        win.working_dir_history = [str(Path(self.tmp.name) / f'meadow-{n}') for n in range(12)]
+        self.app.processEvents()
+        win._show_quick_launch_menu()
+        listing = win._ql_list
+        normal_height = listing.viewport().height()
+        # Model a fallback font with taller glyphs in the middle of the list.
+        tall = QFont(listing.font())
+        tall.setPixelSize(normal_height // 6 + 12)
+        listing.item(7).setFont(tall)
+        win._ql_fit_rows()
+        self.app.processEvents()
+        self.assertGreater(listing.viewport().height(), normal_height)
+        for first in (0, 4, listing.count() - 6):
+            listing.verticalScrollBar().setValue(first)
+            self.app.processEvents()
+            self.assertEqual(listing.visualItemRect(listing.item(first)).top(), 0)
+            self.assertEqual(listing.visualItemRect(listing.item(first + 5)).bottom(),
+                             listing.viewport().rect().bottom())
+        win._ql_search.setText("meadow-0")
+        self.app.processEvents()
+        self.assertLess(listing.viewport().height(), 6 * tall.pixelSize())
+
     def test_quick_launch_scroll_moves_only_overflowing_names(self):
         win = self.win
         root = Path(self.tmp.name)
@@ -1029,11 +1055,8 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertTrue(win._ql_remove.isVisible())
             self.assertEqual(background(2), '#3d3d5c')
             cursor.pos.return_value = viewport.mapToGlobal(point(1))
-            if sys.platform == 'darwin':
-                self.assertTrue(win._ql_hover_timer.isActive())
-                QTest.qWait(140)
-            else:
-                win._ql_check_pointer()
+            self.assertTrue(win._ql_hover_timer.isActive())
+            QTest.qWait(140)
             self.assertEqual(win._ql_remove_path, paths[2])
             self.assertEqual(background(1), '#3d3d5c')
             self.assertEqual(listing.currentRow(), 0)
@@ -1169,7 +1192,10 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertTrue(button.isVisible())
             pos = button.mapTo(win._ql_popup, button.rect().center())
             move(pos)
-            QTest.qWait(75)
+            # A delayed leave can follow a layout change even while the
+            # pointer remains over the button. Recover without another move.
+            QApplication.sendEvent(listing.viewport(), QEvent(QEvent.Type.Leave))
+            QTest.qWait(100)
             self.assertIs(win._ql_popup.childAt(pos), button)
             QTest.mouseClick(win._ql_popup.windowHandle(), Qt.MouseButton.LeftButton, pos=pos)
             self.app.processEvents()
