@@ -472,6 +472,26 @@ def assert_keyboard_reaches(term):
     write.assert_called_once_with(b'a')
 
 
+def test_navigator_press_distinguishes_target_before_release(windows):
+    app, (source, target) = windows
+    nav = source.nav_panel
+    nav._force_refresh()
+    nav.select_window(source)
+    listing = nav.window_list
+    item = next(listing.item(i) for i in range(listing.count())
+                if listing.item(i).data(Qt.ItemDataRole.UserRole) == id(target))
+    listing.scrollToItem(item)
+    nav._on_item_entered(item)
+    hovered = item.background()
+    switched = QSignalSpy(nav.window_switch_requested)
+    point = listing.visualItemRect(item).center()
+    QTest.mousePress(listing.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert item.background() != hovered
+    assert len(switched) == 0
+    QTest.mouseRelease(listing.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert len(switched) == 1 and switched[0][0] is target
+
+
 def test_click_current_window_releases_navigator_keyboard_focus(windows):
     app, (a, _) = windows
     a.activateWindow()

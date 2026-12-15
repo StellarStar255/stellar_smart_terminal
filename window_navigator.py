@@ -4103,7 +4103,7 @@ class WindowNavigatorPanel(QWidget):
     # 淡化背景色缓存（类级别缓存）
     _faded_bg_cache = {}
 
-    def _get_faded_bg_color(self, color_hex: str) -> QColor:
+    def _get_faded_bg_color(self, color_hex: str, *, hover=False) -> QColor:
         """生成淡化的背景色（与列表背景混合）- 带缓存
 
         Args:
@@ -4113,7 +4113,7 @@ class WindowNavigatorPanel(QWidget):
             淡化后的 QColor 对象
         """
         list_bg = self._theme['bg_medium']  # 列表背景色（跟随主题）
-        cache_key = (color_hex, list_bg)
+        cache_key = (color_hex, list_bg, hover, bool(self._theme.get("is_light_theme")))
         if cache_key in self._faded_bg_cache:
             return self._faded_bg_cache[cache_key]
 
@@ -4123,6 +4123,10 @@ class WindowNavigatorPanel(QWidget):
         # 混合主题色和背景色：深色主题约 40:60（够明显）；浅色主题只上
         # 一层淡淡的色（18%），压暗后的文字色配饱和底会像一块彩色补丁
         k = 0.18 if self._theme.get('is_light_theme') else 0.4
+        # Press changes currentItem immediately, before we know whether the
+        # gesture is a click or a drag. Make that feedback distinct from hover.
+        if hover:
+            k *= 0.5
         r = int(theme_color.red() * k + bg_color.red() * (1 - k))
         g = int(theme_color.green() * k + bg_color.green() * (1 - k))
         b = int(theme_color.blue() * k + bg_color.blue() * (1 - k))
@@ -4145,8 +4149,7 @@ class WindowNavigatorPanel(QWidget):
 
     def _on_item_clicked(self, item):
         """单击切换窗口"""
-        # 确保选中项颜色正确显示
-        self._update_all_item_colors()
+        # currentItemChanged already refreshed the pressed row.
         window = self._resolve_window(item)
         if window is not None:
             self._switch_to_window(window)
@@ -4275,8 +4278,9 @@ class WindowNavigatorPanel(QWidget):
 
                 # 根据高亮状态设置背景
                 if is_highlighted:
-                    bg_color = self._get_faded_bg_color(color)
-                    item.setBackground(QBrush(bg_color))
+                    bg_color = self._get_faded_bg_color(color, hover=item != selected_item)
+                    if item.background().color() != bg_color:
+                        item.setBackground(QBrush(bg_color))
                 else:
                     # 只在有背景时清除
                     if item.background().style() != Qt.BrushStyle.NoBrush:

@@ -442,6 +442,24 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertEqual(win.working_dir_combo.currentText(), source_cwd)
         self.assertEqual([cwd for cwd, _ in self.started], [str(target)])
 
+    def test_quick_launch_prepares_hidden_and_opens_on_press(self):
+        win = self.win
+        self.app.processEvents()
+        win.terminal.setFocus()
+        focus = win.focusWidget()
+        QTest.qWait(450)
+        popup = win._ql_popup
+        self.assertFalse(popup.isVisible())
+        self.assertIs(win.focusWidget(), focus)
+        for opened in (True, False, True):
+            QTest.mousePress(win.quick_launch_btn, Qt.MouseButton.LeftButton)
+            self.assertEqual(popup.isVisible(), opened)
+            QTest.mouseRelease(win.quick_launch_btn, Qt.MouseButton.LeftButton)
+            self.assertEqual(popup.isVisible(), opened)
+            if opened:
+                self.assertIs(popup.focusWidget(), win._ql_search)
+        self.assertIs(win._ql_popup, popup)
+
     def test_quick_launch_dismisses_on_outside_press_without_consuming_click(self):
         win = self.win
         self.app.processEvents()

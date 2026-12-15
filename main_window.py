@@ -49,7 +49,7 @@ from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QLayout, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QStatusBar,
     QMessageBox, QFileDialog, QSplitter,
-    QTextEdit, QFrame, QDialog, QLineEdit, QListWidget,
+    QTextEdit, QFrame, QDialog, QListWidget,
     QListWidgetItem,
     QApplication, QInputDialog, QMenu, QSizePolicy,
     QStackedWidget, QCheckBox
@@ -578,6 +578,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 if not sip.isdeleted(self):
                     self._setup_macos_window()
             QTimer.singleShot(100, setup_macos)
+            QTimer.singleShot(350, self._prepare_quick_launch)
 
         # __init__ 里基于 main_splitter.width() 计算左面板宽度时，窗口几何刚
         # 通过 setGeometry 设上但布局还没把真实宽度传到 main_splitter；此时
@@ -1108,7 +1109,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 background-color: #5a6fd6;
             }
         """)
-        self.quick_launch_btn.clicked.connect(self._toggle_quick_launch)
+        self.quick_launch_btn.pressed.connect(self._toggle_quick_launch)
         new_tab_layout.addWidget(self.quick_launch_btn)
 
         self.new_tab_btn = QPushButton("+")
@@ -2807,7 +2808,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """Hide the reusable quick-launch window."""
         p = getattr(self, '_ql_popup', None)
         if p is not None and not sip.isdeleted(p) and p.isVisible():
-            p.setWindowOpacity(0)
             p.hide()
 
     def _toggle_quick_launch(self):
@@ -2818,13 +2818,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return
         self._show_quick_launch_menu()
 
-    def _ensure_quick_launch_popup(self):
-        """惰性创建快速启动弹窗（只建一次，之后复用）。
+    def _prepare_quick_launch(self):
+        """Prepare the hidden picker after startup without taking keyboard focus."""
+        if self._closing_in_progress or not self.isVisible() or self.isMinimized():
+            return
+        self._ensure_quick_launch_popup()
 
-        复用而非每次新建：新建一个 WA_TranslucentBackground 的 Tool 窗口在 macOS 上
-        有可感知的原生窗口创建 + 淡入延迟（表现为「点了 ⚡ 要等一下才出现」）；复用后
-        再次打开只是 hide→show，几乎瞬时，也不再有重建闪烁。
-        """
+    def _ensure_quick_launch_popup(self):
+        """Build the reusable picker once, including early clicks before warmup."""
         if getattr(self, '_ql_popup', None) is not None and not sip.isdeleted(self._ql_popup):
             return
         popup = QDialog(self, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
@@ -3062,7 +3063,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.NonClientAreaMouseButtonPress) and isinstance(obj, QWidget):
                     if obj is mw.quick_launch_btn and (
                             not isinstance(event, QMouseEvent) or event.button() == Qt.MouseButton.LeftButton):
-                        return False  # The button toggles the visible popup on release.
+                        return False  # Let the launcher handle its own press.
                     # Include transient menus owned by the search field (e.g. Paste).
                     owner = obj.window()
                     while owner is not popup and owner.parentWidget() is not None:
@@ -3115,11 +3116,17 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._ql_dirs = []
         self._ql_errors = {}
 
-        # 弹层是惰性创建的：若此时 GUI Font 已选了显式字号，上一轮缩放没赶上它，
-        # 这里补跑一次，让搜索框的 14px 基准立刻按当前字号缩放（缓存会记下基准，
-        # 之后的字号切换正常复用）。
+        # Only the newly created picker missed the previous font pass.
         if self._gui_font_size > 0:
-            self._scale_gui_font_sizes(self._gui_font_size)
+            self._scale_gui_font_sizes(self._gui_font_size, root=popup)
+
+        popup.ensurePolished()
+        popup.layout().activate()
+        native = self._native_ns_window(popup) if _macos_native_available() else None
+        if native is not None:
+            from AppKit import NSWindowAnimationBehaviorNone
+            native.setAnimationBehavior_(NSWindowAnimationBehaviorNone)
+            native.setMovable_(False)
 
     def _ql_highlight_window(self, active):
         for label in (self._ql_window_key, self._ql_window_hint):
@@ -3530,22 +3537,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         else:
             self._ql_update_list()
         self._ql_highlight_window(bool(QApplication.queryKeyboardModifiers() & Qt.KeyboardModifier.ShiftModifier))
-        if not popup.isVisible():
-            popup.setWindowOpacity(0)
-            popup.adjustSize()
-            self._position_quick_launch()
-            popup.show()
-            if sys.platform == "darwin":
-                native = self._native_ns_window(popup)
-                if native is not None:
-                    native.setMovable_(False)
-        popup.adjustSize()
         self._ql_fit_rows()
         self._position_quick_launch()
+        if not popup.isVisible():
+            popup.show()
         QApplication.instance().installEventFilter(self._ql_filter)
-        popup.setWindowOpacity(1)
         popup.activateWindow()
-        popup.raise_()
         self._ql_search.setFocus(Qt.FocusReason.PopupFocusReason)
         self._ql_sync_hover()
         if sys.platform == "darwin":
