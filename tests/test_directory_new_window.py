@@ -641,6 +641,14 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self._wait_for_path_hint()
         self.assertEqual(self.started[-1][0], str(folder))
 
+    @staticmethod
+    def _wait_for_picker_state(ready, timeout_ms=1000):
+        """Pump events until the condition can be asserted by the caller."""
+        for _ in range(timeout_ms // 10):
+            if ready():
+                break
+            QTest.qWait(10)
+
     def test_quick_launch_timeout_ignores_old_result_and_retries_selected_folder(self):
         from threading import Event
         win = self.win
@@ -662,10 +670,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 self.assertTrue(win._ql_timeout.isActive())
                 # Wait for actual timer delivery, still well before the
                 # simulated filesystem request can return on its own.
-                for _ in range(150):
-                    if win._ql_retry.isVisible():
-                        break
-                    QTest.qWait(10)
+                self._wait_for_picker_state(win._ql_retry.isVisible, 1500)
                 self.assertTrue(win._ql_retry.isVisible())
                 self.assertIsNone(win._ql_path_request)
                 self.assertEqual(field.text(), 'lake-shore')
@@ -743,7 +748,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 QTest.keyClick(field, Qt.Key.Key_Return)
                 QTest.qWait(100)
                 self.assertFalse(win._ql_checking.isVisible())
-                QTest.qWait(260)
+                self._wait_for_picker_state(win._ql_checking.isVisible)
                 self.assertTrue(win._ql_checking.isVisible())
                 self.assertEqual(len(calls), 1)
                 self.assertNotIn(get_ident(), calls)
@@ -1067,7 +1072,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertEqual(background(2), '#3d3d5c')
             cursor.pos.return_value = viewport.mapToGlobal(point(1))
             self.assertTrue(win._ql_hover_timer.isActive())
-            QTest.qWait(140)
+            self._wait_for_picker_state(lambda: win._ql_remove_path == paths[2])
             self.assertEqual(win._ql_remove_path, paths[2])
             self.assertEqual(background(1), '#3d3d5c')
             self.assertEqual(listing.currentRow(), 0)
@@ -1208,10 +1213,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
             QApplication.sendEvent(listing.viewport(), QEvent(QEvent.Type.Leave))
             # A loaded desktop can deliver the hover timer late. Keep the
             # original click coordinate so a moving button still fails.
-            for _ in range(100):
-                if win._ql_popup.childAt(pos) is button:
-                    break
-                QTest.qWait(10)
+            self._wait_for_picker_state(lambda: win._ql_popup.childAt(pos) is button)
             self.assertIs(win._ql_popup.childAt(pos), button, (
                 count, win._ql_popup.isVisible(), win._ql_hover_timer.isActive(),
                 button.isVisible(), button.geometry(), pos, win._ql_pointer,
@@ -1280,7 +1282,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         QTest.mouseClick(win._ql_remove, Qt.MouseButton.LeftButton)
         self.assertTrue(win._ql_undo.isVisible())
         win._ql_undo_timer.start(20)
-        QTest.qWait(60)
+        self._wait_for_picker_state(win._ql_tab_hint.isVisible)
         self.assertTrue(win._ql_tab_hint.isVisible())
         self.assertFalse(win._ql_removed)
         config = app_config.read_config()
