@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.198 更新说明](docs/releases/v1.35.198.md) — 按 ⌘⇧P（Mac）或 Ctrl+Shift+P（Windows 和 Linux）搜索窗口。在 ⚡ 快速启动中粘贴目录路径，按 Enter 新建标签，按 Shift+Enter 新建窗口。
+[v1.35.199 更新说明](docs/releases/v1.35.199.md) — 按 ⌘⇧P（Mac）或 Ctrl+Shift+P（Windows 和 Linux）搜索窗口。在 ⚡ 快速启动中粘贴目录路径，按 Enter 新建标签，按 Shift+Enter 新建窗口。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
