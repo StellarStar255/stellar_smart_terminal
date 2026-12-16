@@ -2866,9 +2866,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
                 self._create_header_bar()
             self._header_label.setText(self._split_label or t("split.pane_default"))
             self._header_label.setStyleSheet(
-                "color:#eaeaea;background:transparent;font-size:12px;font-weight:bold;"
+                "color:palette(window-text);background:transparent;font-size:12px;font-weight:bold;"
                 if self._split_label else
-                "color:#9a9ab8;background:transparent;font-size:12px;")
+                "color:palette(window-text);background:transparent;font-size:12px;")
             if self._header_clear_btn is not None:
                 self._header_clear_btn.setVisible(bool(self._split_label))
             self._header_h = self.HEADER_HEIGHT
@@ -2895,19 +2895,19 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         lay.setSpacing(4)
 
         grip = QLabel("⋮⋮")
-        grip.setStyleSheet("color:#8a8aa8;background:transparent;font-size:12px;")
+        grip.setStyleSheet("color:palette(window-text);background:transparent;font-size:12px;")
         self._header_grip = grip
         lay.addWidget(grip)
 
         self._header_label = QLabel("")
         self._header_label.setStyleSheet(
-            "color:#eaeaea;background:transparent;font-size:12px;font-weight:bold;"
+            "color:palette(window-text);background:transparent;font-size:12px;font-weight:bold;"
         )
 
         rename_btn = QPushButton("✎")
         rename_btn.setFixedSize(18, 18)
         rename_btn.setStyleSheet(
-            "QPushButton{color:#cfcfe6;background:transparent;border:none;font-size:12px;}"
+            "QPushButton{color:palette(window-text);background:transparent;border:none;font-size:12px;}"
             "QPushButton:hover{color:#667eea;}"
         )
         rename_btn.clicked.connect(self.rename_split_requested.emit)
@@ -2916,7 +2916,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         clear_btn = QPushButton("×")
         clear_btn.setFixedSize(18, 18)
         clear_btn.setStyleSheet(
-            "QPushButton{color:#cfcfe6;background:transparent;border:none;font-size:15px;}"
+            "QPushButton{color:palette(window-text);background:transparent;border:none;font-size:15px;}"
             "QPushButton:hover{color:#ff6b6b;}"
         )
         clear_btn.clicked.connect(lambda: self.set_split_label(None))
@@ -2935,7 +2935,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         lay.addWidget(rename_btn)
         lay.addWidget(clear_btn)
 
-        self._header_bar.setStyleSheet("QWidget{background-color:#3d3d5c;}")
+        self._header_bar.setStyleSheet("background:transparent;")
         self._header_bar.setCursor(Qt.CursorShape.OpenHandCursor)
 
         self.apply_language()

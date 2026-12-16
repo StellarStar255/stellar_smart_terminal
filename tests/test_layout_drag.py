@@ -1405,7 +1405,7 @@ class LayoutDragTest(unittest.TestCase):
             self.assertTrue(dst._pop_pane_to_tab(dst, result[0]))
             self.assertEqual(dst.tab_cwds[dst._find_tab_of_terminal_widget(result[0])], second)
 
-    def test_directional_focus_frame_and_hover_grip(self):
+    def test_directional_focus_without_outline_or_header_tint_and_hover_grip(self):
         import pane_layout as panes
         w = self.new_window()
         with patch.object(w, '_start_split_process'):
@@ -1433,8 +1433,12 @@ class LayoutDragTest(unittest.TestCase):
             self.assertTrue(dest.hasFocus())
         self.assertEqual(before, panes.snapshot(root))
         self.assertTrue(a._pane_handle_visible)
-        image = a.grab().toImage()
-        self.assertEqual(image.pixelColor(0, image.height()//2), a.palette().highlight().color())
+        for term in (a, b, c):
+            image = term.grab().toImage()
+            middle = image.height() // 2
+            background = image.pixelColor(2, middle)
+            self.assertEqual(image.pixelColor(0, middle), background)
+            self.assertEqual(image.pixelColor(image.width() // 2, 4), background)
 
     def test_preflight_rejects_later_recording_conflict(self):
         import layout_undo
