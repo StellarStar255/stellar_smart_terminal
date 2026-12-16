@@ -1,4 +1,5 @@
 """Bounded layout history with a short-lived status button. Only live terminal widgets are moved."""
+import logging
 from collections import deque
 from datetime import datetime
 from dataclasses import dataclass
@@ -10,6 +11,8 @@ from PyQt6.QtWidgets import QApplication, QPushButton, QSplitter
 import layout_transfer
 from drag_feedback import prepare_drop
 from i18n import t
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -108,7 +111,11 @@ def forget(window):
                 stack.remove(entry)
 
 
-def replay(window, redo=False):
+class RecoveryError(RuntimeError):
+    """The inverse of an interrupted layout change could not be applied."""
+
+
+def replay(window, redo=False, *, chain=False):
     history, opposite = stacks()[::(-1 if redo else 1)]
     if not history:
         window.statusbar.showMessage(t('pane.no_history'), 2500)
@@ -126,45 +133,106 @@ def replay(window, redo=False):
     inverse = LayoutUndo(entry.target, entry.source, entry.target.tab_widget.currentWidget(),
                          entry.target.active_terminal)
     inverse.before = {w: pages for w, pages in inverse.before.items() if pages}
-    if entry.apply_changes():
-        history.pop()
-        inverse.resized = entry.resized
-        inverse.operation, inverse.when = entry.operation, entry.when
+    inverse.resized = entry.resized
+    inverse.operation, inverse.when = entry.operation, entry.when
+    try:
+        if not entry.apply_changes():
+            return False
         inverse.record(entry.source)
-        opposite.append(inverse)
-        return True
+    except Exception:
+        # A step can raise after the splitter tree has already changed.
+        # Rebuild its starting layout before undoing any completed steps.
+        logger.exception('Layout change interrupted')
+        try:
+            inverse.record(entry.source)
+            if not inverse.apply_changes():
+                raise RecoveryError
+        except Exception as exc:
+            window.statusbar.showMessage(t('pane.rollback_failed'), 6000)
+            if chain:
+                raise RecoveryError from exc
+            return False
+        window.statusbar.showMessage(t('pane.rolled_back'), 5000)
+        return False
+    history.pop()
+    opposite.append(inverse)
+    return True
+
+
+def history_error(window, pending):
+    """Validate every proposed layout, including services that move in earlier steps."""
+    expected = {}
+    for entry in pending:
+        if window not in entry.after:
+            return 'pane.other_window'
+        for w, after in entry.after.items():
+            if w not in expected:
+                if getattr(w, '_layout_retired', False):
+                    expected[w] = ()
+                elif sip.isdeleted(w) or w._closing_in_progress or w._force_closing:
+                    return 'pane.closed_target'
+                else:
+                    expected[w] = shapes(w)
+            if expected[w] != after:
+                return 'tab.undo_stale'
+            expected[w] = tuple(page.tree.shape() for page in entry.before.get(w, []))
+
+            writers = 0
+            for page in entry.before.get(w, []):
+                servers = 0
+                for term in page.terms:
+                    if sip.isdeleted(term):
+                        return 'tab.undo_stale'
+                    owner = term._owner_window
+                    writers += owner._recording_terminal is term
+                    servers += any(s.bridge.terminal is term for s in owner.openai_server_manager.servers.values())
+                if servers > 1:
+                    return 'tab.api_conflict'
+            if writers > 1:
+                return 'tab.record_conflict'
+    return None
 
 
 def restore_to(window, redo, selected):
-    """Walk only the visible history chain. Never skip a conflicting step."""
+    """Preflight the entire chain and reverse completed steps if a later step fails."""
     history = stacks()[int(redo)]
     pending = list(reversed(history))
     if selected not in pending:
         window.statusbar.showMessage(t('tab.undo_stale'), 4000)
         return False
     pending = pending[:pending.index(selected)+1]
-    expected = {}
-    for entry in pending:
-        if window not in entry.after:
-            window.statusbar.showMessage(t('pane.other_window'), 3000)
-            return False
-        for w, after in entry.after.items():
-            if w not in expected:
-                if getattr(w, '_layout_retired', False):
-                    expected[w] = ()
-                elif sip.isdeleted(w) or w._closing_in_progress or w._force_closing:
-                    window.statusbar.showMessage(t('pane.closed_target'), 3000)
-                    return False
-                else:
-                    expected[w] = shapes(w)
-            if expected[w] != after:
-                window.statusbar.showMessage(t('tab.undo_stale'), 4000)
+    error = history_error(window, pending)
+    if error:
+        window.statusbar.showMessage(t(error), 4000)
+        return False
+
+    saved = [list(stack) for stack in stacks()]
+    completed = 0
+    try:
+        for entry in pending:
+            if not history or history[-1] is not entry or not replay(window, redo, chain=True):
+                break
+            completed += 1
+        else:
+            return True
+    except RecoveryError:
+        return False
+    except Exception:
+        logger.exception('Layout history replay interrupted')
+
+    try:
+        for _ in range(completed):
+            if not replay(window, not redo):
+                window.statusbar.showMessage(t('pane.rollback_failed'), 6000)
                 return False
-            expected[w] = tuple(page.tree.shape() for page in entry.before.get(w, []))
-    for entry in pending:
-        if not history or history[-1] is not entry or not replay(window, redo):
-            return False
-    return True
+        for stack, entries in zip(stacks(), saved):
+            stack.clear()
+            stack.extend(entries)
+        window.statusbar.showMessage(t('pane.rolled_back'), 5000)
+    except Exception:
+        logger.exception('Layout history rollback interrupted')
+        window.statusbar.showMessage(t('pane.rollback_failed'), 6000)
+    return False
 
 
 class UndoButton(QPushButton):

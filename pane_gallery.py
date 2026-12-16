@@ -220,7 +220,9 @@ class Gallery(QDialog):
         log.currentItemChanged.connect(lambda item: jump.setEnabled(bool(item and item.data(Qt.ItemDataRole.UserRole))))
         log.itemDoubleClicked.connect(lambda item: jump.click())
         for key, entries in zip(('undo', 'redo'), layout_undo.stacks()):
+            pending = []
             for entry in reversed(entries):
+                pending.append(entry)
                 before, after, title = entry.preview
                 image = QPixmap(256, 72)
                 image.setDevicePixelRatio(2)
@@ -234,9 +236,15 @@ class Gallery(QDialog):
                 label = {'move': 'notice.move', 'detach': 'window.detached_status', 'split': 'toolbar.split',
                          'swap': 'tab.drag_swap'}.get(entry.operation, 'pane.'+entry.operation)
                 item = QListWidgetItem(QIcon(image), f"{entry.when}  {t('pane.'+key)} · {t(label)} · {title}", log)
-                item.setData(Qt.ItemDataRole.UserRole, (key == 'redo', entry))
+                error = layout_undo.history_error(window, pending)
+                if error:
+                    item.setText(item.text()+' — '+t(error))
+                    item.setToolTip(t(error))
+                    item.setFlags(Qt.ItemFlag.NoItemFlags)
+                else:
+                    item.setData(Qt.ItemDataRole.UserRole, (key == 'redo', entry))
             button = QPushButton(t('pane.'+key))
-            button.setEnabled(bool(entries) and window in entries[-1].after)
+            button.setEnabled(bool(entries) and not layout_undo.history_error(window, [entries[-1]]))
             button.clicked.connect(lambda _, k=key: self.choose(k))
             actions.addWidget(button)
         if not log.count():

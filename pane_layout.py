@@ -1,4 +1,6 @@
 """Pane-only operations on live terminals. No command replay."""
+import os
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QSplitter, QSplitterHandle, QToolTip
 
@@ -19,6 +21,20 @@ def locked(splitter):
 
 def fixed_indices(group):
     return tuple(i for i in range(1, group.count()) if getattr(group.handle(i), 'fixed', False))
+
+
+def protected(group, *, subtree=False):
+    if not isinstance(group, PaneSplitter):
+        return False
+    return bool(locked(group) or fixed_indices(group) or
+                (subtree and any(fixed_indices(g) for g in group.findChildren(PaneSplitter))))
+
+
+def blocked(w, *groups, subtree=False):
+    if any(protected(group, subtree=subtree) for group in groups):
+        w.statusbar.showMessage(t('pane.unlock_first'), 3500)
+        return True
+    return False
 
 
 def set_fixed(group, indices):
@@ -70,26 +86,46 @@ def add_lock(menu, splitter, divider=None):
         single.triggered.connect(lambda checked: toggle(checked, divider))
 
 
-def balance(splitter, recursive=False):
+def balance(splitter, recursive=False, *, by_count=False):
     """Equalize adjacent children, respecting frozen divider positions."""
     w = splitter.window()
     if locked(splitter):
-        w.statusbar.showMessage(t('pane.lock'), 3000)
+        w.statusbar.showMessage(t('pane.unlock_first'), 3000)
         return
     drag_feedback.restore_zoom(w)
     drag_feedback.prepare_drop(w)
     change = capture(w)
+
+    # Weight each subtree by its leaf count. A nested same-axis divider
+    # consumes space of its own, so reserve it before allocating pixels.
+    counts = {}
+    def count(child):
+        if not isinstance(child, PaneSplitter):
+            return 1
+        if child not in counts:
+            counts[child] = sum(count(child.widget(i)) for i in range(child.count()))
+        return counts[child]
+
     def distribute(group):
         sizes = group.sizes()
         start = 0
-        for end in range(1, len(sizes)+1):
-            if end == len(sizes) or getattr(group.handle(end), 'fixed', False):
-                total = sum(sizes[start:end])
-                n = end-start
-                sizes[start:end] = [total*(i+1)//n - total*i//n for i in range(n)]
-                start = end
+        for end in (*fixed_indices(group), len(sizes)):
+            children = [group.widget(i) for i in range(start, end)]
+            weights = [count(child) if by_count else 1 for child in children]
+            gaps = [child.handleWidth() * (child.count()-1)
+                    if by_count and isinstance(child, PaneSplitter) and child.orientation() == group.orientation()
+                    else 0 for child in children]
+            total = max(0, sum(sizes[start:end])-sum(gaps))
+            divisor = max(1, sum(weights))
+            units = previous = 0
+            for index, (weight, gap) in enumerate(zip(weights, gaps), start):
+                units += weight
+                boundary = round(total*units/divisor)
+                sizes[index] = boundary-previous+gap
+                previous = boundary
+            start = end
         group.setSizes(sizes)
-        if recursive:
+        if recursive or by_count:
             for i in range(group.count()):
                 if isinstance(group.widget(i), PaneSplitter):
                     distribute(group.widget(i))
@@ -99,6 +135,7 @@ def balance(splitter, recursive=False):
 
 
 def balance_actions(menu, splitter):
+    menu.addAction(t('pane.by_count')).triggered.connect(lambda: balance(page_root(splitter), by_count=True))
     for key, target, recursive in [('balance', page_root(splitter), True), ('level', splitter, False)]:
         action = menu.addAction(t('pane.'+key))
         action.triggered.connect(lambda _, group=target, deep=recursive: balance(group, deep))
@@ -125,7 +162,34 @@ class PaneHandle(QSplitterHandle):
                            else Qt.CursorShape.SplitVCursor)
             self.setToolTip('')
 
+    def hover_grip(self, expand):
+        # Enlarge only the mouse target, never the space between the PTYs.
+        group = self.splitter()
+        i = group.indexOf(self)
+        if i <= 0 or i >= group.count() or not self.isVisible():
+            return
+        horizontal = group.orientation() == Qt.Orientation.Horizontal
+        size = self.width() if horizontal else self.height()
+        if expand and size < 10:
+            self._normal_span = size
+        normal = getattr(self, '_normal_span', size)
+        span = 10 if expand else normal
+        if size == span:
+            return
+        edge = group.widget(i).pos()
+        start = (edge.x() if horizontal else edge.y()) - (span+group.handleWidth())//2
+        if horizontal:
+            self.setGeometry(start, 0, span, group.height())
+        else:
+            self.setGeometry(0, start, group.width(), span)
+        self.raise_()
+
+    def leaveEvent(self, event):
+        self.hover_grip(False)
+        super().leaveEvent(event)
+
     def enterEvent(self, event):
+        self.hover_grip(True)
         self.update_cursor()
         super().enterEvent(event)
 
@@ -175,7 +239,8 @@ class PaneHandle(QSplitterHandle):
             self.moveSplitter((start.x() if horizontal else start.y()) + value)
         left, right = splitter.sizes()[i-1:i+1]
         percent = round(100*left/max(1, left+right))
-        QToolTip.showText(point, f'{percent}% / {100-percent}%', self)
+        hint = drag_feedback.splitter_hint(splitter)
+        QToolTip.showText(point, hint + f'{percent}% / {100-percent}%', self)
         event.accept()
 
     def mouseReleaseEvent(self, event):
@@ -219,6 +284,38 @@ def capture(w):
 
 def center(term):
     return term.mapToGlobal(term.rect().center())
+
+
+def focus_neighbor(w, direction):
+    """Prefer an overlapping edge, then the closest aligned center."""
+    terms = w.tab_terminals.get(w.tab_widget.currentIndex(), [])
+    current = w.active_terminal
+    if current not in terms or len(terms) < 2:
+        return
+    horizontal = direction in ('left', 'right')
+    sign = -1 if direction in ('left', 'up') else 1
+
+    def axes(term):
+        point = center(term)
+        if horizontal:
+            return point.x(), point.y(), term.width(), term.height()
+        return point.y(), point.x(), term.height(), term.width()
+
+    x, y, width, height = axes(current)
+    candidates = []
+    for term in terms:
+        if term is current or not term.isVisible():
+            continue
+        a, b, length, span = axes(term)
+        gap = sign*(a-x)-(width+length)/2
+        if gap < -1:
+            continue
+        offset = abs(b-y)
+        candidates.append(((offset >= (span+height)/2, gap, offset), term))
+    if candidates:
+        target = min(candidates, key=lambda pair: pair[0])[1]
+        w.active_terminal = target
+        target.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
 
 def operate(w, action):
@@ -283,6 +380,11 @@ def fill(menu, w):
         group = term.parentWidget() if term and current.isAncestorOf(term) else current
         balance_actions(menu, group)
         add_lock(menu, current)
+    for direction in ('left', 'right', 'up', 'down'):
+        action = w.shortcut_actions['pane_focus_'+direction]
+        action.setText(t('pane.focus_'+direction))
+        menu.addAction(action)
+    menu.addSeparator()
     for key in KEYS:
         if key in ('zoom', 'left'):
             menu.addSeparator()
@@ -347,6 +449,42 @@ def retarget(config, old, new=''):
 
 
 LAST = 'last_pane_layout'
+
+
+def workspace_panes(root):
+    """Follow visual tree order even after moving a pane between splitters."""
+    if isinstance(root, QSplitter):
+        for i in range(root.count()):
+            yield from workspace_panes(root.widget(i))
+    else:
+        yield root
+
+
+def workspace_details(root):
+    return [dict(cwd=term.get_cwd() or term._working_dir or '', label=term.get_split_label() or '')
+            for term in workspace_panes(root)]
+
+
+def pending_directory(term):
+    """A restored pane keeps its own directory until launch or an explicit directory change."""
+    cwd = getattr(term, '_restored_pane_cwd', None)
+    if cwd and cwd == term._working_dir and not term.has_started() and os.path.isdir(cwd):
+        return cwd
+    return None
+
+
+def restore_details(root, details):
+    if not isinstance(details, list):
+        return
+    for term, item in zip(workspace_panes(root), details):
+        if not isinstance(item, dict) or term.has_started():
+            continue
+        cwd, label = item.get('cwd'), item.get('label')
+        if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd):
+            term.set_working_dir(cwd)
+            term._restored_pane_cwd = cwd
+        if isinstance(label, str) and label.strip():
+            term.set_split_label(label)
 
 
 def snapshot(root, *, workspace=False):
@@ -521,6 +659,8 @@ def apply(w, data, *, restoring=False):
     root = w.tab_widget.widget(idx)
     data = expanded(data, len(w.tab_terminals[idx]))
     if equivalent(snapshot(root), data):
+        return
+    if not restoring and blocked(w, root, subtree=True):
         return
     drag_feedback.restore_zoom(w)
     drag_feedback.prepare_drop(w)

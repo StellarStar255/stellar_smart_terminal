@@ -1940,6 +1940,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("focus_tab_3", "Alt+3" if sys.platform == "darwin" else "", "shortcuts.act.focus_tab_3", "_focus_tab_3"),
         ("split_h",         "Ctrl+Shift++",   "shortcuts.act.split_h",         "_split_current_tab"),
         ("split_v",         "Ctrl+Shift+-",   "shortcuts.act.split_v",         "_split_vertical_current_terminal"),
+        *(("pane_focus_"+name, "Ctrl+Alt+"+name.title(), "pane.focus_"+name, "_focus_pane_"+name)
+          for name in ("left", "right", "up", "down")),
         ("pane_horizontal", "", "layout.horizontal", "_layout_key_horizontal"),
         ("pane_vertical", "", "layout.vertical", "_layout_key_vertical"),
         ("pane_grid", "", "pane.grid", "_layout_key_grid"),
@@ -1965,6 +1967,18 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 注意：别用 Ctrl+/ —— 会与编辑器的注释切换同键位，构成歧义快捷键
         ("cheatsheet",      "Ctrl+Shift+/",   "shortcuts.act.cheatsheet",      "_show_shortcut_cheatsheet"),
     ]
+
+    def _focus_pane_left(self):
+        pane_layout.focus_neighbor(self, "left")
+
+    def _focus_pane_right(self):
+        pane_layout.focus_neighbor(self, "right")
+
+    def _focus_pane_up(self):
+        pane_layout.focus_neighbor(self, "up")
+
+    def _focus_pane_down(self):
+        pane_layout.focus_neighbor(self, "down")
 
     def _layout_key_undo(self):
         pane_layout.operate(self, "undo")
@@ -2252,7 +2266,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # Explicit shortcuts saved before these defaults take priority.
         new_navigation_default = action_id in (
             "search_windows", "prev_window", "next_window", "prev_tab", "next_tab", "opacity_up", "opacity_down")
-        if ((action_id.startswith("focus_tab_") or new_navigation_default)
+        if ((action_id.startswith(("focus_tab_", "pane_focus_")) or new_navigation_default)
                 and action_id not in overrides and default_seq):
             if any(QKeySequence(seq) == QKeySequence(default_seq) for seq in overrides.values()):
                 return ""
@@ -4121,7 +4135,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """启动会话
 
         Args:
-            cwd: 可选的工作目录，如果不指定则使用窗口级别的工作目录
+            cwd: 优先使用指定目录，其次为恢复的窗格目录和窗口目录
         """
         # 防止重复点击：检查启动按钮是否被禁用
         if not self.start_btn.isEnabled():
@@ -4156,8 +4170,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 清空终端
         self.terminal.clear_screen()
 
-        # 使用传入的 cwd 或窗口级别的工作目录
-        working_dir = cwd if cwd else self._window_cwd
+        working_dir = cwd or pane_layout.pending_directory(self.terminal) or self._window_cwd
 
         # 启动 shell 进程
         self.terminal.start_process(shell_cmd.split(), cwd=working_dir, preset_commands=commands[1:])
@@ -5811,6 +5824,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         geometry = pane_layout.snapshot(page, workspace=True)
                         if pane_layout.slots(geometry) == len(terms):
                             tab['pane_geometry'] = geometry
+                            tab['pane_details'] = pane_layout.workspace_details(page)
                     if terms:
                         term = w.active_terminal if w.active_terminal in terms else terms[0]
                         if not term.output_marker_enabled:
@@ -6105,6 +6119,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if (pane_layout.slots(geometry) > 1 and self.tab_widget.currentIndex() == 0
                 and len(terms) == 1 and not terms[0].has_started()):
             pane_layout.apply(self, geometry, restoring=True)
+            pane_layout.restore_details(self.tab_widget.widget(0), entry.get('pane_details'))
 
     def _current_sidebar_panel(self):
         """当前打开的侧边栏面板名（explorer/git/remote 互斥），全关则 None。"""

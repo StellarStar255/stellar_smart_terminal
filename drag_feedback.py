@@ -351,7 +351,7 @@ def capacity(window, kind, zone, ratio, incoming):
     added = cells(incoming, new)
     if not added:
         return ''
-    warning = any(c < 40 or r < 8 for c, r in added + cells(target, span-new))
+    projected = added + cells(target, span-new)
     columns, rows = zip(*added)
 
     def extent(values):
@@ -359,4 +359,21 @@ def capacity(window, kind, zone, ratio, incoming):
         return str(lo) if lo == hi else f'{lo}–{hi}'
 
     size = f'≈ {extent(columns)} × {extent(rows)}'
-    return size + ('  ⚠ '+t('pane.narrow') if warning else '')
+    return space_hint(projected, horizontal) + size
+
+
+def space_hint(projected, horizontal):
+    narrow = any(c < 40 for c, _ in projected)
+    short = any(r < 8 for _, r in projected)
+    if not narrow and not short:
+        return ''
+    if (short if horizontal else narrow):
+        key = 'pane.try_tab'
+    else:
+        key = 'pane.try_stack' if horizontal else 'pane.try_side'
+    return '⚠ ' + t(key) + ' · '
+
+
+def splitter_hint(group):
+    grids = list(projected_grids(group, group.width(), group.height()))
+    return space_hint(grids, group.orientation() == Qt.Orientation.Horizontal)

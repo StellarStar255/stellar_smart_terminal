@@ -43,7 +43,17 @@ def _plan(destinations):
 
 
 def preview_error(src, index, pane, hit, swap):
-    if not hit or hit[1] == 'stay':
+    from pane_layout import protected
+    if hit and hit[1] == 'stay':
+        return None
+    if not swap:
+        if pane is not None and protected(pane.parentWidget()):
+            return 'pane.unlock_first'
+        if hit and hit[1] in ('split', 'pane'):
+            group = hit[2][0].parentWidget() if hit[1] == 'pane' else hit[0].tab_widget.currentWidget()
+            if protected(group) or (pane is None and protected(src.tab_widget.widget(index), subtree=True)):
+                return 'pane.unlock_first'
+    if not hit:
         return None
     dst, kind, zone = hit
     if not (src._recording_terminal or src.openai_server_manager.servers or swap):

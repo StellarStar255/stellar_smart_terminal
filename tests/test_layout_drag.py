@@ -1116,6 +1116,8 @@ class LayoutDragTest(unittest.TestCase):
         w._layout_key_redo()
         self.assertTrue(panes.locked(root))
         panes.apply(w, panes.preset('vertical', 2))
+        self.assertEqual(root.orientation(), Qt.Orientation.Horizontal)
+        w._layout_key_swap()
         w._layout_key_undo()
         root = w.tab_widget.widget(0)
         self.assertTrue(panes.locked(root))
@@ -1214,3 +1216,169 @@ class LayoutDragTest(unittest.TestCase):
         text = drag_feedback.capacity(dst, 'split', (Qt.Orientation.Horizontal, False), .5, root)
         self.assertIn('–', text)
         self.assertIn('⚠', text)
+
+    def test_locked_split_rejects_geometry_changes_before_creating_shells(self):
+        import pane_layout as panes
+        import layout_transfer
+        import layout_undo
+        w, src = self.new_window(), self.new_window()
+        a, b = self.split_pair(w)
+        root = w.tab_widget.widget(0)
+        root.setSizes([300, 700])
+        for page in (False, True):
+            root._pane_sizes_locked = page
+            panes.set_fixed(root, () if page else (1,))
+            before = panes.snapshot(root, workspace=True)
+            history = [list(stack) for stack in layout_undo.stacks()]
+            hit = w, 'pane', (a, Qt.Orientation.Horizontal, True)
+            self.assertEqual(layout_transfer.preview_error(src, 0, None, hit, False), 'pane.unlock_first')
+            with patch.object(w, '_create_terminal') as create:
+                panes.apply(w, panes.preset('horizontal', 2))
+                panes.apply(w, panes.preset('grid', 2))
+                w._split_current_tab()
+                w._split_vertical_current_terminal()
+                self.assertFalse(w._merge_tab_into_split(src, 0, 0, Qt.Orientation.Horizontal))
+                self.assertFalse(src._pop_pane_to_tab(w, b))
+                self.assertFalse(w._flip_pane_orientation(b))
+                create.assert_not_called()
+            self.assertEqual(panes.snapshot(root, workspace=True), before)
+            self.assertEqual(history, [list(stack) for stack in layout_undo.stacks()])
+            self.assertEqual(src.tab_widget.count(), 1)
+
+    def test_weighted_nested_columns_and_locked_boundary(self):
+        import pane_layout as panes
+        w = self.new_window()
+        with patch.object(w, '_start_split_process'):
+            panes.apply(w, panes.preset('main_side', 1))
+        root = w.tab_widget.widget(0)
+        inner = root.widget(1)
+        inner.setOrientation(Qt.Orientation.Horizontal)
+        self.app.processEvents()
+        panes.balance(root, True)
+        self.assertLessEqual(abs(root.sizes()[0]-root.sizes()[1]), 1)
+        panes.balance(root, by_count=True)
+        self.app.processEvents()
+        widths = [root.sizes()[0], *inner.sizes()]
+        self.assertLessEqual(max(widths)-min(widths), 1)
+        w._layout_key_undo()
+        self.assertLessEqual(abs(root.sizes()[0]-root.sizes()[1]), 1)
+        panes.set_fixed(root, [1])
+        old = root.sizes()
+        panes.balance(root, by_count=True)
+        self.assertEqual(root.sizes(), old)
+
+    def test_history_chain_rollback_and_unavailable_rows(self):
+        import layout_undo
+        import pane_gallery
+        w = self.new_window()
+        self.split_pair(w)
+        w._layout_key_vertical()
+        w._layout_key_horizontal()
+        history = layout_undo.stacks()[0]
+        selected = history[-2]
+        stacks = [list(s) for s in layout_undo.stacks()]
+        before = layout_undo.Branch.capture(w.tab_widget.widget(0))
+        with patch.object(selected, 'apply_changes', return_value=False):
+            self.assertFalse(layout_undo.restore_to(w, False, selected))
+        self.assertEqual(layout_undo.Branch.capture(w.tab_widget.widget(0)), before)
+        self.assertEqual([list(s) for s in layout_undo.stacks()], stacks)
+        real = selected.apply_changes
+
+        def fail_after_mutation():
+            self.assertTrue(real())
+            raise RuntimeError('Interrupted after rebuilding the tree')
+
+        with patch.object(selected, 'apply_changes', side_effect=fail_after_mutation):
+            self.assertFalse(layout_undo.restore_to(w, False, selected))
+        self.assertEqual(layout_undo.Branch.capture(w.tab_widget.widget(0)), before)
+        self.assertEqual([list(s) for s in layout_undo.stacks()], stacks)
+        w._add_new_tab()
+        dialog = pane_gallery.Gallery(w)
+        self.assertFalse(dialog.log.item(0).flags() & Qt.ItemFlag.ItemIsEnabled)
+        self.assertTrue(dialog.log.item(0).toolTip())
+        dialog.deleteLater()
+
+    def test_workspace_restores_per_pane_details_without_running(self):
+        import tempfile
+        import pane_layout as panes
+        w = self.new_window()
+        a, b = self.split_pair(w)
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            for term, folder, title in ((a, first, 'Sky'), (b, second, 'Lake')):
+                term.set_working_dir(folder)
+                term.set_split_label(title)
+            w._layout_key_swap()
+            entry = next(e for e in w._collect_windows_snapshot() if e['window_id'] == w._workspace_id)
+            self.assertNotIn(first, str(entry['tabs'][0]['pane_geometry']))
+            dst = self.new_window()
+            dst._restore_tabs_from_snapshot(entry['tabs'], 0)
+            result = list(panes.workspace_panes(dst.tab_widget.widget(0)))
+            self.assertEqual([(p._working_dir, p.get_split_label()) for p in result],
+                             [(second, 'Lake'), (first, 'Sky')])
+            self.assertFalse(any(p.has_started() for p in result))
+            dst.active_terminal = result[0]
+            with patch('main_window.confirm_preset_run', return_value=True), patch.object(
+                    result[0], 'start_process') as start:
+                dst._start_session()
+                self.assertEqual(start.call_args.kwargs['cwd'], second)
+            dst.active_terminal = result[1]
+            result[1].setFocus()
+            with patch.object(dst, '_start_split_process') as split:
+                dst._split_current_tab()
+                self.assertEqual(split.call_args.args[-1], first)
+            self.assertTrue(dst._pop_pane_to_tab(dst, result[0]))
+            self.assertEqual(dst.tab_cwds[dst._find_tab_of_terminal_widget(result[0])], second)
+
+    def test_directional_focus_frame_and_hover_grip(self):
+        import pane_layout as panes
+        w = self.new_window()
+        with patch.object(w, '_start_split_process'):
+            panes.apply(w, panes.preset('main_side', 1))
+        w.activateWindow()
+        a, b, c = w.tab_terminals[0]
+        a.setFocus()
+        self.app.processEvents()
+        root = w.tab_widget.widget(0)
+        for group in (root, root.widget(1)):
+            handle = group.handle(1)
+            sizes = group.sizes()
+            handle.hover_grip(True)
+            self.assertGreaterEqual(min(handle.width(), handle.height()), 10)
+            self.assertEqual(group.sizes(), sizes)
+            handle.hover_grip(False)
+            self.assertEqual(group.sizes(), sizes)
+        mods = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+        before = panes.snapshot(root)
+        for src, key, dest in ((a, Qt.Key.Key_Right, b), (b, Qt.Key.Key_Down, c),
+                               (c, Qt.Key.Key_Up, b), (b, Qt.Key.Key_Left, a)):
+            QTest.keyClick(src, key, mods)
+            self.app.processEvents()
+            self.assertIs(w.active_terminal, dest)
+            self.assertTrue(dest.hasFocus())
+        self.assertEqual(before, panes.snapshot(root))
+        self.assertTrue(a._pane_handle_visible)
+        image = a.grab().toImage()
+        self.assertEqual(image.pixelColor(0, image.height()//2), a.palette().highlight().color())
+
+    def test_preflight_rejects_later_recording_conflict(self):
+        import layout_undo
+        src, dst = self.new_window(), self.new_window()
+        a, b = self.split_pair(src)
+        self.split_pair(dst)
+        undo = self.drop(src, 0, (dst, 'page', None), b)
+        dst.tab_widget.setCurrentIndex(0)
+        dst._layout_key_vertical()
+        latest = layout_undo.stacks()[0][-1]
+        with patch.object(src, '_recording_terminal', a), patch.object(dst, '_recording_terminal', b):
+            self.assertIsNone(layout_undo.history_error(dst, [latest]))
+            self.assertEqual(layout_undo.history_error(dst, [latest, undo]), 'tab.record_conflict')
+            self.assertFalse(layout_undo.restore_to(dst, False, undo))
+            self.assertIs(b._owner_window, dst)
+            self.assertEqual(dst.tab_widget.widget(0).orientation(), Qt.Orientation.Vertical)
+
+    def test_space_advice_for_narrow_short_and_tiny_panes(self):
+        from i18n import t
+        self.assertIn(t('pane.try_stack'), drag_feedback.space_hint([(32, 16)], True))
+        self.assertIn(t('pane.try_side'), drag_feedback.space_hint([(60, 6)], False))
+        self.assertIn(t('pane.try_tab'), drag_feedback.space_hint([(30, 6)], True))
+        self.assertFalse(drag_feedback.space_hint([(40, 8)], True))

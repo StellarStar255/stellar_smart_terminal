@@ -15,6 +15,7 @@ from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (QApplication, QMenu, QSplitter, QTabBar)
 
 import tab_layout
+import pane_layout
 import drag_feedback
 import layout_undo
 import layout_transfer
@@ -60,7 +61,7 @@ class TabSplitMixin:
         """在当前本地目录新建标签页并立即启动默认 shell。"""
         terminal = self.terminal
         cwd = terminal.get_cwd() if terminal else None
-        cwd = cwd or self._window_cwd
+        cwd = cwd or pane_layout.pending_directory(terminal) or self._window_cwd
         idx = self._add_new_tab(tab_cwd=cwd)
         self._start_empty_terminal_shell()
         return idx
@@ -81,7 +82,8 @@ class TabSplitMixin:
         terminal = self.terminal
         if terminal is None or terminal._cleaned_up or terminal.has_started():
             return
-        cwd = self.tab_cwds.get(self.tab_widget.currentIndex()) or self._window_cwd
+        cwd = (pane_layout.pending_directory(terminal)
+               or self.tab_cwds.get(self.tab_widget.currentIndex()) or self._window_cwd)
         terminal.set_working_dir(cwd)
         terminal.start_process([get_terminal_shell()], cwd=cwd)
 
@@ -342,7 +344,9 @@ class TabSplitMixin:
         # 用未校验的 active_terminal 会在多窗口串台时继承到别的窗口的目录。
         target = self._target_terminal_in_tab(terminals)
 
-        current_cwd = None
+        if pane_layout.blocked(self, splitter if whole_tab or not target else target.parentWidget()):
+            return
+        current_cwd = pane_layout.pending_directory(target)
         if target is not None and target.is_running():
             current_cwd = target.get_cwd()
         if not current_cwd:
@@ -416,7 +420,8 @@ class TabSplitMixin:
 
         count = len(self.tab_terminals[idx])
         msg = "status.split_tab_done" if split_whole else "status.split_done"
-        self.statusbar.showMessage(t(msg, count=count), 3000)
+        hint = drag_feedback.splitter_hint(new_terminal.parentWidget())
+        self.statusbar.showMessage(hint + t(msg, count=count), 3000)
 
     def _split_vertical_current_terminal(self, whole_tab=False):
         """上下分屏。
@@ -440,7 +445,9 @@ class TabSplitMixin:
         # 用未校验的 active_terminal 会在多窗口串台时继承到别的窗口的目录。
         target = self._target_terminal_in_tab(terminals)
 
-        current_cwd = None
+        if pane_layout.blocked(self, splitter if whole_tab or not target else target.parentWidget()):
+            return
+        current_cwd = pane_layout.pending_directory(target)
         if target is not None and target.is_running():
             current_cwd = target.get_cwd()
         if not current_cwd:
@@ -513,7 +520,8 @@ class TabSplitMixin:
 
         count = len(self.tab_terminals[idx])
         msg = "status.vsplit_tab_done" if split_whole else "status.vsplit_done"
-        self.statusbar.showMessage(t(msg, count=count), 3000)
+        hint = drag_feedback.splitter_hint(new_terminal.parentWidget())
+        self.statusbar.showMessage(hint + t(msg, count=count), 3000)
 
     def _collapse_singleton_splitter(self, splitter, idx):
         """若某个嵌套 splitter 关闭后只剩一个子组件，则解除这层嵌套：
@@ -648,6 +656,8 @@ class TabSplitMixin:
             self.statusbar.showMessage(t("status.move_split_left_fail"), 3000)
             return
 
+        if pane_layout.blocked(self, splitter):
+            return
         # 保存当前 sizes
         sizes = splitter.sizes()
 
@@ -683,6 +693,8 @@ class TabSplitMixin:
         current_index = parent_splitter.indexOf(terminal)
         if current_index <= 0:
             self.statusbar.showMessage(t("status.move_split_up_fail"), 3000)
+            return
+        if pane_layout.blocked(self, parent_splitter):
             return
         sizes = parent_splitter.sizes()
         parent_splitter.insertWidget(current_index - 1, terminal)
@@ -1347,6 +1359,9 @@ class TabSplitMixin:
         if dst_page is None:
             return False
         if anchor is not None and (sip.isdeleted(anchor) or not dst_page.isAncestorOf(anchor)):
+            return False
+        if (pane_layout.blocked(src, anchor.parentWidget() if anchor else dst_page)
+                or pane_layout.blocked(src, src.tab_widget.widget(src_index), subtree=True)):
             return False
         with layout_transfer.protect(layout_transfer.move(src.tab_terminals.get(src_index, []), self, dst_index)) as error:
             if error:
@@ -2218,6 +2233,8 @@ class TabSplitMixin:
         parent = terminal.parent() if terminal is not None else None
         if not isinstance(parent, QSplitter):
             return False
+        if pane_layout.blocked(self, parent):
+            return False
         sizes = parent.sizes()
         new = (Qt.Orientation.Vertical if parent.orientation() == Qt.Orientation.Horizontal
                else Qt.Orientation.Horizontal)
@@ -2272,6 +2289,8 @@ class TabSplitMixin:
             return False
         dst_idx = self._find_tab_of_terminal_widget(target)
         if dst_idx < 0:
+            return False
+        if pane_layout.blocked(src_win, terminal.parentWidget(), target.parentWidget()):
             return False
         with layout_transfer.protect(layout_transfer.move([terminal], self, dst_idx)) as error:
             if error:
@@ -2406,6 +2425,8 @@ class TabSplitMixin:
             return False   # 本来就是独占一页
         if src_idx < 0:
             return False
+        if pane_layout.blocked(src_win, terminal.parentWidget()):
+            return False
         with layout_transfer.protect(layout_transfer.move([terminal], self)) as error:
             if error:
                 layout_transfer.conflict(src_win, error)
@@ -2420,7 +2441,7 @@ class TabSplitMixin:
             cwd = terminal.get_cwd()
         except Exception:
             pass  # 拿不到就用窗口目录
-        cwd = cwd or src_win.tab_cwds.get(src_idx) or src_win._window_cwd
+        cwd = cwd or pane_layout.pending_directory(terminal) or src_win.tab_cwds.get(src_idx) or src_win._window_cwd
         src_idx, remaining = src_win._detach_pane(terminal)
         page = self._styled_splitter(Qt.Orientation.Horizontal)
         page.addWidget(terminal)

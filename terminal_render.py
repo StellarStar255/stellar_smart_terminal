@@ -205,6 +205,12 @@ class TerminalRenderMixin:
         if self._cache_pixmap and not self._cache_pixmap.isNull():
             painter.drawPixmap(0, 0, self._cache_pixmap)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        if self._pane_handle_visible and self.hasFocus():
+            painter.save()
+            painter.setPen(self.palette().highlight().color())
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(self.rect().adjusted(0, self._header_h, -1, -1))
+            painter.restore()
 
     def _draw_terminal_graphics(self, painter):
         graphics = self.screen.graphics
