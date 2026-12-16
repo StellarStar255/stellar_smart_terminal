@@ -2024,6 +2024,34 @@ def test_startup_recovers_ordered_out_navigator(windows, monkeypatch, activate_t
             assert native.isVisible()
             assert surface.pos() == position
             assert app.focusWindow() is focus
+
+            if docked and not background:
+                # Restoring additional workspace windows can order the handle
+                # out again while the first native recovery is still recent.
+                native.orderOut_(None)
+                for _ in range(30):
+                    QTest.qWait(50)
+                    if native.isVisible():
+                        break
+                assert surface.isVisible() and native.isVisible()
+                assert surface.pos() == position and app.focusWindow() is focus
+                assert not panel.isVisible() and tab.hover_timer.isActive()
+
+                # A persistent rejection must not cause a timer-driven fight.
+                native.orderOut_(None)
+                for _ in range(30):
+                    QTest.qWait(50)
+                    if tab._waiting_for_input:
+                        break
+                assert not native.isVisible() and tab._waiting_for_input
+                assert not tab._visibility_check.isActive()
+                QTest.keyClick(w, Qt.Key.Key_Shift)
+                for _ in range(40):
+                    QTest.qWait(50)
+                    if native.isVisible():
+                        break
+                assert native.isVisible() and app.focusWindow() is focus
+                assert not tab._waiting_for_input
             panel.hide()
             QTest.qWait(800)
             assert not native.isVisible() and not panel.navigator_visible()

@@ -1499,6 +1499,7 @@ class _NavigatorEdgeTab(QWidget):
             if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel)
                     and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
                 self._stop_input_recovery()
+                self._native_recovery_times.clear()
                 self._focus_recovery_pending = True
                 self._visibility_check.start()
             return False
@@ -1525,8 +1526,9 @@ class _NavigatorEdgeTab(QWidget):
         surface = self if self.docked_screen is not None else self.panel
         if not surface.isVisible() or surface.isMinimized():
             return
-        handle = surface.windowHandle()
-        if handle is None or handle.isExposed():
+        # During workspace restoration Qt exposure can lag AppKit's ordering.
+        # This is a settled, one-shot check, not part of the hover poll.
+        if surface.windowHandle() is None:
             return
         try:
             import objc
@@ -1535,14 +1537,20 @@ class _NavigatorEdgeTab(QWidget):
             if (native is None or native.isVisible() or not native.isOnActiveSpace()
                     or native.isMiniaturized() or NSApplication.sharedApplication().isHidden()):
                 return
-            # Never fight a compositor that repeatedly orders the tool out.
+            # Opening the rest of the workspace may undo the first recovery.
+            # Limit automatic ordering per surface, then wait for user input.
             now = time.monotonic()
             kind = "handle" if surface is self else "panel"
-            last = self._native_recovery_times.get(kind)
-            if last is not None and now - last < 5:
+            recent = [at for at in self._native_recovery_times.get(kind, ()) if now - at < 5]
+            if len(recent) >= 2:
+                if not self._waiting_for_input:
+                    self._waiting_for_input = True
+                    QApplication.instance().installEventFilter(self)
                 return
-            self._native_recovery_times[kind] = now
+            self._native_recovery_times[kind] = [*recent, now]
             native.orderFront_(None)
+            # A rejected order need not generate another expose event.
+            self._visibility_check.start()
             logger.info("Navigator %s ordered out by AppKit, visible after recovery: %s",
                         kind, native.isVisible())
         except (ImportError, AttributeError, RuntimeError):
@@ -3199,6 +3207,8 @@ class WindowNavigatorPanel(QWidget):
                     self._refresh_window_list()
                     self._show_on_activate = False
                     tab.stow(screen, edge, frame)
+                    if QApplication.platformName() == 'cocoa':
+                        tab._visibility_check.start()
                     return
         self.show()
         if self.isVisible():
