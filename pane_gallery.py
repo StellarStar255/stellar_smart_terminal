@@ -5,7 +5,7 @@ from pathlib import Path
 from PyQt6.QtCore import QEvent, QRectF, QSize, Qt
 from PyQt6.QtGui import QIcon, QPainter, QPalette, QPixmap
 from PyQt6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
-                             QListWidget, QListWidgetItem, QMessageBox, QPushButton,
+                             QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
                              QTabWidget, QVBoxLayout, QWidget)
 
 import app_config
@@ -85,11 +85,22 @@ def manage(action, name='', value=None):
                 saved[candidate] = data
         elif name not in saved:
             return False
+        elif action == 'pin':
+            pins = panes.favorites(config)
+            config[panes.PINS] = [v for v in pins if v != name] if name in pins else pins+[name]
+        elif action == 'bind' and value in ('1', '2', '3'):
+            bound = panes.bindings(config)
+            if bound.get(value) == name:
+                bound.pop(value)
+            else:
+                bound[value] = name
+            config[panes.BINDINGS] = bound
         elif action in ('rename', 'copy'):
             if not value or value in saved:
                 return False
             if action == 'rename':
                 keys[keys.index(name)] = value
+                panes.retarget(config, name, value)
             else:
                 keys.insert(keys.index(name)+1, value)
             saved[value] = saved[name]
@@ -174,6 +185,15 @@ class Gallery(QDialog):
             controls.addWidget(button)
         bottom = QHBoxLayout()
         body.addLayout(bottom)
+        self.pin = QPushButton('☆')
+        self.pin.setToolTip(t('pane.pin'))
+        self.pin.clicked.connect(lambda: self.edit('pin'))
+        bottom.addWidget(self.pin)
+        self.bind = QPushButton(t('pane.bind'))
+        self.chooser = QMenu(self.bind)
+        self.bind.setMenu(self.chooser)
+        self.chooser.aboutToShow.connect(self.binding_menu)
+        bottom.addWidget(self.bind)
         settings = QPushButton(t('shortcuts.col_shortcut')+'…')
         settings.clicked.connect(lambda: self.choose('settings'))
         bottom.addWidget(settings)
@@ -192,6 +212,13 @@ class Gallery(QDialog):
         stack.addWidget(log)
         actions = QHBoxLayout()
         stack.addLayout(actions)
+        self.log = log
+        jump = QPushButton(t('pane.restore'))
+        jump.setEnabled(False)
+        actions.addWidget(jump)
+        jump.clicked.connect(lambda: self.choose(log.currentItem().data(Qt.ItemDataRole.UserRole)))
+        log.currentItemChanged.connect(lambda item: jump.setEnabled(bool(item and item.data(Qt.ItemDataRole.UserRole))))
+        log.itemDoubleClicked.connect(lambda item: jump.click())
         for key, entries in zip(('undo', 'redo'), layout_undo.stacks()):
             for entry in reversed(entries):
                 before, after, title = entry.preview
@@ -204,13 +231,32 @@ class Gallery(QDialog):
                 painter.setPen(self.palette().windowText().color())
                 painter.drawText(57, 23, '→')
                 painter.end()
-                QListWidgetItem(QIcon(image), t('pane.'+key)+' · '+title, log)
+                label = {'move': 'notice.move', 'detach': 'window.detached_status', 'split': 'toolbar.split',
+                         'swap': 'tab.drag_swap'}.get(entry.operation, 'pane.'+entry.operation)
+                item = QListWidgetItem(QIcon(image), f"{entry.when}  {t('pane.'+key)} · {t(label)} · {title}", log)
+                item.setData(Qt.ItemDataRole.UserRole, (key == 'redo', entry))
             button = QPushButton(t('pane.'+key))
             button.setEnabled(bool(entries) and window in entries[-1].after)
             button.clicked.connect(lambda _, k=key: self.choose(k))
             actions.addWidget(button)
         if not log.count():
             log.addItem(t('pane.no_history'))
+
+    def binding_menu(self):
+        self.chooser.clear()
+        name = self.rows[self.listing.currentRow()][0]
+        bound = panes.bindings(app_config.read_config())
+        for n in ('1', '2', '3'):
+            seq = self.host.shortcut_actions['pane_favorite'+n].shortcut().toString()
+            title = t('pane.favorite'+n)
+            if seq:
+                title += ' · '+seq
+            if bound.get(n):
+                title += ' → '+bound[n].replace('&', '&&')
+            action = self.chooser.addAction(title)
+            action.setCheckable(True)
+            action.setChecked(bound.get(n) == name)
+            action.triggered.connect(lambda _, slot=n: self.edit('bind', slot))
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Leave and obj is self.listing.viewport():
@@ -221,6 +267,7 @@ class Gallery(QDialog):
 
     def populate(self, focus=None):
         self.listing.clear()
+        self.pins = panes.favorites(app_config.read_config())
         w = self.host
         self.count = len(w.tab_terminals.get(w.tab_widget.currentIndex(), []))
         current = panes.snapshot(w.tab_widget.currentWidget())
@@ -232,7 +279,7 @@ class Gallery(QDialog):
             if (focus and name == focus) or (not focus and match):
                 selected = i
             rank = i - len(panes.PRESETS) + 1
-            prefix = f'{rank}. ' if name else ''
+            prefix = ('★ ' if name in self.pins else '') + (f'{rank}. ' if name else '')
             item = QListWidgetItem(QIcon(diagram(self, panes.expanded(data, self.count))),
                                    ('✓ ' if match else '') + prefix + title)
             item.setData(Qt.ItemDataRole.UserRole, i)
@@ -243,6 +290,10 @@ class Gallery(QDialog):
         if not item:
             return
         i = self.listing.row(item)
+        name = self.rows[i][0]
+        self.pin.setEnabled(bool(name))
+        self.pin.setText('★' if name in self.pins else '☆')
+        self.bind.setEnabled(bool(name))
         for key, button in self.buttons.items():
             enabled = bool(self.rows[i][0])
             if key == 'up':
@@ -261,7 +312,7 @@ class Gallery(QDialog):
         self.info.setTextFormat(Qt.TextFormat.PlainText)
         self.info.setText(title[:28]+'\n'+t('pane.extra').format(n=panes.slots(node)-self.count))
 
-    def edit(self, op):
+    def edit(self, op, slot=None):
         name = self.rows[self.listing.currentRow()][0]
         try:
             if op in ('export', 'import'):
@@ -287,7 +338,7 @@ class Gallery(QDialog):
                 ok = manage(op, name, value)
                 name = value
             else:
-                ok = manage(op, name)
+                ok = manage(op, name, slot)
             if not ok:
                 QMessageBox.warning(self, self.windowTitle(), t('status.config_save_failed'))
             self.populate(name)
@@ -306,6 +357,8 @@ def show(window):
             action = dialog.result_action
             if action == 'settings':
                 window._show_shortcut_settings()
+            elif isinstance(action, tuple):
+                layout_undo.restore_to(window, *action)
             elif action in ('undo', 'redo'):
                 panes.operate(window, action)
             elif isinstance(action, int) and action >= 0:

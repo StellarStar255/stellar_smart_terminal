@@ -1,5 +1,6 @@
 """Bounded layout history with a short-lived status button. Only live terminal widgets are moved."""
 from collections import deque
+from datetime import datetime
 from dataclasses import dataclass
 
 from PyQt6 import sip
@@ -16,13 +17,17 @@ class Branch:
     axis: Qt.Orientation
     sizes: list
     children: list
+    fixed: tuple = ()
+    locked: bool = False
 
     @staticmethod
     def capture(widget):
         if not isinstance(widget, QSplitter):
             return widget
+        from pane_layout import fixed_indices
         return Branch(widget.orientation(), getattr(widget, '_unzoomed_sizes', None) or widget.sizes(),
-                      [Branch.capture(widget.widget(i)) for i in range(widget.count())])
+                      [Branch.capture(widget.widget(i)) for i in range(widget.count())],
+                      fixed_indices(widget), getattr(widget, '_pane_sizes_locked', False))
 
     def geometry(self):
         return dict(vertical=self.axis == Qt.Orientation.Vertical, sizes=self.sizes,
@@ -31,7 +36,13 @@ class Branch:
     def shape(self):
         return (self.axis, tuple(c.shape() if isinstance(c, Branch) else c for c in self.children))
 
+    def restore_locks(self, root):
+        from pane_layout import set_fixed
+        set_fixed(root, self.fixed)
+        root._pane_sizes_locked = self.locked
+
     def resize(self, root):
+        self.restore_locks(root)
         if sum(self.sizes):
             root.setSizes(self.sizes)
         for i, child in enumerate(self.children):
@@ -42,6 +53,7 @@ class Branch:
         splitter = window._styled_splitter(self.axis)
         for child in self.children:
             splitter.addWidget(child.build(window, sizes) if isinstance(child, Branch) else child)
+        self.restore_locks(splitter)
         sizes.append((splitter, self.sizes))
         return splitter
 
@@ -117,8 +129,42 @@ def replay(window, redo=False):
     if entry.apply_changes():
         history.pop()
         inverse.resized = entry.resized
+        inverse.operation, inverse.when = entry.operation, entry.when
         inverse.record(entry.source)
         opposite.append(inverse)
+        return True
+
+
+def restore_to(window, redo, selected):
+    """Walk only the visible history chain. Never skip a conflicting step."""
+    history = stacks()[int(redo)]
+    pending = list(reversed(history))
+    if selected not in pending:
+        window.statusbar.showMessage(t('tab.undo_stale'), 4000)
+        return False
+    pending = pending[:pending.index(selected)+1]
+    expected = {}
+    for entry in pending:
+        if window not in entry.after:
+            window.statusbar.showMessage(t('pane.other_window'), 3000)
+            return False
+        for w, after in entry.after.items():
+            if w not in expected:
+                if getattr(w, '_layout_retired', False):
+                    expected[w] = ()
+                elif sip.isdeleted(w) or w._closing_in_progress or w._force_closing:
+                    window.statusbar.showMessage(t('pane.closed_target'), 3000)
+                    return False
+                else:
+                    expected[w] = shapes(w)
+            if expected[w] != after:
+                window.statusbar.showMessage(t('tab.undo_stale'), 4000)
+                return False
+            expected[w] = tuple(page.tree.shape() for page in entry.before.get(w, []))
+    for entry in pending:
+        if not history or history[-1] is not entry or not replay(window, redo):
+            return False
+    return True
 
 
 class UndoButton(QPushButton):
@@ -167,6 +213,8 @@ class LayoutUndo:
         self.parked = False
         self.button = None
         self.resized = None
+        self.when = datetime.now().strftime('%H:%M:%S')
+        self.operation = 'move'
 
     def record(self, target):
         from pane_layout import snapshot
@@ -180,7 +228,8 @@ class LayoutUndo:
         self.names = {(w, i): w._editable_tab_title(i)
                       for w in self.after for i in range(w.tab_widget.count())}
 
-    def offer(self, target, *, resized=False):
+    def offer(self, target, *, resized=False, operation='move'):
+        self.operation = operation
         self.record(target)
         original = {term for pages in self.before.values() for page in pages for term in page.terms}
         current = {term for w in self.after for terms in w.tab_terminals.values() for term in terms}
@@ -316,6 +365,8 @@ class LayoutUndo:
                 else:
                     if page.identity is self.resized:
                         page.tree.resize(existing)
+                        from pane_layout import refresh_locks
+                        refresh_locks(existing)
                     index = w.tab_widget.indexOf(existing)
                 if index != i:
                     w.tab_widget.tabBar().moveTab(index, i)

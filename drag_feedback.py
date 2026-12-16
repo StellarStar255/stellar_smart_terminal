@@ -306,3 +306,57 @@ def destination_label(window, kind, zone, ratio):
     if not ratio:
         return '⇄  ' + t('tab.drag_swap') + ' · ' + name
     return f'{split_label(zone)}  {fraction(ratio)} ({ratio:.0%}) · {name}'
+
+
+def grid_size(term, width, height):
+    """Estimate usable cells before the terminal clamps to its minimum grid."""
+    cols = int((width-2*term.PADDING)/max(1, term.char_width))
+    rows = int((height-2*term.PADDING-term.HEADER_HEIGHT)/max(1, term.char_height))
+    return max(0, cols), max(0, rows)
+
+
+def projected_grids(widget, width, height):
+    """Distribute the proposed rectangle through the existing split tree."""
+    from PyQt6.QtWidgets import QSplitter
+    if not isinstance(widget, QSplitter):
+        yield grid_size(widget, width, height)
+        return
+    weights = widget.sizes()
+    total = sum(weights)
+    if not total:
+        total = len(weights)
+        weights = [1] * total
+    horizontal = widget.orientation() == Qt.Orientation.Horizontal
+    span = (width if horizontal else height) - widget.handleWidth()*(len(weights)-1)
+    for i, weight in enumerate(weights):
+        part = round(span*weight/total)
+        yield from projected_grids(widget.widget(i), part if horizontal else width,
+                                   height if horizontal else part)
+
+
+def capacity(window, kind, zone, ratio, incoming):
+    if not ratio or not incoming:
+        return ''
+    target = zone[0] if kind == 'pane' else window.tab_widget.currentWidget()
+    if not target:
+        return ''
+    width, height = target.width(), target.height()
+    horizontal = zone[-2] == Qt.Orientation.Horizontal
+    span = (width if horizontal else height) - 2
+    new = round(span*ratio)
+
+    def cells(term, length):
+        return list(projected_grids(term, length if horizontal else width, height if horizontal else length))
+
+    added = cells(incoming, new)
+    if not added:
+        return ''
+    warning = any(c < 40 or r < 8 for c, r in added + cells(target, span-new))
+    columns, rows = zip(*added)
+
+    def extent(values):
+        lo, hi = min(values), max(values)
+        return str(lo) if lo == hi else f'{lo}–{hi}'
+
+    size = f'≈ {extent(columns)} × {extent(rows)}'
+    return size + ('  ⚠ '+t('pane.narrow') if warning else '')

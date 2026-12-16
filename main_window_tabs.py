@@ -279,6 +279,7 @@ class TabSplitMixin:
                 "[Tabs] tab_splitters[%s] 与真实页面不一致，已按真实页面修正", idx)
             self.tab_splitters[idx] = old_page
         outer = self._styled_splitter(orientation)
+        outer._pane_sizes_locked = getattr(old_page, '_pane_sizes_locked', False)
         if hasattr(old_page, '_layout_identity'):
             outer._layout_identity = old_page._layout_identity
         for attr in ("_translated_title", "_custom_tab_name", "_stopped_suffix", "_api_title_prefix"):
@@ -1185,6 +1186,19 @@ class TabSplitMixin:
             self._tab_drop_hint = hint
         action = 'split' if kind in ('split', 'pane') else 'merge'
         hint.set_colors(*drag_feedback.color(action, self._current_theme_dict()))
+        outline = getattr(self, '_drop_outline', None)
+        if outline is not None and not sip.isdeleted(outline):
+            outline.hide()
+        if kind == 'pane' and zone and ratio:
+            area = self._pane_zone_rect(zone, 1.)
+            if area:
+                if outline is None or sip.isdeleted(outline):
+                    outline = self._drop_outline = DropHintOverlay(self.tab_widget)
+                outline.set_colors(*drag_feedback.color(action, self._current_theme_dict()))
+                outline.set_mode('outline')
+                outline.place(area)
+                outline.show()
+                outline.raise_()
         hint.divider = None
         if kind in ('split', 'pane') and zone is not None:
             hint.divider = zone[-2:] if ratio else None
@@ -1251,6 +1265,9 @@ class TabSplitMixin:
                       theme.get('text_dim', '#888888'), theme.get('bg_medium'))
 
     def _hide_tab_drop_hint(self):
+        outline = getattr(self, '_drop_outline', None)
+        if outline is not None and not sip.isdeleted(outline):
+            outline.hide()
         hint = getattr(self, '_tab_drop_hint', None)
         if hint is not None and not sip.isdeleted(hint):
             hint.hide()
@@ -1506,15 +1523,9 @@ class TabSplitMixin:
                 if len(w.tab_terminals.get(w.tab_widget.currentIndex(), [])) > 1:
                     anchor = w._pane_at(global_pos)
                     if anchor:
-                        local = anchor.mapFromGlobal(global_pos)
-                        x = local.x() / max(1, anchor.width()) - .5
-                        y = local.y() / max(1, anchor.height()) - .5
-                        # Favor horizontal drops from the tab strip, including
-                        # the upper right and left portions of a tall pane.
-                        if max(abs(x), abs(y)) > .16:
-                            if abs(x) * 1.35 >= abs(y):
-                                return w, 'pane', (anchor, Qt.Orientation.Horizontal, x < 0)
-                            return w, 'pane', (anchor, Qt.Orientation.Vertical, y < 0)
+                        zone = w._pane_direction(anchor, global_pos)
+                        if zone:
+                            return w, 'pane', (anchor, *zone)
                 else:
                     zone = w._split_zone_at(global_pos)
                     if zone:
@@ -1630,7 +1641,12 @@ class TabSplitMixin:
             modifiers = preview.release_modifiers if release else None
             if modifiers is None:
                 modifiers = QApplication.keyboardModifiers()
-            state['swap'] = False
+            if hit and hit[1] == 'swap':
+                hit = hit[0], 'pane', (hit[2], Qt.Orientation.Horizontal, True)
+                state.pop('sticky_hit', None)
+                state['swap'] = True
+            else:
+                state['swap'] = False
             if terminal is not None and hit and hit[1] in ('page', 'pane') and modifiers & Qt.KeyboardModifier.AltModifier:
                 target = hit[0]._pane_at(pos, exclude=terminal)
                 if target is not None:
@@ -1644,7 +1660,10 @@ class TabSplitMixin:
                 state['switched'] = True
                 if self._drag_switch_to_neighbor(current) and nav_hit is None:
                     hit = self._layout_hit(pos, current, terminal)
-            hit = drag_feedback.sticky_zone(state, hit, pos)
+            if state['swap']:
+                state.pop('sticky_hit', None)
+            else:
+                hit = drag_feedback.sticky_zone(state, hit, pos)
             state['blocked'] = layout_transfer.preview_error(self, current, terminal, hit, state['swap'])
             if state['blocked']:
                 if release:
@@ -1700,7 +1719,8 @@ class TabSplitMixin:
                 ratio = drag_feedback.share(QApplication.keyboardModifiers() if modifiers is None else modifiers)
                 if hit and hit[1] == 'stay':
                     if not state.get('blocked'):
-                        self.statusbar.showMessage(t('pane.invalid_drop'), 3000)
+                        key = 'tab.drag_stay' if self._tab_page_rect() and self._tab_page_rect().contains(pos) else 'pane.invalid_drop'
+                        self.statusbar.showMessage(t(key), 3000)
                     return
                 target = hit[0] if hit else self
                 undo = layout_undo.LayoutUndo(self, target, state['orig_page'], focus)
@@ -1710,12 +1730,16 @@ class TabSplitMixin:
                         undo.selected[target] = target.tab_widget.indexOf(original)
                 if state.get('swap'):
                     ratio = 0
+                exchanged = state.get('swap') or (terminal is not None and hit and hit[1] == 'pane'
+                                                    and drag_feedback.swapping(terminal, hit[2]))
                 if terminal is None:
                     created = self._finish_tab_drag(current, pos, hit, ratio)
                 else:
                     created = self._finish_pane_drag(terminal, pos, hit, ratio)
                     restore = False
-                undo.offer(created or target)
+                operation = ('swap' if exchanged else 'detach' if hit is None
+                             else 'split' if hit[1] in ('split', 'pane') else 'move')
+                undo.offer(created or target, operation=operation)
                 if undo.button is not None:
                     state['visited'].pop(target, None)
                 elif terminal is not None:
@@ -1781,6 +1805,12 @@ class TabSplitMixin:
             action, label = self._drag_action(hit, pos, current, terminal, ratio)
             if state.get('blocked'):
                 label = t(state['blocked'])
+            preview.set_desktop(self._detach_geometry(self, pos) if hit is None else None)
+            if hit and hit[1] in ('pane', 'split') and ratio:
+                estimate = drag_feedback.capacity(hit[0], hit[1], hit[2], ratio, source)
+                preview._details = estimate or details
+            else:
+                preview._details = details
             preview.set_action(label, drag_feedback.color(action, theme))
             self._set_drag_hit(state, hit, ratio)
             preview.follow(pos, drag_feedback.avoid_rect(hit))
@@ -1802,7 +1832,8 @@ class TabSplitMixin:
 
         state.update(owner=self, cancel=lambda: finish(True))
         app._active_layout_drag = state
-        preview.watch_drag(state['cancel'], f'{status}  ·  {project}')
+        details = f'{status}  ·  {project}'
+        preview.watch_drag(state['cancel'], details)
         navigator = drag_feedback.NavigatorDrop(preview)
         scroll = drag_feedback.EdgeScroll()
         timer.timeout.connect(tick)
@@ -1919,7 +1950,7 @@ class TabSplitMixin:
 
     _DETACH_SHRINK_RATIO = 0.6
 
-    def _place_detached_at(self, new_window, drop_pos):
+    def _detach_geometry(self, new_window, drop_pos):
         """把拆出的新窗口摆到松手处：标签栏落在光标下，尺寸随父窗口
         （父窗口最大化/全屏时取屏幕 60%，不然一出来又是满屏）。"""
         scr = QApplication.screenAt(drop_pos) or QApplication.primaryScreen()
@@ -1936,15 +1967,19 @@ class TabSplitMixin:
             dy = 80
         x, y = host_class(self)._clamp_window_pos(
             drop_pos.x() - 60, drop_pos.y() - max(20, dy), w, h, drop_pos)
-        new_window.resize(w, h)
-        new_window.move(x, y)
+        return avail, QRect(x, y, w, h)
+
+    def _place_detached_at(self, new_window, drop_pos):
+        _, rect = self._detach_geometry(new_window, drop_pos)
+        if new_window is self and (self.isFullScreen() or self.isMaximized()):
+            self.showNormal()
+        new_window.resize(rect.width(), rect.height())
+        new_window.move(rect.x(), rect.y())
         new_window.show()
 
     def _move_window_to_drop(self, drop_pos):
         """只有一个标签时拖到空白处：整个窗口搬到松手处（标签栏落在光标下）。
         最大化/全屏的先还原，再按 _place_detached_at 的规则定尺寸和位置。"""
-        if self.isFullScreen() or self.isMaximized():
-            self.showNormal()
         self._place_detached_at(self, drop_pos)
         self.raise_()
         self.activateWindow()
@@ -1973,7 +2008,8 @@ class TabSplitMixin:
         terminal.add_independent_font_size_action(menu)
         parent = terminal.parent()
         if isinstance(parent, QSplitter):
-            from pane_layout import add_lock
+            from pane_layout import add_lock, balance_actions
+            balance_actions(menu, parent)
             add_lock(menu, parent)
         flip = menu.addAction(t("pane.flip_orientation"))
         flip.setEnabled(isinstance(parent, QSplitter) and parent.count() > 1)
@@ -2003,6 +2039,8 @@ class TabSplitMixin:
                 term.set_pane_handle_visible(len(terminals) > 1)
             except RuntimeError:
                 pass  # 终端 C++ 对象已销毁
+        from pane_layout import refresh_locks
+        refresh_locks(self.tab_widget.widget(idx))
 
     def _pane_at(self, global_pos, exclude=None):
         """本窗口当前页里光标下的那个窗格（TerminalWidget），没有则 None。"""
@@ -2018,29 +2056,18 @@ class TabSplitMixin:
                 return term
         return None
 
-    @staticmethod
-    def _pane_zone_in_rect(rect, global_pos, primary):
-        """目标窗格 rect 内光标落区 → (orientation, before)。
-
-        不按"离哪条边近"——把手在窗格顶上，从把手拖出去时光标天然贴着顶边，
-        横着拖到旁边的窗格总被判成"上下"。改成按目标所在那层的方向分区：
-        沿该方向的外侧各 1/3 是"放到这一侧"（左右排的就是左 1/3 / 右 1/3），
-        中间 1/3 那一条才按另一轴的半边判"换成上下（或左右）"。横着一拖就是
-        左右，想改成上下就把光标放到目标正中那一条里。
-        """
-        x = (global_pos.x() - rect.left()) / max(1, rect.width())
-        y = (global_pos.y() - rect.top()) / max(1, rect.height())
-        if primary == Qt.Orientation.Horizontal:
-            if x < 1 / 3:
-                return (Qt.Orientation.Horizontal, True)
-            if x > 2 / 3:
-                return (Qt.Orientation.Horizontal, False)
-            return (Qt.Orientation.Vertical, y < 0.5)
-        if y < 1 / 3:
-            return (Qt.Orientation.Vertical, True)
-        if y > 2 / 3:
-            return (Qt.Orientation.Vertical, False)
-        return (Qt.Orientation.Horizontal, x < 0.5)
+    def _pane_direction(self, target, point):
+        """Same four edges and neutral center for tab and pane drags."""
+        local = target.mapFromGlobal(point)
+        x = local.x() / max(1, target.width()) - .5
+        y = local.y() / max(1, target.height()) - .5
+        if max(abs(x), abs(y)) <= .16:
+            return None
+        # A slight bias along the row/column keeps a header drag predictable.
+        horizontal = self._pane_primary_axis(target) == Qt.Orientation.Horizontal
+        if abs(x) * (1.35 if horizontal else 1/1.35) >= abs(y):
+            return Qt.Orientation.Horizontal, x < 0
+        return Qt.Orientation.Vertical, y < 0
 
     @staticmethod
     def _pane_primary_axis(target):
@@ -2095,21 +2122,16 @@ class TabSplitMixin:
                     continue
                 if w._tab_drop_strip_rect().contains(global_pos):
                     return (w, 'strip', None)
-                if w is not self:
-                    page = w._tab_page_rect()
-                    if page and page.contains(global_pos) and w._split_zone_at(global_pos) is None:
-                        # Keep a compact new-tab target when several panes share the page.
-                        multi = len(w.tab_terminals.get(w.tab_widget.currentIndex(), [])) > 1
-                        center = QRect(0, 0, min(160, page.width() // 4), min(90, page.height() // 4))
-                        center.moveCenter(page.center())
-                        if not multi or center.contains(global_pos):
-                            return w, 'page', None
                 target = w._pane_at(global_pos, exclude=dragging)
-                if target is not None:
-                    rect = QRect(target.mapToGlobal(QPoint(0, 0)), target.size())
-                    orientation, before = self._pane_zone_in_rect(
-                        rect, global_pos, self._pane_primary_axis(target))
-                    return (w, 'pane', (target, orientation, before))
+                if target is None:
+                    continue
+                multi = len(w.tab_terminals.get(w.tab_widget.currentIndex(), [])) > 1
+                zone = w._pane_direction(target, global_pos) if multi else w._split_zone_at(global_pos)
+                if zone:
+                    return w, 'pane', (target, *zone)
+                if w is not self and not multi:
+                    return w, 'page', None
+                return w, 'swap', target
             except RuntimeError:
                 continue
         return None
@@ -2137,6 +2159,8 @@ class TabSplitMixin:
         target_win, kind, zone = hit
         if sip.isdeleted(target_win) or kind == 'stay':
             return
+        if kind == 'swap':
+            kind, zone, ratio = 'pane', (zone, Qt.Orientation.Horizontal, True), 0
         if kind in ('navigator', 'page', 'strip') and len(self.tab_terminals[idx]) == 1:
             return self._finish_tab_drag(idx, pos, hit)
         if kind == 'navigator':

@@ -1060,3 +1060,157 @@ class LayoutDragTest(unittest.TestCase):
         self.assertEqual(root.sizes(), before)
         menu.actions()[0].trigger()
         self.assertFalse(panes.locked(root))
+
+    def test_same_direction_and_center_swap(self):
+        w = self.new_window()
+        a, b = self.split_pair(w)
+        with patch.object(QApplication, 'topLevelAt', return_value=w):
+            for x, y in ((.77, .2), (.12, .5), (.5, .1), (.55, .8)):
+                pos = a.mapToGlobal(QPoint(round(x*a.width()), round(y*a.height())))
+                self.assertEqual(w._pane_drop_hit_at(pos, b), w._tab_drop_hit_at(pos))
+            center = a.mapToGlobal(a.rect().center())
+            self.assertEqual(w._pane_drop_hit_at(center, b), (w, 'swap', a))
+            with patch.object(QCursor, 'pos', return_value=center), patch.object(
+                    QApplication, 'mouseButtons', return_value=Qt.MouseButton.LeftButton) as buttons:
+                w._start_layout_drag(0, b)
+                w._pane_drag_timer.timeout.emit()
+                self.assertTrue(self.app._active_layout_drag['swap'])
+                buttons.return_value = Qt.MouseButton.NoButton
+                w._pane_drag_timer.timeout.emit()
+        self.assertIs(w.tab_widget.widget(0).widget(0), b)
+
+    def test_balance_nested_and_size_warning(self):
+        import pane_layout as panes
+        w = self.new_window()
+        with patch.object(w, '_start_split_process'):
+            panes.apply(w, panes.preset('main_side', 1))
+        self.app.processEvents()
+        root = w.tab_widget.widget(0)
+        child = root.widget(1)
+        child.setSizes([100, 350])
+        original = root.sizes(), child.sizes()
+        panes.balance(child)
+        self.assertEqual(root.sizes(), original[0])
+        self.assertLessEqual(abs(child.sizes()[0]-child.sizes()[1]), 1)
+        panes.balance(root, True)
+        self.assertLessEqual(abs(root.sizes()[0]-root.sizes()[1]), 1)
+        w._layout_key_undo()
+        w._layout_key_undo()
+        self.assertEqual((root.sizes(), child.sizes()), original)
+        zone = child.widget(0), Qt.Orientation.Horizontal, True
+        self.assertIn('⚠', drag_feedback.capacity(w, 'pane', zone, .1, root.widget(0)))
+
+    def test_locks_survive_history_and_cold_workspace(self):
+        from PyQt6.QtWidgets import QMenu
+        import pane_layout as panes
+        w = self.new_window()
+        self.split_pair(w)
+        root = w.tab_widget.widget(0)
+        menu = QMenu(w)
+        panes.add_lock(menu, root, root.handle(1))
+        menu.actions()[1].trigger()
+        self.assertEqual(panes.fixed_indices(root), (1,))
+        menu.actions()[0].trigger()
+        w._layout_key_undo()
+        self.assertFalse(panes.locked(root))
+        w._layout_key_redo()
+        self.assertTrue(panes.locked(root))
+        panes.apply(w, panes.preset('vertical', 2))
+        w._layout_key_undo()
+        root = w.tab_widget.widget(0)
+        self.assertTrue(panes.locked(root))
+        self.assertEqual(panes.fixed_indices(root), (1,))
+        saved = next(e for e in w._collect_windows_snapshot() if e['window_id'] == w._workspace_id)
+        dst = self.new_window()
+        with patch.object(dst, '_start_split_process') as launch:
+            dst._restore_tabs_from_snapshot(saved['tabs'], 0)
+        launch.assert_not_called()
+        new = dst.tab_widget.widget(0)
+        self.assertTrue(panes.locked(new))
+        self.assertEqual(panes.fixed_indices(new), (1,))
+        self.assertEqual(new.count(), 2)
+        self.assertTrue(all(not x.has_started() for x in dst.tab_terminals[0]))
+
+    def test_shortcut_binding_follows_renames_not_order(self):
+        import app_config
+        import pane_gallery as gallery
+        import pane_layout as panes
+        w = self.new_window()
+        self.split_pair(w)
+        keys = [panes.PINS, panes.BINDINGS, panes.TEMPLATES]
+        config = app_config.read_config()
+        self.addCleanup(app_config.update_config, {k: config.get(k) for k in keys})
+        app_config.update_config({panes.PINS: [], panes.BINDINGS: {}, panes.TEMPLATES: {
+            'Sky': panes.preset('vertical', 2), 'Sea': panes.preset('horizontal', 2)}})
+        dialog = gallery.Gallery(w)
+        dialog.listing.setCurrentRow(4)
+        dialog.pin.click()
+        dialog.binding_menu()
+        dialog.chooser.actions()[0].trigger()
+        self.assertTrue(gallery.manage('down', 'Sky'))
+        self.assertTrue(gallery.manage('rename', 'Sky', 'Cloud'))
+        self.assertEqual(panes.favorites(app_config.read_config()), ['Cloud'])
+        w._layout_key_favorite1()
+        self.assertEqual(w.tab_widget.widget(0).orientation(), Qt.Orientation.Vertical)
+        self.assertTrue(panes.store(w, 'Cloud', None))
+        w._layout_key_favorite1()
+        self.assertEqual(w.tab_widget.widget(0).orientation(), Qt.Orientation.Vertical)
+        dialog.deleteLater()
+
+    def test_select_history_and_reject_stale_chain(self):
+        import layout_undo
+        import pane_gallery
+        w = self.new_window()
+        a, b = self.split_pair(w)
+        root = w.tab_widget.widget(0)
+        root.setSizes([350, 650])
+        original = root.sizes()
+        w._layout_key_vertical()
+        w._layout_key_horizontal()
+        dialog = pane_gallery.Gallery(w)
+        item = dialog.log.item(1)
+        redo, entry = item.data(Qt.ItemDataRole.UserRole)
+        self.assertIn(entry.when, item.text())
+        self.assertTrue(layout_undo.restore_to(w, redo, entry))
+        self.assertEqual(w.tab_widget.widget(0).sizes(), original)
+        self.assertEqual(w.tab_terminals[0], [a, b])
+        self.assertTrue(layout_undo.restore_to(w, True, layout_undo.stacks()[1][0]))
+        w._add_new_tab()
+        self.assertFalse(layout_undo.restore_to(w, False, layout_undo.stacks()[0][-1]))
+        self.assertEqual(w.tab_widget.count(), 2)
+        dialog.deleteLater()
+
+    def test_detached_position_preview_and_outline_cleanup(self):
+        w = self.new_window()
+        a, b = self.split_pair(w)
+        point = w.screen().availableGeometry().center()
+        bounds, rect = w._detach_geometry(w, point)
+        card = TabDragPreview('Demo')
+        card.set_desktop((bounds, rect))
+        self.assertFalse(card.grab().isNull())
+        card.deleteLater()
+        w._show_tab_drop_hint('pane', (b, Qt.Orientation.Horizontal, False))
+        self.assertTrue(w._drop_outline.isVisible())
+        w._hide_tab_drop_hint()
+        self.assertFalse(w._drop_outline.isVisible())
+
+    def test_group_preview_and_fixed_boundaries(self):
+        import pane_layout as panes
+        w = self.new_window()
+        with patch.object(w, '_start_split_process'):
+            panes.apply(w, panes.preset('horizontal', 3))
+        self.app.processEvents()
+        root = w.tab_widget.widget(0)
+        root.setSizes([150, 600, 250])
+        panes.set_fixed(root, [1])
+        before = root.sizes()[0]
+        panes.balance(root, True)
+        self.assertEqual(before, root.sizes()[0])
+        self.assertLessEqual(abs(root.sizes()[1]-root.sizes()[2]), 1)
+        grids = list(drag_feedback.projected_grids(root, 500, 400))
+        self.assertEqual(len(grids), 3)
+        self.assertLess(grids[0][0], grids[1][0])
+        dst = self.new_window()
+        text = drag_feedback.capacity(dst, 'split', (Qt.Orientation.Horizontal, False), .5, root)
+        self.assertIn('–', text)
+        self.assertIn('⚠', text)

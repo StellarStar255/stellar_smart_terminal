@@ -17,19 +17,91 @@ def locked(splitter):
     return getattr(page_root(splitter), '_pane_sizes_locked', False)
 
 
-def add_lock(menu, splitter):
+def fixed_indices(group):
+    return tuple(i for i in range(1, group.count()) if getattr(group.handle(i), 'fixed', False))
+
+
+def set_fixed(group, indices):
+    for i in range(1, group.count()):
+        group.handle(i).fixed = i in indices
+
+
+def refresh_locks(root):
+    if not isinstance(root, PaneSplitter):
+        return
+    def visit(group, inherited):
+        fixed = fixed_indices(group)
+        for i in range(group.count()):
+            widget = group.widget(i)
+            marked = inherited or i in fixed or i+1 in fixed
+            if isinstance(widget, PaneSplitter):
+                visit(widget, marked)
+            elif hasattr(widget, '_header_grip'):
+                widget._header_grip.setText('🔒' if marked else '⋮⋮')
+            if i:
+                group.handle(i).update_cursor()
+    visit(root, locked(root))
+
+
+def add_lock(menu, splitter, divider=None):
     root = page_root(splitter)
     action = menu.addAction(t('pane.lock'))
     action.setCheckable(True)
     action.setChecked(locked(root))
 
-    def toggle(on):
-        drag_feedback.prepare_drop(root.window())
-        root._pane_sizes_locked = on
-        for handle in root.findChildren(PaneHandle):
-            handle.update_cursor()
+    def toggle(on, handle=None):
+        w = root.window()
+        drag_feedback.prepare_drop(w)
+        change = capture(w)
+        if handle is None:
+            root._pane_sizes_locked = on
+        else:
+            handle.fixed = on
+        refresh_locks(root)
+        change.offer(w, resized=True, operation='lock')
+        w._checkpoint_workspace()
 
     action.triggered.connect(toggle)
+    if divider is not None:
+        single = menu.addAction(t('pane.fixed'))
+        single.setCheckable(True)
+        single.setChecked(divider.fixed)
+        single.setEnabled(not locked(root))
+        single.triggered.connect(lambda checked: toggle(checked, divider))
+
+
+def balance(splitter, recursive=False):
+    """Equalize adjacent children, respecting frozen divider positions."""
+    w = splitter.window()
+    if locked(splitter):
+        w.statusbar.showMessage(t('pane.lock'), 3000)
+        return
+    drag_feedback.restore_zoom(w)
+    drag_feedback.prepare_drop(w)
+    change = capture(w)
+    def distribute(group):
+        sizes = group.sizes()
+        start = 0
+        for end in range(1, len(sizes)+1):
+            if end == len(sizes) or getattr(group.handle(end), 'fixed', False):
+                total = sum(sizes[start:end])
+                n = end-start
+                sizes[start:end] = [total*(i+1)//n - total*i//n for i in range(n)]
+                start = end
+        group.setSizes(sizes)
+        if recursive:
+            for i in range(group.count()):
+                if isinstance(group.widget(i), PaneSplitter):
+                    distribute(group.widget(i))
+    distribute(splitter)
+    change.offer(w, resized=True, operation='balance')
+    w._checkpoint_workspace()
+
+
+def balance_actions(menu, splitter):
+    for key, target, recursive in [('balance', page_root(splitter), True), ('level', splitter, False)]:
+        action = menu.addAction(t('pane.'+key))
+        action.triggered.connect(lambda _, group=target, deep=recursive: balance(group, deep))
 
 
 def snapped(value, total):
@@ -42,11 +114,12 @@ def snapped(value, total):
 
 class PaneHandle(QSplitterHandle):
     change = None
+    fixed = False
 
     def update_cursor(self):
-        if locked(self.splitter()):
+        if self.fixed or locked(self.splitter()):
             self.setCursor(Qt.CursorShape.ForbiddenCursor)
-            self.setToolTip(t('pane.lock'))
+            self.setToolTip(t('pane.fixed' if self.fixed else 'pane.lock'))
         else:
             self.setCursor(Qt.CursorShape.SplitHCursor if self.orientation() == Qt.Orientation.Horizontal
                            else Qt.CursorShape.SplitVCursor)
@@ -59,7 +132,8 @@ class PaneHandle(QSplitterHandle):
     def contextMenuEvent(self, event):
         from PyQt6.QtWidgets import QMenu
         menu = QMenu(self)
-        add_lock(menu, self.splitter())
+        balance_actions(menu, self.splitter())
+        add_lock(menu, self.splitter(), self)
         menu.exec(event.globalPos())
         menu.deleteLater()
 
@@ -67,7 +141,7 @@ class PaneHandle(QSplitterHandle):
         if event.button() != Qt.MouseButton.LeftButton:
             return super().mousePressEvent(event)
         splitter = self.splitter()
-        if locked(splitter):
+        if self.fixed or locked(splitter):
             event.accept()
             return
         w = self.window()
@@ -82,7 +156,7 @@ class PaneHandle(QSplitterHandle):
             return
         splitter = self.splitter()
         i = splitter.indexOf(self)
-        if locked(splitter) or not 0 < i < len(self.original) == splitter.count():
+        if self.fixed or locked(splitter) or not 0 < i < len(self.original) == splitter.count():
             return
         horizontal = splitter.orientation() == Qt.Orientation.Horizontal
         point = event.globalPosition().toPoint()
@@ -92,7 +166,13 @@ class PaneHandle(QSplitterHandle):
         if not event.modifiers() & Qt.KeyboardModifier.AltModifier:
             value = snapped(value, total)
         start = splitter.widget(i-1).pos()
-        self.moveSplitter((start.x() if horizontal else start.y()) + max(1, min(total-1, value)))
+        value = max(1, min(total-1, value))
+        if fixed_indices(splitter):
+            sizes = list(self.original)
+            sizes[i-1:i+1] = [value, total-value]
+            splitter.setSizes(sizes)
+        else:
+            self.moveSplitter((start.x() if horizontal else start.y()) + value)
         left, right = splitter.sizes()[i-1:i+1]
         percent = round(100*left/max(1, left+right))
         QToolTip.showText(point, f'{percent}% / {100-percent}%', self)
@@ -105,7 +185,7 @@ class PaneHandle(QSplitterHandle):
         change, self.change = self.change, None
         if change and self.original != self.splitter().sizes():
             w = self.window()
-            change.offer(w, resized=True)
+            change.offer(w, resized=True, operation='resize')
             w._checkpoint_workspace()
         event.accept()
 
@@ -114,7 +194,7 @@ class PaneHandle(QSplitterHandle):
             return super().mouseDoubleClickEvent(event)
         splitter = self.splitter()
         i = splitter.indexOf(self)
-        if not locked(splitter) and 0 < i < splitter.count():
+        if not self.fixed and not locked(splitter) and 0 < i < splitter.count():
             w = splitter.window()
             drag_feedback.prepare_drop(w)
             sizes = splitter.sizes()
@@ -123,7 +203,7 @@ class PaneHandle(QSplitterHandle):
                 change = capture(w)
                 sizes[i-1:i+1] = [total // 2, total - total // 2]
                 splitter.setSizes(sizes)
-                change.offer(w, resized=True)
+                change.offer(w, resized=True, operation='resize')
                 w._checkpoint_workspace()
         event.accept()
 
@@ -180,7 +260,7 @@ def operate(w, action):
         w.active_terminal = term
         term.setFocus()
         w._checkpoint_workspace()
-        change.offer(w)
+        change.offer(w, operation='swap' if action == 'swap' else 'move')
 
 
 KEYS = {'undo': 'Z', 'redo': 'Y', 'zoom': 'Return', 'swap': 'S',
@@ -199,6 +279,9 @@ def fill(menu, w):
     menu.addSeparator()
     current = w.tab_widget.currentWidget()
     if isinstance(current, PaneSplitter) and current.count() > 1:
+        term = w.active_terminal
+        group = term.parentWidget() if term and current.isAncestorOf(term) else current
+        balance_actions(menu, group)
         add_lock(menu, current)
     for key in KEYS:
         if key in ('zoom', 'left'):
@@ -226,6 +309,10 @@ def fill(menu, w):
     menu.addAction(t('pane.save')).triggered.connect(lambda: edit(w))
     saved = config.get(TEMPLATES)
     if isinstance(saved, dict):
+        for name in favorites(config):
+            if name in saved and slots(saved[name]):
+                star = menu.addAction('★ ' + name.replace('&', '&&'))
+                star.triggered.connect(lambda _, d=saved[name]: apply(w, d))
         for name, data in saved.items():
             group = menu.addMenu(name.replace('&', '&&'))
             if slots(data):
@@ -238,16 +325,40 @@ def fill(menu, w):
 
 PRESETS = ('horizontal', 'vertical', 'grid', 'main_side')
 TEMPLATES = 'pane_layout_templates'
+PINS = 'pane_layout_favorites'
+BINDINGS = 'pane_layout_bindings'
+
+
+def favorites(config):
+    pins = config.get(PINS)
+    return [v for v in pins if isinstance(v, str)] if isinstance(pins, list) else []
+
+
+def bindings(config):
+    saved = config.get(BINDINGS)
+    if not isinstance(saved, dict):
+        return {}
+    return {k: v for k, v in saved.items() if k in ('1', '2', '3') and isinstance(v, str)}
+
+
+def retarget(config, old, new=''):
+    config[PINS] = [new if name == old else name for name in favorites(config) if name != old or new]
+    config[BINDINGS] = {k: new if v == old else v for k, v in bindings(config).items()}
+
+
 LAST = 'last_pane_layout'
 
 
-def snapshot(root):
+def snapshot(root, *, workspace=False):
     """Only splitter geometry. A leaf is a slot, not a terminal session."""
     if not isinstance(root, QSplitter):
         return None
-    return {'vertical': root.orientation() == Qt.Orientation.Vertical,
+    data = {'vertical': root.orientation() == Qt.Orientation.Vertical,
             'sizes': getattr(root, '_unzoomed_sizes', None) or root.sizes(),
-            'children': [snapshot(root.widget(i)) for i in range(root.count())]}
+            'children': [snapshot(root.widget(i), workspace=workspace) for i in range(root.count())]}
+    if workspace:
+        data.update(locked=locked(root), fixed=list(fixed_indices(root)))
+    return data
 
 
 def slots(data):
@@ -298,12 +409,22 @@ def select(w, key):
     if not count:
         return
     if isinstance(key, int):
-        import pane_gallery
-        saved = list(pane_gallery.catalog().values())
+        import app_config
+        config = app_config.read_config()
+        saved = config.get(TEMPLATES)
+        if not isinstance(saved, dict):
+            saved = {}
+        bound = bindings(config).get(str(key+1))
+        if bound is not None:
+            if bound and bound in saved:
+                apply(w, saved[bound])
+            else:
+                w.statusbar.showMessage(t('pane.unbound'), 3000)
+            return
         if key >= len(saved):
             w.statusbar.showMessage(t('layout.invalid'), 3000)
             return
-        apply(w, saved[key])
+        apply(w, list(saved.values())[key])
     else:
         apply(w, preset(key, count))
 
@@ -357,6 +478,7 @@ def store(w, name, data):
             saved = config[TEMPLATES] = {}
         if data is None:
             saved.pop(name, None)
+            retarget(config, name)
         else:
             saved[name] = data
         return True
@@ -390,7 +512,7 @@ def edit(w, remove=None):
         w.statusbar.showMessage(t('pane.saved') + ' · ' + name, 3000)
 
 
-def apply(w, data):
+def apply(w, data, *, restoring=False):
     count = slots(data)
     idx = w.tab_widget.currentIndex()
     if not count or idx < 0:
@@ -420,11 +542,16 @@ def apply(w, data):
     # shells on separate tabs without killing work begun after the layout.
     extra = []
     for _ in range(count - len(terms)):
+        if restoring:
+            term = w._create_terminal()
+            term.set_working_dir(w.tab_cwds[idx])
+            terms.append(term)
+            continue
         i = w._add_new_tab(tab_cwd=w.tab_cwds[idx])
         extra.append(w.tab_terminals[i][0])
     w.tab_widget.setCurrentIndex(idx)
     w.active_terminal = active
-    change = capture(w)
+    change = None if restoring else capture(w)
     for _ in extra:
         taken = w._take_tab_out(w.tab_widget.count() - 1)
         taken['splitter'].deleteLater()
@@ -451,7 +578,11 @@ def apply(w, data):
                 parent.addWidget(group)
                 arrange(group, child)
                 group.show()
+        if restoring and isinstance(node.get('fixed'), list):
+            set_fixed(parent, [i for i in node['fixed'] if type(i) is int])
 
+    if restoring:
+        root._pane_sizes_locked = data.get('locked') is True
     arrange(root, data)
     for old in obsolete:
         old.deleteLater()
@@ -465,6 +596,8 @@ def apply(w, data):
     for term in extra:
         w._start_split_process(None, term, w.tab_cwds[idx])
     w.active_terminal = active
+    if restoring:
+        return
     active.setFocus()
     w._checkpoint_workspace()
-    change.offer(w, resized=True)
+    change.offer(w, resized=True, operation='layouts')

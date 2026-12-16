@@ -5305,7 +5305,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _spring_expand_child(self, splitter, child):
         """把 splitter 中 child 这一支展宽，其余各支收窄（仅在 child 偏窄时）。"""
         idx = splitter.indexOf(child)
-        if idx < 0 or pane_layout.locked(splitter):
+        if idx < 0 or pane_layout.locked(splitter) or pane_layout.fixed_indices(splitter):
             return
         sizes = splitter.sizes()
         # 隐藏的窗格不参与分配，否则会把宽度分给看不见的东西
@@ -5807,6 +5807,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         'name': getattr(page, '_custom_tab_name', None) or '',
                     }
                     terms = w.tab_terminals.get(i, [])
+                    if len(terms) > 1:
+                        geometry = pane_layout.snapshot(page, workspace=True)
+                        if pane_layout.slots(geometry) == len(terms):
+                            tab['pane_geometry'] = geometry
                     if terms:
                         term = w.active_terminal if w.active_terminal in terms else terms[0]
                         if not term.output_marker_enabled:
@@ -6097,6 +6101,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if page0 is not None:
                 page0._custom_tab_name = name
             self.tab_widget.setTabText(0, name)
+        geometry = entry.get('pane_geometry')
+        if (pane_layout.slots(geometry) > 1 and self.tab_widget.currentIndex() == 0
+                and len(terms) == 1 and not terms[0].has_started()):
+            pane_layout.apply(self, geometry, restoring=True)
 
     def _current_sidebar_panel(self):
         """当前打开的侧边栏面板名（explorer/git/remote 互斥），全关则 None。"""

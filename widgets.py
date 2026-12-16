@@ -1084,6 +1084,11 @@ class DropHintOverlay(QWidget):
             p.end()
             return
         area = r.adjusted(6, 6, -6, -6)
+        if self._mode == 'outline':
+            p.setPen(QPen(self._tint(200), 1.5, Qt.PenStyle.DashLine))
+            p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 6, 6)
+            p.end()
+            return
         p.setBrush(self._tint(38))
         p.setPen(QPen(self._tint(200), 1.5))
         p.drawRoundedRect(area, 10, 10)
@@ -1257,6 +1262,13 @@ class TabDragPreview(QWidget):
         self.cancel_drag = None
         QApplication.instance().removeEventFilter(self)
 
+    _desktop = None
+
+    def set_desktop(self, placement):
+        if placement != self._desktop:
+            self._desktop = placement
+            self.update()
+
     def set_action(self, label, colors):
         if (self._action, self._accent.name()) != (label, colors[0]):
             self._action = label
@@ -1327,10 +1339,29 @@ class TabDragPreview(QWidget):
                     break
                 p.drawRoundedRect(QRectF(body.left() + 12, y, (body.width() - 24) * frac, 4), 2, 2)
                 y += 14
+        if self._desktop:
+            screen, dest = self._desktop
+            scale = min((body.width()-20)/screen.width(), (body.height()-16)/screen.height())
+            width, height = screen.width()*scale, screen.height()*scale
+            frame = QRectF(body.center().x()-width/2, body.center().y()-height/2, width, height)
+            p.fillRect(body, self._body_bg)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(self._dim, 1))
+            p.drawRoundedRect(frame, 4, 4)
+            window = QRectF(frame.x()+(dest.x()-screen.x())*scale, frame.y()+(dest.y()-screen.y())*scale,
+                            dest.width()*scale, dest.height()*scale)
+            fill = QColor(self._accent)
+            fill.setAlpha(90)
+            p.setBrush(fill)
+            p.setPen(QPen(self._accent, 2))
+            p.drawRoundedRect(window.intersected(frame), 3, 3)
         if self._action:
             p.setFont(self._font)
             fm = p.fontMetrics()
-            detail = fm.elidedText(self._details, Qt.TextElideMode.ElideMiddle, self._card_w - 18)
+            details = self._details
+            if self._desktop:
+                details = f'≈ {dest.width()} × {dest.height()} px'
+            detail = fm.elidedText(details, Qt.TextElideMode.ElideMiddle, self._card_w - 18)
             p.setPen(self._fg)
             p.drawText(QRectF(m, body.bottom(), self._card_w, 21), int(Qt.AlignmentFlag.AlignCenter), detail)
             banner = QRectF(m, body.bottom() + 21, self._card_w, 25)
