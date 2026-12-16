@@ -78,16 +78,18 @@ def _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down, *, pin_pro
     _APP = QApplication.instance() or QApplication([])
     app = _APP
     widget = TerminalWidget()
+    # Keep the endpoint clear of the five-row footer and the edge scroll
+    # zone at every DPI. Recheck cell metrics after native exposure.
     widget._update_terminal_size()
-    widget.resize(math.ceil(80 * widget.char_width) + 2 * widget.PADDING, 420)
-    widget.show()
-    app.processEvents()
-    widget.flush_resize()
-    # High-DPI devices can update font metrics on first exposure.
-    if widget.term_cols != 80:
-        widget.resize(math.ceil(80 * widget.char_width) + 2 * widget.PADDING, 420)
+    for _ in range(2):
+        widget.resize(math.ceil(80 * widget.char_width) + 2 * widget.PADDING,
+                      math.ceil(24 * widget.char_height) + 2 * widget.PADDING + widget._header_h)
+        widget.show()
+        app.processEvents()
         widget.flush_resize()
-    assert widget.term_cols == 80
+        if (widget.term_cols, widget.term_rows) == (80, 24):
+            break
+    assert (widget.term_cols, widget.term_rows) == (80, 24)
     report = tmp_path / 'wheel.json'
     fixture = Path(__file__).parent / 'fixtures/transcript_mouse_viewer.py'
 
@@ -180,7 +182,21 @@ def _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down, *, pin_pro
             expected = '\n'.join(f'row {i:04d} 中文 sample'
                                  for i in range(100 + start_row, end_line + 1))
             report.with_suffix('.release').touch()
-            wait_until(lambda: band_moved((edge, color), baseline, column()))
+            def highlight_moved_up():
+                return band_moved((edge, color), baseline, column())
+
+            # Confirm the delayed PTY frame itself arrived before checking
+            # pixels, independently of the widget's selection bookkeeping.
+            wait_until(lambda: f'row {100 + origin + 3 + 1:04d}' in widget._get_line_text(1))
+            try:
+                wait_until(highlight_moved_up)
+            except pytest.fail.Exception:
+                pixels = column()
+                changed = [y for y, value in enumerate(pixels) if value != baseline[y]]
+                pytest.fail(f'Highlight did not move from {edge}, changed pixels '
+                            f'{changed[:3]}..{changed[-3:]}, origin {origin} -> '
+                            f'{widget._tui_selection["origin"]}, cell size '
+                            f'{widget.char_width} x {widget.char_height}')
         if going_up:
             # The pinned header lies above the transcript. Dragging over it
             # includes the first visible row from column zero to the anchor.
