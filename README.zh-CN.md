@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.2 更新说明](docs/releases/v1.36.2.md) — 拖动标签即可预览并拆分指定窗格，布局操作可撤销。找不到窗口导航把手时，可用「重置导航把手位置」找回。
+[v1.36.3 更新说明](docs/releases/v1.36.3.md) — 拖动标签即可预览并拆分指定窗格，布局操作可撤销。找不到窗口导航把手时，可用「重置导航把手位置」找回。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

@@ -21,6 +21,13 @@ class LayoutDragTest(unittest.TestCase):
         from main_window import MainWindow
         cls.window = MainWindow
 
+    def wait_for_cleanup(self, done):
+        from time import monotonic
+        deadline = monotonic() + 3
+        while not done() and monotonic() < deadline:
+            QTest.qWait(20)
+        self.assertTrue(done(), 'Qt did not finish deferred cleanup')
+
     def new_window(self):
         win = self.window()
         win.resize(1200, 850)
@@ -56,8 +63,7 @@ class LayoutDragTest(unittest.TestCase):
             self.assertFalse(win._tab_drop_hint.isVisible())
             self.assertIs(win.tab_widget.currentWidget(), original)
             self.assertEqual(win.tab_widget.count(), 2)
-        QTest.qWait(230)
-        self.assertTrue(sip.isdeleted(card))
+        self.wait_for_cleanup(lambda: sip.isdeleted(card))
 
     def test_last_moment_release_over_toolbar_cancels(self):
         win = self.new_window()
@@ -395,6 +401,29 @@ class LayoutDragTest(unittest.TestCase):
                 scroll.rows(listing, point)
                 self.assertEqual(listing.verticalScrollBar().value(), expected)
 
+    def test_scroll_with_icon_only_buttons(self):
+        from PyQt6.QtWidgets import QTabBar, QToolButton
+        bar = QTabBar()
+        self.addCleanup(bar.deleteLater)
+        bar.setUsesScrollButtons(True)
+        for i in range(35):
+            bar.addTab(f'Journal {i}')
+        bar.resize(260, 36)
+        bar.show()
+        self.app.processEvents()
+        for button in bar.findChildren(QToolButton):
+            button.setArrowType(Qt.ArrowType.NoArrow)
+        scroll = drag_feedback.EdgeScroll()
+        start = bar.tabRect(0).x()
+        for x in (bar.width() - 4, 4):
+            edge = bar.mapToGlobal(QPoint(x, 12))
+            self.assertFalse(scroll.tabs(bar, edge))
+            scroll.next_step = 0
+            self.assertTrue(scroll.tabs(bar, edge))
+            if x > 4:
+                self.assertLess(bar.tabRect(0).x(), start)
+        self.assertEqual(bar.tabRect(0).x(), start)
+
     def test_card_avoids_label(self):
         from PyQt6.QtCore import QRect
         card = TabDragPreview('Notebook')
@@ -511,8 +540,7 @@ class LayoutDragTest(unittest.TestCase):
             self.assertIsNone(self.app._layout_undo)
             self.assertEqual(src.tab_terminals[0], [fixed, pane])
             self.assertIs(pane._owner_window, src)
-        QTest.qWait(350)
-        self.assertFalse(TabDragPreview._settling)
+        self.wait_for_cleanup(lambda: not TabDragPreview._settling)
         self.assertTrue(all(r() is None or sip.isdeleted(r()) for r in refs))
 
     def start_api(self, win, index, term):
@@ -797,8 +825,7 @@ class LayoutDragTest(unittest.TestCase):
         undo = self.drop(w, 0, None, b)
         child = undo.target
         undo.button.click()
-        QTest.qWait(80)
-        self.assertTrue(sip.isdeleted(child))
+        self.wait_for_cleanup(lambda: sip.isdeleted(child))
         w._layout_key_redo()
         self.app.processEvents()
         new = b._owner_window

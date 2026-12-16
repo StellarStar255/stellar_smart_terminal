@@ -164,8 +164,13 @@ class EdgeScroll:
         side = -1 if 0 <= x < 26 else 1 if bar.width() - 40 <= x < bar.width() else 0
         if self.ready(bar, side):
             arrow = Qt.ArrowType.LeftArrow if side < 0 else Qt.ArrowType.RightArrow
-            for button in bar.findChildren(QToolButton):
-                if button.isVisible() and button.isEnabled() and button.arrowType() == arrow:
+            # Some Qt styles draw an icon and expose NoArrow. Only match
+            # the tab bar's own scroll controls in that case.
+            name = 'ScrollLeftButton' if side < 0 else 'ScrollRightButton'
+            for button in bar.findChildren(QToolButton, options=Qt.FindChildOption.FindDirectChildrenOnly):
+                matches = button.arrowType() == arrow or (
+                    button.arrowType() == Qt.ArrowType.NoArrow and button.objectName() == name)
+                if matches and button.isVisible() and button.isEnabled():
                     button.click()
                     return True
         return False
