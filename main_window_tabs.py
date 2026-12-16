@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (QApplication, QMenu, QSplitter, QTabBar)
 
 import tab_layout
 import drag_feedback
+import layout_undo
 from task_guard import confirm_close
 from dialogs import get_terminal_shell
 from i18n import t
@@ -157,8 +158,9 @@ class TabSplitMixin:
         for terminal in terminals:
             # 重新连接 terminal 信号：先拆掉原窗口的全部接线，再按同一张表
             # 接到本窗口（表在 MainWindow._TERMINAL_SIGNAL_NAMES，两处共用）
-            self._unwire_terminal_signals(terminal)
-            self._wire_terminal_signals(terminal)
+            if getattr(terminal, '_owner_window', None) is not self:
+                self._unwire_terminal_signals(terminal)
+                self._wire_terminal_signals(terminal)
             # 归属转移：务必走 _adopt_terminal（内部会摘掉原窗口的事件
             # 过滤器），否则原窗口的 active_terminal 会被本窗口的终端污染
             self._adopt_terminal(terminal)
@@ -993,8 +995,15 @@ class TabSplitMixin:
         host_class(self)._window_counter += 1
         window_title = f"{taken['title']} - Smart Terminal #{host_class(self)._window_counter}"
 
-        new_window = host_class(self)(initial_tab_data=initial_tab_data, window_title=window_title,
-                                      sidebar_width_snapshot=sidebar_width)
+        try:
+            new_window = host_class(self)(initial_tab_data=initial_tab_data, window_title=window_title,
+                                          sidebar_width_snapshot=sidebar_width)
+        except Exception:
+            # A failed window constructor must not strand a live PTY off the tab bar.
+            if not sip.isdeleted(splitter):
+                restored = self._add_new_tab(splitter, terminals, session, taken['title'], tab_cwd)
+                self.tab_widget.tabBar().moveTab(restored, index)
+            raise
 
         # 自动为新窗口选择一个未使用的颜色，方便区分
         available_color = self._get_available_window_color()
@@ -1253,12 +1262,17 @@ class TabSplitMixin:
         self._checkpoint_workspace()
 
         def _close():
-            if sip.isdeleted(self):
+            if sip.isdeleted(self) or self.tab_widget.count() or self._closing_in_progress:
+                return
+            undo = getattr(QApplication.instance(), '_layout_undo', None)
+            if undo and undo.source is self and undo.parked:
                 return
             # 关闭被拒（编辑器里有未保存改动、用户点了取消）→ 别留一个零标签
             # 的死壳，补一个空白标签让窗口还能用
-            if not self.close() and self.tab_widget.count() == 0:
-                self._new_terminal()
+            if not self.close():
+                self.show()
+                if not self.tab_widget.count():
+                    self._new_terminal()
 
         QTimer.singleShot(0, _close)
 
@@ -1373,7 +1387,9 @@ class TabSplitMixin:
                  (y, Qt.Orientation.Vertical, True),
                  (1 - y, Qt.Orientation.Vertical, False)]
         dist, orientation, before = min(cands, key=lambda c: c[0])
-        if dist > r:
+        # Give small pages a usable edge target without losing the center.
+        span = rect.width() if orientation == Qt.Orientation.Horizontal else rect.height()
+        if dist > min(.44, r + 6 / max(1, span)):
             return None
         return (orientation, before)
 
@@ -1420,7 +1436,7 @@ class TabSplitMixin:
         for w in candidates:
             try:
                 if (sip.isdeleted(w) or not w.isVisible() or w.isMinimized()
-                        or getattr(w, '_closing_in_progress', False)):
+                        or getattr(w, '_closing_in_progress', False) or getattr(w, '_force_closing', False)):
                     continue
                 if w._tab_drop_strip_rect().contains(global_pos):
                     return (w, 'strip', None)
@@ -1463,16 +1479,16 @@ class TabSplitMixin:
                    and w.frameGeometry().contains(pos) for w in QApplication.topLevelWidgets())
 
     def _layout_hit(self, pos, index, terminal):
-        if terminal is not None:
-            return self._pane_drop_hit_at(pos, terminal)
-        hit = self._tab_drop_hit_at(pos, dragging_index=index)
+        hit = (self._pane_drop_hit_at(pos, terminal) if terminal is not None
+               else self._tab_drop_hit_at(pos, dragging_index=index))
         if hit is None and self._over_window(pos):
             return (self, 'stay', None)
         return hit
 
     def _drag_action(self, hit, pos, index, terminal, ratio):
-        if hit is None and terminal is None:
-            key = 'detach' if self.tab_widget.count() > 1 else 'move'
+        if hit is None:
+            multiple = terminal is not None and len(self.tab_terminals.get(index, [])) > 1
+            key = 'detach' if multiple or self.tab_widget.count() > 1 else 'move'
             return 'detach', '↗  ' + t('tab.drag_' + key)
         if hit:
             window, kind, zone = hit
@@ -1492,7 +1508,22 @@ class TabSplitMixin:
                     return 'merge', '+  ' + t('tab.drag_insert')
         return 'stay', '•  ' + t('tab.drag_stay')
 
+    def _cancel_layout_drag(self):
+        app = QApplication.instance()
+        layout_undo.dismiss(self)
+        active = getattr(app, '_active_layout_drag', None)
+        if active and (self is active['owner'] or
+                       (active['hit'] and self in (active['hit'][0], active['hit'][2]))):
+            active['cancel']()
+
     def _start_layout_drag(self, index, terminal=None):
+        app = QApplication.instance()
+        layout_undo.dismiss()
+        previous = getattr(app, '_active_layout_drag', None)
+        if previous:
+            previous['cancel']()
+        if self._closing_in_progress or self._force_closing:
+            return
         page = self.tab_widget.widget(index)
         if page is None:
             return
@@ -1509,6 +1540,7 @@ class TabSplitMixin:
         terms = [terminal] if terminal is not None else self.tab_terminals.get(index, [])
         status = t('status.running' if any(term.is_running() for term in terms) else 'status.stopped')
         project = self._tab_name_for_dir(os.path.normpath(self.tab_cwds.get(index) or self._window_cwd or '.'))
+        focus = self.active_terminal
         state = dict(hit=None, switched=False, dragged_page=page, orig_page=self.tab_widget.currentWidget(),
                      hover_tab=-1, hover_since=0.)
         timer = QTimer()
@@ -1527,20 +1559,27 @@ class TabSplitMixin:
                 state['switched'] = True
                 if self._drag_switch_to_neighbor(current) and nav_hit is None:
                     hit = self._layout_hit(pos, current, terminal)
-            return hit
+            return drag_feedback.sticky_zone(state, hit, pos)
 
         def finish(cancel=False):
             if not timer.isActive():
                 return
             timer.stop()
+            if app._active_layout_drag is state:
+                app._active_layout_drag = None
+            state.pop('cancel', None)
             # This timer belongs to this drag alone. Naming tick here makes
             # finish and tick retain each other, so a PTY worker running cyclic
             # GC can end up destroying the native preview off the GUI thread.
             timer.timeout.disconnect()
             preview.stop_watching()
             destination = None
+            undo = None
             restore = True
-            self._set_drag_hit(state, None)
+            try:
+                self._set_drag_hit(state, None)
+            except RuntimeError:
+                logger.exception("Could not clear drop hint")
             if sip.isdeleted(self):
                 navigator.clear()
                 preview.settle(None)
@@ -1564,23 +1603,49 @@ class TabSplitMixin:
                         destination = target_bar.mapToGlobal(QPoint(
                             min(target_bar.width(), target_bar.tabRect(target_bar.count() - 1).right() + 50),
                             target_bar.height() // 2))
-                elif hit is None and terminal is None:
+                elif hit is None:
                     destination = None
                 modifiers = preview.release_modifiers
                 ratio = drag_feedback.share(QApplication.keyboardModifiers() if modifiers is None else modifiers)
+                if hit and hit[1] == 'stay':
+                    return
+                target = hit[0] if hit else self
+                undo = layout_undo.LayoutUndo(self, target, state['orig_page'], focus)
                 if terminal is None:
-                    self._finish_tab_drag(current, pos, hit, ratio)
+                    created = self._finish_tab_drag(current, pos, hit, ratio)
                 else:
-                    restore = not hit or hit[1] == 'stay'
-                    self._finish_pane_drag(terminal, pos, hit, ratio)
+                    created = self._finish_pane_drag(terminal, pos, hit, ratio)
+                    restore = False
+                undo.offer(created or target)
+            except Exception:
+                logger.exception("Completing layout drag failed")
+                restore = True
+                if undo is not None and not undo.after:
+                    try:
+                        undo.offer(target)
+                        undo.restore()
+                    except Exception:
+                        logger.exception("Could not restore layout after interrupted drop")
             finally:
-                navigator.clear()
                 preview.settle(destination)
+                navigator.clear()
                 if restore:
                     self._drag_restore_pages(state)
 
         def tick():
+            try:
+                advance()
+            except Exception:
+                logger.exception("Updating layout drag failed")
+                finish(True)
+
+        def advance():
             if sip.isdeleted(self) or sip.isdeleted(source) or sip.isdeleted(page):
+                finish(True)
+                return
+            last = state['hit']
+            if (self._closing_in_progress or self._force_closing or
+                    (last and (sip.isdeleted(last[0]) or last[0]._closing_in_progress or last[0]._force_closing))):
                 finish(True)
                 return
             current = self.tab_widget.indexOf(page)
@@ -1591,22 +1656,31 @@ class TabSplitMixin:
                 finish()
                 return
             pos = QCursor.pos()
-            preview.follow(pos)
             hit = resolve(pos, current)
             ratio = drag_feedback.share(QApplication.keyboardModifiers())
             if hit and hit[1] == 'pane' and drag_feedback.swapping(terminal, hit[2]):
                 ratio = 0
             action, label = self._drag_action(hit, pos, current, terminal, ratio)
             preview.set_action(label, drag_feedback.color(action, theme))
+            self._set_drag_hit(state, hit, ratio)
+            preview.follow(pos, drag_feedback.avoid_rect(hit))
             if not preview.isVisible():
                 preview.show_drag()
-            self._set_drag_hit(state, hit, ratio)
             if hit and hit[1] == 'strip':
+                scrolled = scroll.tabs(hit[0].tab_widget.tabBar(), pos)
                 hit[0]._update_tab_drop_caret(pos, title)
+                if scrolled:
+                    state['hover_tab'] = -1
+                    return
+            else:
+                scroll.zone = None
             self._drag_hover_switch_tab(state, hit, pos, current if terminal is None else -1)
 
-        preview.watch_drag(lambda: finish(True), f'{status}  ·  {project}')
+        state.update(owner=self, cancel=lambda: finish(True))
+        app._active_layout_drag = state
+        preview.watch_drag(state['cancel'], f'{status}  ·  {project}')
         navigator = drag_feedback.NavigatorDrop(preview)
+        scroll = drag_feedback.EdgeScroll()
         timer.timeout.connect(tick)
         timer.start(16)
 
@@ -1683,7 +1757,7 @@ class TabSplitMixin:
             # 空白处：拆成新窗口，出现在松手处。唯一的标签就是整个窗口——
             # 拆不出新窗口，改为把本窗口搬到松手处（和拖浏览器唯一标签一样）
             if self.tab_widget.count() > 1:
-                self._detach_tab(index, pos, drop_pos=pos)
+                return self._detach_tab(index, pos, drop_pos=pos)
             elif not self.frameGeometry().contains(pos):
                 self._move_window_to_drop(pos)
             return
@@ -1888,10 +1962,14 @@ class TabSplitMixin:
         for w in candidates:
             try:
                 if (sip.isdeleted(w) or not w.isVisible() or w.isMinimized()
-                        or getattr(w, '_closing_in_progress', False)):
+                        or getattr(w, '_closing_in_progress', False) or getattr(w, '_force_closing', False)):
                     continue
                 if w._tab_drop_strip_rect().contains(global_pos):
                     return (w, 'strip', None)
+                if w is not self:
+                    page = w._tab_page_rect()
+                    if page and page.contains(global_pos) and w._split_zone_at(global_pos) is None:
+                        return w, 'page', None
                 target = w._pane_at(global_pos, exclude=dragging)
                 if target is not None:
                     rect = QRect(target.mapToGlobal(QPoint(0, 0)), target.size())
@@ -1911,18 +1989,29 @@ class TabSplitMixin:
             self._start_layout_drag(index, terminal)
 
     def _finish_pane_drag(self, terminal, pos, hit, ratio=.5):
-        if hit is None or sip.isdeleted(terminal):
+        if sip.isdeleted(terminal):
             return
+        idx = self._find_tab_of_terminal_widget(terminal)
+        if idx < 0:
+            return
+        if hit is None:
+            if len(self.tab_terminals[idx]) > 1:
+                if not self._pop_pane_to_tab(self, terminal):
+                    return
+                idx = self._find_tab_of_terminal_widget(terminal)
+            return self._finish_tab_drag(idx, pos, None)
         target_win, kind, zone = hit
         if sip.isdeleted(target_win) or kind == 'stay':
             return
+        if kind in ('navigator', 'page', 'strip') and len(self.tab_terminals[idx]) == 1:
+            return self._finish_tab_drag(idx, pos, hit)
         if kind == 'navigator':
             if target_win._pop_pane_to_tab(self, terminal):
                 zone._switch_to_window(target_win)
             return
-        if kind == 'strip':
-            ok = target_win._pop_pane_to_tab(self, terminal,
-                                             target_win._tab_insert_index_at(pos))
+        if kind in ('strip', 'page'):
+            insert = target_win._tab_insert_index_at(pos) if kind == 'strip' else None
+            ok = target_win._pop_pane_to_tab(self, terminal, insert)
         else:
             target, orientation, before = zone
             drag_feedback.prepare_drop(target_win)
@@ -2005,11 +2094,13 @@ class TabSplitMixin:
             return src_idx, len(terms)
         return -1, 0
 
-    def _finish_pane_source(self, src_win, src_idx, remaining):
+    def _finish_pane_source(self, src_win, src_idx, remaining, *, keep_window=True):
         """源页一个窗格都不剩了（跨窗口把最后一个挪走）→ 关掉那一页。"""
         if src_idx >= 0 and remaining == 0:
             try:
-                src_win._close_tab(src_idx, auto_create_new=(src_win.tab_widget.count() <= 1))
+                src_win._close_tab(src_idx, auto_create_new=keep_window, remember=False)
+                if not src_win.tab_widget.count():
+                    src_win._close_emptied_window()
             except Exception:
                 logger.debug("_finish_pane_source: close tab failed", exc_info=True)
 
@@ -2074,7 +2165,7 @@ class TabSplitMixin:
         terminal.show()
         self.tab_terminals.setdefault(dst_idx, []).append(terminal)
         self._refresh_pane_handles(dst_idx)
-        src_win._finish_pane_source(src_win, src_idx, remaining)
+        src_win._finish_pane_source(src_win, src_idx, remaining, keep_window=False)
         self.statusbar.showMessage(t("status.pane_moved"), 3000)
         return True
 
@@ -2102,6 +2193,8 @@ class TabSplitMixin:
         src_idx = src_win._find_tab_of_terminal_widget(terminal)
         if src_idx >= 0 and len(src_win.tab_terminals.get(src_idx, [])) <= 1 and src_win is self:
             return False   # 本来就是独占一页
+        if src_idx < 0:
+            return False
         pane_label = terminal.get_split_label()
         title = pane_label or t("split.pane_default")
         cwd = None
@@ -2109,6 +2202,7 @@ class TabSplitMixin:
             cwd = terminal.get_cwd()
         except Exception:
             pass  # 拿不到就用窗口目录
+        cwd = cwd or src_win.tab_cwds.get(src_idx) or src_win._window_cwd
         src_idx, remaining = src_win._detach_pane(terminal)
         page = self._styled_splitter(Qt.Orientation.Horizontal)
         page.addWidget(terminal)

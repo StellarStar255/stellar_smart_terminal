@@ -1452,6 +1452,7 @@ TRANSLATIONS = {
     "tab.drag_below": "Dividir abajo",
     "tab.drag_detach": "Nueva ventana",
     "tab.drag_move": "Mover ventana",
+    "tab.undo_drag": "Deshacer movimiento",
     "tab.drag_stay": "Mantener aquí",
     "tab.drag_insert": "Insertar pestaña",
     "tab.drag_swap": "Intercambiar paneles",

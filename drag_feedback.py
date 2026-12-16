@@ -61,6 +61,7 @@ class NavigatorDrop:
         self.original = preview._thumb, preview._details
         self.panel = self.target = self.handle = None
         self.since = 0.
+        self.scroll = EdgeScroll()
 
     def clear(self):
         from PyQt6 import sip
@@ -97,6 +98,8 @@ class NavigatorDrop:
                 continue
             listing = panel.window_list
             point = listing.viewport().mapFromGlobal(pos)
+            if not release:
+                self.scroll.rows(listing, point)
             item = (listing.itemAt(point) if listing.isVisible()
                     and listing.viewport().rect().contains(point) else None)
             target = panel._resolve_window(item)
@@ -113,6 +116,7 @@ class NavigatorDrop:
                 self.preview._details = '→  ' + panel.window_display_name(target)
                 self.preview.update()
             return target, 'navigator', panel
+        self.scroll.zone = None
         self.clear()
         return None
 
@@ -133,3 +137,79 @@ def prepare_drop(window):
         guard = window._layout_drop_guard = QTimer(window)
         guard.setSingleShot(True)
     guard.start(180)
+
+
+class EdgeScroll:
+    """Dwell before scrolling, then advance one item at a time."""
+    def __init__(self):
+        self.zone = None
+        self.next_step = 0.
+
+    def ready(self, widget, direction):
+        import time
+        now = time.monotonic()
+        if self.zone != (widget, direction):
+            self.zone = widget, direction
+            self.next_step = now + .25
+        if not direction or now < self.next_step:
+            return False
+        self.next_step = now + .15
+        return True
+
+    def tabs(self, bar, pos):
+        from PyQt6.QtWidgets import QToolButton
+        x = bar.mapFromGlobal(pos).x()
+        side = -1 if 0 <= x < 26 else 1 if bar.width() - 40 <= x < bar.width() else 0
+        if self.ready(bar, side):
+            arrow = Qt.ArrowType.LeftArrow if side < 0 else Qt.ArrowType.RightArrow
+            for button in bar.findChildren(QToolButton):
+                if button.isVisible() and button.isEnabled() and button.arrowType() == arrow:
+                    button.click()
+                    return True
+        return False
+
+    def rows(self, listing, point):
+        from PyQt6.QtWidgets import QAbstractItemView
+        view = listing.viewport()
+        side = 0
+        if listing.isVisible() and view.rect().contains(point):
+            side = -1 if point.y() < 22 else 1 if point.y() >= view.height() - 22 else 0
+        if self.ready(listing, side):
+            scroll = listing.verticalScrollBar()
+            pixels = listing.verticalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerPixel
+            step = max(1, listing.sizeHintForRow(0)) if pixels else 1
+            scroll.setValue(scroll.value() + side * step)
+
+
+def sticky_zone(state, hit, pos):
+    """Keep a highlighted side through small movements at its boundary."""
+    previous = state.get('sticky_hit')
+    if previous and hit and previous[0] is hit[0] and previous != hit:
+        if previous[1] in ('split', 'pane') and hit[1] in ('split', 'pane', 'page', 'stay'):
+            if (pos - state.get('anchor', pos)).manhattanLength() <= 9:
+                if previous[1] == 'pane':
+                    if hit[1] == 'pane' and previous[2][0] is hit[2][0]:
+                        return previous
+                else:
+                    page = hit[0]._tab_page_rect()
+                    if page and page.contains(pos):
+                        return previous
+    state['sticky_hit'] = hit
+    state['anchor'] = pos
+    return hit
+
+
+def avoid_rect(hit):
+    from PyQt6.QtCore import QPoint, QRect
+    if not hit:
+        return None
+    window, kind, zone = hit
+    if kind == 'strip':
+        return window._tab_drop_strip_rect()
+    if kind == 'navigator':
+        return QRect(zone.mapToGlobal(QPoint()), zone.size())
+    if kind in ('split', 'page', 'pane'):
+        hint = window._tab_drop_hint
+        center = hint.mapToGlobal(hint.rect().center())
+        return QRect(center.x() - 120, center.y() - 24, 240, 48)
+    return None

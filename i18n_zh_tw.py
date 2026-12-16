@@ -1391,6 +1391,7 @@ TRANSLATIONS = {
     "tab.drag_below": "向下分割",
     "tab.drag_detach": "獨立成視窗",
     "tab.drag_move": "移動視窗",
+    "tab.undo_drag": "復原拖放",
     "tab.drag_stay": "保持原位",
     "tab.drag_insert": "插入分頁",
     "tab.drag_swap": "交換窗格",

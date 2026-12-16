@@ -69,6 +69,7 @@ py-modules = [
     "content_fonts",
     "dialogs",
     "drag_feedback",
+    "layout_undo",
     "editor_highlighting",
     "editor_interaction",
     "editor_status",

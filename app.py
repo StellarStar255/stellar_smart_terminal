@@ -648,6 +648,25 @@ def _install_stack_dump_watchdog():
         print(f"STELLAR_STACK_DUMP disabled: {e}", file=sys.stderr)
 
 
+def _enable_native_trace():
+    """Keep fatal Python stacks even when the OS crash report quota is full."""
+    import faulthandler
+    from utils import get_data_dir
+    if faulthandler.is_enabled():
+        return
+    try:
+        path = get_data_dir() / ".smart_terminal_native.log"
+        fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        # faulthandler needs the descriptor open for the lifetime of the process.
+        try:
+            faulthandler.enable(file=fd, all_threads=True)
+        except Exception:
+            os.close(fd)
+            raise
+    except (OSError, RuntimeError, ValueError):
+        logger.warning("Native crash tracing unavailable", exc_info=True)
+
+
 def configure_gui_thread_scheduling():
     """缩短 CPU 密集的终端解析线程交还 GIL 的间隔，给 GUI 更多运行机会。"""
     # 四个终端同时输出时，默认 5ms 时间片会让 Qt 绘制期间的多次 GIL
@@ -675,6 +694,7 @@ def main():
     # 尽早安装全局异常钩子：把 Qt 回调中的未捕获异常从“闪退(abort)”降级为
     # “记录日志并继续运行”，必须在创建 QApplication / 进入事件循环之前完成。
     install_global_excepthook()
+    _enable_native_trace()
 
     # Windows: 设置 AppUserModelID 以便任务栏显示自定义图标而非 Python 图标
     if sys.platform == "win32":

@@ -1391,6 +1391,7 @@ TRANSLATIONS = {
     "tab.drag_below": "تقسيم إلى الأسفل",
     "tab.drag_detach": "نافذة جديدة",
     "tab.drag_move": "نقل النافذة",
+    "tab.undo_drag": "تراجع عن النقل",
     "tab.drag_stay": "إبقاء في المكان",
     "tab.drag_insert": "إدراج علامة تبويب",
     "tab.drag_swap": "تبديل الجزأين",

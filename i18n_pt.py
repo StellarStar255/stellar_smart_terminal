@@ -1391,6 +1391,7 @@ TRANSLATIONS = {
     "tab.drag_below": "Dividir abaixo",
     "tab.drag_detach": "Nova janela",
     "tab.drag_move": "Mover janela",
+    "tab.undo_drag": "Desfazer movimento",
     "tab.drag_stay": "Manter aqui",
     "tab.drag_insert": "Inserir aba",
     "tab.drag_swap": "Trocar painéis",

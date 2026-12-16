@@ -1254,7 +1254,7 @@ class TabDragPreview(QWidget):
             self._accent, self._ink = map(QColor, colors)
             self.update()
 
-    def follow(self, cursor_pos: QPoint):
+    def follow(self, cursor_pos: QPoint, avoid=None):
         screen = QApplication.screenAt(cursor_pos) or self.screen()
         bounds = screen.availableGeometry()
         self._scale = min(1., bounds.width() * .46 / self._base_size.width(),
@@ -1267,6 +1267,15 @@ class TabDragPreview(QWidget):
             pos.setY(cursor_pos.y() - self.height() - 5)
         pos.setX(max(bounds.left(), min(pos.x(), bounds.right() + 1 - self.width())))
         pos.setY(max(bounds.top(), min(pos.y(), bounds.bottom() + 1 - self.height())))
+        if avoid is not None and avoid.intersects(QRect(pos, self.size())):
+            options = [pos, QPoint(avoid.left() - self.width() - 4, pos.y()),
+                       QPoint(avoid.right() + 5, pos.y()), QPoint(pos.x(), avoid.bottom() + 5),
+                       QPoint(pos.x(), avoid.top() - self.height() - 4)]
+            for point in options[1:]:
+                rect = QRect(point, self.size())
+                if bounds.contains(rect) and not rect.contains(cursor_pos):
+                    pos = point
+                    break
         self.move(pos)
 
     def paintEvent(self, event):

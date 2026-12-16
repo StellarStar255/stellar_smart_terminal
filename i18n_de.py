@@ -1391,6 +1391,7 @@ TRANSLATIONS = {
     "tab.drag_below": "Unten teilen",
     "tab.drag_detach": "Neues Fenster",
     "tab.drag_move": "Fenster verschieben",
+    "tab.undo_drag": "Verschieben rückgängig",
     "tab.drag_stay": "Hier belassen",
     "tab.drag_insert": "Tab einfügen",
     "tab.drag_swap": "Bereiche tauschen",

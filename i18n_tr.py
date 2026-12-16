@@ -1410,6 +1410,7 @@ TRANSLATIONS = {
     "tab.drag_below": "Aşağı böl",
     "tab.drag_detach": "Yeni pencere",
     "tab.drag_move": "Pencereyi taşı",
+    "tab.undo_drag": "Taşımayı geri al",
     "tab.drag_stay": "Yerinde tut",
     "tab.drag_insert": "Sekme ekle",
     "tab.drag_swap": "Panelleri değiştir",

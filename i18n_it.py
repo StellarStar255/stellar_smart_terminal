@@ -1391,6 +1391,7 @@ TRANSLATIONS = {
     "tab.drag_below": "Dividi sotto",
     "tab.drag_detach": "Nuova finestra",
     "tab.drag_move": "Sposta finestra",
+    "tab.undo_drag": "Annulla spostamento",
     "tab.drag_stay": "Lascia qui",
     "tab.drag_insert": "Inserisci scheda",
     "tab.drag_swap": "Scambia riquadri",

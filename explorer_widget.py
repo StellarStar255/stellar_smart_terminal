@@ -736,7 +736,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
     @staticmethod
     def _load_project_filters(cfg, root):
         defaults = ['.pytest_cache', '.ruff_cache', '.mypy_cache',
-                    '.smart_terminal_config.lock', '.smart_terminal_crash.log']
+                    '.smart_terminal_config.lock', '.smart_terminal_crash.log', '.smart_terminal_native.log']
         projects = cfg.get('explorer_project_filters', {})
         folder = Path(os.path.realpath(root))
         if isinstance(projects, dict):

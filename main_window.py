@@ -7316,6 +7316,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """
         if self._force_closing:
             return
+        self._cancel_layout_drag()
         self._force_closing = True
 
         # 1) 自动保存（任何异常都不能阻断关窗）
@@ -7375,6 +7376,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             event.accept()
             return
 
+        self._cancel_layout_drag()
         # 强制关闭路径：跳过确认弹窗（保存已在 force_close_with_save 中完成）
         force_closing = self._force_closing
 

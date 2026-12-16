@@ -1740,6 +1740,7 @@ TRANSLATIONS = {
     "tab.drag_below": {"zh": "向下分屏", "en": "Split below", "fr": "Diviser en bas"},
     "tab.drag_detach": {"zh": "独立成窗", "en": "Open in new window", "fr": "Nouvelle fenêtre"},
     "tab.drag_move": {"zh": "移动窗口", "en": "Move window", "fr": "Déplacer la fenêtre"},
+    "tab.undo_drag": {"zh": "撤销拖放", "en": "Undo drop", "fr": "Annuler le déplacement"},
     "tab.drag_stay": {"zh": "保持原位", "en": "Keep in place", "fr": "Ne pas déplacer"},
     "tab.drag_insert": {"zh": "插入标签", "en": "Insert tab", "fr": "Insérer un onglet"},
     "tab.drag_swap": {"zh": "交换窗格", "en": "Swap panes", "fr": "Permuter les volets"},

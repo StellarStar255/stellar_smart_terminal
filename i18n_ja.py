@@ -1452,6 +1452,7 @@ TRANSLATIONS = {
     "tab.drag_below": "下に分割",
     "tab.drag_detach": "新しいウィンドウに分離",
     "tab.drag_move": "ウィンドウを移動",
+    "tab.undo_drag": "移動を元に戻す",
     "tab.drag_stay": "そのままにする",
     "tab.drag_insert": "タブを挿入",
     "tab.drag_swap": "ペインを入れ替え",

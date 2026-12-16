@@ -1391,6 +1391,7 @@ TRANSLATIONS = {
     "tab.drag_below": "아래로 분할",
     "tab.drag_detach": "새 창으로 열기",
     "tab.drag_move": "창 이동",
+    "tab.undo_drag": "이동 취소",
     "tab.drag_stay": "그대로 두기",
     "tab.drag_insert": "탭 삽입",
     "tab.drag_swap": "창 영역 교환",

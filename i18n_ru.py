@@ -1391,6 +1391,7 @@ TRANSLATIONS = {
     "tab.drag_below": "Разделить снизу",
     "tab.drag_detach": "Новое окно",
     "tab.drag_move": "Переместить окно",
+    "tab.undo_drag": "Отменить перенос",
     "tab.drag_stay": "Оставить на месте",
     "tab.drag_insert": "Вставить вкладку",
     "tab.drag_swap": "Поменять панели",

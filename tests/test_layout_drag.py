@@ -1,4 +1,4 @@
-"""Exercise drag feedback and final layout without user profiles or live commands."""
+"""Exercise drag feedback and final layout without user profiles."""
 import os
 import unittest
 from unittest.mock import patch
@@ -244,3 +244,273 @@ class LayoutDragTest(unittest.TestCase):
         finally:
             if was_enabled:
                 gc.enable()
+
+    def split_pair(self, win):
+        with patch.object(win, '_start_split_process'):
+            win._split_current_tab(whole_tab=True)
+        self.app.processEvents()
+        return tuple(win.tab_terminals[win.tab_widget.currentIndex()])
+
+    def test_replace_drag_and_close_target(self):
+        win, dst = self.new_window(), self.new_window()
+        a, b = self.split_pair(win)
+        pos = dst._tab_page_rect().center()
+        with patch.object(QApplication, 'topLevelAt', return_value=dst), \
+                patch.object(QCursor, 'pos', return_value=pos), \
+                patch.object(QApplication, 'mouseButtons', return_value=Qt.MouseButton.LeftButton):
+            win._begin_tab_drag(0, pos)
+            win._begin_pane_drag(b, pos)
+            self.assertFalse(win._tab_drag_timer.isActive())
+            win._pane_drag_timer.timeout.emit()
+            self.assertTrue(dst._tab_drop_hint.isVisible())
+            dst._force_closing = True
+            dst.close()
+            self.assertIsNone(getattr(self.app, '_active_layout_drag', None))
+            self.assertFalse(win._pane_drag_timer.isActive())
+            self.assertEqual(win.tab_terminals[0], [a, b])
+
+    def test_pane_desktop_then_other_window_center(self):
+        win, dst = self.new_window(), self.new_window()
+        a, b = self.split_pair(win)
+        with patch.object(QApplication, 'topLevelAt', return_value=dst):
+            center = dst._tab_page_rect().center()
+            self.assertEqual(win._layout_hit(center, 0, b), (dst, 'page', None))
+        new = win._finish_pane_drag(b, QPoint(150, 180), None)
+        self.assertIsNotNone(new)
+        self.addCleanup(new.deleteLater)
+        self.assertIs(b._owner_window, new)
+        self.assertEqual(win.tab_terminals[0], [a])
+        new._finish_pane_drag(b, center, (dst, 'page', None))
+        self.assertEqual(dst.tab_terminals[1], [b])
+        self.assertIs(b._owner_window, dst)
+        self.app.processEvents()
+
+    def drop(self, win, idx, hit, pane=None):
+        point = (hit[0] if hit else win)._tab_page_rect().center()
+        with patch.object(win, '_layout_hit', return_value=hit), \
+                patch.object(QCursor, 'pos', return_value=point), \
+                patch.object(QApplication, 'mouseButtons', return_value=Qt.MouseButton.NoButton):
+            win._start_layout_drag(idx, pane)
+            (win._pane_drag_timer if pane else win._tab_drag_timer).timeout.emit()
+        self.app.processEvents()
+        undo = self.app._layout_undo
+        self.assertIsNotNone(undo)
+        return undo
+
+    def test_desktop_undo_restores_live_panes_sizes_and_focus(self):
+        win = self.new_window()
+        a, b = self.split_pair(win)
+        win.tab_widget.widget(0).setSizes([400, 600])
+        before = win.tab_widget.widget(0).sizes()
+        win.active_terminal = b
+        undo = self.drop(win, 0, None, b)
+        child = b._owner_window
+        self.assertIsNot(child, win)
+        self.addCleanup(lambda: None if sip.isdeleted(child) else child.deleteLater())
+        undo.button.click()
+        self.app.processEvents()
+        self.assertIsNone(self.app._layout_undo)
+        self.assertIs(b._owner_window, win)
+        self.assertEqual(win.tab_terminals[0], [a, b])
+        self.assertEqual(win.tab_widget.widget(0).sizes(), before)
+        self.assertIs(win.active_terminal, b)
+        self.assertTrue(sip.isdeleted(child) or not child.isVisible())
+
+    def test_undo_last_tab_back_to_original_window(self):
+        src, dst = self.new_window(), self.new_window()
+        term = src.active_terminal
+        undo = self.drop(src, 0, (dst, 'page', None))
+        self.assertFalse(src.isVisible())
+        self.assertIs(term._owner_window, dst)
+        undo.button.click()
+        self.app.processEvents()
+        self.assertTrue(src.isVisible())
+        self.assertIs(term._owner_window, src)
+        self.assertEqual(dst.tab_widget.count(), 1)
+        self.assertEqual(src.tab_terminals[0], [term])
+
+    def test_undo_nested_cross_window_merge(self):
+        import layout_undo
+        src, dst = self.new_window(), self.new_window()
+        self.split_pair(dst)
+        left, right = self.split_pair(src)
+        src._add_new_tab(tab_name='Notes')
+        original = layout_undo.shapes(src), layout_undo.shapes(dst)
+        undo = self.drop(src, 0, (dst, 'split', (Qt.Orientation.Vertical, True)))
+        self.assertIs(left._owner_window, dst)
+        undo.button.click()
+        self.app.processEvents()
+        self.assertEqual(original, (layout_undo.shapes(src), layout_undo.shapes(dst)))
+        self.assertIs(right._owner_window, src)
+
+    def test_stale_undo_keeps_new_tab(self):
+        src, dst = self.new_window(), self.new_window()
+        a, b = self.split_pair(src)
+        undo = self.drop(src, 0, (dst, 'page', None), b)
+        idx = dst._add_new_tab(tab_name='Notes')
+        undo.button.click()
+        self.assertEqual(dst.tab_widget.tabText(idx), 'Notes')
+        self.assertIs(b._owner_window, dst)
+        self.assertEqual(src.tab_terminals[0], [a])
+
+    def test_release_sticks_only_within_same_target(self):
+        win = self.new_window()
+        pos = win._tab_page_rect().center()
+        side = win, 'split', (Qt.Orientation.Horizontal, True)
+        middle = win, 'page', None
+        state = {}
+        drag_feedback.sticky_zone(state, side, pos)
+        state['hit'] = None  # visual hint is cleared before release
+        self.assertEqual(drag_feedback.sticky_zone(state, middle, pos + QPoint(7, 0)), side)
+        self.assertEqual(drag_feedback.sticky_zone(state, middle, pos + QPoint(11, 0)), middle)
+
+    def test_scroll_dwell_and_reverse(self):
+        from PyQt6.QtWidgets import QListWidget, QTabBar
+        bar, listing = QTabBar(), QListWidget()
+        for widget in (bar, listing):
+            self.addCleanup(widget.deleteLater)
+        bar.setUsesScrollButtons(True)
+        for i in range(35):
+            bar.addTab(f'Notebook {i}')
+            listing.addItem(f'Notebook {i}')
+        bar.resize(260, 36)
+        listing.resize(220, 140)
+        bar.show()
+        listing.show()
+        self.app.processEvents()
+        scroll = drag_feedback.EdgeScroll()
+        x = bar.tabRect(0).x()
+        edge = bar.mapToGlobal(QPoint(bar.width() - 4, 12))
+        self.assertFalse(scroll.tabs(bar, edge))
+        scroll.next_step = 0
+        self.assertTrue(scroll.tabs(bar, edge))
+        self.assertLess(bar.tabRect(0).x(), x)
+        for mode in (listing.ScrollMode.ScrollPerItem, listing.ScrollMode.ScrollPerPixel):
+            listing.setVerticalScrollMode(mode)
+            step = listing.sizeHintForRow(0) if mode == listing.ScrollMode.ScrollPerPixel else 1
+            for y, expected in ((listing.viewport().height() - 2, step), (2, 0)):
+                point = QPoint(10, y)
+                scroll.rows(listing, point)
+                scroll.next_step = 0
+                scroll.rows(listing, point)
+                self.assertEqual(listing.verticalScrollBar().value(), expected)
+
+    def test_card_avoids_label(self):
+        from PyQt6.QtCore import QRect
+        card = TabDragPreview('Notebook')
+        self.addCleanup(card.deleteLater)
+        bounds = card.screen().availableGeometry()
+        pos = bounds.topLeft() + QPoint(50, 50)
+        label = QRect(pos, card.size())
+        card.follow(pos, label)
+        self.assertFalse(card.frameGeometry().intersects(label))
+        self.assertTrue(bounds.contains(card.frameGeometry()))
+
+    def test_undo_last_pane_into_split(self):
+        src, dst = self.new_window(), self.new_window()
+        pane = src.tab_terminals[0][0]
+        zone = dst.tab_terminals[0][0], Qt.Orientation.Horizontal, False
+        undo = self.drop(src, 0, (dst, 'pane', zone), pane)
+        self.assertTrue(undo.parked)
+        undo.button.click()
+        self.assertIs(pane._owner_window, src)
+        self.assertEqual(src.tab_terminals[0], [pane])
+
+    def test_repeat_moves_with_live_input(self):
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        def wait_for(predicate):
+            for _ in range(250):
+                if predicate():
+                    return
+                QTest.qWait(20)
+            self.fail('Timed out waiting for the test terminal')
+
+        src, dst = self.new_window(), self.new_window()
+        fixed, pane = self.split_pair(src)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        result = Path(folder.name, 'line.txt')
+        command = (
+            "import pathlib, threading, time\n"
+            "def output():\n"
+            "    for i in range(2000):\n"
+            "        print(i, flush=True)\n"
+            "        time.sleep(.025)\n"
+            "threading.Thread(target=output, daemon=True).start()\n"
+            "pathlib.Path('ready').touch()\n"
+            "pathlib.Path('line.txt').write_text(input())\n"
+        )
+        pane.start_process([sys.executable, '-u', '-c', command], cwd=folder.name)
+        self.addCleanup(pane.stop_process)
+        wait_for(lambda: Path(folder.name, 'ready').exists())
+        backend = pane._backend
+        backend.write(b'birch')
+        zone = fixed, Qt.Orientation.Horizontal, False
+        for i in range(100):
+            if i % 10 == 0:
+                with patch.object(QApplication, 'mouseButtons', return_value=Qt.MouseButton.LeftButton), \
+                        patch.object(src, '_layout_hit', return_value=(dst, 'page', None)):
+                    src._start_layout_drag(0, pane)
+                    src._pane_drag_timer.timeout.emit()
+                    self.app._active_layout_drag['cancel']()
+            self.drop(src, 0, (dst, 'page', None), pane)
+            self.assertIs(pane._owner_window, dst)
+            self.drop(dst, 1, (src, 'pane', zone), pane)
+            self.assertIs(pane._owner_window, src)
+            self.assertEqual(src.tab_terminals[0], [fixed, pane])
+            self.assertEqual(dst.tab_widget.count(), 1)
+            self.assertIs(pane._backend, backend)
+            self.assertTrue(backend.is_running)
+            QTest.qWait(1)
+        backend.write(b' tree\r')
+        wait_for(lambda: result.exists() and result.stat().st_size)
+        self.assertEqual(result.read_text(), 'birch tree')
+        wait_for(lambda: not backend.is_running)
+        QTest.qWait(300)
+        self.assertFalse(TabDragPreview._settling)
+        self.assertIsNone(self.app._active_layout_drag)
+
+    def test_failed_desktop_creation_recovers_live_split(self):
+        import layout_undo
+        src = self.new_window()
+        fixed, pane = self.split_pair(src)
+        before = layout_undo.shapes(src)
+        with patch.object(self.window, '__init__', side_effect=RuntimeError('window unavailable')), \
+                patch.object(src, '_layout_hit', return_value=None), \
+                patch.object(QApplication, 'mouseButtons', return_value=Qt.MouseButton.NoButton):
+            src._start_layout_drag(0, pane)
+            src._pane_drag_timer.timeout.emit()
+        self.app.processEvents()
+        self.assertEqual(layout_undo.shapes(src), before)
+        self.assertEqual(src.tab_terminals[0], [fixed, pane])
+        self.assertTrue(pane.updatesEnabled())
+        self.assertIsNone(self.app._active_layout_drag)
+
+    def test_desktop_round_trips_dispose_empty_windows(self):
+        import weakref
+        from PyQt6.QtCore import QTimer
+
+        src = self.new_window()
+        fixed, pane = self.split_pair(src)
+        zone = fixed, Qt.Orientation.Horizontal, False
+        refs = []
+        for _ in range(int(os.environ.get('STELLAR_TEST_DESKTOP_ROUNDS', '4'))):
+            self.drop(src, 0, None, pane)
+            child = pane._owner_window
+            self.assertIsNot(child, src)
+            refs.append(weakref.ref(child))
+            undo = self.drop(child, 0, (src, 'pane', zone), pane)
+            timer = undo.button.findChild(QTimer)
+            self.assertEqual(timer.interval(), 8000)
+            timer.timeout.emit()
+            del child, undo
+            QTest.qWait(5)
+            self.assertIsNone(self.app._layout_undo)
+            self.assertEqual(src.tab_terminals[0], [fixed, pane])
+            self.assertIs(pane._owner_window, src)
+        QTest.qWait(350)
+        self.assertFalse(TabDragPreview._settling)
+        self.assertTrue(all(r() is None or sip.isdeleted(r()) for r in refs))
