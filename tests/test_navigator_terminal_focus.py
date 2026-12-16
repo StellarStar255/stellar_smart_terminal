@@ -49,6 +49,15 @@ def wait_for_search_restoration(nav):
     assert not nav.search_active
 
 
+def wait_for_search_completion(nav):
+    # Focus can arrive before the callback that confirms activation.
+    for _ in range(350):
+        if nav._pending_search is None:
+            return
+        QTest.qWait(10)
+    assert nav._pending_search is None
+
+
 def wait_for_activated_terminal(widget):
     # On Windows the focus widget can change before ActivationChange updates
     # activeWindow() and the navigator. Do not inject the next key mid-event.
@@ -2301,7 +2310,7 @@ def test_search_keyboard_selects_visible_windows(windows, activate_test_window, 
         assert len(switched) == 1 and switched[0][0] is second
         wait_for_keyboard_focus(second.terminal)
         assert_keyboard_reaches(second.terminal)
-        QTest.qWait(80)
+        wait_for_search_completion(nav)
         assert edit.text() == ("Orchard" if embedded else "")
     finally:
         nav.close()
@@ -2336,11 +2345,7 @@ def test_floating_result_clears_only_after_success(windows, activate_test_window
         rect = listing.visualItemRect(listing.currentItem())
         QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
         wait_for_activated_terminal(first.terminal)
-        # Search completion runs in a separate callback after focus returns.
-        for _ in range(100):
-            if not edit.text():
-                break
-            QTest.qWait(10)
+        wait_for_search_completion(nav)
         assert not edit.text(), (
             app.activeWindow() is first, app.focusWindow() is first.windowHandle(),
             app.focusWidget() is first.terminal, nav._pending_search is not None,
