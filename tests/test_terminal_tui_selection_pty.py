@@ -132,14 +132,21 @@ def _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down, *, pin_pro
                    and 'row 0105' in widget._get_line_text(5))
         widget.set_mouse_click_forward_enabled(start_row == 4)
         if delayed_down:
-            from scripts.installed_drag_visual import band_moved
+            from statistics import mode
 
-            def column():
+            # Probe the dominant background in the blank area of each row.
+            # A single pixel on a glyph or tile boundary is not representative
+            # of the band. Native installed checks also inspect its pixel edge.
+            middle = widget.term_rows // 2
+
+            def backgrounds():
                 image = widget.grab().toImage()
-                x = int(pos(0, 30).x() * image.devicePixelRatio())
-                return [image.pixelColor(x, y).rgb() for y in range(image.height())]
+                ratio = image.devicePixelRatio()
+                return {row: mode(image.pixelColor((pos(row, col) + QPoint(0, dy)) * ratio).rgb()
+                                  for col in range(27, 34) for dy in (-2, 0, 2))
+                        for row in range(5, middle + 2)}
 
-            baseline = column()
+            baseline = backgrounds()
         mouse(QEvent.Type.MouseButtonPress, pos(start_row, 0), Qt.MouseButton.LeftButton)
         end_row = widget.term_rows - 4 if start_row == 4 else widget.term_rows + 3
         end = pos(0 if going_up else end_row, 2)
@@ -163,11 +170,9 @@ def _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down, *, pin_pro
             wait_until(report.with_suffix('.pending').exists)
             end = pos(widget.term_rows // 2, 35)
             mouse(QEvent.Type.MouseMove, end, Qt.MouseButton.LeftButton)
-            selected = column()
-            sample = int(end.y() * widget.devicePixelRatioF())
-            color = selected[sample]
-            assert color != baseline[sample]
-            edge = next(y for y in range(sample, len(selected)) if selected[y] != color) - 1
+            selected = backgrounds()
+            assert all(selected[r] != baseline[r] for r in range(5, middle + 1))
+            assert selected[middle + 1] == baseline[middle + 1]
         mouse(QEvent.Type.MouseButtonRelease,
               end, Qt.MouseButton.NoButton)
         origin = widget._tui_selection['origin']
@@ -182,8 +187,11 @@ def _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down, *, pin_pro
             expected = '\n'.join(f'row {i:04d} 中文 sample'
                                  for i in range(100 + start_row, end_line + 1))
             report.with_suffix('.release').touch()
+            expected_colors = {r: selected[r] if r <= middle - 3 else baseline[r]
+                               for r in baseline}
+
             def highlight_moved_up():
-                return band_moved((edge, color), baseline, column())
+                return backgrounds() == expected_colors
 
             # Confirm the delayed PTY frame itself arrived before checking
             # pixels, independently of the widget's selection bookkeeping.
@@ -191,12 +199,7 @@ def _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down, *, pin_pro
             try:
                 wait_until(highlight_moved_up)
             except pytest.fail.Exception:
-                pixels = column()
-                changed = [y for y, value in enumerate(pixels) if value != baseline[y]]
-                pytest.fail(f'Highlight did not move from {edge}, changed pixels '
-                            f'{changed[:3]}..{changed[-3:]}, origin {origin} -> '
-                            f'{widget._tui_selection["origin"]}, cell size '
-                            f'{widget.char_width} x {widget.char_height}')
+                assert backgrounds() == expected_colors
         if going_up:
             # The pinned header lies above the transcript. Dragging over it
             # includes the first visible row from column zero to the anchor.
