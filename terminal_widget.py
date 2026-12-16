@@ -328,7 +328,7 @@ class TerminalSignalBridge(QThread):
 
 
 class _PaneHandleBar(QWidget):
-    """窗格顶部那条把手：按住拖过阈值 → 让主窗口开始挪窗格；双击 → 重命名。"""
+    """窗格顶部那条把手：按住拖过阈值 → 让主窗口开始挪窗格；双击 → 放大或还原。"""
 
     DRAG_THRESHOLD = 6
 
@@ -362,7 +362,12 @@ class _PaneHandleBar(QWidget):
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self._press_pos = None
-            self._terminal.rename_split_requested.emit()
+            import drag_feedback
+            owner = getattr(self._terminal, '_owner_window', None)
+            if owner is not None:
+                drag_feedback.toggle_zoom(owner, self._terminal)
+            else:
+                self._terminal.rename_split_requested.emit()
         event.accept()
 
     def contextMenuEvent(self, event):
@@ -2934,8 +2939,11 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self._scrollback_dot_btn.setToolTip(self.scrollback_tooltip())
         if self._header_bar is not None:
             self._header_label.setText(self._split_label or t("split.pane_default"))
-            self._header_bar.setToolTip(t("split.handle_tooltip"))
-            self._header_grip.setToolTip(t("split.handle_tooltip"))
+            tooltip = t("split.handle_tooltip")
+            if sys.platform == 'darwin':
+                tooltip = tooltip.replace('Alt', 'Option')
+            self._header_bar.setToolTip(tooltip)
+            self._header_grip.setToolTip(tooltip)
             self._header_rename_btn.setToolTip(t("ctx.rename_split"))
             self._header_clear_btn.setToolTip(t("split.clear_name"))
         if self._inline_rename_editor is not None:

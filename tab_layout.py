@@ -19,7 +19,7 @@ def capture_tab(window, index):
     def capture(widget):
         if isinstance(widget, QSplitter):
             return dict(vertical=widget.orientation() == Qt.Orientation.Vertical,
-                        sizes=widget.sizes(),
+                        sizes=getattr(widget, '_unzoomed_sizes', None) or widget.sizes(),
                         children=[capture(widget.widget(i)) for i in range(widget.count())])
         request = widget._process_start_token
         fallback = request[1] if request and widget._ssh_recovery is None else widget._working_dir

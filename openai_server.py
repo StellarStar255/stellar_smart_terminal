@@ -1906,6 +1906,29 @@ def _release_finished_server(server):
     server.deleteLater()
 
 
+class _ServerSignals(QObject):
+    """Resolve ownership on the GUI thread even for signals queued before a move."""
+    def __init__(self, server, manager):
+        super().__init__()
+        self.manager = manager
+        server.listening.connect(self.listening)
+        server.error.connect(self.error)
+        server.finished.connect(self.finished)
+
+    def listening(self, port):
+        server = self.sender()
+        if self.manager.servers.get(server.tab_index) is server:
+            self.manager.server_started.emit(server.tab_index, port)
+
+    def error(self, message):
+        server = self.sender()
+        if self.manager.servers.get(server.tab_index) is server:
+            self.manager.server_error.emit(server.tab_index, message)
+
+    def finished(self):
+        self.manager._on_server_finished(self.sender())
+
+
 class OpenAIServerManager(QObject):
     """服务器管理器"""
 
@@ -1933,21 +1956,28 @@ class OpenAIServerManager(QObject):
         # tab 索引是位置性的，关闭/分离其他 tab 后会变化；把当前索引存在 server 上，
         # 信号回调动态读取 server.tab_index，配合 remap_indices() 重新映射，避免指向错误 tab。
         server.tab_index = tab_index
-        server.listening.connect(lambda p, s=server: self.server_started.emit(s.tab_index, p))
-        server.finished.connect(self._on_server_finished)
+        server.routing = _ServerSignals(server, self)
         server.finished.connect(partial(_release_finished_server, server))
-        server.error.connect(lambda e, s=server: self.server_error.emit(s.tab_index, e))
         self.servers[tab_index] = server
         _LIVE_OPENAI_SERVERS.add(server)
         server.start()
         return actual_port
 
+    def take_live(self, index):
+        self.servers.pop(index)
+        self.port_allocator.release(index)
+
+    def adopt_live(self, index, server, port):
+        server.routing.manager = self
+        server.tab_index = index
+        self.servers[index] = server
+        self.port_allocator.allocated[index] = port
+
     def stop_server(self, tab_index: int):
         if tab_index in self.servers:
             self.servers[tab_index].stop()
 
-    def _on_server_finished(self):
-        server = self.sender()
+    def _on_server_finished(self, server):
         self._retiring.discard(server)
         index = server.tab_index
         # Completion belongs to the server object, never just a reused index.

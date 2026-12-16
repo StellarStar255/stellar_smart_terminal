@@ -514,3 +514,229 @@ class LayoutDragTest(unittest.TestCase):
         QTest.qWait(350)
         self.assertFalse(TabDragPreview._settling)
         self.assertTrue(all(r() is None or sip.isdeleted(r()) for r in refs))
+
+    def start_api(self, win, index, term):
+        import socket
+        from PyQt6.QtTest import QSignalSpy
+        manager = win.openai_server_manager
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        started = QSignalSpy(manager.server_started)
+        with patch.dict(os.environ, STELLAR_OPENAI_API_KEY=''):
+            manager.start_server(index, term, port)
+        self.addCleanup(manager.stop_all)
+        self.assertTrue(len(started) or started.wait(5000))
+        return manager.servers[index]
+
+    def test_live_api_and_recording_follow_pane_and_undo(self):
+        from http.client import HTTPConnection
+        src, dst = self.new_window(), self.new_window()
+        fixed, pane = self.split_pair(src)
+        src.active_terminal = pane
+        with patch.object(pane, 'is_running', return_value=True):
+            src._toggle_terminal_recording()
+        session = src.session_manager.current_session
+        pane.output_recorded.emit('first')
+        server = self.start_api(src, 0, pane)
+        src._toggle_clear_after_query(0, True)
+        other = self.start_api(dst, 0, dst.terminal)
+
+        def check(owner, idx):
+            self.assertIs(owner.openai_server_manager.servers[idx], server)
+            self.assertIs(owner._recording_terminal, pane)
+            self.assertIs(owner.tab_sessions[idx], session)
+            self.assertTrue(owner.api_server_clear_after_query[idx])
+            self.assertTrue(owner.auto_save_timer.isActive())
+            self.assertIs(dst.openai_server_manager.servers[0], other)
+            conn = HTTPConnection('127.0.0.1', server.config.port, timeout=3)
+            try:
+                conn.request('GET', '/v1/models')
+                self.assertEqual(conn.getresponse().status, 200)
+            finally:
+                conn.close()
+
+        undo = self.drop(src, 0, (dst, 'page', None), pane)
+        check(dst, 1)
+        fixed.output_recorded.emit('excluded')
+        pane.output_recorded.emit('second')
+        undo.button.click()
+        check(src, 0)
+        pane.output_recorded.emit('third')
+        src._stop_terminal_recording()
+        self.assertEqual(''.join(e.content for e in session.entries), 'firstsecondthird')
+
+    def test_busy_merge_keeps_both_services(self):
+        src, dst = self.new_window(), self.new_window()
+        a = self.start_api(src, 0, src.terminal)
+        b = self.start_api(dst, 0, dst.terminal)
+        import layout_transfer
+        hit = dst, 'split', (Qt.Orientation.Horizontal, False)
+        self.assertEqual(layout_transfer.preview_error(src, 0, None, hit, False), 'tab.api_conflict')
+        self.assertFalse(dst._merge_tab_into_split(src, 0, 0, Qt.Orientation.Horizontal))
+        self.assertIs(src.openai_server_manager.servers[0], a)
+        self.assertIs(dst.openai_server_manager.servers[0], b)
+        self.assertTrue(src.statusbar.currentMessage())
+
+    def test_undo_pause_and_keep_renamed_tab(self):
+        from PyQt6.QtCore import QEvent, QPointF
+        from PyQt6.QtGui import QEnterEvent
+        src, dst = self.new_window(), self.new_window()
+        src._add_new_tab(tab_name='Notes')
+        undo = self.drop(src, 1, (dst, 'page', None))
+        button = undo.button
+        self.app.sendEvent(button, QEnterEvent(QPointF(), QPointF(), QPointF()))
+        self.assertFalse(button.deadline.isActive())
+        self.app.sendEvent(button, QEvent(QEvent.Type.Leave))
+        self.assertTrue(button.deadline.isActive())
+        dst._apply_tab_name(1, 'Atlas')
+        button.click()
+        self.assertEqual(src.tab_widget.tabText(1), 'Atlas')
+        self.assertEqual(src.tab_widget.widget(1)._custom_tab_name, 'Atlas')
+
+    def test_cross_window_hover_cancel_restores_target_focus(self):
+        src, dst = self.new_window(), self.new_window()
+        _, moving = self.split_pair(src)
+        dst._add_new_tab(tab_name='Atlas')
+        _, selected = self.split_pair(dst)
+        dst.active_terminal = selected
+        bar = dst.tab_widget.tabBar()
+        point = bar.mapToGlobal(bar.tabRect(0).center())
+        with patch.object(QCursor, 'pos', return_value=point), \
+                patch.object(QApplication, 'mouseButtons', return_value=Qt.MouseButton.LeftButton), \
+                patch.object(src, '_layout_hit', return_value=(dst, 'strip', None)):
+            src._start_layout_drag(0, moving)
+            src._pane_drag_timer.timeout.emit()
+            self.app._active_layout_drag['hover_since'] -= 1
+            src._pane_drag_timer.timeout.emit()
+            self.assertEqual(dst.tab_widget.currentIndex(), 0)
+            self.app._active_layout_drag['cancel']()
+        self.assertEqual(dst.tab_widget.currentIndex(), 1)
+        self.assertIs(dst.active_terminal, selected)
+        self.assertIs(moving._owner_window, src)
+
+    def test_alt_swap_live_windows_and_undo(self):
+        src, dst = self.new_window(), self.new_window()
+        a, b = self.split_pair(src)
+        c, d = self.split_pair(dst)
+        original = [w.tab_widget.widget(0).sizes() for w in (src, dst)]
+        with patch.object(QApplication, 'keyboardModifiers', return_value=Qt.KeyboardModifier.AltModifier), \
+                patch.object(dst, '_pane_at', return_value=c):
+            undo = self.drop(src, 0, (dst, 'page', None), b)
+        self.assertEqual(src.tab_terminals[0], [a, c])
+        self.assertEqual(dst.tab_terminals[0], [b, d])
+        self.assertIs(c._owner_window, src)
+        self.assertIs(b._owner_window, dst)
+        self.assertEqual(original, [w.tab_widget.widget(0).sizes() for w in (src, dst)])
+        undo.button.click()
+        self.assertEqual(src.tab_terminals[0], [a, b])
+        self.assertEqual(dst.tab_terminals[0], [c, d])
+
+    def test_double_click_zoom_nested_and_save_unzoomed(self):
+        import tab_layout
+        win = self.new_window()
+        left, right = self.split_pair(win)
+        with patch.object(win, '_start_split_process'):
+            win._split_vertical_current_terminal()
+        self.app.processEvents()
+        term = win.active_terminal
+        root = win.tab_widget.widget(0)
+        root.setSizes([360, 840])
+        before = drag_feedback.splitter_sizes(root)
+        for _ in range(3):
+            QTest.mouseDClick(term._header_bar, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertFalse(left.isVisible())
+            self.assertTrue(term.isVisible())
+            self.assertEqual(tab_layout.capture_tab(win, 0)['tree']['sizes'], before[0][1])
+            QTest.mouseDClick(term._header_bar, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertTrue(left.isVisible() and right.isVisible())
+            self.assertEqual(drag_feedback.splitter_sizes(root), before)
+
+    def test_detach_nested_group_keeps_proportions(self):
+        win = self.new_window()
+        self.split_pair(win)
+        with patch.object(win, '_start_split_process'):
+            win._split_vertical_current_terminal()
+        self.app.processEvents()
+        root = win.tab_widget.widget(0)
+        root.setSizes([370, 830])
+        win._add_new_tab(tab_name='Atlas')
+        before = drag_feedback.splitter_sizes(root)
+        undo = self.drop(win, 0, None)
+        child = undo.target
+        self.assertIs(child.tab_widget.widget(0), root)
+        for splitter, sizes in before:
+            self.assertAlmostEqual(splitter.sizes()[0] / sum(splitter.sizes()), sizes[0] / sum(sizes), delta=.015)
+        undo.button.click()
+        self.assertEqual(len(win.tab_terminals[0]), 3)
+
+    def test_repeated_undo_with_two_recorders_and_live_servers(self):
+        src, dst = self.new_window(), self.new_window()
+        _, b = self.split_pair(src)
+        _, d = self.split_pair(dst)
+        sessions, servers = [], []
+        for win, pane in ((src, b), (dst, d)):
+            win.active_terminal = pane
+            with patch.object(pane, 'is_running', return_value=True):
+                win._toggle_terminal_recording()
+            sessions.append(win.session_manager.current_session)
+            servers.append(self.start_api(win, 0, pane))
+        self.assertFalse(dst._pop_pane_to_tab(src, b))
+        for i in range(20):
+            with patch.object(QApplication, 'keyboardModifiers', return_value=Qt.KeyboardModifier.AltModifier), \
+                    patch.object(dst, '_pane_at', return_value=d):
+                undo = self.drop(src, 0, (dst, 'page', None), b)
+            self.assertIs(src._recording_terminal, d)
+            self.assertIs(dst._recording_terminal, b)
+            b.output_recorded.emit('blue')
+            d.output_recorded.emit('gold')
+            if i % 5 == 0:
+                src._auto_save()
+                dst._auto_save()
+            undo.button.click()
+            for j, win in enumerate((src, dst)):
+                self.assertIs(win.openai_server_manager.servers[0], servers[j])
+                self.assertIs(win.session_manager.current_session, sessions[j])
+                self.assertIs(win.tab_sessions[0], sessions[j])
+                self.assertTrue(servers[j].isRunning())
+        for j, win in enumerate((src, dst)):
+            win._stop_terminal_recording()
+            win.session_manager.flush()
+            saved = win.session_manager.load_session(sessions[j].session_id)
+            self.assertEqual(''.join(e.content for e in saved.entries), ('blue', 'gold')[j] * 20)
+
+    def test_preview_and_window_clamp_across_screen_boundaries(self):
+        from PyQt6.QtCore import QRect
+        from unittest.mock import Mock
+        card = TabDragPreview('Atlas')
+        self.addCleanup(card.deleteLater)
+        for rect in (QRect(-1440, 0, 1440, 900), QRect(0, -900, 1440, 900), QRect(0, 0, 1680, 1050)):
+            screen = Mock()
+            screen.availableGeometry.return_value = rect
+            with patch.object(QApplication, 'screenAt', return_value=screen):
+                for pos in (rect.topLeft(), rect.bottomRight()):
+                    card.follow(pos)
+                    self.assertTrue(rect.contains(card.frameGeometry()))
+                    x, y = self.window._clamp_window_pos(pos.x() - 60, pos.y() - 40, 920, 650, pos)
+                    self.assertTrue(rect.contains(QRect(x, y, 920, 650)))
+
+    def test_server_shutdown_routes_only_to_new_owner(self):
+        from PyQt6.QtTest import QSignalSpy
+        src, dst = self.new_window(), self.new_window()
+        src._add_new_tab(tab_name='Atlas')
+        server = self.start_api(src, 1, src.terminal)
+        old = QSignalSpy(src.openai_server_manager.server_stopped)
+        new = QSignalSpy(dst.openai_server_manager.server_stopped)
+        undo = self.drop(src, 1, (dst, 'strip', None))
+        idx = server.tab_index
+        self.assertIs(dst.openai_server_manager.servers[idx], server)
+        dst.openai_server_manager.stop_server(idx)
+        self.assertTrue(len(new) or new.wait(5000))
+        self.assertEqual(list(new), [[idx]])
+        self.assertFalse(len(old))
+        self.assertIsNone(dst.openai_server_manager.get_port(idx))
+        undo.button.click()
+        self.assertNotIn('[API:', src.tab_widget.tabText(1))
+        self.assertFalse(src.openai_server_manager.servers)

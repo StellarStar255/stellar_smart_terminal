@@ -1431,7 +1431,7 @@ TRANSLATIONS = {
     "split.clear_name": "名前を解除",
     "split.pane_default": "ターミナル",
     "split.rename_placeholder": "ペイン名（空欄で解除）",
-    "split.handle_tooltip": "ドラッグで別のペインの上下左右に移動できます。タブバーにドロップすると独立したタブになります。ダブルクリックで名前を変更します。",
+    "split.handle_tooltip": "ドラッグで移動、Alt を押しながら交換。ダブルクリックで拡大・復元、鉛筆で名前を変更します。",
 
     "status.pane_moved": "ペインを移動しました",
     "status.pane_orientation_flipped": "分割方向を切り替えました",
@@ -1452,6 +1452,9 @@ TRANSLATIONS = {
     "tab.drag_below": "下に分割",
     "tab.drag_detach": "新しいウィンドウに分離",
     "tab.drag_move": "ウィンドウを移動",
+    "tab.api_conflict": "タブごとに実行できる API サーバーは 1 つです。",
+    "tab.record_conflict": "移動先ですでに別の端末を記録しています。",
+    "tab.undo_stale": "レイアウトが変わったため元に戻せません。",
     "tab.undo_drag": "移動を元に戻す",
     "tab.drag_stay": "そのままにする",
     "tab.drag_insert": "タブを挿入",

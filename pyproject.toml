@@ -70,6 +70,7 @@ py-modules = [
     "dialogs",
     "drag_feedback",
     "layout_undo",
+    "layout_transfer",
     "editor_highlighting",
     "editor_interaction",
     "editor_status",

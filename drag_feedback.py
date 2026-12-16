@@ -131,7 +131,9 @@ def prepare_drop(window):
     for splitter in window.tab_widget.findChildren(QSplitter):
         anim = getattr(splitter, '_spring_anim', None)
         if anim is not None:
+            sizes = splitter.sizes()
             anim.setCurrentTime(anim.duration())
+            splitter.setSizes(sizes)
     guard = getattr(window, '_layout_drop_guard', None)
     if guard is None:
         guard = window._layout_drop_guard = QTimer(window)
@@ -213,3 +215,60 @@ def avoid_rect(hit):
         center = hint.mapToGlobal(hint.rect().center())
         return QRect(center.x() - 120, center.y() - 24, 240, 48)
     return None
+
+
+def splitter_sizes(root):
+    from PyQt6.QtWidgets import QSplitter
+    return [(splitter, splitter.sizes()) for splitter in (root, *root.findChildren(QSplitter))]
+
+
+def restore_sizes(snapshot):
+    from PyQt6 import sip
+    for splitter, sizes in snapshot:
+        if not sip.isdeleted(splitter) and splitter.count() == len(sizes) and sum(sizes):
+            splitter.setSizes(sizes)
+
+
+def restore_zoom(window):
+    from PyQt6 import sip
+    zoom = getattr(window, '_pane_zoom', None)
+    if not zoom:
+        return
+    window._pane_zoom = None
+    snapshot, hidden = zoom
+    for child in reversed(hidden):
+        if not sip.isdeleted(child):
+            child.show()
+    for splitter, _ in snapshot:
+        if not sip.isdeleted(splitter):
+            splitter._unzoomed_sizes = None
+    restore_sizes(snapshot)
+
+
+def toggle_zoom(window, terminal):
+    from PyQt6.QtWidgets import QSplitter
+    if getattr(window, '_pane_zoom', None):
+        restore_zoom(window)
+        return
+    idx = window._find_tab_of_terminal_widget(terminal)
+    if idx < 0 or len(window.tab_terminals[idx]) < 2:
+        terminal.rename_split_requested.emit()
+        return
+    prepare_drop(window)
+    root = window.tab_widget.widget(idx)
+    snapshot = splitter_sizes(root)
+    for splitter, sizes in snapshot:
+        splitter._unzoomed_sizes = sizes
+    hidden = []
+    window._pane_zoom = snapshot, hidden
+    window.active_terminal = terminal
+    terminal.setFocus()
+    child = terminal
+    while child is not root and isinstance(child.parent(), QSplitter):
+        parent = child.parent()
+        for i in range(parent.count()):
+            sibling = parent.widget(i)
+            if sibling is not child and not sibling.isHidden():
+                hidden.append(sibling)
+                sibling.hide()
+        child = parent

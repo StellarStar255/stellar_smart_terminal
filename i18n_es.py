@@ -1431,7 +1431,7 @@ TRANSLATIONS = {
     "split.clear_name": "Quitar nombre",
     "split.pane_default": "Terminal",
     "split.rename_placeholder": "Nombre del panel (en blanco para quitarlo)",
-    "split.handle_tooltip": "Arrastre el panel a cualquier lado de otro panel o suéltelo en la barra de pestañas para darle su propia pestaña. Pulse dos veces para cambiarle el nombre.",
+    "split.handle_tooltip": "Arrastra para mover, con Alt para intercambiar. Doble clic para ampliar o restaurar. Pulsa el lápiz para cambiar el nombre.",
 
     "status.pane_moved": "Panel movido",
     "status.pane_orientation_flipped": "Se cambió la orientación de la división",
@@ -1452,6 +1452,9 @@ TRANSLATIONS = {
     "tab.drag_below": "Dividir abajo",
     "tab.drag_detach": "Nueva ventana",
     "tab.drag_move": "Mover ventana",
+    "tab.api_conflict": "Solo se admite un servidor API por pestaña.",
+    "tab.record_conflict": "La ventana de destino ya graba otra terminal.",
+    "tab.undo_stale": "El diseño cambió. Ya no se puede deshacer.",
     "tab.undo_drag": "Deshacer movimiento",
     "tab.drag_stay": "Mantener aquí",
     "tab.drag_insert": "Insertar pestaña",

@@ -38,7 +38,14 @@ With two or more tabs open, drag one to an empty spot on your desktop to give it
 
 The preview shows what will happen on release. Drop in the middle of another window to add a tab, or hold over the Window Navigator handle and drop on a window in its list. Press **Esc** to cancel.
 
-To move just one pane, drag its header to the desktop or another window. Pause at either end of a crowded tab bar or at the top or bottom of the navigator list to scroll. For eight seconds after a move, use the undo button in the destination status bar to restore the previous layout. Starting another drag ends this option.
+Drag a pane by its header or drag the tab to move the entire split layout with its proportions intact. Hover over a tab in either window for 350 ms to switch to it. Press **Esc** to return to the original view.
+
+- Pause at either end of a crowded tab bar or at the top or bottom of the navigator list to scroll.
+- Hold **Option** (**Alt** on Windows and Linux) and drop on another pane to swap them, even across windows.
+- Double-click a split pane’s header to enlarge it. Double-click again to restore the layout. Click the pencil to rename it.
+- Click **Undo drop** in the destination status bar within eight seconds. Hover over the button to pause the countdown. A new drag dismisses it. Later layout changes can invalidate undo.
+
+A running API server keeps its port, and manual recording follows the terminal. If a move would put two servers on one tab or two recordings in one window, the preview explains the conflict and the layout stays intact.
 
 For a split, the incoming pane takes half the space by default. While dragging, hold **Shift** for one third or **⌘** (**Ctrl** on Windows and Linux) for two thirds. Keep the key down until you release the mouse.
 

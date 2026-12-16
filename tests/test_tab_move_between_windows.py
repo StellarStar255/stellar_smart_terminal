@@ -285,6 +285,8 @@ class TestMoveTabBetweenWindows(unittest.TestCase):
         step = QApplication.startDragDistance() + 2
         bar.mouseMoveEvent(ev(QEvent.Type.MouseMove, start + QPointF(step, 0),
                               Qt.MouseButton.LeftButton))
+        # The synthetic gesture has no release. Never let its timer poll the real cursor.
+        a._cancel_layout_drag()
         bar.tab_detach_requested.disconnect()
         bar.tab_detach_requested.connect(a._begin_tab_drag)
         self.assertEqual(got, [0])
