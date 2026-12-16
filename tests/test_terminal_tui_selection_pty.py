@@ -1,5 +1,6 @@
 """Real PTY output + Qt timer + Codex-compatible viewport hit testing."""
 import json
+import math
 import os
 import shlex
 import shutil
@@ -77,10 +78,16 @@ def _drag_pages(tmp_path, start_row, going_up, reverse, delayed_down, *, pin_pro
     _APP = QApplication.instance() or QApplication([])
     app = _APP
     widget = TerminalWidget()
-    widget.resize(640, 420)
+    widget._update_terminal_size()
+    widget.resize(math.ceil(80 * widget.char_width) + 2 * widget.PADDING, 420)
     widget.show()
     app.processEvents()
     widget.flush_resize()
+    # High-DPI devices can update font metrics on first exposure.
+    if widget.term_cols != 80:
+        widget.resize(math.ceil(80 * widget.char_width) + 2 * widget.PADDING, 420)
+        widget.flush_resize()
+    assert widget.term_cols == 80
     report = tmp_path / 'wheel.json'
     fixture = Path(__file__).parent / 'fixtures/transcript_mouse_viewer.py'
 

@@ -597,14 +597,22 @@ def test_maximize_all_restores_zoom_during_dock_transition(windows, activate_tes
         return (bool(flags & Qt.WindowState.WindowMaximized) and not flags & Qt.WindowState.WindowMinimized
                 and zoomed and not miniaturized and frame == area)
 
-    for _ in range(300):
-        if all(filled(snapshot(window)) for window in (first, second)):
-            break
+    # The Dock changes the available area while it animates. Require
+    # both native and Qt geometry to stay correct for a full quiet period.
+    deadline = time.monotonic() + 5
+    stable_since = None
+    while True:
+        final_states = [snapshot(window) for window in (first, second)]
+        now = time.monotonic()
+        if all(map(filled, final_states)):
+            if stable_since is None:
+                stable_since = now
+            if now - stable_since >= .4:
+                break
+        else:
+            stable_since = None
+        assert now < deadline, final_states
         QTest.qWait(15)
-    # A late Dock or zoom animation must not undo the resulting geometry.
-    QTest.qWait(400)
-    final_states = [snapshot(window) for window in (first, second)]
-    assert all(map(filled, final_states)), final_states
     assert all(change[0] != Qt.WindowState.WindowNoState for change in states)
 
 
