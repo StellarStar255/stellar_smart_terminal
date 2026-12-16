@@ -1419,8 +1419,6 @@ class _NavigatorEdgeTab(QWidget):
     HOVER_END_MARGIN = 4
     SIDE_HOVER_BELOW = 32
     HOVER_EXIT_DELAY = 0.12
-    HOVER_DELAY = 0.24
-    FAST_HOVER_DELAY = 0.32
 
     def __init__(self, panel):
         # A native tool owned by a hidden window can disappear with its owner.
@@ -1540,7 +1538,6 @@ class _NavigatorEdgeTab(QWidget):
         self._handle_press = None
         self._handle_dragging = False
         self._drag_screen = None
-        self._hover_since = None
         self._manual_fraction = None
         self._highlight = QTimer(self)
         self._highlight.setSingleShot(True)
@@ -1606,7 +1603,6 @@ class _NavigatorEdgeTab(QWidget):
     def _watch_missing_handle(self):
         if not self._edge_wake.isActive() and self.docked_screen is not None:
             self._last_pointer = _navigator_cursor_pos(self.docked_screen)
-            self._hover_since = None
             self._edge_wake.start()
 
     def _check_edge_wake(self):
@@ -1619,13 +1615,10 @@ class _NavigatorEdgeTab(QWidget):
         previous, self._last_pointer = self._last_pointer, _navigator_cursor_pos(screen)
         if (self._focus_settle.isActive() or self._screen_settle.isActive()
                 or self.isMinimized() or self.panel.isMinimized()
-                or (self._hover_since is None and self._expected_strip.contains(previous))
+                or self._expected_strip.contains(previous)
                 or not self._expected_strip.contains(self._last_pointer)
                 or self.mouse_buttons_down() or QApplication.activePopupWidget()
                 or QApplication.activeModalWidget()):
-            self._hover_since = None
-            return
-        if not self._hover_ready(self._last_pointer):
             return
         self._hover_origin = self._last_pointer
         self.reveal()
@@ -1817,7 +1810,6 @@ class _NavigatorEdgeTab(QWidget):
             logger.debug("Native navigator visibility check unavailable", exc_info=True)
 
     def _application_state_changed(self, state):
-        self._hover_since = None
         if sip.isdeleted(self.panel):
             return
         # On macOS a tool being ordered in can itself trigger another pair
@@ -2065,7 +2057,6 @@ class _NavigatorEdgeTab(QWidget):
         return QApplication.mouseButtons()
 
     def _sync_hover_timer(self):
-        self._hover_since = None
         if (self.docked_screen is not None and not self._focus_settle.isActive()
                 and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
             self._last_pointer = _navigator_cursor_pos(self.docked_screen)
@@ -2073,24 +2064,6 @@ class _NavigatorEdgeTab(QWidget):
             self.hover_timer.start()
         else:
             self.hover_timer.stop()
-
-    def _hover_ready(self, pos):
-        """Require an uninterrupted visit, allowing a little pointer jitter."""
-        now = time.monotonic()
-        if self._hover_since is None:
-            self._hover_since = now
-            self._hover_delay = self.HOVER_DELAY
-        else:
-            elapsed = now - self._hover_sample_time
-            distance = (pos - self._hover_sample).manhattanLength()
-            # Consider only motion inside the target. A quick approach that
-            # stops on the handle still gets the normal delay.
-            if distance >= 5 and distance > 300 * elapsed:
-                self._hover_since = now
-                self._hover_delay = self.FAST_HOVER_DELAY
-        self._hover_sample_time = now
-        self._hover_sample = pos
-        return now - self._hover_since >= self._hover_delay
 
     def _poll_edge(self):
         if self.docked_screen is None or sip.isdeleted(self.docked_screen):
@@ -2115,13 +2088,11 @@ class _NavigatorEdgeTab(QWidget):
         interval = 16 if near else 100
         if self.hover_timer.interval() != interval:
             self.hover_timer.setInterval(interval)
-        if not near:
-            self._hover_since = None
         if not near and pos == self._last_pointer and self.isVisible() and not self._handle_retries:
             return
-        self.check_edge_hover(pos, dwell=True)
+        self.check_edge_hover(pos)
 
-    def check_edge_hover(self, pos=None, *, dwell=False):
+    def check_edge_hover(self, pos=None):
         if (self.docked_screen is None or self._focus_settle.isActive()
                 or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive):
             return
@@ -2159,17 +2130,15 @@ class _NavigatorEdgeTab(QWidget):
         previous, self._last_pointer = self._last_pointer, pos
         screen = self.docked_screen
         if screen is None or not screen.geometry().contains(pos):
-            self._hover_since = None
             self._stow_pointer = None
             return
         # Allow overshooting the top handle into the menu bar. The Dock can
         # occupy any of the other three edges and must keep its own hover area.
         work = _navigator_work_area(screen)
-        crossed_from_work = (self.docked_edge == 'top' and (work.contains(previous) or self._hover_since is not None)
+        crossed_from_work = (self.docked_edge == 'top' and work.contains(previous)
                              and pos.y() < work.top() and work.left() <= pos.x() <= work.right())
         if ((not work.contains(pos) and not crossed_from_work)
                 or not self.in_hover_target(pos, self.docked_edge, crossed_from_work)):
-            self._hover_since = None
             # Even a one-point exit makes the next approach a new visit.
             self._stow_pointer = None
             return
@@ -2179,13 +2148,8 @@ class _NavigatorEdgeTab(QWidget):
             distance = (pos - self._stow_pointer).manhattanLength()
             if distance >= (1 if on_button else 4):
                 self._stow_pointer = None
-        if dwell:
-            if (self._handle_press is not None or self.mouse_buttons_down() or self._stow_pointer is not None
-                    or QApplication.activePopupWidget() or QApplication.activeModalWidget()):
-                self._hover_since = None
-                return
-            if not self._hover_ready(pos):
-                return
+        if self._handle_press is not None or self._stow_pointer is not None:
+            return
         self._hover_reveal(pos)
 
     def in_hover_target(self, pos, edge, allow_overshoot=False):
@@ -2408,7 +2372,6 @@ class _NavigatorEdgeTab(QWidget):
         return True
 
     def stow(self, screen, edge, frame, *, dropped=False, restore=False, fraction=None):
-        self._hover_since = None
         if dropped or fraction is not None:
             self._return_display = None
         if dropped or self.revealed_anchor != (screen, edge) or fraction is not None:
@@ -3045,14 +3008,12 @@ class _NavigatorEdgeTab(QWidget):
         return menu
 
     def _suppress_menu_hover(self):
-        self._hover_since = None
         self._stow_pointer = _navigator_cursor_pos(self.docked_screen)
 
     def _cancel_handle_drag(self):
         if self._handle_press is None:
             return
         self._handle_press = None
-        self._hover_since = None
         self._handle_dragging = False
         self._drag_screen = None
         if not sip.isdeleted(self._handle_preview):

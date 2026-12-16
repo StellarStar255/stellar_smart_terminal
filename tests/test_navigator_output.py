@@ -1577,7 +1577,27 @@ def test_identical_displays_reconnect_and_cross_scale_drag(panels):
             tab.dismiss()
 
 
-def test_hover_requires_stable_visit_and_tolerates_panel_boundary(panels, activate_test_window):
+@pytest.mark.parametrize("edge", ["left", "right", "top", "bottom"])
+def test_handle_enter_opens_immediately(panels, activate_test_window, edge):
+    from PyQt6.QtCore import QPointF
+    from PyQt6.QtGui import QEnterEvent
+
+    _, viewed, panel, _ = panels
+    if not panel.supports_screen_edge_hiding():
+        pytest.skip("System-controlled placement")
+    activate_test_window(viewed)
+    tab = panel._edge_tab
+    screen = viewed.screen()
+    with patch('window_navigator.QCursor.pos', return_value=screen.availableGeometry().center()) as cursor:
+        tab.stow(screen, edge, panel.frameGeometry())
+        assert not panel.isVisible()
+        cursor.return_value = tab.geometry().center()
+        local = QPointF(tab.mapFromGlobal(cursor.return_value))
+        QApplication.sendEvent(tab, QEnterEvent(local, local, QPointF(cursor.return_value)))
+        assert panel.isVisible() and not tab.isVisible()
+
+
+def test_hover_opens_immediately_and_tolerates_panel_boundary(panels, activate_test_window):
     _, viewed, panel, _ = panels
     activate_test_window(viewed)
     tab = panel._edge_tab
@@ -1587,18 +1607,6 @@ def test_hover_requires_stable_visit_and_tolerates_panel_boundary(panels, activa
             'window_navigator.time.monotonic', return_value=10.) as clock:
         tab.stow(screen, 'right', panel.frameGeometry())
         cursor.return_value = tab.geometry().center()
-        tab._poll_edge()
-        clock.return_value += .016
-        cursor.return_value = cursor.return_value + QPoint(0, 20)
-        tab._poll_edge()
-        clock.return_value += .25
-        tab._poll_edge()
-        assert not panel.isVisible()
-        cursor.return_value = area.center()
-        tab._poll_edge()
-        cursor.return_value = tab.geometry().center()
-        tab._poll_edge()
-        clock.return_value += .245
         tab._poll_edge()
         assert panel.isVisible()
         cursor.return_value = QPoint(panel.frameGeometry().left() - 12, panel.frameGeometry().center().y())

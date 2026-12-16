@@ -2151,13 +2151,7 @@ def test_handle_health_reset_and_edge_wake(windows, monkeypatch, activate_test_w
             pointer.return_value = area.center()
             tab._check_edge_wake()
             pointer.return_value = tab.geometry().center()
-            with patch('window_navigator.time.monotonic', return_value=10.) as clock:
-                tab._check_edge_wake()
-                clock.return_value += .2
-                tab._check_edge_wake()
-                assert not panel.isVisible()
-                clock.return_value += .05
-                tab._check_edge_wake()
+            tab._check_edge_wake()
             assert panel.isVisible() and not tab.isVisible()
             assert tab._failure_button is None
             assert not tab._edge_wake.isActive() and not tab._health_timer.isActive()
@@ -3351,7 +3345,7 @@ def test_search_rebuild_reselects_best_when_selected_window_closes(windows):
             third.deleteLater()
 
 
-def test_handle_drag_menu_resume_and_short_hover(windows, activate_test_window, monkeypatch):
+def test_handle_drag_menu_resume_and_nearby_pointer(windows, activate_test_window, monkeypatch):
     from i18n import t
     from PyQt6.QtGui import QAction
 
@@ -3380,12 +3374,12 @@ def test_handle_drag_menu_resume_and_short_hover(windows, activate_test_window, 
             assert action.isChecked() and not panel.isVisible()
             tab._poll_edge()
             assert tab.hover_timer.interval() == 100
-            pointer.return_value = tab.geometry().center()
+            pointer.return_value = tab.geometry().center() + QPoint(60 if tab.docked_edge == "left" else -60, 0)
             tab._poll_edge()
             assert tab.hover_timer.interval() == 16
             pointer.return_value = area.center()
             tab._poll_edge()
-            assert tab._hover_since is None and not panel.isVisible()
+            assert not panel.isVisible()
             target = QPoint(area.right() - 1, area.top() + area.height() * 2 // 3)
             start = tab.rect().center()
             finish = tab.mapFromGlobal(target)
