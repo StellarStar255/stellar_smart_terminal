@@ -1,0 +1,29 @@
+name: Load the Developer ID identity
+description: Load the Developer ID identity
+runs:
+  using: composite
+  steps:
+    - name: Import signing certificate
+      shell: bash
+      run: |
+        if [ -z "$MACOS_CERT_P12" ]; then
+          echo "::error::Missing Developer ID certificate"
+          exit 1
+        fi
+        KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+        KEYCHAIN_PASS=$(uuidgen)
+        security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+        security set-keychain-settings -lut 21600 "$KEYCHAIN"
+        security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+        echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+        security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" \
+          -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+        rm -f "$RUNNER_TEMP/cert.p12"
+        # 允许 codesign 免交互使用导入的私钥
+        security set-key-partition-list -S apple-tool:,apple: \
+          -s -k "$KEYCHAIN_PASS" "$KEYCHAIN" >/dev/null
+        security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+
+        identity=$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
+        test -n "$identity"
+        echo "MACOS_CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"

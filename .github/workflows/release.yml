@@ -1,12 +1,3 @@
-# 推送 v* tag 时自动打包 macOS (arm64) 与 Windows (x64) 并上传到对应 Release。
-#
-# 与手动发版（docs/PACKAGING.md）兼容：已有草稿可补传产物，已公开版本不覆盖附件；
-# release 不存在时创建草稿并读取对应标签的发布说明,
-# 三个平台都成功、五个安装包齐全后才统一正式发布。
-# 之后可用 `gh release edit` 替换成手写说明。
-#
-# 注意：GitHub 托管的 macOS runner 已全部是 Apple Silicon，Intel mac 包
-# 需要自备 x86_64 机器构建。
 name: Release
 
 on:
@@ -20,26 +11,23 @@ on:
         type: boolean
         default: false
 
+      mac_diagnostics:
+        description: Also reproduce macOS crashes with the unsharded suite
+        type: boolean
+        default: false
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  macos:
-    name: macOS (arm64)
-    # Try the other Apple silicon image on retry if a runner pool is full.
+  mac_build:
+    name: Build signed macOS app
+    if: ${{ !inputs.windows_only }}
     runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-latest' }}
-    # Apple 公证排队可能超过 30 分钟，为公证及后续测试保留足够时间。
-    timeout-minutes: 60
-    # 推 tag 时发版；手动触发（workflow_dispatch）也跑构建 + 测试但不碰 Release
-    # ——用来在不发版的情况下复现 macOS runner 上的测试崩溃。
-    if: startsWith(github.ref, 'refs/tags/') || !inputs.windows_only
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
+      - uses: ./.github/actions/release-python
       - name: Check spec version matches tag
         if: startsWith(github.ref, 'refs/tags/')
         run: |
@@ -50,35 +38,41 @@ jobs:
             *) echo "::error::smart_terminal.spec version ($SPEC_V) does not match tag ($GITHUB_REF_NAME) — bump the version before tagging (see docs/PACKAGING.md)"; exit 1 ;;
           esac
 
-      - name: Import signing certificate
-        # 需要 4 个 repo secrets（见 docs/PACKAGING.md）：
-        #   MACOS_CERT_P12       Developer ID Application 证书导出的 .p12，base64
-        #   MACOS_CERT_PASSWORD  导出 .p12 时设置的密码
-        #   NOTARY_APPLE_ID      Apple ID 邮箱
-        #   NOTARY_PASSWORD      该 Apple ID 的 app 专用密码
-        # 未配置时跳过，build.sh 自动降级为未签名构建。
+      - uses: ./.github/actions/mac-signing
         env:
           MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      - name: Build and archive signed app
         run: |
-          if [ -z "$MACOS_CERT_P12" ]; then
-            echo "MACOS_CERT_P12 secret not set — building unsigned"
-            exit 0
-          fi
-          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
-          KEYCHAIN_PASS=$(uuidgen)
-          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
-          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" \
-            -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/cert.p12"
-          # 允许 codesign 免交互使用导入的私钥
-          security set-key-partition-list -S apple-tool:,apple: \
-            -s -k "$KEYCHAIN_PASS" "$KEYCHAIN" >/dev/null
-          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          test "$(uname -m)" = arm64
+          ./build.sh --app-only
+          ditto -c -k --keepParent "dist/Stellar Smart Terminal.app" dist/signed.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-mac-app
+          path: |
+            dist/signed.zip
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
 
+  macos:
+    name: Notarize macOS app and DMG
+    needs: mac_build
+    if: ${{ !inputs.windows_only }}
+    runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-mac-app
+          path: dist
+      - uses: ./.github/actions/mac-signing
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
       - name: Verify notarization credentials
         env:
           NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
@@ -92,13 +86,388 @@ jobs:
           xcrun notarytool history --apple-id "$NOTARY_APPLE_ID" \
             --password "$NOTARY_PASSWORD" --team-id "$NOTARY_TEAM_ID" >/dev/null
 
-      - name: Build .app + DMG
+      - name: Notarize and staple both distributables
         env:
           NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
           NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
           NOTARY_TEAM_ID: 3QCL9WNFBB
+        run: |
+          test "$(uname -m)" = arm64
+          ditto -x -k dist/signed.zip dist
+          codesign --verify --deep --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$NOTARY_TEAM_ID\"" "dist/Stellar Smart Terminal.app"
+          bash scripts/package_macos.sh
+          xcrun stapler validate "dist/Stellar Smart Terminal.app"
+          xcrun stapler validate dist/*.dmg
+
+      - name: Zip app bundle
+        run: |
+          VERSION=$(grep -m1 CFBundleShortVersionString smart_terminal.spec | sed 's/[^0-9.]//g')
+          ditto -c -k --keepParent "dist/Stellar Smart Terminal.app" \
+            "dist/Stellar-Smart-Terminal-v${VERSION}-macOS-arm64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-macos
+          path: |
+            dist/*-macOS-arm64.zip
+            dist/*-macOS-arm64.dmg
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+  windows:
+    name: Build Windows installer and portable ZIP
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/release-python
+      - name: Check spec version matches tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          SPEC_V=$(grep -m1 CFBundleShortVersionString smart_terminal.spec | sed 's/[^0-9.]//g')
+          case "$GITHUB_REF_NAME" in
+            "v$SPEC_V"|"v$SPEC_V"-*) echo "spec $SPEC_V matches tag $GITHUB_REF_NAME" ;;
+            *) echo "::error::smart_terminal.spec version ($SPEC_V) does not match tag ($GITHUB_REF_NAME) — bump the version before tagging (see docs/PACKAGING.md)"; exit 1 ;;
+          esac
+
+      - name: Build onedir exe
+        shell: cmd
+        run: build.bat
+
+      - name: Zip onedir
+        shell: pwsh
+        run: |
+          $version = ((Select-String 'CFBundleShortVersionString' smart_terminal.spec).Line -replace '[^0-9.]','')
+          Compress-Archive -Path dist\StellarSmartTerminal `
+            -DestinationPath "dist\Stellar-Smart-Terminal-v$version-windows-x64.zip"
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $version = ((Select-String 'CFBundleShortVersionString' smart_terminal.spec).Line -replace '[^0-9.]','')
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+          & $iscc "/DMyAppVersion=$version" installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-windows
+          path: |
+            dist/*-windows-x64.zip
+            dist/*-windows-x64-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+  linux:
+    name: Build Linux DEB on Ubuntu 22.04
+    if: ${{ !inputs.windows_only }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/release-python
+      - name: Check spec version matches tag
+        # 仅发版（tag）时校验；手动 workflow_dispatch 没有 tag，跳过
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          SPEC_V=$(grep -m1 CFBundleShortVersionString smart_terminal.spec | sed 's/[^0-9.]//g')
+          case "$GITHUB_REF_NAME" in
+            "v$SPEC_V"|"v$SPEC_V"-*) echo "spec $SPEC_V matches tag $GITHUB_REF_NAME" ;;
+            *) echo "::error::smart_terminal.spec version ($SPEC_V) does not match tag ($GITHUB_REF_NAME) — bump the version before tagging (see docs/PACKAGING.md)"; exit 1 ;;
+          esac
+
+      - name: Build .deb
         run: ./build.sh
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-linux
+          path: |
+            dist/*-linux-amd64.deb
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+  native_mac:
+    name: Native checks / Cocoa
+    if: ${{ !inputs.windows_only }}
+    runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-latest' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/release-python
+      - run: python -m pip install -r requirements.txt pytest pytest-timeout --quiet
+      - name: Verify forwarding, quick menus and navigator (Cocoa)
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: |
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle or startup_recovers"
+          python -m pytest -q --timeout=40 --timeout-method=thread \
+            tests/test_remote_forward_badge.py tests/test_local_quick_shell.py \
+            tests/test_recent_commands.py
+          python -m pytest -q --timeout=40 --timeout-method=thread \
+            tests/test_navigator_terminal_focus.py \
+            -k 'cmd_shift or startup_shows_restored_edge or arrow_shortcut or cycle_shortcuts_from_floating_search or minimized_window_is_restored or maximize_all_restores'
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_directory_new_window.py tests/test_explorer_tree_readability.py tests/test_git_async_ops.py tests/test_window_navigator.py -k "search_windows_shortcut or search_windows_preview or search_arrows_wrap or search_number_beats or composition_precedes or search_abbreviations or shortcut_search_waits or search_change_cancels or floating_result_clears_only_after_success or search_rebuild_reselects or search_ignores_app_suffix or quick_launch_hints_and_shift_return or quick_launch_six_full_rows or quick_launch_mixed_font_heights or quick_launch_browse_stays or quick_launch_clear_button or quick_launch_remove_and_undo or quick_launch_open_path_hint or quick_launch_prepares_hidden or quick_launch_keyboard_suppresses or quick_launch_rank_and_enter or quick_launch_missing_history or quick_launch_timeout_ignores or cancel_icon_only or scrollbar_insets_keep or navigator_scrollbars_follow or rounded_outer_edge or corner_hover_extensions"
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_directory_new_window.py tests/test_workspace_preferences.py -k "directory_width_tracks or new_window_uses_path or turkish_terminal or terminal_spring or language_selection_persists or imported_layout_survives"
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_workspace_preferences.py tests/test_workspace_restore.py tests/test_git_panel_shutdown_orphan.py tests/test_paste_progress.py -k "title_updates_skip or full_title_preserves or toolbar_tracks or unchanged_saves or settings_menu_reads or update_restore_returns or restore_applies_current_tab or shutdown or mixed_sources"
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "restart_preserves_dropped or height_survives_restart or corner_drop_centers or tracks_rebased_display"
+          STELLAR_SSH_INTEGRATION=1 python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does or marker_fades or waiting_marker or single_marker or same_color"
+          python -m pytest -q --timeout=40 --timeout-method=thread \
+            tests/test_workspace_preferences.py -k maximize_button
+          for round in 1 2 3; do
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_navigator_output.py tests/test_directory_new_window.py tests/test_menubar.py -k "cmd_shift or arrow_shortcuts_follow or cycle_shortcuts_from_floating_search or navigation_tab_aliases or saved_opacity or shortcut_edit_updates or window_cycling_shortcuts or switching_tabs_does" || exit 1
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_history_search.py tests/test_history_dialog_perf.py tests/test_preset_sync_windows.py::PresetSyncAcrossWindowsTest::test_history_insert_waits_for_enter tests/test_workspace_preferences.py::TestWorkspacePreferences::test_same_folder_compact_navigation_preserves_rows tests/test_workspace_preferences.py::TestWorkspacePreferences::test_tab_switch_updates_other_navigators_before_polling tests/test_workspace_restore.py::TestWorkspaceRestore::test_checkpoint_deadline_survives_continuous_switches tests/test_recent_commands.py::RecentLocalCommandTests::test_palette_category_and_usage || exit 1
+          done
+
+      - name: Verify cross-page drag and clipboard with pinned prompts (Cocoa)
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: |
+          python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py -k "prompt_pins_during_drag"
+
+      - name: Verify Git drafts, commit language and Explorer gestures (Cocoa)
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: |
+          python -m pytest -v --timeout=60 --timeout-method=thread tests/test_git_async_ops.py tests/test_git_workspace_repositories.py tests/test_editor_tabs.py tests/test_explorer_dblclick_toggle.py tests/test_directory_new_window.py -k "shift_double_click or reveal_editor_file or reveal_uses_clicked or generated_draft or edited_draft or worktree_draft or generated_messages_undo or commit_language or generate_requests_commit or generate_tooltip or bounds_large_diff or cancel_generation or cancel_during_initial or waits_for_all_pending or language_refresh_keeps"
+
+  native_win:
+    name: Native checks / Windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/release-python
+      - run: python -m pip install -r requirements.txt pytest pytest-timeout --quiet
+      - name: Verify forwarding, quick menus and navigator (Windows)
+        env:
+          QT_QPA_PLATFORM: windows
+        shell: cmd
+        run: |
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle" || exit /b 1
+          python -m pytest -q --timeout=40 --timeout-method=thread ^
+            tests/test_remote_forward_badge.py tests/test_local_quick_shell.py ^
+            tests/test_recent_commands.py || exit /b 1
+          python -m pytest -q --timeout=40 --timeout-method=thread ^
+            tests/test_navigator_terminal_focus.py ^
+            -k "startup_shows_restored_edge or arrow_shortcuts_follow_floating or cycle_shortcuts_from_floating_search or minimized_window_is_restored" || exit /b 1
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_directory_new_window.py tests/test_explorer_tree_readability.py tests/test_git_async_ops.py tests/test_window_navigator.py -k "search_windows_shortcut or search_windows_preview or search_arrows_wrap or search_number_beats or composition_precedes or search_abbreviations or shortcut_search_waits or search_change_cancels or floating_result_clears_only_after_success or search_rebuild_reselects or search_ignores_app_suffix or quick_launch_hints_and_shift_return or quick_launch_six_full_rows or quick_launch_mixed_font_heights or quick_launch_browse_stays or quick_launch_clear_button or quick_launch_remove_and_undo or quick_launch_open_path_hint or quick_launch_prepares_hidden or quick_launch_keyboard_suppresses or quick_launch_rank_and_enter or quick_launch_missing_history or quick_launch_timeout_ignores or cancel_icon_only or scrollbar_insets_keep or navigator_scrollbars_follow or rounded_outer_edge or corner_hover_extensions" || exit /b 1
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_directory_new_window.py tests/test_workspace_preferences.py -k "directory_width_tracks or new_window_uses_path or turkish_terminal or terminal_spring or language_selection_persists or imported_layout_survives" || exit /b 1
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_workspace_preferences.py tests/test_workspace_restore.py tests/test_git_panel_shutdown_orphan.py tests/test_paste_progress.py -k "title_updates_skip or full_title_preserves or toolbar_tracks or unchanged_saves or settings_menu_reads or update_restore_returns or restore_applies_current_tab or shutdown or mixed_sources" || exit /b 1
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py || exit /b 1
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "restart_preserves_dropped or height_survives_restart or corner_drop_centers or tracks_rebased_display" || exit /b 1
+          set STELLAR_SSH_INTEGRATION=1
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py || exit /b 1
+          set STELLAR_SSH_INTEGRATION=
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py || exit /b 1
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does or marker_fades or waiting_marker or single_marker or same_color" || exit /b 1
+          python -m pytest -q --timeout=40 --timeout-method=thread ^
+            tests/test_workspace_preferences.py -k maximize_button || exit /b 1
+          for %%i in (1 2 3) do (
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_navigator_output.py tests/test_directory_new_window.py tests/test_menubar.py -k "cmd_shift or arrow_shortcuts_follow or cycle_shortcuts_from_floating_search or navigation_tab_aliases or saved_opacity or shortcut_edit_updates or window_cycling_shortcuts or switching_tabs_does" || exit /b 1
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_history_search.py tests/test_history_dialog_perf.py tests/test_preset_sync_windows.py::PresetSyncAcrossWindowsTest::test_history_insert_waits_for_enter tests/test_workspace_preferences.py::TestWorkspacePreferences::test_same_folder_compact_navigation_preserves_rows tests/test_workspace_preferences.py::TestWorkspacePreferences::test_tab_switch_updates_other_navigators_before_polling tests/test_workspace_restore.py::TestWorkspaceRestore::test_checkpoint_deadline_survives_continuous_switches tests/test_recent_commands.py::RecentLocalCommandTests::test_palette_category_and_usage || exit /b 1
+          )
+
+      - name: Verify cross-page drag and clipboard with pinned prompts (Windows)
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py -k "prompt_pins_during_drag"
+
+      - name: Verify Git drafts, commit language and Explorer gestures (Windows)
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          python -m pytest -v --timeout=60 --timeout-method=thread tests/test_git_async_ops.py tests/test_git_workspace_repositories.py tests/test_editor_tabs.py tests/test_explorer_dblclick_toggle.py tests/test_directory_new_window.py -k "shift_double_click or reveal_editor_file or reveal_uses_clicked or generated_draft or edited_draft or worktree_draft or generated_messages_undo or commit_language or generate_requests_commit or generate_tooltip or bounds_large_diff or cancel_generation or cancel_during_initial or waits_for_all_pending or language_refresh_keeps"
+
+  native_linux:
+    name: Native checks / X11
+    if: ${{ !inputs.windows_only }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/release-python
+      - run: python -m pip install -r requirements.txt pytest pytest-timeout --quiet
+      - name: Verify forwarding, quick menus and navigator (X11)
+        env:
+          QT_QPA_PLATFORM: xcb
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec '
+            openbox --sm-disable &
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle"
+            python -m pytest -q --timeout=40 --timeout-method=thread \
+              tests/test_remote_forward_badge.py tests/test_local_quick_shell.py \
+              tests/test_recent_commands.py
+            python -m pytest -q --timeout=40 --timeout-method=thread \
+              tests/test_navigator_terminal_focus.py \
+              -k "startup_shows_restored_edge or arrow_shortcuts_follow_floating or cycle_shortcuts_from_floating_search or minimized_window_is_restored"
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_directory_new_window.py tests/test_explorer_tree_readability.py tests/test_git_async_ops.py tests/test_window_navigator.py -k "search_windows_shortcut or search_windows_preview or search_arrows_wrap or search_number_beats or composition_precedes or search_abbreviations or shortcut_search_waits or search_change_cancels or floating_result_clears_only_after_success or search_rebuild_reselects or search_ignores_app_suffix or quick_launch_hints_and_shift_return or quick_launch_six_full_rows or quick_launch_mixed_font_heights or quick_launch_browse_stays or quick_launch_clear_button or quick_launch_remove_and_undo or quick_launch_open_path_hint or quick_launch_prepares_hidden or quick_launch_keyboard_suppresses or quick_launch_rank_and_enter or quick_launch_missing_history or quick_launch_timeout_ignores or cancel_icon_only or scrollbar_insets_keep or navigator_scrollbars_follow or rounded_outer_edge or corner_hover_extensions"
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_directory_new_window.py tests/test_workspace_preferences.py -k "directory_width_tracks or new_window_uses_path or turkish_terminal or terminal_spring or language_selection_persists or imported_layout_survives"
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_workspace_preferences.py tests/test_workspace_restore.py tests/test_git_panel_shutdown_orphan.py tests/test_paste_progress.py -k "title_updates_skip or full_title_preserves or toolbar_tracks or unchanged_saves or settings_menu_reads or update_restore_returns or restore_applies_current_tab or shutdown or mixed_sources"
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "restart_preserves_dropped or height_survives_restart or corner_drop_centers or tracks_rebased_display"
+            STELLAR_SSH_INTEGRATION=1 python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py
+            STELLAR_SSH_INTEGRATION=1 python -m pytest -q --timeout=40 --timeout-method=thread tests/test_openssh_forward_integration.py -k terminal_reconnect
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does or marker_fades or waiting_marker or single_marker or same_color"
+            python -m pytest -q --timeout=40 --timeout-method=thread \
+              tests/test_workspace_preferences.py -k maximize_button
+            for round in 1 2 3; do
+              python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_navigator_output.py tests/test_directory_new_window.py tests/test_menubar.py -k "cmd_shift or arrow_shortcuts_follow or cycle_shortcuts_from_floating_search or navigation_tab_aliases or saved_opacity or shortcut_edit_updates or window_cycling_shortcuts or switching_tabs_does" || exit 1
+              python -m pytest -q --timeout=40 --timeout-method=thread tests/test_history_search.py tests/test_history_dialog_perf.py tests/test_preset_sync_windows.py::PresetSyncAcrossWindowsTest::test_history_insert_waits_for_enter tests/test_workspace_preferences.py::TestWorkspacePreferences::test_same_folder_compact_navigation_preserves_rows tests/test_workspace_preferences.py::TestWorkspacePreferences::test_tab_switch_updates_other_navigators_before_polling tests/test_workspace_restore.py::TestWorkspaceRestore::test_checkpoint_deadline_survives_continuous_switches tests/test_recent_commands.py::RecentLocalCommandTests::test_palette_category_and_usage || exit 1
+            done
+          '
+
+      - name: Verify cross-page drag and clipboard with pinned prompts (X11)
+        env:
+          QT_QPA_PLATFORM: xcb
+        run: |
+          command -v tmux
+          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py -k "prompt_pins_during_drag"'
+
+      - name: Verify Git drafts, commit language and Explorer gestures (X11)
+        env:
+          QT_QPA_PLATFORM: xcb
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & python -m pytest -v --timeout=60 --timeout-method=thread tests/test_git_async_ops.py tests/test_git_workspace_repositories.py tests/test_editor_tabs.py tests/test_explorer_dblclick_toggle.py tests/test_directory_new_window.py -k "shift_double_click or reveal_editor_file or reveal_uses_clicked or generated_draft or edited_draft or worktree_draft or generated_messages_undo or commit_language or generate_requests_commit or generate_tooltip or bounds_large_diff or cancel_generation or cancel_during_initial or waits_for_all_pending or language_refresh_keeps"'
+
+  offscreen:
+    name: Offscreen / ${{ matrix.os }} / ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.windows_only && '["windows-latest"]' || '["windows-latest","ubuntu-22.04","macos-15"]') }}
+        shard: [1, 2, 3, 4]
+    runs-on: ${{ matrix.os == 'macos-15' && github.run_attempt > 1 && 'macos-latest' || matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/release-python
+      - run: python -m pip install -r requirements.txt pytest pytest-timeout --quiet
+      - name: Run assigned modules
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest tests/ -p scripts.release_shards --release-shard ${{ matrix.shard }} -v -p no:cacheprovider --timeout=60 --timeout-method=thread --durations=20
+
+      - name: Dump native crash report (on failure)
+        if: failure() && runner.os == 'macOS'
+        run: |
+          sleep 20   # ReportCrash 写 .ips 有延迟
+          echo "== newest crash reports =="
+          ls -t ~/Library/Logs/DiagnosticReports/ /Library/Logs/DiagnosticReports/ 2>/dev/null | head -8 || true
+          f=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips /Library/Logs/DiagnosticReports/*.ips 2>/dev/null | grep -i python | head -1)
+          if [ -n "$f" ]; then
+            echo "== $f =="
+            head -c 80000 "$f"
+          else
+            echo "no python crash report found"
+          fi
+
+  check_mac:
+    name: Check notarized Mac bundle
+    needs: macos
+    if: ${{ !inputs.windows_only }}
+    runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-latest' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/release-python
+      - run: python -m pip install -r requirements.txt pytest pytest-timeout --quiet
+      - uses: actions/download-artifact@v4
+        with:
+          name: installers-macos
+          path: dist
+      - run: ditto -x -k dist/*.zip dist
+      - name: Verify packaged Markdown export and native editing (Cocoa)
+        env:
+          QT_QPA_PLATFORM: cocoa
+          STELLAR_MARKDOWN_EXE: "dist/Stellar Smart Terminal.app/Contents/MacOS/StellarSmartTerminal"
+        run: |
+          python -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed"
+
+  check_windows:
+    name: Check Windows installer and portable app
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/release-python
+      - run: python -m pip install -r requirements.txt pytest pytest-timeout --quiet
+      - uses: actions/download-artifact@v4
+        with:
+          name: installers-windows
+          path: dist
+      - run: Expand-Archive -Path dist/*.zip -DestinationPath dist
+      - name: Verify packaged Markdown export and native editing (Windows)
+        env:
+          QT_QPA_PLATFORM: windows
+          STELLAR_MARKDOWN_EXE: "dist/StellarSmartTerminal/StellarSmartTerminal.exe"
+        run: |
+          python -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed"
+
+      - name: Verify installed Windows ConPTY drag and clipboard
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/*-windows-x64-setup.exe -ErrorAction Stop).FullName
+          $location = Join-Path $env:RUNNER_TEMP "stellar-installed"
+          $result = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$location`"" -PassThru -Wait
+          if ($result.ExitCode -ne 0) { throw "Installer exit code $($result.ExitCode)" }
+          python -m pip install pywinauto pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check_windows_installed_drag.py "$location/StellarSmartTerminal.exe"
+
+  check_linux:
+    name: Check installed DEB
+    needs: linux
+    if: ${{ !inputs.windows_only }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/release-python
+      - run: python -m pip install -r requirements.txt pytest pytest-timeout --quiet
+      - uses: actions/download-artifact@v4
+        with:
+          name: installers-linux
+          path: dist
+      - name: Check installed .deb drag selection and system clipboard
+        run: |
+          sudo apt-get install -y ./dist/*.deb
+          python3 -m pip install pillow
+          for scale in 1 1.25 2; do
+            QT_SCALE_FACTOR="$scale" xvfb-run -a -s "-screen 0 3800x2400x24" \
+              python3 scripts/check_linux_installed_drag.py
+          done
+
+      - name: Verify packaged Markdown export and native editing (X11)
+        env:
+          QT_QPA_PLATFORM: xcb
+          STELLAR_MARKDOWN_EXE: "/opt/StellarSmartTerminal/StellarSmartTerminal"
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & python -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed"'
+
+  diagnostics:
+    name: Optional macOS crash diagnostics
+    if: ${{ inputs.mac_diagnostics && !inputs.windows_only }}
+    runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/release-python
+      - run: python -m pip install -r requirements.txt pytest pytest-timeout --quiet
       - name: Run tests (offscreen)
         # -v：runner 上偶发段错误（faulthandler 的 Python 栈不够定位），
         # 逐条打印才知道崩在哪个用例之后。手动触发时整个跑在 lldb 下：
@@ -106,11 +475,10 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          .venv-build/bin/python -m pip install pytest pytest-timeout --quiet
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             # 诊断模式：几组实验依次跑完再判定，每组单独报告退出码。
             # lldb 下整套能跑过（Heisenbug），所以改抓 core：崩了用 lldb 读 core 打原生栈。
-            PY=.venv-build/bin/python
+            PY=python
             sudo chmod 1777 /cores 2>/dev/null || true
             ulimit -c unlimited
             set +e
@@ -133,7 +501,7 @@ jobs:
             fi
             [ $r1 -eq 0 ] && [ $r2 -eq 0 ] && [ $r3 -eq 0 ]
           else
-            .venv-build/bin/python -m pytest tests/ -v -p no:cacheprovider
+            python -m pytest tests/ -v -p no:cacheprovider
           fi
 
       - name: Dump native crash report (on failure)
@@ -150,361 +518,46 @@ jobs:
             echo "no python crash report found"
           fi
 
-      - name: Verify cross-page drag and clipboard with pinned prompts (Cocoa)
-        env:
-          QT_QPA_PLATFORM: cocoa
-        run: |
-          .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py -k "prompt_pins_during_drag"
-
-      - name: Verify packaged Markdown export and native editing (Cocoa)
-        env:
-          QT_QPA_PLATFORM: cocoa
-          STELLAR_MARKDOWN_EXE: "dist/Stellar Smart Terminal.app/Contents/MacOS/StellarSmartTerminal"
-        run: |
-          .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed"
-
-      - name: Verify Git drafts, commit language and Explorer gestures (Cocoa)
-        env:
-          QT_QPA_PLATFORM: cocoa
-        run: |
-          .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_git_async_ops.py tests/test_git_workspace_repositories.py tests/test_editor_tabs.py tests/test_explorer_dblclick_toggle.py tests/test_directory_new_window.py -k "shift_double_click or reveal_editor_file or reveal_uses_clicked or generated_draft or edited_draft or worktree_draft or generated_messages_undo or commit_language or generate_requests_commit or generate_tooltip or bounds_large_diff or cancel_generation or cancel_during_initial or waits_for_all_pending or language_refresh_keeps"
-
-      - name: Verify forwarding, quick menus and navigator (Cocoa)
-        env:
-          QT_QPA_PLATFORM: cocoa
-        run: |
-          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle or startup_recovers"
-          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
-            tests/test_remote_forward_badge.py tests/test_local_quick_shell.py \
-            tests/test_recent_commands.py
-          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
-            tests/test_navigator_terminal_focus.py \
-            -k 'cmd_shift or startup_shows_restored_edge or arrow_shortcut or cycle_shortcuts_from_floating_search or minimized_window_is_restored or maximize_all_restores'
-          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_directory_new_window.py tests/test_explorer_tree_readability.py tests/test_git_async_ops.py tests/test_window_navigator.py -k "search_windows_shortcut or search_windows_preview or search_arrows_wrap or search_number_beats or composition_precedes or search_abbreviations or shortcut_search_waits or search_change_cancels or floating_result_clears_only_after_success or search_rebuild_reselects or search_ignores_app_suffix or quick_launch_hints_and_shift_return or quick_launch_six_full_rows or quick_launch_mixed_font_heights or quick_launch_browse_stays or quick_launch_clear_button or quick_launch_remove_and_undo or quick_launch_open_path_hint or quick_launch_prepares_hidden or quick_launch_keyboard_suppresses or quick_launch_rank_and_enter or quick_launch_missing_history or quick_launch_timeout_ignores or cancel_icon_only or scrollbar_insets_keep or navigator_scrollbars_follow or rounded_outer_edge or corner_hover_extensions"
-          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_directory_new_window.py tests/test_workspace_preferences.py -k "directory_width_tracks or new_window_uses_path or turkish_terminal or terminal_spring or language_selection_persists or imported_layout_survives"
-          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_workspace_preferences.py tests/test_workspace_restore.py tests/test_git_panel_shutdown_orphan.py tests/test_paste_progress.py -k "title_updates_skip or full_title_preserves or toolbar_tracks or unchanged_saves or settings_menu_reads or update_restore_returns or restore_applies_current_tab or shutdown or mixed_sources"
-          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py
-          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "restart_preserves_dropped or height_survives_restart or corner_drop_centers or tracks_rebased_display"
-          STELLAR_SSH_INTEGRATION=1 .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py
-          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py
-          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does or marker_fades or waiting_marker or single_marker or same_color"
-          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
-            tests/test_workspace_preferences.py -k maximize_button
-          for round in 1 2 3; do
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_navigator_output.py tests/test_directory_new_window.py tests/test_menubar.py -k "cmd_shift or arrow_shortcuts_follow or cycle_shortcuts_from_floating_search or navigation_tab_aliases or saved_opacity or shortcut_edit_updates or window_cycling_shortcuts or switching_tabs_does" || exit 1
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_history_search.py tests/test_history_dialog_perf.py tests/test_preset_sync_windows.py::PresetSyncAcrossWindowsTest::test_history_insert_waits_for_enter tests/test_workspace_preferences.py::TestWorkspacePreferences::test_same_folder_compact_navigation_preserves_rows tests/test_workspace_preferences.py::TestWorkspacePreferences::test_tab_switch_updates_other_navigators_before_polling tests/test_workspace_restore.py::TestWorkspaceRestore::test_checkpoint_deadline_survives_continuous_switches tests/test_recent_commands.py::RecentLocalCommandTests::test_palette_category_and_usage || exit 1
-          done
-
-      - name: Zip app bundle
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          ditto -c -k --keepParent "dist/Stellar Smart Terminal.app" \
-            "dist/Stellar-Smart-Terminal-v${VERSION}-macOS-arm64.zip"
-
-      - name: Upload to release
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            notes=(--generate-notes)
-            if [[ -s "docs/releases/$GITHUB_REF_NAME.md" ]]; then
-              notes=(--notes-file "docs/releases/$GITHUB_REF_NAME.md")
-            fi
-            gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
-              --title "$GITHUB_REF_NAME" "${notes[@]}" ||
-              gh release view "$GITHUB_REF_NAME" >/dev/null
-          fi
-          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" != "true" ]; then
-            echo "Release is already public; leaving published installers unchanged."
-            exit 0
-          fi
-          gh release upload "$GITHUB_REF_NAME" --clobber \
-            dist/Stellar-Smart-Terminal-v*-macOS-arm64.dmg \
-            dist/Stellar-Smart-Terminal-v*-macOS-arm64.zip
-
-  windows:
-    name: Windows (x64)
-    runs-on: windows-latest
-    timeout-minutes: 45
-    if: startsWith(github.ref, 'refs/tags/') || inputs.windows_only
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - name: Check spec version matches tag
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
-        run: |
-          SPEC_V=$(grep -m1 CFBundleShortVersionString smart_terminal.spec | sed 's/[^0-9.]//g')
-          case "$GITHUB_REF_NAME" in
-            "v$SPEC_V"|"v$SPEC_V"-*) echo "spec $SPEC_V matches tag $GITHUB_REF_NAME" ;;
-            *) echo "::error::smart_terminal.spec version ($SPEC_V) does not match tag ($GITHUB_REF_NAME) — bump the version before tagging (see docs/PACKAGING.md)"; exit 1 ;;
-          esac
-
-      - name: Build onedir exe
-        shell: cmd
-        run: build.bat
-
-      - name: Run tests (offscreen)
-        # 测试重新 gate 打包（2026-07-17）：历史上 Windows 有测试挂死、曾把
-        # job 拖到 30 分钟超时，故一度设 continue-on-error 解耦——结果掩盖了
-        # 真实失败（git 身份缺失，见 tests/test_git_async_ops.py）。挂死已
-        # 不复现，且 pytest-timeout 能把卡死转为 60s 快速失败并 dump 线程
-        # 栈，不会再拖垮 job，恢复门禁。
-        shell: cmd
-        run: |
-          .venv-build\Scripts\python.exe -m pip install pytest pytest-timeout --quiet || exit /b 1
-          set QT_QPA_PLATFORM=offscreen
-          .venv-build\Scripts\python.exe -m pytest tests/ -q --timeout=60 --timeout-method=thread
-
-      - name: Verify cross-page drag and clipboard with pinned prompts (Windows)
-        env:
-          QT_QPA_PLATFORM: windows
-        run: |
-          .venv-build/Scripts/python.exe -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py -k "prompt_pins_during_drag"
-
-      - name: Verify packaged Markdown export and native editing (Windows)
-        env:
-          QT_QPA_PLATFORM: windows
-          STELLAR_MARKDOWN_EXE: "dist/StellarSmartTerminal/StellarSmartTerminal.exe"
-        run: |
-          .venv-build/Scripts/python.exe -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed"
-
-      - name: Verify Git drafts, commit language and Explorer gestures (Windows)
-        env:
-          QT_QPA_PLATFORM: windows
-        run: |
-          .venv-build/Scripts/python.exe -m pytest -v --timeout=60 --timeout-method=thread tests/test_git_async_ops.py tests/test_git_workspace_repositories.py tests/test_editor_tabs.py tests/test_explorer_dblclick_toggle.py tests/test_directory_new_window.py -k "shift_double_click or reveal_editor_file or reveal_uses_clicked or generated_draft or edited_draft or worktree_draft or generated_messages_undo or commit_language or generate_requests_commit or generate_tooltip or bounds_large_diff or cancel_generation or cancel_during_initial or waits_for_all_pending or language_refresh_keeps"
-
-      - name: Verify forwarding, quick menus and navigator (Windows)
-        env:
-          QT_QPA_PLATFORM: windows
-        shell: cmd
-        run: |
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle" || exit /b 1
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread ^
-            tests/test_remote_forward_badge.py tests/test_local_quick_shell.py ^
-            tests/test_recent_commands.py || exit /b 1
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread ^
-            tests/test_navigator_terminal_focus.py ^
-            -k "startup_shows_restored_edge or arrow_shortcuts_follow_floating or cycle_shortcuts_from_floating_search or minimized_window_is_restored" || exit /b 1
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_directory_new_window.py tests/test_explorer_tree_readability.py tests/test_git_async_ops.py tests/test_window_navigator.py -k "search_windows_shortcut or search_windows_preview or search_arrows_wrap or search_number_beats or composition_precedes or search_abbreviations or shortcut_search_waits or search_change_cancels or floating_result_clears_only_after_success or search_rebuild_reselects or search_ignores_app_suffix or quick_launch_hints_and_shift_return or quick_launch_six_full_rows or quick_launch_mixed_font_heights or quick_launch_browse_stays or quick_launch_clear_button or quick_launch_remove_and_undo or quick_launch_open_path_hint or quick_launch_prepares_hidden or quick_launch_keyboard_suppresses or quick_launch_rank_and_enter or quick_launch_missing_history or quick_launch_timeout_ignores or cancel_icon_only or scrollbar_insets_keep or navigator_scrollbars_follow or rounded_outer_edge or corner_hover_extensions" || exit /b 1
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_directory_new_window.py tests/test_workspace_preferences.py -k "directory_width_tracks or new_window_uses_path or turkish_terminal or terminal_spring or language_selection_persists or imported_layout_survives" || exit /b 1
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_workspace_preferences.py tests/test_workspace_restore.py tests/test_git_panel_shutdown_orphan.py tests/test_paste_progress.py -k "title_updates_skip or full_title_preserves or toolbar_tracks or unchanged_saves or settings_menu_reads or update_restore_returns or restore_applies_current_tab or shutdown or mixed_sources" || exit /b 1
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py || exit /b 1
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "restart_preserves_dropped or height_survives_restart or corner_drop_centers or tracks_rebased_display" || exit /b 1
-          set STELLAR_SSH_INTEGRATION=1
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py || exit /b 1
-          set STELLAR_SSH_INTEGRATION=
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py || exit /b 1
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does or marker_fades or waiting_marker or single_marker or same_color" || exit /b 1
-          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread ^
-            tests/test_workspace_preferences.py -k maximize_button || exit /b 1
-          for %%i in (1 2 3) do (
-            .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_navigator_output.py tests/test_directory_new_window.py tests/test_menubar.py -k "cmd_shift or arrow_shortcuts_follow or cycle_shortcuts_from_floating_search or navigation_tab_aliases or saved_opacity or shortcut_edit_updates or window_cycling_shortcuts or switching_tabs_does" || exit /b 1
-            .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_history_search.py tests/test_history_dialog_perf.py tests/test_preset_sync_windows.py::PresetSyncAcrossWindowsTest::test_history_insert_waits_for_enter tests/test_workspace_preferences.py::TestWorkspacePreferences::test_same_folder_compact_navigation_preserves_rows tests/test_workspace_preferences.py::TestWorkspacePreferences::test_tab_switch_updates_other_navigators_before_polling tests/test_workspace_restore.py::TestWorkspaceRestore::test_checkpoint_deadline_survives_continuous_switches tests/test_recent_commands.py::RecentLocalCommandTests::test_palette_category_and_usage || exit /b 1
-          )
-
-      - name: Zip onedir
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        run: |
-          $version = $env:GITHUB_REF_NAME.TrimStart("v")
-          Compress-Archive -Path dist\StellarSmartTerminal `
-            -DestinationPath "dist\Stellar-Smart-Terminal-v$version-windows-x64.zip"
-
-      - name: Build installer (Inno Setup)
-        shell: pwsh
-        run: |
-          $version = $env:GITHUB_REF_NAME.TrimStart("v")
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
-          if ($env:GITHUB_REF_TYPE -ne "tag") { $version = "0.0.0" }
-          & $iscc "/DMyAppVersion=$version" installer.iss
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)" }
-
-      - name: Verify installed Windows ConPTY drag and clipboard
-        shell: pwsh
-        run: |
-          $setup = (Get-ChildItem dist/*-windows-x64-setup.exe -ErrorAction Stop).FullName
-          $location = Join-Path $env:RUNNER_TEMP "stellar-installed"
-          $result = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$location`"" -PassThru -Wait
-          if ($result.ExitCode -ne 0) { throw "Installer exit code $($result.ExitCode)" }
-          python -m pip install pywinauto pillow
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/check_windows_installed_drag.py "$location/StellarSmartTerminal.exe"
-
-      - name: Upload to release
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            notes=(--generate-notes)
-            if [[ -s "docs/releases/$GITHUB_REF_NAME.md" ]]; then
-              notes=(--notes-file "docs/releases/$GITHUB_REF_NAME.md")
-            fi
-            gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
-              --title "$GITHUB_REF_NAME" "${notes[@]}" ||
-              gh release view "$GITHUB_REF_NAME" >/dev/null
-          fi
-          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" != "true" ]; then
-            echo "Release is already public; leaving published installers unchanged."
-            exit 0
-          fi
-          gh release upload "$GITHUB_REF_NAME" --clobber \
-            dist/Stellar-Smart-Terminal-v*-windows-x64.zip \
-            dist/Stellar-Smart-Terminal-v*-windows-x64-setup.exe
-
-  linux:
-    if: ${{ !inputs.windows_only }}
-    name: Linux (amd64)
-    # 钉到 22.04 而非 ubuntu-latest(24.04)：PyInstaller 二进制链接构建机的 glibc，
-    # 在 24.04(glibc 2.39) 上编的会引用 GLIBC_2.38/2.39 符号，装到 22.04(2.35) 起不来
-    # （表现为"装上打不开"）。glibc 向后兼容，老机器编的能在新机器跑，故取最老可用 runner。
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - name: Check spec version matches tag
-        # 仅发版（tag）时校验；手动 workflow_dispatch 没有 tag，跳过
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          SPEC_V=$(grep -m1 CFBundleShortVersionString smart_terminal.spec | sed 's/[^0-9.]//g')
-          case "$GITHUB_REF_NAME" in
-            "v$SPEC_V"|"v$SPEC_V"-*) echo "spec $SPEC_V matches tag $GITHUB_REF_NAME" ;;
-            *) echo "::error::smart_terminal.spec version ($SPEC_V) does not match tag ($GITHUB_REF_NAME) — bump the version before tagging (see docs/PACKAGING.md)"; exit 1 ;;
-          esac
-
-      - name: Install system deps
-        # PyQt6 在 Linux 上导入/离屏运行需要这些系统库；imagemagick 给图标缩放，
-        # dpkg-dev 提供 dpkg-deb。libxcb-cursor0 是 Qt6 xcb 平台插件的运行期依赖。
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libegl1 libgl1 libglib2.0-0 libxkbcommon0 libdbus-1-3 libxcb-cursor0 \
-            libxcb-keysyms1 libxcb-shape0 libxcb-xkb1 libxkbcommon-x11-0 libxcb-icccm4 \
-            imagemagick dpkg-dev xvfb xauth xdotool xclip fonts-wqy-zenhei openbox openssh-server tmux lsof
-          sudo mkdir -p /run/sshd
-
-      - name: Build .deb
-        run: ./build.sh
-
-      - name: Run tests (offscreen)
-        # 与 Windows 一致：测试 gate 打包，pytest-timeout 把卡死转为快速失败
-        run: |
-          .venv-build/bin/python -m pip install pytest pytest-timeout --quiet
-          QT_QPA_PLATFORM=offscreen .venv-build/bin/python -m pytest tests/ -q \
-            --timeout=60 --timeout-method=thread
-
-      - name: Verify cross-page drag and clipboard with pinned prompts (X11)
-        env:
-          QT_QPA_PLATFORM: xcb
-        run: |
-          command -v tmux
-          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py -k "prompt_pins_during_drag"'
-
-      - name: Verify packaged Markdown export and native editing (X11)
-        env:
-          QT_QPA_PLATFORM: xcb
-          STELLAR_MARKDOWN_EXE: "dist/StellarSmartTerminal/StellarSmartTerminal"
-        run: |
-          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_markdown_release.py tests/test_markdown_reading.py tests/test_editor_tabs.py -k "test_editor_upgrade_and_restart or test_export_protocol or test_format_selection or test_focus_reader_search or test_table_operations or test_click_task_and_undo or test_paste_website or test_round28_drag or test_round29_palette or test_round30_heading or test_retarget_editor or test_mixed_endings_protected or test_save_as_mixed"'
-
-      - name: Verify Git drafts, commit language and Explorer gestures (X11)
-        env:
-          QT_QPA_PLATFORM: xcb
-        run: |
-          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & .venv-build/bin/python -m pytest -v --timeout=60 --timeout-method=thread tests/test_git_async_ops.py tests/test_git_workspace_repositories.py tests/test_editor_tabs.py tests/test_explorer_dblclick_toggle.py tests/test_directory_new_window.py -k "shift_double_click or reveal_editor_file or reveal_uses_clicked or generated_draft or edited_draft or worktree_draft or generated_messages_undo or commit_language or generate_requests_commit or generate_tooltip or bounds_large_diff or cancel_generation or cancel_during_initial or waits_for_all_pending or language_refresh_keeps"'
-
-      - name: Verify forwarding, quick menus and navigator (X11)
-        env:
-          QT_QPA_PLATFORM: xcb
-        run: |
-          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec '
-            openbox --sm-disable &
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle"
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
-              tests/test_remote_forward_badge.py tests/test_local_quick_shell.py \
-              tests/test_recent_commands.py
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
-              tests/test_navigator_terminal_focus.py \
-              -k "startup_shows_restored_edge or arrow_shortcuts_follow_floating or cycle_shortcuts_from_floating_search or minimized_window_is_restored"
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_directory_new_window.py tests/test_explorer_tree_readability.py tests/test_git_async_ops.py tests/test_window_navigator.py -k "search_windows_shortcut or search_windows_preview or search_arrows_wrap or search_number_beats or composition_precedes or search_abbreviations or shortcut_search_waits or search_change_cancels or floating_result_clears_only_after_success or search_rebuild_reselects or search_ignores_app_suffix or quick_launch_hints_and_shift_return or quick_launch_six_full_rows or quick_launch_mixed_font_heights or quick_launch_browse_stays or quick_launch_clear_button or quick_launch_remove_and_undo or quick_launch_open_path_hint or quick_launch_prepares_hidden or quick_launch_keyboard_suppresses or quick_launch_rank_and_enter or quick_launch_missing_history or quick_launch_timeout_ignores or cancel_icon_only or scrollbar_insets_keep or navigator_scrollbars_follow or rounded_outer_edge or corner_hover_extensions"
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_directory_new_window.py tests/test_workspace_preferences.py -k "directory_width_tracks or new_window_uses_path or turkish_terminal or terminal_spring or language_selection_persists or imported_layout_survives"
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_workspace_preferences.py tests/test_workspace_restore.py tests/test_git_panel_shutdown_orphan.py tests/test_paste_progress.py -k "title_updates_skip or full_title_preserves or toolbar_tracks or unchanged_saves or settings_menu_reads or update_restore_returns or restore_applies_current_tab or shutdown or mixed_sources"
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "restart_preserves_dropped or height_survives_restart or corner_drop_centers or tracks_rebased_display"
-            STELLAR_SSH_INTEGRATION=1 .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py
-            STELLAR_SSH_INTEGRATION=1 .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_openssh_forward_integration.py -k terminal_reconnect
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does or marker_fades or waiting_marker or single_marker or same_color"
-            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
-              tests/test_workspace_preferences.py -k maximize_button
-            for round in 1 2 3; do
-              .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_navigator_output.py tests/test_directory_new_window.py tests/test_menubar.py -k "cmd_shift or arrow_shortcuts_follow or cycle_shortcuts_from_floating_search or navigation_tab_aliases or saved_opacity or shortcut_edit_updates or window_cycling_shortcuts or switching_tabs_does" || exit 1
-              .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_history_search.py tests/test_history_dialog_perf.py tests/test_preset_sync_windows.py::PresetSyncAcrossWindowsTest::test_history_insert_waits_for_enter tests/test_workspace_preferences.py::TestWorkspacePreferences::test_same_folder_compact_navigation_preserves_rows tests/test_workspace_preferences.py::TestWorkspacePreferences::test_tab_switch_updates_other_navigators_before_polling tests/test_workspace_restore.py::TestWorkspaceRestore::test_checkpoint_deadline_survives_continuous_switches tests/test_recent_commands.py::RecentLocalCommandTests::test_palette_category_and_usage || exit 1
-            done
-          '
-
-      - name: Check installed .deb drag selection and system clipboard
-        run: |
-          sudo apt-get install -y ./dist/*.deb
-          python3 -m pip install pillow
-          for scale in 1 1.25 2; do
-            QT_SCALE_FACTOR="$scale" xvfb-run -a -s "-screen 0 3800x2400x24" \
-              python3 scripts/check_linux_installed_drag.py
-          done
-
-      - name: Upload to release
-        # 仅发版（tag）时挂到 Release
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            notes=(--generate-notes)
-            if [[ -s "docs/releases/$GITHUB_REF_NAME.md" ]]; then
-              notes=(--notes-file "docs/releases/$GITHUB_REF_NAME.md")
-            fi
-            gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
-              --title "$GITHUB_REF_NAME" "${notes[@]}" ||
-              gh release view "$GITHUB_REF_NAME" >/dev/null
-          fi
-          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" != "true" ]; then
-            echo "Release is already public; leaving published installers unchanged."
-            exit 0
-          fi
-          gh release upload "$GITHUB_REF_NAME" --clobber \
-            dist/Stellar-Smart-Terminal-v*-linux-amd64.deb
-
-      - name: Upload .deb as artifact (manual run)
-        # 手动 workflow_dispatch 试打：deb 作为 workflow artifact 下载验证，不碰 Release
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-deb
-          path: dist/Stellar-Smart-Terminal-v*-linux-amd64.deb
-          if-no-files-found: error
-
-
   publish:
     name: Publish complete release
-    needs: [macos, windows, linux]
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [offscreen, native_mac, native_win, native_linux, check_mac, check_windows, check_linux]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
     runs-on: ubuntu-22.04
     steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          merge-multiple: true
+          path: dist
+      - name: Upload to release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            notes=(--generate-notes)
+            if [[ -s "docs/releases/$GITHUB_REF_NAME.md" ]]; then
+              notes=(--notes-file "docs/releases/$GITHUB_REF_NAME.md")
+            fi
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
+              --title "$GITHUB_REF_NAME" "${notes[@]}" ||
+              gh release view "$GITHUB_REF_NAME" >/dev/null
+          fi
+          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" != "true" ]; then
+            echo "Release is already public; leaving published installers unchanged."
+            exit 0
+          fi
+          files=()
+          for suffix in macOS-arm64.dmg macOS-arm64.zip windows-x64.zip windows-x64-setup.exe linux-amd64.deb; do
+            file="dist/Stellar-Smart-Terminal-$GITHUB_REF_NAME-$suffix"
+            test -s "$file" || { echo "Missing installer: $file" >&2; exit 1; }
+            files+=("$file")
+          done
+          gh release upload "$GITHUB_REF_NAME" --clobber "${files[@]}"
+
       - name: Verify all installers and publish
         env:
           GH_TOKEN: ${{ github.token }}

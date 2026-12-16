@@ -45,26 +45,37 @@ GITHUB_REF_NAME=v1.2.3
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Release uploads run in Bash')
-@pytest.mark.parametrize('platform', [0, 1, 2])
 @pytest.mark.parametrize('draft', [True, False])
-def test_uploads_leave_public_installers_unchanged(platform, draft):
+@pytest.mark.parametrize('missing', [None, 'macOS-arm64.dmg', 'macOS-arm64.zip',
+                                     'windows-x64.zip', 'windows-x64-setup.exe', 'linux-amd64.deb'])
+def test_uploads_leave_public_installers_unchanged(tmp_path, draft, missing):
     workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text()
-    upload = workflow.split('      - name: Upload to release\n')[platform + 1]
+    upload = workflow.split('      - name: Upload to release\n')[1]
     body = re.search(r'(?m)^        run: \|\n((?:          .*\n|\n)*)', upload)[1]
     script = textwrap.dedent(body)
     mock = f'''gh() {{
   case "$1 $2" in
     'release view') printf '%s\\n' {str(draft).lower()} ;;
-    'release upload') echo UPLOADED ;;
+    'release upload') [ "$#" -eq 9 ] || return 1; echo UPLOADED ;;
     *) return 1 ;;
   esac
 }}
 GITHUB_REF_NAME=v1.2.3
 '''
+    dist = tmp_path / 'dist'
+    dist.mkdir()
+    for suffix in ['macOS-arm64.dmg', 'macOS-arm64.zip', 'windows-x64.zip',
+                   'windows-x64-setup.exe', 'linux-amd64.deb']:
+        if suffix != missing:
+            (dist / f'Stellar-Smart-Terminal-v1.2.3-{suffix}').write_bytes(b'example')
     result = subprocess.run(['/bin/bash', '-e'], input=mock + script, text=True,
-                            capture_output=True, timeout=5)
-    assert result.returncode == 0, result.stderr
-    assert ('UPLOADED' in result.stdout) is draft
+                            cwd=tmp_path, capture_output=True, timeout=5)
+    if draft and missing:
+        assert result.returncode != 0 and missing in result.stderr
+        assert 'UPLOADED' not in result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert ('UPLOADED' in result.stdout) is draft
 
 
 @pytest.mark.parametrize('filename', ['README.md', 'README.zh-CN.md'])
@@ -77,3 +88,25 @@ def test_readme_release_summary_matches_package_version(filename):
     assert re.search(r'\[v' + re.escape(version) + r'\b[^\]]*\]\(' + re.escape(notes) + r'\)', intro)
     assert (root / notes).is_file()
     assert '(https://github.com/StellarStar255/stellar_smart_terminal/releases/latest)' in intro
+
+
+def test_all_checks_gate_tag_publication():
+    workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text()
+    publish = workflow.split('\n  publish:\n')[1]
+    assert "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')" in publish
+    needs = re.search(r'needs: \[(.+)\]', publish)[1].split(', ')
+    assert set(needs) == {'native_mac', 'native_win', 'native_linux', 'offscreen',
+                          'check_mac', 'check_windows', 'check_linux'}
+    assert workflow.count('contents: write') == 1 and 'contents: write' in publish
+    assert 'gh release ' not in workflow.split('\n  publish:\n')[0]
+
+
+def test_shards_are_deterministic_and_cover_new_modules():
+    from scripts.release_shards import assignments, SECONDS, SHARDS
+    paths = [Path(name) for name in SECONDS] + [Path('new/test_orchard.py')]
+    groups = assignments(paths)
+    assert set(groups) == set(paths)
+    assert groups == assignments(reversed(paths))
+    assert set(groups.values()) == set(range(1, SHARDS + 1))
+    workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text()
+    assert f'shard: {list(range(1, SHARDS + 1))}' in workflow
