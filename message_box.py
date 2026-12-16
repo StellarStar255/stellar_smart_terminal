@@ -67,9 +67,14 @@ class MessageBox(QMessageBox):
                 theme = parent.THEMES.get(parent.current_theme)
                 if theme:
                     self.setStyleSheet(parent._message_box_qss(theme))
-        self.setText(title)
         if body == title:
             body = ''
+        # Dynamic captions (e.g. SSH aliases) may have no line breaks. Keep
+        # the complete text selectable without forcing the dialog off screen.
+        if len(title) > 100 or title.count('\n') > 1 or any(len(word) > 36 for word in title.split()):
+            body = '\n\n'.join(filter(None, (title, body)))
+            title = t('msg.hint')
+        self.setText(title)
         icon = self.icon()
         if icon != self.Icon.NoIcon:
             self.setIconPixmap(self.iconPixmap().scaledToWidth(32, Qt.TransformationMode.SmoothTransformation))
@@ -168,6 +173,12 @@ class MessageBox(QMessageBox):
                     layout.sizeHint().width(), self.minimumSizeHint().width())
         height = max(layout.totalHeightForWidth(width), layout.minimumSize().height())
         self.setFixedSize(width, height if height > 0 else layout.sizeHint().height())
+        # Expanding details keeps the top-left fixed, even near a screen edge.
+        area = self.screen().availableGeometry()
+        frame = self.frameGeometry()
+        if not area.contains(frame):
+            self.move(max(area.left(), min(frame.left(), area.right() - frame.width() + 1)),
+                      max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
 
     def setVisible(self, visible):
         if visible and not self._prepared:

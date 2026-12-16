@@ -45,6 +45,7 @@ def test_task_prompt_keeps_identity_and_escapes_markup(app):
     assert '1 panes' not in task_guard.task_message(lines)
     box = MessageBox()
     box.setStandardButtons(B.Yes | B.Cancel)
+    box.setStyleSheet(message_box_qss(THEMES['暗夜紫']))
     box.action('Close Tab', danger=True)
     box.setText(task_guard.task_message(lines))
     task_guard.show_details(box, lines + [('<b>Oak</b>', 'x' * 240, 'North', 'status.running')] * 8, THEMES['暗夜紫'])
@@ -53,6 +54,7 @@ def test_task_prompt_keeps_identity_and_escapes_markup(app):
     view = box.findChild(QTextBrowser)
     assert '<b>Oak</b>' in view.toPlainText()
     assert view.verticalScrollBar().maximum() > 0
+    assert view.horizontalScrollBar().maximum() == 0
     assert view.geometry().bottom() < box.button(B.Yes).mapTo(box, box.button(B.Yes).rect().topLeft()).y()
     assert box.defaultButton() is box.escapeButton() is box.button(B.Cancel)
     assert box.button(B.Yes).property('danger')
@@ -249,3 +251,42 @@ def test_task_status_colors_and_labels(app, language):
             cursor = doc.find('●', label)
         assert cursor.isNull()
         box.close()
+
+
+def test_long_heading_and_expanded_details_stay_on_screen(app):
+    box = MessageBox()
+    title = 'Endpoint ' + 'orchard' * 400
+    box.setWindowTitle(title)
+    box.setText('Connection failed')
+    box.setDetailedText('Retry later\n' * 200)
+    box.setIcon(box.Icon.Warning)
+    box.setStyleSheet(message_box_qss(THEMES['浅色']))
+    box.setStandardButtons(B.Retry | B.Cancel)
+    box.show()
+    app.processEvents()
+    screen = box.screen().availableGeometry()
+    assert box.width() <= screen.width()
+    assert title in box.findChild(QTextBrowser).toPlainText()
+    toggle = next(b for b in box.findChildren(QPushButton) if b.isCheckable())
+    box.move(screen.bottomRight() - box.rect().bottomRight())
+    QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)
+    app.processEvents()
+    assert box.geometry().bottom() <= screen.bottom()
+    assert box.geometry().right() <= screen.right()
+    assert box.defaultButton() == box.button(B.Cancel)
+    box.close()
+
+
+def test_task_names_preserve_spacing_and_markup(app):
+    box = MessageBox()
+    box.setStandardButtons(B.Cancel)
+    lines = [('Blue  sky', 'A  <B> & C', 'North  1', 'status.running'),
+             ('Blue sky', 'A <B> & C', 'North 1', 'tasks.pending')]
+    task_guard.show_details(box, lines, THEMES['浅色'])
+    box.show()
+    app.processEvents()
+    text = box.findChild(QTextBrowser).toPlainText()
+    for line in lines:
+        for value in line[:3]:
+            assert value in text
+    box.close()

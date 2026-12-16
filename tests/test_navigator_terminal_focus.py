@@ -1949,6 +1949,9 @@ def test_startup_recovers_after_repeated_stage_switches(windows, monkeypatch, ac
         panel = MainWindow._global_window_navigator
         try:
             tab = panel._edge_tab
+            # On multiple displays an uncovered terminal may legitimately
+            # keep its handle visible in the background. Exercise hiding here.
+            monkeypatch.setattr(tab, '_can_show_in_background', lambda: False)
             if docked:
                 tab.stow(w.screen(), 'right', panel.frameGeometry())
             surface = tab if docked else panel

@@ -37,6 +37,7 @@ def test_coalesce_repeated_native_activation(monkeypatch):
     monkeypatch.setattr(navigator, 'time', clock)
     tab = SimpleNamespace(panel=Mock(), timer=Timer(), hover_timer=Timer(),
                           _last_restore=None, _focus_settle=Timer(), _visibility_check=Timer(),
+                          _native_recovery_times={'handle': [0.1, 0.2]},
                           _waiting_for_input=False, _stop_background_checks=lambda: None)
     tab._stop_input_recovery = lambda: navigator._NavigatorEdgeTab._stop_input_recovery(tab)
     tab._application_state_changed = lambda state: navigator._NavigatorEdgeTab._application_state_changed(tab, state)
@@ -80,6 +81,7 @@ def test_coalesce_repeated_native_activation(monkeypatch):
     event = navigator.QEvent(navigator.QEvent.Type.KeyPress)
     assert not navigator._NavigatorEdgeTab.eventFilter(tab, None, event)
     assert not tab._waiting_for_input
+    assert not tab._native_recovery_times
     assert tab._visibility_check.pending
     tab._application_state_changed(ACTIVE)
     sync.assert_called_with(ACTIVE)

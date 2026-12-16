@@ -227,13 +227,14 @@ def show_details(box, lines, theme):
     tables = []
     for *fields, status in lines:
         rows = ''.join(
-            f'<tr><td width="25%">{escape(t(key))}</td><td><b>{escape(value)}</b></td></tr>'
+            f'<tr><td width="25%">{escape(t(key))}</td><td><b style="white-space:pre-wrap">{escape(value)}</b></td></tr>'
             for key, value in zip(labels, fields) if value)
         value = escape(t(status))
         if status in colors:
             value = f'<span style="color:{colors[status]}">●&nbsp; {value}</span>'
         rows += f'<tr><td width="25%">{escape(t("transfer.col_status"))}</td><td><b>{value}</b></td></tr>'
-        tables.append(f'<table cellspacing="4" width="100%">{rows}</table>')
+        # Leave room for Qt document margins when the vertical scrollbar appears.
+        tables.append(f'<table cellspacing="4" width="97%">{rows}</table>')
     box.task_html = '<hr>'.join(tables)
 
 
