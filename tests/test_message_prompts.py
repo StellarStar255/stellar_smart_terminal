@@ -267,6 +267,7 @@ def test_long_heading_and_expanded_details_stay_on_screen(app):
     screen = box.screen().availableGeometry()
     assert box.width() <= screen.width()
     assert title in box.findChild(QTextBrowser).toPlainText()
+    assert title not in box.windowTitle()
     toggle = next(b for b in box.findChildren(QPushButton) if b.isCheckable())
     box.move(screen.bottomRight() - box.rect().bottomRight())
     QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)

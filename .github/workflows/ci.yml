@@ -50,6 +50,11 @@ jobs:
       - name: Ruff
         run: python -m ruff check .
 
+      - name: Dialog placement and task status (small screen and X11)
+        run: |
+          QT_QPA_PLATFORM=offscreen python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py
+          QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle"'
+
       - name: Markdown editor and PDF export (X11)
         env:
           QT_QPA_PLATFORM: xcb
@@ -92,6 +97,10 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -r requirements.txt pytest pytest-timeout --quiet
+      - name: Dialog placement and task status (Windows)
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle"
       - name: Directory toolbar resizing and overflow (Windows)
         run: |
           foreach ($backend in 'offscreen', 'windows') {

@@ -74,6 +74,9 @@ class MessageBox(QMessageBox):
         if len(title) > 100 or title.count('\n') > 1 or any(len(word) > 36 for word in title.split()):
             body = '\n\n'.join(filter(None, (title, body)))
             title = t('msg.hint')
+            # Qt also measures the native caption on Windows and Linux
+            # when a LayoutRequest follows expanding the details panel.
+            super().setWindowTitle(title)
         self.setText(title)
         icon = self.icon()
         if icon != self.Icon.NoIcon:
