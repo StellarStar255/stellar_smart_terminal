@@ -414,15 +414,27 @@ class LayoutDragTest(unittest.TestCase):
         for button in bar.findChildren(QToolButton):
             button.setArrowType(Qt.ArrowType.NoArrow)
         scroll = drag_feedback.EdgeScroll()
+        self.app.processEvents()
+        right = bar.mapToGlobal(QPoint(bar.width() - 4, 12))
+        left = bar.mapToGlobal(QPoint(4, 12))
         start = bar.tabRect(0).x()
-        for x in (bar.width() - 4, 4):
-            edge = bar.mapToGlobal(QPoint(x, 12))
-            self.assertFalse(scroll.tabs(bar, edge))
+        self.assertFalse(scroll.tabs(bar, right))
+        scroll.next_step = 0
+        self.assertTrue(scroll.tabs(bar, right))
+        self.assertLess(bar.tabRect(0).x(), start)
+
+        # A native step can reveal a partially clipped tab. The reverse
+        # trip may take more than one click, depending on the style.
+        self.assertFalse(scroll.tabs(bar, left))
+        for _ in range(bar.count()):
+            before = bar.tabRect(0).x()
             scroll.next_step = 0
-            self.assertTrue(scroll.tabs(bar, edge))
-            if x > 4:
-                self.assertLess(bar.tabRect(0).x(), start)
-        self.assertEqual(bar.tabRect(0).x(), start)
+            if not scroll.tabs(bar, left):
+                break
+            self.assertGreater(bar.tabRect(0).x(), before)
+        else:
+            self.fail('Scrolling did not stop at the first tab')
+        self.assertTrue(bar.rect().contains(bar.tabRect(0)))
 
     def test_card_avoids_label(self):
         from PyQt6.QtCore import QRect
