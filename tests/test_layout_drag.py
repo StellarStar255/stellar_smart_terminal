@@ -21,6 +21,13 @@ class LayoutDragTest(unittest.TestCase):
         from main_window import MainWindow
         cls.window = MainWindow
 
+    @staticmethod
+    def double_click(widget):
+        # mouseDClick leaves the second press held, blocking deferred theme
+        # changes and hover events in later tests that share QApplication.
+        QTest.mouseDClick(widget, Qt.MouseButton.LeftButton)
+        QTest.mouseRelease(widget, Qt.MouseButton.LeftButton)
+
     def wait_for_cleanup(self, done):
         from time import monotonic
         deadline = monotonic() + 3
@@ -721,12 +728,12 @@ class LayoutDragTest(unittest.TestCase):
         root.setSizes([360, 840])
         before = drag_feedback.splitter_sizes(root)
         for _ in range(3):
-            QTest.mouseDClick(term._header_bar, Qt.MouseButton.LeftButton)
+            self.double_click(term._header_bar)
             self.app.processEvents()
             self.assertFalse(left.isVisible())
             self.assertTrue(term.isVisible())
             self.assertEqual(tab_layout.capture_tab(win, 0)['tree']['sizes'], before[0][1])
-            QTest.mouseDClick(term._header_bar, Qt.MouseButton.LeftButton)
+            self.double_click(term._header_bar)
             self.app.processEvents()
             self.assertTrue(left.isVisible() and right.isVisible())
             self.assertEqual(drag_feedback.splitter_sizes(root), before)
@@ -894,7 +901,7 @@ class LayoutDragTest(unittest.TestCase):
         root = w.tab_widget.widget(0)
         root.setSizes([350, 850])
         old = root.sizes()
-        QTest.mouseDClick(root.handle(1), Qt.MouseButton.LeftButton)
+        self.double_click(root.handle(1))
         self.assertLessEqual(abs(root.sizes()[0] - root.sizes()[1]), 1)
         w._layout_key_undo()
         self.assertEqual(root.sizes(), old)
@@ -1131,7 +1138,7 @@ class LayoutDragTest(unittest.TestCase):
         menu.actions()[0].trigger()
         before = root.sizes()
         drag(Qt.KeyboardModifier.NoModifier)
-        QTest.mouseDClick(handle, Qt.MouseButton.LeftButton)
+        self.double_click(handle)
         w._spring_expand_child(root, a)
         self.assertEqual(root.sizes(), before)
         menu.actions()[0].trigger()
