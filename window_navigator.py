@@ -1488,6 +1488,10 @@ class _NavigatorEdgeTab(QWidget):
         self._visibility_check.setSingleShot(True)
         self._visibility_check.setInterval(650)
         self._visibility_check.timeout.connect(self._check_native_visibility)
+        self._handle_recheck = QTimer(self)
+        self._handle_recheck.setSingleShot(True)
+        self._handle_recheck.setInterval(1600)
+        self._handle_recheck.timeout.connect(self._recheck_stowed_handle)
         self._native_recovery_times = {}
         app = QApplication.instance()
         app.screenRemoved.connect(self.screen_removed)
@@ -1503,15 +1507,45 @@ class _NavigatorEdgeTab(QWidget):
             except ImportError:
                 pass
 
+    def _wait_for_input(self):
+        if self._waiting_for_input:
+            return
+        self._waiting_for_input = True
+        QApplication.instance().installEventFilter(self)
+        # Workspace restoration can outlast both fast retries. Allow one
+        # quiet check for the passive handle only, never a repeating raise.
+        if self.docked_screen is not None:
+            self._handle_recheck.start()
+
+    def _recheck_stowed_handle(self):
+        if (not self._waiting_for_input or self.docked_screen is None
+                or sip.isdeleted(self.panel) or self._focus_settle.isActive()
+                or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive
+                or self.isMinimized() or self.panel.isMinimized()):
+            return
+        if not self.isVisible() or not self.hover_timer.isActive():
+            self._stow_pointer = _navigator_cursor_pos(self.docked_screen)
+            if not self.isVisible():
+                self._show_at_edge(self)
+                if self.isVisible() and self.docked_screen is not None:
+                    # A show may last only one frame. Keep the fallback armed
+                    # until the native window has stayed visible.
+                    self._sync_hover_timer()
+                    self._visibility_check.start()
+                return
+            self._sync_hover_timer()
+        self._check_native_visibility(settled_handle=True)
+
     def _stop_input_recovery(self):
         if self._waiting_for_input:
             self._waiting_for_input = False
+            self._handle_recheck.stop()
             QApplication.instance().removeEventFilter(self)
 
     def eventFilter(self, obj, event):
         if self._waiting_for_input:
-            # Only installed application-wide after all automatic retries have
-            # failed. A real interaction is independent of tool-window ordering.
+            # A real interaction can recover immediately, even while the
+            # passive handle is waiting for workspace restoration to settle.
             if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel)
                     and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
                 self._stop_input_recovery()
@@ -1525,7 +1559,7 @@ class _NavigatorEdgeTab(QWidget):
             self._visibility_check.start()
         return False
 
-    def _check_native_visibility(self):
+    def _check_native_visibility(self, *, settled_handle=False):
         if (sip.isdeleted(self.panel) or self._focus_settle.isActive()
                 or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive
                 or QApplication.platformName() != 'cocoa'):
@@ -1550,18 +1584,20 @@ class _NavigatorEdgeTab(QWidget):
             import objc
             from AppKit import NSApplication
             native = objc.objc_object(c_void_p=int(surface.winId())).window()
-            if (native is None or native.isVisible() or not native.isOnActiveSpace()
+            if (native is None or not native.isOnActiveSpace()
                     or native.isMiniaturized() or NSApplication.sharedApplication().isHidden()):
+                return
+            if native.isVisible():
+                if surface is self and self.hover_timer.isActive():
+                    self._stop_input_recovery()
                 return
             # Opening the rest of the workspace may undo the first recovery.
             # Limit automatic ordering per surface, then wait for user input.
             now = time.monotonic()
             kind = "handle" if surface is self else "panel"
             recent = [at for at in self._native_recovery_times.get(kind, ()) if now - at < 5]
-            if len(recent) >= 2:
-                if not self._waiting_for_input:
-                    self._waiting_for_input = True
-                    QApplication.instance().installEventFilter(self)
+            if not settled_handle and (len(recent) >= 2 or self._waiting_for_input):
+                self._wait_for_input()
                 return
             self._native_recovery_times[kind] = [*recent, now]
             native.orderFront_(None)
@@ -1583,6 +1619,9 @@ class _NavigatorEdgeTab(QWidget):
             if self._focus_settle.isActive() or (
                     active and self._last_restore is not None and now - self._last_restore < 0.25):
                 self._focus_settle.start()
+                # Measure the quiet interval from the last activation burst.
+                if self._handle_recheck.isActive():
+                    self._handle_recheck.start()
                 self.timer.stop()
                 self.hover_timer.stop()
                 self._stop_background_checks()
@@ -1607,8 +1646,7 @@ class _NavigatorEdgeTab(QWidget):
                     self._focus_recovery_pending = True
                     self._visibility_check.start()
                 elif self.panel.navigator_visible() and not self._waiting_for_input:
-                    self._waiting_for_input = True
-                    QApplication.instance().installEventFilter(self)
+                    self._wait_for_input()
                     logger.warning("Navigator waiting for input after repeated focus changes")
                 return
             self._restore_retried = True
@@ -1833,6 +1871,8 @@ class _NavigatorEdgeTab(QWidget):
             # raise a hidden window at the 16 ms pointer polling frequency.
             if self._handle_retries >= 2:
                 self.hover_timer.stop()
+                if QApplication.platformName() == 'cocoa':
+                    self._wait_for_input()
                 return
             self._handle_retries += 1
             # Restoring a handle under a stationary cursor is not a fresh visit.

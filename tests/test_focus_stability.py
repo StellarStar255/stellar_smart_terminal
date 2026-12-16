@@ -38,7 +38,9 @@ def test_coalesce_repeated_native_activation(monkeypatch):
     tab = SimpleNamespace(panel=Mock(), timer=Timer(), hover_timer=Timer(),
                           _last_restore=None, _focus_settle=Timer(), _visibility_check=Timer(),
                           _native_recovery_times={'handle': [0.1, 0.2]},
+                          docked_screen=None, _handle_recheck=Timer(),
                           _waiting_for_input=False, _stop_background_checks=lambda: None)
+    tab._wait_for_input = lambda: navigator._NavigatorEdgeTab._wait_for_input(tab)
     tab._stop_input_recovery = lambda: navigator._NavigatorEdgeTab._stop_input_recovery(tab)
     tab._application_state_changed = lambda state: navigator._NavigatorEdgeTab._application_state_changed(tab, state)
     for i in range(1000):

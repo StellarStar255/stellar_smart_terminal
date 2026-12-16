@@ -2085,6 +2085,63 @@ def test_startup_recovers_ordered_out_navigator(windows, monkeypatch, activate_t
             panel.close()
 
 
+@pytest.mark.parametrize("loss", ["native", "qt", "disabled", "persistent"])
+def test_stowed_handle_recovers_after_startup_burst(windows, monkeypatch, activate_test_window, loss):
+    app, (w, _) = windows
+    if app.platformName() != "cocoa":
+        pytest.skip("AppKit ordering")
+    activate_test_window(w)
+    monkeypatch.setattr(MainWindow, '_navigator_dock_mode', 'float')
+    monkeypatch.setattr(MainWindow, '_global_window_navigator', None)
+    w._saved_navigator_enabled = True
+    area = w.screen().availableGeometry()
+    config = {'navigator_geometry': [area.right() - 319, area.top() + 80, 320, 240],
+              'navigator_edge_auto_hide': True}
+    with patch('app_config.read_config', return_value=config), patch('app_config.update_config'), patch(
+            'window_navigator.QCursor.pos', return_value=area.topLeft()):
+        w._restore_navigator_on_startup()
+        panel = MainWindow._global_window_navigator
+        try:
+            tab = panel._edge_tab
+            QTest.qWait(100)
+            native = w._native_ns_window(tab)
+            position, focus = tab.pos(), app.focusWindow()
+            assert native.isVisible()
+            if loss == "qt":
+                tab._handle_retries = 2
+                QWidget.setVisible(tab, False)
+                tab.check_edge_hover()
+                assert not tab.hover_timer.isActive()
+            else:
+                tab._native_recovery_times["handle"] = [time.monotonic()] * 2
+                native.orderOut_(None)
+                tab._check_native_visibility()
+            assert tab._waiting_for_input and tab._handle_recheck.isActive()
+            if loss == "disabled":
+                panel.hide()
+                assert not tab._handle_recheck.isActive()
+                QTest.qWait(1800)
+                assert not native.isVisible() and not panel.navigator_visible()
+                return
+            if loss == "persistent":
+                tab._handle_recheck.stop()
+                tab._recheck_stowed_handle()
+                native.orderOut_(None)
+                QTest.qWait(2600)
+                assert not native.isVisible() and tab._waiting_for_input
+                assert not tab._handle_recheck.isActive()
+                return
+            for _ in range(80):
+                QTest.qWait(50)
+                if not tab._waiting_for_input and native.isVisible() and tab.hover_timer.isActive():
+                    break
+            assert native.isVisible() and tab.isVisible() and tab.hover_timer.isActive()
+            assert not panel.isVisible() and not tab._waiting_for_input
+            assert tab.pos() == position and app.focusWindow() is focus
+        finally:
+            panel.close()
+
+
 @pytest.mark.parametrize('edge', ['left', 'right'])
 def test_startup_restores_handle_without_showing_panel(windows, monkeypatch, edge, activate_test_window):
     _, (w, _) = windows
