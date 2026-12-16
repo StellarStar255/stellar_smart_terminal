@@ -173,6 +173,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: cocoa
         run: |
+          .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle or startup_recovers"
           .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
             tests/test_remote_forward_badge.py tests/test_local_quick_shell.py \
             tests/test_recent_commands.py
@@ -285,6 +286,7 @@ jobs:
           QT_QPA_PLATFORM: windows
         shell: cmd
         run: |
+          .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle" || exit /b 1
           .venv-build\Scripts\python.exe -m pytest -q --timeout=40 --timeout-method=thread ^
             tests/test_remote_forward_badge.py tests/test_local_quick_shell.py ^
             tests/test_recent_commands.py || exit /b 1
@@ -432,6 +434,7 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec '
             openbox --sm-disable &
+            .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle"
             .venv-build/bin/python -m pytest -q --timeout=40 --timeout-method=thread \
               tests/test_remote_forward_badge.py tests/test_local_quick_shell.py \
               tests/test_recent_commands.py

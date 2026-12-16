@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.35.202 更新说明](docs/releases/v1.35.202.md) — 按 ⌘⇧P（Mac）或 Ctrl+Shift+P（Windows 和 Linux）搜索窗口。在 ⚡ 快速启动中粘贴目录路径，按 Enter 新建标签，按 Shift+Enter 新建窗口。
+[v1.36.0 更新说明](docs/releases/v1.36.0.md) — 关闭前可查看可能中断的任务，状态用颜色和文字标明，按钮直接说明操作。改善了 macOS 启动时窗口导航手柄偶尔不显示的问题。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
