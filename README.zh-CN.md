@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.0 更新说明](docs/releases/v1.36.0.md) — 关闭前可查看可能中断的任务，状态用颜色和文字标明，按钮直接说明操作。改善了 macOS 启动时窗口导航手柄偶尔不显示的问题。
+[v1.36.1 更新说明](docs/releases/v1.36.1.md) — 关闭前可查看可能中断的任务，状态用颜色和文字标明，按钮直接说明操作。改善了 macOS 启动时窗口导航手柄偶尔不显示的问题。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

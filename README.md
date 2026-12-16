@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.0 release notes](docs/releases/v1.36.0.md) — See which tasks a close action could interrupt, with color-coded status labels and clearer confirmation buttons. On macOS, the Window Navigator handle recovers more reliably at startup.
+[v1.36.1 release notes](docs/releases/v1.36.1.md) — See which tasks a close action could interrupt, with color-coded status labels and clearer confirmation buttons. On macOS, the Window Navigator handle recovers more reliably at startup.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
