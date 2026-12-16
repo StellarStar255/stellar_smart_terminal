@@ -296,3 +296,29 @@ def test_stable_edge_can_recover_after_another_hide(monkeypatch):
     visible = False
     navigator._NavigatorEdgeTab.check_edge_hover(tab)
     tab._show_at_edge.assert_called_once_with(tab)
+
+
+def test_restored_zoom_follows_changed_dock_inset_without_toggling():
+    window = Mock()
+    window.isMaximized.return_value = True
+    window.isMinimized.return_value = False
+    native = window._native_ns_window.return_value
+    native.isZoomed.return_value = native.isVisible.return_value = True
+    native.inLiveResize.return_value = native.isMiniaturized.return_value = False
+    area = QRect(0, 80, 1280, 696)
+    native.screen.return_value.visibleFrame.return_value = area
+    for delta in (-3, 2):
+        native.frame.return_value = area.adjusted(0, 0, 0, delta)
+        navigator._fit_restored_zoom(window)
+        native.setFrame_display_.assert_called_once_with(area, True)
+        native.setFrame_display_.reset_mock()
+    native.frame.return_value = area
+    navigator._fit_restored_zoom(window)
+    native.frame.return_value = area.adjusted(0, 0, 0, -3)
+    native.inLiveResize.return_value = True
+    navigator._fit_restored_zoom(window)
+    native.inLiveResize.return_value = False
+    window.isMaximized.return_value = False
+    navigator._fit_restored_zoom(window)
+    native.setFrame_display_.assert_not_called()
+    native.zoom_.assert_not_called()

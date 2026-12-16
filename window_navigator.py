@@ -99,6 +99,22 @@ def _maximize_for_batch(window):
     window.showMaximized()
 
 
+def _fit_restored_zoom(window):
+    # A minimized zoomed window can retain the pre-animation Dock inset.
+    # AppKit still considers it zoomed, so another zoom: would unzoom it.
+    if not window.isMaximized() or window.isMinimized():
+        return
+    native = window._native_ns_window()
+    if (native is None or not native.isVisible() or native.isMiniaturized()
+            or not native.isZoomed() or native.inLiveResize()):
+        return
+    screen = native.screen()
+    if screen is not None:
+        frame = screen.visibleFrame()
+        if native.frame() != frame:
+            native.setFrame_display_(frame, True)
+
+
 def _restore_from_dock(window, request_is_current, finished):
     # Qt sets its minimized bit before AppKit finishes moving the window to
     # the Dock. An earlier restore can be undone by that pending transition.
@@ -3407,6 +3423,14 @@ class WindowNavigatorPanel(QWidget):
                 maximize_next()
                 return
 
+            restored = tuple(docked)
+
+            def settle_zoom():
+                if is_current():
+                    for window in restored:
+                        if available(window):
+                            _fit_restored_zoom(window)
+
             def restore_next(_restored=True):
                 if not is_current():
                     return
@@ -3416,6 +3440,7 @@ class WindowNavigatorPanel(QWidget):
                     # Restoring from the Dock can change the available screen
                     # area. Let that update arrive before zooming any window.
                     QTimer.singleShot(160, maximize_next)
+                    QTimer.singleShot(500, settle_zoom)
 
             restore_next()
 
