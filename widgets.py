@@ -1087,6 +1087,15 @@ class DropHintOverlay(QWidget):
         p.setBrush(self._tint(38))
         p.setPen(QPen(self._tint(200), 1.5))
         p.drawRoundedRect(area, 10, 10)
+        if getattr(self, 'divider', None):
+            axis, before = self.divider
+            p.setPen(QPen(self._accent, 3))
+            if axis == Qt.Orientation.Horizontal:
+                x = r.right() - 2 if before else 2
+                p.drawLine(QPointF(x, 0), QPointF(x, r.height()))
+            else:
+                y = r.bottom() - 2 if before else 2
+                p.drawLine(QPointF(0, y), QPointF(r.width(), y))
         if self._label and area.width() >= 65 and area.height() >= 36:
             from PyQt6.QtGui import QFont, QFontMetrics
             font = QFont(self.font())

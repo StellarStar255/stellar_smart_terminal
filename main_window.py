@@ -1940,6 +1940,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("focus_tab_3", "Alt+3" if sys.platform == "darwin" else "", "shortcuts.act.focus_tab_3", "_focus_tab_3"),
         ("split_h",         "Ctrl+Shift++",   "shortcuts.act.split_h",         "_split_current_tab"),
         ("split_v",         "Ctrl+Shift+-",   "shortcuts.act.split_v",         "_split_vertical_current_terminal"),
+        ("pane_horizontal", "", "layout.horizontal", "_layout_key_horizontal"),
+        ("pane_vertical", "", "layout.vertical", "_layout_key_vertical"),
+        ("pane_grid", "", "pane.grid", "_layout_key_grid"),
+        ("pane_main_side", "", "pane.main_side", "_layout_key_main_side"),
+        ("pane_favorite1", "", "pane.favorite1", "_layout_key_favorite1"),
+        ("pane_favorite2", "", "pane.favorite2", "_layout_key_favorite2"),
+        ("pane_favorite3", "", "pane.favorite3", "_layout_key_favorite3"),
         *(("pane_" + name, "Ctrl+Alt+Shift+" + key, "pane." + name, "_layout_key_" + name)
           for name, key in pane_layout.KEYS.items()),
         ("close_split",     "Ctrl+Shift+X",   "shortcuts.act.close_split",     "_close_current_split"),
@@ -1982,6 +1989,27 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _layout_key_down(self):
         pane_layout.operate(self, "down")
+
+    def _layout_key_horizontal(self):
+        pane_layout.select(self, 'horizontal')
+
+    def _layout_key_vertical(self):
+        pane_layout.select(self, 'vertical')
+
+    def _layout_key_grid(self):
+        pane_layout.select(self, 'grid')
+
+    def _layout_key_main_side(self):
+        pane_layout.select(self, 'main_side')
+
+    def _layout_key_favorite1(self):
+        pane_layout.select(self, 0)
+
+    def _layout_key_favorite2(self):
+        pane_layout.select(self, 1)
+
+    def _layout_key_favorite3(self):
+        pane_layout.select(self, 2)
 
     def _search_open_terminals(self):
         from live_search import LiveSearch
@@ -5277,7 +5305,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _spring_expand_child(self, splitter, child):
         """把 splitter 中 child 这一支展宽，其余各支收窄（仅在 child 偏窄时）。"""
         idx = splitter.indexOf(child)
-        if idx < 0:
+        if idx < 0 or pane_layout.locked(splitter):
             return
         sizes = splitter.sizes()
         # 隐藏的窗格不参与分配，否则会把宽度分给看不见的东西

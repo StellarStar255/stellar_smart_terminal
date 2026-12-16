@@ -302,7 +302,7 @@ def destination_label(window, kind, zone, ratio):
             if term in terms:
                 name += ' ' + str(terms.index(term) + 1)
     else:
-        name = window._editable_tab_title(window.tab_widget.currentIndex())
+        name = t('pane.whole') + ' · ' + window._editable_tab_title(window.tab_widget.currentIndex())
     if not ratio:
         return '⇄  ' + t('tab.drag_swap') + ' · ' + name
     return f'{split_label(zone)}  {fraction(ratio)} ({ratio:.0%}) · {name}'

@@ -47,6 +47,10 @@ Drag a pane by its header or drag the tab to move the entire split layout with i
 
 Open **Terminal → Pane Layout** for side-by-side, stacked, four-pane and main-with-side layouts. Save a named template or restore the last split layout in one click. Pane templates store only arrangement and proportions. Extra panes stay open. Missing slots start local shells, which move to separate tabs if you undo. Double-click a divider to give its two neighbors equal space.
 
+- To turn two columns into three, drop a tab on the right side of the right pane. The left column keeps its width. Use the outermost 14 pixels of the page to split the whole tab. Dropping in the center keeps the layout in the same window or adds a tab in another window.
+- Drag a divider to see the proportions. It snaps near 25%, 33%, 50%, 67% and 75%. Hold **Option** or **Alt** for fine control. Right-click a divider to lock or unlock the tab’s proportions, including automatic expansion.
+- In **Choose and Manage Layouts…**, hover to preview, click to select and apply to confirm. A plus sign marks a new terminal. The History tab shows recent changes. Rename, copy or reorder saved layouts, or transfer them as JSON. Imports keep both copies when names match. Keyboard shortcuts can target the four built-in layouts and the first three saved positions. Reordering changes which templates those shortcuts apply.
+
 Use **⌘⌥⇧** on macOS or **Ctrl+Alt+Shift** on Windows and Linux with these keys. Layout history keeps up to five changes while the app is open, even after the status button disappears.
 
 | Key | Action |

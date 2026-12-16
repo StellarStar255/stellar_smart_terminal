@@ -902,3 +902,161 @@ class LayoutDragTest(unittest.TestCase):
         with patch.object(scroll, 'tabs') as tabs:
             scroll.window_edge(win, win.mapToGlobal(QPoint(win.width()-4, win.height()//2)))
             tabs.assert_called_once()
+
+    def test_tab_into_upper_right_of_right_pane_preserves_left(self):
+        w = self.new_window()
+        left, right = self.split_pair(w)
+        w._spring_mode_enabled = False
+        drag_feedback.prepare_drop(w)
+        root = w.tab_widget.widget(0)
+        root.setSizes([440, 660])
+        idx = w._add_new_tab(tab_name='Atlas')
+        incoming = w.tab_terminals[idx][0]
+        w.tab_widget.setCurrentIndex(0)
+        self.app.processEvents()
+        original = root.sizes()
+        point = right.mapToGlobal(QPoint(round(.77 * right.width()), round(.20 * right.height())))
+        with patch.object(QApplication, 'topLevelAt', return_value=w), patch.object(QCursor, 'pos', return_value=point), \
+                patch.object(QApplication, 'mouseButtons', return_value=Qt.MouseButton.LeftButton) as buttons:
+            w._start_layout_drag(idx)
+            w._tab_drag_timer.timeout.emit()
+            self.assertEqual(self.app._active_layout_drag['hit'], (w, 'pane', (right, Qt.Orientation.Horizontal, False)))
+            preview = w._tab_drop_hint.width()
+            buttons.return_value = Qt.MouseButton.NoButton
+            w._tab_drag_timer.timeout.emit()
+        self.app.processEvents()
+        self.assertEqual(root.count(), 3)
+        self.assertEqual([root.widget(i) for i in range(3)], [left, right, incoming])
+        self.assertEqual(root.sizes()[0], original[0])
+        self.assertAlmostEqual(root.sizes()[2], preview, delta=2)
+        self.app._layout_undo.button.click()
+        self.assertEqual(w.tab_widget.widget(0).sizes(), original)
+        self.assertEqual(w.tab_terminals[1], [incoming])
+
+    def test_tab_group_into_nested_pane_and_page_edge(self):
+        src, dst = self.new_window(), self.new_window()
+        a, b = self.split_pair(src)
+        left, right = self.split_pair(dst)
+        rect = dst._tab_page_rect()
+        with patch.object(QApplication, 'topLevelAt', return_value=dst):
+            for x, y, axis, before in ((.5, .13, Qt.Orientation.Vertical, True), (.5, .8, Qt.Orientation.Vertical, False),
+                                       (.1, .5, Qt.Orientation.Horizontal, True), (.9, .5, Qt.Orientation.Horizontal, False)):
+                point = right.mapToGlobal(QPoint(int(x*right.width()), int(y*right.height())))
+                hit = src._tab_drop_hit_at(point, 0)
+                self.assertEqual(hit, (dst, 'pane', (right, axis, before)))
+            self.assertEqual(src._tab_drop_hit_at(right.mapToGlobal(right.rect().center()), 0)[1], 'page')
+            self.assertEqual(src._tab_drop_hit_at(QPoint(rect.right()-5, rect.center().y()), 0)[1], 'split')
+        undo = self.drop(src, 0, (dst, 'pane', (right, Qt.Orientation.Vertical, False)))
+        self.assertIs(dst.tab_widget.widget(0).widget(0), left)
+        self.assertIs(a.parent(), b.parent())
+        self.assertIs(a.parent().parent(), right.parent())
+        undo.button.click()
+        self.assertEqual(src.tab_terminals[0], [a, b])
+
+    def test_history_skips_noops_and_leaves_other_sizes(self):
+        import layout_undo
+        import pane_layout
+        w = self.new_window()
+        w._spring_mode_enabled = False
+        self.split_pair(w)
+        w._add_new_tab(tab_name='Map')
+        self.split_pair(w)
+        w.tab_widget.setCurrentIndex(0)
+        pane_layout.apply(w, pane_layout.preset('vertical', 2))
+        w.tab_widget.setCurrentIndex(1)
+        other = w.tab_widget.widget(1)
+        other.setSizes([320, 880])
+        size = other.sizes()
+        w.tab_widget.setCurrentIndex(0)
+        w._layout_key_undo()
+        self.assertEqual(other.sizes(), size)
+        before = [list(stack) for stack in layout_undo.stacks()]
+        data = pane_layout.snapshot(w.tab_widget.widget(0))
+        for _ in range(7):
+            pane_layout.apply(w, data)
+        self.assertEqual(before, [list(stack) for stack in layout_undo.stacks()])
+        w._layout_key_redo()
+        self.assertEqual(w.tab_widget.widget(0).orientation(), Qt.Orientation.Vertical)
+        self.assertEqual(other.sizes(), size)
+
+    def test_gallery_management_and_preview(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        import app_config
+        import pane_gallery as gallery
+        import pane_layout as panes
+        from PyQt6.QtWidgets import QListWidget
+        w = self.new_window()
+        a, b = self.split_pair(w)
+        saved = gallery.catalog()
+        self.addCleanup(app_config.update_config, {panes.TEMPLATES: saved})
+        raw = panes.preset('vertical', 2)
+        raw['command'] = 'ignored'
+        app_config.update_config({panes.TEMPLATES: {'Atlas': raw}})
+        self.assertTrue(gallery.manage('rename', 'Atlas', 'Sky'))
+        self.assertTrue(gallery.manage('copy', 'Sky', 'Cloud'))
+        self.assertTrue(gallery.manage('up', 'Cloud'))
+        self.assertEqual(list(gallery.catalog()), ['Cloud', 'Sky'])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'panes.json'
+            self.assertTrue(gallery.transfer(path, False))
+            self.assertNotIn('command', path.read_text())
+            self.assertTrue(gallery.transfer(path, True))
+            self.assertEqual(list(gallery.catalog()), ['Cloud', 'Sky', 'Cloud (2)', 'Sky (2)'])
+            path.write_text(json.dumps(dict(format='pane-layouts-v1', templates={'Bad': {}})))
+            with self.assertRaises(ValueError):
+                gallery.transfer(path, True)
+        w.shortcut_actions['pane_favorite1'].trigger()
+        self.assertEqual(w.tab_widget.widget(0).orientation(), Qt.Orientation.Vertical)
+        dialog = gallery.Gallery(w)
+        dialog.show()
+        self.app.processEvents()
+        self.assertEqual(dialog.listing.count(), 8)
+        self.assertTrue(dialog.listing.item(1).text().startswith('✓'))
+        dialog.listing.itemEntered.emit(dialog.listing.item(2))
+        self.assertIn('2', dialog.info.text())
+        self.assertFalse(dialog.picture.pixmap().isNull())
+        self.assertEqual(len(dialog.findChildren(QListWidget)), 2)
+        dialog.reject()
+        self.assertEqual(w.tab_terminals[0], [a, b])
+
+    def test_drag_divider_snap_bypass_and_lock(self):
+        from PyQt6.QtCore import QEvent, QPointF
+        from PyQt6.QtGui import QMouseEvent
+        from PyQt6.QtWidgets import QMenu
+        import pane_layout as panes
+        w = self.new_window()
+        a, b = self.split_pair(w)
+        root = w.tab_widget.widget(0)
+        handle = root.handle(1)
+        root.setSizes([400, 600])
+        initial = root.sizes()
+        target = round(sum(initial)/3)
+
+        def drag(mod):
+            pos = handle.rect().center()
+            start = handle.mapToGlobal(pos)
+            QTest.mousePress(handle, Qt.MouseButton.LeftButton, mod, pos)
+            point = start + QPoint(target+4-initial[0], 0)
+            event = QMouseEvent(QEvent.Type.MouseMove, QPointF(handle.mapFromGlobal(point)),
+                                QPointF(point), Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, mod)
+            self.app.sendEvent(handle, event)
+            QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, mod)
+
+        drag(Qt.KeyboardModifier.NoModifier)
+        self.assertEqual(root.sizes()[0], target)
+        w._layout_key_undo()
+        self.assertEqual(root.sizes(), initial)
+        drag(Qt.KeyboardModifier.AltModifier)
+        self.assertEqual(root.sizes()[0], target+4)
+        menu = QMenu(w)
+        panes.add_lock(menu, root)
+        menu.actions()[0].trigger()
+        before = root.sizes()
+        drag(Qt.KeyboardModifier.NoModifier)
+        QTest.mouseDClick(handle, Qt.MouseButton.LeftButton)
+        w._spring_expand_child(root, a)
+        self.assertEqual(root.sizes(), before)
+        menu.actions()[0].trigger()
+        self.assertFalse(panes.locked(root))

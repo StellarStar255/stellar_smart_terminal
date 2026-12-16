@@ -1185,7 +1185,9 @@ class TabSplitMixin:
             self._tab_drop_hint = hint
         action = 'split' if kind in ('split', 'pane') else 'merge'
         hint.set_colors(*drag_feedback.color(action, self._current_theme_dict()))
+        hint.divider = None
         if kind in ('split', 'pane') and zone is not None:
+            hint.divider = zone[-2:] if ratio else None
             geo = (self._split_zone_rect(zone, ratio) if kind == 'split'
                    else self._pane_zone_rect(zone, ratio or 1.))
             if geo is None:
@@ -1313,7 +1315,7 @@ class TabSplitMixin:
     # ---------- 把另一个标签页并进来做分屏（同窗口 / 跨窗口） ----------
 
     def _merge_tab_into_split(self, src, src_index, dst_index, orientation,
-                              before=False, ratio=.5):
+                              before=False, ratio=.5, *, anchor=None):
         """把 src 窗口的第 src_index 页整页并入本窗口第 dst_index 页做分屏。
 
         orientation=Horizontal 是左右、Vertical 是上下；before=True 时并入的
@@ -1327,13 +1329,15 @@ class TabSplitMixin:
         dst_page = self.tab_widget.widget(dst_index)
         if dst_page is None:
             return False
+        if anchor is not None and (sip.isdeleted(anchor) or not dst_page.isAncestorOf(anchor)):
+            return False
         with layout_transfer.protect(layout_transfer.move(src.tab_terminals.get(src_index, []), self, dst_index)) as error:
             if error:
                 layout_transfer.conflict(src, error)
                 return False
-            return self._merge_tab_into_split_live(src, src_index, dst_index, dst_page, orientation, before, ratio)
+            return self._merge_tab_into_split_live(src, src_index, dst_index, dst_page, orientation, before, ratio, anchor)
 
-    def _merge_tab_into_split_live(self, src, src_index, dst_index, dst_page, orientation, before, ratio):
+    def _merge_tab_into_split_live(self, src, src_index, dst_index, dst_page, orientation, before, ratio, anchor):
         title = self.tab_widget.tabText(dst_index)
         taken = src._take_tab_out(src_index)
         if taken is None:
@@ -1360,21 +1364,27 @@ class TabSplitMixin:
             page.deleteLater()
             page = child
 
-        if top is not None and top.count() == 1 and top.orientation() != orientation:
+        if anchor is not None:
+            self._insert_beside(anchor, page, orientation, before, ratio)
+        elif top is not None and top.count() == 1 and top.orientation() != orientation:
             top.setOrientation(orientation)   # 单窗格页：换方向而不是再套一层
-        if top is not None and top.orientation() == orientation:
-            previous = top.sizes()
-            top.insertWidget(0 if before else top.count(), page)
-            total = top.width() if orientation == Qt.Orientation.Horizontal else top.height()
-            if total > 0:
-                top.setSizes(drag_feedback.sizes(total, before, ratio, previous))
-        else:
-            if self._wrap_tab_page(dst_index, orientation, page, before=before, ratio=ratio) is None:
-                return False
+        if anchor is None:
+            if top is not None and top.orientation() == orientation:
+                previous = top.sizes()
+                top.insertWidget(0 if before else top.count(), page)
+                total = top.width() if orientation == Qt.Orientation.Horizontal else top.height()
+                if total > 0:
+                    top.setSizes(drag_feedback.sizes(total, before, ratio, previous))
+            else:
+                if self._wrap_tab_page(dst_index, orientation, page, before=before, ratio=ratio) is None:
+                    return False
         page.show()
 
         dst_terms = self.tab_terminals.setdefault(dst_index, [])
-        if before:
+        if anchor is not None:
+            slot = dst_terms.index(anchor) + (0 if before else 1)
+            dst_terms[slot:slot] = terminals
+        elif before:
             dst_terms[0:0] = terminals
         else:
             dst_terms.extend(terminals)
@@ -1481,18 +1491,36 @@ class TabSplitMixin:
                     continue
                 if w._tab_drop_strip_rect().contains(global_pos):
                     return (w, 'strip', None)
-                zone = w._split_zone_at(global_pos)
-                if zone is not None:
-                    if (w is self and dragging_index is not None
-                            and self.tab_widget.currentIndex() == dragging_index):
-                        return None
-                    return (w, 'split', zone)
-                # 别的窗口的内容区中间（不靠边、不在标签栏）：并成它的新标签，
-                # 不用非得瞄准标签栏
+                page = w._tab_page_rect()
+                if not page or not page.contains(global_pos):
+                    continue
+                if w is self and dragging_index == w.tab_widget.currentIndex():
+                    return None
+                edges = [(global_pos.x() - page.left(), Qt.Orientation.Horizontal, True),
+                         (page.right() - global_pos.x(), Qt.Orientation.Horizontal, False),
+                         (global_pos.y() - page.top(), Qt.Orientation.Vertical, True),
+                         (page.bottom() - global_pos.y(), Qt.Orientation.Vertical, False)]
+                dist, axis, before = min(edges, key=lambda e: e[0])
+                if dist < 14:
+                    return w, 'split', (axis, before)
+                if len(w.tab_terminals.get(w.tab_widget.currentIndex(), [])) > 1:
+                    anchor = w._pane_at(global_pos)
+                    if anchor:
+                        local = anchor.mapFromGlobal(global_pos)
+                        x = local.x() / max(1, anchor.width()) - .5
+                        y = local.y() / max(1, anchor.height()) - .5
+                        # Favor horizontal drops from the tab strip, including
+                        # the upper right and left portions of a tall pane.
+                        if max(abs(x), abs(y)) > .16:
+                            if abs(x) * 1.35 >= abs(y):
+                                return w, 'pane', (anchor, Qt.Orientation.Horizontal, x < 0)
+                            return w, 'pane', (anchor, Qt.Orientation.Vertical, y < 0)
+                else:
+                    zone = w._split_zone_at(global_pos)
+                    if zone:
+                        return w, 'split', zone
                 if w is not self:
-                    page = w._tab_page_rect()
-                    if page is not None and page.contains(global_pos):
-                        return (w, 'page', None)
+                    return w, 'page', None
             except RuntimeError:
                 continue   # C++ 对象已销毁
         return None
@@ -1748,7 +1776,7 @@ class TabSplitMixin:
             pos = QCursor.pos()
             hit = resolve(pos, current)
             ratio = drag_feedback.share(QApplication.keyboardModifiers())
-            if hit and hit[1] == 'pane' and (state.get('swap') or drag_feedback.swapping(terminal, hit[2])):
+            if terminal is not None and hit and hit[1] == 'pane' and (state.get('swap') or drag_feedback.swapping(terminal, hit[2])):
                 ratio = 0
             action, label = self._drag_action(hit, pos, current, terminal, ratio)
             if state.get('blocked'):
@@ -1873,12 +1901,13 @@ class TabSplitMixin:
             if target._adopt_tab_from(self, index, insert_at) < 0:
                 return
         else:
-            orientation, before = zone
+            anchor = zone[0] if kind == 'pane' else None
+            orientation, before = zone[-2:]
             dst = target.tab_widget.currentIndex()
             if target is self and dst == index:
                 return
             drag_feedback.prepare_drop(target)
-            if not target._merge_tab_into_split(self, index, dst, orientation, before, ratio):
+            if not target._merge_tab_into_split(self, index, dst, orientation, before, ratio, anchor=anchor):
                 return
         if kind == 'navigator':
             zone._switch_to_window(target)
@@ -1943,6 +1972,9 @@ class TabSplitMixin:
         terminal.add_output_marker_action(menu, t("pane.output_marker"))
         terminal.add_independent_font_size_action(menu)
         parent = terminal.parent()
+        if isinstance(parent, QSplitter):
+            from pane_layout import add_lock
+            add_lock(menu, parent)
         flip = menu.addAction(t("pane.flip_orientation"))
         flip.setEnabled(isinstance(parent, QSplitter) and parent.count() > 1)
         flip.triggered.connect(lambda: self._flip_pane_orientation(terminal))
@@ -2243,6 +2275,16 @@ class TabSplitMixin:
         tparent = target.parent()
         if not isinstance(tparent, QSplitter):
             return False
+        self._insert_beside(target, terminal, orientation, before, ratio)
+        self.tab_terminals.setdefault(dst_idx, []).append(terminal)
+        self._refresh_pane_handles(dst_idx)
+        src_win._finish_pane_source(src_win, src_idx, remaining, keep_window=False)
+        self.statusbar.showMessage(t("status.pane_moved"), 3000)
+        return True
+
+    def _insert_beside(self, target, terminal, orientation, before, ratio):
+        """Split only the target slot, accepting a terminal or a whole subtree."""
+        tparent = target.parent()
         i = tparent.indexOf(target)
         if tparent.count() == 1 and tparent.orientation() != orientation:
             # 目标是这层里唯一的窗格（典型：[A|B] 把 B 拖到 A 的上/下半边）：
@@ -2253,7 +2295,7 @@ class TabSplitMixin:
             sizes = tparent.sizes()
             tparent.insertWidget(i + (0 if before else 1), terminal)
             if i < len(sizes):
-                orig = sizes[i]
+                orig = max(1, sizes[i] - tparent.handleWidth())
                 new_sizes = list(sizes)
                 new_sizes[i:i + 1] = drag_feedback.sizes(orig, before, ratio)
                 if len(new_sizes) == tparent.count():
@@ -2276,11 +2318,6 @@ class TabSplitMixin:
             inner.setSizes(drag_feedback.sizes(span, before, ratio))
             target.show()
         terminal.show()
-        self.tab_terminals.setdefault(dst_idx, []).append(terminal)
-        self._refresh_pane_handles(dst_idx)
-        src_win._finish_pane_source(src_win, src_idx, remaining, keep_window=False)
-        self.statusbar.showMessage(t("status.pane_moved"), 3000)
-        return True
 
     def _exchange_panes(self, src, incoming, outgoing):
         """Exchange the two leaf slots without changing either splitter tree."""

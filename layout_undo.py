@@ -24,6 +24,10 @@ class Branch:
         return Branch(widget.orientation(), getattr(widget, '_unzoomed_sizes', None) or widget.sizes(),
                       [Branch.capture(widget.widget(i)) for i in range(widget.count())])
 
+    def geometry(self):
+        return dict(vertical=self.axis == Qt.Orientation.Vertical, sizes=self.sizes,
+                    children=[c.geometry() if isinstance(c, Branch) else None for c in self.children])
+
     def shape(self):
         return (self.axis, tuple(c.shape() if isinstance(c, Branch) else c for c in self.children))
 
@@ -112,6 +116,7 @@ def replay(window, redo=False):
     inverse.before = {w: pages for w, pages in inverse.before.items() if pages}
     if entry.apply_changes():
         history.pop()
+        inverse.resized = entry.resized
         inverse.record(entry.source)
         opposite.append(inverse)
 
@@ -161,8 +166,15 @@ class LayoutUndo:
         self.after = {}
         self.parked = False
         self.button = None
+        self.resized = None
 
     def record(self, target):
+        from pane_layout import snapshot
+        pages = self.before.get(self.source, [])
+        index = self.selected.get(self.source, -1)
+        page = pages[index] if 0 <= index < len(pages) else None
+        self.preview = (page.tree.geometry() if page else None,
+                        snapshot(target.tab_widget.currentWidget()), page.title if page else '')
         self.target = target
         self.after = {w: shapes(w) for w in (*self.before, target)}
         self.names = {(w, i): w._editable_tab_title(i)
@@ -174,6 +186,11 @@ class LayoutUndo:
         current = {term for w in self.after for terms in w.tab_terminals.values() for term in terms}
         if current != original:
             return
+        if resized:
+            index = self.selected[self.source]
+            page = self.before[self.source][index]
+            self.resized = page.identity
+            resized = page.tree != Branch.capture(self.source.tab_widget.widget(index))
         if (not resized and all(self.after[w] == tuple(p.tree.shape() for p in pages)
                 for w, pages in self.before.items()) and self.source.saveGeometry() == self.geometry):
             return
@@ -297,7 +314,8 @@ class LayoutUndo:
                             splitter.setSizes(proportions)
                     w._refresh_pane_handles(index)
                 else:
-                    page.tree.resize(existing)
+                    if page.identity is self.resized:
+                        page.tree.resize(existing)
                     index = w.tab_widget.indexOf(existing)
                 if index != i:
                     w.tab_widget.tabBar().moveTab(index, i)
