@@ -1958,28 +1958,34 @@ def test_startup_recovers_after_repeated_stage_switches(windows, monkeypatch, ac
             native = w._native_ns_window(surface)
             focus = app.focusWindow()
             tab._application_state_changed(active)
-            # Switch away and back just after each restore, including the
-            # delayed one. The second switch used to stop both pointer timers.
-            for _ in range(2):
+            def rapid_switch():
+                # Start the simulated rapid return at the inactive event.
+                # A busy runner may resume the test outside the 250 ms window.
                 tab._application_state_changed(inactive)
+                tab._last_restore = time.monotonic()
                 tab._application_state_changed(active)
-                QTest.qWait(570)
-            assert not surface.isVisible()
-            QTest.qWait(750)
-            assert surface.isVisible() and native.isVisible()
-            assert app.focusWindow() is focus
+                assert QSignalSpy(tab._focus_settle.timeout).wait(2500)
+
+            def check_recovered():
+                for _ in range(100):
+                    if surface.isVisible() and native.isVisible():
+                        break
+                    QTest.qWait(25)
+                assert surface.isVisible() and native.isVisible()
+                assert app.focusWindow() is focus
+
+            rapid_switch()
+            assert surface.isVisible() and tab._restore_retried
+            rapid_switch()
+            assert not surface.isVisible() and tab._focus_recovery_pending
+            check_recovered()
             assert tab.hover_timer.isActive() == docked
 
             # Exhaust the automatic budget, then interact without switching apps.
-            import time
-            tab._last_restore = time.monotonic()
-            tab._application_state_changed(inactive)
-            tab._application_state_changed(active)
-            QTest.qWait(570)
-            assert not surface.isVisible()
+            rapid_switch()
+            assert not surface.isVisible() and tab._waiting_for_input
             QTest.keyClick(w, Qt.Key.Key_Shift)
-            QTest.qWait(750)
-            assert surface.isVisible() and native.isVisible()
+            check_recovered()
             assert not tab._waiting_for_input
             assert app.focusWindow() is focus
         finally:
