@@ -226,6 +226,9 @@ class MenusMixin:
         self._shortcut_menu_action(menu, "split_h", "shortcuts.act.split_h")
         self._shortcut_menu_action(menu, "split_v", "shortcuts.act.split_v")
         self._shortcut_menu_action(menu, "close_split", "shortcuts.act.close_split")
+        import pane_layout
+        panes = menu.addMenu(t("pane.layouts"))
+        panes.aboutToShow.connect(lambda: pane_layout.fill(panes, self))
         menu.addSeparator()
         self._own_action(menu, "menu.clear_terminal", self._clear_terminal)
         self._own_action(menu, "menu.pasted_images", self._show_pasted_images)

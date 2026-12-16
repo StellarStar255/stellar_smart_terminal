@@ -80,6 +80,7 @@ from main_window_explorer import ExplorerPanelMixin  # Explorer 侧面板（从 
 from main_window_git import GitPanelMixin  # Git 侧面板（从 main_window 拆出）
 from main_window_remote import RemotePanelMixin  # 远程 SSH/SFTP 侧面板（从 main_window 拆出）
 from main_window_tabs import TabSplitMixin  # 标签页与分屏（从 main_window 拆出）
+import pane_layout
 from main_window_menus import MenusMixin  # 原生菜单栏（从 main_window 拆出）
 import themes  # 主题配色表（纯数据，从 main_window 拆出）
 from i18n import get_language, set_language, t
@@ -1137,7 +1138,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.tab_widget.setCornerWidget(self.new_tab_container, Qt.Corner.TopRightCorner)
 
         # 创建第一个终端标签页
-        if self._initial_tab_data:
+        if self._initial_tab_data and self._initial_tab_data.get('empty_layout'):
+            self._initial_tab_data = None
+        elif self._initial_tab_data:
             # 使用传入的 tab 数据（包括工作目录）
             self._add_new_tab(
                 external_splitter=self._initial_tab_data.get('splitter'),
@@ -1937,6 +1940,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("focus_tab_3", "Alt+3" if sys.platform == "darwin" else "", "shortcuts.act.focus_tab_3", "_focus_tab_3"),
         ("split_h",         "Ctrl+Shift++",   "shortcuts.act.split_h",         "_split_current_tab"),
         ("split_v",         "Ctrl+Shift+-",   "shortcuts.act.split_v",         "_split_vertical_current_terminal"),
+        *(("pane_" + name, "Ctrl+Alt+Shift+" + key, "pane." + name, "_layout_key_" + name)
+          for name, key in pane_layout.KEYS.items()),
         ("close_split",     "Ctrl+Shift+X",   "shortcuts.act.close_split",     "_close_current_split"),
         ("toggle_explorer", "Ctrl+1",         "shortcuts.act.toggle_explorer", "_toggle_explorer_panel"),
         ("search_windows", "Ctrl+Shift+P",   "window.search_windows",           "_search_windows"),
@@ -1954,6 +1959,30 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("cheatsheet",      "Ctrl+Shift+/",   "shortcuts.act.cheatsheet",      "_show_shortcut_cheatsheet"),
     ]
 
+    def _layout_key_undo(self):
+        pane_layout.operate(self, "undo")
+
+    def _layout_key_redo(self):
+        pane_layout.operate(self, "redo")
+
+    def _layout_key_zoom(self):
+        pane_layout.operate(self, "zoom")
+
+    def _layout_key_swap(self):
+        pane_layout.operate(self, "swap")
+
+    def _layout_key_left(self):
+        pane_layout.operate(self, "left")
+
+    def _layout_key_right(self):
+        pane_layout.operate(self, "right")
+
+    def _layout_key_up(self):
+        pane_layout.operate(self, "up")
+
+    def _layout_key_down(self):
+        pane_layout.operate(self, "down")
+
     def _search_open_terminals(self):
         from live_search import LiveSearch
         dialog = LiveSearch(self)
@@ -1965,7 +1994,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.shortcut_actions = {}
         for action_id, default_seq, _label_key, slot_name in self._SHORTCUT_SPECS:
             action = QAction(self)
-            if action_id in ("toggle_navigator", "search_windows", "prev_window", "next_window"):
+            if action_id.startswith("pane_") or action_id in ("toggle_navigator", "search_windows", "prev_window", "next_window"):
                 action.setAutoRepeat(False)
             action.setShortcuts(self._shortcut_keys(action_id, default_seq))
             if action_id == "close_tab":
@@ -7422,6 +7451,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         # 标记进入清理阶段，防止重入
         self._closing_in_progress = True
+        import layout_undo
+        layout_undo.forget(self)
         remote_panel = getattr(self, 'remote_panel', None)
         if isinstance(remote_panel, QWidget) and not sip.isdeleted(remote_panel):
             remote_panel.close()

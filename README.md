@@ -45,6 +45,17 @@ Drag a pane by its header or drag the tab to move the entire split layout with i
 - Double-click a split pane’s header to enlarge it. Double-click again to restore the layout. Click the pencil to rename it.
 - Click **Undo drop** in the destination status bar within eight seconds. Hover over the button to pause the countdown. A new drag dismisses it. Later layout changes can invalidate undo.
 
+Open **Terminal → Pane Layout** for side-by-side, stacked, four-pane and main-with-side layouts. Save a named template or restore the last split layout in one click. Pane templates store only arrangement and proportions. Extra panes stay open. Missing slots start local shells, which move to separate tabs if you undo. Double-click a divider to give its two neighbors equal space.
+
+Use **⌘⌥⇧** on macOS or **Ctrl+Alt+Shift** on Windows and Linux with these keys. Layout history keeps up to five changes while the app is open, even after the status button disappears.
+
+| Key | Action |
+| --- | --- |
+| Z / Y | Undo / redo a layout change |
+| Arrow keys | Move the active pane toward a neighbor |
+| S | Swap with the next pane |
+| Return | Enlarge or restore the active pane |
+
 A running API server keeps its port, and manual recording follows the terminal. If a move would put two servers on one tab or two recordings in one window, the preview explains the conflict and the layout stays intact.
 
 For a split, the incoming pane takes half the space by default. While dragging, hold **Shift** for one third or **⌘** (**Ctrl** on Windows and Linux) for two thirds. Keep the key down until you release the mouse.

@@ -740,3 +740,165 @@ class LayoutDragTest(unittest.TestCase):
         undo.button.click()
         self.assertNotIn('[API:', src.tab_widget.tabText(1))
         self.assertFalse(src.openai_server_manager.servers)
+
+    def test_cancel_preserves_enlarged_pane(self):
+        win = self.new_window()
+        a, b = self.split_pair(win)
+        drag_feedback.toggle_zoom(win, b)
+        win._start_layout_drag(0, b)
+        self.app._active_layout_drag['cancel']()
+        self.assertFalse(a.isVisible())
+        self.assertTrue(b.isVisible())
+
+    def test_rename_follows_receiving_tab_after_same_window_merge(self):
+        for axis in (Qt.Orientation.Horizontal, Qt.Orientation.Vertical):
+            win = self.new_window()
+            win._apply_tab_name(0, 'Atlas')
+            win._add_new_tab(tab_name='Map')
+            self.split_pair(win)
+            undo = self.drop(win, 0, (win, 'split', (axis, True)))
+            win._apply_tab_name(0, 'New map')
+            undo.button.click()
+            self.assertEqual([win.tab_widget.tabText(i) for i in range(2)], ['Atlas', 'New map'])
+
+    def test_swap_retains_both_renames(self):
+        src, dst = self.new_window(), self.new_window()
+        _, b = self.split_pair(src)
+        c, _ = self.split_pair(dst)
+        with patch.object(QApplication, 'keyboardModifiers', return_value=Qt.KeyboardModifier.AltModifier), \
+                patch.object(dst, '_pane_at', return_value=c):
+            undo = self.drop(src, 0, (dst, 'page', None), b)
+        src._apply_tab_name(0, 'Aster')
+        dst._apply_tab_name(0, 'Orchid')
+        undo.button.click()
+        self.assertEqual(src.tab_widget.tabText(0), 'Aster')
+        self.assertEqual(dst.tab_widget.tabText(0), 'Orchid')
+
+    def test_five_moves_undo_redo_and_branch(self):
+        import layout_undo
+        src, dst = self.new_window(), self.new_window()
+        fixed, b = self.split_pair(src)
+        for i in range(3):
+            self.drop(src, 0, (dst, 'page', None), b)
+            self.drop(dst, 1, (src, 'pane', (fixed, Qt.Orientation.Horizontal, False)), b)
+        self.assertEqual(len(layout_undo.stacks()[0]), 5)
+        for key in ('undo', 'redo'):
+            for _ in range(5):
+                old = b._owner_window
+                old.shortcut_actions['pane_' + key].trigger()
+                self.assertIsNot(b._owner_window, old)
+        src._layout_key_undo()
+        self.drop(dst, 1, (src, 'pane', (fixed, Qt.Orientation.Vertical, False)), b)
+        self.assertFalse(layout_undo.stacks()[1])
+
+    def test_desktop_redo_after_disposal(self):
+        w = self.new_window()
+        a, b = self.split_pair(w)
+        undo = self.drop(w, 0, None, b)
+        child = undo.target
+        undo.button.click()
+        QTest.qWait(80)
+        self.assertTrue(sip.isdeleted(child))
+        w._layout_key_redo()
+        self.app.processEvents()
+        new = b._owner_window
+        self.assertIsNot(new, w)
+        self.assertTrue(new.isVisible())
+        new._layout_key_undo()
+        self.assertEqual(w.tab_terminals[0], [a, b])
+
+    def test_handle_and_keyboard(self):
+        w = self.new_window()
+        a, b = self.split_pair(w)
+        w.activateWindow()
+        a.setFocus()
+        w.active_terminal = a
+        self.app.processEvents()
+        drag_feedback.prepare_drop(w)
+        root = w.tab_widget.widget(0)
+        root.setSizes([350, 850])
+        old = root.sizes()
+        QTest.mouseDClick(root.handle(1), Qt.MouseButton.LeftButton)
+        self.assertLessEqual(abs(root.sizes()[0] - root.sizes()[1]), 1)
+        w._layout_key_undo()
+        self.assertEqual(root.sizes(), old)
+        w._layout_key_redo()
+        self.assertLessEqual(abs(root.sizes()[0] - root.sizes()[1]), 1)
+        mods = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ShiftModifier
+        QTest.keyClick(a, Qt.Key.Key_Right, mods)
+        self.assertIs(root.widget(1), a)
+        QTest.keyClick(a, Qt.Key.Key_S, mods)
+        self.assertIs(root.widget(1), b)
+        QTest.keyClick(a, Qt.Key.Key_Return, mods)
+        self.assertFalse(b.isVisible())
+
+    def test_quick_layout_preserves_terms_and_undo_keeps_extra_shells(self):
+        import pane_layout
+        win = self.new_window()
+        original = win.active_terminal
+        with patch.object(win, '_start_split_process') as launch:
+            pane_layout.apply(win, pane_layout.preset('grid', 1))
+        self.app.processEvents()
+        self.assertEqual(launch.call_count, 3)
+        terms = list(win.tab_terminals[0])
+        self.assertEqual(len(terms), 4)
+        self.assertIs(terms[0], original)
+        saved = pane_layout.snapshot(win.tab_widget.widget(0))
+        self.assertTrue(saved['vertical'])
+        self.assertEqual(pane_layout.slots(saved), 4)
+        self.assertEqual(set(saved), {'children', 'sizes', 'vertical'})
+        win._layout_key_undo()
+        self.assertEqual(win.tab_widget.count(), 4)
+        self.assertEqual([win.tab_terminals[i][0] for i in range(4)], terms)
+        win._layout_key_redo()
+        self.assertEqual(win.tab_terminals[0], terms)
+        for key in ('main_side', 'horizontal', 'vertical', 'grid'):
+            pane_layout.apply(win, pane_layout.preset(key, 4))
+            self.app.processEvents()
+            self.assertEqual(win.tab_terminals[0], terms)
+            self.assertTrue(all(p.isVisible() for p in terms))
+        pane_layout.apply(win, pane_layout.preset('horizontal', 2))
+        self.assertEqual(win.tab_widget.widget(0).count(), 4)
+
+    def test_save_and_restore_geometry_only(self):
+        import app_config
+        import pane_layout
+        from PyQt6.QtWidgets import QMenu
+        win = self.new_window()
+        a, b = self.split_pair(win)
+        drag_feedback.prepare_drop(win)
+        root = win.tab_widget.widget(0)
+        root.setSizes([300, 900])
+        saved = pane_layout.snapshot(root)
+        self.assertTrue(pane_layout.store(win, 'Reading', saved))
+        pane_layout.remember(win)
+        pane_layout.flush()
+        config = app_config.read_config()
+        self.assertEqual(config[pane_layout.LAST], saved)
+        self.assertEqual(config[pane_layout.TEMPLATES]['Reading'], saved)
+        menu = QMenu(win)
+        pane_layout.fill(menu, win)
+        root.setSizes([600, 600])
+        next(action for action in menu.actions() if action.text() == 'Reading').menu().actions()[0].trigger()
+        self.assertAlmostEqual(root.sizes()[0] / sum(root.sizes()), .25, delta=.02)
+        self.assertTrue(pane_layout.store(win, 'Reading', None))
+        self.assertFalse(pane_layout.slots({'vertical': False, 'children': [None], 'sizes': [-1]}))
+        self.assertEqual(win.tab_terminals[0], [a, b])
+
+    def test_named_target_restore_button_and_edge_scrolling(self):
+        win = self.new_window()
+        a, b = self.split_pair(win)
+        b.set_split_label('Atlas')
+        zone = b, Qt.Orientation.Horizontal, True
+        label = drag_feedback.destination_label(win, 'pane', zone, 1 / 3)
+        self.assertIn('Atlas', label)
+        self.assertIn('33%', label)
+        drag_feedback.toggle_zoom(win, b)
+        self.assertTrue(b._restore_pane_btn.isVisible())
+        b._restore_pane_btn.click()
+        self.assertTrue(a.isVisible())
+        self.assertFalse(b._restore_pane_btn.isVisible())
+        scroll = drag_feedback.EdgeScroll()
+        with patch.object(scroll, 'tabs') as tabs:
+            scroll.window_edge(win, win.mapToGlobal(QPoint(win.width()-4, win.height()//2)))
+            tabs.assert_called_once()

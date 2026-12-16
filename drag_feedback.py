@@ -170,6 +170,21 @@ class EdgeScroll:
                     return True
         return False
 
+    def window_edge(self, window, pos):
+        # A tab bar can end well before the window edge (corner buttons
+        # and sidebars). Scroll only the strip, never PTY scrollback.
+        from PyQt6.QtCore import QPoint
+        bar = window.tab_widget.tabBar()
+        local = window.mapFromGlobal(pos)
+        rect = window.rect()
+        if rect.contains(local):
+            if local.x() < 16:
+                return self.tabs(bar, bar.mapToGlobal(QPoint(1, 1)))
+            if local.x() > rect.right() - 16:
+                return self.tabs(bar, bar.mapToGlobal(QPoint(bar.width() - 1, 1)))
+        self.zone = None
+        return False
+
     def rows(self, listing, point):
         from PyQt6.QtWidgets import QAbstractItemView
         view = listing.viewport()
@@ -235,7 +250,9 @@ def restore_zoom(window):
     if not zoom:
         return
     window._pane_zoom = None
-    snapshot, hidden = zoom
+    snapshot, hidden, terminal = zoom
+    if not sip.isdeleted(terminal):
+        terminal._restore_pane_btn.hide()
     for child in reversed(hidden):
         if not sip.isdeleted(child):
             child.show()
@@ -260,7 +277,8 @@ def toggle_zoom(window, terminal):
     for splitter, sizes in snapshot:
         splitter._unzoomed_sizes = sizes
     hidden = []
-    window._pane_zoom = snapshot, hidden
+    window._pane_zoom = snapshot, hidden, terminal
+    terminal._restore_pane_btn.show()
     window.active_terminal = terminal
     terminal.setFocus()
     child = terminal
@@ -272,3 +290,19 @@ def toggle_zoom(window, terminal):
                 hidden.append(sibling)
                 sibling.hide()
         child = parent
+
+
+def destination_label(window, kind, zone, ratio):
+    if kind == 'pane':
+        term = zone[0]
+        name = term.get_split_label()
+        if not name:
+            terms = window.tab_terminals.get(window.tab_widget.currentIndex(), [])
+            name = t('split.pane_default')
+            if term in terms:
+                name += ' ' + str(terms.index(term) + 1)
+    else:
+        name = window._editable_tab_title(window.tab_widget.currentIndex())
+    if not ratio:
+        return '⇄  ' + t('tab.drag_swap') + ' · ' + name
+    return f'{split_label(zone)}  {fraction(ratio)} ({ratio:.0%}) · {name}'

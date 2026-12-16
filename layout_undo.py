@@ -1,4 +1,5 @@
-"""One short-lived layout undo. Only live terminal widgets are moved."""
+"""Bounded layout history with a short-lived status button. Only live terminal widgets are moved."""
+from collections import deque
 from dataclasses import dataclass
 
 from PyQt6 import sip
@@ -26,6 +27,13 @@ class Branch:
     def shape(self):
         return (self.axis, tuple(c.shape() if isinstance(c, Branch) else c for c in self.children))
 
+    def resize(self, root):
+        if sum(self.sizes):
+            root.setSizes(self.sizes)
+        for i, child in enumerate(self.children):
+            if isinstance(child, Branch):
+                child.resize(root.widget(i))
+
     def build(self, window, sizes):
         splitter = window._styled_splitter(self.axis)
         for child in self.children:
@@ -42,15 +50,18 @@ class Page:
     cwd: str
     session: object
     attrs: dict
+    identity: object
 
     @classmethod
     def capture(cls, window, i):
         page = window.tab_widget.widget(i)
+        if not hasattr(page, '_layout_identity'):
+            page._layout_identity = object()
         attrs = {k: getattr(page, k) for k in ('_translated_title', '_custom_tab_name', '_stopped_suffix')
                  if hasattr(page, k)}
         return cls(Branch.capture(page), list(window.tab_terminals[i]),
                    window.tab_widget.tabText(i).removeprefix(getattr(page, "_api_title_prefix", "") or ""),
-                   window.tab_cwds.get(i), window.tab_sessions.get(i), attrs)
+                   window.tab_cwds.get(i), window.tab_sessions.get(i), attrs, page._layout_identity)
 
 
 def shapes(window):
@@ -63,6 +74,46 @@ def dismiss(window=None):
     undo = getattr(app, '_layout_undo', None)
     if undo and (window is None or window in undo.after):
         undo.clear()
+
+
+def stacks():
+    app = QApplication.instance()
+    if not hasattr(app, '_layout_stacks'):
+        app._layout_stacks = deque(maxlen=5), deque(maxlen=5)
+    return app._layout_stacks
+
+
+def forget(window):
+    if getattr(window, '_layout_retired', False):
+        return
+    for stack in stacks():
+        for entry in list(stack):
+            if window in entry.after:
+                stack.remove(entry)
+
+
+def replay(window, redo=False):
+    history, opposite = stacks()[::(-1 if redo else 1)]
+    if not history:
+        window.statusbar.showMessage(t('pane.no_history'), 2500)
+        return
+    entry = history[-1]
+    if window not in entry.after:
+        window.statusbar.showMessage(t('pane.other_window'), 3000)
+        return
+    dismiss()
+    if not entry.valid():
+        history.pop()
+        window.statusbar.showMessage(t('tab.undo_stale'), 4000)
+        return
+    entry.reopen()
+    inverse = LayoutUndo(entry.target, entry.source, entry.target.tab_widget.currentWidget(),
+                         entry.target.active_terminal)
+    inverse.before = {w: pages for w, pages in inverse.before.items() if pages}
+    if entry.apply_changes():
+        history.pop()
+        inverse.record(entry.source)
+        opposite.append(inverse)
 
 
 class UndoButton(QPushButton):
@@ -111,21 +162,30 @@ class LayoutUndo:
         self.parked = False
         self.button = None
 
-    def offer(self, target):
+    def record(self, target):
         self.target = target
         self.after = {w: shapes(w) for w in (*self.before, target)}
+        self.names = {(w, i): w._editable_tab_title(i)
+                      for w in self.after for i in range(w.tab_widget.count())}
+
+    def offer(self, target, *, resized=False):
+        self.record(target)
         original = {term for pages in self.before.values() for page in pages for term in page.terms}
         current = {term for w in self.after for terms in w.tab_terminals.values() for term in terms}
         if current != original:
             return
-        if (all(self.after[w] == tuple(p.tree.shape() for p in pages)
+        if (not resized and all(self.after[w] == tuple(p.tree.shape() for p in pages)
                 for w, pages in self.before.items()) and self.source.saveGeometry() == self.geometry):
             return
+        dismiss()
+        undo, redo = stacks()
+        undo.append(self)
+        from pane_layout import remember
+        remember(target)
+        redo.clear()
         if not self.source.tab_widget.count():
             self.parked = True
             self.source.hide()
-        self.names = {(w, i): w._editable_tab_title(i)
-                      for w in self.after for i in range(w.tab_widget.count())}
         self.button = UndoButton(target.statusbar, self.clear)
         self.button.clicked.connect(self.restore)
         target.statusbar.addPermanentWidget(self.button)
@@ -148,23 +208,45 @@ class LayoutUndo:
     def restore(self):
         if getattr(QApplication.instance(), '_layout_undo', None) is not self:
             return
-        # Check every window before moving a single pane. A new tab, closed
-        # pane or changed ownership invalidates the entire operation.
+        replay(self.target)
+
+    def valid(self):
         for w, expected in self.after.items():
+            if not expected and getattr(w, '_layout_retired', False):
+                continue
             if sip.isdeleted(w) or w._closing_in_progress or w._force_closing or shapes(w) != expected:
-                self.notice('tab.undo_stale')
-                return
+                return False
+        return True
+
+    def reopen(self):
+        # An emptied window is actually closed after the toast expires. Rebuild
+        # just its frame on demand, never keep invisible windows alive for redo.
+        if self.after[self.source] or not getattr(self.source, '_layout_retired', False):
+            return
+        old = self.source
+        fresh = type(self.target)(initial_tab_data={'empty_layout': True})
+        for stack in stacks():
+            for item in stack:
+                for mapping in (item.before, item.selected, item.after):
+                    if old in mapping:
+                        mapping[fresh] = mapping.pop(old)
+                item.names = {(fresh if w is old else w, i): name for (w, i), name in item.names.items()}
+                if item.source is old:
+                    item.source = fresh
+                if item.target is old:
+                    item.target = fresh
+
+    def apply_changes(self):
         # Carry later renames with their tab. A merged page belongs to the
         # receiving tab, never copy the same name onto both restored tabs.
         for (w, i), title in self.names.items():
             if w._editable_tab_title(i) == title:
                 continue
             current = Page.capture(w, i)
-            matches = [(owner is w, len(page.terms), page) for owner, pages in self.before.items()
-                       for page in pages if set(page.terms) <= set(current.terms)]
-            if matches:
-                page = max(matches, key=lambda item: item[:2])[2]
-                page.title, page.attrs = current.title, current.attrs
+            for pages in self.before.values():
+                for page in pages:
+                    if page.identity is current.identity:
+                        page.title, page.attrs = current.title, current.attrs
         destinations = {}
         for w, pages in self.before.items():
             for page in pages:
@@ -173,8 +255,9 @@ class LayoutUndo:
         with layout_transfer.protect(destinations) as error:
             if error:
                 self.notice(error)
-                return
+                return False
             self._apply()
+        return True
 
     def notice(self, key):
         window = self.target
@@ -203,6 +286,7 @@ class LayoutUndo:
                 if existing is None:
                     sizes = []
                     root = page.tree.build(w, sizes)
+                    root._layout_identity = page.identity
                     for attr, value in page.attrs.items():
                         setattr(root, attr, value)
                     index = w._add_new_tab(external_splitter=root, external_terminals=page.terms,
@@ -213,6 +297,7 @@ class LayoutUndo:
                             splitter.setSizes(proportions)
                     w._refresh_pane_handles(index)
                 else:
+                    page.tree.resize(existing)
                     index = w.tab_widget.indexOf(existing)
                 if index != i:
                     w.tab_widget.tabBar().moveTab(index, i)

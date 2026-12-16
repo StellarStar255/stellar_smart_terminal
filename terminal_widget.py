@@ -2924,6 +2924,14 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
         lay.addWidget(self._header_label)
         lay.addStretch(1)
+        self._restore_pane_btn = QPushButton()
+        self._restore_pane_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._restore_pane_btn.setStyleSheet(
+            "QPushButton{background:#51517c;color:white;border-radius:3px;padding:0 5px;font-size:12px;}"
+            "QPushButton:hover{background:#6868a0;}")
+        self._restore_pane_btn.clicked.connect(self._restore_enlarged_pane)
+        self._restore_pane_btn.hide()
+        lay.addWidget(self._restore_pane_btn)
         lay.addWidget(rename_btn)
         lay.addWidget(clear_btn)
 
@@ -2931,6 +2939,11 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._header_bar.setCursor(Qt.CursorShape.OpenHandCursor)
 
         self.apply_language()
+
+    def _restore_enlarged_pane(self):
+        import drag_feedback
+        drag_feedback.restore_zoom(self._owner_window)
+        self.setFocus()
 
     def apply_language(self):
         if self._ssh_recovery is not None:
@@ -2942,6 +2955,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             tooltip = t("split.handle_tooltip")
             if sys.platform == 'darwin':
                 tooltip = tooltip.replace('Alt', 'Option')
+            self._restore_pane_btn.setText('⧉  ' + t('pane.restore'))
             self._header_bar.setToolTip(tooltip)
             self._header_grip.setToolTip(tooltip)
             self._header_rename_btn.setToolTip(t("ctx.rename_split"))

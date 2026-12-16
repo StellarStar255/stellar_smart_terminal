@@ -242,7 +242,8 @@ class TabSplitMixin:
 
     def _styled_splitter(self, orientation):
         """创建一个带统一手柄样式的 QSplitter"""
-        splitter = QSplitter(orientation)
+        from pane_layout import PaneSplitter
+        splitter = PaneSplitter(orientation)
         # Pane movement and drop targets use physical screen coordinates.
         splitter.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         splitter.setHandleWidth(2)
@@ -278,6 +279,8 @@ class TabSplitMixin:
                 "[Tabs] tab_splitters[%s] 与真实页面不一致，已按真实页面修正", idx)
             self.tab_splitters[idx] = old_page
         outer = self._styled_splitter(orientation)
+        if hasattr(old_page, '_layout_identity'):
+            outer._layout_identity = old_page._layout_identity
         for attr in ("_translated_title", "_custom_tab_name", "_stopped_suffix", "_api_title_prefix"):
             setattr(outer, attr, getattr(old_page, attr, None))
         title = self.tab_widget.tabText(idx)
@@ -403,6 +406,8 @@ class TabSplitMixin:
 
         # 启动 shell 在当前终端的工作目录
         self._start_split_process(target, new_terminal, current_cwd)
+        from pane_layout import remember
+        remember(self)
 
         # 设置新终端为活动终端
         self.active_terminal = new_terminal
@@ -498,6 +503,8 @@ class TabSplitMixin:
 
         # 启动新终端
         self._start_split_process(target, new_terminal, current_cwd)
+        from pane_layout import remember
+        remember(self)
 
         # 设置新终端为活动终端
         self.active_terminal = new_terminal
@@ -1184,8 +1191,7 @@ class TabSplitMixin:
             if geo is None:
                 hint.hide()
                 return
-            hint.set_mode('area', drag_feedback.split_label(zone) + '  ' + drag_feedback.fraction(ratio)
-                          if ratio else '⇄  ' + t('tab.drag_swap'))
+            hint.set_mode('area', drag_feedback.destination_label(self, kind, zone, ratio))
         elif kind == 'page':
             # 落在别的窗口内容区：整页亮起 + 说明——「松手就并进这个窗口」
             page = self._tab_page_rect()
@@ -1295,7 +1301,9 @@ class TabSplitMixin:
                 return
             # 关闭被拒（编辑器里有未保存改动、用户点了取消）→ 别留一个零标签
             # 的死壳，补一个空白标签让窗口还能用
+            self._layout_retired = True
             if not self.close():
+                self._layout_retired = False
                 self.show()
                 if not self.tab_widget.count():
                     self._new_terminal()
@@ -1526,11 +1534,12 @@ class TabSplitMixin:
         if hit:
             window, kind, zone = hit
             if kind in ('split', 'pane'):
+                label = drag_feedback.destination_label(window, kind, zone, ratio)
                 if not ratio:
-                    return 'split', '⇄  ' + t('tab.drag_swap')
+                    return 'split', label
                 import sys
                 key = '⌘' if sys.platform == 'darwin' else 'Ctrl'
-                return 'split', f'{drag_feedback.split_label(zone)}  {drag_feedback.fraction(ratio)}    Shift ⅓   {key} ⅔'
+                return 'split', f'{label}    Shift ⅓   {key} ⅔'
             if kind in ('page', 'navigator'):
                 return 'merge', '+  ' + t('tab.drop_as_new_tab')
             if kind == 'strip':
@@ -1548,9 +1557,10 @@ class TabSplitMixin:
         if active and (self is active['owner'] or
                        (active['hit'] and self in (active['hit'][0], active['hit'][2]))):
             active['cancel']()
+            if self is not active['owner'] and not sip.isdeleted(active['owner']):
+                active['owner'].statusbar.showMessage(t('pane.closed_target'), 3500)
 
     def _start_layout_drag(self, index, terminal=None):
-        drag_feedback.restore_zoom(self)
         app = QApplication.instance()
         layout_undo.dismiss()
         previous = getattr(app, '_active_layout_drag', None)
@@ -1561,6 +1571,8 @@ class TabSplitMixin:
         page = self.tab_widget.widget(index)
         if page is None:
             return
+        zoomed = self.active_terminal if getattr(self, '_pane_zoom', None) else None
+        drag_feedback.restore_zoom(self)
         source = terminal if terminal is not None else page
         try:
             # QWidget.grab also renders hidden, non-current tabs.
@@ -1659,6 +1671,8 @@ class TabSplitMixin:
                 modifiers = preview.release_modifiers
                 ratio = drag_feedback.share(QApplication.keyboardModifiers() if modifiers is None else modifiers)
                 if hit and hit[1] == 'stay':
+                    if not state.get('blocked'):
+                        self.statusbar.showMessage(t('pane.invalid_drop'), 3000)
                     return
                 target = hit[0] if hit else self
                 undo = layout_undo.LayoutUndo(self, target, state['orig_page'], focus)
@@ -1680,6 +1694,7 @@ class TabSplitMixin:
                     restore = True
             except Exception:
                 logger.exception("Completing layout drag failed")
+                self.statusbar.showMessage(t("pane.failed"), 5000)
                 restore = True
                 if undo is not None and not undo.after:
                     try:
@@ -1702,6 +1717,10 @@ class TabSplitMixin:
                             and focus._owner_window is self and focus.isVisible()):
                         self.active_terminal = focus
                         focus.setFocus()
+                if (zoomed is not None and not sip.isdeleted(zoomed) and zoomed.isVisible()
+                        and not self._closing_in_progress and not self._force_closing
+                        and (undo is None or undo.button is None) and zoomed._owner_window is self):
+                    drag_feedback.toggle_zoom(self, zoomed)
 
         def tick():
             try:
@@ -1746,7 +1765,11 @@ class TabSplitMixin:
                     state['hover_tab'] = -1
                     return
             else:
-                scroll.zone = None
+                over = QApplication.topLevelAt(pos)
+                if isinstance(over, host_class(self)):
+                    scroll.window_edge(over, pos)
+                else:
+                    scroll.zone = None
             self._drag_hover_switch_tab(state, hit, pos, current if terminal is None else -1)
 
         state.update(owner=self, cancel=lambda: finish(True))
