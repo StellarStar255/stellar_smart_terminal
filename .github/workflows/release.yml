@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 jobs:
-  # Keep the signing and packaging chain on a separate image from the test matrix.
+  # Prefer the current arm64 pool. Keep macOS 15 available for retries.
   mac_build:
     name: Build signed macOS app
     if: ${{ !inputs.windows_only }}
@@ -199,7 +199,7 @@ jobs:
   native_mac:
     name: Native checks / Cocoa
     if: ${{ !inputs.windows_only }}
-    runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-latest' }}
+    runs-on: ${{ github.run_attempt == 1 && 'macos-latest' || 'macos-15' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
@@ -351,9 +351,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.windows_only && '["windows-latest"]' || '["windows-latest","ubuntu-22.04","macos-15"]') }}
+        os: ${{ fromJSON(inputs.windows_only && '["windows-latest"]' || '["windows-latest","ubuntu-22.04","macos-latest"]') }}
         shard: [1, 2, 3, 4]
-    runs-on: ${{ matrix.os == 'macos-15' && github.run_attempt > 1 && 'macos-latest' || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && github.run_attempt > 1 && 'macos-15' || matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
