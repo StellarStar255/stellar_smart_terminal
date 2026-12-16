@@ -1410,6 +1410,45 @@ class _HandlePreview(QWidget):
         return False
 
 
+class _InlineHandle(QWidget):
+    """Keep an edge target in the terminal while AppKit removes its tool window."""
+
+    def __init__(self, host, tab):
+        super().__init__(host)
+        self.tab = weakref.ref(tab)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName(tab.accessibleName())
+        host.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        tab = self.tab()
+        if tab is not None and not sip.isdeleted(tab) and event.type() in (
+                QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.WindowDeactivate):
+            self.hide()
+            tab._inline_check.start()
+        return False
+
+    def paintEvent(self, event):
+        tab = self.tab()
+        if tab is not None and not sip.isdeleted(tab) and tab.docked_screen is not None:
+            tab._paint_handle(QPainter(self), self.rect(), tab.docked_edge)
+
+    def enterEvent(self, event):
+        tab = self.tab()
+        if (tab is None or sip.isdeleted(tab) or tab.docked_screen is None
+                or tab._handle_press is not None or tab._focus_settle.isActive()):
+            return
+        pos = _navigator_cursor_pos(tab.docked_screen)
+        if self.rect().contains(self.mapFromGlobal(pos)):
+            tab._hover_reveal(pos)
+
+    def mouseReleaseEvent(self, event):
+        tab = self.tab()
+        if (event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos())
+                and tab is not None and not sip.isdeleted(tab)):
+            tab.reveal()
+
+
 class _NavigatorEdgeTab(QWidget):
     """A narrow, non-activating hover target on the floating panel's screen."""
 
@@ -1433,6 +1472,10 @@ class _NavigatorEdgeTab(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self._native_handle_ready = False
+        self._inline = None
+        self._inline_check = QTimer(self)
+        self._inline_check.setSingleShot(True)
+        self._inline_check.timeout.connect(self._sync_inline)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(t("window.navigator_title"))
         self.setToolTip(self.accessibleName())
@@ -1556,6 +1599,7 @@ class _NavigatorEdgeTab(QWidget):
         app.primaryScreenChanged.connect(self._queue_screen_check)
         app.applicationStateChanged.connect(self._application_state_changed)
         if QApplication.platformName() == 'cocoa':
+            app.focusWindowChanged.connect(self._queue_inline_check)
             try:
                 from AppKit import NSEvent, NSWorkspace
                 from Foundation import NSOperationQueue
@@ -1743,7 +1787,41 @@ class _NavigatorEdgeTab(QWidget):
             self._handle_recheck.stop()
             QApplication.instance().removeEventFilter(self)
 
+    def _queue_inline_check(self, *_):
+        if self.docked_screen is not None or self._inline is not None:
+            self._inline_check.start()
+
+    def _clear_inline(self):
+        child, self._inline = self._inline, None
+        if child is not None and not sip.isdeleted(child):
+            child.parentWidget().removeEventFilter(child)
+            child.hide()
+            child.deleteLater()
+
+    def _sync_inline(self):
+        host = QApplication.activeWindow()
+        handle = self.windowHandle()
+        if (self.docked_screen is None or sip.isdeleted(self.panel) or self.panel.isVisible()
+                or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive
+                or not isinstance(host, main_window.MainWindow) or not host.isVisible() or host.isMinimized()
+                or (self.isVisible() and handle is not None and handle.isExposed())):
+            self._clear_inline()
+            return
+        # Never put an overlay on a different screen or over another app.
+        rect = QRect(host.mapFromGlobal(self._expected_strip.topLeft()), self._expected_strip.size())
+        if not host.rect().contains(rect):
+            self._clear_inline()
+            return
+        if self._inline is None or sip.isdeleted(self._inline) or self._inline.parentWidget() is not host:
+            self._clear_inline()
+            self._inline = _InlineHandle(host, self)
+        self._inline.setGeometry(rect)
+        self._inline.raise_()
+        self._inline.show()
+
     def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Expose and obj is self.windowHandle():
+            self._queue_inline_check()
         if self._waiting_for_input:
             # A real interaction can recover immediately, even while the
             # passive handle is waiting for workspace restoration to settle.
@@ -1810,6 +1888,8 @@ class _NavigatorEdgeTab(QWidget):
             logger.debug("Native navigator visibility check unavailable", exc_info=True)
 
     def _application_state_changed(self, state):
+        if QApplication.platformName() == 'cocoa':
+            self._queue_inline_check()
         if sip.isdeleted(self.panel):
             return
         # On macOS a tool being ordered in can itself trigger another pair
@@ -2516,6 +2596,8 @@ class _NavigatorEdgeTab(QWidget):
             self._stow_fraction = (self._stow_center - start) / max(1, extent)
         self._expected_strip = QRect(strip)
         self.setGeometry(strip)
+        if QApplication.platformName() == 'cocoa':
+            self._queue_inline_check()
         # Creating the NSPanel before its first placement queues a 640x480
         # resize that can overwrite the handle geometry during cold startup.
         if not self._native_handle_ready and QApplication.platformName() == 'cocoa':
@@ -2525,6 +2607,8 @@ class _NavigatorEdgeTab(QWidget):
                 self._native_handle_ready = True
 
     def dismiss(self):
+        self._inline_check.stop()
+        self._clear_inline()
         self._cancel_handle_drag()
         self._highlight.stop()
         self._clear_failure()
@@ -2806,6 +2890,8 @@ class _NavigatorEdgeTab(QWidget):
         self._fade.stop()  # Show the current state immediately when stowing.
 
     def hideEvent(self, event):
+        if QApplication.platformName() == 'cocoa':
+            self._queue_inline_check()
         self._cancel_handle_drag()
         self._pulse_timer.stop()
         self._fade.stop()

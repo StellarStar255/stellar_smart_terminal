@@ -3413,3 +3413,50 @@ def test_handle_drag_menu_resume_and_nearby_pointer(windows, activate_test_windo
             assert config['navigator_edge_auto_hide'] is False
         finally:
             panel.close()
+
+
+def test_startup_recovers_inline_handle_during_native_loss(windows, activate_test_window):
+    from PyQt6.QtGui import QEnterEvent
+
+    app, (w, _) = windows
+    if app.platformName() != "cocoa":
+        pytest.skip("AppKit ordering")
+    w.showMaximized()
+    activate_test_window(w)
+    area = w.screen().availableGeometry()
+    panel = WindowNavigatorPanel()
+    tab = panel._edge_tab
+    try:
+        with patch('window_navigator.QCursor.pos', return_value=area.center()) as pointer:
+            panel.setGeometry(area.right() - 319, area.center().y() - 120, 320, 240)
+            tab.stow(w.screen(), 'right', panel.frameGeometry())
+            native = w._native_ns_window(tab)
+            QTest.qWait(200)
+            focus = app.focusWindow()
+            for attempt in range(2):
+                assert native.isVisible()
+                native.orderOut_(None)
+                for _ in range(40):
+                    if tab._inline is not None and tab._inline.isVisible():
+                        break
+                    QTest.qWait(10)
+                child = tab._inline
+                assert child is not None and child.isVisible() and not native.isVisible()
+                assert child.parentWidget() is w and app.focusWindow() is focus
+                assert child.mapToGlobal(QPoint()) == tab.geometry().topLeft()
+                assert child.size() == tab.size()
+                if attempt == 0:
+                    tab._check_native_visibility()
+                    for _ in range(50):
+                        if tab._inline is None:
+                            break
+                        QTest.qWait(10)
+                    assert tab._inline is None and native.isVisible()
+                else:
+                    pointer.return_value = tab.geometry().center()
+                    point = QPointF(child.mapFromGlobal(pointer.return_value))
+                    app.sendEvent(child, QEnterEvent(point, point, QPointF(pointer.return_value)))
+                    assert panel.isVisible() and tab._inline is None
+                    assert app.focusWindow() is focus
+    finally:
+        panel.close()
