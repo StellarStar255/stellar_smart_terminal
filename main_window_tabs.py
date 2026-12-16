@@ -1533,14 +1533,17 @@ class TabSplitMixin:
             if not timer.isActive():
                 return
             timer.stop()
-            timer.timeout.disconnect(tick)
+            # This timer belongs to this drag alone. Naming tick here makes
+            # finish and tick retain each other, so a PTY worker running cyclic
+            # GC can end up destroying the native preview off the GUI thread.
+            timer.timeout.disconnect()
             preview.stop_watching()
             destination = None
             restore = True
             self._set_drag_hit(state, None)
             if sip.isdeleted(self):
                 navigator.clear()
-                preview.close()
+                preview.settle(None)
                 return
             try:
                 if sip.isdeleted(source) or sip.isdeleted(page):

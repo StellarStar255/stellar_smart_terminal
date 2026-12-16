@@ -1219,10 +1219,20 @@ class TabDragPreview(QWidget):
         self.update()
 
     def settle(self, destination):
-        if not self.isVisible() or destination is None:
-            self.close()
-            return
         self._fade.stop()
+        # Hold the Python wrapper until Qt processes DeferredDelete on the
+        # GUI thread. This also covers Escape before the first visible frame.
+        token = object()
+        self._settling[token] = self
+
+        def release():
+            TabDragPreview._settling.pop(token, None)
+
+        self.destroyed.connect(release)
+        if not self.isVisible() or destination is None:
+            self.hide()
+            self.deleteLater()
+            return
         self._start_scale = self._scale
         self._start_center = self.geometry().center()
         self._destination = destination
@@ -1230,16 +1240,8 @@ class TabDragPreview(QWidget):
         self._fade.setEndValue(1.)
         self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._fade.setDuration(145)
-        # Keep this top-level tooltip alive only until the transition ends.
-        self._fade.finished.connect(self.close)
-        token = object()
-        self._settling[token] = self
-
-        def release():
-            TabDragPreview._settling.pop(token, None)
-
-        self._fade.finished.connect(release)
-        self.destroyed.connect(release)
+        # Deleting the parent inside its child's finished signal is unsafe.
+        self._fade.finished.connect(self.deleteLater)
         self._fade.start()
 
     def stop_watching(self):

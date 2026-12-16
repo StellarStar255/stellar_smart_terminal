@@ -57,7 +57,7 @@ class LayoutDragTest(unittest.TestCase):
             self.assertIs(win.tab_widget.currentWidget(), original)
             self.assertEqual(win.tab_widget.count(), 2)
         QTest.qWait(230)
-        self.assertFalse(card.isVisible())
+        self.assertTrue(sip.isdeleted(card))
 
     def test_last_moment_release_over_toolbar_cancels(self):
         win = self.new_window()
@@ -204,3 +204,43 @@ class LayoutDragTest(unittest.TestCase):
         parts = win.tab_widget.currentWidget().sizes()
         self.assertEqual(len(parts), 2)
         self.assertAlmostEqual(parts[1] / sum(parts), 1/3, delta=.025)
+
+    def test_pane_to_empty_tab_strip_releases_preview_without_cyclic_gc(self):
+        import gc
+        import time
+        import weakref
+        from PyQt6.QtCore import QThread
+
+        win = self.new_window()
+        with patch.object(win, '_start_split_process'):
+            win._split_current_tab(whole_tab=True)
+        self.app.processEvents()
+        pane = win.tab_terminals[0][-1]
+        strip = win._tab_drop_strip_rect()
+        pos = QPoint(strip.right() - 100, strip.center().y())
+        self.assertIsNone(win._tab_insert_index_at(pos))
+        destroyed = []
+        was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            with patch.object(QApplication, 'topLevelAt', return_value=win), \
+                    patch.object(QCursor, 'pos', return_value=pos), \
+                    patch.object(QApplication, 'mouseButtons', return_value=Qt.MouseButton.LeftButton) as buttons:
+                win._begin_pane_drag(pane, pos)
+                win._pane_drag_timer.timeout.emit()
+                card = next(c for c in self.app.topLevelWidgets() if isinstance(c, TabDragPreview)
+                            and c.cancel_drag is not None)
+                card.destroyed.connect(lambda: destroyed.append(QThread.currentThread()))
+                ref = weakref.ref(card)
+                del card
+                buttons.return_value = Qt.MouseButton.NoButton
+                win._pane_drag_timer.timeout.emit()
+            self.assertEqual(win.tab_terminals[1], [pane])
+            deadline = time.monotonic() + 2
+            while ref() is not None and time.monotonic() < deadline:
+                QTest.qWait(20)
+            self.assertEqual(destroyed, [self.app.thread()])
+            self.assertIsNone(ref())
+        finally:
+            if was_enabled:
+                gc.enable()
