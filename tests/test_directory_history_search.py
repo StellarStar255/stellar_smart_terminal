@@ -6,7 +6,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QFileDialog
+from message_box import MessageBox as QMessageBox
 
 from dialogs import DirectoryHistoryDialog
 
@@ -48,7 +49,7 @@ def test_manage_filtered_paths(monkeypatch, qt_app):
 
         search.setText("east maps")
         assert visible_paths() == [paths[0]]
-        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+        monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
         dialog.delete_btn.click()
         assert not visible_paths() and dialog.no_results.isVisible()
         assert not any(btn.isEnabled() for btn in (dialog.delete_btn, dialog.up_btn, dialog.down_btn))

@@ -156,7 +156,8 @@ class _Base(unittest.TestCase):
         import app_config
         import explorer_widget as ew
         import remote_explorer_widget as rew
-        from PyQt6.QtWidgets import QProgressDialog, QMessageBox
+        from PyQt6.QtWidgets import QProgressDialog
+        from message_box import MessageBox as QMessageBox
         from transfer_progress import FileProgressDialog, TransferProgressDialog
 
         self._tmp_cfg = Path(tempfile.mkdtemp()) / "cfg.json"

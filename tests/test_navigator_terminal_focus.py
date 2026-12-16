@@ -1415,7 +1415,7 @@ def test_switcher_can_expand_window_list_without_shortcut(windows, from_hover, s
 
 def test_switcher_preference_write_failure_preserves_all_windows(windows, tmp_path, monkeypatch):
     import app_config
-    from PyQt6.QtWidgets import QMessageBox
+    from message_box import MessageBox as QMessageBox
 
     app, (host, peer) = windows
     monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))
@@ -1442,7 +1442,7 @@ def test_switcher_preference_write_failure_preserves_all_windows(windows, tmp_pa
 
 def test_switcher_window_font_changes_live_and_persists(windows, tmp_path, monkeypatch):
     import app_config
-    from PyQt6.QtWidgets import QMessageBox
+    from message_box import MessageBox as QMessageBox
 
     app, (host, peer) = windows
     monkeypatch.setenv('STELLAR_DATA_DIR', str(tmp_path))

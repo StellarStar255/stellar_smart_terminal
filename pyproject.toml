@@ -57,6 +57,7 @@ py-modules = [
     "app_config",
     "app_logging",
     "task_guard",
+    "message_box",
     "live_search",
     "quick_launch",
     "tab_layout",

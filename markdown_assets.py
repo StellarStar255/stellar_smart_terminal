@@ -6,7 +6,8 @@ from urllib.parse import unquote
 
 from PyQt6.QtCore import QFile, Qt, QUrl
 from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                             QMessageBox, QPushButton, QVBoxLayout)
+                             QPushButton, QVBoxLayout)
+from message_box import MessageBox as QMessageBox
 
 from i18n import t
 from markdown_source import images
@@ -135,7 +136,8 @@ class AssetReview(QDialog):
             return
         question = t('editor.trash_images') + '?\n' + '\n'.join(p.name for p in paths)
         if QMessageBox.question(self, self.windowTitle(), question, QMessageBox.StandardButton.Yes |
-                                QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                                QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+            action=t("notice.trash"), danger=True) != QMessageBox.StandardButton.Yes:
             return
         try:
             _, current = self.scan()

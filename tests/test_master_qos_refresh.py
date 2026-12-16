@@ -109,7 +109,7 @@ class PanelRefreshTest(unittest.TestCase):
 
     def test_mfa_host_pre_qos_prompts_decline_keeps_slow_master(self):
         """MFA 主连接过期：提示用户重登；用户选「否」→ 不静默重建，照旧用。"""
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         with mock.patch.object(ssh_control, 'master_socket_exists', return_value=True), \
              mock.patch.object(ssh_control, 'master_is_pre_qos', return_value=True), \
              mock.patch.object(self.panel, '_is_mfa_host', return_value=True), \
@@ -125,7 +125,7 @@ class PanelRefreshTest(unittest.TestCase):
 
     def test_mfa_host_pre_qos_prompt_accept_drops_and_relogins(self):
         """用户选「是」→ 断开主连接 + 重新 MFA 登录；转发框不再打开（返回 False）。"""
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         with mock.patch.object(ssh_control, 'master_socket_exists', return_value=True), \
              mock.patch.object(ssh_control, 'master_is_pre_qos', return_value=True), \
              mock.patch.object(self.panel, '_is_mfa_host', return_value=True), \

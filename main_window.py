@@ -48,12 +48,13 @@ def __getattr__(name):
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QLayout, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QStatusBar,
-    QMessageBox, QFileDialog, QSplitter,
+    QFileDialog, QSplitter,
     QTextEdit, QFrame, QDialog, QListWidget,
     QListWidgetItem,
     QApplication, QInputDialog, QMenu, QSizePolicy,
     QStackedWidget, QCheckBox
 )
+from message_box import MessageBox as QMessageBox
 import copy
 from PyQt6 import sip  # 用于检查 C++ 对象是否已被删除
 from PyQt6.QtCore import (Qt, QTimer, QEvent, QPoint, QPointF, QRect, QObject, QSignalBlocker, QThreadPool,
@@ -6645,11 +6646,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         lines = task_lines(term for w in windows for group in w.tab_terminals.values() for term in group)
         buttons = QMessageBox.StandardButton
         box = self._make_styled_message_box(
-            QMessageBox.Icon.Question, t("msg.confirm_close_title"), task_message(lines, message),
+            QMessageBox.Icon.Warning if lines else QMessageBox.Icon.Question,
+            t("msg.quit_app" if self._batch_closing else "msg.close_window"), task_message(lines, message),
             buttons.Yes | buttons.Cancel)
         show_details(box, lines)
-        box.button(buttons.Yes).setText(t("msg.quit_app" if self._batch_closing else "msg.close_window"))
-        box.button(buttons.Cancel).setText(t("msg.keep_windows" if self._batch_closing else "msg.keep_window"))
+        box.action(t("msg.quit_app" if self._batch_closing else "msg.close_window"), danger=bool(lines))
+        box.action(t("msg.keep_windows" if self._batch_closing else "msg.keep_window"), button=buttons.Cancel)
         box.setDefaultButton(buttons.Cancel)
         box.setEscapeButton(buttons.Cancel)
         try:

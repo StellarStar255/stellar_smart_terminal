@@ -168,7 +168,7 @@ class TestUnverifiedMfaPassword(_PanelBase):
 
 class TestFailedSessionIsReleased(_PanelBase):
     def test_connect_failed_disconnects_discarded_session(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         panel = self._panel()
         sess = _FakeSession()
         panel._session = sess
@@ -176,6 +176,19 @@ class TestFailedSessionIsReleased(_PanelBase):
             panel._on_session_connect_failed(sess, 'boom')
         self.assertIsNone(panel._session)
         self.assertEqual(sess.disconnect_calls, 1, '失败的会话没有 disconnect()')
+
+    def test_retry_only_targets_the_failed_session(self):
+        from message_box import MessageBox
+        panel = self._panel()
+        failed = _FakeSession()
+        with mock.patch.object(panel, '_connect_to') as connect:
+            with mock.patch.object(MessageBox, 'warning', return_value=MessageBox.StandardButton.Retry):
+                panel._offer_connection_retry(failed, 'Connection timed out')
+                connect.assert_called_once_with(failed.host_config)
+                connect.reset_mock()
+                panel._session = _FakeSession('greenhouse')
+                panel._offer_connection_retry(failed, 'Connection timed out')
+                connect.assert_not_called()
 
     def test_stale_master_path_also_disconnects(self):
         panel = self._panel()

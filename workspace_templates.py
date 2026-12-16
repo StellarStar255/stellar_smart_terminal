@@ -7,7 +7,8 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (QDialog, QProgressBar, QFileDialog, QInputDialog, QPushButton, QHBoxLayout,
                              QTreeWidget, QTreeWidgetItem, QCheckBox, QDialogButtonBox, QFormLayout, QLabel, QLineEdit,
-                             QMessageBox, QScrollArea, QVBoxLayout, QWidget)
+                             QScrollArea, QVBoxLayout, QWidget)
+from message_box import MessageBox as QMessageBox
 
 import app_config
 import tab_layout
@@ -78,6 +79,7 @@ def confirm(window, title, name):
     box.setText(f"{title} — {name}?")
     buttons = QMessageBox.StandardButton
     box.setStandardButtons(buttons.Yes | buttons.Cancel)
+    box.action(title, danger=True)
     box.setDefaultButton(buttons.Cancel)
     return box.exec() == buttons.Yes
 

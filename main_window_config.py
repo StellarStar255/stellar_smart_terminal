@@ -13,7 +13,7 @@ import shutil
 import sys
 import time
 from PyQt6 import sip
-from PyQt6.QtWidgets import QMessageBox
+from message_box import MessageBox as QMessageBox
 from datetime import datetime
 from dialogs import get_default_shell
 from i18n import SUPPORTED_LANGUAGES, get_language, set_language, t
@@ -624,7 +624,8 @@ class ConfigMixin:
         ret = QMessageBox.question(
             self, t("settings.import_title"),
             t("settings.import_confirm"),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            action=t("settings.import_title"), danger=True)
         if ret != QMessageBox.StandardButton.Yes:
             return
         try:

@@ -219,7 +219,8 @@ class DirectoryNewWindowTest(unittest.TestCase):
     def test_managed_paths_survive_filter_save_restart_and_stale_window(self):
         import app_config
         from dialogs import DirectoryHistoryDialog
-        from PyQt6.QtWidgets import QFileDialog, QDialog, QMessageBox
+        from PyQt6.QtWidgets import QFileDialog, QDialog
+        from message_box import MessageBox as QMessageBox
 
         paths = [str(Path(self.tmp.name, d)) for d in ('north/maps', 'notes', 'south/maps')]
         first, middle, last = paths
@@ -1660,7 +1661,8 @@ class DirectoryNewWindowTest(unittest.TestCase):
         import json
         import app_config
         import i18n
-        from PyQt6.QtWidgets import QFileDialog, QMessageBox
+        from PyQt6.QtWidgets import QFileDialog
+        from message_box import MessageBox as QMessageBox
 
         self.addCleanup(i18n.set_language, i18n.get_language())
         self.win.lang_combo.setCurrentIndex(self.win.lang_combo.findData("en"))

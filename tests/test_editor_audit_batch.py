@@ -88,7 +88,7 @@ class TestCrlfPreserved(_Base):
         area, pane = self._open(p)
         pane.editor.setPlainText("x\ny\nz\n")
         from unittest.mock import patch
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as prompt:
             self.assertTrue(pane.save_file())
             prompt.assert_called_once()

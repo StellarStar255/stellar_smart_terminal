@@ -20,9 +20,10 @@ from PyQt6.QtCore import Qt, QAbstractNativeEventFilter, QEvent, QModelIndex, QP
 from PyQt6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QIcon, QKeySequence, QShortcut, QMouseEvent, QPainter, QPen, QPolygonF, QRegion
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMenu, QMessageBox, QPushButton, QStyle,
+    QListWidgetItem, QMenu, QPushButton, QStyle,
     QStyleOptionViewItem, QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget, QWIDGETSIZE_MAX,
 )
+from message_box import MessageBox as QMessageBox
 
 import app_config
 from git_widget import _make_git_tool_icon
@@ -4833,6 +4834,7 @@ class WindowNavigatorPanel(QWidget):
             msg_box.setStandardButtons(
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             )
+            msg_box.action(t("msg.close_window"), danger=True)
             msg_box.setDefaultButton(QMessageBox.StandardButton.No)
             from main_window_theme import message_box_qss
             msg_box.setStyleSheet(message_box_qss(th))

@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication
+from message_box import MessageBox as QMessageBox
 
 import ssh_control
 from remote_explorer_widget import _ForwardsDialog

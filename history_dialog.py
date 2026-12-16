@@ -7,9 +7,11 @@ import re
 from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QDialog, QVBoxLayout, QHBoxLayout, QTableWidget,
-    QTableWidgetItem, QPushButton, QLabel, QLineEdit, QMessageBox,
+    QTableWidgetItem, QPushButton, QLabel, QLineEdit,
     QHeaderView, QTextEdit, QSplitter, QWidget, QSizePolicy
 )
+from message_box import MessageBox as QMessageBox
+from message_box import notify
 from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont, QKeySequence, QShortcut, QTextCursor
 
@@ -688,7 +690,7 @@ class HistoryDialog(QDialog):
             for fmt in format_map.get(format_choice, ['html']):
                 try:
                     output_path = export_session(self.current_session, fmt, open_after=(fmt == 'html'))
-                    QMessageBox.information(self, t("history.export_success_title"), t("history.export_success_msg", path=output_path))
+                    notify(self, t("history.export_success_msg", path=output_path))
                 except Exception as e:
                     QMessageBox.critical(self, t("history.export_failed_title"), str(e))
 
@@ -701,7 +703,8 @@ class HistoryDialog(QDialog):
         reply = QMessageBox.question(
             self, t("history.confirm_delete_title"),
             t("history.confirm_delete_msg", id=session_id),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            action=t("history.delete"), danger=True,
         )
 
         if reply == QMessageBox.StandardButton.Yes:
@@ -712,7 +715,7 @@ class HistoryDialog(QDialog):
                     self._run_search()
                 self.preview.clear()
                 self.current_session = None
-                QMessageBox.information(self, t("history.delete_success_title"), t("history.delete_success_msg"))
+                notify(self, t("history.delete_success_msg"))
             else:
                 QMessageBox.critical(self, t("history.delete_failed_title"), t("history.delete_failed_msg"))
 

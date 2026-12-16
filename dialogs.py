@@ -12,9 +12,11 @@ from pathlib import Path
 from PyQt6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProxyStyle, QPushButton, QScrollArea, QStyle,
+    QListWidgetItem, QMenu, QPlainTextEdit, QProxyStyle, QPushButton, QScrollArea, QStyle,
     QSizePolicy, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 )
+from message_box import MessageBox as QMessageBox
+from message_box import notify
 from PyQt6.QtCore import QEvent, QLineF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QCursor, QFont, QKeySequence, QPainter, QPen, QPixmap, QTextCursor
 
@@ -202,6 +204,7 @@ def confirm_preset_run(parent, preset, commands):
     box.setText(t("preset.run_question", name=preset.get("name") or t("common.unnamed")))
     box.setInformativeText("\n".join(commands))
     box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+    box.action(t("explorer.run"))
     box.setDefaultButton(QMessageBox.StandardButton.Cancel)
     return box.exec() == QMessageBox.StandardButton.Yes
 
@@ -1587,7 +1590,8 @@ class LLMConfigDialog(QDialog):
             name = config.get('name') or t("llm.unnamed")
             ret = QMessageBox.question(
                 self, t("llm.delete_confirm_title"),
-                t("llm.delete_confirm", name=name))
+                t("llm.delete_confirm", name=name),
+                action=t("preset.delete"), danger=True)
             if ret != QMessageBox.StandardButton.Yes:
                 return
             config_index = self.configs.index(config)
@@ -1610,14 +1614,14 @@ class LLMConfigDialog(QDialog):
         cid = item.data(Qt.ItemDataRole.UserRole) if item else None
         config = self._get_config_by_id(cid) if cid else None
         if not config:
-            QMessageBox.warning(self, t("llm.copy_success"), t("llm.select_first"))
+            QMessageBox.warning(self, t("llm.config_title"), t("llm.select_first"))
             return
         # 同步当前编辑内容后再导出
         self._on_field_changed()
         export = self._saved_profile(config)
         text = json.dumps(export, ensure_ascii=False, indent=2)
         QApplication.clipboard().setText(text)
-        QMessageBox.information(self, t("llm.copy_success"), t("llm.copy_done"))
+        notify(self, t("llm.copy_done"))
 
     @staticmethod
     def _sanitize_cli_options(options):
@@ -1704,7 +1708,7 @@ class LLMConfigDialog(QDialog):
             last_row = self.config_list.count() - 1
         if last_row >= 0:
             self.config_list.setCurrentRow(last_row)
-        QMessageBox.information(self, t("llm.paste_success"), t("llm.paste_done", n=len(items)))
+        notify(self, t("llm.paste_done", n=len(items)))
 
     def _on_rows_moved(self, parent, start, end, destination, row):
         """拖拽排序后同步 configs 列表顺序"""
@@ -1983,7 +1987,8 @@ class DirectoryHistoryDialog(QDialog):
             reply = QMessageBox.question(
                 self, t("dirhistory.confirm_delete_title"),
                 t("dirhistory.confirm_delete_msg", path=dir_path),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                action=t("quick_launch.remove"), danger=True,
             )
             if reply == QMessageBox.StandardButton.Yes:
                 self.directories.pop(row)

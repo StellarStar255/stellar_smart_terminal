@@ -624,7 +624,7 @@ class RemoteForwardBadgeTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows OpenSSH compatibility')
     def test_windows_without_controlmaster_does_not_open_forward_editor(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
 
         panel = self._panel()
         host = self.hosts[0]

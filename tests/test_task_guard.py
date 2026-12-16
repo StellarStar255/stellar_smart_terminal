@@ -112,8 +112,8 @@ def test_confirmation_names_task_and_pane_without_arguments(monkeypatch):
     monkeypatch.setattr(task_guard, 'windows_parents', lambda: {})
     lines = task_guard.task_lines([term])
     assert len(lines) == 1
-    assert all(part in lines[0] for part in ('Garden', 'Orchard', 'Seedlings', 'grow'))
-    assert 'private-arg' not in lines[0]
+    assert all(part in ' '.join(lines[0]) for part in ('Garden', 'Orchard', 'Seedlings', 'grow'))
+    assert 'private-arg' not in ' '.join(lines[0])
 
 
 def test_windows_child_detail_and_opt_out(monkeypatch):

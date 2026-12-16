@@ -8,7 +8,8 @@ import paramiko
 import pytest
 from PyQt6.QtCore import QEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QInputDialog, QListWidgetItem, QMessageBox
+from PyQt6.QtWidgets import QApplication, QInputDialog, QListWidgetItem
+from message_box import MessageBox as QMessageBox
 
 from remote_explorer_widget import RemoteExplorerPanel, _ROLE_ENTRY
 from ssh_session import HostConfig
@@ -94,7 +95,7 @@ def test_double_click_and_password_recovery(server, tmp_path, monkeypatch, app, 
     prompts, opens, errors = [], [], []
     panel.host_connected.connect(opens.append)
     panel.error_occurred.connect(errors.append)
-    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args, **kwargs: errors.append(args[2]))
     cancel = False
 
     def answer(dialog):
@@ -203,7 +204,7 @@ def test_switch_target_while_password_dialog_is_open(server, tmp_path, monkeypat
     second = replace(first, user='second-user')
     connected, failures, handled = [], [], []
     panel.host_connected.connect(connected.append)
-    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: failures.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args, **kwargs: failures.append(args[2]))
     timer = QTimer()
     timer.setInterval(15)
 
@@ -260,7 +261,7 @@ def test_keychain_opt_in_reuse_replace_and_forget(server, app, monkeypatch):
     monkeypatch.setattr(ssh_keychain, '_delete', lambda host: store.pop(host.credential_key, None))
     monkeypatch.setattr(ssh_session, '_append_known_hosts', lambda entries: None)
     errors = []
-    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args, **kwargs: errors.append(args[2]))
     host = HostConfig('keychain-test', '127.0.0.1', 'tester', server.server_address[1])
     prompts = []
     answer = server.password
@@ -397,7 +398,7 @@ def test_keychain_access_denied_still_allows_manual_login(server, app, monkeypat
     notices, opened = [], []
     panel.error_occurred.connect(notices.append)
     panel.host_connected.connect(opened.append)
-    monkeypatch.setattr(QMessageBox, 'warning', lambda parent, title, message: notices.append(message))
+    monkeypatch.setattr(QMessageBox, 'warning', lambda parent, title, message, *args, **kwargs: notices.append(message))
     try:
         panel._connect_to(host)
         wait_for(lambda: bool(opened))

@@ -31,10 +31,11 @@ from typing import Optional
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QPushButton,
     QListWidget, QListWidgetItem, QTreeWidget, QTreeWidgetItem, QMenu,
-    QInputDialog, QMessageBox, QStackedWidget, QFileDialog, QLineEdit,
+    QInputDialog, QStackedWidget, QFileDialog, QLineEdit,
     QApplication, QSizePolicy, QProgressBar, QProgressDialog, QStatusBar, QStyle, QStyledItemDelegate,
     QAbstractItemView, QDialog, QComboBox, QCheckBox, QDialogButtonBox, QScrollArea, QStyleOptionViewItem,
 )
+from message_box import MessageBox as QMessageBox
 from PyQt6.QtCore import (Qt, pyqtSignal, QTimer, QMimeData, QUrl, QSize, QEvent, QEventLoop, QMetaObject,
                           QRectF, QItemSelectionModel, QThreadPool, QStandardPaths)
 from PyQt6.QtGui import (QAction, QActionGroup, QCursor, QDrag, QShortcut,
@@ -1664,6 +1665,7 @@ class _ForwardsDialog(QDialog):
             force_btn = box.addButton(t("remote.fwd_force_btn"),
                                       QMessageBox.ButtonRole.AcceptRole)
             box.addButton(QMessageBox.StandardButton.Cancel)
+            force_btn.setProperty("danger", True)
             box.exec()
             if box.clickedButton() is not force_btn:
                 return False
@@ -3419,6 +3421,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             t("remote.delete_host_confirm").format(alias=host.alias),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
+            action=t("remote.delete"), danger=True,
         )
         if resp != QMessageBox.StandardButton.Yes:
             return
@@ -3806,7 +3809,8 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             self, t("remote.fwd_title", host=host.alias),
             t("remote.fwd_mfa_qos_relogin"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
+            QMessageBox.StandardButton.No,
+            action=t("remote.reconnect"))
         if ret != QMessageBox.StandardButton.Yes:
             return False
         self._drop_master(host)
@@ -4250,7 +4254,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._subtitle_label.setText(sess.host_config.alias)
         if error:
             if not self._auth_cancelled:
-                QMessageBox.warning(self, t("remote.connect_failed_title"), error)
+                self._offer_connection_retry(sess, error, recovering=True)
             return
         self._show_tree_view()
         self._populate_tree_root(restoring=True)
@@ -4347,10 +4351,22 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._session = None
         if self._auth_cancelled:
             return
-        QMessageBox.warning(
+        self._offer_connection_retry(sess, msg)
+
+    def _offer_connection_retry(self, sess, error, *, recovering=False):
+        host = sess.host_config
+        buttons = QMessageBox.StandardButton
+        generation = self._top_level_gen
+        summary = error.strip().splitlines()[0][:160] if error.strip() else ''
+        reply = QMessageBox.warning(
             self, t("remote.connect_failed_title"),
-            t("remote.connect_failed_msg", host=sess.host_config.alias, error=msg),
+            t("remote.connect_failed_msg", host=host.alias, error=summary) + "\n\n" + t("notice.ssh"),
+            buttons.Retry | buttons.Cancel, buttons.Cancel, details=error,
         )
+        if (reply == buttons.Retry and not sip.isdeleted(self)
+                and self._top_level_gen == generation
+                and self._session is (sess if recovering else None)):
+            self._connect_to(host)
 
     def _disconnect(self, *, forget=True):
         self._download_status.reset(remember_failures=True)
@@ -5073,6 +5089,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             t("remote.bookmarks_clear_confirm_msg", host=host, count=len(entries)),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,  # 默认聚焦 No，避免回车误清
+            action=t("log.clear"), danger=True,
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -6684,9 +6701,11 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         targets = [(entry, item.parent() if item is not None else None)
                    for entry, item in entries]
         confirm = QMessageBox.question(
-            self, t("remote.confirm_delete_title"), msg,
+            self, t("remote.confirm_delete_title"), f"{sess.host_config.alias}\n{msg}",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
+            action=t("remote.delete"), danger=True,
+            details="\n".join(entry.path for entry, _ in targets),
         )
         if confirm != QMessageBox.StandardButton.Yes or sess is not self._session:
             return
@@ -7236,7 +7255,9 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         reply = QMessageBox.question(
             self, t("remote.move_confirm_title"), msg,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
+            QMessageBox.StandardButton.No,
+            action=t("notice.move"),
+            details="\n".join(move[0] for move in moves),
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -7336,6 +7357,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 t("remote.drag_large_confirm", names=names),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
+                action=t("remote.download"),
             )
             if confirm != QMessageBox.StandardButton.Yes:
                 return []

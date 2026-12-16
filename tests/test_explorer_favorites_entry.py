@@ -120,7 +120,7 @@ class TestBreadcrumbContextMenu(_Base):
         from unittest.mock import patch
         from PyQt6.QtTest import QTest
         from PyQt6.QtGui import QDesktopServices
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
 
         name = "中文 #1.txt"
         path = os.path.join(self.tmp, name)

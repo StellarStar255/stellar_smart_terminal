@@ -67,8 +67,7 @@ def message_box_qss(theme: dict, check_image: str = "") -> str:
 
     追加到 MainWindow 的样式表里之后，窗口下所有 QMessageBox（包括
     QMessageBox.warning() 这类静态调用弹出的）都按 Qt 层叠继承到，不必逐处
-    设样式。设计要点：正文不用系统默认的粗体（macOS 上 Qt 把消息框主文案
-    设成粗体，多行 git 输出看着像一坨），说明文字用次要色，默认按钮走
+    设样式。设计要点：标题加粗，正文常规字重，默认按钮走
     accent 主色、其它按钮为次要样式，按钮圆角与工具栏一致。
 
     按钮**不能写 min-width**（哪怕写 0）：样式表里一出现 min-width，Qt 就把按钮的
@@ -94,14 +93,21 @@ def message_box_qss(theme: dict, check_image: str = "") -> str:
                 font-size: 13px;
             }}
             QMessageBox QLabel#qt_msgbox_label {{
-                font-size: 14px;
-                font-weight: normal;
-                padding: 4px 4px 2px 0px;
+                font-size: 16px;
+                font-weight: bold;
+                padding: 2px 4px 4px 0px;
             }}
             QMessageBox QLabel#qt_msgbox_informativelabel {{
-                color: {theme.get('text_dim', '#888888')};
+                color: {theme.get('text', '#333333')};
                 font-weight: normal;
                 padding: 0px 4px 6px 0px;
+            }}
+            QMessageBox QTextBrowser, QMessageBox QPlainTextEdit {{
+                background-color: {theme.get('bg_medium', '#ffffff')};
+                color: {theme.get('text', '#333333')};
+                border: 1px solid {theme.get('border', '#b6b6bd')};
+                border-radius: 6px;
+                padding: 4px;
             }}
             QMessageBox QCheckBox {{
                 color: {theme.get('text', '#333333')};
@@ -139,6 +145,14 @@ def message_box_qss(theme: dict, check_image: str = "") -> str:
                 background-color: {accent};
                 border-color: {accent};
                 color: #ffffff;
+            }}
+            QMessageBox QPushButton[danger="true"] {{
+                background-color: #b52d38;
+                border-color: #b52d38;
+                color: white;
+            }}
+            QMessageBox QPushButton[danger="true"]:hover {{
+                background-color: #96232e;
             }}
             QMessageBox QPushButton:default:hover {{
                 background-color: {theme.get('accent_hover', accent)};

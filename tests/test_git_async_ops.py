@@ -825,7 +825,7 @@ panel.shutdown()
         self.assertEqual(widget.generate_btn.text(), t('git.generate_msg'))
 
     def test_generate_prompts_before_reading_diff_when_openai_key_is_missing(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         from i18n import t
 
         profile = {'api_base': 'https://api.openai.com/v1', 'model': 'test', 'api_key': ' '}
@@ -1237,7 +1237,7 @@ panel.shutdown()
         self.assertEqual(_git(self.repo, 'rev-list', '--count', 'HEAD'), '2')
 
     def _confirm_history_action(self, action, *args):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
 
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
             action(*args)
@@ -1721,7 +1721,7 @@ panel.shutdown()
         self.assertTrue(self.panel.commit_widget.push_btn.isEnabled())
 
     def test_discard_finishes_before_checkout_in_another_panel(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         from git_widget import GitPanel
 
         _git(self.repo, 'branch', 'field-notes')
@@ -1771,7 +1771,7 @@ panel.shutdown()
             other.deleteLater()
 
     def test_conflict_resolution_and_merge_commit_finish_before_checkout(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
 
         note = Path(self.repo, 'a.txt')
         _git(self.repo, 'branch', 'field-notes')
@@ -1817,7 +1817,7 @@ panel.shutdown()
 
     def test_queued_discard_rechecks_head_after_external_switch(self):
         from i18n import t
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
 
         _git(self.repo, 'branch', 'field-notes')
         entered, release = Event(), Event()
@@ -1842,7 +1842,7 @@ panel.shutdown()
 
     def test_discard_retry_does_not_cross_a_terminal_branch_switch(self):
         from i18n import t
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
 
         _git(self.repo, 'branch', 'field-notes')
         manager = self.panel.git_manager

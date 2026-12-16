@@ -14,7 +14,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+from message_box import MessageBox as QMessageBox
 
 import ssh_control  # noqa: E402
 from ssh_session import HostConfig  # noqa: E402

@@ -451,7 +451,8 @@ class TestRemoteTreePoll(_Base):
 class TestCreateFromContextMenu(_Base):
     def test_default_app_opens_only_successful_downloads_in_isolated_paths(self):
         from PyQt6.QtGui import QDesktopServices
-        from PyQt6.QtWidgets import QMenu, QMessageBox
+        from PyQt6.QtWidgets import QMenu
+        from message_box import MessageBox as QMessageBox
         from i18n import t
 
         panel = self._panel()
@@ -703,7 +704,7 @@ class TestCreateFromContextMenu(_Base):
             refresh.assert_called_once_with(p._tree.topLevelItem(0), "/x/sub")
 
     def test_batch_delete_refreshes_once_per_parent_and_reports_failures_together(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         p = self._panel()
         p._session = mock.Mock()
         entries = []

@@ -7,7 +7,8 @@ from unittest import mock
 from PyQt6.QtCore import QPoint, Qt, QItemSelectionModel
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QMenu, QMessageBox
+from PyQt6.QtWidgets import QMenu
+from message_box import MessageBox as QMessageBox
 
 import explorer_clipboard
 from i18n import t
@@ -194,8 +195,10 @@ class TestSearchActions(_Base):
                          [e.path for e in self.entries])
         pending = [Future(), Future()]
         panel._session.submit.side_effect = pending
-        with mock.patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+        with mock.patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as prompt:
             self.menu_action(0, t('remote.delete'))
+        self.assertIn('test-host', prompt.call_args.args[2])
+        self.assertEqual(prompt.call_args.kwargs['details'].splitlines(), [e.path for e in self.entries])
         self.assertEqual([call.args[1] for call in panel._session.submit.call_args_list],
                          [e.path for e in self.entries])
         for future in pending:

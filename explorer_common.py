@@ -19,9 +19,10 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer, QEvent, QEventLoop, QPoint, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QTransform
 from PyQt6.QtWidgets import (
-    QMessageBox, QCheckBox, QWidget, QLabel, QToolButton,
+    QCheckBox, QWidget, QLabel, QToolButton,
     QHBoxLayout, QMenu, QSizePolicy, QListWidget, QListWidgetItem,
 )
+from message_box import MessageBox as QMessageBox
 
 from file_persistence import _replace_file, publish_new_entry, rename_new_entry
 from i18n import t
@@ -401,10 +402,9 @@ class ExplorerSearchResults(NewFolderShortcutMixin, QListWidget):
         self.folder_requested.emit(data)
 
 
-# 冲突框「记住上次选择」：默认按钮跟着用户上次点的动作走（keep / skip /
-# overwrite；取消永远不当默认）。进程内存一份，另落到配置里跨重启保留。
+# 跨重启记住保留两者或跳过。覆盖只能明确选择或勾选应用到剩余项目。
 _CONFLICT_DEFAULT_KEY = 'paste_conflict_default'
-_CONFLICT_ACTIONS = ('keep', 'skip', 'overwrite')
+_CONFLICT_ACTIONS = ('keep', 'skip')
 _last_conflict_action = None
 
 
@@ -480,9 +480,7 @@ def resolve_paste_conflict(parent, name: str,
     skip_btn = box.addButton(t("paste.btn_skip"), QMessageBox.ButtonRole.ActionRole)
     overwrite_btn = box.addButton(t("paste.btn_overwrite"), QMessageBox.ButtonRole.DestructiveRole)
     cancel_btn = box.addButton(t("paste.btn_cancel"), QMessageBox.ButtonRole.RejectRole)
-    # 默认按钮 = 上次的选择（首次为保留二者），连着处理一批同类冲突时回车即可
-    box.setDefaultButton({'keep': keep_btn, 'skip': skip_btn,
-                          'overwrite': overwrite_btn}[_default_conflict_action()])
+    box.setDefaultButton(skip_btn if _default_conflict_action() == 'skip' else keep_btn)
     apply_all = QCheckBox(t("paste.apply_to_all"))
     box.setCheckBox(apply_all)
     # 传输进度窗口是置顶的，会盖住这个模态框让人点不到（按钮点不着 =

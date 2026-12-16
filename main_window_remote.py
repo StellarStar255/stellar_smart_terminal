@@ -637,7 +637,8 @@ class RemotePanelMixin:
 
     def _ask_connect_for_paste(self, host) -> bool:
         """没有可用会话：问一句「连接 {host} 并上传？」。True = 连。"""
-        from PyQt6.QtWidgets import QMessageBox, QWidget
+        from PyQt6.QtWidgets import QWidget
+        from message_box import MessageBox as QMessageBox
         box = QMessageBox(self if isinstance(self, QWidget) else None)
         box.setWindowTitle(t("remote_paste.connect_title"))
         box.setText(t("remote_paste.connect_msg", host=host.alias))

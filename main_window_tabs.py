@@ -559,7 +559,7 @@ class TabSplitMixin:
             self.statusbar.showMessage(t("msg.cannot_close_only_terminal"), 3000)
             return
 
-        if not confirm_close(self, [terminal_to_close]):
+        if not confirm_close(self, [terminal_to_close], split=True):
             return
         if (self.tab_widget.currentIndex() != idx
                 or terminal_to_close not in self.tab_terminals.get(idx, [])):

@@ -15,9 +15,10 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel,
     QPushButton, QComboBox, QScrollArea, QListWidget,
     QListWidgetItem, QPlainTextEdit, QSizePolicy,
-    QMessageBox, QDialog, QTextEdit, QSplitter,
+    QDialog, QTextEdit, QSplitter,
     QLineEdit, QMenu, QInputDialog, QListView, QWidgetAction
 )
+from message_box import MessageBox as QMessageBox
 from PyQt6.QtCore import (
     Qt, pyqtSignal, QSize, QThread, QTimer, QPoint, QRect, QPointF, QRectF,
     QCoreApplication, QEvent, QSortFilterProxyModel,
@@ -2979,6 +2980,7 @@ class _StashDialog(QDialog):
                 t("git.stash_drop_confirm_msg", ref=f"stash@{{{idx}}}"),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
+                action=t("git.stash_drop_confirm_title"), danger=True,
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
@@ -3439,6 +3441,7 @@ class GitPanel(QWidget):
             t("git.confirm_revert_msg", short=short),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
+            action=t("git.ctx_revert"),
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -3461,6 +3464,7 @@ class GitPanel(QWidget):
             t(msg_key, short=short),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
+            action=f'{t("toolbar_mgr.reset")} ({mode})', danger=True,
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -3637,6 +3641,7 @@ class GitPanel(QWidget):
             t("git.merge_abort_confirm_msg"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
+            action=t("git.merge_abort_btn"), danger=True,
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -3653,6 +3658,7 @@ class GitPanel(QWidget):
             t(key, path=path),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
+            action=t("git.menu_resolve_ours" if side == "ours" else "git.menu_resolve_theirs"), danger=True,
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -3719,6 +3725,7 @@ class GitPanel(QWidget):
             t("git.delete_branch_confirm_msg", name=name),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
+            action=t("git.delete_branch_title"), danger=True,
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -3749,6 +3756,7 @@ class GitPanel(QWidget):
                 t("git.delete_branch_force_msg", name=name),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
+                action=t("notice.force"), danger=True,
             )
             if force_reply != QMessageBox.StandardButton.Yes:
                 return
@@ -4197,7 +4205,8 @@ class GitPanel(QWidget):
             t("git.confirm_discard_title"),
             t("git.confirm_discard_msg", path=path),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No
+            QMessageBox.StandardButton.No,
+            action=t("git.menu_discard"), danger=True,
         )
         if reply == QMessageBox.StandardButton.Yes:
             self._queue_index_operation(
@@ -4526,6 +4535,7 @@ class GitPanel(QWidget):
                 self, t("git.generate_no_config_title"), message,
                 QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Open,
+                action=t("llm.config_title"),
             )
             if choice == QMessageBox.StandardButton.Open and main_window is not None:
                 main_window._show_llm_config(selected_config=config)

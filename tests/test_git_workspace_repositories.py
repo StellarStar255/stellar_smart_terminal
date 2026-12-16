@@ -9,7 +9,8 @@ import pytest
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication
+from message_box import MessageBox as QMessageBox
 
 from git_manager import GitManager
 from git_repository_picker import GitRepositoryPicker

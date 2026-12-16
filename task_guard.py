@@ -1,4 +1,5 @@
 """Best-effort, local task detection at close time only."""
+from html import escape
 import os
 import time
 import sys
@@ -180,42 +181,60 @@ def task_lines(panes):
         if info is None:
             continue
         window = getattr(term, '_owner_window', None)
-        parts = []
+        project = tab = pane = ''
         if window is not None:
             idx = window._find_tab_of_terminal(term)
             if idx is not None:
                 group = window.tab_terminals[idx]
-                parts.extend([window._custom_window_title or os.path.basename(window.tab_cwds.get(idx) or ''),
-                              window.tab_widget.tabText(idx)])
+                folder = os.path.basename(getattr(window, 'tab_cwds', {}).get(idx) or '')
+                project = window._custom_window_title or folder
+                tab = window.tab_widget.tabText(idx)
+                page = window.tab_widget.widget(idx) if hasattr(window.tab_widget, 'widget') else None
+                if folder and folder == project and not getattr(page, '_custom_tab_name', None):
+                    tab = tab.removesuffix('-' + folder)
+                if tab == project:
+                    tab = ''
                 if len(group) > 1:
-                    parts.append(term.get_split_label() or f'#{group.index(term) + 1}')
-        parts.append(info)
-        lines.append('  ›  '.join(' '.join(p.split())[:72] for p in parts if p))
+                    pane = term.get_split_label() or f'#{group.index(term) + 1}'
+        name, _, status = info.rpartition(' · ')
+        if name and (tab.casefold() == name.casefold() or tab.casefold().startswith(name.casefold() + ' ')):
+            name = ''
+        task = ' · '.join(filter(None, (tab, name)))
+        lines.append((project, task, pane, status))
     return lines
 
 
 def task_message(lines, message=''):
     if not lines:
         return message
-    return '\n'.join(filter(None, [t('tasks.count', n=len(lines)), *lines[:6],
-                                   '…' if len(lines) > 6 else '', message]))
+    summary = t('tasks.one') if len(lines) == 1 else t('tasks.count', n=len(lines))
+    return '\n'.join(filter(None, (message, summary)))
 
 
 def show_details(box, lines):
     box.setTextFormat(Qt.TextFormat.PlainText)
-    if len(lines) > 6:
-        box.setDetailedText('\n'.join(lines))
+    labels = ('tasks.project', 'tasks.task', 'tasks.pane', 'transfer.col_status')
+    tables = []
+    for line in lines:
+        rows = ''.join(
+            f'<tr><td>{escape(t(key))}</td><td><b>{escape(value)}</b></td></tr>'
+            for key, value in zip(labels, line) if value)
+        tables.append(f'<table cellspacing="4" width="100%">{rows}</table>')
+    box.task_html = '<hr>'.join(tables)
 
 
-def confirm_close(window, panes):
+def confirm_close(window, panes, *, split=False):
     if not panes or not app_config.read_config().get('task_close_guard', True):
         return True
     lines = task_lines(panes)
     if not lines:
         return True
     buttons = QMessageBox.StandardButton
-    box = window._make_styled_message_box(QMessageBox.Icon.Warning, t('msg.confirm_close_title'),
+    action = t('pane.close' if split else 'tab.close')
+    heading = t('notice.close_pane' if split else 'notice.close_tab')
+    box = window._make_styled_message_box(QMessageBox.Icon.Warning, heading,
                                           task_message(lines), buttons.Yes | buttons.Cancel)
+    box.action(action, danger=True)
     show_details(box, lines)
     box.setDefaultButton(buttons.Cancel)
     box.setEscapeButton(buttons.Cancel)

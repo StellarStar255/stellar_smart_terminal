@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
-from PyQt6.QtWidgets import QApplication, QMessageBox, QInputDialog
+from PyQt6.QtWidgets import QApplication, QInputDialog
+from message_box import MessageBox as QMessageBox
 
 import forward_diagnostics as diagnostics
 from i18n import t

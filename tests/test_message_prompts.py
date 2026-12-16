@@ -1,0 +1,211 @@
+"""Exercise the real prompt widgets, including the Qt modal event loop."""
+import os
+from types import SimpleNamespace
+from unittest.mock import patch
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+import pytest
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QPlainTextEdit, QPushButton, QTextBrowser
+from i18n import get_language, set_language, SUPPORTED_LANGUAGES, t
+from main_window_theme import message_box_qss
+from message_box import MessageBox, notify
+from themes import THEMES
+import task_guard
+
+B = MessageBox.StandardButton
+
+
+@pytest.fixture
+def app():
+    qt = QApplication.instance() or QApplication([])
+    previous = get_language()
+    set_language('en')
+    yield qt
+    set_language(previous)
+
+
+def test_task_prompt_keeps_identity_and_escapes_markup(app):
+    term = SimpleNamespace()
+    term._owner_window = SimpleNamespace(
+        tab_widget=SimpleNamespace(tabText=lambda i: 'Bloom (spring)-Meadow'),
+        tab_cwds={0: '/garden/Meadow'}, tab_terminals={0: [term]},
+        _find_tab_of_terminal=lambda x: 0, _custom_window_title='')
+    with patch.object(task_guard, 'task_info', return_value='bloom · Running'):
+        lines = task_guard.task_lines([term])
+    assert lines == [('Meadow', 'Bloom (spring)', '', 'Running')]
+    assert '1 panes' not in task_guard.task_message(lines)
+    box = MessageBox()
+    box.setStandardButtons(B.Yes | B.Cancel)
+    box.action('Close Tab', danger=True)
+    box.setText(task_guard.task_message(lines))
+    task_guard.show_details(box, lines + [('<b>Oak</b>', 'x' * 240, 'North', 'Running')] * 8)
+    box.show()
+    app.processEvents()
+    view = box.findChild(QTextBrowser)
+    assert '<b>Oak</b>' in view.toPlainText()
+    assert view.verticalScrollBar().maximum() > 0
+    assert view.geometry().bottom() < box.button(B.Yes).mapTo(box, box.button(B.Yes).rect().topLeft()).y()
+    assert box.defaultButton() is box.escapeButton() is box.button(B.Cancel)
+    assert box.button(B.Yes).property('danger')
+    box.close()
+
+
+@pytest.mark.parametrize('key', [Qt.Key.Key_Return, Qt.Key.Key_Escape])
+def test_destructive_action_not_implicit(app, key):
+    seen = []
+    def press():
+        dialog = app.activeModalWidget()
+        seen.append((dialog.button(B.Yes).text(), dialog.button(B.No).text(), dialog.informativeText()))
+        QTest.keyClick(dialog, key)
+    QTimer.singleShot(0, press)
+    result = MessageBox.question(None, 'Files', '<b>Peaches</b>', action='Delete', danger=True)
+    assert result == B.No
+    assert seen == [('Delete', 'Cancel', '<b>Peaches</b>')]
+
+
+def test_draft_escape_preserves_backup(app):
+    QTimer.singleShot(0, lambda: QTest.keyClick(app.activeModalWidget(), Qt.Key.Key_Escape))
+    assert MessageBox.question(None, 'Draft', 'Orchard', B.Yes | B.No | B.Cancel, B.Yes,
+                               action='Restore', negative='Delete Backup') == B.Cancel
+
+
+def test_details_copy_and_collapse(app):
+    box = MessageBox()
+    box.setWindowTitle('Import')
+    box.setText('Unable to read file')
+    box.setStandardButtons(B.Ok)
+    text = 'A < B & C\n' * 200
+    box.setDetailedText(text)
+    box.show()
+    app.processEvents()
+    panel = box.findChild(QPlainTextEdit)
+    buttons = {b.text(): b for b in box.findChildren(QPushButton)}
+    assert panel.isHidden()
+    buttons['Details'].click()
+    app.processEvents()
+    assert panel.isVisible() and panel.isReadOnly()
+    assert panel.toPlainText() == text
+    clipboard = SimpleNamespace(setText=lambda s: copied.append(s))
+    copied = []
+    with patch.object(QApplication, 'clipboard', return_value=clipboard):
+        buttons['Copy'].click()
+    assert copied == [text]
+    assert box.isVisible()
+    buttons['Details'].click()
+    assert panel.isHidden()
+    box.close()
+
+
+def test_feedback_uses_status_bar(app):
+    from unittest.mock import Mock
+    parent = Mock()
+    notify(parent, 'Saved')
+    parent.window().statusbar.showMessage.assert_called_once_with('Saved', 4500)
+
+
+@pytest.mark.parametrize('language', SUPPORTED_LANGUAGES)
+def test_default_action_and_theme(app, language):
+    set_language(language)
+    for theme in THEMES.values():
+        box = MessageBox()
+        box.setStyleSheet(message_box_qss(theme))
+        box.setWindowTitle(t('editor.autosave_restore_title'))
+        box.setText(t('editor.autosave_restore_msg_stale', name='Forest', time='08:00', disk='09:00'))
+        box.setStandardButtons(B.Yes | B.No | B.Cancel)
+        box.action(t('notice.restore'))
+        box.action(t('notice.delete_backup'), danger=True, button=B.No)
+        box.show()
+        app.processEvents()
+        assert box.defaultButton() is box.button(B.Cancel)
+        assert box.button(B.No).text() == t('notice.delete_backup')
+        assert box.button(B.Cancel).text() == t('paste.btn_cancel')
+        for button in box.buttons():
+            assert button.width() >= button.minimumSizeHint().width()
+            assert button.height() >= button.minimumSizeHint().height()
+        box.close()
+
+
+@pytest.mark.parametrize('language', SUPPORTED_LANGUAGES)
+def test_update_actions_and_wrapped_warning(app, language):
+    from PyQt6.QtWidgets import QLabel
+    set_language(language)
+    box = MessageBox()
+    box.setStyleSheet(message_box_qss(THEMES['浅色']))
+    box.setWindowTitle(t('update.title'))
+    box.setIcon(box.Icon.Information)
+    box.setText(t('update.available', latest='v2.3', current='2.2'))
+    box.details_label = t('notice.release_notes')
+    box.setDetailedText('New tools\n' * 240)
+    box.addButton(t('update.download_install'), box.ButtonRole.AcceptRole)
+    box.addButton(t('update.open_page'), box.ButtonRole.ActionRole)
+    box.addButton(B.Cancel)
+    box.show()
+    app.processEvents()
+    for button in box.buttons():
+        assert button.width() >= button.minimumSizeHint().width()
+    assert box.defaultButton() == box.button(B.Cancel)
+    box.close()
+    box = MessageBox()
+    box.setStyleSheet(message_box_qss(THEMES['深蓝']))
+    box.setWindowTitle(t('git.confirm_reset_title'))
+    box.setText(t('git.confirm_reset_hard_msg', short='abcdeff'))
+    box.setIcon(box.Icon.Question)
+    box.setStandardButtons(B.Yes | B.No)
+    box.action(t('toolbar_mgr.reset'), danger=True)
+    box.show()
+    app.processEvents()
+    label = box.findChild(QLabel, 'qt_msgbox_informativelabel')
+    assert label.height() >= label.heightForWidth(label.width())
+    box.close()
+
+
+def test_restart_checkbox_and_cancel(app):
+    from PyQt6.QtWidgets import QCheckBox
+    box = MessageBox()
+    box.setIcon(box.Icon.Question)
+    box.setText(t('update.restart_confirm'))
+    box.setStandardButtons(B.Ok | B.Cancel)
+    box.action(t('notice.restart'), button=B.Ok)
+    box.setCheckBox(QCheckBox(t('update.reopen_windows')))
+    box.show()
+    app.processEvents()
+    assert box.checkBox().isVisible()
+    assert box.defaultButton() == box.button(B.Cancel)
+    assert box.button(B.Ok).text() == t('notice.restart')
+    box.close()
+
+
+def test_update_retries_only_on_request(app):
+    from main_window_update import UpdateMixin
+    from PyQt6.QtWidgets import QWidget
+    from unittest.mock import Mock
+
+    class Window(QWidget, UpdateMixin):
+        pass
+
+    window = Window()
+    window.statusbar = Mock()
+    window._check_for_updates = Mock()
+    with patch.object(MessageBox, 'warning', side_effect=[B.Cancel, B.Retry]):
+        window._on_update_check_error('Timed out')
+        window._check_for_updates.assert_not_called()
+        window._on_update_check_error('Timed out')
+        window._check_for_updates.assert_called_once()
+    window.deleteLater()
+
+
+def test_queued_translation_keeps_explicit_action(app):
+    from PyQt6.QtCore import QEvent
+    set_language('zh')
+    box = MessageBox()
+    box.setStandardButtons(B.Yes | B.No)
+    box.action(t('tab.close'), danger=True)
+    box.show()
+    QApplication.sendEvent(box, QEvent(QEvent.Type.LanguageChange))
+    app.processEvents()
+    assert box.button(B.Yes).text() == t('tab.close')
+    assert box.button(B.No).text() == t('paste.btn_cancel')
+    box.close()

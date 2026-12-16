@@ -1134,7 +1134,7 @@ def test_move_whole_subtree_via_outline(pane):
 
 def test_asset_review_protects_shared_and_rechecks(pane, tmp_path):
     from markdown_assets import AssetReview
-    from PyQt6.QtWidgets import QMessageBox
+    from message_box import MessageBox as QMessageBox
     folder = tmp_path / 'assets'
     folder.mkdir()
     for name in ['pear.png', 'apple tree.png', 'fruit.png', 'spare.png']:
@@ -1710,7 +1710,7 @@ def _export_pdf(pane, path, options=None):
     from markdown_export import PageOptions
     from markdown_export_ui import start_export
     from PyQt6.QtTest import QSignalSpy
-    from PyQt6.QtWidgets import QMessageBox
+    from message_box import MessageBox as QMessageBox
     with patch.object(QMessageBox, 'warning') as warning:
         dialog = start_export(pane, pane, path, True, options or PageOptions())
         warning.assert_not_called()
@@ -1856,7 +1856,7 @@ def test_reopen_and_live_edits(pane, tmp_path, app):
 @pytest.mark.parametrize('pdf', [True, False])
 def test_round27_export_job(pane, tmp_path, pdf):
     from PyQt6.QtCore import QTimer
-    from PyQt6.QtWidgets import QMessageBox
+    from message_box import MessageBox as QMessageBox
     from markdown_export_ui import start_export, preview_pdf
     from markdown_export import PageOptions
 
@@ -1886,7 +1886,7 @@ def test_round27_export_job(pane, tmp_path, pdf):
 
 
 def test_round27_mixed_and_index(pane, tmp_path):
-    from PyQt6.QtWidgets import QMessageBox
+    from message_box import MessageBox as QMessageBox
     from editor_status import statistics
     assert statistics('读完了。\n~~~\n' + 'print("pear")\n'*500 + '~~~', True)[3] == 1
     path = tmp_path / 'mixed.md'
@@ -2022,7 +2022,7 @@ def test_round30_incremental_budget(pane):
 
 
 def test_export_target_changed_while_rendering(pane, tmp_path):
-    from PyQt6.QtWidgets import QMessageBox
+    from message_box import MessageBox as QMessageBox
     from markdown_export_ui import start_export
     from markdown_export import PageOptions
 

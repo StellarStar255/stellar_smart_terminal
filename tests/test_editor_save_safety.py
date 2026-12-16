@@ -115,7 +115,7 @@ class TestAtomicSave(_Base):
             raise OSError("simulated replace failure")
 
         # 静默 save 失败弹窗
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         orig_warn = QMessageBox.warning
         QMessageBox.warning = staticmethod(lambda *a, **k: None)
         os.replace = boom
@@ -140,7 +140,7 @@ class TestQuitSaveGuard(_Base):
         self.assertTrue(area.prompt_save_all())  # 无改动 → 直接放行，不弹窗
 
     def test_cancel_aborts_close(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         area, pane, p = self._area_with_file()
         pane.editor.setPlainText("unsaved\n")
         self.assertTrue(area.has_unsaved())
@@ -155,7 +155,7 @@ class TestQuitSaveGuard(_Base):
         self.assertEqual(pane.editor.toPlainText(), "unsaved\n")
 
     def test_save_choice_persists(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         area, pane, p = self._area_with_file()
         pane.editor.setPlainText("saved on quit\n")
         orig = QMessageBox.question
@@ -170,7 +170,7 @@ class TestQuitSaveGuard(_Base):
         self.assertFalse(pane.is_modified())
 
     def test_discard_proceeds_without_writing(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         area, pane, p = self._area_with_file("disk\n")
         pane.editor.setPlainText("discarded\n")
         orig = QMessageBox.question
@@ -199,7 +199,7 @@ class TestSaveConflict(_Base):
     """#3：保存前若磁盘已被改新（其它窗格/外部），先征求用户，默认不覆盖。"""
 
     def test_conflict_no_aborts_and_preserves_disk(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         area, pane, p = self._area_with_file("v1\n")
         pane.editor.setPlainText("my local edit\n")
         self._make_disk_newer(pane, p, "external wrote this\n")
@@ -216,7 +216,7 @@ class TestSaveConflict(_Base):
             self.assertEqual(f.read(), "external wrote this\n")  # 磁盘未被覆盖
 
     def test_conflict_yes_overwrites(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         area, pane, p = self._area_with_file("v1\n")
         pane.editor.setPlainText("force mine\n")
         self._make_disk_newer(pane, p, "external\n")
@@ -240,7 +240,7 @@ class TestAutoSaveOnLeave(_Base):
 
     def _no_dialogs(self):
         """上下文：把 QMessageBox 的问答/警告换成会让测试失败的哨兵。"""
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
 
         seen = []
         orig_q, orig_w = QMessageBox.question, QMessageBox.warning
@@ -417,7 +417,7 @@ class TestExternalChangeAfterSave(_Base):
     改动不再被吞掉。"""
 
     def test_self_save_recognized_no_prompt(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         area, pane, p = self._area_with_file("a\n")
         pane.editor.setPlainText("b\n")
         self.assertTrue(pane.save_file())
@@ -473,7 +473,7 @@ class TestCRLFLineEndings(_Base):
                          "CRLF 文件刚载入不应被判为已修改")
 
     def test_crlf_external_change_reloads_without_prompt(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         area, pane, p = self._area_with_crlf_file("a\nb\n")
         with open(p, "wb") as f:
             f.write(b"external\r\nnew\r\n")
@@ -493,11 +493,23 @@ class TestCRLFLineEndings(_Base):
 
 
 class TestStaleAutosaveRestore(_Base):
-    """#5：备份比磁盘旧时，恢复对话框默认「否」并用警示文案，避免顺手回车覆盖
+    """#5：备份比磁盘旧时，恢复对话框默认「取消」并用警示文案，避免顺手回车覆盖
     较新的磁盘内容。"""
 
-    def test_disk_newer_defaults_to_no(self):
-        from PyQt6.QtWidgets import QMessageBox
+    def test_cancel_keeps_draft_available_for_later_recovery(self):
+        from message_box import MessageBox
+        area, pane, path = self._area_with_file("orchard")
+        pane.editor.setPlainText("pear trees")
+        pane._autosave_tick()
+        record = pane._backup_paths()[0]
+        with unittest.mock.patch.object(MessageBox, "question", return_value=MessageBox.StandardButton.Cancel):
+            self.assertIsNone(pane._maybe_restore_autosave(path, "orchard"))
+        self.assertTrue(os.path.isfile(record))
+        with unittest.mock.patch.object(MessageBox, "question", return_value=MessageBox.StandardButton.Yes):
+            self.assertEqual(pane._maybe_restore_autosave(path, "orchard"), "pear trees")
+
+    def test_disk_newer_defaults_to_cancel(self):
+        from message_box import MessageBox as QMessageBox
         area, pane, p = self._area_with_file("disk v1\n")
         # 制造一个比磁盘"旧"的崩溃恢复备份
         pane.editor.setPlainText("old unsaved\n")
@@ -514,7 +526,7 @@ class TestStaleAutosaveRestore(_Base):
         captured = {}
         orig = QMessageBox.question
 
-        def fake_q(parent, title, text, buttons, default=None):
+        def fake_q(parent, title, text, buttons, default=None, **kwargs):
             captured["default"] = default
             captured["text"] = text
             return QMessageBox.StandardButton.No
@@ -525,8 +537,8 @@ class TestStaleAutosaveRestore(_Base):
         finally:
             QMessageBox.question = orig
         self.assertIsNone(restored)  # No → 不恢复
-        self.assertEqual(captured.get("default"), QMessageBox.StandardButton.No,
-                         "磁盘更新时默认按钮应为 No")
+        self.assertEqual(captured.get("default"), QMessageBox.StandardButton.Cancel,
+                         "磁盘更新时默认应保留备份")
 
 
 
@@ -566,7 +578,7 @@ class TestContentConflict(_Base):
         self.assertTrue(pane.save_file(silent=True))
 
     def test_declining_reload_does_not_authorize_auto_overwrite(self):
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         area, pane, p = self._area_with_file('original\n')
         pane.editor.setPlainText('local edit\n')
         self._make_disk_newer(pane, p, 'external edit\n')
@@ -664,7 +676,7 @@ class TestRecoveryAtomicity(_Base):
 
     def test_unusable_first_record_does_not_hide_another_draft(self):
         from pathlib import Path
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         for first in ['disk', 'STELLAR_RECOVERY_V1\n{']:
             with self.subTest(first=first):
                 _, pane, path = self._area_with_file('disk')
@@ -708,7 +720,7 @@ class TestRecoveryAtomicity(_Base):
 
     def test_legacy_plaintext_recovery_is_supported(self):
         from pathlib import Path
-        from PyQt6.QtWidgets import QMessageBox
+        from message_box import MessageBox as QMessageBox
         _, pane, path = self._area_with_file('disk')
         backup, _ = pane._backup_paths()
         Path(backup).parent.mkdir(exist_ok=True)

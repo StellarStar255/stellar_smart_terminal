@@ -30,10 +30,11 @@ logger = get_logger(__name__)
 import app_config
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QTreeView, QMenu, QLineEdit, QMessageBox,
+    QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QTreeView, QMenu, QLineEdit,
     QAbstractItemView, QApplication, QStyledItemDelegate, QListWidgetItem,
     QStyle, QStyleOptionViewItem, QToolButton, QToolTip,
 )
+from message_box import MessageBox as QMessageBox
 from PyQt6.QtCore import (
     Qt, QDir, QFile, QFileInfo, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, pyqtSignal, QTimer, QEvent, QSize, QLibraryInfo, QVersionNumber, QSortFilterProxyModel,
 )
@@ -1397,7 +1398,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 if exc is not None:
                     errors.append(f"{os.path.basename(src)}: {exc}")
         if errors:
-            QMessageBox.warning(self, "Copy failed", "\n".join(errors))
+            QMessageBox.warning(self, t("explorer.copy") + " · " + t("explorer.error"), "\n".join(errors))
         # QFileSystemModel 监听文件系统变化，会自动刷新；保底再 refresh 一次
         self.refresh()
 
@@ -2602,6 +2603,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             self, t("explorer.confirm_delete_title"), msg,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
+            action=t("notice.trash"), danger=True,
+            details="\n".join(os.path.abspath(p) for p in valid),
         )
         if reply != QMessageBox.StandardButton.Yes:
             return

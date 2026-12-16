@@ -41,7 +41,7 @@ class MessageBoxThemeTest(unittest.TestCase):
     def test_main_window_stylesheet_carries_message_box_rules(self):
         ss = self.mw.styleSheet()
         self.assertIn('QMessageBox {', ss)
-        self.assertIn('qt_msgbox_label', ss)          # 主文案不再粗体
+        self.assertIn('qt_msgbox_label', ss)          # 主标题独立样式
         self.assertIn('QMessageBox QPushButton:default', ss)   # 默认按钮走 accent
 
     def test_static_message_box_under_window_inherits_theme(self):

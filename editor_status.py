@@ -6,7 +6,8 @@ import re
 from PyQt6.QtCore import Qt, QTimer, QEvent
 from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QPushButton, QSizePolicy,
-                             QInputDialog, QMessageBox)
+                             QInputDialog)
+from message_box import MessageBox as QMessageBox
 from i18n import t
 import markdown_source
 

@@ -13,8 +13,9 @@ import shutil
 from PyQt6.QtCore import Qt, QObject, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QMessageBox, QProgressDialog, QPushButton,
+    QApplication, QCheckBox, QProgressDialog, QPushButton,
 )
+from message_box import MessageBox as QMessageBox
 from PyQt6 import sip
 
 import app_config
@@ -164,9 +165,15 @@ class UpdateMixin:
 
     def _on_update_check_error(self, err: str):
         self.statusbar.clearMessage()
-        self._styled_message_box(
-            QMessageBox.Icon.Warning, t("update.title"),
-            t("update.check_failed", error=err))
+        if self._retry_update("update.check_failed", err):
+            self._check_for_updates()
+
+    def _retry_update(self, key, error):
+        buttons = QMessageBox.StandardButton
+        reply = QMessageBox.warning(
+            self, t("update.title"), t(key, error=error),
+            buttons.Retry | buttons.Cancel, buttons.Cancel, details=error)
+        return reply == buttons.Retry and not sip.isdeleted(self)
 
     def _on_update_check_result(self, info: dict, auto: bool = False):
         """展示更新弹窗。auto=True 表示来自启动角标：用户取消时记住该版本，
@@ -184,14 +191,13 @@ class UpdateMixin:
             return
 
         notes = (info.get('notes') or '').strip()
-        if len(notes) > 1200:
-            notes = notes[:1200] + '…'
         box = QMessageBox(self)
         box.setWindowTitle(t("update.title"))
         box.setIcon(QMessageBox.Icon.Information)
         box.setText(t("update.available", latest=latest_tag,
-                      current=cur or '?'))
+                      current=cur or '?').splitlines()[0])
         if notes:
+            box.details_label = t("notice.release_notes")
             box.setDetailedText(notes)
         # 打包版（mac/Windows）且该 release 带对应平台产物才提供一键安装
         can_install = (app_updater.can_self_update()
@@ -271,6 +277,7 @@ class UpdateMixin:
                 QMessageBox.Icon.Question, t("update.title"),
                 t("update.restart_confirm"),
                 QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel)
+            box.action(t("notice.restart"), button=QMessageBox.StandardButton.Ok)
             reopen_chk = QCheckBox(t("update.reopen_windows"), box)
             reopen_chk.setChecked(bool(app_config.read_config().get(
                 'update_reopen_windows', True)))
@@ -295,9 +302,8 @@ class UpdateMixin:
                 return
             state['finished'] = True
             progress.close()
-            self._styled_message_box(
-                QMessageBox.Icon.Warning, t("update.title"),
-                t("update.download_failed", error=err))
+            if self._retry_update("update.download_failed", err):
+                self._start_update_download(asset)
 
         # 取消按钮和标题栏关闭都会发 canceled（Qt 在 closeEvent 里同样发射）
         progress.canceled.connect(on_cancelled)

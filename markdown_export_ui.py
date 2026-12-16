@@ -6,7 +6,8 @@ import sys
 
 from PyQt6.QtCore import QProcess, QUrl, QSize, Qt
 from PyQt6.QtGui import QDesktopServices, QImage, QPainter
-from PyQt6.QtWidgets import QAbstractScrollArea, QDialog, QDialogButtonBox, QMessageBox, QProgressDialog, QVBoxLayout
+from PyQt6.QtWidgets import QAbstractScrollArea, QDialog, QDialogButtonBox, QProgressDialog, QVBoxLayout
+from message_box import MessageBox as QMessageBox
 
 from file_persistence import atomic_writer
 from i18n import get_language, t
@@ -188,6 +189,7 @@ class ExportProgress(QProgressDialog):
             with atomic_writer(self.path, binary=True) as stream:
                 stream.write(data)
             box = QMessageBox(parent)
+            box.setWindowTitle(t("history.export_success_title"))
             box.setText(str(self.path))
             box.setIcon(QMessageBox.Icon.Information)
             box.setStandardButtons(QMessageBox.StandardButton.Close)

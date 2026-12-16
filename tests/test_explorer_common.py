@@ -147,13 +147,23 @@ class TestResolvePasteConflict(unittest.TestCase):
         self.assertEqual(_FakeMsgBox.last_default, 'keep')
 
     def test_default_button_follows_last_choice(self):
-        for choice in ('skip', 'overwrite', 'keep'):
+        for choice in ('skip', 'keep'):
             _FakeMsgBox._click = choice
             self.mod.resolve_paste_conflict(None, 'a.txt', None)
             _FakeMsgBox._click = 'cancel'
             self.mod.resolve_paste_conflict(None, 'b.txt', None)
             self.assertEqual(_FakeMsgBox.last_default, choice,
                              f"上次选了 {choice}，这次默认按钮应是它")
+
+    def test_overwrite_is_never_implicit_even_after_upgrade(self):
+        import app_config
+        app_config.read_config = lambda: {'paste_conflict_default': 'overwrite'}
+        _FakeMsgBox._click = 'overwrite'
+        self.assertEqual(self.mod.resolve_paste_conflict(None, 'pear.txt', None), ('overwrite', False))
+        self.assertEqual(_FakeMsgBox.last_default, 'keep')
+        _FakeMsgBox._click = 'cancel'
+        self.mod.resolve_paste_conflict(None, 'plum.txt', None)
+        self.assertEqual(_FakeMsgBox.last_default, 'keep')
 
     def test_cancel_never_becomes_default(self):
         _FakeMsgBox._click = 'skip'
@@ -168,9 +178,11 @@ class TestResolvePasteConflict(unittest.TestCase):
 
     def test_last_choice_is_persisted_and_restored(self):
         import app_config
-        _FakeMsgBox._click = 'overwrite'
+        _FakeMsgBox._click = 'keep'
         self.mod.resolve_paste_conflict(None, 'a.txt', None)
-        self.assertIn({'paste_conflict_default': 'overwrite'}, self._cfg_writes)
+        _FakeMsgBox._click = 'skip'
+        self.mod.resolve_paste_conflict(None, 'b.txt', None)
+        self.assertIn({'paste_conflict_default': 'skip'}, self._cfg_writes)
         # 新进程：模块状态为空，从配置读回
         self.mod._last_conflict_action = None
         app_config.read_config = lambda: {'paste_conflict_default': 'skip'}

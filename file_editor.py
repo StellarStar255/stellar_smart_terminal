@@ -41,10 +41,11 @@ from editor_highlighting import (
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPlainTextEdit, QPlainTextDocumentLayout,
-    QPushButton, QLabel, QFrame, QMessageBox, QDialog,
+    QPushButton, QLabel, QFrame, QDialog,
     QSplitter, QLineEdit, QTextEdit, QStackedWidget, QScrollArea,
     QSizePolicy, QMenu, QFileDialog, QTabBar, QApplication, QMainWindow, QToolTip,
 )
+from message_box import MessageBox as QMessageBox
 from PyQt6.QtCore import (
     Qt, pyqtSignal, QRect, QSize, QPoint, QFileSystemWatcher, QTimer, QEvent, QUrl,
     QBuffer, QIODevice, QLockFile,
@@ -5156,6 +5157,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
                       name=os.path.basename(path)),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No,
+                    action=t("paste.btn_overwrite"), danger=True,
                 )
                 if reply != QMessageBox.StandardButton.Yes:
                     return None
@@ -5167,7 +5169,8 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             answer = QMessageBox.question(
                 self, t('editor.save_changes_title'),
                 t('editor.mixed_endings', name=os.path.basename(path), ending=ending),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+                action=t("explorer.save"))
             if answer != QMessageBox.StandardButton.Yes:
                 return None
 
@@ -5255,7 +5258,11 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             if silent:
                 logger.debug("auto-save failed: %s", e, exc_info=True)
                 return False
-            QMessageBox.warning(self, t("editor.save_failed_title"), t("editor.save_failed_msg", error=e))
+            QMessageBox.warning(
+                self, t("editor.save_failed_title"),
+                t("editor.save_failed_msg", error=e) + "\n\n" + t("notice.save_help"),
+                details=str(e),
+            )
             return False
 
     def auto_save_if_dirty(self) -> bool:
@@ -5709,7 +5716,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             msg = t("editor.autosave_restore_msg_stale",
                     name=os.path.basename(file_path),
                     time=ts_text or "?", disk=disk_ts_text or "?")
-            default_btn = QMessageBox.StandardButton.No
+            default_btn = QMessageBox.StandardButton.Cancel
         else:
             msg = t("editor.autosave_restore_msg",
                     name=os.path.basename(file_path), time=ts_text or "?")
@@ -5718,12 +5725,15 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             self,
             t("editor.autosave_restore_title"),
             msg,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
             default_btn,
+            action=t("notice.restore"), negative=t("notice.delete_backup"),
         )
         if reply == QMessageBox.StandardButton.Yes:
             return backup_content
-        self._remove_autosave_backup(file_path)
+        # Cancel releases the recovery lock in _maybe_restore_autosave, retaining the draft.
+        if reply == QMessageBox.StandardButton.No:
+            self._remove_autosave_backup(file_path)
         return None
 
     # ---- 外部文件变更检测 ----
@@ -5857,6 +5867,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
                 t("editor.file_changed_with_local_msg", name=os.path.basename(path)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
+                action=t("notice.reload"), danger=True,
             )
             if reply != QMessageBox.StandardButton.Yes:
                 # 保留本地；字节基线保持不变，后续自动保存仍需避让磁盘改动。
@@ -5916,9 +5927,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             )
             if reply == QMessageBox.StandardButton.Save:
                 return self.save_file()
-            if reply == QMessageBox.StandardButton.Cancel:
-                return False
-            return True  # Discard
+            return reply == QMessageBox.StandardButton.Discard
         finally:
             self._confirming_file_close = False
 
