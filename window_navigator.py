@@ -4838,7 +4838,7 @@ class WindowNavigatorPanel(QWidget):
             lines = task_lines(term for group in getattr(window, "tab_terminals", {}).values()
                                for term in group)
             message = t("window.force_close_confirm_msg", title=title)
-            show_details(msg_box, lines)
+            show_details(msg_box, lines, th)
             msg_box.setText(task_message(lines, message))
             msg_box.setIcon(QMessageBox.Icon.Warning)
             msg_box.setStandardButtons(

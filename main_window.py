@@ -6649,7 +6649,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             QMessageBox.Icon.Warning if lines else QMessageBox.Icon.Question,
             t("msg.quit_app" if self._batch_closing else "msg.close_window"), task_message(lines, message),
             buttons.Yes | buttons.Cancel)
-        show_details(box, lines)
+        show_details(box, lines, self.THEMES[self.current_theme])
         box.action(t("msg.quit_app" if self._batch_closing else "msg.close_window"), danger=bool(lines))
         box.action(t("msg.keep_windows" if self._batch_closing else "msg.keep_window"), button=buttons.Cancel)
         box.setDefaultButton(buttons.Cancel)

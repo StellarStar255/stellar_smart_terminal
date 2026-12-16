@@ -8,6 +8,7 @@ import app_config
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QMessageBox
 from i18n import t
+from themes import is_light, waiting_input_color
 
 
 def windows_parents():
@@ -137,8 +138,8 @@ def startup_helper(pid, child):
         return True
 
 
-def task_info(term, parents, background):
-    """Return displayable executable names only. Never inspect command arguments."""
+def task_info(term, parents, background) -> tuple[str, str] | None:
+    """Return executable names and a status key. Never inspect command arguments."""
     foreground = foreground_risk(term)
     if not foreground and (not background or term.is_starting() or not term.is_running()):
         return None
@@ -150,22 +151,22 @@ def task_info(term, parents, background):
             children = [(child, name) for child, name in children if not startup_helper(pid, child)]
         if not children:
             return None
-        state = t('tasks.child' if sys.platform == 'win32' else 'tasks.background')
+        state = 'tasks.child' if sys.platform == 'win32' else 'tasks.background'
         names = list(dict.fromkeys(name for _, name in children if name))
-        return ' · '.join(filter(None, [', '.join(names[:4]), state]))
+        return ', '.join(names[:4]), state
     if getattr(term, '_ssh_recovery', None) is not None:
-        return 'SSH · ' + t('status.running' if term._ssh_recovery.connected else 'tasks.pending')
+        return 'SSH', 'status.running' if term._ssh_recovery.connected else 'tasks.pending'
     token = getattr(term, '_process_start_token', None)
     name = os.path.basename(token[0][0]) if token and token[0] else ''
     if term.is_starting() or getattr(term, '_preset_pending', False):
-        return ' · '.join(filter(None, [name, t('status.starting')]))
+        return name, 'status.starting'
     if pid and sys.platform != 'win32':
         try:
             pgid = os.tcgetpgrp(backend._master_fd)
             name = os.path.basename(process_image(pgid) or name)
         except (OSError, TypeError, AttributeError):
             pass
-    return ' · '.join(filter(None, [name, t('status.running')]))
+    return name, 'status.running'
 
 
 def at_risk(term, parents, background=True):
@@ -196,7 +197,7 @@ def task_lines(panes):
                     tab = ''
                 if len(group) > 1:
                     pane = term.get_split_label() or f'#{group.index(term) + 1}'
-        name, _, status = info.rpartition(' · ')
+        name, status = info
         if name and (tab.casefold() == name.casefold() or tab.casefold().startswith(name.casefold() + ' ')):
             name = ''
         task = ' · '.join(filter(None, (tab, name)))
@@ -211,14 +212,27 @@ def task_message(lines, message=''):
     return '\n'.join(filter(None, (message, summary)))
 
 
-def show_details(box, lines):
+def show_details(box, lines, theme):
     box.setTextFormat(Qt.TextFormat.PlainText)
-    labels = ('tasks.project', 'tasks.task', 'tasks.pane', 'transfer.col_status')
+    light = is_light(theme)
+    background = '#6b21a8' if light else '#c4b5fd'
+    colors = {
+        'status.running': '#166534' if light else '#4ade80',
+        'status.starting': '#92400e' if light else '#fbbf24',
+        'tasks.pending': waiting_input_color(theme),
+        'tasks.background': background,
+        'tasks.child': background,
+    }
+    labels = ('tasks.project', 'tasks.task', 'tasks.pane')
     tables = []
-    for line in lines:
+    for *fields, status in lines:
         rows = ''.join(
-            f'<tr><td>{escape(t(key))}</td><td><b>{escape(value)}</b></td></tr>'
-            for key, value in zip(labels, line) if value)
+            f'<tr><td width="25%">{escape(t(key))}</td><td><b>{escape(value)}</b></td></tr>'
+            for key, value in zip(labels, fields) if value)
+        value = escape(t(status))
+        if status in colors:
+            value = f'<span style="color:{colors[status]}">●&nbsp; {value}</span>'
+        rows += f'<tr><td width="25%">{escape(t("transfer.col_status"))}</td><td><b>{value}</b></td></tr>'
         tables.append(f'<table cellspacing="4" width="100%">{rows}</table>')
     box.task_html = '<hr>'.join(tables)
 
@@ -235,7 +249,7 @@ def confirm_close(window, panes, *, split=False):
     box = window._make_styled_message_box(QMessageBox.Icon.Warning, heading,
                                           task_message(lines), buttons.Yes | buttons.Cancel)
     box.action(action, danger=True)
-    show_details(box, lines)
+    show_details(box, lines, window.THEMES[window.current_theme])
     box.setDefaultButton(buttons.Cancel)
     box.setEscapeButton(buttons.Cancel)
     try:

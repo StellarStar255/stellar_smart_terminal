@@ -6,7 +6,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QPlainTextEdit, QPushButton, QTextBrowser
 from i18n import get_language, set_language, SUPPORTED_LANGUAGES, t
@@ -18,12 +18,18 @@ import task_guard
 B = MessageBox.StandardButton
 
 
+@pytest.fixture(scope='session')
+def prompt_application():
+    # Keep one Qt runtime for all native dialogs and their deferred deletions.
+    return QApplication.instance() or QApplication([])
+
+
 @pytest.fixture
-def app():
-    qt = QApplication.instance() or QApplication([])
+def app(prompt_application):
     previous = get_language()
     set_language('en')
-    yield qt
+    yield prompt_application
+    prompt_application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     set_language(previous)
 
 
@@ -33,15 +39,15 @@ def test_task_prompt_keeps_identity_and_escapes_markup(app):
         tab_widget=SimpleNamespace(tabText=lambda i: 'Bloom (spring)-Meadow'),
         tab_cwds={0: '/garden/Meadow'}, tab_terminals={0: [term]},
         _find_tab_of_terminal=lambda x: 0, _custom_window_title='')
-    with patch.object(task_guard, 'task_info', return_value='bloom · Running'):
+    with patch.object(task_guard, 'task_info', return_value=('bloom', 'status.running')):
         lines = task_guard.task_lines([term])
-    assert lines == [('Meadow', 'Bloom (spring)', '', 'Running')]
+    assert lines == [('Meadow', 'Bloom (spring)', '', 'status.running')]
     assert '1 panes' not in task_guard.task_message(lines)
     box = MessageBox()
     box.setStandardButtons(B.Yes | B.Cancel)
     box.action('Close Tab', danger=True)
     box.setText(task_guard.task_message(lines))
-    task_guard.show_details(box, lines + [('<b>Oak</b>', 'x' * 240, 'North', 'Running')] * 8)
+    task_guard.show_details(box, lines + [('<b>Oak</b>', 'x' * 240, 'North', 'status.running')] * 8, THEMES['暗夜紫'])
     box.show()
     app.processEvents()
     view = box.findChild(QTextBrowser)
@@ -198,7 +204,6 @@ def test_update_retries_only_on_request(app):
 
 
 def test_queued_translation_keeps_explicit_action(app):
-    from PyQt6.QtCore import QEvent
     set_language('zh')
     box = MessageBox()
     box.setStandardButtons(B.Yes | B.No)
@@ -209,3 +214,38 @@ def test_queued_translation_keeps_explicit_action(app):
     assert box.button(B.Yes).text() == t('tab.close')
     assert box.button(B.No).text() == t('paste.btn_cancel')
     box.close()
+
+
+@pytest.mark.parametrize('language', SUPPORTED_LANGUAGES)
+def test_task_status_colors_and_labels(app, language):
+    from PyQt6.QtGui import QColor
+    from themes import _rel_luminance, is_light
+
+    def luminance(color):
+        return _rel_luminance(*QColor(color).getRgbF()[:3])
+
+    set_language(language)
+    states = ['status.running', 'status.starting', 'tasks.pending', 'tasks.background', 'tasks.child']
+    lines = [('Meadow', 'Bloom', '', key) for key in states]
+    for theme in THEMES.values():
+        box = MessageBox()
+        box.setStyleSheet(message_box_qss(theme))
+        box.setStandardButtons(B.Cancel)
+        task_guard.show_details(box, lines, theme)
+        box.show()
+        app.processEvents()
+        doc = box.findChild(QTextBrowser).document()
+        cursor = doc.find('●')
+        expected = (['#166534', '#92400e', '#0369a1', '#6b21a8', '#6b21a8'] if is_light(theme)
+                    else ['#4ade80', '#fbbf24', '#38bdf8', '#c4b5fd', '#c4b5fd'])
+        for key, color in zip(states, expected):
+            assert not cursor.isNull()
+            assert cursor.charFormat().foreground().color().name() == color
+            label = doc.find(t(key), cursor)
+            assert not label.isNull()
+            assert label.charFormat().foreground().color().name() == color
+            low, high = sorted([luminance(color), luminance(theme['bg_medium'])])
+            assert (high + .05) / (low + .05) >= 4.5
+            cursor = doc.find('●', label)
+        assert cursor.isNull()
+        box.close()

@@ -72,7 +72,7 @@ def test_guard_opt_out_and_split_cancel(monkeypatch):
     term = SimpleNamespace(is_starting=lambda: True)
     box = Mock()
     box.exec.return_value = QMessageBox.StandardButton.Cancel
-    win = Mock()
+    win = Mock(THEMES={'night': {}}, current_theme='night')
     win._make_styled_message_box.return_value = box
     monkeypatch.setattr(task_guard.app_config, 'read_config', lambda: {'task_close_guard': False})
     assert task_guard.confirm_close(win, [term])
@@ -122,7 +122,7 @@ def test_windows_child_detail_and_opt_out(monkeypatch):
                            _process_start_token=(['pwsh.exe'], '.', ()),
                            _backend=SimpleNamespace(_child_pid=77))
     children = {77: [(88, 'orchard.exe')]}
-    assert 'orchard.exe' in task_guard.task_info(term, children, True)
+    assert task_guard.task_info(term, children, True) == ('orchard.exe', 'tasks.child')
     assert task_guard.task_info(term, children, False) is None
 
 
@@ -178,7 +178,9 @@ def test_native_powershell_idle_background_and_exit(tmp_path):
                              b"-ArgumentList '-NoProfile -Command Start-Sleep 2'\r")
         parents = wait_for_child(True)
         from pathlib import Path
-        assert Path(shell).name.lower() in task_guard.task_info(term, parents, True).lower()
+        names, status = task_guard.task_info(term, parents, True)
+        assert Path(shell).name.lower() in names.lower()
+        assert status == 'tasks.child'
         assert not task_guard.at_risk(term, parents, background=False)
         wait_for_child(False)
         assert backend.is_running
