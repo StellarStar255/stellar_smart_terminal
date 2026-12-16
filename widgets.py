@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
     QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox, QStyleOptionTab,
     QStylePainter, QTabBar, QTabWidget, QToolButton, QWidget
 )
-from PyQt6.QtCore import Qt, QTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, pyqtSignal
+from PyQt6.QtCore import QPropertyAnimation, QVariantAnimation, QEasingCurve, Qt, QTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QRegion
 
 from utils import parse_search_tokens, name_matches_tokens
@@ -966,6 +966,21 @@ class DropHintOverlay(QWidget):
         self._slot_font = None
         self._text_dim = QColor(text)
 
+        self._last_mode = None
+        self._slide = QPropertyAnimation(self, b'geometry', self)
+        self._slide.setDuration(110)
+        self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def place(self, rect):
+        self._slide.stop()
+        if self.isVisible() and self._mode == 'area' and self._last_mode == 'area':
+            self._slide.setStartValue(self.geometry())
+            self._slide.setEndValue(rect)
+            self._slide.start()
+        else:
+            self.setGeometry(rect)
+        self._last_mode = self._mode
+
     def set_colors(self, accent: str, text: str = '#ffffff'):
         self._accent = QColor(accent)
         self._text = QColor(text)
@@ -1072,13 +1087,14 @@ class DropHintOverlay(QWidget):
         p.setBrush(self._tint(38))
         p.setPen(QPen(self._tint(200), 1.5))
         p.drawRoundedRect(area, 10, 10)
-        if self._mode == 'page' and self._label:
+        if self._label and area.width() >= 65 and area.height() >= 36:
             from PyQt6.QtGui import QFont, QFontMetrics
             font = QFont(self.font())
             font.setPixelSize(13)
             font.setWeight(QFont.Weight.DemiBold)
             fm = QFontMetrics(font)
-            w = fm.horizontalAdvance(self._label) + 32
+            label = fm.elidedText(self._label, Qt.TextElideMode.ElideRight, int(area.width()) - 40)
+            w = fm.horizontalAdvance(label) + 32
             h = fm.height() + 16
             pill = QRectF(area.center().x() - w / 2, area.center().y() - h / 2, w, h)
             p.setPen(Qt.PenStyle.NoPen)
@@ -1086,7 +1102,7 @@ class DropHintOverlay(QWidget):
             p.drawRoundedRect(pill, h / 2, h / 2)
             p.setPen(self._text)
             p.setFont(font)
-            p.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), self._label)
+            p.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), label)
         p.end()
 
 
@@ -1100,6 +1116,7 @@ class TabDragPreview(QWidget):
     QApplication.topLevelAt(光标) 永远查不到它自己。
     """
 
+    _settling = {}
     SHADOW = 12          # 四周给阴影留的透明边
     RADIUS = 8
     CURSOR_OFFSET = QPoint(14, 10)   # 迷你窗口左上角相对光标的位置
@@ -1148,17 +1165,116 @@ class TabDragPreview(QWidget):
         m = self.SHADOW
         self.resize(self._card_w + 2 * m, self._card_h + 2 * m)
 
+        self._details = ''
+        self._action = ''
+        self._scale = 1.0
+        self._base_size = self.size()
+        self.cancel_drag = None
+        self.release_point = None
+        self.release_modifiers = None
+        self._opacity = 1.
+        self._fade = QVariantAnimation(self)
+        self._fade.valueChanged.connect(self._animate_card)
+        self._destination = None
+        self.setWindowFlag(Qt.WindowType.WindowTransparentForInput)
+
+    def watch_drag(self, cancel, details):
+        self.cancel_drag = cancel
+        self._details = details
+        self._base_size.setHeight(self._base_size.height() + 46)
+        QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if self.cancel_drag is not None:
+            if kind in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride) and event.key() == Qt.Key.Key_Escape:
+                event.accept()
+                if kind == QEvent.Type.KeyPress:
+                    self.cancel_drag()
+                return True
+            if kind == QEvent.Type.ApplicationDeactivate:
+                self.cancel_drag()
+            elif kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+                self.release_point = event.globalPosition().toPoint()
+                self.release_modifiers = event.modifiers()
+        return False
+
+    def show_drag(self):
+        self._opacity = .35
+        self._fade.setStartValue(.35)
+        self._fade.setEndValue(1.)
+        self._fade.setDuration(110)
+        self.show()
+        self._fade.start()
+
+    def _animate_card(self, value):
+        if self._destination is None:
+            self._opacity = value
+        else:
+            self._opacity = 1. - value
+            self._scale = self._start_scale * (1. - .8 * value)
+            self.resize(self._base_size * self._scale)
+            center = self._start_center + (self._destination - self._start_center) * value
+            self.move(center - self.rect().center())
+        self.update()
+
+    def settle(self, destination):
+        if not self.isVisible() or destination is None:
+            self.close()
+            return
+        self._fade.stop()
+        self._start_scale = self._scale
+        self._start_center = self.geometry().center()
+        self._destination = destination
+        self._fade.setStartValue(0.)
+        self._fade.setEndValue(1.)
+        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fade.setDuration(145)
+        # Keep this top-level tooltip alive only until the transition ends.
+        self._fade.finished.connect(self.close)
+        token = object()
+        self._settling[token] = self
+
+        def release():
+            TabDragPreview._settling.pop(token, None)
+
+        self._fade.finished.connect(release)
+        self.destroyed.connect(release)
+        self._fade.start()
+
+    def stop_watching(self):
+        self.cancel_drag = None
+        QApplication.instance().removeEventFilter(self)
+
+    def set_action(self, label, colors):
+        if (self._action, self._accent.name()) != (label, colors[0]):
+            self._action = label
+            self._accent, self._ink = map(QColor, colors)
+            self.update()
+
     def follow(self, cursor_pos: QPoint):
-        """把迷你窗口放到光标右下方（扣掉阴影边，窗口本身落在 CURSOR_OFFSET 处）。"""
-        m = self.SHADOW
-        self.move(cursor_pos + self.CURSOR_OFFSET - QPoint(m, m))
+        screen = QApplication.screenAt(cursor_pos) or self.screen()
+        bounds = screen.availableGeometry()
+        self._scale = min(1., bounds.width() * .46 / self._base_size.width(),
+                          bounds.height() * .58 / self._base_size.height())
+        self.resize(self._base_size * self._scale)
+        pos = cursor_pos + self.CURSOR_OFFSET - QPoint(self.SHADOW, self.SHADOW)
+        if pos.x() + self.width() > bounds.right() + 1:
+            pos.setX(cursor_pos.x() - self.width() - 5)
+        if pos.y() + self.height() > bounds.bottom() + 1:
+            pos.setY(cursor_pos.y() - self.height() - 5)
+        pos.setX(max(bounds.left(), min(pos.x(), bounds.right() + 1 - self.width())))
+        pos.setY(max(bounds.top(), min(pos.y(), bounds.bottom() + 1 - self.height())))
+        self.move(pos)
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         m = self.SHADOW
-        card = QRectF(m, m, self._card_w, self._card_h)
+        p.setOpacity(self._opacity)
+        p.scale(self._scale, self._scale)
+        card = QRectF(m, m, self._card_w, self._base_size.height() - 2 * m)
         # 柔和阴影：由外向内一圈圈加深、略向下偏
         p.setPen(Qt.PenStyle.NoPen)
         for i in range(m, 0, -1):
@@ -1191,6 +1307,18 @@ class TabDragPreview(QWidget):
                     break
                 p.drawRoundedRect(QRectF(body.left() + 12, y, (body.width() - 24) * frac, 4), 2, 2)
                 y += 14
+        if self._action:
+            p.setFont(self._font)
+            fm = p.fontMetrics()
+            detail = fm.elidedText(self._details, Qt.TextElideMode.ElideMiddle, self._card_w - 18)
+            p.setPen(self._fg)
+            p.drawText(QRectF(m, body.bottom(), self._card_w, 21), int(Qt.AlignmentFlag.AlignCenter), detail)
+            banner = QRectF(m, body.bottom() + 21, self._card_w, 25)
+            p.fillRect(banner, self._accent)
+            p.setPen(self._ink)
+            p.drawText(banner.adjusted(9, 0, -9, 0), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), 'Esc')
+            p.drawText(banner.adjusted(9, 0, -40, 0), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                       fm.elidedText(self._action, Qt.TextElideMode.ElideRight, self._card_w - 52))
         # 标题栏与内容区之间的分隔线
         sep = QColor(0, 0, 0, 60)
         p.fillRect(QRectF(card.left(), body.top() - 1, card.width(), 1), sep)

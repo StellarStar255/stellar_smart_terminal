@@ -32,11 +32,17 @@ class TestTabDragPreview(unittest.TestCase):
         from PyQt6.QtCore import QPoint
         from widgets import TabDragPreview
         c = self._card('tab')
-        c.follow(QPoint(500, 400))
+        point = c.screen().availableGeometry().topLeft() + QPoint(60, 40)
+        c.follow(point)
         card_top_left = c.pos() + QPoint(TabDragPreview.SHADOW, TabDragPreview.SHADOW)
-        self.assertEqual(card_top_left, QPoint(500, 400) + TabDragPreview.CURSOR_OFFSET)
+        self.assertEqual(card_top_left, point + TabDragPreview.CURSOR_OFFSET)
         # 整个小窗（含阴影边）都不能盖住光标，否则 topLevelAt(光标) 会查到它
-        self.assertFalse(c.frameGeometry().contains(QPoint(500, 400)))
+        self.assertFalse(c.frameGeometry().contains(point))
+        bounds = c.screen().availableGeometry()
+        for corner in (bounds.topRight(), bounds.bottomLeft(), bounds.bottomRight()):
+            c.follow(corner)
+            self.assertTrue(bounds.contains(c.frameGeometry()))
+            self.assertFalse(c.frameGeometry().contains(corner))
 
     def test_mini_window_body_follows_thumbnail_aspect(self):
         from PyQt6.QtGui import QColor, QPixmap

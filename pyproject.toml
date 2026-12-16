@@ -68,6 +68,7 @@ py-modules = [
     "config_schema",
     "content_fonts",
     "dialogs",
+    "drag_feedback",
     "editor_highlighting",
     "editor_interaction",
     "editor_status",

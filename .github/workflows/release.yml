@@ -211,6 +211,7 @@ jobs:
         run: |
           # Exercise the Dock before other tests minimize windows on this desktop.
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py -k maximize_all_restores
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle or startup_recovers"
           python -m pytest -q --timeout=40 --timeout-method=thread \
             tests/test_remote_forward_badge.py tests/test_local_quick_shell.py \
@@ -258,6 +259,7 @@ jobs:
           QT_QPA_PLATFORM: windows
         shell: cmd
         run: |
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py || exit /b 1
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle" || exit /b 1
           python -m pytest -q --timeout=40 --timeout-method=thread ^
             tests/test_remote_forward_badge.py tests/test_local_quick_shell.py ^
@@ -309,6 +311,7 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec '
             openbox --sm-disable &
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py
             python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py -k "test_message_prompts or startup_restores_handle"
             python -m pytest -q --timeout=40 --timeout-method=thread \
               tests/test_remote_forward_badge.py tests/test_local_quick_shell.py \

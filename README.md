@@ -36,6 +36,10 @@ Open a file beside the terminals. With **Spring** on, click the editor to give y
 
 With two or more tabs open, drag one to an empty spot on your desktop to give it its own window. Drag it back to the tab bar to rejoin the original window. To see both terminals at once, drag the tab to an edge of the terminal area and release when the side you want lights up.
 
+The preview shows what will happen on release. Drop in the middle of another window to add a tab, or hold over the Window Navigator handle and drop on a window in its list. Press **Esc** to cancel.
+
+For a split, the incoming pane takes half the space by default. While dragging, hold **Shift** for one third or **⌘** (**Ctrl** on Windows and Linux) for two thirds. Keep the key down until you release the mouse.
+
 ![Dragging the Changes tab out to a new window, back to the tab bar, then to the right edge for a side-by-side view](assets/drag-merge-en.gif)
 
 ## Switch projects with Window Navigator

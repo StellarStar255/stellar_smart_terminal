@@ -1734,6 +1734,15 @@ TRANSLATIONS = {
     "common.close": {"zh": "关闭", "en": "Close", "fr": "Fermer"},
 
     # ===== Tab 右键菜单 =====
+    "tab.drag_left": {"zh": "向左分屏", "en": "Split left", "fr": "Diviser à gauche"},
+    "tab.drag_right": {"zh": "向右分屏", "en": "Split right", "fr": "Diviser à droite"},
+    "tab.drag_above": {"zh": "向上分屏", "en": "Split above", "fr": "Diviser en haut"},
+    "tab.drag_below": {"zh": "向下分屏", "en": "Split below", "fr": "Diviser en bas"},
+    "tab.drag_detach": {"zh": "独立成窗", "en": "Open in new window", "fr": "Nouvelle fenêtre"},
+    "tab.drag_move": {"zh": "移动窗口", "en": "Move window", "fr": "Déplacer la fenêtre"},
+    "tab.drag_stay": {"zh": "保持原位", "en": "Keep in place", "fr": "Ne pas déplacer"},
+    "tab.drag_insert": {"zh": "插入标签", "en": "Insert tab", "fr": "Insérer un onglet"},
+    "tab.drag_swap": {"zh": "交换窗格", "en": "Swap panes", "fr": "Permuter les volets"},
     "tab.drop_as_new_tab": {"zh": "松手并入为新标签", "en": "Drop to add as a new tab", "fr": "Déposer pour créer un onglet"},
     "tab.rename": {"zh": "重命名标签", "en": "Rename Tab", "fr": "Renommer l’onglet"},
     "tab.rename_title": {"zh": "重命名标签页", "en": "Rename Tab", "fr": "Renommer l’onglet"},

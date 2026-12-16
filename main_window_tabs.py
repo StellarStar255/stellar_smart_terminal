@@ -15,6 +15,7 @@ from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (QApplication, QMenu, QSplitter, QTabBar)
 
 import tab_layout
+import drag_feedback
 from task_guard import confirm_close
 from dialogs import get_terminal_shell
 from i18n import t
@@ -252,7 +253,7 @@ class TabSplitMixin:
         close_btn.clicked.connect(lambda checked, i=idx: self._close_tab_by_button(i))
         self.tab_widget.tabBar().setTabButton(idx, QTabBar.ButtonPosition.RightSide, close_btn)
 
-    def _wrap_tab_page(self, idx, orientation, new_terminal, before=False):
+    def _wrap_tab_page(self, idx, orientation, new_terminal, before=False, ratio=.5):
         """把整个标签页内容包进一个新的 orientation 方向的 splitter，并加入 new_terminal。
 
         用于对整个标签页（而非单个小窗口）进行分屏：让 new_terminal 贯穿整个宽（垂直分屏）
@@ -310,7 +311,7 @@ class TabSplitMixin:
             size = outer.width() if outer.width() > 0 else 800
         else:
             size = outer.height() if outer.height() > 0 else 600
-        outer.setSizes([size // 2, size // 2])
+        outer.setSizes(drag_feedback.sizes(size, before, ratio))
         return outer
 
     def _split_current_tab(self, whole_tab=False):
@@ -1139,7 +1140,7 @@ class TabSplitMixin:
             return None
         return i if local.x() < bar.tabRect(i).center().x() else i + 1
 
-    def _show_tab_drop_hint(self, kind='strip', zone=None, global_pos=None):
+    def _show_tab_drop_hint(self, kind='strip', zone=None, global_pos=None, ratio=.5):
         """落点高亮（widgets.DropHintOverlay）：标签栏 → 淡底 + 插入光标竖线；
         分屏 / 窗格落区 → 圆角淡色区域；别的窗口内容区 → 圆角区域 + 说明胶囊。"""
         from widgets import DropHintOverlay
@@ -1147,17 +1148,16 @@ class TabSplitMixin:
         if hint is None or sip.isdeleted(hint):
             hint = DropHintOverlay(self.tab_widget)
             self._tab_drop_hint = hint
-        hint.set_colors(self._current_theme_dict().get('accent', '#667eea'))
-        if kind == 'split' and zone is not None:
-            geo = self._split_zone_rect(zone)
+        action = 'split' if kind in ('split', 'pane') else 'merge'
+        hint.set_colors(*drag_feedback.color(action, self._current_theme_dict()))
+        if kind in ('split', 'pane') and zone is not None:
+            geo = (self._split_zone_rect(zone, ratio) if kind == 'split'
+                   else self._pane_zone_rect(zone, ratio or 1.))
             if geo is None:
+                hint.hide()
                 return
-            hint.set_mode('area')
-        elif kind == 'pane' and zone is not None:
-            geo = self._pane_zone_rect(zone)
-            if geo is None:
-                return
-            hint.set_mode('area')
+            hint.set_mode('area', drag_feedback.split_label(zone) + '  ' + drag_feedback.fraction(ratio)
+                          if ratio else '⇄  ' + t('tab.drag_swap'))
         elif kind == 'page':
             # 落在别的窗口内容区：整页亮起 + 说明——「松手就并进这个窗口」
             page = self._tab_page_rect()
@@ -1170,7 +1170,7 @@ class TabSplitMixin:
             top_left = self.tab_widget.mapFromGlobal(strip.topLeft())
             geo = QRect(top_left.x(), top_left.y(), strip.width(), strip.height())
             hint.set_mode('strip')
-        hint.setGeometry(geo)
+        hint.place(geo)
         if kind == 'strip':
             self._update_tab_drop_caret(global_pos if global_pos is not None else QCursor.pos())
         hint.show()
@@ -1265,7 +1265,7 @@ class TabSplitMixin:
     # ---------- 把另一个标签页并进来做分屏（同窗口 / 跨窗口） ----------
 
     def _merge_tab_into_split(self, src, src_index, dst_index, orientation,
-                              before=False):
+                              before=False, ratio=.5):
         """把 src 窗口的第 src_index 页整页并入本窗口第 dst_index 页做分屏。
 
         orientation=Horizontal 是左右、Vertical 是上下；before=True 时并入的
@@ -1308,13 +1308,13 @@ class TabSplitMixin:
         if top is not None and top.count() == 1 and top.orientation() != orientation:
             top.setOrientation(orientation)   # 单窗格页：换方向而不是再套一层
         if top is not None and top.orientation() == orientation:
+            previous = top.sizes()
             top.insertWidget(0 if before else top.count(), page)
-            count = top.count()
             total = top.width() if orientation == Qt.Orientation.Horizontal else top.height()
             if total > 0:
-                top.setSizes([total // count] * count)
+                top.setSizes(drag_feedback.sizes(total, before, ratio, previous))
         else:
-            if self._wrap_tab_page(dst_index, orientation, page, before=before) is None:
+            if self._wrap_tab_page(dst_index, orientation, page, before=before, ratio=ratio) is None:
                 return False
         page.show()
 
@@ -1377,19 +1377,19 @@ class TabSplitMixin:
             return None
         return (orientation, before)
 
-    def _split_zone_rect(self, zone):
-        """zone 对应的高亮区域（tab_widget 坐标）：目标页的那半边。"""
+    def _split_zone_rect(self, zone, ratio=.5):
+        """zone 对应的高亮区域（tab_widget 坐标）：按实际目标比例预览。"""
         rect = self._tab_page_rect()
         if rect is None:
             return None
         orientation, before = zone
         local = QRect(self.tab_widget.mapFromGlobal(rect.topLeft()), rect.size())
         if orientation == Qt.Orientation.Horizontal:
-            half = QRect(local.left(), local.top(), local.width() // 2, local.height())
+            half = QRect(local.left(), local.top(), round(local.width() * ratio), local.height())
             if not before:
                 half.moveLeft(local.left() + local.width() - half.width())
         else:
-            half = QRect(local.left(), local.top(), local.width(), local.height() // 2)
+            half = QRect(local.left(), local.top(), local.width(), round(local.height() * ratio))
             if not before:
                 half.moveTop(local.top() + local.height() - half.height())
         return half
@@ -1452,66 +1452,160 @@ class TabSplitMixin:
         """标签栏拖出阈值后进入影子拖拽，直到松开鼠标。"""
         if index < 0 or index >= self.tab_widget.count():
             return
-        # 缩略图要在下面切到邻页之前截：此刻被拖的页还显示着
-        thumb = None
-        page = self.tab_widget.widget(index)
-        try:
-            if page is not None and page.isVisible():
-                thumb = page.grab().scaledToWidth(
-                    TabDragPreview.WIDTH * 2, Qt.TransformationMode.SmoothTransformation)
-        except Exception:
-            thumb = None
-        drag_title = self.tab_widget.tabText(index)
-        preview = TabDragPreview(drag_title, self._current_theme_dict(),
-                                 self._themed_window_color(), thumbnail=thumb)
-        # 拖的是当前页：光标一离开本窗口标签栏，页面区就切到邻页——正在拖的这页
-        # 不能和自己分屏，显示出来的必须是"要并进去的那页"。只在标签栏上左右
-        # 排序时不切（否则页面白闪一下）。松手后页面区恢复原样。
-        dragged_page = self.tab_widget.widget(index)
-        state = {'hit': None,
-                 'switched': False,
-                 'dragged_page': dragged_page,
-                 'orig_page': self.tab_widget.currentWidget(),
-                 'hover_tab': -1, 'hover_since': 0.0}
-        timer = QTimer()
-        timer.setInterval(16)
-        self._tab_drag_timer = timer   # prevent GC
+        self._start_layout_drag(index)
 
-        def _tick():
-            if sip.isdeleted(self):
-                timer.stop()
-                if preview is not None:
-                    preview.close()
-                return
-            pos = QCursor.pos()
-            if QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
-                if preview is not None:
-                    preview.follow(pos)
-                    if not preview.isVisible():
-                        preview.show()
-                hit = self._tab_drop_hit_at(pos, dragging_index=index)
-                on_own_strip = hit is not None and hit[0] is self and hit[1] == 'strip'
-                if not on_own_strip and not state['switched']:
-                    state['switched'] = True
-                    self._drag_switch_to_neighbor(index)
-                    hit = self._tab_drop_hit_at(pos, dragging_index=index)
-                self._set_drag_hit(state, hit)
-                if hit is not None and hit[1] == 'strip':
-                    hit[0]._update_tab_drop_caret(pos, drag_title)
-                self._drag_hover_switch_tab(state, hit, pos, index)
+    def _over_window(self, pos):
+        # An unrecognized area of a window (toolbar, sidebar, dialog, etc.)
+        # is a safe place to release. Only open space detaches a tab.
+        if QApplication.topLevelAt(pos) is not None or QApplication.screenAt(pos) is None:
+            return True
+        return any(isinstance(w, host_class(self)) and w.isVisible() and not w.isMinimized()
+                   and w.frameGeometry().contains(pos) for w in QApplication.topLevelWidgets())
+
+    def _layout_hit(self, pos, index, terminal):
+        if terminal is not None:
+            return self._pane_drop_hit_at(pos, terminal)
+        hit = self._tab_drop_hit_at(pos, dragging_index=index)
+        if hit is None and self._over_window(pos):
+            return (self, 'stay', None)
+        return hit
+
+    def _drag_action(self, hit, pos, index, terminal, ratio):
+        if hit is None and terminal is None:
+            key = 'detach' if self.tab_widget.count() > 1 else 'move'
+            return 'detach', '↗  ' + t('tab.drag_' + key)
+        if hit:
+            window, kind, zone = hit
+            if kind in ('split', 'pane'):
+                if not ratio:
+                    return 'split', '⇄  ' + t('tab.drag_swap')
+                import sys
+                key = '⌘' if sys.platform == 'darwin' else 'Ctrl'
+                return 'split', f'{drag_feedback.split_label(zone)}  {drag_feedback.fraction(ratio)}    Shift ⅓   {key} ⅔'
+            if kind in ('page', 'navigator'):
+                return 'merge', '+  ' + t('tab.drop_as_new_tab')
+            if kind == 'strip':
+                insert = window._tab_insert_index_at(pos)
+                if insert is None:
+                    insert = window.tab_widget.count()
+                if window is not self or terminal is not None or insert not in (index, index + 1):
+                    return 'merge', '+  ' + t('tab.drag_insert')
+        return 'stay', '•  ' + t('tab.drag_stay')
+
+    def _start_layout_drag(self, index, terminal=None):
+        page = self.tab_widget.widget(index)
+        if page is None:
+            return
+        source = terminal if terminal is not None else page
+        try:
+            # QWidget.grab also renders hidden, non-current tabs.
+            thumb = source.grab().scaledToWidth(
+                TabDragPreview.WIDTH * 2, Qt.TransformationMode.SmoothTransformation)
+        except RuntimeError:
+            thumb = None
+        title = getattr(terminal, '_split_label', '') or self.tab_widget.tabText(index)
+        theme = self._current_theme_dict()
+        preview = TabDragPreview(title, theme, self._themed_window_color(), thumbnail=thumb)
+        terms = [terminal] if terminal is not None else self.tab_terminals.get(index, [])
+        status = t('status.running' if any(term.is_running() for term in terms) else 'status.stopped')
+        project = self._tab_name_for_dir(os.path.normpath(self.tab_cwds.get(index) or self._window_cwd or '.'))
+        state = dict(hit=None, switched=False, dragged_page=page, orig_page=self.tab_widget.currentWidget(),
+                     hover_tab=-1, hover_since=0.)
+        timer = QTimer()
+        if terminal is None:
+            self._tab_drag_timer = timer
+        else:
+            self._pane_drag_timer = timer
+
+        def resolve(pos, current, release=False):
+            panel = getattr(host_class(self), '_global_window_navigator', None)
+            nav_hit = navigator.hit(self, pos, panel, release=release)
+            hit = nav_hit or self._layout_hit(pos, current, terminal)
+            # A fast drag can finish before the first 16 ms tick. The page
+            # under the release must still be the destination, not the source.
+            if terminal is None and not state['switched'] and not (hit and hit[:2] == (self, 'strip')):
+                state['switched'] = True
+                if self._drag_switch_to_neighbor(current) and nav_hit is None:
+                    hit = self._layout_hit(pos, current, terminal)
+            return hit
+
+        def finish(cancel=False):
+            if not timer.isActive():
                 return
             timer.stop()
-            if preview is not None:
-                preview.close()
-            hit = state['hit']
+            timer.timeout.disconnect(tick)
+            preview.stop_watching()
+            destination = None
+            restore = True
             self._set_drag_hit(state, None)
+            if sip.isdeleted(self):
+                navigator.clear()
+                preview.close()
+                return
             try:
-                self._finish_tab_drag(index, pos, hit)
+                if sip.isdeleted(source) or sip.isdeleted(page):
+                    return
+                current = self.tab_widget.indexOf(page)
+                if current < 0:
+                    return
+                bar = self.tab_widget.tabBar()
+                destination = bar.mapToGlobal(bar.tabRect(current).center())
+                if cancel:
+                    return
+                pos = preview.release_point if preview.release_point is not None else QCursor.pos()
+                hit = resolve(pos, current, release=True)
+                if hit and hit[1] != 'stay':
+                    destination = pos
+                    if hit[1] in ('page', 'navigator') and not hit[0].isMinimized():
+                        target_bar = hit[0].tab_widget.tabBar()
+                        destination = target_bar.mapToGlobal(QPoint(
+                            min(target_bar.width(), target_bar.tabRect(target_bar.count() - 1).right() + 50),
+                            target_bar.height() // 2))
+                elif hit is None and terminal is None:
+                    destination = None
+                modifiers = preview.release_modifiers
+                ratio = drag_feedback.share(QApplication.keyboardModifiers() if modifiers is None else modifiers)
+                if terminal is None:
+                    self._finish_tab_drag(current, pos, hit, ratio)
+                else:
+                    restore = not hit or hit[1] == 'stay'
+                    self._finish_pane_drag(terminal, pos, hit, ratio)
             finally:
-                self._drag_restore_pages(state)
+                navigator.clear()
+                preview.settle(destination)
+                if restore:
+                    self._drag_restore_pages(state)
 
-        timer.timeout.connect(_tick)
-        timer.start()
+        def tick():
+            if sip.isdeleted(self) or sip.isdeleted(source) or sip.isdeleted(page):
+                finish(True)
+                return
+            current = self.tab_widget.indexOf(page)
+            if current < 0:
+                finish(True)
+                return
+            if preview.release_point is not None or not QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+                finish()
+                return
+            pos = QCursor.pos()
+            preview.follow(pos)
+            hit = resolve(pos, current)
+            ratio = drag_feedback.share(QApplication.keyboardModifiers())
+            if hit and hit[1] == 'pane' and drag_feedback.swapping(terminal, hit[2]):
+                ratio = 0
+            action, label = self._drag_action(hit, pos, current, terminal, ratio)
+            preview.set_action(label, drag_feedback.color(action, theme))
+            if not preview.isVisible():
+                preview.show_drag()
+            self._set_drag_hit(state, hit, ratio)
+            if hit and hit[1] == 'strip':
+                hit[0]._update_tab_drop_caret(pos, title)
+            self._drag_hover_switch_tab(state, hit, pos, current if terminal is None else -1)
+
+        preview.watch_drag(lambda: finish(True), f'{status}  ·  {project}')
+        navigator = drag_feedback.NavigatorDrop(preview)
+        timer.timeout.connect(tick)
+        timer.start(16)
 
     def _drag_switch_to_neighbor(self, index) -> bool:
         """拖的是当前页且还有别的页 → 页面区切到邻页（优先左边）。返回是否切了。"""
@@ -1562,21 +1656,23 @@ class TabSplitMixin:
             self.tab_widget.setCurrentIndex(tab)
 
     @staticmethod
-    def _set_drag_hit(state, hit):
+    def _set_drag_hit(state, hit, ratio=.5):
         """更新悬停命中：换目标时前一个的高亮收掉、新的亮起。"""
         prev = state.get('hit')
-        if prev == hit:
+        if prev == hit and state.get('ratio') == ratio:
             return
-        if prev is not None and not sip.isdeleted(prev[0]):
+        state['ratio'] = ratio
+        if prev is not None and not sip.isdeleted(prev[0]) and (
+                not hit or hit[0] is not prev[0] or hit[1] in ('stay', 'navigator')):
             prev[0]._hide_tab_drop_hint()
         state['hit'] = hit
-        if hit is not None:
+        if hit is not None and hit[1] not in ('stay', 'navigator'):
             try:
-                hit[0]._show_tab_drop_hint(hit[1], hit[2])
+                hit[0]._show_tab_drop_hint(hit[1], hit[2], ratio=ratio)
             except RuntimeError:
                 pass
 
-    def _finish_tab_drag(self, index, pos, hit):
+    def _finish_tab_drag(self, index, pos, hit, ratio=.5):
         """松手：按命中位置决定去处。"""
         if index < 0 or index >= self.tab_widget.count():
             return
@@ -1589,9 +1685,9 @@ class TabSplitMixin:
                 self._move_window_to_drop(pos)
             return
         target, kind, zone = hit
-        if sip.isdeleted(target):
+        if sip.isdeleted(target) or kind == 'stay':
             return
-        if kind in ('strip', 'page'):
+        if kind in ('strip', 'page', 'navigator'):
             insert_at = target._tab_insert_index_at(pos) if kind == 'strip' else None
             if target is self:
                 count = self.tab_widget.count()
@@ -1607,8 +1703,12 @@ class TabSplitMixin:
             dst = target.tab_widget.currentIndex()
             if target is self and dst == index:
                 return
-            if not target._merge_tab_into_split(self, index, dst, orientation, before):
+            drag_feedback.prepare_drop(target)
+            if not target._merge_tab_into_split(self, index, dst, orientation, before, ratio):
                 return
+        if kind == 'navigator':
+            zone._switch_to_window(target)
+            return
         target.raise_()
         target.activateWindow()
         if target.active_terminal:
@@ -1750,7 +1850,7 @@ class TabSplitMixin:
             parent = nxt
         return Qt.Orientation.Horizontal
 
-    def _pane_zone_rect(self, zone):
+    def _pane_zone_rect(self, zone, ratio=.5):
         """(target_terminal, orientation, before) → 高亮区域（tab_widget 坐标）。"""
         target, orientation, before = zone
         if sip.isdeleted(target):
@@ -1758,11 +1858,11 @@ class TabSplitMixin:
         local = QRect(self.tab_widget.mapFromGlobal(target.mapToGlobal(QPoint(0, 0))),
                       target.size())
         if orientation == Qt.Orientation.Horizontal:
-            half = QRect(local.left(), local.top(), local.width() // 2, local.height())
+            half = QRect(local.left(), local.top(), round(local.width() * ratio), local.height())
             if not before:
                 half.moveLeft(local.left() + local.width() - half.width())
         else:
-            half = QRect(local.left(), local.top(), local.width(), local.height() // 2)
+            half = QRect(local.left(), local.top(), local.width(), round(local.height() * ratio))
             if not before:
                 half.moveTop(local.top() + local.height() - half.height())
         return half
@@ -1803,64 +1903,27 @@ class TabSplitMixin:
         """把手拖过阈值：影子跟着光标，松手决定去处。"""
         if terminal is None or sip.isdeleted(terminal):
             return
-        try:
-            pixmap = terminal.grab().scaledToWidth(
-                TabDragPreview.WIDTH * 2, Qt.TransformationMode.SmoothTransformation)
-        except Exception:
-            pixmap = None
-        title = getattr(terminal, '_split_label', '') or \
-            self.tab_widget.tabText(self.tab_widget.currentIndex())
-        preview = TabDragPreview(title, self._current_theme_dict(),
-                                 self._themed_window_color(), thumbnail=pixmap)
-        state = {'hit': None, 'hover_tab': -1, 'hover_since': 0.0}
-        timer = QTimer()
-        timer.setInterval(16)
-        self._pane_drag_timer = timer   # prevent GC
+        index = self._find_tab_of_terminal_widget(terminal)
+        if index >= 0:
+            self._start_layout_drag(index, terminal)
 
-        def _tick():
-            if sip.isdeleted(self) or sip.isdeleted(terminal):
-                timer.stop()
-                if preview is not None:
-                    preview.close()
-                return
-            pos = QCursor.pos()
-            if QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
-                if preview is not None:
-                    preview.follow(pos)
-                    if not preview.isVisible():
-                        preview.show()
-                hit = self._pane_drop_hit_at(pos, terminal)
-                self._set_drag_hit(state, hit)
-                if hit is not None and hit[1] == 'strip':
-                    hit[0]._update_tab_drop_caret(pos, title)
-                # 悬停在本窗口标签栏的某个标签上 → 页面切过去，可以挪到别的标签页里
-                self._drag_hover_switch_tab(state, hit, pos, -1)
-                return
-            timer.stop()
-            if preview is not None:
-                preview.close()
-            hit = state['hit']
-            self._set_drag_hit(state, None)
-            try:
-                self._finish_pane_drag(terminal, pos, hit)
-            except Exception:
-                logger.exception("[Tabs] finishing pane drag failed")
-
-        timer.timeout.connect(_tick)
-        timer.start()
-
-    def _finish_pane_drag(self, terminal, pos, hit):
+    def _finish_pane_drag(self, terminal, pos, hit, ratio=.5):
         if hit is None or sip.isdeleted(terminal):
             return
         target_win, kind, zone = hit
-        if sip.isdeleted(target_win):
+        if sip.isdeleted(target_win) or kind == 'stay':
+            return
+        if kind == 'navigator':
+            if target_win._pop_pane_to_tab(self, terminal):
+                zone._switch_to_window(target_win)
             return
         if kind == 'strip':
             ok = target_win._pop_pane_to_tab(self, terminal,
                                              target_win._tab_insert_index_at(pos))
         else:
             target, orientation, before = zone
-            ok = target_win._move_pane_next_to(self, terminal, target, orientation, before)
+            drag_feedback.prepare_drop(target_win)
+            ok = target_win._move_pane_next_to(self, terminal, target, orientation, before, ratio)
         if ok:
             target_win.raise_()
             target_win.activateWindow()
@@ -1947,7 +2010,7 @@ class TabSplitMixin:
             except Exception:
                 logger.debug("_finish_pane_source: close tab failed", exc_info=True)
 
-    def _move_pane_next_to(self, src_win, terminal, target, orientation, before) -> bool:
+    def _move_pane_next_to(self, src_win, terminal, target, orientation, before, ratio=.5) -> bool:
         """把 terminal 挪到 target 窗格的 orientation/before 那一侧（本窗口）。"""
         if terminal is target or sip.isdeleted(target):
             return False
@@ -1985,8 +2048,7 @@ class TabSplitMixin:
             if i < len(sizes):
                 orig = sizes[i]
                 new_sizes = list(sizes)
-                new_sizes[i] = orig // 2
-                new_sizes.insert(i + 1, orig - orig // 2)
+                new_sizes[i:i + 1] = drag_feedback.sizes(orig, before, ratio)
                 if len(new_sizes) == tparent.count():
                     tparent.setSizes(new_sizes)
         else:
@@ -2004,7 +2066,7 @@ class TabSplitMixin:
                 tparent.setSizes(sizes)
             span = inner.width() if orientation == Qt.Orientation.Horizontal else inner.height()
             span = span if span > 0 else 400
-            inner.setSizes([span // 2, span - span // 2])
+            inner.setSizes(drag_feedback.sizes(span, before, ratio))
             target.show()
         terminal.show()
         self.tab_terminals.setdefault(dst_idx, []).append(terminal)

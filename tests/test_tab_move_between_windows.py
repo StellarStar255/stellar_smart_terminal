@@ -91,6 +91,9 @@ class TestMoveTabBetweenWindows(unittest.TestCase):
 
     def test_drop_target_hit_test(self):
         a, b = self.win_a, self.win_b
+        # Native desktops may clamp both windows onto the same screen.
+        b.raise_()
+        self.app.processEvents()
         strip_b = b._tab_drop_strip_rect()
         hit = a._tab_drop_hit_at(strip_b.center())
         self.assertEqual((hit[0], hit[1]), (b, 'strip'))
@@ -98,6 +101,8 @@ class TestMoveTabBetweenWindows(unittest.TestCase):
         page_b = b._tab_page_rect()
         self.assertEqual(a._tab_drop_hit_at(page_b.center()), (b, 'page', None))
         # 自己窗口的页面正中：什么都不发生
+        a.raise_()
+        self.app.processEvents()
         page_a = a._tab_page_rect()
         self.assertIsNone(a._tab_drop_hit_at(page_a.center(), dragging_index=None))
 

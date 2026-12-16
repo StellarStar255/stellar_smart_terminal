@@ -4980,7 +4980,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """焦点在编辑器与终端之间切换时，自动展宽被点击的一侧。"""
         # 内层分屏的展宽只看窗格自身实际宽度，不受编辑器↔终端那道门控影响：
         # 窗口整体够宽、但某个分屏窗格仍然很窄时，点它照样应该弹开。
-        self._spring_expand_inner(new)
+        guard = getattr(self, '_layout_drop_guard', None)
+        if not (guard and guard.isActive() and isinstance(new, TerminalWidget)):
+            self._spring_expand_inner(new)
         # 先按当前合计宽度刷新门控：窗口本来就很宽 / 没经历过 resize 时，门控可能仍停在
         # 旧值，这里确保「点编辑器」前门控是新鲜的（够宽则此处即触发失效+恢复均衡）。
         self._update_spring_width_gate()
