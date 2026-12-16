@@ -343,6 +343,7 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": "名前順。クリックで手動順に変更",
     "window.sort_tooltip_manual": "手動順。クリックで時刻順に変更",
     "window.sort_toggle_tooltip": "クリックで並べ替え方法を変更",
+    "window.reset_handle": "ナビゲーターハンドルの位置をリセット",
     "window.show_floating": "フローティングウィンドウナビゲーターを表示",
     "window.edge_auto_hide": "画面の端で自動的に隠す",
     "window.maximize_all": "すべてのウィンドウを最大化",

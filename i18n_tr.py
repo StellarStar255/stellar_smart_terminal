@@ -323,6 +323,7 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": "Ada göre sıralı, elle sıralamak için tıklayın",
     "window.sort_tooltip_manual": "Elle sıralı, zamana göre sıralamak için tıklayın",
     "window.sort_toggle_tooltip": "Sıralama biçimini değiştirmek için tıklayın",
+    "window.reset_handle": "Gezgin tutamacının konumunu sıfırla",
     "window.show_floating": "Yüzen pencere gezginini göster",
     "window.edge_auto_hide": "Ekran kenarında otomatik gizle",
     "window.maximize_all": "Tüm pencereleri büyüt",

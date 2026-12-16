@@ -96,7 +96,7 @@ def test_hidden_edge_does_not_retry_forever(monkeypatch):
     monkeypatch.setattr(navigator, 'QApplication', app)
     monkeypatch.setattr(navigator, 'QCursor', SimpleNamespace(pos=lambda: QPoint(799, 300)))
     screen = SimpleNamespace(geometry=lambda: QRect(0, 0, 800, 600))
-    tab = SimpleNamespace(docked_screen=screen, isVisible=lambda: False,
+    tab = SimpleNamespace(docked_screen=screen, isVisible=lambda: False, _watch_missing_handle=Mock(),
                           _handle_retries=0, _focus_settle=Timer(), hover_timer=Timer(), _show_at_edge=Mock())
     tab.hover_timer.start()
     tab._focus_settle.start()
@@ -218,7 +218,7 @@ def test_brief_visibility_does_not_rearm_edge_retries(monkeypatch):
     monkeypatch.setattr(navigator, 'time', SimpleNamespace(monotonic=lambda: now))
     screen = Mock()
     screen.geometry().contains.return_value = False
-    tab = SimpleNamespace(docked_screen=screen, _last_pointer=None,
+    tab = SimpleNamespace(docked_screen=screen, _last_pointer=None, _watch_missing_handle=Mock(),
                           _handle_retries=0, _handle_visible_since=None, _focus_settle=Timer(),
                           hover_timer=Timer(), _show_at_edge=Mock(),
                           _sync_hover_timer=Mock(), isVisible=lambda: visible)

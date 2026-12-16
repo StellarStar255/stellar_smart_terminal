@@ -2143,7 +2143,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _sync_navigator_shortcut_hint(self):
         sequence = self.shortcut_actions["toggle_navigator"].shortcut()
-        self.nav_panel.set_fold_shortcut_hint(sequence.toString(QKeySequence.SequenceFormat.NativeText))
+        shortcut = sequence.toString(QKeySequence.SequenceFormat.NativeText)
+        self.nav_panel.set_fold_shortcut_hint(shortcut)
+        label = t("toolbar.window_nav_tooltip")
+        self.window_nav_checkbox.setToolTip(f"{label} ({shortcut})" if shortcut else label)
 
     def _setup_window_menu(self):
         """兼容旧入口：菜单栏现由 main_window_menus.MenusMixin 统一搭建。"""

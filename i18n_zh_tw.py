@@ -323,6 +323,7 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": "按名稱排序，點選切換為手動排序",
     "window.sort_tooltip_manual": "手動排序，點選切換為時間排序",
     "window.sort_toggle_tooltip": "點選切換排序方式",
+    "window.reset_handle": "重設導覽把手位置",
     "window.show_floating": "顯示懸浮視窗導航",
     "window.edge_auto_hide": "自動貼邊隱藏",
     "window.maximize_all": "最大化所有視窗",

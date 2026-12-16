@@ -323,6 +323,7 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": "مرتبة حسب الاسم. انقر للترتيب يدويًا.",
     "window.sort_tooltip_manual": "مرتبة يدويًا. انقر للترتيب حسب الوقت.",
     "window.sort_toggle_tooltip": "انقر لتغيير طريقة الترتيب",
+    "window.reset_handle": "إعادة تعيين موضع مقبض التنقل",
     "window.show_floating": "إظهار مستعرض النوافذ العائم",
     "window.edge_auto_hide": "إخفاء تلقائي عند حافة الشاشة",
     "window.maximize_all": "تكبير كل النوافذ",

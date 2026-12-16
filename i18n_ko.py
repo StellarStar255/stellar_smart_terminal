@@ -323,6 +323,7 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": "이름순 정렬 중. 클릭하면 수동 정렬로 전환합니다.",
     "window.sort_tooltip_manual": "수동 정렬 중. 클릭하면 시간순으로 정렬합니다.",
     "window.sort_toggle_tooltip": "클릭하여 정렬 방식 변경",
+    "window.reset_handle": "탐색기 핸들 위치 재설정",
     "window.show_floating": "떠 있는 창 탐색기 표시",
     "window.edge_auto_hide": "화면 가장자리에서 자동 숨기기",
     "window.maximize_all": "모든 창 최대화",

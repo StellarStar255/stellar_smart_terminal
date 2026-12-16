@@ -323,6 +323,7 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": "Sortieren nach Namen, klicken Sie auf Sortieren manuell",
     "window.sort_tooltip_manual": "Manuelle Sortierung, Klicken nach Zeit sortieren",
     "window.sort_toggle_tooltip": "Klicken Sie auf Änderung des Sortiermodus",
+    "window.reset_handle": "Position des Navigatorgriffs zurücksetzen",
     "window.show_floating": "Schwebenden Fensternavigator anzeigen",
     "window.edge_auto_hide": "Am Bildschirmrand automatisch ausblenden",
     "window.maximize_all": "Alle Fenster maximieren",

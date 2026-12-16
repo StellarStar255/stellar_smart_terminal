@@ -343,6 +343,7 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": "Orden por nombre. Pulse para ordenar manualmente",
     "window.sort_tooltip_manual": "Orden manual. Pulse para ordenar por hora",
     "window.sort_toggle_tooltip": "Pulse para cambiar el orden",
+    "window.reset_handle": "Restablecer la posición del tirador del navegador",
     "window.show_floating": "Mostrar el navegador de ventanas flotante",
     "window.edge_auto_hide": "Ocultar automáticamente en el borde de la pantalla",
     "window.maximize_all": "Maximizar todas las ventanas",

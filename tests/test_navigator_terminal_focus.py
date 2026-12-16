@@ -1710,6 +1710,8 @@ def test_fold_button_shows_live_shortcut_only_in_tooltip(windows, tmp_path, monk
         if configured != 'Ctrl+4':
             action.setShortcut(QKeySequence(configured))
         shortcut = QKeySequence(configured).toString(QKeySequence.SequenceFormat.NativeText)
+        hint = t("toolbar.window_nav_tooltip")
+        assert w.window_nav_checkbox.toolTip() == (f"{hint} ({shortcut})" if shortcut else hint)
         for folded in (True, False):
             panel.fold_button.setChecked(folded)
             app.processEvents()
@@ -2085,6 +2087,81 @@ def test_startup_recovers_ordered_out_navigator(windows, monkeypatch, activate_t
             panel.close()
 
 
+def test_handle_health_reset_and_edge_wake(windows, monkeypatch, activate_test_window):
+    from i18n import t
+
+    app, (w, _) = windows
+    if not WindowNavigatorPanel.supports_screen_edge_hiding():
+        pytest.skip("Compositor places floating windows")
+    activate_test_window(w)
+    monkeypatch.setattr(MainWindow, '_navigator_dock_mode', 'float')
+    monkeypatch.setattr(MainWindow, '_global_window_navigator', None)
+    w._saved_navigator_enabled = True
+    area = w.screen().availableGeometry()
+    config = {'navigator_geometry': [area.left(), area.top() + 80, 320, 240],
+              'navigator_edge_auto_hide': True}
+    with patch('app_config.read_config', return_value=config), patch('app_config.update_config') as save, patch(
+            'window_navigator.QCursor.pos', return_value=area.center()) as pointer:
+        w._restore_navigator_on_startup()
+        panel = MainWindow._global_window_navigator
+        try:
+            tab = panel._edge_tab
+            QTest.qWait(100)
+            focus = app.focusWindow()
+            original = tab.geometry()
+            assert tab.docked_edge == 'left' and tab._health_timer.isActive()
+            with patch.object(tab, 'destroy', wraps=tab.destroy) as rebuild:
+                for _ in range(30):
+                    tab.move(area.center())
+                    tab._check_handle_health()
+                    assert tab.geometry() == original
+                    tab.hover_timer.stop()
+                    tab._check_handle_health()
+                    assert tab.hover_timer.isActive()
+                rebuild.assert_not_called()
+            action, = (a for a in w._menu_owned_actions if a.text() == t('window.reset_handle'))
+            action.trigger()
+            assert tab.docked_edge == 'right' and tab.docked_screen == w.screen()
+            assert tab.geometry().right() == area.right()
+            assert save.call_args.args[0]['navigator_dock_edge'] == 'right'
+            assert app.focusWindow() is focus and not panel.isVisible()
+            # Even with Qt hidden and hover polling stopped, crossing the old
+            # handle wakes it. A stationary cursor and a drag must not.
+            tab.hover_timer.stop()
+            QWidget.setVisible(tab, False)
+            tab._wait_for_input()
+            assert tab._edge_wake.isActive()
+            tab._handle_recheck.stop()
+            with patch.object(tab, '_show_at_edge') as rejected, patch.object(tab, 'destroy', wraps=tab.destroy) as recreate:
+                with patch.object(QApplication, 'applicationState', return_value=Qt.ApplicationState.ApplicationInactive):
+                    tab._check_handle_health()
+                    recreate.assert_not_called()
+                for _ in range(100):
+                    tab._check_handle_health()
+                recreate.assert_called_once()
+                rejected.assert_called_once_with(tab)
+            tab._check_edge_wake()
+            assert not panel.isVisible()
+            pointer.return_value = tab.geometry().center()
+            with patch.object(tab, 'mouse_buttons_down', return_value=True):
+                tab._check_edge_wake()
+            tab._check_edge_wake()
+            assert not panel.isVisible()
+            pointer.return_value = area.center()
+            tab._check_edge_wake()
+            pointer.return_value = tab.geometry().center()
+            tab._check_edge_wake()
+            assert panel.isVisible() and not tab.isVisible()
+            assert not tab._edge_wake.isActive() and not tab._health_timer.isActive()
+            panel.hide()
+            assert w._resettable_navigator() is None
+            action.trigger()
+            tab._check_handle_health()
+            assert not panel.navigator_visible()
+        finally:
+            panel.close()
+
+
 @pytest.mark.parametrize("loss", ["native", "qt", "disabled", "persistent"])
 def test_stowed_handle_recovers_after_startup_burst(windows, monkeypatch, activate_test_window, loss):
     app, (w, _) = windows
@@ -2130,6 +2207,16 @@ def test_stowed_handle_recovers_after_startup_burst(windows, monkeypatch, activa
                 QTest.qWait(2600)
                 assert not native.isVisible() and tab._waiting_for_input
                 assert not tab._handle_recheck.isActive()
+                # Only the slow health check may replace the missing surface.
+                previous_id = native.windowNumber()
+                for _ in range(80):
+                    QTest.qWait(50)
+                    if w._native_ns_window(tab).isVisible():
+                        break
+                restored = w._native_ns_window(tab)
+                assert restored.isVisible() and restored.windowNumber() != previous_id
+                assert tab.pos() == position and app.focusWindow() is focus
+                assert not panel.isVisible() and tab.hover_timer.isActive()
                 return
             for _ in range(80):
                 QTest.qWait(50)

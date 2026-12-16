@@ -193,6 +193,8 @@ class MenusMixin:
         menu.aboutToShow.connect(lambda a=nav: self._sync_nav_menu_state(a))
         self._shortcut_menu_action(menu, "search_windows", "window.search_windows")
         self._own_action(menu, "window.show_floating", self._show_floating_navigator)
+        reset = self._own_action(menu, "window.reset_handle", self._reset_navigator_handle)
+        menu.aboutToShow.connect(lambda: reset.setEnabled(self._resettable_navigator() is not None))
         self._add_full_height_sidebar_action(menu)
         self._add_toolbar_switcher_action(menu)
         menu.addSeparator()
@@ -206,6 +208,19 @@ class MenusMixin:
         menu.addSeparator()
         self._own_action(menu, "shortcuts.toolbar_menu_item", self._show_toolbar_manager)
         self._view_menu = menu
+
+    def _resettable_navigator(self):
+        host = host_class(self)
+        nav = host._global_window_navigator
+        if (host._navigator_dock_mode == 'float' and nav is not None and nav.navigator_visible()
+                and nav._edge_tab.supports_edge_docking and nav._edge_tab.auto_hide):
+            return nav
+        return None
+
+    def _reset_navigator_handle(self):
+        nav = self._resettable_navigator()
+        if nav is not None:
+            nav.reset_handle_position(self.screen())
 
     def _sync_nav_menu_state(self, action):
         if host_class(self)._navigator_dock_mode == 'embed':

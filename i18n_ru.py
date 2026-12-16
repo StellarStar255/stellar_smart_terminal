@@ -323,6 +323,7 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": "По имени. Нажмите для ручной сортировки",
     "window.sort_tooltip_manual": "Вручную. Нажмите для сортировки по времени",
     "window.sort_toggle_tooltip": "Нажмите, чтобы изменить порядок сортировки",
+    "window.reset_handle": "Сбросить положение ручки навигатора",
     "window.show_floating": "Показать плавающий навигатор окон",
     "window.edge_auto_hide": "Автоматически скрывать у края экрана",
     "window.maximize_all": "Развернуть все окна",

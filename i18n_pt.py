@@ -323,6 +323,7 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": "Ordene pelo nome, clique para classificar manualmente",
     "window.sort_tooltip_manual": "Tipo manual, clique para classificar pelo tempo",
     "window.sort_toggle_tooltip": "Clique para mudar o modo de ordenação",
+    "window.reset_handle": "Redefinir posição da alça do navegador",
     "window.show_floating": "Mostrar navegador de janelas flutuante",
     "window.edge_auto_hide": "Ocultar automaticamente na borda da tela",
     "window.maximize_all": "Maximizar todas as janelas",

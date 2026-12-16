@@ -1492,6 +1492,13 @@ class _NavigatorEdgeTab(QWidget):
         self._handle_recheck.setSingleShot(True)
         self._handle_recheck.setInterval(1600)
         self._handle_recheck.timeout.connect(self._recheck_stowed_handle)
+        self._edge_wake = QTimer(self)
+        self._edge_wake.setInterval(120)
+        self._edge_wake.timeout.connect(self._check_edge_wake)
+        self._health_timer = QTimer(self)
+        self._health_timer.setSingleShot(True)
+        self._health_timer.timeout.connect(self._check_handle_health)
+        self._rebuilt_handle = False
         self._native_recovery_times = {}
         app = QApplication.instance()
         app.screenRemoved.connect(self.screen_removed)
@@ -1507,6 +1514,99 @@ class _NavigatorEdgeTab(QWidget):
             except ImportError:
                 pass
 
+    def _watch_missing_handle(self):
+        if not self._edge_wake.isActive() and self.docked_screen is not None:
+            self._last_pointer = _navigator_cursor_pos(self.docked_screen)
+            self._edge_wake.start()
+
+    def _check_edge_wake(self):
+        screen = self.docked_screen
+        if (screen is None or sip.isdeleted(screen) or sip.isdeleted(self.panel)
+                or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive
+                or self.hover_timer.isActive()):
+            self._edge_wake.stop()
+            return
+        previous, self._last_pointer = self._last_pointer, _navigator_cursor_pos(screen)
+        if (self._focus_settle.isActive() or self._screen_settle.isActive()
+                or self.isMinimized() or self.panel.isMinimized()
+                or self._expected_strip.contains(previous)
+                or not self._expected_strip.contains(self._last_pointer)
+                or self.mouse_buttons_down() or QApplication.activePopupWidget()
+                or QApplication.activeModalWidget()):
+            return
+        self._hover_origin = self._last_pointer
+        self.reveal()
+
+    def _check_handle_health(self):
+        """Check a settled workspace even when the compositor sent no expose event."""
+        screen = self.docked_screen
+        if screen is None or sip.isdeleted(self.panel):
+            return
+        if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+            return  # Reactivation schedules another check.
+        self._health_timer.start(6000)
+        if (self._focus_settle.isActive() or self._screen_settle.isActive()
+                or self._handle_recheck.isActive() or self.panel.isVisible()
+                or self.panel.isMinimized() or self.isMinimized()
+                or QApplication.activePopupWidget() or QApplication.activeModalWidget()
+                or self.mouse_buttons_down()):
+            return
+        if screen not in QApplication.screens():
+            self._queue_screen_check()
+            return
+        if self.geometry() != self._expected_strip:
+            logger.info("Navigator handle moved from %s edge, restoring anchor", self.docked_edge)
+            self.place_on_edge(screen.availableGeometry())
+        missing_surface = self.windowHandle() is None
+        visible = self.isVisible() and not missing_surface
+        if QApplication.platformName() == 'cocoa' and not missing_surface:
+            try:
+                import objc
+                from AppKit import NSApplication
+                native = objc.objc_object(c_void_p=int(self.winId())).window()
+                if (NSApplication.sharedApplication().isHidden() or
+                        (native is not None and (native.isMiniaturized() or not native.isOnActiveSpace()))):
+                    return
+                missing_surface = native is None
+                visible = visible and not missing_surface and native.isVisible()
+            except (ImportError, AttributeError, RuntimeError):
+                logger.debug("Navigator native health unavailable", exc_info=True)
+        if visible:
+            if self._rebuilt_handle or self._waiting_for_input:
+                logger.info("Navigator handle visible again on %s edge", self.docked_edge)
+            self._rebuilt_handle = False
+            self._stop_input_recovery()
+            if not self.hover_timer.isActive():
+                self._sync_hover_timer()
+            return
+        if not self.hover_timer.isActive():
+            self._watch_missing_handle()
+        if self._rebuilt_handle:
+            return  # No periodic ordering fight if the window manager refuses.
+        if not missing_surface and not self._waiting_for_input and self._handle_retries < 2:
+            if self.isVisible():
+                self._check_native_visibility()
+            else:
+                self.check_edge_hover()
+            return
+        # Keep the QWidget, its signals, and the panel alive. Only replace
+        # the lost native surface, outside any show/hide or input callback.
+        self._rebuilt_handle = True
+        logger.warning("Recreating navigator handle on %s edge after failed recovery (Qt visible=%s)",
+                       self.docked_edge, self.isVisible())
+        self.hover_timer.stop()
+        self.hide()
+        self.destroy()
+        self._native_handle_ready = False
+        self.place_on_edge(screen.availableGeometry())
+        self._stow_pointer = _navigator_cursor_pos(screen)
+        self._show_at_edge(self)
+        if self.isVisible():
+            self._sync_hover_timer()
+        else:
+            self._watch_missing_handle()
+        self._health_timer.start(1500)
+
     def _wait_for_input(self):
         if self._waiting_for_input:
             return
@@ -1516,6 +1616,9 @@ class _NavigatorEdgeTab(QWidget):
         # quiet check for the passive handle only, never a repeating raise.
         if self.docked_screen is not None:
             self._handle_recheck.start()
+            self._health_timer.start(4500)
+            if not self.hover_timer.isActive():
+                self._watch_missing_handle()
 
     def _recheck_stowed_handle(self):
         if (not self._waiting_for_input or self.docked_screen is None
@@ -1603,8 +1706,8 @@ class _NavigatorEdgeTab(QWidget):
             native.orderFront_(None)
             # A rejected order need not generate another expose event.
             self._visibility_check.start()
-            logger.info("Navigator %s ordered out by AppKit, visible after recovery: %s",
-                        kind, native.isVisible())
+            logger.info("Navigator %s ordered out by AppKit, attempt %d in 5s, visible: %s",
+                        kind, len(recent) + 1, native.isVisible())
         except (ImportError, AttributeError, RuntimeError):
             logger.debug("Native navigator visibility check unavailable", exc_info=True)
 
@@ -1873,11 +1976,15 @@ class _NavigatorEdgeTab(QWidget):
                 self.hover_timer.stop()
                 if QApplication.platformName() == 'cocoa':
                     self._wait_for_input()
+                else:
+                    self._watch_missing_handle()
                 return
             self._handle_retries += 1
             # Restoring a handle under a stationary cursor is not a fresh visit.
             self._stow_pointer = _navigator_cursor_pos(self.docked_screen)
             self._show_at_edge(self)
+            logger.info("Navigator handle hidden by Qt, attempt %d, visible: %s",
+                        self._handle_retries, self.isVisible())
             if (self._focus_settle.isActive() or not self.isVisible() or self.docked_screen is None
                     or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive):
                 return
@@ -2087,8 +2194,10 @@ class _NavigatorEdgeTab(QWidget):
         if not self.in_hover_target(self._stow_pointer, edge):
             self._stow_pointer = None
         self._handle_retries = 0
+        self._rebuilt_handle = False
         self._show_at_edge(self)
         self._sync_hover_timer()
+        self._health_timer.start(2500)
 
     def _set_docked_screen(self, screen):
         if self.docked_screen is screen:
@@ -2182,6 +2291,7 @@ class _NavigatorEdgeTab(QWidget):
             start = area.left() if horizontal else area.top()
             extent = area.width() if horizontal else area.height()
             self._stow_fraction = (self._stow_center - start) / max(1, extent)
+        self._expected_strip = QRect(strip)
         self.setGeometry(strip)
         # Creating the NSPanel before its first placement queues a 640x480
         # resize that can overwrite the handle geometry during cold startup.
@@ -2192,6 +2302,8 @@ class _NavigatorEdgeTab(QWidget):
                 self._native_handle_ready = True
 
     def dismiss(self):
+        self._health_timer.stop()
+        self._edge_wake.stop()
         self._stop_input_recovery()
         self._focus_recovery_pending = False
         self._visibility_check.stop()
@@ -2545,6 +2657,7 @@ class _NavigatorEdgeTab(QWidget):
             # The compositor may have moved the tool independently of its panel.
             self.place_on_edge(target.availableGeometry())
         self.sync_background_visibility()
+        self._health_timer.start(1800)
         if self._screen_settle.interval() == 250:
             self._screen_settle.start(1250)
 
@@ -3230,6 +3343,7 @@ class WindowNavigatorPanel(QWidget):
             QWidget.setVisible(self, True)
             tab.arm()
         elif tab.docked_screen is not None:
+            tab._health_timer.start(2500)
             tab._stop_background_checks()
             if tab._reveal_on_activate:
                 tab._reveal_on_activate = False
@@ -3242,6 +3356,21 @@ class WindowNavigatorPanel(QWidget):
             tab._sync_hover_timer()
         elif self.isVisible():
             tab.arm()
+
+    def reset_handle_position(self, screen):
+        """Explicit recovery on the invoking window's screen, preserving panel size."""
+        tab = self._edge_tab
+        if screen is None or tab is None or not tab.auto_hide or not tab.supports_edge_docking:
+            return
+        self.hide()
+        area = _navigator_work_area(screen)
+        frame = self.frameGeometry()
+        frame.moveRight(area.right())
+        frame.moveCenter(QPoint(frame.center().x(), area.center().y()))
+        tab.side_handle = ('right', frame.height() // 2)
+        tab._native_recovery_times.clear()
+        tab.stow(screen, 'right', frame)
+        self._save_navigator_config()
 
     def show_floating(self, *, wait_for_visit=True, restore_position=False):
         tab = self._edge_tab

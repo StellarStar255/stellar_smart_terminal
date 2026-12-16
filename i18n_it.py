@@ -323,6 +323,7 @@ TRANSLATIONS = {
     "window.sort_tooltip_name": "Ordina per nome, fare clic per ordinare manualmente",
     "window.sort_tooltip_manual": "Ordina manuale, fare clic per ordinare per volta",
     "window.sort_toggle_tooltip": "Fare clic per modificare la modalità di selezione",
+    "window.reset_handle": "Reimposta posizione della maniglia di navigazione",
     "window.show_floating": "Mostra navigatore finestre mobile",
     "window.edge_auto_hide": "Nascondi automaticamente al bordo dello schermo",
     "window.maximize_all": "Massimizza tutte le finestre",

@@ -249,7 +249,7 @@ class ToolbarMixin:
             self.image_local_checkbox.setToolTip(t("toolbar.image_local_tooltip"))
         if hasattr(self, 'window_nav_checkbox'):
             self.window_nav_checkbox.setText(t("toolbar.window_nav"))
-            self.window_nav_checkbox.setToolTip(t("toolbar.window_nav_tooltip"))
+            self._sync_navigator_shortcut_hint()
 
         # 工具栏操作组
         if hasattr(self, 'export_btn'):
