@@ -913,13 +913,16 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             panel.close()
 
     def test_floating_panel_and_edge_handle_follow_application_activation(self):
+        import time
         from unittest.mock import patch
         from PyQt6.QtCore import Qt
         from window_navigator import WindowNavigatorPanel
 
         active = Qt.ApplicationState.ApplicationActive
         inactive = Qt.ApplicationState.ApplicationInactive
-        with patch('window_navigator.QApplication.applicationState', return_value=active) as state:
+        with patch('window_navigator.QApplication.applicationState', return_value=active) as state, patch(
+                'window_navigator.time', wraps=time) as clock:
+            clock.monotonic.return_value = 100.
             panel = WindowNavigatorPanel()
             self.addCleanup(panel.deleteLater)
             tab = panel._edge_tab
@@ -930,6 +933,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 surface = tab if docked else panel
                 geometry = surface.geometry()
                 for _ in range(3):
+                    # Independent switches. Rapid activation bursts have their
+                    # own delayed recovery tests in test_navigator_terminal_focus.
+                    clock.monotonic.return_value += 1
                     state.return_value = inactive
                     self.app.applicationStateChanged.emit(inactive)
                     tab.check_edge_hover()
@@ -1154,11 +1160,15 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         from PyQt6.QtWidgets import QApplication
         from window_navigator import WindowNavigatorPanel, _navigator_work_area
 
+        cocoa = QApplication.platformName() == 'cocoa'
         with patch.object(QApplication, 'platformName', return_value='xcb'), patch.object(
                 QApplication, 'applicationState', return_value=Qt.ApplicationState.ApplicationActive), patch(
                 'app_config.read_config', return_value={}), patch('app_config.update_config'):
             panel = WindowNavigatorPanel()
             self.addCleanup(panel.deleteLater)
+            if cocoa:
+                # Emulate the undecorated X11 client without an extra Cocoa title bar.
+                panel.setWindowFlag(Qt.WindowType.FramelessWindowHint)
             panel.show()
             tab = panel._edge_tab
             screen = panel.screen()
@@ -1594,6 +1604,11 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             panel = WindowNavigatorPanel()
             self.addCleanup(panel.deleteLater)
             tab = panel._edge_tab
+            # This synthetic display includes (0, 0), which may belong to
+            # the host menu bar. Do not map it onto a real desktop.
+            show = patch.object(tab, '_show_at_edge')
+            show.start()
+            self.addCleanup(show.stop)
             panel.resize(320, 400)
             for edge, dropped in (('right', False), ('right', True), ('left', True),
                                   ('top', True), ('bottom', True)):
@@ -1681,18 +1696,23 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 with patch('window_navigator.QCursor.pos', return_value=release):
                     panel._edge_tab.stow(panel.screen(), edge, frame, dropped=True)
                 original = panel._edge_tab.geometry()
+                # At 200% scaling the requested frame can extend beyond the work area.
+                top = max(area.top(), min(frame.top(), area.bottom() + 1 - frame.height()))
+                self.assertEqual(panel.frameGeometry().top(), top)
                 panel.close()
                 config.update(json.loads(json.dumps(config)))
                 for legacy in (False, True):
                     if legacy:
-                        config.pop('navigator_side_handle', None)
+                        # A pre-profile settings file cannot retain a newer
+                        # per-display anchor after losing the old offset.
+                        for field in ('navigator_side_handle', 'navigator_display_positions', 'navigator_stowed_display'):
+                            config.pop(field, None)
                     restored = WindowNavigatorPanel()
                     self.addCleanup(restored.deleteLater)
                     restored.show_floating(restore_position=True)
                     tab = restored._edge_tab
                     self.assertFalse(restored.isVisible())
                     self.assertTrue(tab.isVisible())
-                    top = frame.top()
                     self.assertEqual(tab.docked_edge, edge)
                     self.assertEqual(tab.y(), top if legacy else original.top())
                     tab.reveal()

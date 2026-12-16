@@ -2096,6 +2096,19 @@ class _NavigatorEdgeTab(QWidget):
         if self.docked_screen is None or sip.isdeleted(self.docked_screen):
             self.hover_timer.stop()
             return
+        if self._handle_press is not None:
+            # A popup or the system can consume mouse-up without sending
+            # UngrabMouse. Give an in-flight release time to commit its drop.
+            held = bool(QApplication.mouseButtons() & Qt.MouseButton.LeftButton)
+            if self._native_drag_press:
+                held = held and bool(self._native_mouse_buttons() & 1)
+            if held:
+                self._release_missing_since = None
+            elif self._release_missing_since is None:
+                self._release_missing_since = time.monotonic()
+            elif time.monotonic() - self._release_missing_since >= .08:
+                self._cancel_handle_drag()
+                self._stow_pointer = _navigator_cursor_pos(self.docked_screen)
         pos = _navigator_cursor_pos(self.docked_screen)
         # Native enter events also wake the fast path on a sudden approach.
         near = self.geometry().adjusted(-140, -140, 140, 140).contains(pos)
@@ -3111,6 +3124,8 @@ class _NavigatorEdgeTab(QWidget):
             self._reveal_on_activate = True
             NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         else:
+            self._release_missing_since = None
+            self._native_drag_press = bool(self._native_mouse_buttons and self._native_mouse_buttons() & 1)
             self._handle_press = event.globalPosition().toPoint()
             horizontal = self.docked_edge in ('top', 'bottom')
             offset = event.position().x() if horizontal else event.position().y()

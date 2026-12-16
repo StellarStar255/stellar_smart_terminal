@@ -1611,3 +1611,36 @@ def test_hover_requires_stable_visit_and_tolerates_panel_boundary(panels, activa
         clock.return_value += .15
         tab.check_pointer()
         assert not panel.isVisible()
+
+
+def test_handle_recovers_when_release_is_swallowed(panels, activate_test_window):
+    from PyQt6.QtCore import QObject
+
+    class SwallowRelease(QObject):
+        def eventFilter(self, obj, event):
+            return event.type() == QEvent.Type.MouseButtonRelease
+
+    _, window, panel, _ = panels
+    if not panel.supports_screen_edge_hiding():
+        pytest.skip("System-controlled placement")
+    activate_test_window(window)
+    tab = panel._edge_tab
+    screen = window.screen()
+    area = screen.availableGeometry()
+    with patch('window_navigator.QCursor.pos', return_value=area.center()) as pointer:
+        tab.stow(screen, 'left', panel.frameGeometry())
+        original = tab.geometry()
+        target = tab.mapFromGlobal(QPoint(area.right() - 2, area.center().y()))
+        QTest.mousePress(tab, Qt.MouseButton.LeftButton, pos=tab.rect().center())
+        QTest.mouseMove(tab, target)
+        QTest.qWait(350)  # A pause with the button still held must keep the preview.
+        assert tab._handle_preview.isVisible()
+        swallow = SwallowRelease()
+        tab.installEventFilter(swallow)
+        QTest.mouseRelease(tab, Qt.MouseButton.LeftButton, pos=target)
+        tab.removeEventFilter(swallow)
+        QTest.qWait(400)
+        assert not tab._handle_preview.isVisible() and tab._handle_press is None
+        assert tab.geometry() == original and not panel.isVisible()
+        pointer.return_value = original.center()
+        wait_for(panel.isVisible)
