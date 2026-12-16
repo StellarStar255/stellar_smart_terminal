@@ -99,6 +99,14 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
                         break
                     QTest.qWait(20)
                 self.assertEqual(path.read_text().strip(), "tulip")
+                # ConPTY can still hold the working directory while shutting
+                # down. Let the test shell exit before removing its directory.
+                term.send_text("exit\r")
+                for _ in range(250):
+                    if not term.is_running():
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(term.is_running(), "Temporary shell did not exit")
                 dialog.deleteLater()
             finally:
                 term.stop_process()
