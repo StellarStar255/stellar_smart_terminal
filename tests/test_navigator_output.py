@@ -1397,6 +1397,9 @@ def test_display_positions_survive_migration_and_restart(panels):
             assert tab.docked_edge == 'left' and abs(tab.geometry().center().y() - 300) <= 1
             panel.close()
             config['navigator_geometry'] = [40000, 40000, 320, 300]
+            missing = dict(config)
+            home_key = config['navigator_stowed_display']
+            missing['navigator_display_positions'] = {home_key: config['navigator_display_positions'][home_key]}
             with patch('app_config.read_config', return_value=config), patch.object(
                     QApplication, 'screens', return_value=[second, first]):
                 restored = WindowNavigatorPanel()
@@ -1410,6 +1413,22 @@ def test_display_positions_survive_migration_and_restart(panels):
                 finally:
                     restored.close()
                     restored.deleteLater()
+            with patch('app_config.read_config', return_value=missing), patch.object(
+                    QApplication, 'screens', return_value=[second]) as screens:
+                fallback = WindowNavigatorPanel()
+                try:
+                    with patch.object(fallback, 'screen', return_value=second):
+                        fallback.show_floating(restore_position=True)
+                    handle = fallback._edge_tab
+                    assert handle.docked_screen is second and handle.docked_edge == 'left'
+                    assert handle.display_config()['navigator_stowed_display'] == home_key
+                    screens.return_value = [second, first]
+                    handle._screen_added(first)
+                    handle._settle_screen()
+                    assert handle.docked_screen is first and handle.docked_edge == 'left'
+                finally:
+                    fallback.close()
+                    fallback.deleteLater()
         finally:
             tab.dismiss()
 
@@ -1444,3 +1463,151 @@ def test_rebuilt_handle_retains_marker_click_and_hover(panels, activate_test_win
         pointer.return_value = tab.geometry().center()
         wait_for(panel.isVisible)
         assert not tab.isVisible()
+
+
+def test_handle_drag_cancel_and_corner_tolerance(panels, activate_test_window):
+    _, window, panel, _ = panels
+    if not panel.supports_screen_edge_hiding():
+        pytest.skip("System-controlled placement")
+    activate_test_window(window)
+    tab = panel._edge_tab
+    screen = window.screen()
+    area = screen.availableGeometry()
+    with patch('window_navigator.QCursor.pos', return_value=area.center()), patch('app_config.update_config') as save:
+        tab.stow(screen, 'left', panel.frameGeometry())
+        original = tab.geometry()
+        focus = QApplication.focusWindow()
+        start = QPoint(12, 8)
+        end = tab.mapFromGlobal(QPoint(area.right() - 2, area.center().y()))
+        for reason in ('escape', 'inactive', 'wake', 'disconnect', 'ungrab'):
+            QTest.mousePress(tab, Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseMove(tab, end)
+            preview = tab._handle_preview
+            assert preview.isVisible() and preview.edge == 'right'
+            assert preview.y() + start.y() == area.center().y()
+            assert not preview.grab().isNull()
+            if reason == 'escape':
+                QTest.keyClick(window.terminal, Qt.Key.Key_Escape)
+            elif reason == 'inactive':
+                with patch.object(QApplication, 'applicationState', return_value=Qt.ApplicationState.ApplicationInactive):
+                    QApplication.sendEvent(tab, QEvent(QEvent.Type.ApplicationStateChange))
+            elif reason == 'wake':
+                tab._resume_display()
+            elif reason == 'disconnect':
+                tab.screen_removed(object())
+            else:
+                QApplication.sendEvent(tab, QEvent(QEvent.Type.UngrabMouse))
+            QTest.mouseRelease(tab, Qt.MouseButton.LeftButton, pos=end)
+            assert not preview.isVisible() and tab._handle_press is None
+            assert tab.geometry() == original and tab.isVisible()
+            assert QApplication.focusWindow() is focus
+        save.assert_not_called()
+        QTest.mousePress(tab, Qt.MouseButton.LeftButton, pos=start)
+        for dx, dy, edge in [(2, 25, 'right'), (11, 4, 'right'), (26, 2, 'top'), (4, 9, 'top')]:
+            pos = tab.mapFromGlobal(area.topRight() + QPoint(-dx, dy))
+            QTest.mouseMove(tab, pos)
+            assert preview.edge == edge
+        expected = preview.geometry()
+        QTest.mouseRelease(tab, Qt.MouseButton.LeftButton, pos=pos)
+        assert tab.geometry() == expected and tab.docked_edge == 'top'
+        assert tab._highlight.isActive()
+        assert QSignalSpy(tab._highlight.timeout).wait(1800)
+        assert not tab._highlight.isActive()
+
+
+def test_identical_displays_reconnect_and_cross_scale_drag(panels):
+    from PyQt6.QtCore import QObject, QRect, pyqtSignal
+
+    class Display(QObject):
+        availableGeometryChanged = pyqtSignal(QRect)
+        geometryChanged = pyqtSignal(QRect)
+
+        def __init__(self, area, scale):
+            super().__init__()
+            self.area = area
+            self.scale = scale
+
+        def name(self):
+            return 'Atlas'
+
+        def devicePixelRatio(self):
+            return self.scale
+
+        def geometry(self):
+            return self.area
+
+        availableGeometry = geometry
+
+    _, _, panel, _ = panels
+    tab = panel._edge_tab
+    left = Display(QRect(-1280, -80, 1280, 720), 2.)
+    right = Display(QRect(0, 0, 1920, 1080), 1.)
+    screens = [right, left]
+    with patch.object(QApplication, 'screens', return_value=screens), patch(
+            'app_config.update_config'), patch('window_navigator.QCursor.pos', return_value=QPoint(900, 300)):
+        try:
+            tab._dock_handle(right, 'bottom', QPoint(480, 1079))
+            tab._dock_handle(left, 'left', QPoint(-1280, 280))
+            left_id, right_id = tab._display_id(left), tab._display_id(right)
+            assert left_id != right_id
+            tab._grab_fraction = 10 / (tab.LENGTH - 1)
+            with patch.object(QApplication, 'screenAt', return_value=right):
+                display, edge, guide = tab._drag_target(QPoint(1750, 1079))
+                assert display is right and edge == 'bottom'
+                assert guide.left() == 1740 and guide.width() == tab.LENGTH
+            screens.remove(left)
+            tab.screen_removed(left)
+            assert tab._display_id(right) == right_id
+            assert tab.docked_screen is right and tab.docked_edge == 'bottom'
+            assert tab.display_config()['navigator_stowed_display'] == left_id
+            replacement = Display(QRect(-1600, 0, 1600, 900), 1.5)
+            screens.append(replacement)
+            tab._screen_added(replacement)
+            tab._settle_screen()
+            assert tab.docked_screen is replacement and tab.docked_edge == 'left'
+            assert abs(tab.geometry().center().y() - 450) <= 1
+            screens.remove(replacement)
+            tab.screen_removed(replacement)
+            tab._dock_handle(right, 'top', QPoint(960, 0))
+            screens.append(replacement)
+            tab._screen_added(replacement)
+            tab._settle_screen()
+            assert tab.docked_screen is right and tab.docked_edge == 'top'
+        finally:
+            tab.dismiss()
+
+
+def test_hover_requires_stable_visit_and_tolerates_panel_boundary(panels, activate_test_window):
+    _, viewed, panel, _ = panels
+    activate_test_window(viewed)
+    tab = panel._edge_tab
+    screen = viewed.screen()
+    area = screen.availableGeometry()
+    with patch('window_navigator.QCursor.pos', return_value=area.center()) as cursor, patch(
+            'window_navigator.time.monotonic', return_value=10.) as clock:
+        tab.stow(screen, 'right', panel.frameGeometry())
+        cursor.return_value = tab.geometry().center()
+        tab._poll_edge()
+        clock.return_value += .016
+        cursor.return_value = cursor.return_value + QPoint(0, 20)
+        tab._poll_edge()
+        clock.return_value += .25
+        tab._poll_edge()
+        assert not panel.isVisible()
+        cursor.return_value = area.center()
+        tab._poll_edge()
+        cursor.return_value = tab.geometry().center()
+        tab._poll_edge()
+        clock.return_value += .245
+        tab._poll_edge()
+        assert panel.isVisible()
+        cursor.return_value = QPoint(panel.frameGeometry().left() - 12, panel.frameGeometry().center().y())
+        tab.check_pointer()
+        clock.return_value += .3
+        tab.check_pointer()
+        assert panel.isVisible()
+        cursor.return_value = cursor.return_value - QPoint(30, 0)
+        tab.check_pointer()
+        clock.return_value += .15
+        tab.check_pointer()
+        assert not panel.isVisible()

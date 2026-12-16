@@ -1376,6 +1376,40 @@ class _NavigatorResizeBorder(QWidget):
         super().mouseReleaseEvent(event)
 
 
+class _HandlePreview(QWidget):
+    """A mouse-transparent native preview. The original handle keeps the grab."""
+
+    def __init__(self, tab):
+        super().__init__(tab.panel, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus
+                         | Qt.WindowType.WindowTransparentForInput | Qt.WindowType.NoDropShadowWindowHint)
+        self.tab = tab
+        self.edge = None
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setOpacity(.78)
+        self.tab._paint_handle(painter, self.rect(), self.edge, preview=True)
+
+    def eventFilter(self, obj, event):
+        # The passive handle never receives keyboard focus. Intercept Escape
+        # only during this gesture, before the terminal can consume it.
+        kind = event.type()
+        if kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and event.key() == Qt.Key.Key_Escape:
+            event.accept()
+            if kind == QEvent.Type.KeyPress:
+                self.tab._cancel_handle_drag()
+            return True
+        if ((kind == QEvent.Type.ApplicationStateChange and
+             QApplication.applicationState() != Qt.ApplicationState.ApplicationActive)
+                or (kind == QEvent.Type.UngrabMouse and obj is self.tab)):
+            self.tab._cancel_handle_drag()
+        return False
+
+
 class _NavigatorEdgeTab(QWidget):
     """A narrow, non-activating hover target on the floating panel's screen."""
 
@@ -1385,6 +1419,8 @@ class _NavigatorEdgeTab(QWidget):
     HOVER_END_MARGIN = 4
     SIDE_HOVER_BELOW = 32
     HOVER_EXIT_DELAY = 0.12
+    HOVER_DELAY = 0.24
+    FAST_HOVER_DELAY = 0.32
 
     def __init__(self, panel):
         # A native tool owned by a hidden window can disappear with its owner.
@@ -1500,8 +1536,10 @@ class _NavigatorEdgeTab(QWidget):
         self._health_timer.setSingleShot(True)
         self._health_timer.timeout.connect(self._check_handle_health)
         self._rebuilt_handle = False
+        self._handle_preview = _HandlePreview(self)
         self._handle_press = None
         self._handle_dragging = False
+        self._drag_screen = None
         self._hover_since = None
         self._manual_fraction = None
         self._highlight = QTimer(self)
@@ -1510,6 +1548,8 @@ class _NavigatorEdgeTab(QWidget):
         self._failure_button = None
         self._screen_positions = {}
         self._saved_display = None
+        self._display_keys = {}
+        self._return_display = None
         self._last_health = time.time()
         self._wake_observers = []
         self._native_recovery_times = {}
@@ -1537,6 +1577,7 @@ class _NavigatorEdgeTab(QWidget):
     def _resume_display(self, notification=None):
         if sip.isdeleted(self) or self.docked_screen is None or sip.isdeleted(self.panel):
             return
+        self._cancel_handle_drag()
         self._last_health = time.time()
         self._queue_screen_check()
         if QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
@@ -1565,6 +1606,7 @@ class _NavigatorEdgeTab(QWidget):
     def _watch_missing_handle(self):
         if not self._edge_wake.isActive() and self.docked_screen is not None:
             self._last_pointer = _navigator_cursor_pos(self.docked_screen)
+            self._hover_since = None
             self._edge_wake.start()
 
     def _check_edge_wake(self):
@@ -1577,10 +1619,13 @@ class _NavigatorEdgeTab(QWidget):
         previous, self._last_pointer = self._last_pointer, _navigator_cursor_pos(screen)
         if (self._focus_settle.isActive() or self._screen_settle.isActive()
                 or self.isMinimized() or self.panel.isMinimized()
-                or self._expected_strip.contains(previous)
+                or (self._hover_since is None and self._expected_strip.contains(previous))
                 or not self._expected_strip.contains(self._last_pointer)
                 or self.mouse_buttons_down() or QApplication.activePopupWidget()
                 or QApplication.activeModalWidget()):
+            self._hover_since = None
+            return
+        if not self._hover_ready(self._last_pointer):
             return
         self._hover_origin = self._last_pointer
         self.reveal()
@@ -1772,6 +1817,7 @@ class _NavigatorEdgeTab(QWidget):
             logger.debug("Native navigator visibility check unavailable", exc_info=True)
 
     def _application_state_changed(self, state):
+        self._hover_since = None
         if sip.isdeleted(self.panel):
             return
         # On macOS a tool being ordered in can itself trigger another pair
@@ -2019,6 +2065,7 @@ class _NavigatorEdgeTab(QWidget):
         return QApplication.mouseButtons()
 
     def _sync_hover_timer(self):
+        self._hover_since = None
         if (self.docked_screen is not None and not self._focus_settle.isActive()
                 and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive):
             self._last_pointer = _navigator_cursor_pos(self.docked_screen)
@@ -2026,6 +2073,24 @@ class _NavigatorEdgeTab(QWidget):
             self.hover_timer.start()
         else:
             self.hover_timer.stop()
+
+    def _hover_ready(self, pos):
+        """Require an uninterrupted visit, allowing a little pointer jitter."""
+        now = time.monotonic()
+        if self._hover_since is None:
+            self._hover_since = now
+            self._hover_delay = self.HOVER_DELAY
+        else:
+            elapsed = now - self._hover_sample_time
+            distance = (pos - self._hover_sample).manhattanLength()
+            # Consider only motion inside the target. A quick approach that
+            # stops on the handle still gets the normal delay.
+            if distance >= 5 and distance > 300 * elapsed:
+                self._hover_since = now
+                self._hover_delay = self.FAST_HOVER_DELAY
+        self._hover_sample_time = now
+        self._hover_sample = pos
+        return now - self._hover_since >= self._hover_delay
 
     def _poll_edge(self):
         if self.docked_screen is None or sip.isdeleted(self.docked_screen):
@@ -2087,7 +2152,7 @@ class _NavigatorEdgeTab(QWidget):
         # Allow overshooting the top handle into the menu bar. The Dock can
         # occupy any of the other three edges and must keep its own hover area.
         work = _navigator_work_area(screen)
-        crossed_from_work = (self.docked_edge == 'top' and work.contains(previous)
+        crossed_from_work = (self.docked_edge == 'top' and (work.contains(previous) or self._hover_since is not None)
                              and pos.y() < work.top() and work.left() <= pos.x() <= work.right())
         if ((not work.contains(pos) and not crossed_from_work)
                 or not self.in_hover_target(pos, self.docked_edge, crossed_from_work)):
@@ -2102,13 +2167,11 @@ class _NavigatorEdgeTab(QWidget):
             if distance >= (1 if on_button else 4):
                 self._stow_pointer = None
         if dwell:
-            if self._handle_press is not None or self.mouse_buttons_down() or QApplication.activePopupWidget():
+            if (self._handle_press is not None or self.mouse_buttons_down() or self._stow_pointer is not None
+                    or QApplication.activePopupWidget() or QApplication.activeModalWidget()):
                 self._hover_since = None
                 return
-            now = time.monotonic()
-            if self._hover_since is None:
-                self._hover_since = now
-            if now - self._hover_since < 0.24:
+            if not self._hover_ready(pos):
                 return
         self._hover_reveal(pos)
 
@@ -2242,7 +2305,8 @@ class _NavigatorEdgeTab(QWidget):
                 pos.setY(max(pos.y(), area.top()))
             frame = frame.intersected(area)
         # The Dock can grow over the former handle while the panel is open.
-        resize_area = frame.adjusted(-_RESIZE_MARGIN, -_RESIZE_MARGIN, _RESIZE_MARGIN, _RESIZE_MARGIN)
+        margin = _RESIZE_MARGIN + (8 if hover_open else 0)
+        resize_area = frame.adjusted(-margin, -margin, margin, margin)
         if (at_origin or resize_area.contains(pos)
                 or (self.revealed_anchor and area.contains(pos) and self.in_hover_target(pos, edge))):
             self._outside_since = None
@@ -2262,7 +2326,7 @@ class _NavigatorEdgeTab(QWidget):
         self.stow(screen, edge, panel.frameGeometry())
 
     @staticmethod
-    def _display_id(screen):
+    def _display_fingerprint(screen):
         # Avoid writing raw hardware identifiers to settings. Some virtual
         # displays provide neither an EDID nor a serial number.
         if screen is None or sip.isdeleted(screen):
@@ -2273,9 +2337,37 @@ class _NavigatorEdgeTab(QWidget):
             return None
         return hashlib.sha256(repr(parts).encode()).hexdigest()[:20]
 
+    def _display_id(self, screen):
+        if screen is None:
+            return None
+        if screen in self._display_keys:
+            return self._display_keys[screen]
+        base = self._display_fingerprint(screen)
+        if not base:
+            return None
+        # Identical monitors may report the same name and no serial. Allocate
+        # slots in desktop order once, retaining surviving screens' slots when
+        # displays are unplugged or the desktop origin moves.
+        peers = [s for s in QApplication.screens() if self._display_fingerprint(s) == base]
+        if screen not in peers:
+            return base
+        occupied = set(self._display_keys.values())
+        for peer in sorted(peers, key=lambda s: (s.geometry().x(), s.geometry().y())):
+            if peer in self._display_keys:
+                continue
+            key = base
+            slot = 1
+            while key in occupied:
+                slot += 1
+                key = f'{base}-{slot}'
+            self._display_keys[peer] = key
+            occupied.add(key)
+        return self._display_keys[screen]
+
     def display_config(self):
         return {'navigator_display_positions': dict(self._screen_positions),
-                'navigator_stowed_display': self._display_id(self.docked_screen)}
+                'navigator_stowed_display': (self._return_display or self._display_id(self.docked_screen))
+                if self.docked_screen is not None else None}
 
     def _remember_position(self):
         key = self._display_id(self.docked_screen)
@@ -2286,6 +2378,9 @@ class _NavigatorEdgeTab(QWidget):
 
     def _restore_position(self, screen):
         value = self._screen_positions.get(self._display_id(screen))
+        if value is None and self._return_display:
+            # A temporary screen may have no saved position of its own.
+            value = self._screen_positions.get(self._return_display)
         if not isinstance(value, list) or len(value) != 4:
             return False
         edge, fraction, offset, manual = value
@@ -2301,6 +2396,8 @@ class _NavigatorEdgeTab(QWidget):
 
     def stow(self, screen, edge, frame, *, dropped=False, restore=False, fraction=None):
         self._hover_since = None
+        if dropped or fraction is not None:
+            self._return_display = None
         if dropped or self.revealed_anchor != (screen, edge) or fraction is not None:
             self._manual_fraction = fraction
         self._placement_timer.stop()
@@ -2335,6 +2432,9 @@ class _NavigatorEdgeTab(QWidget):
         self._show_at_edge(self)
         self._sync_hover_timer()
         self._health_timer.start(2500)
+        if self._return_display:
+            # The display may have reconnected while the list was expanded.
+            self._queue_screen_check()
 
     def _set_docked_screen(self, screen):
         if self.docked_screen is screen:
@@ -2348,6 +2448,7 @@ class _NavigatorEdgeTab(QWidget):
             screen.geometryChanged.connect(self._dock_screen_geometry_changed)
 
     def _dock_screen_geometry_changed(self):
+        self._cancel_handle_drag()
         if self.docked_screen is not None:
             self.place_on_edge(self.docked_screen.availableGeometry())
             self._queue_screen_check()
@@ -2737,26 +2838,34 @@ class _NavigatorEdgeTab(QWidget):
         super().hideEvent(event)
 
     def paintEvent(self, event):
-        painter = QPainter(self)
+        self._paint_handle(QPainter(self), self.rect(), self.docked_edge)
+
+    def _paint_handle(self, painter, rect, edge, *, preview=False):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         theme = self.panel._theme
         surface = QColor(theme['bg_medium'])
-        edge = self.docked_edge
         # Extend the attached corners past the screen edge, rounding only the exposed end.
-        body = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        body = QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5)
         radius = 9
         body.adjust(-radius if edge == 'left' else 0, -radius if edge == 'top' else 0,
                     radius if edge == 'right' else 0, radius if edge == 'bottom' else 0)
         painter.setBrush(surface)
-        highlight = self._highlight.isActive()
+        highlight = preview or self._handle_dragging or self._highlight.isActive()
         painter.setPen(QPen(QColor(theme['accent' if highlight else 'border']), 4 if highlight else 1))
         painter.drawRoundedRect(body, radius, radius)
+        if highlight or self.underMouse():
+            tint = QColor(theme['accent'])
+            tint.setAlpha(52 if highlight else 28)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(tint)
+            painter.drawRoundedRect(body, radius, radius)
 
         color = self._marker_color()
         if color.alpha():
-            _draw_dot(painter, self._marker_center(), color, self._click_animation.currentValue())
+            center = QRectF(rect).center() + (QPointF(-20, 0) if edge in ('top', 'bottom') else QPointF(0, 20))
+            _draw_dot(painter, center, color, self._click_animation.currentValue())
 
-        painter.translate(self.width() / 2, self.height() / 2)
+        painter.translate(rect.width() / 2, rect.height() / 2)
         painter.save()
         painter.rotate({'right': 0, 'bottom': 90, 'left': 180, 'top': 270}.get(edge, 0))
         painter.setPen(Qt.PenStyle.NoPen)
@@ -2800,7 +2909,14 @@ class _NavigatorEdgeTab(QWidget):
         screens = QApplication.screens()
         if self.docked_screen is None or not screens:
             return
-        target = self._companion_screen(screens)
+        target = None
+        if self._return_display:
+            target = next((s for s in screens if self._display_id(s) == self._return_display), None)
+            if target is not None:
+                self._return_display = None
+                self._companion = None
+        if target is None:
+            target = self._companion_screen(screens)
         if target is None:
             target = self.docked_screen if self.docked_screen in screens else screens[0]
         if target is not self.docked_screen:
@@ -2814,13 +2930,18 @@ class _NavigatorEdgeTab(QWidget):
             self._screen_settle.start(1250)
 
     def _screen_added(self, screen):
+        self._cancel_handle_drag()
         self._queue_screen_check()
         self.sync_background_visibility()
 
     def screen_removed(self, screen):
+        self._cancel_handle_drag()
         if self._drag_dock and self._drag_dock[0] is screen:
             self._set_drop_target(None)
+        removed_key = self._display_keys.pop(screen, None)
         if screen is self.docked_screen:
+            if not self._return_display:
+                self._return_display = removed_key or self._display_fingerprint(screen)
             remaining = [s for s in QApplication.screens() if s is not screen]
             if remaining:
                 self._move_stowed_handle(self._companion_screen(remaining) or remaining[0])
@@ -2834,14 +2955,44 @@ class _NavigatorEdgeTab(QWidget):
 
     def enterEvent(self, event):
         super().enterEvent(event)
+        self.update()
         # A queued enter can arrive after the pointer has already left the edge.
         self._poll_edge()
 
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.update()
+
     @staticmethod
-    def _closest_edge(area, pos):
+    def _closest_edge(area, pos, previous=None):
         distances = {'left': abs(pos.x() - area.left()), 'right': abs(pos.x() - area.right()),
                      'top': abs(pos.y() - area.top()), 'bottom': abs(pos.y() - area.bottom())}
-        return min(distances, key=distances.get)
+        nearest = min(distances, key=distances.get)
+        if previous and distances[previous] <= distances[nearest] + 14:
+            return previous
+        return nearest
+
+    def _drag_target(self, pos):
+        # Qt global coordinates are logical pixels, including on mixed-DPI
+        # desktops. Keep the same relative point along the long axis.
+        screen = QApplication.screenAt(pos)
+        if screen is None:
+            return None
+        area = _navigator_work_area(screen)
+        previous = self._handle_preview.edge if self._drag_screen is screen else None
+        edge = self._closest_edge(area, pos, previous)
+        horizontal = edge in ('top', 'bottom')
+        length = min(self.LENGTH, area.width() if horizontal else area.height())
+        offset = round(self._grab_fraction * (length - 1))
+        if horizontal:
+            x = max(area.left(), min(pos.x() - offset, area.right() - length + 1))
+            y = area.top() if edge == 'top' else area.bottom() - self.THICKNESS + 1
+            rect = QRect(x, y, length, self.THICKNESS)
+        else:
+            y = max(area.top(), min(pos.y() - offset, area.bottom() - length + 1))
+            x = area.left() if edge == 'left' else area.right() - self.THICKNESS + 1
+            rect = QRect(x, y, self.THICKNESS, length)
+        return screen, edge, rect
 
     def _dock_handle(self, screen, edge, pos):
         area = _navigator_work_area(screen)
@@ -2855,6 +3006,8 @@ class _NavigatorEdgeTab(QWidget):
         self._native_recovery_times.clear()
         self.stow(screen, edge, frame, fraction=max(0., min(1., fraction)))
         self.panel._save_navigator_config()
+        self._highlight.start(650)
+        self.update()
 
     def _dock_from_menu(self, edge):
         if self.docked_screen is not None:
@@ -2883,12 +3036,17 @@ class _NavigatorEdgeTab(QWidget):
         self._stow_pointer = _navigator_cursor_pos(self.docked_screen)
 
     def _cancel_handle_drag(self):
+        if self._handle_press is None:
+            return
         self._handle_press = None
         self._hover_since = None
-        if self._handle_dragging:
-            self._handle_dragging = False
-            self._edge_guide.hide()
-            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._handle_dragging = False
+        self._drag_screen = None
+        if not sip.isdeleted(self._handle_preview):
+            QApplication.instance().removeEventFilter(self._handle_preview)
+            self._handle_preview.hide()
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update()
 
     def mouseMoveEvent(self, event):
         if self._handle_press is None or not event.buttons() & Qt.MouseButton.LeftButton:
@@ -2896,35 +3054,33 @@ class _NavigatorEdgeTab(QWidget):
         pos = event.globalPosition().toPoint()
         if not self._handle_dragging and (pos - self._handle_press).manhattanLength() < QApplication.startDragDistance():
             return
-        self._handle_dragging = True
-        self.setCursor(Qt.CursorShape.ClosedHandCursor)
-        screen = QApplication.screenAt(pos) or self.docked_screen
-        area = _navigator_work_area(screen)
-        edge = self._closest_edge(area, pos)
-        guide = QRect(0, 0, self.LENGTH, 5) if edge in ('top', 'bottom') else QRect(0, 0, 5, self.LENGTH)
-        guide.moveCenter(pos)
-        if edge == 'left':
-            guide.moveLeft(area.left())
-        elif edge == 'right':
-            guide.moveRight(area.right())
-        elif edge == 'top':
-            guide.moveTop(area.top())
+        if not self._handle_dragging:
+            self._handle_dragging = True
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self.update()
+        preview = self._handle_preview
+        target = self._drag_target(pos)
+        if target is None:
+            self._drag_screen = None
+            preview.hide()
         else:
-            guide.moveBottom(area.bottom())
-        self._edge_guide.setGeometry(guide.intersected(area))
-        self._edge_guide.show()
+            self._drag_screen, preview.edge, rect = target
+            preview.setGeometry(rect)
+            preview.show()
+            preview.update()
         event.accept()
 
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton or self._handle_press is None:
             return super().mouseReleaseEvent(event)
         dragged = self._handle_dragging
+        target = self._drag_target(event.globalPosition().toPoint()) if dragged else None
         self._cancel_handle_drag()
-        pos = event.globalPosition().toPoint()
-        if dragged and self.docked_screen is not None:
-            screen = QApplication.screenAt(pos) or self.docked_screen
-            self._dock_handle(screen, self._closest_edge(_navigator_work_area(screen), pos), pos)
-        elif self.rect().contains(event.position().toPoint()):
+        if target and self.docked_screen is not None:
+            screen, edge, rect = target
+            center = rect.topLeft() + QPoint(rect.width() // 2, rect.height() // 2)
+            self._dock_handle(screen, edge, center)
+        elif not dragged and self.rect().contains(event.position().toPoint()):
             self.reveal()
         event.accept()
 
@@ -2956,6 +3112,12 @@ class _NavigatorEdgeTab(QWidget):
             NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         else:
             self._handle_press = event.globalPosition().toPoint()
+            horizontal = self.docked_edge in ('top', 'bottom')
+            offset = event.position().x() if horizontal else event.position().y()
+            self._grab_fraction = offset / max(1, (self.width() if horizontal else self.height()) - 1)
+            self._drag_screen = self.docked_screen
+            self._handle_preview.edge = self.docked_edge
+            QApplication.instance().installEventFilter(self._handle_preview)
         event.accept()
 
 
@@ -3626,7 +3788,11 @@ class WindowNavigatorPanel(QWidget):
             # Old desktop coordinates can now be on a different display or
             # nowhere at all. Respect an explicitly undocked panel on restart.
             screens = QApplication.screens()
-            screen = next((s for s in screens if tab._display_id(s) == tab._saved_display), self.screen())
+            screen = next((s for s in screens if tab._display_id(s) == tab._saved_display), None)
+            if screen is None:
+                if isinstance(tab._saved_display, str) and tab._saved_display in tab._screen_positions:
+                    tab._return_display = tab._saved_display
+                screen = self.screen()
             tab._saved_display = None
             if screen is not None and tab._restore_position(screen):
                 self.ensurePolished()

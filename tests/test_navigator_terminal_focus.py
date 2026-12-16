@@ -2151,7 +2151,13 @@ def test_handle_health_reset_and_edge_wake(windows, monkeypatch, activate_test_w
             pointer.return_value = area.center()
             tab._check_edge_wake()
             pointer.return_value = tab.geometry().center()
-            tab._check_edge_wake()
+            with patch('window_navigator.time.monotonic', return_value=10.) as clock:
+                tab._check_edge_wake()
+                clock.return_value += .2
+                tab._check_edge_wake()
+                assert not panel.isVisible()
+                clock.return_value += .05
+                tab._check_edge_wake()
             assert panel.isVisible() and not tab.isVisible()
             assert tab._failure_button is None
             assert not tab._edge_wake.isActive() and not tab._health_timer.isActive()
@@ -3385,9 +3391,12 @@ def test_handle_drag_menu_resume_and_short_hover(windows, activate_test_window, 
             finish = tab.mapFromGlobal(target)
             QTest.mousePress(tab, Qt.MouseButton.LeftButton, pos=start)
             QTest.mouseMove(tab, finish)
-            assert tab._edge_guide.isVisible()
+            assert tab._handle_preview.isVisible()
+            preview = tab._handle_preview.geometry()
+            assert preview.size() == tab.size()
             QTest.mouseRelease(tab, Qt.MouseButton.LeftButton, pos=finish)
-            assert tab.docked_edge == 'right' and not tab._edge_guide.isVisible()
+            assert tab.docked_edge == 'right' and not tab._handle_preview.isVisible()
+            assert tab.geometry() == preview
             assert abs(tab.geometry().center().y() - target.y()) <= 1
             assert not panel.isVisible()
             saved = tab.geometry()
