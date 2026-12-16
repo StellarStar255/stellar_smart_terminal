@@ -67,7 +67,8 @@ class TestTabDragPreview(unittest.TestCase):
         shot.fill(QColor('#224'))
         asked = []
         lw.thumbnail_provider = lambda wid: (asked.append(wid), shot)[1]
-        it = QListWidgetItem('3. stellar_search_everything')
+        title = 'orchard_inventory_archive'
+        it = QListWidgetItem('3. ' + title)
         it.setData(Qt.ItemDataRole.UserRole, 77)
         it.setForeground(QColor('#22c55e'))
         lw.addItem(it)
@@ -76,7 +77,9 @@ class TestTabDragPreview(unittest.TestCase):
         lw.startDrag(Qt.DropAction.MoveAction)
         self.addCleanup(lw._end_drag)
         self.assertIsInstance(lw._ghost, TabDragPreview)
-        self.assertEqual(lw._ghost._title, 'stellar_search_everything')
+        # Compare with the unnumbered card at the same font metrics.
+        # A wide fallback font may legitimately elide either title.
+        self.assertEqual(lw._ghost._title, self._card(title)._title)
         self.assertEqual(lw._ghost._dot.name(), '#22c55e')
         self.assertEqual(lw._ghost._title_bg.name(), '#101010')
         self.assertEqual(asked, [77])                  # 拖影里是该窗口的缩略图

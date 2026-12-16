@@ -8,8 +8,8 @@
 macOS runner 跑 `build.sh` 产出 DMG + zip,Windows runner 跑 `build.bat` 产出 onedir zip,
 并用 **Inno Setup**(`installer.iss`)额外打出 `*-windows-x64-setup.exe` 安装包,
 Linux runner(Ubuntu)跑 `build.sh` 把 onedir 打成 `*-linux-amd64.deb`(含 `.desktop`
-桌面入口与图标),三个平台都跑离屏测试套件,产物先上传到对应 Release 草稿。三平台构建和测试全部通过、五个安装包齐全后，
-由统一发布任务正式发布，避免用户下载到不完整版本。已存在的草稿只补传产物；已公开版本不覆盖附件。
+桌面入口与图标),三个平台都跑离屏测试和原生交互检查。三平台构建和测试全部通过、五个安装包齐全后，
+由统一发布任务上传至草稿、再次核对并正式发布，避免用户下载到不完整版本。已存在的草稿只补传产物；已公开版本不覆盖附件。
 notes 不会被覆盖；新建的 release 优先使用对应的 `docs/releases/<tag>.md`，缺少该文件时使用 GitHub 自动生成的 notes，之后可用 `gh release edit` 替换。
 
 Ubuntu/Debian 用户:下载 `*-linux-amd64.deb`,`sudo apt install ./Stellar-Smart-Terminal-*.deb`
@@ -30,7 +30,7 @@ Windows 用户两种安装方式:
 
 ```bash
 # 1. 更新版本号(见下文「更新版本号」),提交推送
-# 2. 打 tag 并推送,剩下交给 CI(约 10 分钟)
+# 2. 打 tag 并推送,剩下交给 CI
 git tag -a v1.7.0 -m "v1.7.0"
 git push origin v1.7.0
 gh run watch   # 可选:盯着跑完
@@ -39,6 +39,30 @@ gh run watch   # 可选:盯着跑完
 下文的手动流程仍然有效,作为 CI 不可用时的备份,或需要本地验证产物时使用。
 
 > 注:GitHub 托管的 macOS runner 均为 Apple Silicon,Intel mac 包需自备机器手动构建。
+
+## 并行检查与试跑 / Parallel checks and dry runs
+
+推送版本标签或手动运行 Release 后，构建、原生交互测试、离屏测试可以同时启动。GitHub 实际分配的并发数和 Apple 公证排队时间会影响总耗时。
+
+- 每个平台的离屏测试分为四组。每组都收集完整套件，再按文件分配，保留模块内的执行顺序和共享 fixture。分组权重来自历史耗时，新增文件自动分配。可根据任务日志末尾的慢测试报告调整 `scripts/release_shards.py`。一组失败时，其他组继续运行。
+- 原生任务优先验证弹窗、窗口切换及导航手柄。原生交互仍在各自的桌面内串行执行，避免争抢键盘焦点和剪贴板。
+- macOS 构建任务生成签名应用，公证任务下载同一次运行的签名归档，校验签名和开发团队，再分别公证并盖章应用与 DMG。Windows 和 Linux 单独构建各自安装包。安装验证从本次运行下载对应产物。pip 缓存只复用依赖下载。
+- 工作流产物保留 7 天。正式发布只接受标签推送，要求所有平台的离屏、原生和安装验证成功，并在上传前及发布前分别检查五个安装包。测试任务没有发布写权限。
+
+在默认分支试跑完整流程（会签名和公证，不会创建或更改 GitHub Release）：
+
+```bash
+gh workflow run release.yml --ref main
+gh run list --workflow release.yml --event workflow_dispatch --limit 3
+```
+
+仅验证 Windows 时追加 `-f windows_only=true`。排查 macOS 原生崩溃时可追加 `-f mac_diagnostics=true`，额外串行运行诊断套件。手动运行的中间产物仅供验证，用户请下载正式发布页上的安装包。
+
+本地复现某个离屏分组（例如第 2 组）：
+
+```bash
+QT_QPA_PLATFORM=offscreen .venv-build/bin/python -m pytest tests/ -p scripts.release_shards --release-shard 2 --timeout=60 --timeout-method=thread --durations=20
+```
 
 ## 用 gh 盯发版 / Monitoring releases with gh
 
@@ -79,8 +103,7 @@ gh release view v1.8.0 --json assets --jq '.assets[].name'  # 确认产物是否
   ```bash
   gh run rerun <run-id> --failed
   ```
-  (比如共享 CI VM 太慢卡了性能计时测试 `test_terminal_reflow.py`——阈值已放宽到 2.0s,
-  仍偶发的话重跑即可。)
+  GitHub 会重新运行失败任务和依赖这些结果的后续任务。离屏分组失败时可复用已经成功的构建和公证结果。公证失败时可复用签名应用。若必需的产物已过期，需要重新构建。持续失败时请排查日志并修复原因。
 
 - **凭据失效**：用下文的 `scripts/update_ci_notary.py` 验证并更新公证 secrets。
   然后在最新 main 上手动运行 Release 工作流验证，不上传或覆盖已发布版本。
@@ -186,7 +209,7 @@ scripts/setup_ci_signing_secrets.sh ~/Desktop/cert.p12
 
 脚本通过 macOS 隐藏输入框接收 App 专用密码，先向 Apple 验证，再经标准输入更新
 `NOTARY_APPLE_ID` 和 `NOTARY_PASSWORD`；不改动签名证书 secrets，不打印或落盘密码。
-Release 作业会在构建前检查公证凭据；重跑时不会覆盖已正式发布版本的附件。
+Release 作业会在提交公证前检查公证凭据；重跑时不会覆盖已正式发布版本的附件。
 
 验证签名/公证是否生效(模拟用户首次下载):
 

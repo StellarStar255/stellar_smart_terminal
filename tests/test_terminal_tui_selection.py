@@ -1,4 +1,5 @@
 """Full-screen transcript selection survives application-owned scrolling/redraw."""
+import math
 import os
 import unittest
 import re
@@ -19,8 +20,12 @@ class TestTuiSelection(unittest.TestCase):
 
     def setUp(self):
         self.w = TerminalWidget()
-        self.w.resize(640, 400)
+        # Resolve the device font first. A fixed pixel width can make
+        # the sample rows look like wrapped prose with wide fallback fonts.
         self.w._update_terminal_size()
+        self.w.resize(math.ceil(80 * self.w.char_width) + 2 * self.w.PADDING, 400)
+        self.w._update_terminal_size()
+        self.assertEqual(self.w.term_cols, 80)
         self.w.stream.feed('\x1b[?1049h\x1b[?1000h')
         self.w._mouse_mode = True
         self.w._write_to_backend = Mock(return_value=True)

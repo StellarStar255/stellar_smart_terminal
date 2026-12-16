@@ -1,11 +1,12 @@
 """Optional pytest plugin for the release matrix. Keep module fixtures together."""
 from pathlib import Path
+import sys
 
 import pytest
 
 SHARDS = 4
 # Approximate seconds for the slower modules in v1.36.1. Unknown modules
-# still run. Every runner uses the same weights, never a per-runner cache.
+# still run. Runners on each OS share weights, never a per-runner cache.
 SECONDS = {
     "test_navigator_terminal_focus.py": 200,
     "test_navigator_output.py": 106,
@@ -36,6 +37,24 @@ SECONDS = {
     "test_theme_menubar_palette_all_windows.py": 5,
     "test_lazy_panels.py": 5,
 }
+
+
+# Windows spends more time on Explorer refresh and skips the POSIX SSH cases.
+if sys.platform == "win32":
+    SECONDS.update({
+        "test_navigator_terminal_focus.py": 185,
+        "test_git_async_ops.py": 85,
+        "test_workspace_preferences.py": 67,
+        "test_explorer_refresh.py": 60,
+        "test_navigator_output.py": 59,
+        "test_gui_font_performance.py": 49,
+        "test_directory_new_window.py": 44,
+        "test_git_workspace_repositories.py": 35,
+        "test_preset_sync_windows.py": 24,
+        "test_markdown_reading.py": 20,
+        "test_local_quick_shell.py": 12,
+        "test_ssh_client_recovery.py": 1,
+    })
 
 
 def assignments(paths):

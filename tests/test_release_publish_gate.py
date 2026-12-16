@@ -9,11 +9,14 @@ import re
 import pytest
 
 
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
+
+
 @pytest.mark.skipif(os.name == 'nt', reason='Release publication runs in Bash on Linux')
 @pytest.mark.parametrize('missing', [None, 'macOS-arm64.dmg', 'macOS-arm64.zip',
                                      'windows-x64.zip', 'windows-x64-setup.exe', 'linux-amd64.deb'])
 def test_release_publish_requires_all_five_installers(missing):
-    workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text()
+    workflow = WORKFLOW.read_text(encoding='utf-8')
     publish = workflow.split('      - name: Verify all installers and publish\n', 1)[1]
     script = textwrap.dedent(publish.split('        run: |\n', 1)[1])
     suffixes = ['macOS-arm64.dmg', 'macOS-arm64.zip', 'windows-x64.zip',
@@ -49,7 +52,7 @@ GITHUB_REF_NAME=v1.2.3
 @pytest.mark.parametrize('missing', [None, 'macOS-arm64.dmg', 'macOS-arm64.zip',
                                      'windows-x64.zip', 'windows-x64-setup.exe', 'linux-amd64.deb'])
 def test_uploads_leave_public_installers_unchanged(tmp_path, draft, missing):
-    workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text()
+    workflow = WORKFLOW.read_text(encoding='utf-8')
     upload = workflow.split('      - name: Upload to release\n')[1]
     body = re.search(r'(?m)^        run: \|\n((?:          .*\n|\n)*)', upload)[1]
     script = textwrap.dedent(body)
@@ -69,7 +72,11 @@ GITHUB_REF_NAME=v1.2.3
         if suffix != missing:
             (dist / f'Stellar-Smart-Terminal-v1.2.3-{suffix}').write_bytes(b'example')
     result = subprocess.run(['/bin/bash', '-e'], input=mock + script, text=True,
-                            cwd=tmp_path, capture_output=True, timeout=5)
+                            cwd=tmp_path, capture_output=True, timeout=5,
+                            env={**os.environ, 'GITHUB_OUTPUT': str(tmp_path / 'outputs')})
+    if not draft:
+        assert (tmp_path / 'outputs').read_text().strip() == 'already_public=true'
+        assert "if: steps.upload.outputs.already_public != 'true'" in workflow
     if draft and missing:
         assert result.returncode != 0 and missing in result.stderr
         assert 'UPLOADED' not in result.stdout
@@ -91,7 +98,7 @@ def test_readme_release_summary_matches_package_version(filename):
 
 
 def test_all_checks_gate_tag_publication():
-    workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text()
+    workflow = WORKFLOW.read_text(encoding='utf-8')
     publish = workflow.split('\n  publish:\n')[1]
     assert "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')" in publish
     needs = re.search(r'needs: \[(.+)\]', publish)[1].split(', ')
@@ -108,5 +115,5 @@ def test_shards_are_deterministic_and_cover_new_modules():
     assert set(groups) == set(paths)
     assert groups == assignments(reversed(paths))
     assert set(groups.values()) == set(range(1, SHARDS + 1))
-    workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text()
+    workflow = WORKFLOW.read_text(encoding='utf-8')
     assert f'shard: {list(range(1, SHARDS + 1))}' in workflow

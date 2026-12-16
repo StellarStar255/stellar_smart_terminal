@@ -20,10 +20,11 @@ permissions:
   contents: read
 
 jobs:
+  # Keep the signing and packaging chain on a separate image from the test matrix.
   mac_build:
     name: Build signed macOS app
     if: ${{ !inputs.windows_only }}
-    runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-latest' }}
+    runs-on: ${{ github.run_attempt == 1 && 'macos-latest' || 'macos-15' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
@@ -61,7 +62,7 @@ jobs:
     name: Notarize macOS app and DMG
     needs: mac_build
     if: ${{ !inputs.windows_only }}
-    runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-latest' }}
+    runs-on: ${{ github.run_attempt == 1 && 'macos-latest' || 'macos-15' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -379,7 +380,7 @@ jobs:
     name: Check notarized Mac bundle
     needs: macos
     if: ${{ !inputs.windows_only }}
-    runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-latest' }}
+    runs-on: ${{ github.run_attempt == 1 && 'macos-latest' || 'macos-15' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
@@ -469,40 +470,31 @@ jobs:
       - uses: ./.github/actions/release-python
       - run: python -m pip install -r requirements.txt pytest pytest-timeout --quiet
       - name: Run tests (offscreen)
-        # -v：runner 上偶发段错误（faulthandler 的 Python 栈不够定位），
-        # 逐条打印才知道崩在哪个用例之后。手动触发时整个跑在 lldb 下：
-        # 崩溃那一刻直接打印所有线程的原生栈（ReportCrash 在 runner 上不可靠）。
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            # 诊断模式：几组实验依次跑完再判定，每组单独报告退出码。
-            # lldb 下整套能跑过（Heisenbug），所以改抓 core：崩了用 lldb 读 core 打原生栈。
-            PY=python
-            sudo chmod 1777 /cores 2>/dev/null || true
-            ulimit -c unlimited
-            set +e
-            echo "::group::EXP1 git_async_ops alone"
-            $PY -m pytest tests/test_git_async_ops.py -v -p no:cacheprovider; r1=$?
-            echo "::endgroup::"; echo "EXP1 rc=$r1"
-            echo "::group::EXP2 e* modules + git_async_ops"
-            $PY -m pytest tests/test_e*.py tests/test_git_async_ops.py -q -p no:cacheprovider; r2=$?
-            echo "::endgroup::"; echo "EXP2 rc=$r2"
-            echo "::group::EXP3 full suite"
-            $PY -m pytest tests/ -v -p no:cacheprovider; r3=$?
-            echo "::endgroup::"; echo "EXP3 rc=$r3"
-            set -e
-            core=$(ls -t /cores/core.* 2>/dev/null | head -1)
-            if [ -n "$core" ]; then
-              echo "== core: $core =="
-              lldb --batch -c "$core" -o "thread list" -o "bt all" -o quit $PY 2>&1 | head -500
-            else
-              echo "no core file in /cores"; ls -la /cores 2>/dev/null || true
-            fi
-            [ $r1 -eq 0 ] && [ $r2 -eq 0 ] && [ $r3 -eq 0 ]
+          PY=$(command -v python)
+          sudo chmod 1777 /cores 2>/dev/null || true
+          ulimit -c unlimited
+          set +e
+          echo "::group::EXP1 git_async_ops alone"
+          $PY -m pytest tests/test_git_async_ops.py -v -p no:cacheprovider; r1=$?
+          echo "::endgroup::"; echo "EXP1 rc=$r1"
+          echo "::group::EXP2 e* modules + git_async_ops"
+          $PY -m pytest tests/test_e*.py tests/test_git_async_ops.py -q -p no:cacheprovider; r2=$?
+          echo "::endgroup::"; echo "EXP2 rc=$r2"
+          echo "::group::EXP3 full suite"
+          $PY -m pytest tests/ -v -p no:cacheprovider; r3=$?
+          echo "::endgroup::"; echo "EXP3 rc=$r3"
+          set -e
+          core=$(ls -t /cores/core.* 2>/dev/null | head -1)
+          if [ -n "$core" ]; then
+            echo "== core: $core =="
+            lldb --batch -c "$core" -o "thread list" -o "bt all" -o quit $PY 2>&1 | head -500
           else
-            python -m pytest tests/ -v -p no:cacheprovider
+            echo "no core file in /cores"; ls -la /cores 2>/dev/null || true
           fi
+          [ $r1 -eq 0 ] && [ $r2 -eq 0 ] && [ $r3 -eq 0 ]
 
       - name: Dump native crash report (on failure)
         if: failure()
@@ -533,6 +525,7 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Upload to release
+        id: upload
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
@@ -547,7 +540,8 @@ jobs:
               gh release view "$GITHUB_REF_NAME" >/dev/null
           fi
           if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" != "true" ]; then
-            echo "Release is already public; leaving published installers unchanged."
+            echo "Release is already public. Leaving installers and latest unchanged."
+            echo "already_public=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files=()
@@ -559,6 +553,7 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" --clobber "${files[@]}"
 
       - name: Verify all installers and publish
+        if: steps.upload.outputs.already_public != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
