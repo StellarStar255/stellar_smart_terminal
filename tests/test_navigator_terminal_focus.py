@@ -2140,6 +2140,7 @@ def test_handle_health_reset_and_edge_wake(windows, monkeypatch, activate_test_w
                     tab._check_handle_health()
                 recreate.assert_called_once()
                 rejected.assert_called_once_with(tab)
+                assert tab._failure_button is not None and tab._failure_button.isVisible()
             tab._check_edge_wake()
             assert not panel.isVisible()
             pointer.return_value = tab.geometry().center()
@@ -2152,6 +2153,7 @@ def test_handle_health_reset_and_edge_wake(windows, monkeypatch, activate_test_w
             pointer.return_value = tab.geometry().center()
             tab._check_edge_wake()
             assert panel.isVisible() and not tab.isVisible()
+            assert tab._failure_button is None
             assert not tab._edge_wake.isActive() and not tab._health_timer.isActive()
             panel.hide()
             assert w._resettable_navigator() is None
@@ -3341,3 +3343,70 @@ def test_search_rebuild_reselects_best_when_selected_window_closes(windows):
             third._force_closing = True
             third.close()
             third.deleteLater()
+
+
+def test_handle_drag_menu_resume_and_short_hover(windows, activate_test_window, monkeypatch):
+    from i18n import t
+    from PyQt6.QtGui import QAction
+
+    app, (w, _) = windows
+    if not WindowNavigatorPanel.supports_screen_edge_hiding():
+        pytest.skip("Compositor controls placement")
+    activate_test_window(w)
+    monkeypatch.setattr(MainWindow, '_navigator_dock_mode', 'float')
+    monkeypatch.setattr(MainWindow, '_global_window_navigator', None)
+    w._saved_navigator_enabled = True
+    screen = w.screen()
+    area = screen.availableGeometry()
+    config = {'navigator_geometry': [area.left(), area.top() + 80, 320, 240],
+              'navigator_edge_auto_hide': True}
+    with patch('app_config.read_config', return_value=config), patch(
+            'app_config.update_config', side_effect=lambda data, **kw: config.update(data)), patch(
+            'window_navigator.QCursor.pos', return_value=area.center()) as pointer:
+        w._restore_navigator_on_startup()
+        panel = MainWindow._global_window_navigator
+        try:
+            tab = panel._edge_tab
+            QTest.qWait(100)
+            action = QAction()
+            action.setCheckable(True)
+            w._sync_nav_menu_state(action)
+            assert action.isChecked() and not panel.isVisible()
+            tab._poll_edge()
+            assert tab.hover_timer.interval() == 100
+            pointer.return_value = tab.geometry().center()
+            tab._poll_edge()
+            assert tab.hover_timer.interval() == 16
+            pointer.return_value = area.center()
+            tab._poll_edge()
+            assert tab._hover_since is None and not panel.isVisible()
+            target = QPoint(area.right() - 1, area.top() + area.height() * 2 // 3)
+            start = tab.rect().center()
+            finish = tab.mapFromGlobal(target)
+            QTest.mousePress(tab, Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseMove(tab, finish)
+            assert tab._edge_guide.isVisible()
+            QTest.mouseRelease(tab, Qt.MouseButton.LeftButton, pos=finish)
+            assert tab.docked_edge == 'right' and not tab._edge_guide.isVisible()
+            assert abs(tab.geometry().center().y() - target.y()) <= 1
+            assert not panel.isVisible()
+            saved = tab.geometry()
+            tab._last_health -= 30
+            tab._check_handle_health()
+            assert tab._screen_settle.isActive()
+            tab._settle_screen()
+            assert tab.geometry() == saved
+            QTest.mouseClick(tab, Qt.MouseButton.RightButton, pos=tab.rect().center())
+            menu = app.activePopupWidget()
+            assert menu is not None
+            top = next(a for a in menu.actions() if a.text() == t('window.dock_top'))
+            top.trigger()
+            menu.close()
+            assert tab.docked_edge == 'top'
+            panel.reset_handle_position(screen)
+            assert tab._highlight.isActive() and tab.docked_edge == 'right'
+            tab._handle_menu().actions()[-1].trigger()
+            assert panel.isVisible() and not tab.auto_hide
+            assert config['navigator_edge_auto_hide'] is False
+        finally:
+            panel.close()

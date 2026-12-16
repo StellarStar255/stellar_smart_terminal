@@ -1086,6 +1086,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.app.postEvent(tab, QEnterEvent(local, local, QPointF(handle)))
                 cursor.return_value = current
                 self.app.sendPostedEvents(tab, QEnterEvent.Type.Enter)
+                self.assertFalse(panel.isVisible())
+                with patch('window_navigator.time.monotonic', return_value=(tab._hover_since or 0) + .30):
+                    tab._poll_edge()
                 self.assertEqual(panel.isVisible(), should_open)
 
     def test_x11_and_windows_side_handles_align_with_panel_top(self):

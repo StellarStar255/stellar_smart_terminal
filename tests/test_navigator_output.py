@@ -1358,3 +1358,89 @@ def test_stowed_handle_follows_delayed_display_migration(panels, edge):
             assert tab.docked_screen is home
     finally:
         tab.dismiss()
+
+
+def test_display_positions_survive_migration_and_restart(panels):
+    from PyQt6.QtCore import QObject, QRect, pyqtSignal
+
+    class Display(QObject):
+        availableGeometryChanged = pyqtSignal(QRect)
+        geometryChanged = pyqtSignal(QRect)
+
+        def __init__(self, name, area):
+            super().__init__()
+            self.label = name
+            self.area = area
+
+        def name(self):
+            return self.label
+
+        def geometry(self):
+            return self.area
+
+        availableGeometry = geometry
+
+    _, _, panel, _ = panels
+    tab = panel._edge_tab
+    first = Display('studio', QRect(-1600, 0, 1600, 900))
+    second = Display('gallery', QRect(0, 0, 1280, 800))
+    config = {}
+    with patch('app_config.update_config', side_effect=lambda data, **kw: config.update(data)), patch(
+            'window_navigator.QCursor.pos', return_value=QPoint(400, 300)):
+        try:
+            tab._dock_handle(first, 'left', QPoint(-1600, 225))
+            tab._dock_handle(second, 'bottom', QPoint(960, 799))
+            assert len(config['navigator_display_positions']) == 2
+            assert 'gallery' not in str(config)
+            first.area = QRect(-2000, 0, 2000, 1200)
+            tab._move_stowed_handle(first)
+            assert tab.docked_edge == 'left' and abs(tab.geometry().center().y() - 300) <= 1
+            panel.close()
+            config['navigator_geometry'] = [40000, 40000, 320, 300]
+            with patch('app_config.read_config', return_value=config), patch.object(
+                    QApplication, 'screens', return_value=[second, first]):
+                restored = WindowNavigatorPanel()
+                try:
+                    restored.show_floating(restore_position=True)
+                    assert restored._edge_tab.docked_screen is first
+                    assert restored._edge_tab.docked_edge == 'left'
+                    restored._edge_tab._move_stowed_handle(second)
+                    assert restored._edge_tab.docked_edge == 'bottom'
+                    assert abs(restored._edge_tab.geometry().center().x() - 960) <= 1
+                finally:
+                    restored.close()
+                    restored.deleteLater()
+        finally:
+            tab.dismiss()
+
+
+def test_rebuilt_handle_retains_marker_click_and_hover(panels, activate_test_window):
+    from PyQt6.QtWidgets import QWidget
+
+    worker, viewed, panel, _ = panels
+    if not panel.supports_screen_edge_hiding():
+        pytest.skip("System-controlled placement")
+    activate_test_window(viewed)
+    panel.select_window(viewed)
+    tab = panel._edge_tab
+    terminal = worker.terminal
+    with patch('window_navigator.QCursor.pos', return_value=panel.screen().availableGeometry().center()) as pointer:
+        tab.stow(panel.screen(), 'right', panel.frameGeometry())
+        with patch('main_window.play_notify_sound'):
+            worker._request_nav_attention(terminal)
+        assert tab._has_attention
+        if QApplication.platformName() == 'cocoa':
+            viewed._native_ns_window(tab).orderOut_(None)
+        else:
+            QWidget.setVisible(tab, False)
+        tab._wait_for_input()
+        tab._handle_recheck.stop()
+        tab._check_handle_health()
+        assert QTest.qWaitForWindowExposed(tab)
+        assert tab._rebuilt_handle and tab.isVisible() and tab._has_attention
+        QTest.mouseClick(tab, Qt.MouseButton.LeftButton, pos=tab._marker_center().toPoint())
+        wait_for(lambda: terminal.hasFocus())
+        assert not tab._has_attention
+        pointer.return_value = tab.geometry().center()
+        wait_for(panel.isVisible)
+        assert not tab.isVisible()

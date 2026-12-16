@@ -551,6 +551,7 @@ class ConfigMixin:
             if nav is not None and not sip.isdeleted(nav):
                 config['navigator_geometry'] = [nav.x(), nav.y(), nav.width(), nav.height()]
                 config['navigator_dock_edge'] = nav._edge_tab.last_docked_edge
+                config.update(nav._edge_tab.display_config())
                 config['navigator_side_handle'] = nav._edge_tab.side_handle
                 config['navigator_font_size'] = nav._font_size
             else:

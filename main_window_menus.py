@@ -227,7 +227,7 @@ class MenusMixin:
             action.setChecked(self.nav_panel.navigator_body.isVisible())
         else:
             nav = host_class(self)._global_window_navigator
-            action.setChecked(nav is not None and nav.isVisible())
+            action.setChecked(nav is not None and nav.navigator_visible())
 
     # ---------- 终端 ----------
 
