@@ -1650,6 +1650,7 @@ class TabSplitMixin:
             self._pane_drag_timer = timer
 
         def resolve(pos, current, release=False):
+            preview.clear_pointer(pos)
             panel = getattr(host_class(self), '_global_window_navigator', None)
             nav_hit = navigator.hit(self, pos, panel, release=release)
             hit = nav_hit or self._layout_hit(pos, current, terminal)

@@ -1127,7 +1127,7 @@ class TabDragPreview(QWidget):
     窗口色圆点 + 省略号截断的标题）+ 窗口内容缩略图（没有缩略图时画几行
     占位的文字线）。按主题配色，圆角、细描边、柔和阴影。
     独立置顶无边框小窗、对鼠标透明、不抢焦点；落在光标右下方，
-    QApplication.topLevelAt(光标) 永远查不到它自己。
+    命中检测前先让开光标，避免上一帧的拖影遮住落点。
     """
 
     _settling = {}
@@ -1275,6 +1275,16 @@ class TabDragPreview(QWidget):
             self._accent, self._ink = map(QColor, colors)
             self.update()
 
+    _avoid = None
+    _avoid_side = None
+    _flip_x = _flip_y = False
+
+    def clear_pointer(self, pos):
+        # Transparent input does not exclude the previous frame from
+        # QApplication.topLevelAt on Cocoa, even on the final release.
+        if self.isVisible() and self.frameGeometry().contains(pos):
+            self.follow(pos, self._avoid)
+
     def follow(self, cursor_pos: QPoint, avoid=None):
         screen = QApplication.screenAt(cursor_pos) or self.screen()
         bounds = screen.availableGeometry()
@@ -1282,20 +1292,36 @@ class TabDragPreview(QWidget):
                           bounds.height() * .58 / self._base_size.height())
         self.resize(self._base_size * self._scale)
         pos = cursor_pos + self.CURSOR_OFFSET - QPoint(self.SHADOW, self.SHADOW)
-        if pos.x() + self.width() > bounds.right() + 1:
+        # Leave room before switching back so a one-pixel wobble cannot
+        # repeatedly flip the entire card across the pointer.
+        margin = 12
+        right = bounds.right() + 1 - self.width()
+        bottom = bounds.bottom() + 1 - self.height()
+        self._flip_x = pos.x() > right - (margin if self._flip_x else 0)
+        self._flip_y = pos.y() > bottom - (margin if self._flip_y else 0)
+        if self._flip_x:
             pos.setX(cursor_pos.x() - self.width() - 5)
-        if pos.y() + self.height() > bounds.bottom() + 1:
+        if self._flip_y:
             pos.setY(cursor_pos.y() - self.height() - 5)
-        pos.setX(max(bounds.left(), min(pos.x(), bounds.right() + 1 - self.width())))
-        pos.setY(max(bounds.top(), min(pos.y(), bounds.bottom() + 1 - self.height())))
-        if avoid is not None and avoid.intersects(QRect(pos, self.size())):
-            options = [pos, QPoint(avoid.left() - self.width() - 4, pos.y()),
+        pos.setX(max(bounds.left(), min(pos.x(), right)))
+        pos.setY(max(bounds.top(), min(pos.y(), bottom)))
+        self._avoid = avoid
+        previous = self._avoid_side
+        self._avoid_side = None
+        pad = margin if previous is not None else 0
+        if avoid is not None and avoid.adjusted(-pad, -pad, pad, pad).intersects(QRect(pos, self.size())):
+            options = [QPoint(avoid.left() - self.width() - 4, pos.y()),
                        QPoint(avoid.right() + 5, pos.y()), QPoint(pos.x(), avoid.bottom() + 5),
                        QPoint(pos.x(), avoid.top() - self.height() - 4)]
-            for point in options[1:]:
+            overlaps = avoid.intersects(QRect(pos, self.size()))
+            for side, point in sorted(enumerate(options), key=lambda item: (
+                    item[0] != previous, (item[1] - pos).manhattanLength())):
+                if not overlaps and side != previous:
+                    break
                 rect = QRect(point, self.size())
                 if bounds.contains(rect) and not rect.contains(cursor_pos):
                     pos = point
+                    self._avoid_side = side
                     break
         self.move(pos)
 

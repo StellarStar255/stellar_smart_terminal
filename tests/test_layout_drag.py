@@ -167,6 +167,43 @@ class LayoutDragTest(unittest.TestCase):
                 self.assertTrue(bounds.contains(card.frameGeometry()))
                 self.assertFalse(card.frameGeometry().contains(pos))
 
+    def test_previous_card_frame_cannot_intercept_split_or_release(self):
+        from unittest.mock import Mock
+        from PyQt6.QtCore import QRect
+        win = self.new_window()
+        src = win._add_new_tab(tab_name="Orchid")
+        win.tab_widget.setCurrentIndex(0)
+        page = win._tab_page_rect()
+        pos = page.center() + QPoint(page.width() // 4, 60)
+        screen = Mock()
+        screen.availableGeometry.return_value = QRect(page.topLeft(), page.size() * 2)
+
+        def top_at(point):
+            # Cocoa includes transparent tool windows in topLevelAt.
+            if card.isVisible() and card.frameGeometry().contains(point):
+                return card
+            return win
+
+        with patch.object(QApplication, 'screenAt', return_value=screen), \
+                patch.object(QCursor, 'pos', side_effect=lambda: QPoint(pos)), \
+                patch.object(QApplication, 'mouseButtons', return_value=Qt.MouseButton.LeftButton):
+            win._begin_tab_drag(src, pos)
+            card = next(c for c in self.app.topLevelWidgets() if isinstance(c, TabDragPreview)
+                        and c.cancel_drag is not None)
+            with patch.object(QApplication, 'topLevelAt', side_effect=top_at):
+                for step in range(6):
+                    if step:
+                        self.assertIs(top_at(pos), card)
+                    win._tab_drag_timer.timeout.emit()
+                    self.assertTrue(win._tab_drop_hint.isVisible())
+                    self.assertIs(top_at(pos), win)
+                    pos += QPoint(5, 0)
+                self.assertIs(top_at(pos), card)
+                card.release_point = pos
+                win._tab_drag_timer.timeout.emit()
+        self.assertEqual(win.tab_widget.count(), 1)
+        self.assertEqual(len(win.tab_terminals[0]), 2)
+
     def test_release_before_first_frame(self):
         win = self.new_window()
         src = win._add_new_tab(tab_name="Birch")

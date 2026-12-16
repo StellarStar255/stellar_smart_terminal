@@ -44,6 +44,28 @@ class TestTabDragPreview(unittest.TestCase):
             self.assertTrue(bounds.contains(c.frameGeometry()))
             self.assertFalse(c.frameGeometry().contains(corner))
 
+    def test_one_pixel_jitter_does_not_repeatedly_flip_preview(self):
+        from PyQt6.QtCore import QPoint, QRect
+        c = self._card('Maple')
+        bounds = c.screen().availableGeometry()
+        origin = bounds.topLeft() + QPoint(70, 70)
+        label = QRect(origin, QPoint(origin.x() + 160, origin.y() + 48))
+        for start, delta, avoid in (
+                (QPoint(bounds.right() - c.width() - 1, origin.y()), QPoint(1, 0), None),
+                (QPoint(origin.x(), bounds.bottom() - c.height() + 3), QPoint(0, 1), None),
+                (label.bottomLeft() + QPoint(20, 2), QPoint(0, 1), label)):
+            positions = []
+            for i in range(10):
+                point = start + delta * (i % 2)
+                c.follow(point, avoid)
+                self.assertFalse(c.frameGeometry().contains(point))
+                self.assertTrue(bounds.contains(c.frameGeometry()))
+                if avoid is not None:
+                    self.assertFalse(avoid.intersects(c.frameGeometry()))
+                positions.append(c.pos())
+            jumps = [(a - b).manhattanLength() for a, b in zip(positions, positions[1:])]
+            self.assertLessEqual(sum(distance > 1 for distance in jumps), 1)
+
     def test_mini_window_body_follows_thumbnail_aspect(self):
         from PyQt6.QtGui import QColor, QPixmap
         from widgets import TabDragPreview
