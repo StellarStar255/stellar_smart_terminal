@@ -17,6 +17,10 @@ class _FakeScreen:
     def availableGeometry(self):
         return self._rect
 
+    def devicePixelRatio(self):
+        from PyQt6.QtWidgets import QApplication
+        return QApplication.primaryScreen().devicePixelRatio()
+
 
 class TestMapRect(unittest.TestCase):
     def test_small_to_large_scales_and_keeps_relative_layout(self):
@@ -75,6 +79,10 @@ class TestGroupMoveSession(unittest.TestCase):
         a, b = self._make_windows()
         src = _FakeScreen(QRect(0, 0, 1000, 800))
         dst = _FakeScreen(QRect(1000, 0, 2000, 1600))
+        # Stage Manager can offset first show. Establish the test coordinates
+        # after AppKit has placed both windows, before taking the drag snapshot.
+        a.setGeometry(100, 100, 300, 200)
+        b.setGeometry(500, 150, 300, 200)
         with mock.patch.object(gm, '_screen_of', return_value=src):
             s = gm.GroupMoveSession([a, b], QPoint(10, 10))
         s.drag_to(QPoint(1200, 10))

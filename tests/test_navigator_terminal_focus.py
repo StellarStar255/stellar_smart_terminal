@@ -3659,6 +3659,7 @@ def test_drag_to_stowed_handle_detaches_before_and_after_reveal(windows, activat
                     card = next(c for c in app.topLevelWidgets() if isinstance(c, TabDragPreview)
                                 and c.cancel_drag is not None)
                     assert t('tab.drag_detach') in card._action
+                    assert card._desktop == (source.screen().availableGeometry(), source.geometry())
                     assert not card.frameGeometry().intersects(edge.frameGeometry())
                     if action != 'quick':
                         QTest.qWait(340)

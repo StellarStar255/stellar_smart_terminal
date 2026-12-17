@@ -7,19 +7,87 @@ import sys
 
 
 def test_mixed_dpi_drag(tmp_path):
-    config = tmp_path / "screens.json"
-    config.write_text(json.dumps({"screens": [
+    _run_screens(tmp_path, "selection", [
         {"name": "left", "x": 0, "y": 0, "width": 1200, "height": 800, "logicalDpi": 96},
         {"name": "right", "x": 1200, "y": 0, "width": 1920, "height": 1080, "logicalDpi": 192},
-    ]}))
+    ])
+
+
+def test_detached_window_round_trip(tmp_path):
+    _run_screens(tmp_path, "detach", [
+        {"name": "desk", "x": 0, "y": 0, "width": 1700, "height": 1060, "logicalDpi": 96},
+        {"name": "left", "x": -1550, "y": 0, "width": 3100, "height": 2100, "logicalDpi": 192},
+    ])
+
+
+def _run_screens(tmp_path, case, screens):
+    config = tmp_path / "screens.json"
+    config.write_text(json.dumps({"screens": screens}))
+    factors = ";".join(f"{s['name']}={i}" for i, s in enumerate(screens, 1))
     root = Path(__file__).resolve().parents[1]
     env = dict(os.environ, PYTHONPATH=str(root), STELLAR_DATA_DIR=str(tmp_path),
-               QT_SCREEN_SCALE_FACTORS="left=1;right=2", QT_SCALE_FACTOR="1")
+               QT_SCREEN_SCALE_FACTORS=factors, QT_SCALE_FACTOR="1")
     # Pass a relative config path: Qt uses ':' to separate plugin parameters,
     # and an absolute Windows drive path contains a colon.
     env["QT_QPA_PLATFORM"] = f"offscreen:configfile={config.name}"
-    subprocess.run([sys.executable, str(Path(__file__).resolve())], cwd=tmp_path,
+    subprocess.run([sys.executable, str(Path(__file__).resolve()), case], cwd=tmp_path,
                    env=env, check=True, timeout=30)
+
+
+def check_detach():
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+    from main_window import MainWindow
+    from window_group_move import GroupMoveSession, map_rect_between, move_windows_to_screen
+
+    app = QApplication([])
+    desk, left = app.screens()
+    source = MainWindow()
+    source.showNormal()
+    source.setGeometry(50, 50, 1100, 780)
+    QTest.qWait(100)
+    child = source._detach_tab(source._add_new_tab(tab_name="Orchid"))
+    try:
+        initial = source.geometry()
+        assert child.geometry() == initial
+        for cancel in (True, False):
+            session = GroupMoveSession([child], initial.center())
+            session.drag_to(left.geometry().center())
+            QTest.qWait(100)
+            assert child.screen() is left
+            assert child.size() == initial.size()
+            if cancel:
+                session.cancel()
+            else:
+                session.drag_to(initial.center())
+                session.finish(initial.center())
+            QTest.qWait(150)
+            assert child.screen() is desk
+            assert child.geometry() == initial, child.geometry()
+        for drag in (False, True, True):
+            for target in (left, desk):
+                expected = map_rect_between(child.geometry(), child.screen().availableGeometry(),
+                                            target.availableGeometry())
+                if drag:
+                    session = GroupMoveSession([child], child.geometry().center())
+                    session.drag_to(target.geometry().center())
+                    session.finish(target.geometry().center())
+                else:
+                    assert move_windows_to_screen([child], target) == 1
+                QTest.qWait(150)
+                assert child.screen() is target
+                assert child.geometry() == expected, (child.geometry(), expected)
+            assert child.geometry() == initial
+        for target in (left, left, desk):
+            child._move_window_to_drop(target.geometry().center())
+            QTest.qWait(100)
+            assert child.screen() is target
+            assert child.size() == initial.size()
+            assert target.availableGeometry().contains(child.geometry())
+    finally:
+        for window in (child, source):
+            window._force_closing = True
+            window.close()
 
 
 def check_drag():
@@ -66,4 +134,7 @@ def check_drag():
 
 
 if __name__ == "__main__":
-    check_drag()
+    if sys.argv[1:] == ["detach"]:
+        check_detach()
+    else:
+        check_drag()

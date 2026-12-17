@@ -176,6 +176,30 @@ class LayoutDragTest(unittest.TestCase):
                     child._force_closing = True
                     child.close()
 
+    def test_navigator_move_supersedes_detach_alignment(self):
+        from window_group_move import GroupMoveSession
+        src = self.new_window()
+        src.showNormal()
+        src.resize(1000, 700)
+        src.move(src.screen().availableGeometry().topLeft() + QPoint(15, 40))
+        self.app.processEvents()
+        child = src._detach_tab(src._add_new_tab(tab_name='Orchid'))
+        try:
+            self.wait_for_cleanup(lambda: child.windowOpacity() > 0)
+            origin = child.pos()
+            start = child.frameGeometry().center()
+            end = start + QPoint(65, 30)
+            move = GroupMoveSession([child], start)
+            move.drag_to(end)
+            move.finish(end)
+            placed = child.pos()
+            self.assertNotEqual(placed, origin)
+            QTest.qWait(550)
+            self.assertEqual(child.pos(), placed)
+        finally:
+            child._force_closing = True
+            child.close()
+
     def test_detach_respects_sidebar_switch_before_first_paint(self):
         src = self.new_window()
         src._apply_sidebar_panel('git')

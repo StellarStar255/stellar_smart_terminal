@@ -26,6 +26,7 @@ from widgets import InlineRenameEdit, TabCloseButton, TabDragPreview
 from app_logging import get_logger
 # 进程级共享类属性 / 构造新窗口经 window_host.host_class(self) 落到真 MainWindow
 from window_host import host_class
+from window_group_move import cancel_pending_placement
 
 logger = get_logger(__name__)
 
@@ -856,6 +857,11 @@ class TabSplitMixin:
         """
         parent_maximized = target_maximized
         live_tab = getattr(new_window, '_from_live_tab', False)
+        # Navigator moves and alignment retries must respect the same last
+        # placement. Copy even identical rectangles to distinguish requests.
+        cancel_pending_placement(new_window)
+        target_geo = QRect(target_geo)
+        new_window._pending_move_geometry = target_geo
         logger.debug(
             "[align] start: parent_geo=%s parent_max=%s child_visible=%s",
             target_geo, parent_maximized, new_window.isVisible())
@@ -957,7 +963,7 @@ class TabSplitMixin:
         def _realign(attempt=0, stable=0):
             if sip.isdeleted(new_window):
                 return
-            if abort_check is not None and abort_check():
+            if new_window._pending_move_geometry is not target_geo or (abort_check and abort_check()):
                 # 用户已接管拖拽：停止校正并立即显形，不和用户抢窗口
                 logger.debug("[align] aborted by user drag at tick %d", attempt)
                 _reveal()
@@ -1900,7 +1906,10 @@ class TabSplitMixin:
             action, label = self._drag_action(hit, pos, current, terminal, ratio)
             if state.get('blocked'):
                 label = t(state['blocked'])
-            preview.set_desktop(self._detach_geometry(self, pos) if hit is None else None)
+            if hit is None and state['nav_detach']:
+                preview.set_desktop((self.screen().availableGeometry(), self.geometry()))
+            else:
+                preview.set_desktop(self._detach_geometry(self, pos) if hit is None else None)
             if hit and hit[1] in ('pane', 'split') and ratio:
                 estimate = drag_feedback.capacity(hit[0], hit[1], hit[2], ratio, source)
                 preview._details = estimate or details
@@ -2058,19 +2067,28 @@ class TabSplitMixin:
             h = max(new_window.minimumHeight(), int(avail.height() * self._DETACH_SHRINK_RATIO))
         else:
             w, h = self.width(), self.height()
+        frame = self.frameGeometry().size() - self.size()
+        if scr is not self.screen():
+            w = max(new_window.minimumWidth(), min(w, avail.width() - frame.width()))
+            h = max(new_window.minimumHeight(), min(h, avail.height() - frame.height()))
+        w_frame, h_frame = w + frame.width(), h + frame.height()
         # 光标到窗口顶部的距离 = 父窗口标签栏到父窗口顶部的距离（含标题栏）
         try:
             dy = self._tab_drop_strip_rect().center().y() - self.frameGeometry().y()
         except Exception:
             dy = 80
         x, y = host_class(self)._clamp_window_pos(
-            drop_pos.x() - 60, drop_pos.y() - max(20, dy), w, h, drop_pos)
+            drop_pos.x() - 60, drop_pos.y() - max(20, dy), w_frame, h_frame, drop_pos)
         return avail, QRect(x, y, w, h)
 
     def _place_detached_at(self, new_window, drop_pos):
+        cancel_pending_placement(new_window)
         _, rect = self._detach_geometry(new_window, drop_pos)
         if new_window is self and (self.isFullScreen() or self.isMaximized()):
             self.showNormal()
+        screen = QApplication.screenAt(drop_pos)
+        if screen is not None and screen is not new_window.screen():
+            new_window.setScreen(screen)
         new_window.resize(rect.width(), rect.height())
         new_window.move(rect.x(), rect.y())
         new_window.show()

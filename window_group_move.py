@@ -45,27 +45,38 @@ def _screen_of(window):
 
 def cancel_pending_placement(window):
     window._pending_move_geometry = None
+    animation = getattr(window, '_slide_anim', None)
+    if animation is not None and not sip.isdeleted(animation):
+        animation.stop()
 
 
-def _schedule_placement_check(window, geometry):
+def _schedule_placement_check(window, geometry, *, scale_changed=False):
     observed = window.geometry()
-    if observed == geometry:
+    if observed == geometry and not scale_changed:
         return
     window._pending_move_geometry = geometry
 
     def check():
         if sip.isdeleted(window) or window._pending_move_geometry is not geometry:
             return
-        cancel_pending_placement(window)
+        window._pending_move_geometry = None
         if not window.isVisible() or window.isMinimized() or window.isFullScreen() or window.isMaximized():
             return
         # A newer resize or move takes priority over retrying a failed placement.
-        if window.geometry() == observed:
+        current = window.geometry()
+        if current == geometry:
+            return
+        if scale_changed and current.size() == geometry.size() and (
+                current.topLeft() - geometry.topLeft()).manhattanLength() <= 2:
+            # A frame-margin change can shift a settled window by one logical
+            # pixel on every round trip. Correct only that rounding error.
+            window.setGeometry(geometry)
+        elif current == observed:
             # Force a native resize when the window manager adjusted the placement.
             window.resize(geometry.width(), max(1, geometry.height() - 1))
             window.setGeometry(geometry)
 
-    QTimer.singleShot(350, check)
+    QTimer.singleShot(40 if scale_changed else 350, check)
 
 
 class GroupMoveSession:
@@ -103,17 +114,29 @@ class GroupMoveSession:
 
     def drag_to(self, global_pos: QPoint):
         delta = global_pos - self.start
-        for w, pos, _geo, _scr, was_max in self._alive():
-            if not was_max:
+        for w, pos, geo, _scr, was_max in self._alive():
+            if was_max:
+                continue
+            target = QApplication.screenAt(geo.center() + delta)
+            if target is not None and target.devicePixelRatio() != w.devicePixelRatioF():
+                w.setScreen(target)
+                w.setGeometry(geo.translated(delta))
+            else:
                 w.move(pos + delta)
 
     def cancel(self):
         """Esc 取消：所有窗口回到按下把手时的位置。"""
-        for w, pos, _geo, _scr, was_max in self._alive():
+        for w, pos, geo, screen, was_max in self._alive():
             if was_max:
                 continue
             try:
-                w.move(pos)
+                if screen is not None and not sip.isdeleted(screen) and (
+                        w.screen() is not screen or w.size() != geo.size()):
+                    w.setScreen(screen)
+                    w.setGeometry(geo)
+                    _schedule_placement_check(w, geo, scale_changed=True)
+                else:
+                    w.move(pos)
             except Exception:
                 logger.debug("GroupMoveSession.cancel: suppressed", exc_info=True)
 
@@ -141,15 +164,19 @@ class GroupMoveSession:
                                            anchor.y() - 10))
                 new_geo = map_rect_between(new_geo, dst, dst)  # 收回屏内
             try:
+                # Qt converts setGeometry using the current screen's scale.
+                # Switch first so a 2x -> 1x move cannot double the window.
+                scale_changed = src_screen.devicePixelRatio() != target.devicePixelRatio()
+                if was_max or scale_changed:
+                    w.setScreen(target)
                 if was_max:
                     # 先回到普通状态落到新屏，再在新屏最大化
-                    w.setScreen(target)
                     w.showNormal()
                 w.setGeometry(new_geo)
                 if was_max:
                     w.showMaximized()
                 else:
-                    _schedule_placement_check(w, new_geo)
+                    _schedule_placement_check(w, new_geo, scale_changed=scale_changed)
                 moved += 1
             except Exception:
                 logger.debug("GroupMoveSession.relayout_to: suppressed", exc_info=True)
