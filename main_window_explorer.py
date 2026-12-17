@@ -3,7 +3,7 @@ import explorer_favorites
 import os
 from PyQt6.QtCore import QSize, QTimer, Qt
 from PyQt6.QtGui import QActionGroup
-from PyQt6.QtWidgets import QInputDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QSplitter, QVBoxLayout
+from PyQt6.QtWidgets import QApplication, QInputDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QSplitter, QVBoxLayout
 from explorer_widget import ExplorerPanel
 from file_editor import EditorArea
 from git_widget import _make_git_tool_icon
@@ -267,16 +267,35 @@ class ExplorerPanelMixin:
         # 资源管理器的保存信号 → 活动窗格
         panel.save_file_requested.connect(self.editor_area.save_active)
         panel.save_file_as_requested.connect(self.editor_area.save_active_as)
-        # 树里改名/删除 → 编辑器同步换路径/标记已删除。以前编辑器对此一无所知：
-        # 改名后继续按旧路径自动保存，磁盘上就多出一份旧文件
-        for sig_name, hook_name in (('file_renamed', 'on_path_renamed'),
-                                    ('file_deleted', 'on_path_deleted')):
-            sig = getattr(panel, sig_name, None)
-            hook = getattr(self.editor_area, hook_name, None)
-            if sig is not None and hook is not None:
-                sig.connect(hook)
+        panel.file_renamed.connect(self._editor_path_moved)
+        panel.file_deleted.connect(self._editor_path_deleted)
+        panel.move_target_open = self._editor_target_open
         self._on_explorer_favorites_changed()
         return panel
+
+    @staticmethod
+    def _editor_windows():
+        # Include hidden windows and windows whose Explorer hasn't been built yet.
+        return [window for window in QApplication.topLevelWidgets()
+                if isinstance(window, ExplorerPanelMixin)
+                and isinstance(getattr(window, 'editor_area', None), EditorArea)]
+
+    def _editor_target_open(self, path):
+        return any(window.editor_area.contains_path(path) for window in self._editor_windows())
+
+    def _editor_path_moved(self, old, new):
+        for window in self._editor_windows():
+            window.editor_area.on_path_renamed(old, new)
+            panel = getattr(window, 'explorer_panel', None)
+            if panel is not None:
+                panel.retarget_editing_file(old, new)
+
+    def _editor_path_deleted(self, path):
+        for window in self._editor_windows():
+            window.editor_area.on_path_deleted(path)
+            panel = getattr(window, 'explorer_panel', None)
+            if panel is not None:
+                panel.retarget_editing_file(path, None)
 
     def _explorer_go_home(self):
         """Explorer 主页按钮：把根目录切回窗口当前工作目录。"""

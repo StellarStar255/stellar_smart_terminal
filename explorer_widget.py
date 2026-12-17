@@ -23,7 +23,7 @@ from typing import Optional
 from i18n import t
 from transfer_progress import ProgressText
 from ssh_process_io import TransferCancelledError, TransferCancellation, check_transfer_cancelled
-from file_persistence import rename_new_entry, _replace_file
+from file_persistence import rename_new_entry, _replace_file, map_local_path
 import explorer_clipboard
 import explorer_common
 import explorer_favorites
@@ -619,8 +619,8 @@ def _copy_file_reporting(src: str, dst: str, report) -> None:
 
 
 def copy_local_entry(src: str, dst: str, move: bool = False,
-                     on_bytes=None, expected=None) -> None:
-    """Stage on the destination volume. Same-volume moves commit by rename."""
+                     on_bytes=None, expected=None) -> os.stat_result | None:
+    """Return the moved entry identity only for an undoable, exclusive rename."""
     src, dst = os.path.abspath(src), os.path.abspath(dst)
     parent = os.path.dirname(dst)
     _check_local_paths(src, dst, expected)
@@ -671,6 +671,7 @@ def copy_local_entry(src: str, dst: str, move: bool = False,
                             ignore=remember_children if move else None)
         else:
             copy_file(src, incoming)
+        undo_entry = os.lstat(src) if direct and expected is None else None
         verify_source()
         _publish_local_entry(incoming, dst, staging, expected)
         committed = True
@@ -682,6 +683,7 @@ def copy_local_entry(src: str, dst: str, move: bool = False,
                 shutil.rmtree(src)
             else:
                 os.unlink(src)
+        return undo_entry
     finally:
         if committed or not os.path.lexists(previous):
             shutil.rmtree(staging, ignore_errors=True)
@@ -787,6 +789,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
     def __init__(self, theme: dict = None, parent=None):
         super().__init__(parent)
         self._move_history = deque(maxlen=100)
+        self.move_target_open = None
         self.theme = theme or {}
         self._current_path = os.path.expanduser("~")
         self._editing_file = None  # 当前正在编辑的文件路径
@@ -1436,6 +1439,15 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             raise OSError(entry.errorString())
         return stat
 
+    def _check_move_target(self, dst):
+        if self.move_target_open and self.move_target_open(dst):
+            raise OSError(t('explorer.move_open', path=dst))
+
+    def retarget_editing_file(self, old, new):
+        mapped = map_local_path(self._editing_file, old, new or old)
+        if mapped:
+            self._editing_file = mapped if new else None
+
     def _handle_drop_move(self, paths, target):
         sources = set(map(os.path.abspath, paths))
         target = Path(target).resolve()
@@ -1452,6 +1464,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 name = explorer_clipboard.next_free_name(
                     path.name, lambda name: os.path.lexists(target / name))
                 dst = str(target / name)
+                self._check_move_target(dst)
                 stat = self._rename_entry(src, dst)
                 moved.append((src, dst, stat))
                 self.file_renamed.emit(src, dst)
@@ -1475,6 +1488,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                         getattr(original, "st_birthtime", None) != getattr(current, "st_birthtime", None)):
                     errors.append(f"{dst}: {t('explorer.move_replaced')}")
                     continue
+                self._check_move_target(src)
                 self._rename_entry(dst, src)
                 self.file_renamed.emit(dst, src)
             except OSError as exc:
@@ -2982,6 +2996,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             header=ProgressText("explorer.pasting_into", dst=target_dir),
             retry_failed=retry_failed if any(item[0] == 'remote' for item in items) else None)
 
+        moved = []
         batch_cancel = TransferCancellation()
         if job is not None:
             job.force_canceled.connect(batch_cancel.cancel)
@@ -3013,7 +3028,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                                                     tolerate_errors=True)
                     if not prep.done() or prep.cancelled():
                         break
-                    size = prep.result()   # 统计失败由下面 except 归因到本条目
+                    size = prep.result()
+                    if move_mode:
+                        self._check_move_target(dst)
                     live, on_bytes = self._local_byte_counter(1)
                     fut = self._local_executor().submit(
                         request.wrap(copy_local_entry), src, dst, move_mode, on_bytes(0), expected)
@@ -3022,7 +3039,11 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     if not fut.done():
                         request.cancel()
                         break
-                    fut.result()
+                    undo_entry = fut.result()
+                    if move_mode:
+                        if undo_entry is not None:
+                            moved.append((src, dst, undo_entry))
+                        self.file_renamed.emit(src, dst)
                     self._finish_job_row(job, row)
 
                 elif kind == "remote":
@@ -3061,6 +3082,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 errors.append(f"{it}: {reason}")
                 self._finish_job_row(job, row, reason)
 
+        if moved:
+            self._move_history.append(moved)
         failures = self._end_transfer_job(job)
         if move_mode and cut_token and cut_token == explorer_clipboard.cut_token():
             # 剪切是一次性的：来源已被移走，残留的剪贴板路径已失效

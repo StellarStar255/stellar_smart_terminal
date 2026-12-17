@@ -10,11 +10,38 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 from app_logging import get_logger
 
 logger = get_logger(__name__)
 _IS_WINDOWS = os.name == 'nt'
+
+
+def map_local_path(path, old, new):
+    """Map an entry and descendants even if the parent was opened via an alias."""
+    if not path:
+        return None
+    path, old = os.path.normpath(path), os.path.normpath(old)
+    key = os.path.normcase(path)
+    if key == os.path.normcase(old):
+        return new
+    prefix = old.rstrip(os.sep) + os.sep
+    if key.startswith(os.path.normcase(prefix)):
+        return os.path.join(new, path[len(prefix):])
+    # The moved entry no longer exists. Only compare its parents, and only
+    # when a component matches. Never resolve a symlink at the leaf itself.
+    parent, name = os.path.split(old)
+    parts = Path(path).parts
+    for index, component in enumerate(parts):
+        if not index or os.path.normcase(component) != os.path.normcase(name):
+            continue
+        try:
+            if os.path.samefile(parent, os.path.join(*parts[:index])):
+                return os.path.join(new, *parts[index + 1:])
+        except OSError:
+            continue
+    return None
 
 
 def _replace_file(source, target):
@@ -91,9 +118,11 @@ def rename_new_entry(source, target):
 
 @contextmanager
 def atomic_writer(path, *, binary=False, preserve_mode=False,
-                  follow_symlinks=False, prefix='.stellar_'):
+                  follow_symlinks=False, prefix='.stellar_', create_only=False, require_existing=False):
     """Yield a temporary stream, then atomically replace the destination.
 
+    create_only refuses a newly occupied name. require_existing checks for
+    deletion again after flushing the temporary file.
     The parent directory must exist. New files are private (mkstemp's 0600).
     Editors opt into following symlinks and retaining existing permission bits;
     config/session writers retain private-file semantics. Text streams use UTF-8.
@@ -116,7 +145,12 @@ def atomic_writer(path, *, binary=False, preserve_mode=False,
                 os.chmod(temporary, os.stat(target).st_mode & 0o777)
             except FileNotFoundError:
                 pass  # new destination
-        _replace_file(temporary, target)
+        if create_only:
+            rename_new_entry(temporary, target)
+        else:
+            if require_existing:
+                os.stat(target)
+            _replace_file(temporary, target)
     finally:
         if fd is not None:
             os.close(fd)

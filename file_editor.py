@@ -19,7 +19,7 @@ import uuid
 from urllib.parse import quote
 from pathlib import Path
 
-from file_persistence import atomic_writer, file_sha256
+from file_persistence import atomic_writer, file_sha256, map_local_path
 from remote_edit import REMOTE_MISSING
 from markdown_layout import MarkdownLayoutMixin, image_width_limit
 from markdown_source import source_headings, fenced_sections
@@ -5062,10 +5062,11 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             return
         self._highlighter = SourceHighlighter(self.editor, factory, self.theme)
 
-    def _atomic_write_bytes(self, path: str, data: bytes):
+    def _atomic_write_bytes(self, path: str, data: bytes, *, recreate=False, existing=False):
         """保存到真实目标，保留权限；失败时保留旧文件和编辑缓冲区。"""
         with atomic_writer(path, binary=True, preserve_mode=True,
-                           follow_symlinks=True) as stream:
+                           follow_symlinks=not recreate, create_only=recreate,
+                           require_existing=existing) as stream:
             stream.write(data)
 
     def _paste_markdown_images(self, source):
@@ -5126,7 +5127,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         crlf = raw.count(b'\r\n')
         self._mixed_endings = 0 < crlf < raw.count(b'\n')
 
-    def _write_document(self, path, content, encoding, eol, baseline, silent, *, mixed_endings):
+    def _write_document(self, path, content, encoding, eol, baseline, silent, *, mixed_endings, recreate=False):
         # 兜底红线：自动保存绝不把非空文件清空。
         # 「缓冲区空、磁盘非空」几乎总是程序状态错乱（装载中途、窗格复用、
         # 控件已析构等），而不是用户意图；真要清空文件，手动 Cmd+S 仍然可以。
@@ -5144,7 +5145,9 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
 
         # 比对读取时的字节基线：时间戳可能被同步/恢复工具保留或回退。
         # 读取失败向外抛出，不能在无法确认磁盘状态时覆盖文件。
-        if baseline is not None and os.path.isfile(path):
+        if baseline is not None and not recreate:
+            if not os.path.isfile(path):
+                return None
             disk_hash = file_sha256(path)
             if disk_hash != baseline:
                 if silent:
@@ -5186,7 +5189,8 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         # 记下我们写下的字节指纹：watcher 据此识别"这是我自己的保存"，而不是
         # 用一个 1.5s 时间窗盲目吞掉这期间的所有事件（那会漏掉真实的外部改动）。
         # 原子写：避免写一半崩溃截断原文件（见 _atomic_write_bytes）
-        self._atomic_write_bytes(path, data)
+        self._atomic_write_bytes(path, data, recreate=recreate,
+                                 existing=baseline is not None and not recreate)
         return data, encoding
 
     def _save_background_documents(self):
@@ -5216,7 +5220,21 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             saved += 1
         return saved
 
-    def save_file(self, silent: bool = False) -> bool:
+    def _missing_file_choice(self, path):
+        buttons = QMessageBox.StandardButton
+        box = QMessageBox(self)
+        box.setWindowTitle(t('editor.file_changed_title'))
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(t('editor.file_deleted_msg', name=path))
+        box.setStandardButtons(buttons.Yes | buttons.No | buttons.Cancel)
+        box.action(t('editor.recreate'))
+        box.action(t('explorer.save_as'), button=buttons.No)
+        # Never recreate an entire deleted parent tree or follow a broken link.
+        box.button(buttons.Yes).setEnabled(os.path.isdir(os.path.dirname(path)) and not os.path.lexists(path))
+        box.setDefaultButton(buttons.Cancel)
+        return buttons(box.exec())
+
+    def save_file(self, silent: bool = False, *, same_path_selected=False) -> bool:
         """保存文件。
 
         silent=True（自动保存用）：任何需要提问/报错的分支一律放弃保存并
@@ -5230,11 +5248,27 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             return self.save_file_as()
 
         try:
+            path = self._current_file
+            baseline = self._disk_content_hash if self._disk_content_path == path else None
+            recreate = baseline is not None and not os.path.isfile(path)
+            if recreate:
+                self._file_missing = True
+                self._update_title()
+                self._autosave_tick()
+                if silent:
+                    return False
+                if not same_path_selected:
+                    reply = self._missing_file_choice(path)
+                    if self._current_file != path:
+                        return False
+                    if reply == QMessageBox.StandardButton.No:
+                        return self.save_file_as()
+                    if reply != QMessageBox.StandardButton.Yes:
+                        return False
             content = self.editor.toPlainText()
-
-            baseline = self._disk_content_hash if self._disk_content_path == self._current_file else None
-            written = self._write_document(self._current_file, content, self._file_encoding,
-                                           self._file_eol, baseline, silent, mixed_endings=self._mixed_endings)
+            written = self._write_document(path, content, self._file_encoding,
+                                           self._file_eol, baseline, silent,
+                                           mixed_endings=self._mixed_endings, recreate=recreate)
             if written is None:
                 return False
             data, self._file_encoding = written
@@ -5296,7 +5330,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             QMessageBox.warning(self, t("editor.save_as_title"), t("editor.target_open"))
             return False
         self._current_file = file_path
-        ok = self.save_file()
+        ok = self.save_file(same_path_selected=file_path == old_path)
         if not ok:
             self._current_file = old_path
             return False
@@ -5363,7 +5397,7 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
                 parts.append('CRLF')
                 tips.append('CRLF')
             if self._file_missing:
-                # 文件树里已被删除：标记而不弹窗，缓冲区保留，下次保存重建
+                # 已删除的文件保留缓冲区，暂停自动写回。
                 parts[0] = f"{file_name} ⚠"
                 tips.append(t("editor.file_deleted_msg", name=file_name))
             location = self._remote_locations.get(self._current_file)
@@ -5788,16 +5822,17 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         if self._preview_path == path and not os.path.isfile(path) and not self.is_modified():
             self._close_editor()
             return
-        # 文件被删除：保留缓冲区，下次 save 会重建；不再重复弹。
+        # 文件被删除：保留缓冲区，手动保存时选择恢复位置。
         # 文件树里删的（on_path_deleted 已打标记）不再弹模态。
         if not os.path.isfile(path):
             if not self._file_missing:
+                self._file_missing = True
+                self._autosave_tick()
                 QMessageBox.warning(
                     self,
                     t("editor.file_changed_title"),
                     t("editor.file_deleted_msg", name=os.path.basename(path)),
                 )
-                self._file_missing = True
                 self._update_title()
             self._known_mtime = None
             return
@@ -5997,24 +6032,22 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         self.editor_closed.emit()
 
     # ---- 文件树改名/删除联动（由 EditorArea.on_path_renamed/on_path_deleted 调用）----
-    @staticmethod
-    def _map_renamed(path: str, old: str, new: str) -> str | None:
-        """path 等于 old 或在 old 目录之下 → 映射到 new 之下；否则 None。"""
-        if not path:
-            return None
-        if path == old:
-            return new
-        prefix = old.rstrip(os.sep) + os.sep
-        if path.startswith(prefix):
-            return os.path.join(new, path[len(prefix):])
-        return None
-
     def _apply_path_renamed(self, old: str, new: str):
         """文件树里改名/移动后把本窗格的路径换过去：不重载缓冲区、不改脏状态。"""
+        # A destination tab may have opened while the worker was copying.
+        # Never replace a live buffer or give two tabs the same storage key.
+        tabs = self._tab_paths()
+        paths = {os.path.normcase(os.path.normpath(path)): path for path in tabs if path}
+        blocked = set()
+        for path in tabs:
+            mapped = map_local_path(path, old, new)
+            if mapped and paths.get(os.path.normcase(mapped), path) != path:
+                blocked.add(path)
+                self._apply_path_deleted(path)
         for stack in (self._md_back, self._md_forward):
             updated = []
             for path, *position in stack:
-                target = self._map_renamed(path, old, new) or path
+                target = map_local_path(path, old, new) or path
                 if Path(target).suffix.lower() in ('.md', '.markdown'):
                     updated.append((target, *position))
             stack[:] = updated
@@ -6024,7 +6057,9 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         try:
             for i in range(self.tab_bar.count()):
                 previous_path = self.tab_bar.tabData(i)
-                mapped = self._map_renamed(previous_path, old, new)
+                if previous_path in blocked:
+                    continue
+                mapped = map_local_path(previous_path, old, new)
                 if mapped is None:
                     continue
                 if previous_path in self._buffers:
@@ -6049,7 +6084,9 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
             self._tab_guard = False
         # 2) 当前文件
         cur = self._current_file
-        mapped = self._map_renamed(cur, old, new)
+        if cur in blocked:
+            return
+        mapped = map_local_path(cur, old, new)
         if mapped is None:
             return
         # 视图位置记录随路径迁移
@@ -6070,22 +6107,24 @@ class FileEditorWidget(MarkdownReaderMixin, MarkdownLayoutMixin, QWidget):
         # 监听换到新路径（_known_mtime 随之刷新）
         if not self._in_image_mode:
             self._retarget_document(cur, mapped)
-            self._start_watching(mapped)
+        if self._external_change_timer:
+            self._external_change_timer.stop()
+        self._start_watching(mapped)
         self._update_title()
 
     def _apply_path_deleted(self, path: str):
-        """文件树里删除后：当前文件打标记（不弹窗，缓冲区保留），其它标签直接摘掉。"""
-        prefix = path.rstrip(os.sep) + os.sep
+        """保留当前文档和后台草稿，只关闭未修改的后台标签。"""
         cur = self._current_file
         for tab_path in list(self._tab_paths()):
             if tab_path == cur:
                 continue
-            if tab_path == path or (tab_path and tab_path.startswith(prefix)):
+            if map_local_path(tab_path, path, path):
                 buffer = self._buffers.get(tab_path)
                 if not buffer or not buffer.dirty:
                     self._remove_tab_by_path(tab_path)
-        if cur and (cur == path or cur.startswith(prefix)):
+        if map_local_path(cur, path, path):
             self._file_missing = True
+            self._autosave_tick()
             self._known_mtime = None
             self._update_title()
 
@@ -6544,6 +6583,11 @@ class EditorArea(QWidget):
     # ---------- 窗格级便捷转发 ----------
 
     # ---------- 文件树联动 ----------
+
+    def contains_path(self, path):
+        path = os.path.abspath(path)
+        return any(map_local_path(tab, path, path)
+                   for pane in self._panes for tab in pane._tab_paths())
 
     def on_path_renamed(self, old_path: str, new_path: str):
         """文件树改名/移动了 old_path（文件或目录）→ 所有窗格里指向它（或其下）

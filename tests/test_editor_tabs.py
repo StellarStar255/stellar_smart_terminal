@@ -176,7 +176,8 @@ class TestEditorFileTabs(_Base):
             p._apply_path_deleted(target)
             self.assertTrue(p.open_file(target))
             self.assertTrue(p.is_modified())
-            self.assertTrue(p.save_file())
+            with patch.object(p, '_missing_file_choice', return_value=QMessageBox.StandardButton.Yes):
+                self.assertTrue(p.save_file())
             self.assertTrue(Path(target).read_text().startswith('apple'))
 
     def test_vanished_clean_preview_returns_to_pinned_draft(self):
