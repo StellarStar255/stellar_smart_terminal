@@ -1,5 +1,5 @@
 """Drop actions shared by tab and pane drags."""
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QPoint, QRect, Qt
 from i18n import t
 
 
@@ -60,11 +60,16 @@ class NavigatorDrop:
         self.preview = preview
         self.original = preview._thumb, preview._details
         self.panel = self.target = self.handle = None
+        self.bounds = self.badge = None
         self.since = 0.
         self.scroll = EdgeScroll()
 
     def clear(self):
         from PyQt6 import sip
+        if self.badge is not None and not sip.isdeleted(self.badge):
+            self.badge.hide()
+            self.badge.deleteLater()
+        self.badge = None
         if self.panel is not None and not sip.isdeleted(self.panel):
             self.panel._set_hovered_item(None)
         if self.target is not None:
@@ -72,11 +77,43 @@ class NavigatorDrop:
             self.preview.update()
         self.panel = self.target = None
 
-    def hit(self, source, pos, floating, *, release=False):
+    def _show_detach(self, panel, item, footer):
+        from PyQt6.QtWidgets import QLabel
+        listing = panel.window_list
+        view = listing.viewport()
+        if self.panel is not panel or self.target is not None:
+            self.clear()
+            self.panel = panel
+        if self.badge is None:
+            self.badge = QLabel(listing)
+            self.badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            bg, fg = color('detach', panel._theme)
+            self.badge.setStyleSheet(f'background: {bg}; color: {fg}; border-radius: 5px; font-weight: bold;')
+        if footer:
+            rect = listing.drag_hint_label.geometry()
+        elif item is not None:
+            rect = listing.visualItemRect(item).intersected(view.rect()).translated(view.pos())
+        else:
+            # Do not insert a row or change the scroll range during a drag.
+            last = next((listing.item(i) for i in reversed(range(listing.count()))
+                         if not listing.isRowHidden(i)), None)
+            y = max(0, listing.visualItemRect(last).bottom() + 1) if last else 0
+            rect = QRect(QPoint(0, y), view.rect().bottomRight()).translated(view.pos())
+        metrics = self.badge.fontMetrics()
+        rect.setHeight(min(rect.height(), metrics.height() + 14))
+        label = '+  ' + t('tab.drag_detach')
+        self.badge.setText(metrics.elidedText(label, Qt.TextElideMode.ElideRight, max(0, rect.width() - 8)))
+        self.badge.setGeometry(rect)
+        self.badge.show()
+        self.badge.raise_()
+
+    def hit(self, source, pos, floating, *, release=False, can_detach=False):
         from PyQt6 import sip
         from PyQt6.QtWidgets import QApplication
         import time
 
+        self.bounds = None
         stay = source, 'stay', None
         if floating is not None and sip.isdeleted(floating):
             floating = None
@@ -96,13 +133,21 @@ class NavigatorDrop:
             if (panel is None or sip.isdeleted(panel) or not panel.isVisible()
                     or top not in (None, panel.window()) or not panel.rect().contains(panel.mapFromGlobal(pos))):
                 continue
+            self.bounds = (panel.frameGeometry() if panel.isWindow() else
+                           QRect(panel.mapToGlobal(QPoint()), panel.size()))
             listing = panel.window_list
             point = listing.viewport().mapFromGlobal(pos)
             if not release:
                 self.scroll.rows(listing, point)
-            item = (listing.itemAt(point) if listing.isVisible()
-                    and listing.viewport().rect().contains(point) else None)
+            inside = listing.isVisible() and listing.viewport().rect().contains(point)
+            item = listing.itemAt(point) if inside else None
             target = panel._resolve_window(item)
+            hint = listing.drag_hint_label
+            footer = hint.isVisible() and hint.rect().contains(hint.mapFromGlobal(pos))
+            if can_detach and (footer or (inside and (item is None or target is source))):
+                if not release:
+                    self._show_detach(panel, item, footer)
+                return source, 'nav_detach', panel
             if (target is None or target is source or target._closing_in_progress
                     or not (target.isVisible() or target.isMinimized())):
                 self.clear()

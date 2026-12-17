@@ -146,6 +146,141 @@ class LayoutDragTest(unittest.TestCase):
             self.assertIsNone(panel._hovered_item)
         panel.hide()
 
+    def test_navigator_detach_live_tab_cancel_restore_and_undo(self):
+        import sys
+        import tempfile
+        from window_navigator import WindowNavigatorPanel
+        from PyQt6.QtWidgets import QLabel
+        from PyQt6.QtCore import QRect
+        from i18n import t
+        src = self.new_window()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        index = src._add_new_tab(tab_name='Meadow', tab_cwd=folder.name)
+        left, right = self.split_pair(src)
+        right.start_process([sys.executable, '-u', '-c', "print('ready'); print(input()); input()"],
+                            cwd=folder.name)
+        self.addCleanup(right.stop_process)
+        self.wait_for_cleanup(lambda: 'ready' in right.get_content())
+        backend = right._backend
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.resize(310, 400)
+        panel.move(panel.screen().availableGeometry().center() - panel.rect().center())
+        panel.show()
+        panel._refresh_window_list()
+        self.app.processEvents()
+        listing = panel.window_list
+        view = listing.viewport()
+        item = panel._items_by_window[id(src)]
+        current = view.mapToGlobal(listing.visualItemRect(item).intersected(view.rect()).center())
+        empty = view.mapToGlobal(view.rect().bottomLeft() + QPoint(25, -15))
+        self.assertIsNone(listing.itemAt(view.mapFromGlobal(empty)))
+        label = '+  ' + t('tab.drag_detach')
+        def badges():
+            return [w for w in listing.findChildren(QLabel) if w.isVisible() and w.text() == label]
+        with patch.object(self.window, '_global_window_navigator', panel), \
+                patch.object(QApplication, 'topLevelAt', return_value=panel), \
+                patch.object(QCursor, 'pos', return_value=empty) as cursor, \
+                patch.object(QApplication, 'mouseButtons', return_value=Qt.MouseButton.LeftButton) as buttons:
+            src.active_terminal = right
+            src._begin_tab_drag(index, empty)
+            src._tab_drag_timer.timeout.emit()
+            self.assertEqual(len(badges()), 1)
+            preview = next(c for c in self.app.topLevelWidgets() if isinstance(c, TabDragPreview)
+                           and c.cancel_drag is not None)
+            self.assertFalse(preview.frameGeometry().intersects(QRect(panel.mapToGlobal(QPoint()), panel.size())))
+            cursor.return_value = current
+            src._tab_drag_timer.timeout.emit()
+            self.assertTrue(badges()[0].geometry().contains(listing.mapFromGlobal(current)))
+            QTest.keyClick(src, Qt.Key.Key_Escape)
+            self.assertFalse(badges())
+            self.assertIs(src.active_terminal, right)
+            self.assertEqual(src.tab_widget.count(), 2)
+            src._begin_tab_drag(index, current)
+            src._tab_drag_timer.timeout.emit()
+            buttons.return_value = Qt.MouseButton.NoButton
+            src._tab_drag_timer.timeout.emit()
+            self.assertFalse(badges())
+        child = right._owner_window
+        self.assertIsNot(child, src)
+        self.assertEqual(child.tab_terminals[0], [left, right])
+        self.assertEqual(child.tab_cwds[0], folder.name)
+        self.assertIs(child.active_terminal, right)
+        self.assertIs(right._backend, backend)
+        self.assertTrue(right.is_running())
+        self.app._layout_undo.button.click()
+        self.app.processEvents()
+        self.assertEqual(src.tab_terminals[index], [left, right])
+        self.assertIs(right._backend, backend)
+        panel.hide()
+
+    def test_navigator_blank_and_footer_only_detach_when_possible(self):
+        from window_navigator import WindowNavigatorPanel
+        src = self.new_window()
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.show()
+        panel._refresh_window_list()
+        listing = panel.window_list
+        listing.show_drag_hint(True)
+        self.app.processEvents()
+        view = listing.viewport()
+        blank = view.mapToGlobal(view.rect().bottomLeft() + QPoint(15, -5))
+        hint = listing.drag_hint_label
+        search = panel.search_input.mapToGlobal(panel.search_input.rect().center())
+        self.assertIsNone(listing.itemAt(view.mapFromGlobal(blank)))
+        with patch.object(self.window, '_global_window_navigator', panel), \
+                patch.object(QApplication, 'topLevelAt', return_value=panel), \
+                patch.object(QCursor, 'pos', return_value=blank) as cursor, \
+                patch.object(QApplication, 'mouseButtons', return_value=Qt.MouseButton.NoButton):
+            before = src.geometry()
+            src._begin_tab_drag(0, blank)
+            src._tab_drag_timer.timeout.emit()
+            self.assertEqual(src.geometry(), before)
+            term = src.tab_terminals[src._add_new_tab()][0]
+            for area in ('search', 'blank', 'footer'):
+                point = dict(search=search, blank=blank, footer=hint.mapToGlobal(hint.rect().center()))[area]
+                cursor.return_value = point
+                src._begin_tab_drag(1, point)
+                src._tab_drag_timer.timeout.emit()
+                if area == 'search':
+                    self.assertIs(term._owner_window, src)
+                    continue
+                self.assertIsNot(term._owner_window, src, area)
+                self.app._layout_undo.button.click()
+                self.assertIs(term._owner_window, src)
+        panel.hide()
+
+    def test_navigator_detach_pane_from_embedded_current_row(self):
+        src = self.new_window()
+        left, right = self.split_pair(src)
+        with patch.object(self.window, '_navigator_dock_mode', 'embed'), \
+                patch.object(self.window, '_global_window_navigator', None):
+            src.nav_embed_enabled = True
+            src.nav_panel.set_folded(False)
+            if not src._file_sidebar_open():
+                src._toggle_nav_sidebar_preview()
+            src._sync_embedded_nav()
+            self.app.processEvents()
+            panel = src.nav_panel
+            panel._refresh_window_list()
+            listing = panel.window_list
+            self.assertTrue(listing.isVisible())
+            view = listing.viewport()
+            item = panel._items_by_window[id(src)]
+            point = view.mapToGlobal(listing.visualItemRect(item).intersected(view.rect()).center())
+            self.assertIs(listing.itemAt(view.mapFromGlobal(point)), item)
+            with patch.object(QApplication, 'topLevelAt', return_value=src), \
+                    patch.object(QCursor, 'pos', return_value=point), \
+                    patch.object(QApplication, 'mouseButtons', return_value=Qt.MouseButton.NoButton):
+                src._begin_pane_drag(right, point)
+                src._pane_drag_timer.timeout.emit()
+            self.assertIsNot(right._owner_window, src)
+            self.assertEqual(src.tab_terminals[0], [left])
+            self.app._layout_undo.button.click()
+            self.assertEqual(src.tab_terminals[0], [left, right])
+
     def test_edge_handle_dwell(self):
         from window_navigator import WindowNavigatorPanel
         src = self.new_window()

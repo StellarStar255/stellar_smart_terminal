@@ -1688,8 +1688,13 @@ class TabSplitMixin:
         def resolve(pos, current, release=False):
             preview.clear_pointer(pos)
             panel = getattr(host_class(self), '_global_window_navigator', None)
-            nav_hit = navigator.hit(self, pos, panel, release=release)
+            can_detach = (self.tab_widget.count() > 1 or
+                          (terminal is not None and len(self.tab_terminals.get(current, ())) > 1))
+            nav_hit = navigator.hit(self, pos, panel, release=release, can_detach=can_detach)
+            # Explicit navigator detachment shares desktop transfer, checks and undo.
             hit = nav_hit or self._layout_hit(pos, current, terminal)
+            if nav_hit and nav_hit[1] == 'nav_detach':
+                hit = None
             modifiers = preview.release_modifiers if release else None
             if modifiers is None:
                 modifiers = QApplication.keyboardModifiers()
@@ -1712,12 +1717,13 @@ class TabSplitMixin:
                 state['switched'] = True
                 if self._drag_switch_to_neighbor(current) and nav_hit is None:
                     hit = self._layout_hit(pos, current, terminal)
-            if state['swap']:
+            if state['swap'] or nav_hit:
                 state.pop('sticky_hit', None)
             else:
                 hit = drag_feedback.sticky_zone(state, hit, pos)
             state['blocked'] = layout_transfer.preview_error(self, current, terminal, hit, state['swap'])
             if state['blocked']:
+                navigator.clear()
                 if release:
                     layout_transfer.conflict(self, state['blocked'])
                 return self, 'stay', None
@@ -1789,6 +1795,8 @@ class TabSplitMixin:
                 else:
                     created = self._finish_pane_drag(terminal, pos, hit, ratio)
                     restore = False
+                if created is not None and focus in created.tab_terminals.get(0, ()):
+                    created._focus_terminal_tab(0, preferred=focus)
                 operation = ('swap' if exchanged else 'detach' if hit is None
                              else 'split' if hit[1] in ('split', 'pane') else 'move')
                 undo.offer(created or target, operation=operation)
@@ -1865,7 +1873,10 @@ class TabSplitMixin:
                 preview._details = details
             preview.set_action(label, drag_feedback.color(action, theme))
             self._set_drag_hit(state, hit, ratio)
-            preview.follow(pos, drag_feedback.avoid_rect(hit))
+            if navigator.bounds is not None:
+                preview.follow(pos, navigator.bounds, fit_around=True)
+            else:
+                preview.follow(pos, drag_feedback.avoid_rect(hit))
             if not preview.isVisible():
                 preview.show_drag()
             if hit and hit[1] == 'strip':

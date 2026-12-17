@@ -40,6 +40,8 @@ The preview shows what will happen on release. Drop in the middle of another win
 
 To combine windows, drag a window name from **Window Navigator** onto another window’s tab bar. The preview shows the number of tabs and where they will go. Release to move all terminal tabs in order, including split panes and running sessions. Keyboard input stays with the active pane from the window you dragged. Click **Undo drop** within eight seconds to restore both windows. Drag within the list to reorder windows. Drop on the desktop to move the window. Press **Esc** to cancel.
 
+To separate a tab or pane, drag its tab or pane header to empty space in the navigator list, the source window’s name, or the reorder hint. Release when **+ Open in new window** appears. Dropping on another window’s name adds it to that window instead. A single unsplit tab stays in its own window.
+
 Drag a pane by its header or drag the tab to move the entire split layout with its proportions intact. Hover over a tab in either window for 350 ms to switch to it. Press **Esc** to return to the original view.
 
 - Pause at either end of a crowded tab bar or at the top or bottom of the navigator list to scroll.

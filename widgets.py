@@ -1277,19 +1277,27 @@ class TabDragPreview(QWidget):
 
     _avoid = None
     _avoid_side = None
+    _fit_around = False
     _flip_x = _flip_y = False
 
     def clear_pointer(self, pos):
         # Transparent input does not exclude the previous frame from
         # QApplication.topLevelAt on Cocoa, even on the final release.
         if self.isVisible() and self.frameGeometry().contains(pos):
-            self.follow(pos, self._avoid)
+            self.follow(pos, self._avoid, fit_around=self._fit_around)
 
-    def _fit_screen(self, cursor_pos):
+    def _fit_screen(self, cursor_pos, avoid=None):
         screen = QApplication.screenAt(cursor_pos) or self.screen()
         bounds = screen.availableGeometry()
         self._scale = min(1., bounds.width() * .46 / self._base_size.width(),
                           bounds.height() * .58 / self._base_size.height())
+        if avoid is not None:
+            # A centered navigator may leave no full-size slot on small screens.
+            horizontal = max(avoid.left() - bounds.left(), bounds.right() - avoid.right()) - 5
+            vertical = max(avoid.top() - bounds.top(), bounds.bottom() - avoid.bottom()) - 5
+            fit = max(horizontal / self._base_size.width(), vertical / self._base_size.height())
+            if 0 < fit < self._scale:
+                self._scale = fit
         self.resize(self._base_size * self._scale)
         return bounds
 
@@ -1315,8 +1323,8 @@ class TabDragPreview(QWidget):
             first = other
         self.move(first)
 
-    def follow(self, cursor_pos: QPoint, avoid=None):
-        bounds = self._fit_screen(cursor_pos)
+    def follow(self, cursor_pos: QPoint, avoid=None, *, fit_around=False):
+        bounds = self._fit_screen(cursor_pos, avoid if fit_around else None)
         pos = cursor_pos + self.CURSOR_OFFSET - QPoint(self.SHADOW, self.SHADOW)
         # Leave room before switching back so a one-pixel wobble cannot
         # repeatedly flip the entire card across the pointer.
@@ -1332,6 +1340,7 @@ class TabDragPreview(QWidget):
         pos.setX(max(bounds.left(), min(pos.x(), right)))
         pos.setY(max(bounds.top(), min(pos.y(), bottom)))
         self._avoid = avoid
+        self._fit_around = fit_around
         previous = self._avoid_side
         self._avoid_side = None
         pad = margin if previous is not None else 0
