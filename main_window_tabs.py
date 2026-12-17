@@ -26,7 +26,7 @@ from widgets import InlineRenameEdit, TabCloseButton, TabDragPreview
 from app_logging import get_logger
 # 进程级共享类属性 / 构造新窗口经 window_host.host_class(self) 落到真 MainWindow
 from window_host import host_class
-from window_group_move import cancel_pending_placement
+from window_group_move import cancel_pending_placement, place_on_screen
 
 logger = get_logger(__name__)
 
@@ -2088,9 +2088,14 @@ class TabSplitMixin:
             self.showNormal()
         screen = QApplication.screenAt(drop_pos)
         if screen is not None and screen is not new_window.screen():
-            new_window.setScreen(screen)
-        new_window.resize(rect.width(), rect.height())
-        new_window.move(rect.x(), rect.y())
+            # Keep the frame anchor, but apply the client size and position
+            # together. Resizing at the old position can reselect the old
+            # display and make the following move use the wrong scale.
+            offset = self.geometry().topLeft() - self.frameGeometry().topLeft()
+            place_on_screen(new_window, screen, rect.translated(offset))
+        else:
+            new_window.resize(rect.width(), rect.height())
+            new_window.move(rect.x(), rect.y())
         new_window.show()
 
     def _move_window_to_drop(self, drop_pos):

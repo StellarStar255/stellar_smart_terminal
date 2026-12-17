@@ -50,7 +50,16 @@ def cancel_pending_placement(window):
         animation.stop()
 
 
-def _schedule_placement_check(window, geometry, *, scale_changed=False):
+def place_on_screen(window, screen, geometry):
+    """Move in client coordinates and reconcile a late native DPI change."""
+    previous = window.devicePixelRatioF()
+    ratio = previous / screen.devicePixelRatio()
+    window.setScreen(screen)
+    window.setGeometry(geometry)
+    _schedule_placement_check(window, geometry, scale_changed=True, scale_ratio=ratio)
+
+
+def _schedule_placement_check(window, geometry, *, scale_changed=False, scale_ratio=1):
     observed = window.geometry()
     if observed == geometry and not scale_changed:
         return
@@ -66,8 +75,9 @@ def _schedule_placement_check(window, geometry, *, scale_changed=False):
         current = window.geometry()
         if current == geometry:
             return
-        if scale_changed and current.size() == geometry.size() and (
-                current.topLeft() - geometry.topLeft()).manhattanLength() <= 2:
+        near_target = (current.topLeft() - geometry.topLeft()).manhattanLength() <= 2
+        if scale_changed and near_target and current.size() in (
+                geometry.size(), geometry.size() * scale_ratio):
             # A frame-margin change can shift a settled window by one logical
             # pixel on every round trip. Correct only that rounding error.
             window.setGeometry(geometry)
@@ -117,10 +127,11 @@ class GroupMoveSession:
         for w, pos, geo, _scr, was_max in self._alive():
             if was_max:
                 continue
+            cancel_pending_placement(w)
             target = QApplication.screenAt(geo.center() + delta)
-            if target is not None and target.devicePixelRatio() != w.devicePixelRatioF():
-                w.setScreen(target)
-                w.setGeometry(geo.translated(delta))
+            if target is not None and (target.devicePixelRatio() != w.devicePixelRatioF()
+                                       or w.size() != geo.size()):
+                place_on_screen(w, target, geo.translated(delta))
             else:
                 w.move(pos + delta)
 
@@ -130,11 +141,10 @@ class GroupMoveSession:
             if was_max:
                 continue
             try:
+                cancel_pending_placement(w)
                 if screen is not None and not sip.isdeleted(screen) and (
                         w.screen() is not screen or w.size() != geo.size()):
-                    w.setScreen(screen)
-                    w.setGeometry(geo)
-                    _schedule_placement_check(w, geo, scale_changed=True)
+                    place_on_screen(w, screen, geo)
                 else:
                     w.move(pos)
             except Exception:
@@ -167,16 +177,18 @@ class GroupMoveSession:
                 # Qt converts setGeometry using the current screen's scale.
                 # Switch first so a 2x -> 1x move cannot double the window.
                 scale_changed = src_screen.devicePixelRatio() != target.devicePixelRatio()
-                if was_max or scale_changed:
-                    w.setScreen(target)
+                cancel_pending_placement(w)
                 if was_max:
                     # 先回到普通状态落到新屏，再在新屏最大化
+                    w.setScreen(target)
                     w.showNormal()
-                w.setGeometry(new_geo)
-                if was_max:
+                    w.setGeometry(new_geo)
                     w.showMaximized()
+                elif scale_changed:
+                    place_on_screen(w, target, new_geo)
                 else:
-                    _schedule_placement_check(w, new_geo, scale_changed=scale_changed)
+                    w.setGeometry(new_geo)
+                    _schedule_placement_check(w, new_geo)
                 moved += 1
             except Exception:
                 logger.debug("GroupMoveSession.relayout_to: suppressed", exc_info=True)
