@@ -18,7 +18,9 @@ def test_split_prompt_pty(tmp_path):
     splitter = QSplitter()
     term = TerminalWidget()
     splitter.addWidget(term)
-    splitter.addWidget(QWidget())
+    nested = QSplitter()
+    nested.addWidget(QWidget())
+    splitter.addWidget(nested)
     splitter.resize(1050, 450)
     splitter.show()
     prompt = "reader@atlas:~/library/fiction/illustrated/summer/collection$ "
@@ -35,9 +37,9 @@ def test_split_prompt_pty(tmp_path):
             time.sleep(.01)
         raise AssertionError((term.term_cols, term.screen.display, frames[-3:]))
 
-    def resize(cols):
+    def resize(container, cols):
         left = round(cols * term.char_width) + 2 * term.PADDING
-        splitter.setSizes([left, splitter.width() - splitter.handleWidth() - left])
+        container.setSizes([left, container.width() - container.handleWidth() - left])
         _APP.processEvents()
         term.flush_resize()
         wait_for(lambda: abs(term.term_cols - cols) <= 2)
@@ -54,7 +56,7 @@ def test_split_prompt_pty(tmp_path):
         _APP.processEvents()
         term._update_terminal_size()
         wide = min(90, int(980 / term.char_width))
-        resize(wide)
+        resize(splitter, wide)
         if os.name == "nt":
             # ConPTY forwards geometry to console applications. Check the
             # child actually observes every new width, even without WINCH.
@@ -82,12 +84,20 @@ while True:
             term._write_to_backend(b'echo pending')
             line = prompt + 'echo pending'
             wait_for(lambda: visible() == line)
-        for cols in (35, 48, wide, 29, wide) * 2:
+        for index, cols in enumerate((35, 48, wide, 29, wide) * 3):
+            # Exercise the reparent/show/header path with a live child as
+            # well as ordinary divider resizing. Finish back in the root.
+            destination = nested if index >= 5 and cols != wide else splitter
             frames.clear()
             if os.name == "nt":
                 for marker in tmp_path.glob('[0-9]*'):
                     marker.unlink()
-            resize(cols)
+            if term.parentWidget() is not destination:
+                term.setParent(None)
+                destination.insertWidget(0, term)
+                term.show()
+                term.set_pane_handle_visible(destination is nested)
+            resize(destination, cols)
             if os.name == "nt":
                 wait_for(lambda: (tmp_path / str(term.term_cols)).exists())
                 wait_for(lambda: visible().startswith('keep') and visible()[4:].strip() == line)
