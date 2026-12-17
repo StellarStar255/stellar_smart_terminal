@@ -192,7 +192,11 @@ class ExplorerRefreshTest(unittest.TestCase):
             self.assertIs(self.panel.model, old_model)
             self.assertEqual(editor.text(), 'renamed.txt')
             QTest.keyClick(editor, key)
-            QTest.qWait(80)
+            # The renamed entry can appear before the directory scan completes.
+            for _ in range(300):
+                QTest.qWait(10)
+                if self.panel.model is not old_model and os.path.basename(new_file) in self._visible_names(self.tmp):
+                    break
             self.assertIsNot(self.panel.model, old_model)
             self.assertEqual(os.path.isfile(path), key == Qt.Key.Key_Escape)
             self.assertIn(os.path.basename(new_file), self._visible_names(self.tmp))

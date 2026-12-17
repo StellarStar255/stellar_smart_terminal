@@ -16,7 +16,9 @@ def test_mixed_dpi_drag(tmp_path):
 def test_detached_window_round_trip(tmp_path):
     _run_screens(tmp_path, "detach", [
         {"name": "desk", "x": 0, "y": 0, "width": 1700, "height": 1060, "logicalDpi": 96},
-        {"name": "left", "x": -1550, "y": 0, "width": 3100, "height": 2100, "logicalDpi": 192},
+        # The offscreen config uses native pixels. End at x=0 before Qt
+        # applies the 2x scale so the two physical displays don't overlap.
+        {"name": "left", "x": -3100, "y": 0, "width": 3100, "height": 2100, "logicalDpi": 192},
     ])
 
 
@@ -55,7 +57,7 @@ def check_detach():
             session.drag_to(left.geometry().center())
             QTest.qWait(100)
             assert child.screen() is left
-            assert child.size() == initial.size()
+            assert child.size() == initial.size(), (child.geometry(), initial, left.geometry())
             if cancel:
                 session.cancel()
             else:
@@ -81,9 +83,9 @@ def check_detach():
         for target in (left, left, desk):
             child._move_window_to_drop(target.geometry().center())
             QTest.qWait(100)
-            assert child.screen() is target
-            assert child.size() == initial.size()
-            assert target.availableGeometry().contains(child.geometry())
+            assert child.screen() is target, (child.geometry(), target.geometry(), child.screen().name())
+            assert child.size() == initial.size(), (child.geometry(), initial)
+            assert target.availableGeometry().contains(child.geometry()), (target.geometry(), child.geometry())
     finally:
         for window in (child, source):
             window._force_closing = True

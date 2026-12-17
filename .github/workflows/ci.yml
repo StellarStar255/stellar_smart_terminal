@@ -50,6 +50,11 @@ jobs:
       - name: Ruff
         run: python -m ruff check .
 
+      - name: Mixed-scale window placement and Explorer clipboard and refresh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q --timeout=40 --timeout-method=thread tests/test_explorer_refresh.py tests/test_explorer_clipboard.py tests/test_terminal_mixed_dpi_drag.py
+
       - name: Dialog placement and task status (small screen and X11)
         run: |
           QT_QPA_PLATFORM=offscreen python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py
@@ -107,6 +112,11 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -r requirements.txt pytest pytest-timeout --quiet
+      - name: Mixed-scale window placement and Explorer clipboard and refresh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q --timeout=40 --timeout-method=thread tests/test_explorer_refresh.py tests/test_explorer_clipboard.py tests/test_terminal_mixed_dpi_drag.py
+
       - name: Move a running ConPTY between nested panes
         run: |
           foreach ($backend in 'offscreen', 'windows') {

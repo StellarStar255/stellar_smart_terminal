@@ -142,8 +142,9 @@ class TestClipboardBridging(unittest.TestCase):
 
     def test_external_update_overrides_internal(self):
         ec.set_items([("local", "/tmp/a.txt")])
-        self._set_system_urls(["/tmp/external.png"])
-        self.assertEqual(ec.effective_items(), [("local", "/tmp/external.png")])
+        external = str(Path.cwd() / "external.png")
+        self._set_system_urls([external])
+        self.assertEqual(ec.effective_items(), [("local", external)])
 
     def test_push_local_paths_snapshot_keeps_internal_preferred(self):
         # set_items 自己往系统剪贴板写 URL → 快照一致 → 仍用内部 items
