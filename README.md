@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.15 release notes](docs/releases/v1.36.15.md) — Shift + double-click now waits for you to release Shift and the mouse button before opening a file in its default app, without triggering a preview.
+[v1.36.16 release notes](docs/releases/v1.36.16.md) — Software Update now shows copyable error details, download progress and restart options in a consistent layout.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

@@ -275,6 +275,15 @@ def test_long_heading_and_expanded_details_stay_on_screen(app):
     app.processEvents()
     assert box.geometry().bottom() <= screen.bottom()
     assert box.geometry().right() <= screen.right()
+    expanded = box.size()
+    for _ in range(3):
+        toggle.click()
+        app.processEvents()
+        assert not box.findChild(QPlainTextEdit).isVisible()
+        toggle.click()
+        app.processEvents()
+        assert box.size() == expanded
+        assert box.findChild(QPlainTextEdit).isVisible()
     assert box.defaultButton() == box.button(B.Cancel)
     box.close()
 
@@ -473,4 +482,53 @@ def test_update_cancel_before_queued_completion(app, tmp_path, cancel):
         worker.finished.emit()
         prompt.assert_not_called()
         assert not directory.exists()
+    window.deleteLater()
+
+
+@pytest.mark.parametrize('saved', [None, False, True])
+def test_update_download_retry_and_restart_preference(app, saved):
+    from unittest.mock import Mock
+    from PyQt6.QtWidgets import QWidget
+    from main_window_update import UpdateMixin
+    from app_updater import UpdateDownloader
+
+    class Window(QWidget, UpdateMixin):
+        pass
+
+    window = Window()
+    window.statusbar = Mock()
+    window._stash_windows_for_restore = Mock()
+    window._close_all_windows_as_batch = Mock()
+    config = {} if saved is None else {'update_reopen_windows': saved}
+    seen = []
+
+    def choose():
+        dialog = app.activeModalWidget()
+        if hasattr(dialog, 'reopen'):
+            seen.append(dialog.reopen.isChecked())
+            dialog.reopen.setFocus()
+            QTest.keyClick(dialog.reopen, Qt.Key.Key_Space)
+        QTest.mouseClick(dialog.findChild(QPushButton, 'primary'), Qt.MouseButton.LeftButton)
+
+    with patch.object(UpdateDownloader, 'start'), \
+            patch('app_config.read_config', return_value=config), \
+            patch('app_config.update_config') as save, \
+            patch('app_updater.install_and_restart', return_value=True) as install:
+        window._start_update_download({'browser_download_url': 'https://example.invalid/app.zip'})
+        first = window._update_downloader
+        QTimer.singleShot(0, choose)
+        first.error.emit('Connection interrupted')
+        second = window._update_downloader
+        assert first is not second
+        first.finished.emit()
+        second.progress.emit(15, 20)
+        assert window._update_progress.bar.value() == 75
+        QTimer.singleShot(0, choose)
+        second.finished_ok.emit('example.zip')
+        second.finished.emit()
+        assert seen == [saved is not False]
+        assert save.call_args.args[0] == {'update_reopen_windows': not seen[0]}
+        assert window._stash_windows_for_restore.called == (not seen[0])
+        install.assert_called_once()
+        window._close_all_windows_as_batch.assert_called_once()
     window.deleteLater()

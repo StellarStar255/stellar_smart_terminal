@@ -124,6 +124,7 @@ class MessageBox(QMessageBox):
         row, col, _, span = grid.getItemPosition(grid.indexOf(buttons))
         grid.removeWidget(buttons)
         width = min(460, int(self.screen().availableGeometry().width() * .68))
+        view = None
         if long or self.task_html:
             view = QTextBrowser(self)
             view.setOpenLinks(False)
@@ -137,7 +138,8 @@ class MessageBox(QMessageBox):
             else:
                 view.setPlainText(body)
             view.document().setTextWidth(width - 24)
-            view.setFixedHeight(min(230, int(view.document().size().height()) + 14))
+            body_height = min(230, int(view.document().size().height()) + 14)
+            view.setFixedHeight(body_height)
             grid.addWidget(view, row, 0, 1, grid.columnCount())
             row += 1
         if self._details:
@@ -156,8 +158,23 @@ class MessageBox(QMessageBox):
             copy.hide()
 
             def expand(on):
+                # Reserve the title bar and actions first. Both text panes
+                # scroll independently when a small display cannot fit them.
+                if view is not None:
+                    view.setFixedHeight(body_height)
+                panel.setFixedHeight(160)
                 panel.setVisible(on)
                 copy.setVisible(on)
+                if on:
+                    grid.activate()
+                    available = self.screen().availableGeometry().height() - 48
+                    required = max(grid.totalHeightForWidth(self.width()), grid.minimumSize().height())
+                    excess = max(0, required - available)
+                    if view is not None:
+                        shrink = min(max(0, body_height - 64), (excess + 1) // 2)
+                        view.setFixedHeight(body_height - shrink)
+                        excess -= shrink
+                    panel.setFixedHeight(max(60, 160 - excess))
                 self._fit_content()
             toggle.toggled.connect(expand)
             grid.setRowMinimumHeight(row, toggle.sizeHint().height() + 8)
