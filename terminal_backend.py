@@ -1101,15 +1101,9 @@ else:
                 self._rows = rows
                 self._set_pty_size(self._master_fd, cols, rows)
 
-                # 发送 SIGWINCH 信号
-                if self._child_pid:
-                    try:
-                        os.killpg(os.getpgid(self._child_pid), signal.SIGWINCH)
-                    except (ProcessLookupError, PermissionError):
-                        try:
-                            os.kill(self._child_pid, signal.SIGWINCH)
-                        except ProcessLookupError:  # 子进程已退出
-                            pass
+                # TIOCSWINSZ already notifies the foreground process group.
+                # A second SIGWINCH can arrive after Readline has redrawn,
+                # or target the parent shell while a foreground job owns it.
                 return True
             except Exception as e:
                 logger.warning(f"[UnixBackend] Resize error: {e}")

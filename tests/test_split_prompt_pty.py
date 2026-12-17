@@ -44,7 +44,11 @@ def test_split_prompt_pty(tmp_path):
 
     def visible():
         with term._screen_lock:
-            return ''.join(term.screen.display).strip()
+            # Bash may explicitly break before reaching the right edge.
+            # Ignore only padding after hard breaks, preserving soft wraps.
+            screen = term.screen
+            return ''.join(row if screen.is_soft_wrapped(screen.buffer[y]) else row.rstrip()
+                           for y, row in enumerate(screen.display)).strip()
 
     try:
         _APP.processEvents()
@@ -90,6 +94,9 @@ while True:
             else:
                 wait_for(lambda: 'reader@atlas' in ''.join(frames) and visible() == line)
             assert not term.screen.history.top
+        if os.name != "nt":
+            term._write_to_backend(b'\r')
+            wait_for(lambda: 'pending' in [row.strip() for row in term.screen.display])
     finally:
         term.cleanup()
         splitter.close()

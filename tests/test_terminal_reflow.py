@@ -318,6 +318,20 @@ class TestShellResizeRedraw(TerminalReflowBase):
                 self.assertEqual(self.screen_texts(w)[0], 'keep')
                 self.assertEqual(''.join(w.screen.display[1:]).rstrip(), text)
 
+    def test_bash_redraw_counts_only_explicit_breaks(self):
+        w = self.make_widget(90)
+        text = self.prompt + 'echo pending'
+        self.feed(w, 'keep\r\n' + text)
+        up = 0
+        for width in (35, 48, 90, 29, 90) * 3:
+            self.resize_screen(w, 10, width)
+            split = len(self.prompt) + 1
+            body = text[:split] + '\r\n\r' + text[split:] if width < split else text
+            self.feed(w, '\r\033[K' + '\033[A' * up + body)
+            up = int(width < split)
+            self.assertEqual(self.screen_texts(w)[0], 'keep')
+            self.assertEqual(''.join(self.screen_texts(w)[1:]), text)
+
     def test_normal_physical_line_update(self):
         w = self.make_widget(90)
         self.feed(w, self.prompt)

@@ -35,6 +35,16 @@ from terminal_backend import create_backend
 class TestChildEnvInjection(unittest.TestCase):
     """spawn 真实子进程检查注入的环境变量（经文件回传，避开 pty 竞态）"""
 
+    def test_resize_notifies_foreground_group_via_ioctl_only(self):
+        from unittest.mock import patch
+        backend = create_backend()
+        with patch.object(backend, '_master_fd', 12), patch.object(
+                backend, '_child_pid', os.getpid()), patch.object(
+                backend, '_set_pty_size') as resize, patch('os.killpg') as signal_group:
+            self.assertTrue(backend.resize(35, 19))
+            resize.assert_called_once_with(12, 35, 19)
+            signal_group.assert_not_called()
+
     def _spawn_env_output(self):
         with tempfile.TemporaryDirectory(prefix='backend_env_test_') as tmp:
             out_path = os.path.join(tmp, 'env.txt')
