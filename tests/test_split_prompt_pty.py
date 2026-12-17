@@ -103,7 +103,13 @@ while True:
                 wait_for(lambda: visible().startswith('keep') and visible()[4:].strip() == line)
             else:
                 wait_for(lambda: 'reader@atlas' in ''.join(frames) and visible() == line)
-            assert not term.screen.history.top
+            with term._screen_lock:
+                history = [''.join(row[x].data for x in sorted(row)).rstrip()
+                           for row in term.screen.history.top]
+                if history:
+                    print("Unexpected scrollback after resize", index, term.term_cols, term.term_rows, repr(frames))
+                assert not history
+
         if os.name != "nt":
             term._write_to_backend(b'\r')
             wait_for(lambda: 'pending' in [row.strip() for row in term.screen.display])

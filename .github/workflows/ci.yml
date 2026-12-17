@@ -50,6 +50,13 @@ jobs:
       - name: Ruff
         run: python -m ruff check .
 
+      - name: Move a running ConPTY between nested panes
+        run: |
+          foreach ($backend in 'offscreen', 'windows') {
+            $env:QT_QPA_PLATFORM = $backend
+            python -m pytest -v --timeout=40 --timeout-method=thread tests/test_split_prompt_pty.py
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Dialog placement and task status (small screen and X11)
         run: |
           QT_QPA_PLATFORM=offscreen python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py
