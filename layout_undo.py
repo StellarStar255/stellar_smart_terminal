@@ -273,6 +273,7 @@ class LayoutUndo:
         self.before = {}
         self.selected = {}
         self.focus = focus
+        self.target_focus = target.active_terminal if target is not source else None
         for w in dict.fromkeys((source, target)):
             self.before[w] = [Page.capture(w, i) for i in range(w.tab_widget.count())]
             self.selected[w] = (w.tab_widget.indexOf(original_page) if w is source
@@ -438,7 +439,13 @@ class LayoutUndo:
                     index = w.tab_widget.indexOf(existing)
                 if index != i:
                     w.tab_widget.tabBar().moveTab(index, i)
-            w.tab_widget.setCurrentIndex(self.selected[w])
+            selected = self.selected[w]
+            if w is not self.source and self.target_focus in w.tab_terminals.get(selected, ()):
+                # A second split window also needs its original input target
+                # when the user switches back to it after undo.
+                w._focus_terminal_tab(selected, preferred=self.target_focus)
+            else:
+                w.tab_widget.setCurrentIndex(selected)
             w._checkpoint_workspace()
         for splitter in obsolete:
             splitter.deleteLater()

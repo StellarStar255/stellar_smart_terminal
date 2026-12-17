@@ -1301,6 +1301,8 @@ class TabSplitMixin:
                 return False
             destinations.update(layout_transfer.move(terms, self))
         selected = src.tab_widget.currentWidget()
+        focus = src.terminal
+        undo = layout_undo.LayoutUndo(src, self, selected, focus)
         insert = self._tab_insert_index_at(pos)
         with layout_transfer.protect(destinations) as error:
             if error:
@@ -1313,7 +1315,8 @@ class TabSplitMixin:
                     insert += 1
         self.raise_()
         self.activateWindow()
-        self._focus_terminal_tab(self.tab_widget.indexOf(selected))
+        self._focus_terminal_tab(self.tab_widget.indexOf(selected), preferred=focus)
+        undo.offer(self)
         self._checkpoint_workspace()
         return True
 
@@ -2652,21 +2655,25 @@ class TabSplitMixin:
                 except Exception:
                     logger.debug("_update_window_title_from_tab: suppressed exception", exc_info=True)
 
-    def _focus_terminal_tab(self, index):
+    def _focus_terminal_tab(self, index, *, preferred=None):
         page = self.tab_widget.widget(index)
         if page is None:
             return
         self._hide_git_diff()
         # Capture the last focused pane before Qt moves focus during the
         # switch. A terminal's search field also belongs to that pane.
-        previous = page.focusWidget()
+        terms = self.tab_terminals.get(index, ())
+        previous = preferred if preferred in terms else page.focusWidget()
         while previous is not None and previous is not page:
-            if previous in self.tab_terminals.get(index, ()):
+            if previous in terms:
                 self._tab_focus_target = previous
                 break
             previous = previous.parentWidget()
         try:
             self.tab_widget.setCurrentIndex(index)
+            # The last imported tab is already current, so Qt emits no change.
+            if preferred in terms:
+                self.active_terminal = preferred
         finally:
             self._tab_focus_target = None
         if self.terminal is not None:

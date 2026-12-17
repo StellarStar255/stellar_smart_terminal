@@ -659,6 +659,7 @@ class LayoutDragTest(unittest.TestCase):
         from PyQt6.QtCore import QEvent, QPointF
         from PyQt6.QtGui import QMouseEvent
         from window_navigator import WindowNavigatorPanel
+        import layout_undo
         from i18n import t
         src, dst = self.new_window(), self.new_window()
         fixed, pane = self.split_pair(src)
@@ -676,7 +677,14 @@ class LayoutDragTest(unittest.TestCase):
         src._add_new_tab(tab_name='Orchard')
         server = self.start_api(src, 1, src.terminal)
         dst._add_new_tab(tab_name='Market')
+        _, destination_pane = self.split_pair(dst)
+        dst.active_terminal = destination_pane
+        destination_pane.setFocus()
         src.tab_widget.setCurrentIndex(0)
+        src.active_terminal = pane
+        pane.setFocus()
+        before = layout_undo.shapes(src), layout_undo.shapes(dst)
+        original_geometry = src.geometry()
         pages = [dst.tab_widget.widget(0), src.tab_widget.widget(0),
                  src.tab_widget.widget(1), dst.tab_widget.widget(1)]
         nav = WindowNavigatorPanel()
@@ -721,6 +729,69 @@ class LayoutDragTest(unittest.TestCase):
         self.assertIs(dst.tab_sessions[1], session)
         self.app.processEvents()
         self.assertTrue(sip.isdeleted(src) or not src.isVisible())
+
+        self.assertIs(dst.active_terminal, pane)
+        undo = self.app._layout_undo
+        self.assertTrue(undo.button.isVisible())
+        undo.button.click()
+        self.app.processEvents()
+        self.assertTrue(src.isVisible())
+        self.assertEqual(src.geometry(), original_geometry)
+        self.assertEqual((layout_undo.shapes(src), layout_undo.shapes(dst)), before)
+        self.assertEqual((src.tab_widget.currentIndex(), dst.tab_widget.currentIndex()), (0, 1))
+        self.assertIs(src.active_terminal, pane)
+        self.assertIs(dst.active_terminal, destination_pane)
+        self.assertIs(src._recording_terminal, pane)
+        self.assertIs(src.tab_sessions[0], session)
+        self.assertIs(src.openai_server_manager.servers[1], server)
+        self.assertTrue(layout_undo.replay(dst, redo=True))
+        self.app.processEvents()
+        self.assertIs(dst.openai_server_manager.servers[2], server)
+        self.assertIs(dst.active_terminal, pane)
+        self.assertIs(dst._recording_terminal, pane)
+        self.assertIs(pane._backend, backend)
+        self.assertTrue(pane.is_running())
+
+    def test_navigator_merge_input_and_history_after_button_expires(self):
+        import layout_undo
+        import sys
+        import tempfile
+        src, dst = self.new_window(), self.new_window()
+        left, right = self.split_pair(src)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for pane in (left, right):
+            pane.start_process([sys.executable, '-u', '-c',
+                                "print('ready')\nwhile True: print('received', input())"],
+                               cwd=folder.name)
+            self.addCleanup(pane.stop_process)
+        self.wait_for_cleanup(lambda: all('ready' in p.get_content() for p in (left, right)))
+        backends = left._backend, right._backend
+        src.raise_()
+        src.activateWindow()
+        right.setFocus()
+        self.wait_for_cleanup(right.hasFocus)
+        self.assertIs(src.active_terminal, right)
+
+        def check_input(owner, word):
+            self.wait_for_cleanup(right.hasFocus)
+            self.assertIs(owner.active_terminal, right)
+            self.assertEqual((left._backend, right._backend), backends)
+            QTest.keyClicks(self.app.focusWidget(), word)
+            QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Return)
+            self.wait_for_cleanup(lambda: 'received ' + word in right.get_content())
+            self.assertNotIn(word, left.get_content())
+
+        self.assertTrue(dst._merge_window_tabs(src, dst._tab_drop_strip_rect().center()))
+        check_input(dst, 'peach')
+        self.app._layout_undo.button.deadline.timeout.emit()
+        self.wait_for_cleanup(lambda: sip.isdeleted(src))
+        self.assertTrue(layout_undo.replay(dst))
+        restored = right._owner_window
+        self.assertIsNot(restored, dst)
+        check_input(restored, 'plum')
+        self.assertTrue(layout_undo.replay(dst, redo=True))
+        check_input(dst, 'pear')
 
     def test_navigator_merge_conflict_preserves_every_tab(self):
         src, dst = self.new_window(), self.new_window()

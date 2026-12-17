@@ -38,7 +38,7 @@ With two or more tabs open, drag one to an empty spot on your desktop to give it
 
 The preview shows what will happen on release. Drop in the middle of another window to add a tab, or hold over the Window Navigator handle and drop on a window in its list. Press **Esc** to cancel.
 
-To combine windows, drag a window name from **Window Navigator** onto another window’s tab bar. The preview shows the number of tabs and where they will go. Release to move all terminal tabs in order, including split panes and running sessions. Drag within the list to reorder windows. Drop on the desktop to move the window. Press **Esc** to cancel.
+To combine windows, drag a window name from **Window Navigator** onto another window’s tab bar. The preview shows the number of tabs and where they will go. Release to move all terminal tabs in order, including split panes and running sessions. Keyboard input stays with the active pane from the window you dragged. Click **Undo drop** within eight seconds to restore both windows. Drag within the list to reorder windows. Drop on the desktop to move the window. Press **Esc** to cancel.
 
 Drag a pane by its header or drag the tab to move the entire split layout with its proportions intact. Hover over a tab in either window for 350 ms to switch to it. Press **Esc** to return to the original view.
 
