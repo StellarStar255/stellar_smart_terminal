@@ -458,6 +458,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if self._toolbar_window_switcher and self.nav_embed_enabled:
             self._sync_embedded_nav()
         self._setup_statusbar()
+        if QApplication.platformName() == 'cocoa':
+            # After a window switch, Cocoa can reuse the previous native
+            # cursor wherever no widget owns one. Give both content roots
+            # an explicit default while leaving child cursors in control.
+            self.centralWidget().setCursor(Qt.CursorShape.ArrowCursor)
+            self.statusbar.setCursor(Qt.CursorShape.ArrowCursor)
         self._setup_shortcuts()
         self._setup_menubar()   # 文件 / 视图 / 终端 / 窗口 / 帮助
         # AppKit 级 Cmd+` 监听器改到首次 show 之后再装（见 showEvent）：

@@ -67,3 +67,25 @@ def test_preserve_intentional_cursor(hover, case, monkeypatch):
         native.currentCursor.return_value = object()
     recover(viewport, event)
     native.arrowCursor().set.assert_not_called()
+
+
+def test_main_window_defaults_do_not_inherit_a_resize_cursor(monkeypatch):
+    import main_window
+
+    global _APP
+    _APP = QApplication.instance() or QApplication([])
+    # Keep the actual Qt platform and the native event hooks unchanged.
+    app = Mock(wraps=QApplication)
+    app.platformName.return_value = 'cocoa'
+    monkeypatch.setattr(main_window, 'QApplication', app)
+    window = main_window.MainWindow()
+    try:
+        # An inherited arrow and an explicit one look identical to cursor()
+        # until the native window has retained a different shape.
+        window.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        for area in (window.centralWidget(), window.statusBar(), window.tab_widget):
+            assert area.cursor().shape() == Qt.CursorShape.ArrowCursor
+        assert window.main_splitter.handle(1).cursor().shape() == Qt.CursorShape.SplitHCursor
+    finally:
+        window.close()
+        window.deleteLater()
