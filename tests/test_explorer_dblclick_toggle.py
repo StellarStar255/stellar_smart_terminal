@@ -396,7 +396,7 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
             QTest.mouseClick(tree.viewport(), left, Qt.KeyboardModifier.NoModifier, pos)
             QTest.qWait(80)
             launch.assert_not_called()
-            self.assertEqual(opened, [target])
+            self.assertEqual(list(map(Path, opened)), [Path(target)])
             opened.clear()
             panel._on_search_results(panel._search_gen, [(target, False, 'tea #1.html', 8, 'tea')], False)
             results = panel.search_results

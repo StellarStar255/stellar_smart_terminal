@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.14 更新说明](docs/releases/v1.36.14.md) — Shift 双击文件时，松开 Shift 和鼠标左键后才会用默认程序打开，不再误触内置预览。
+[v1.36.15 更新说明](docs/releases/v1.36.15.md) — Shift 双击文件时，松开 Shift 和鼠标左键后才会用默认程序打开，不再误触内置预览。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
