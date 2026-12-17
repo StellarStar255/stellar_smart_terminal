@@ -265,6 +265,62 @@ class TerminalReflowBase(unittest.TestCase):
         return out
 
 
+class TestShellResizeRedraw(TerminalReflowBase):
+    prompt = 'reader@atlas:~/library/fiction/illustrated/summer$ '
+
+    def test_redraw_round_trip(self):
+        for shell in ('readline', 'bash', 'zsh'):
+            with self.subTest(shell=shell):
+                w = self.make_widget(90)
+                line = self.prompt + 'echo pending'
+                self.feed(w, 'first\r\nsecond\r\n' + line)
+                old = 90
+                for width in (37, 21, 30, 90) * 4:
+                    up = (len(line) - 1) // old
+                    redraw = {
+                        'readline': '\r\033[K\r' + '\033[A\033[K\r' * up,
+                        'bash': '\r\033[K' + '\033[A' * up,
+                        'zsh': '\r\r' + '\033[A' * up + '\033[0m\033[J',
+                    }[shell]
+                    self.resize_screen(w, 10, width)
+                    for ch in redraw + '\033[32m' + line + '\033[0m':
+                        self.feed(w, ch)
+                    expected = ['first', 'second'] + [
+                        line[i:i + width].rstrip() for i in range(0, len(line), width)]
+                    self.assertEqual(self.screen_texts(w), expected + [''] * (10 - len(expected)))
+                    self.assertEqual(w.screen.cursor.y, len(expected) - 1)
+                    self.assertEqual(w.screen.cursor.x, (len(line) - 1) % width + 1)
+                    old = width
+
+    def test_zsh_cursor_up_before_cr_and_split_colour(self):
+        w = self.make_widget(24)
+        line = '图书馆/' + 'catalog/' * 6 + '$ '
+        self.feed(w, 'keep\r\n' + line)
+        self.assertEqual(w.screen.cursor.y, 3)
+        self.resize_screen(w, 10, 90)
+        self.feed(w, '\033[A\r\r\033[A\033[0m\033[J\033[32m图书馆')
+        self.feed(w, '\033[0m' + line[3:])
+        self.assertEqual(self.screen_texts(w)[:3], ['keep', line.rstrip(), ''])
+        self.assertEqual(w.screen.buffer[1][0].fg, 'green')
+        self.assertEqual(w.screen.buffer[1][6].fg, 'default')
+
+    def test_normal_physical_line_update(self):
+        w = self.make_widget(90)
+        self.feed(w, self.prompt)
+        self.resize_screen(w, 10, 32)
+        self.feed(w, '\r\033[Krea')
+        self.feed(w, 'dy')
+        self.assertEqual(self.screen_texts(w)[:2], [self.prompt[:32], 'ready'])
+
+    def test_redraw_with_prefix_in_history(self):
+        w = self.make_widget(90, 2)
+        self.feed(w, 'keep\r\n' + self.prompt)
+        self.resize_screen(w, 2, 20)
+        self.feed(w, '\r\033[K\r' + self.prompt)
+        self.resize_screen(w, 10, 90)
+        self.assertEqual(self.screen_texts(w)[:3], ['keep', self.prompt.rstrip(), ''])
+
+
 class TestScreenReflowWidth(TerminalReflowBase):
     """宽度变化：窄→宽恢复完整内容，宽→窄不丢字"""
 

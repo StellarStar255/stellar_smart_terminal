@@ -11,6 +11,8 @@ terminal_widget 对外再导出上述符号，既有 import 路径不变。
 """
 import bisect
 from collections import namedtuple
+from copy import copy
+from dataclasses import dataclass, field
 
 import pyte
 from pyte.screens import Char, StaticDefaultDict, wcwidth
@@ -337,6 +339,19 @@ def map_reflow_position(row_map, old_row, old_col):
     return idx, off - ns
 
 
+@dataclass
+class _ResizeRedraw:
+    old_offset: int
+    start: int
+    end: int
+    prefix: str
+    started: bool = False
+    erased: bool = False
+    up: int = 0
+    matched: int = 0
+    saved: dict = field(default_factory=dict)
+
+
 class CompatibleHistoryScreen(pyte.HistoryScreen):
     """兼容性修复：处理新版 pyte 传递的 private 参数
     并实现备用屏幕缓冲区（mode 1049/47/1047），pyte 0.8 原生不支持。
@@ -346,6 +361,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
     _ALT_SCREEN_MODES = frozenset({47, 1047, 1049})
 
     def __init__(self, *args, **kwargs):
+        self._resize_redraw = None
         self._activity_rows = {}
         self._drew_text = False
         self.graphics = TerminalGraphics()
@@ -550,12 +566,13 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             super().resize(new_lines, new_columns)
             return
 
-        self._reflow_main_screen(new_lines, new_columns, self.buffer, self.cursor)
+        redraw = self._reflow_main_screen(new_lines, new_columns, self.buffer, self.cursor)
         self.lines = new_lines
         self.columns = new_columns
         self.dirty.update(range(new_lines))
         # 与 pyte 原生 resize 一致：滚动边距复位为整屏
         self.set_margins()
+        self._resize_redraw = redraw
 
     def _reflow_main_screen(self, new_lines, new_columns, buffer, cursor):
         """按新尺寸重排主屏状态：history.top + buffer + 软换行标记 + 光标。
@@ -642,6 +659,90 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         for line_obj, flag in zip(line_objs, new_soft):
             line_obj.soft_wrapped = bool(flag)
 
+        if (not self._in_alt_screen and old_columns != new_columns and
+                cursor is not None and keep and cy == keep - 1 and not bottom_rows):
+            old, new = row_map
+            idx = old_hist_len + cy
+            key = (old[idx][0], 0)
+            old_offset = idx - bisect.bisect_left(old, key)
+            first = bisect.bisect_left(new, key)
+            start = first - hist_n
+            if old_offset != new_idx - first and start >= -len(history.top):
+                prefix = ''.join(line_objs[first][x].data for x in range(min(32, new_columns)))
+                if prefix.strip():
+                    return _ResizeRedraw(old_offset, start, screen_n - 1, prefix.rstrip())
+
+    def before_event(self, event):
+        super().before_event(event)
+        redraw = self._resize_redraw
+        if redraw is None:
+            return
+        # A shell still counts rows at the OLD width when it receives WINCH.
+        # Follow parsed events so split reads, SGR and different CSI encodings
+        # don't change whether we recognise the initial CR / erase / redraw.
+        if redraw.matched and event not in ('draw', 'select_graphic_rendition'):
+            self._resize_redraw = None
+        elif event == 'carriage_return':
+            redraw.started = True
+        elif event != 'cursor_up':
+            if not redraw.started or event not in (
+                    'erase_in_line', 'erase_in_display', 'select_graphic_rendition', 'draw'):
+                self._resize_redraw = None
+
+    def cursor_up(self, count=None):
+        if self._resize_redraw is not None:
+            self._resize_redraw.up += count or 1
+        super().cursor_up(count)
+
+    def _save_resize_rows(self, how):
+        redraw = self._resize_redraw
+        if redraw is None:
+            return
+        if how or self.cursor.x or redraw.up > redraw.old_offset:
+            self._resize_redraw = None
+            return
+        redraw.erased = True
+        # Widening: a shell may erase earlier output before drawing anything.
+        for y in range(self.cursor.y, redraw.start):
+            if y in redraw.saved:
+                break
+            redraw.saved[y] = copy(self.buffer[y])
+
+    def erase_in_line(self, how=0, *args, **kwargs):
+        self._save_resize_rows(how)
+        super().erase_in_line(how, *args, **kwargs)
+
+    def _finish_resize_redraw(self, text):
+        redraw, self._resize_redraw = self._resize_redraw, None
+        if not redraw.erased or redraw.up != redraw.old_offset or not text:
+            return
+        # Keep partial matches on the physical row until the whole prefix
+        # matches. A split read or a colour change may leave just one glyph.
+        remaining = redraw.prefix[redraw.matched:]
+        if not text.startswith(remaining):
+            if remaining.startswith(text):
+                if self.cursor.y < redraw.start and self.cursor.y not in redraw.saved:
+                    redraw.saved[self.cursor.y] = copy(self.buffer[self.cursor.y])
+                redraw.matched += len(text)
+                self._resize_redraw = redraw
+            return
+        if -redraw.start > len(self.history.top):
+            return
+        row = self.buffer[self.cursor.y]
+        partial = {x: row[x] for x in range(self.cursor.x)}
+        # Narrowing: go back to the logical start, including any prefix
+        # pushed into scrollback. Only the shell's own redraw replaces it.
+        self.buffer.update(redraw.saved)
+        self.dirty.update(redraw.saved)
+        for _ in range(-redraw.start):
+            self.history.top.pop()
+            self._total_history_lines -= 1
+        self.cursor.y = max(0, redraw.start)
+        for y in range(self.cursor.y, redraw.end + 1):
+            self.buffer.pop(y, None)
+            self.dirty.add(y)
+        self.buffer[self.cursor.y].update(partial)
+
     # ------ 原有功能 ------
 
     def _codex_status_update(self, y, previous, current):
@@ -699,6 +800,8 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         return changed or scrolled
 
     def draw(self, *chars):
+        if self._resize_redraw is not None:
+            self._finish_resize_redraw(''.join(chars))
         if not self._drew_text:
             self._drew_text = any(piece.strip() for piece in chars)
         self._in_draw = True
@@ -767,6 +870,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         pyte.Screen.reverse_index(self)
 
     def erase_in_display(self, how=0, *args, **kwargs):
+        self._save_resize_rows(how)
         # 清屏时清理软换行标记。只清当前缓冲区行的标记：清屏不影响历史行，
         # 备用屏幕上的清屏（TUI 启动时的 \x1b[2J 很常见）更不能动主屏/历史的
         # 标记，否则之后 resize reflow 时无法把被折行的主屏长行拼回逻辑行。
