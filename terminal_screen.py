@@ -10,6 +10,7 @@ pyte 的扩展与纯函数 reflow 逻辑：
 terminal_widget 对外再导出上述符号，既有 import 路径不变。
 """
 import bisect
+import re
 from collections import namedtuple
 from copy import copy
 from dataclasses import dataclass, field
@@ -345,11 +346,48 @@ class _ResizeRedraw:
     end: int
     cursor_start: int
     forced_breaks: dict[int, tuple[int, str]]
+    previous: str = ""
+    readline: bool = False
+    coloured: bool = False
     started: bool = False
     erased: bool = False
     up: int = 0
     matched: str = ""
     saved: dict = field(default_factory=dict)
+
+
+@dataclass
+class _ReadlineContinuation:
+    """Track only the unchanged portion of a coloured prompt redraw."""
+    remaining: str
+    repeat: str = ''
+    column: int = 0
+    coloured: bool = False
+    after_sgr: bool = False
+
+    def draw(self, screen, text):
+        # Readline prints the first glyph of a continuation twice, separated
+        # by CR, to force a wrap. Invisible escapes can put that CR before
+        # the actual margin. Preserve the new row's first glyph and cursor.
+        repeat, self.repeat = self.repeat, ''
+        visible = text.replace(' ', '')
+        if self.coloured and repeat and not screen.cursor.x and text.startswith(repeat):
+            rest = text[len(repeat):].replace(' ', '')
+            if self.remaining.startswith(rest):
+                column = self.column
+                if column != 1:
+                    if column:
+                        screen.buffer[screen.cursor.y].pop(column - 1, None)
+                        screen.dirty.add(screen.cursor.y)
+                    screen.linefeed()
+                if not column:  # The duplicated byte was the SGR terminator.
+                    text = text[len(repeat):]
+                visible = rest
+        if self.remaining.startswith(visible):
+            self.remaining = self.remaining[len(visible):]
+        else:
+            screen._readline_tail = None
+        return text
 
 
 class CompatibleHistoryScreen(pyte.HistoryScreen):
@@ -362,6 +400,10 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
 
     def __init__(self, *args, **kwargs):
         self._resize_redraw = None
+        self._readline_tail = None
+        self._readline_origin = None
+        self._startup_resize = False
+        self._sgr_fragment = ""
         self._activity_rows = {}
         self._drew_text = False
         self.graphics = TerminalGraphics()
@@ -419,6 +461,18 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             # Bracketed Paste (mode 2004)
             if 2004 in modes:
                 self._bracketed_paste = True
+                # zsh may finish its first prompt at the old width after
+                # WINCH. Its immediate redraw then sends no cursor-up.
+                if self._startup_resize and not self._in_alt_screen:
+                    y = self.cursor.y
+                    while y and self.is_soft_wrapped(self.buffer[y - 1]):
+                        y -= 1
+                    if y < self.cursor.y:
+                        prefix = ''.join(self.buffer[y][x].data for x in range(min(16, self.columns))).rstrip()
+                        if len(prefix) >= 12:
+                            self._resize_redraw = _ResizeRedraw(
+                                {0: (y, prefix)}, self.cursor.y, self.cursor.y, {})
+                self._startup_resize = False
             self._track_private_modes(modes, True)
         super().set_mode(*modes, **kwargs)
 
@@ -433,6 +487,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             # Bracketed Paste (mode 2004)
             if 2004 in modes:
                 self._bracketed_paste = False
+                self._readline_origin = None
             self._track_private_modes(modes, False)
         super().reset_mode(*modes, **kwargs)
 
@@ -573,6 +628,9 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         # 与 pyte 原生 resize 一致：滚动边距复位为整屏
         self.set_margins()
         self._resize_redraw = redraw
+        self._startup_resize = not self._bracketed_paste
+        self._readline_origin = None
+        self._readline_tail = None
 
     def _reflow_main_screen(self, new_lines, new_columns, buffer, cursor):
         """按新尺寸重排主屏状态：history.top + buffer + 软换行标记 + 光标。
@@ -659,8 +717,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         for line_obj, flag in zip(line_objs, new_soft):
             line_obj.soft_wrapped = bool(flag)
 
-        if (self._in_alt_screen or old_columns == new_columns or
-                cursor is None or not keep or bottom_rows):
+        if self._in_alt_screen or cursor is None or not keep or bottom_rows:
             return
         old, new = row_map
         idx = old_hist_len + cy
@@ -672,6 +729,13 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         anchors = {}
         forced_breaks = {}
         logical = old[idx][0]
+        # A short pane can push even the first hard-broken segment of the
+        # active prompt into history. Only follow the verified row object,
+        # never search unrelated scrollback for matching text.
+        prompt_row = None
+        if self._readline_origin is not None:
+            prompt_row = next((i for i in range(idx, max(-1, old_hist_len - 65), -1)
+                               if src_lines[i] is self._readline_origin), None)
         while logical >= 0:
             first = bisect.bisect_left(new, (logical, 0))
             start = first - hist_n
@@ -680,31 +744,91 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             origin = bisect.bisect_left(old, (logical, 0))
             up = idx - origin
             breaks = old[idx][0] - logical
-            forced = 0 < breaks < up and start != cursor.y - breaks
-            if start != cursor.y - up or forced:
+            forced = 0 < breaks < up
+            known = origin == prompt_row
+            # Even if the origin stays put, a changed height can trigger a
+            # fresh coloured redraw with a different set of forced breaks.
+            if start != cursor.y - up or forced or known or breaks <= 1:
                 row = line_objs[first]
                 prefix = ''.join(row[x].data for x in range(min(16, new_columns))).rstrip()
                 if prefix.strip():
-                    if start != cursor.y - up:
+                    if start != cursor.y - up or len(prefix) >= 12:
                         anchors[up] = (start, prefix)
                     # Readline sometimes counts only its explicit CRLFs
                     # when the PTY also auto-wrapped the intervening text.
+                    # With coloured prompts, some breaks are implicit and
+                    # Readline may also count a pending wrap at the margin.
+                    # Only widen the range for the same verified prompt row.
+                    if known and len(prefix) >= 12:
+                        for steps in range(breaks, up + 2):
+                            forced_breaks[steps] = (start, prefix)
                     if forced and len(prefix) >= 12:
                         forced_breaks[breaks] = (start, prefix)
-            if origin <= old_hist_len or start <= 0:
+            if known:
                 break
+            if origin <= old_hist_len or start <= 0:
+                if prompt_row is None or prompt_row >= origin:
+                    break
+                logical = old[prompt_row][0]
+                continue
             logical -= 1
         if anchors or forced_breaks:
             return _ResizeRedraw(anchors, screen_n - 1, cursor.y, forced_breaks)
 
+    # Older Readline versions may put a wrap *inside* a colour sequence:
+    # CRLF CR or CR plus a repeat of the last byte. Move only such breaks
+    # out of SGR, never out of general CSI or cursor-positioning commands.
+    _SPLIT_SGR = re.compile(
+        r'\x1b(?:\r\n\r|\r\x1b)\[[0-9;]{0,64}m|'
+        r'\x1b\[(?:\r\n\r|\r\[)[0-9;]{0,64}m|'
+        r'\x1b\[[0-9;]{0,64}([0-9;])(?:\r\n\r|\r\1)[0-9;]{0,64}m')
+    _INCOMPLETE_SGR = re.compile(
+        r'\x1b(?:\r(?:\n(?:\r(?:\[[0-9;]{0,64})?)?)?|\[\r\[[0-9;]{0,64})\Z')
+
+    def repair_readline_sgr(self, text):
+        if self._sgr_fragment:
+            text = self._sgr_fragment + text
+            self._sgr_fragment = ""
+        redraw = self._resize_redraw
+        if self._readline_tail is None and not (
+                redraw and (redraw.readline or text.startswith('\r\x1b[K'))):
+            return text
+        if '\r' not in text or '\x1b' not in text:
+            return text
+        # The normal escape framer treats ESC CR and CSI CR [ as complete.
+        # Retain just the ambiguous suffix across PTY reads.
+        pending = self._INCOMPLETE_SGR.search(text, max(0, len(text) - 70))
+        if pending:
+            self._sgr_fragment = pending[0]
+            text = text[:pending.start()]
+        return self._SPLIT_SGR.sub(
+            lambda m: '\r\n\r' + re.sub(r'\r\n\r|\r.', '', m[0]), text)
+
     def before_event(self, event):
         super().before_event(event)
+        tail = self._readline_tail
+        if tail is None and event == 'linefeed' and not self._in_draw:
+            self._readline_origin = None
+        if tail is not None and not self._in_draw:
+            if event == 'carriage_return':
+                x = self.cursor.x
+                tail.column = 0 if tail.after_sgr else x
+                tail.repeat = 'm' if tail.after_sgr else (
+                    self.buffer[self.cursor.y][x - 1].data if x else '')
+            elif event == 'linefeed' and not tail.remaining:
+                self._readline_tail = None
+            elif event not in ('draw', 'select_graphic_rendition', 'linefeed', 'index', 'cursor_down'):
+                self._readline_tail = None
+            tail.after_sgr = event == 'select_graphic_rendition'
+            tail.coloured |= tail.after_sgr
         redraw = self._resize_redraw
         if redraw is None:
             return
         # A shell still counts rows at the OLD width when it receives WINCH.
         # Follow parsed events so split reads, SGR and different CSI encodings
         # don't change whether we recognise the initial CR / erase / redraw.
+        if event == 'select_graphic_rendition':
+            redraw.coloured = True
         if redraw.matched and event not in ('draw', 'select_graphic_rendition'):
             self._resize_redraw = None
         elif event == 'carriage_return':
@@ -726,6 +850,16 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         if how or self.cursor.x or redraw.up > max(redraw.anchors.keys() | redraw.forced_breaks.keys()):
             self._resize_redraw = None
             return
+        if not redraw.erased and redraw.readline:
+            # Verify continuation characters against the pre-erase text.
+            # Hard breaks may have padding, so compare the non-space glyphs.
+            starts = (row for candidates in (redraw.anchors, redraw.forced_breaks)
+                      for row, _ in candidates.values())
+            first = max(-min(64, len(self.history.top)), min(starts))
+            rows = (self.history.top[y] if y < 0 else self.buffer.get(y)
+                    for y in range(first, redraw.end + 1))
+            redraw.previous = ''.join(row[x].data for row in rows if row
+                                      for x in sorted(row) if row[x].data.strip())
         redraw.erased = True
         # Widening: a shell may erase earlier output before drawing anything.
         for y in range(self.cursor.y, redraw.cursor_start):
@@ -734,6 +868,8 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             redraw.saved[y] = copy(self.buffer[y])
 
     def erase_in_line(self, how=0, *args, **kwargs):
+        if self._resize_redraw is not None:
+            self._resize_redraw.readline = True
         self._save_resize_rows(how)
         super().erase_in_line(how, *args, **kwargs)
 
@@ -776,6 +912,13 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             self.buffer.pop(y, None)
             self.dirty.add(y)
         self.buffer[self.cursor.y].update(partial)
+        if redraw.readline and len(prefix) >= 12:
+            self._readline_origin = self.buffer[self.cursor.y]
+            key = prefix.replace(' ', '')
+            offset = redraw.previous.rfind(key)
+            if offset >= 0:
+                offset += len(redraw.matched.replace(' ', ''))
+                self._readline_tail = _ReadlineContinuation(redraw.previous[offset:], coloured=redraw.coloured)
 
     # ------ 原有功能 ------
 
@@ -836,6 +979,8 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
     def draw(self, *chars):
         if self._resize_redraw is not None:
             self._finish_resize_redraw(''.join(chars))
+        if self._readline_tail is not None:
+            chars = (self._readline_tail.draw(self, ''.join(chars)),)
         if not self._drew_text:
             self._drew_text = any(piece.strip() for piece in chars)
         self._in_draw = True
@@ -843,7 +988,24 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         try:
             if self.hyperlink:
                 self.cursor.attrs = LinkedChar(*attrs, self.hyperlink)
-            super().draw(*chars)
+            data = ''.join(chars)
+            if (not data.isascii() and self.columns > 1 and pyte.modes.DECAWM in self.mode
+                    and self.cursor.x + 2 * len(data) > self.columns):
+                # pyte otherwise writes half a wide glyph in the final cell.
+                # Wrap before it so the shell and the screen agree on rows.
+                x, start = self.cursor.x, 0
+                for i, char in enumerate(data):
+                    width = max(0, wcwidth(char))
+                    if x == self.columns:
+                        x = 0
+                    if width == 2 and x == self.columns - 1:
+                        super().draw(data[start:i])
+                        self.carriage_return()
+                        self.linefeed()
+                        start, x = i, 0
+                    x += width
+                data = data[start:]
+            super().draw(data)
             # 记录最后绘制的字符，供 REP (CSI Pn b) 使用
             for piece in chars:
                 if piece:
@@ -917,6 +1079,9 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
 
     def reset(self):
         # reset() 可能在 __init__ 中被 super().__init__() 调用
+        self._resize_redraw = self._readline_tail = self._readline_origin = None
+        self._startup_resize = False
+        self._sgr_fragment = ''
         self.graphics.clear()
         self.hyperlink = ''
         self._decckm = False

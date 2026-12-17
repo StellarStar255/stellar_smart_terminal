@@ -332,6 +332,104 @@ class TestShellResizeRedraw(TerminalReflowBase):
             self.assertEqual(self.screen_texts(w)[0], 'keep')
             self.assertEqual(''.join(self.screen_texts(w)[1:]), text)
 
+    def test_coloured_readline_early_wrap_and_height_change(self):
+        w = self.make_widget(95)
+        text = self.prompt + 'echo pending'
+        colour = '\033[34m'
+        reset = '\033[0m'
+        self.feed(w, 'keep\r\n' + colour + text + reset)
+        for _ in range(4):
+            for rows, cols, up, body in (
+                    (10, 69, 0, text[:38] + '\r' + text[37:]),
+                    (6, 69, 1, text[:38] + '\r' + text[37:]),
+                    (10, 95, 1, text)):
+                self.resize_screen(w, rows, cols)
+                for ch in '\r\033[K\r' + '\033[A\033[K\r' * up + colour + body + reset:
+                    w._process_output_text(ch)
+                self.assertEqual(self.screen_texts(w)[0], 'keep')
+                self.assertEqual(''.join(self.screen_texts(w)[1:]), text)
+                self.assertEqual(w.screen.buffer[1][0].fg, 'blue')
+                self.assertEqual(w.screen.cursor.x, len(text) if cols == 95 else len(text) - 37)
+        self.feed(w, '\r\nprogress\rstarting')
+        self.assertEqual(self.screen_texts(w)[2], 'starting')
+
+    def test_coloured_readline_split_sgr(self):
+        # A wrap can land anywhere inside SGR, even on the ESC or final m.
+        for i in range(1, 5):
+            for repeat in (True, False):
+                with self.subTest(i=i, repeat=repeat):
+                    w = self.make_widget(90)
+                    line = self.prompt.rstrip()
+                    self.feed(w, 'keep\r\n' + line + ' draft')
+                    self.resize_screen(w, 10, 41)
+                    seq = '\033[0m'
+                    wrap = '\r' + seq[i-1] if repeat else '\r\n\r'
+                    data = '\r\033[K\033[32m' + line + seq[:i] + wrap + seq[i:] + ' draft'
+                    for ch in data:
+                        w._process_output_text(ch)
+                    self.assertEqual(''.join(self.screen_texts(w)), 'keep' + line + ' draft')
+                    self.assertEqual(w.screen.buffer[1][0].fg, 'green')
+                    self.assertEqual(w.screen.buffer[w.screen.cursor.y][1].fg, 'default')
+
+    def test_height_only_readline_mixed_wrap(self):
+        w = self.make_widget(32)
+        text = self.prompt + 'echo pending'
+        self.feed(w, 'keep\r\n' + text[:36] + '\r\n' + text[36:])
+        self.resize_screen(w, 8, 32)
+        self.feed(w, '\r\033[K\033[A' + text[:36] + '\r\n' + text[36:])
+        self.assertEqual(''.join(self.screen_texts(w)), 'keep' + text)
+
+    def test_zsh_prompt_arrives_after_startup_resize(self):
+        w = self.make_widget(100)
+        self.feed(w, 'keep\r\n')
+        self.resize_screen(w, 10, 29)
+        self.feed(w, '\r\033[J' + self.prompt + '\033[K\033[?2004h')
+        self.feed(w, '\r\r\033[0m\033[J' + self.prompt)
+        self.assertEqual(''.join(self.screen_texts(w)), 'keep' + self.prompt.rstrip())
+
+    def test_wide_character_in_last_cell_wraps_before_zsh_clear(self):
+        w = self.make_widget(90)
+        line = 'reader@atlas:~/books/' + '书架' + '/summer$ echo plan'
+        width = len('reader@atlas:~/books/') + 1
+        self.feed(w, 'keep\r\n' + line)
+        self.resize_screen(w, 10, width)
+        for ch in '\r\r\033[0m\033[J' + line + ' \r\033[K':
+            self.feed(w, ch)
+        self.assertEqual(self.screen_texts(w)[1], 'reader@atlas:~/books/')
+        self.assertEqual(w.screen.buffer[2][0].data, '书')
+        self.assertEqual(w.screen.buffer[2][1].data, '')
+        self.assertEqual(''.join(self.screen_texts(w)), 'keep' + line)
+        self.resize_screen(w, 10, 90)
+        self.assertEqual(self.screen_texts(w)[:2], ['keep', line])
+
+    def test_readline_counts_pending_wrap_with_wide_text(self):
+        w = self.make_widget(90)
+        parts = ('reader@atlas:~/books/', '图书馆/文学/作品精选/su', 'mmer$ echo draft')
+        text = ''.join(parts)
+        self.feed(w, 'keep\r\n' + text)
+        self.resize_screen(w, 10, 23)
+        self.feed(w, '\r\033[K\r' + '\r\n\r'.join(parts))
+        self.resize_screen(w, 10, 90)
+        self.feed(w, '\r\033[K\r' + '\033[A\033[K\r' * 3 + text)
+        self.assertEqual(self.screen_texts(w)[:3], ['keep', text, ''])
+
+    def test_hard_prompt_origin_in_scrollback(self):
+        w = self.make_widget(100)
+        line = self.prompt + 'echo ' + 'abcde' * 8
+        self.feed(w, 'first\r\nsecond\r\n' + line)
+        up = 0
+        for rows, width in [(8, 29), (5, 20), (5, 22), (9, 100)] * 3:
+            self.resize_screen(w, rows, width)
+            # Readline counts its own line break as well as automatic wraps
+            # of the remaining command. The first segment may be offscreen.
+            body = line if width == 100 else line[:24] + '\r\n\r' + line[24:]
+            self.feed(w, '\r\033[K\r' + '\033[A\033[K\r' * up + '\033[32m' + body + '\033[0m')
+            up = 0 if width == 100 else 1 + (len(line) - 25) // width
+            actual = self.history_texts(w) + self.screen_texts(w)
+            self.assertEqual(''.join(actual), 'firstsecond' + line)
+        self.assertEqual(self.screen_texts(w)[:3], ['first', 'second', line])
+        self.assertEqual(w.screen._total_history_lines, 0)
+
     def test_normal_physical_line_update(self):
         w = self.make_widget(90)
         self.feed(w, self.prompt)

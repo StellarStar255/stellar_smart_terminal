@@ -1892,6 +1892,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     def _feed_locked(self, text: str):
         """把一片文本送入 pyte（调用方须持 _screen_lock），带逐字符错误恢复。"""
         try:
+            text = self.screen.repair_readline_sgr(text)
             self.stream.feed(text)
         except Exception as feed_err:
             # pyte 处理异常时尝试逐字符恢复，避免丢失整块数据
