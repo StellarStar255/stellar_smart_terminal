@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.10 更新说明](docs/releases/v1.36.10.md) — 修复 macOS 切换窗口后 Git 面板和文件树误显示斜向缩放光标的问题。快速点击窗口导航器后移开鼠标，切窗也更可靠。
+[v1.36.11 更新说明](docs/releases/v1.36.11.md) — 升级弹窗直接展示更新说明，支持一键复制。能直接升级时突出“下载并安装”，否则显示“打开发布页”。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

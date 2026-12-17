@@ -21,6 +21,7 @@ from PyQt6 import sip
 import app_config
 from app_logging import get_logger
 from i18n import t
+from update_dialog import UpdateDialog
 
 
 # 进程级一次性标志（_auto_update_check_done）经 window_host.host_class(self)
@@ -191,29 +192,17 @@ class UpdateMixin:
             return
 
         notes = (info.get('notes') or '').strip()
-        box = QMessageBox(self)
-        box.setWindowTitle(t("update.title"))
-        box.setIcon(QMessageBox.Icon.Information)
-        box.setText(t("update.available", latest=latest_tag,
-                      current=cur or '?').splitlines()[0])
-        if notes:
-            box.details_label = t("notice.release_notes")
-            box.setDetailedText(notes)
         # 打包版（mac/Windows）且该 release 带对应平台产物才提供一键安装
         can_install = (app_updater.can_self_update()
                        and info.get('asset') is not None)
-        install_btn = None
-        if can_install:
-            install_btn = box.addButton(
-                t("update.download_install"), QMessageBox.ButtonRole.AcceptRole)
-        page_btn = box.addButton(
-            t("update.open_page"), QMessageBox.ButtonRole.ActionRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked is page_btn:
+        dialog = UpdateDialog(self, cur or '?', latest_tag, notes, can_install)
+        result = dialog.exec()
+        if sip.isdeleted(self):
+            return
+        dialog.deleteLater()
+        if result == UpdateDialog.OPEN_PAGE:
             QDesktopServices.openUrl(QUrl(app_updater.RELEASES_PAGE))
-        elif install_btn is not None and clicked is install_btn:
+        elif can_install and result == UpdateDialog.DialogCode.Accepted:
             self._start_update_download(info['asset'])
         elif auto:
             # 自动提醒被取消：这个版本别再弹角标（出更新的版本会重新提醒）

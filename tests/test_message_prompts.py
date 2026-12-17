@@ -291,3 +291,99 @@ def test_task_names_preserve_spacing_and_markup(app):
         for value in line[:3]:
             assert value in text
     box.close()
+
+
+@pytest.mark.parametrize('language', SUPPORTED_LANGUAGES)
+@pytest.mark.parametrize('can_install', [True, False])
+def test_update_dialog_layout(app, language, can_install):
+    from update_dialog import UpdateDialog
+    from PyQt6.QtWidgets import QWidget
+
+    set_language(language)
+    parent = QWidget()
+    parent.current_theme = '暗夜紫' if can_install else '浅色'
+    notes = '## Library\n\n- **Search** by title\n\n' * 50
+    box = UpdateDialog(parent, '2.2', 'v2.3', notes, can_install)
+    box.show()
+    app.processEvents()
+    view = box.findChild(QTextBrowser)
+    assert view.isVisible() and view.verticalScrollBar().maximum() > 0
+    assert view.verticalScrollBar().value() == 0
+    assert 'Search by title' in view.toPlainText()
+    primary = box.findChild(QPushButton, 'primary')
+    assert primary.text() == t('update.download_install' if can_install else 'update.open_page')
+    for button in box.findChildren(QPushButton):
+        assert button.width() >= button.sizeHint().width()
+        assert box.rect().contains(button.geometry())
+        assert not button.geometry().intersects(view.geometry())
+    QTest.keyClick(box, Qt.Key.Key_Return)
+    assert not box.isVisible() and box.result() == box.DialogCode.Rejected
+    parent.deleteLater()
+
+
+@pytest.mark.parametrize('action', ['install', 'page', 'escape', 'manual', 'fallback'])
+def test_update_dialog_actions(app, action):
+    from main_window_update import UpdateMixin
+    from PyQt6.QtWidgets import QWidget
+    from unittest.mock import Mock
+
+    class Window(QWidget, UpdateMixin):
+        pass
+
+    window = Window()
+    window.statusbar = Mock()
+    window._start_update_download = Mock()
+    info = dict(tag='v99.2', asset=None if action == 'fallback' else {'size': 42})
+    seen = []
+
+    def choose():
+        box = app.activeModalWidget()
+        seen.append(box.findChild(QTextBrowser))
+        if action in ('escape', 'manual'):
+            QTest.keyClick(box, Qt.Key.Key_Escape)
+        else:
+            key = 'update.download_install' if action == 'install' else 'update.open_page'
+            for button in box.findChildren(QPushButton):
+                if button.text() == t(key):
+                    button.click()
+                    return
+            box.reject()
+
+    with patch('app_updater.can_self_update', return_value=True), \
+            patch('app_config.update_config') as update, \
+            patch('main_window_update.QDesktopServices.openUrl') as page:
+        QTimer.singleShot(0, choose)
+        window._on_update_check_result(info, auto=action != 'manual')
+        assert seen == [None]
+        assert page.called == (action in ('page', 'fallback'))
+        assert update.called == (action == 'escape')
+        if action == 'install':
+            window._start_update_download.assert_called_once_with(info['asset'])
+        else:
+            window._start_update_download.assert_not_called()
+    window.deleteLater()
+
+
+def test_update_notes_and_keyboard_focus(app):
+    from update_dialog import UpdateDialog
+
+    notes = '# Stellar Smart Terminal v2.3\n\n## Library\n\n- Search by title'
+    box = UpdateDialog(None, '2.2', 'v2.3', notes, True)
+    box.show()
+    app.processEvents()
+    view = box.findChild(QTextBrowser)
+    assert view.toPlainText().startswith('Library')
+    cancel = box.findChild(QPushButton, 'cancel')
+    primary = box.findChild(QPushButton, 'primary')
+    assert box.focusWidget() is cancel
+    with patch.object(QApplication, 'clipboard') as clipboard:
+        copy = next(b for b in box.findChildren(QPushButton) if b.text() == t('explorer.copy'))
+        QTest.mouseClick(copy, Qt.MouseButton.LeftButton)
+        clipboard.return_value.setText.assert_called_once_with(notes)
+    assert box.isVisible()
+    cancel.setFocus()
+    QTest.keyClick(cancel, Qt.Key.Key_Tab)
+    assert box.focusWidget() is primary
+    QTest.keyClick(primary, Qt.Key.Key_Return)
+    assert not box.isVisible() and box.result() == box.DialogCode.Accepted
+    box.deleteLater()
