@@ -5,6 +5,8 @@
 import json
 import os
 import re
+import threading
+from weakref import WeakValueDictionary
 from collections import deque
 from itertools import chain
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -13,7 +15,7 @@ from typing import List, Optional, Dict, Any
 from dataclasses import dataclass, field
 
 from app_logging import get_logger
-from file_persistence import atomic_writer
+from file_persistence import atomic_writer, _replace_file
 from utils import (
     get_sessions_dir,
     generate_session_id,
@@ -168,7 +170,15 @@ class SessionManager:
     # 超限后从最旧条目开始整条丢弃（条目内部另有 10MB 滚动截断兜底）。
     MAX_SESSION_CHARS = 50 * 1024 * 1024
 
+    # History is shared across windows. Only publication and deletion need
+    # serialization; path extraction, JSON encoding and fsync stay off this lock.
+    _publish_lock = threading.RLock()
+    _owners = WeakValueDictionary()
+
     def __init__(self):
+        self._discarded = set()
+        self._failed = {}
+        self.final_saves = {}
         self.sessions_dir = get_sessions_dir()
         self.current_session: Optional[Session] = None
         self._closed = False
@@ -199,7 +209,9 @@ class SessionManager:
             command=command,
             working_directory=os.getcwd()
         )
-        self.current_session = session
+        with self._publish_lock:
+            self._owners[self._record_path(session.session_id)] = self
+            self.current_session = session
         return session
 
     # 超过此长度的输入不在录入时提取文件路径（会话结束时统一补）。
@@ -305,21 +317,65 @@ class SessionManager:
         pending = [(entry, d) for entry, d in zip(session.entries, data['entries'])
                    if not entry.files]
         self._last_saved_sig = self._session_signature(session)
-        self._pending_save = self._save_executor.submit(
-            self._finalize_in_background, data, pending, session.session_id)
+        self._queue_final(data, pending)
         self.current_session = None
         return session
 
-    def _finalize_in_background(self, data: dict, pending: list, session_id: str):
+    def _queue_final(self, data, pending, destination=None):
+        sid = data['session_id']
+        future = self._save_executor.submit(self._finalize_in_background, data, pending, sid, destination)
+        self._pending_save = future
+        self.final_saves[sid] = (future, destination)
+        return future
+
+    def _finalize_in_background(self, data, pending, session_id, destination=None):
         try:
             for entry, d in pending:
                 files = list(extract_file_paths(d['content']))
                 d['files'] = files
                 entry.files = files
-            self._write_session_data(data, session_id)
-        except Exception as e:
-            logger.warning(f"session finalize failed: {e}")
+            if destination is None:
+                self._write_session_data(data, session_id)
+            else:
+                self._write_session_data(data, session_id, destination)
+        except Exception as exc:
+            with self._publish_lock:
+                if session_id not in self._discarded:
+                    self._failed[session_id] = (data, str(exc))
+            logger.warning("session finalize failed: %s", exc)
             raise
+        with self._publish_lock:
+            self._failed.pop(session_id, None)
+
+    def failed_recordings(self):
+        with self._publish_lock:
+            return {sid: error for sid, (_, error) in self._failed.items()}
+
+    def discard_failed(self, session_id):
+        with self._publish_lock:
+            self._failed.pop(session_id, None)
+
+    def retry_recording(self, session_id, destination=None):
+        with self._publish_lock:
+            job = self.final_saves.get(session_id)
+            if (self._closed or session_id not in self._failed
+                    or (job is not None and not job[0].done())):
+                return None
+            data, _ = self._failed[session_id]
+            return self._queue_final(data, (), destination)
+
+    def _record_path(self, session_id):
+        return self.sessions_dir / f"{session_id}.json"
+
+    def recording_owner(self, session_id):
+        with self._publish_lock:
+            manager = self._owners.get(self._record_path(session_id))
+            active = manager.current_session if manager else None
+            return manager if active and active.session_id == session_id else None
+
+    def was_discarded(self, session_id):
+        with self._publish_lock:
+            return session_id in self._discarded
 
     def shutdown(self, *, wait=False):
         """Queue the final snapshot and retire the executor without freezing GUI."""
@@ -366,9 +422,15 @@ class SessionManager:
                 if future.done() and self._pending_save is future:
                     self._pending_save = None
 
-    def _write_session_data(self, data: dict, session_id: str) -> Path:
-        file_path = self.sessions_dir / f"{session_id}.json"
-        with atomic_writer(file_path, prefix='.session_') as stream:
+    def _write_session_data(self, data: dict, session_id: str, destination=None) -> Path:
+        file_path = Path(destination) if destination is not None else self._record_path(session_id)
+
+        def publish(source, target):
+            with self._publish_lock:
+                if session_id not in self._discarded:
+                    _replace_file(source, target)
+
+        with atomic_writer(file_path, prefix='.session_', publish=publish) as stream:
             json.dump(data, stream, ensure_ascii=False, separators=(',', ':'))
         return file_path
 
@@ -436,7 +498,7 @@ class SessionManager:
         # 文件已删除的缓存条目一并清掉
         for name in list(self._summary_cache):
             if name not in seen:
-                del self._summary_cache[name]
+                self._summary_cache.pop(name, None)
         self.unreadable_sessions = tuple(unreadable)
         return sessions
 
@@ -502,16 +564,28 @@ class SessionManager:
                         break
         return results
 
-    def delete_session(self, session_id: str) -> bool:
-        """删除指定会话"""
+    def delete_session(self, session_id: str, *, stop_active=False) -> bool:
+        """Invalidate queued writes only after the on-disk deletion succeeds."""
         if not self._validate_session_id(session_id):
             return False
-
-        file_path = self.sessions_dir / f"{session_id}.json"
-        if file_path.exists():
-            file_path.unlink()
+        path = self._record_path(session_id)
+        with self._publish_lock:
+            owner = self._owners.get(path)
+            active = self.recording_owner(session_id)
+            if active and not stop_active:
+                return False
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                if not active and not (owner and session_id in owner._failed):
+                    return False
+            if owner:
+                owner._discarded.add(session_id)
+                owner._failed.pop(session_id, None)
+                if active:
+                    owner.current_session = None
+            self._summary_cache.pop(path.name, None)
             return True
-        return False
 
     def auto_save(self):
         """自动保存当前会话（不结束）

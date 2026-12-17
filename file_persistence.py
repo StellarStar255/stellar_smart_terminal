@@ -118,11 +118,13 @@ def rename_new_entry(source, target):
 
 @contextmanager
 def atomic_writer(path, *, binary=False, preserve_mode=False,
-                  follow_symlinks=False, prefix='.stellar_', create_only=False, require_existing=False):
+                  follow_symlinks=False, prefix='.stellar_', create_only=False, require_existing=False,
+                  publish=None):
     """Yield a temporary stream, then atomically replace the destination.
 
     create_only refuses a newly occupied name. require_existing checks for
-    deletion again after flushing the temporary file.
+    deletion again after flushing the temporary file. An optional publish
+    callback can serialize just the final replace with a concurrent deletion.
     The parent directory must exist. New files are private (mkstemp's 0600).
     Editors opt into following symlinks and retaining existing permission bits;
     config/session writers retain private-file semantics. Text streams use UTF-8.
@@ -150,7 +152,7 @@ def atomic_writer(path, *, binary=False, preserve_mode=False,
         else:
             if require_existing:
                 os.stat(target)
-            _replace_file(temporary, target)
+            (publish or _replace_file)(temporary, target)
     finally:
         if fd is not None:
             os.close(fd)

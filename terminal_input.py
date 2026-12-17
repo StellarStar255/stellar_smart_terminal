@@ -162,6 +162,114 @@ class TerminalInputMixin:
     _PASTE_DRAIN_MAX_ACTIONS = 64
     _PASTE_DRAIN_BUDGET_S = .004
 
+    _input_tail = 0
+    _recording_input = False
+    _input_origin = None
+
+    def _reset_input_line(self):
+        self.input_buffer = ''
+        self._input_tail = 0
+        self._input_origin = None
+
+    def set_input_recording(self, enabled):
+        # Reset only our line estimate. Never send a clear-line key to the child.
+        self._recording_input = enabled
+        self._reset_input_line()
+
+    def _begin_input_line(self):
+        if not self._recording_input or self.input_buffer or self._input_origin is not None:
+            return
+        self._input_origin = None
+        if self._screen_lock.acquire(blocking=False):
+            try:
+                screen = self.screen
+                # Never treat pre-existing text under the cursor as an echo.
+                existing = screen.buffer[screen.cursor.y].get(screen.cursor.x)
+                if not screen._in_alt_screen and (not existing or existing.data == ' '):
+                    self._input_origin = (id(screen), screen.columns,
+                                          screen._total_history_lines + screen.cursor.y,
+                                          screen.cursor.x)
+            finally:
+                self._screen_lock.release()
+
+    def _confirmed_input(self):
+        """Only index a visible, echoed line. Never infer visibility from a prompt."""
+        text = self.input_buffer
+        if not text.strip():
+            return None
+        if not self._recording_input:
+            return text
+        if sys.platform != 'win32':
+            fd = getattr(self._backend, '_master_fd', None)
+            if isinstance(fd, int):
+                import termios
+                try:
+                    flags = termios.tcgetattr(fd)[3]
+                except (termios.error, OSError, ValueError):
+                    return None
+                # Readline and ZLE implement their own echo in noncanonical mode.
+                if flags & termios.ICANON and not flags & termios.ECHO:
+                    return None
+        origin = self._input_origin
+        if origin is None or not self._screen_lock.acquire(blocking=False):
+            return None
+        try:
+            screen = self.screen
+            identity, width, absolute_row, col = origin
+            row = absolute_row - screen._total_history_lines
+            if (id(screen) != identity or width != screen.columns or screen._in_alt_screen
+                    or not 0 <= row <= screen.cursor.y < screen.lines):
+                return None
+            # The cursor may be inside the line after a correction.
+            parts = []
+            while row < screen.lines:
+                line = screen.buffer[row]
+                parts.append(''.join(cell.data if (cell := line.get(i)) else ' '
+                                     for i in range(col, width)))
+                if not getattr(line, 'soft_wrapped', False):
+                    break
+                row += 1
+                col = 0
+            visible = ''.join(parts).rstrip(' ')
+            return visible if visible == text else None
+        finally:
+            self._screen_lock.release()
+
+    def _insert_input(self, text):
+        if self._input_tail:
+            index = len(self.input_buffer) - self._input_tail
+            self.input_buffer = self.input_buffer[:index] + text + self.input_buffer[index:]
+        else:
+            self.input_buffer += text
+
+    def _edit_input(self, data):
+        tail = self._input_tail
+        index = len(self.input_buffer) - tail
+        before, after = self.input_buffer[:index], self.input_buffer[index:]
+        if data in (b'\x01', b'\x1b[H'):
+            self._input_tail = len(self.input_buffer)
+        elif data in (b'\x05', b'\x1b[F'):
+            self._input_tail = 0
+        elif data in (b'\x02', b'\x1b[D', b'\x1bOD'):
+            self._input_tail = min(len(self.input_buffer), tail + 1)
+        elif data in (b'\x06', b'\x1b[C', b'\x1bOC'):
+            self._input_tail = max(0, tail - 1)
+        elif data == b'\x15':
+            self.input_buffer = after
+        elif data == b'\x0b':
+            self.input_buffer, self._input_tail = before, 0
+        elif data == b'\x17':
+            before = before.rstrip()
+            end = len(before)
+            while end and not before[end - 1].isspace():
+                end -= 1
+            self.input_buffer = before[:end] + after
+        elif data == b'\x7f':
+            self.input_buffer = before[:-1] + after
+        elif data in (b'\x04', b'\x1b[3~') and tail:
+            self.input_buffer = before + after[1:]
+            self._input_tail -= 1
+
     def keyPressEvent(self, event: QKeyEvent):
         """处理键盘输入"""
         key = event.key()
@@ -209,7 +317,7 @@ class TerminalInputMixin:
                     self._retryable_quick_commands.clear()
                 elif self._backend is not None:
                     self._cancel_clipboard_probes()
-                    self.input_buffer = ''
+                    self._reset_input_line()
                     self._write_to_backend(b'\x03')
                 return
 
@@ -391,7 +499,7 @@ class TerminalInputMixin:
             self.scroll_to_bottom()
 
         data = b''
-        previous_input = self.input_buffer
+        self._begin_input_line()
         submitted_command = None
         record_mark = False
 
@@ -431,19 +539,14 @@ class TerminalInputMixin:
             # Shift+Enter: 发送换行符（用于多行输入，如 Claude Code）
             if modifiers & Qt.KeyboardModifier.ShiftModifier:
                 data = b'\n'
-                self.input_buffer += '\n'
             else:
                 # 普通 Enter: 发送回车
                 data = b'\r'
-                if self.input_buffer.strip():
-                    submitted_command = self.input_buffer
-                self.input_buffer = ""
+                submitted_command = self._confirmed_input()
                 # 记录命令标记（Alt+↑/↓ 跳转 + 滚动条刻度）
                 record_mark = True
         elif key == Qt.Key.Key_Backspace:
             data = b'\x7f'
-            if self.input_buffer:
-                self.input_buffer = self.input_buffer[:-1]
         elif key == Qt.Key.Key_Tab:
             data = b'\t'
         elif key == Qt.Key.Key_Backtab:
@@ -481,14 +584,20 @@ class TerminalInputMixin:
             data = b'\x1bOS'
         elif text:
             data = text.encode('utf-8')
-            self.input_buffer += text
 
         if data:
             if not self._write_to_backend(data):
-                self.input_buffer = previous_input
                 self._cancel_clipboard_probes()
                 event.accept()
                 return
+            if record_mark:
+                self._reset_input_line()
+            elif data == b'\n' and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._insert_input('\n')
+            elif text and not is_physical_ctrl and data == text.encode('utf-8') and text.isprintable():
+                self._insert_input(text)
+            else:
+                self._edit_input(data)
             if submitted_command is not None:
                 self.input_recorded.emit(submitted_command)
             if record_mark:
@@ -529,8 +638,9 @@ class TerminalInputMixin:
             return
         if self._defer_native_paste_input(lambda: self._commit_ime_text(text)):
             return
+        self._begin_input_line()
         if self._write_to_backend(text.encode('utf-8')):
-            self.input_buffer += text
+            self._insert_input(text)
         else:
             self._cancel_clipboard_probes()
 
@@ -642,7 +752,7 @@ class TerminalInputMixin:
             return self.term_font
         elif query == Qt.InputMethodQuery.ImCursorPosition:
             # 返回光标在周围文本中的位置
-            return len(self.input_buffer)
+            return len(self.input_buffer) - self._input_tail
         elif query == Qt.InputMethodQuery.ImSurroundingText:
             # 返回光标周围的文本
             return self.input_buffer
@@ -732,7 +842,7 @@ class TerminalInputMixin:
             return
         if text == '\x03':
             self._cancel_clipboard_probes()
-            self.input_buffer = ''
+            self._reset_input_line()
             self._write_to_backend(b'\x03')
             return
         elif self._defer_native_paste_input(lambda: self.send_text(text)):
@@ -742,23 +852,25 @@ class TerminalInputMixin:
     def _send_text_now(self, text: str) -> bool:
         """Write after deferred input has drained and report writer admission."""
         try:
-            data = text.encode('utf-8')
-            if not self._write_to_backend(data):
+            self._begin_input_line()
+            submit = text.endswith(('\r', '\n'))
+            candidate = None
+            if submit:
+                # A one-shot command has no echo yet. Its output is still recorded.
+                command = text.rstrip('\r\n')
+                if not command:
+                    candidate = self._confirmed_input()
+                elif not self._recording_input:
+                    candidate = self.input_buffer + command
+            if not self._write_to_backend(text.encode('utf-8')):
                 self._cancel_clipboard_probes()
                 return False
-
-            # 如果文本以换行结尾，说明是提交命令
-            if text.endswith(('\r', '\n')):
-                # 获取命令内容（不含换行）
-                cmd = text.rstrip('\r\n')
-                # 将当前缓冲区内容加上新命令一起记录
-                full_input = self.input_buffer + cmd if self.input_buffer else cmd
-                if full_input.strip():
-                    self.input_recorded.emit(full_input)
-                self.input_buffer = ""
+            if submit:
+                self._reset_input_line()
+                if candidate and candidate.strip():
+                    self.input_recorded.emit(candidate)
             else:
-                # 不是提交，只是追加到缓冲区
-                self.input_buffer += text
+                self._insert_input(text)
             return True
         except Exception as e:
             logger.warning(f"Send text error: {e}")
@@ -833,6 +945,7 @@ class TerminalInputMixin:
         本终端却报错。这里只剥「末尾」的 \\r，行内换行照旧保留（多行粘进 TUI 编辑器
         仍然逐行生效）。
         """
+        self._begin_input_line()
         if self._is_bracketed_paste_enabled():
             data = data.rstrip(b'\r\n')
             data = b'\x1b[200~' + data + b'\x1b[201~'
@@ -936,7 +1049,7 @@ class TerminalInputMixin:
         if self._defer_native_paste_input(lambda: self._paste_text_value(text)):
             return True
         if self._write_paste(self._prepare_paste_text(text)):
-            self.input_buffer += text
+            self._insert_input(text)
             return True
         return False
 
@@ -988,7 +1101,7 @@ class TerminalInputMixin:
     def _type_media_path(self, path: str, prefix: str, suffix: str, local_path: str):
         path_text = (prefix + path if prefix else self._quote_pasted_path(path)) + suffix
         if self._write_paste(path_text.encode('utf-8')):
-            self.input_buffer += path_text
+            self._insert_input(path_text)
             self._remember_paste_image(local_path)
             self.image_pasted.emit(local_path)
 
@@ -1017,7 +1130,7 @@ class TerminalInputMixin:
         else:
             text = self._quote_pasted_path(path) + ' '
             if self._write_paste(text.encode('utf-8')):
-                self.input_buffer += text
+                self._insert_input(text)
 
     def _on_remote_upload_done(self, local_path: str, remote_path: str):
         """旧信号没有请求身份，不能用同名文件匹配新请求并向终端写入。"""

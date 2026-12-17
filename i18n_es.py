@@ -88,6 +88,10 @@ TRANSLATIONS = {
     "history.no_terminal_text": "El terminal actual no tiene texto para exportar. Para exportar una grabación anterior, selecciónela en «Historial».",
     "history.start_terminal_first": "Inicie el terminal que desea grabar y active la grabación manualmente.",
     "history.recording_started": "Se ha empezado a grabar el terminal seleccionado.",
+    "history.saving": "Guardando grabación…",
+    "history.unsaved": "La grabación {id} sigue en memoria sin guardar. Reintenta o guarda una copia desde el historial.",
+    "history.stop_delete": "La grabación {id} sigue activa. ¿Detenerla y eliminarla permanentemente?",
+    "history.visible_inputs": "Solo las entradas verificadas en pantalla se muestran por separado. Se sigue grabando la salida de los programas.",
     "history.recording_saved": "La grabación se detuvo y se guardó en «Historial».",
 
     "remote.download_restore_failed": "No se pudo restaurar {target}. El original se conserva en {backup}. Error: {error}",

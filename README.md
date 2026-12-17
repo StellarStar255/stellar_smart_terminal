@@ -144,7 +144,9 @@ If the UI heartbeat pauses for three seconds, the rotating log at `~/.smart_term
 
 ### Terminal recordings and export
 
-Automatic recording is off. To capture output from now on, use **History → Start Recording Current Terminal** (also in File). Only that terminal is recorded; switching tabs does not change the target. Stop and save from History or File. Recording does not resume after restart and ends when the target exits, closes, or moves to another window. Older recordings remain available in History.
+Automatic recording is off. To capture output from now on, use **History → Start Recording Current Terminal** (also in File). Only that terminal is recorded; switching tabs does not change the target. Stop and save from History or File. Recording follows the terminal across windows and ends when it exits or closes. Restarting the app leaves recording off.
+
+History lists submitted input separately only when it can verify the text on screen. Fast typing or custom line editing can leave some commands out of this list. Output still includes anything the program prints, including sensitive text. If saving fails, use **Retry** or **Save As** in History before quitting. Deleting an active recording asks you to stop and delete it together.
 
 **Export** saves the current terminal’s retained screen and scrollback text, without starting a recording. It does not recover cleared or discarded text. For Codex and other dynamic interfaces, use the tool’s own session history for complete conversations; raw terminal recordings can contain repeated or misplaced text.
 

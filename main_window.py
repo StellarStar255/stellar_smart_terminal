@@ -337,6 +337,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._init_update_state()
 
         self.session_manager = SessionManager()
+        self._record_save_timer = QTimer(self)
+        self._record_save_timer.setInterval(100)
+        self._record_save_timer.timeout.connect(self._check_record_saves)
         self._recording_terminal = None  # 每次手动开启，仅录制选定的终端
         self.auto_save_timer = QTimer()
         self.command_history = []
@@ -4232,15 +4235,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if terminal is None:
             return
 
-        session_id = self.current_session.session_id if self.current_session else None
-
         terminal.stop_process()
         self._on_terminal_ended(terminal)
         if self.session_manager.current_session is None:
             self.auto_save_timer.stop()
-
-        if session_id:
-            self.statusbar.showMessage(t("status.session_stopped_saved", session_id=session_id), 3000)
 
     def _any_terminal_running(self) -> bool:
         """窗口内是否还有终端在运行（跨全部标签页与分屏）。"""
@@ -6674,28 +6672,103 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         session = self.session_manager.create_session(self.tab_widget.tabText(idx))
         session.working_directory = self.tab_cwds.get(idx, self._window_cwd)
         self.current_session = session
+        terminal.set_input_recording(True)
         self._recording_terminal = terminal
         self.auto_save_timer.start(30000)
         self._update_recording_ui()
         self.statusbar.showMessage(t("history.recording_started"))
 
-    def _stop_terminal_recording(self):
+    def _stop_terminal_recording(self, *, discarded=None):
         terminal = self._recording_terminal
         if terminal is None:
             return
         # 在解绑信号/关闭前排空尾部，然后结束历史录制。
         if not sip.isdeleted(terminal):
             terminal._flush_output_buffer()
+            terminal.set_input_recording(False)
         self._recording_terminal = None
-        session = self.session_manager.end_session()
+        session = discarded if discarded is not None else self.session_manager.end_session()
         for idx, recorded in self.tab_sessions.items():
             if recorded is session:
                 self.tab_sessions[idx] = None
         self.auto_save_timer.stop()
         self._update_recording_ui()
-        self.statusbar.showMessage(t("history.recording_saved"))
+        if discarded:
+            self.statusbar.showMessage(t("history.delete_success_msg"))
+        elif session:
+            self.statusbar.showMessage(t('history.saving'))
+
+    def _check_record_saves(self):
+        manager = self.session_manager
+        for sid, (future, destination) in list(manager.final_saves.items()):
+            if not future.done():
+                continue
+            del manager.final_saves[sid]
+            failed = future.cancelled() or future.exception() is not None
+            if manager.was_discarded(sid):
+                if not manager.final_saves and self.statusbar.currentMessage() == t('history.saving'):
+                    self.statusbar.clearMessage()
+                message = None
+            elif failed:
+                message = t('history.unsaved', id=sid)
+            elif destination:
+                message = t('history.export_success_msg', path=destination)
+            else:
+                message = t('history.recording_saved')
+            if message and (not self._recording_terminal or failed):
+                self.statusbar.showMessage(message)
+            dialog = getattr(self, '_history_dialog', None)
+            if dialog is not None and not sip.isdeleted(dialog):
+                dialog.update_recovery()
+                dialog._refresh()
+        if not manager.final_saves:
+            self._record_save_timer.stop()
+
+    def _finish_recording_saves(self, *, can_cancel):
+        """Resolve pending snapshots before their last in-memory owner goes away."""
+        from PyQt6.QtCore import QEventLoop
+        manager = self.session_manager
+        buttons = QMessageBox.StandardButton
+        while True:
+            self._check_record_saves()
+            if manager.final_saves:
+                # Keep paints and background completions running during a slow flush.
+                self.statusbar.showMessage(t('history.saving'))
+                loop = QEventLoop()
+                QTimer.singleShot(40, loop.quit)
+                loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+                continue
+            failed = manager.failed_recordings()
+            if not failed:
+                return True
+            sid, reason = next(iter(failed.items()))
+            box = QMessageBox(self)
+            box.setWindowTitle(t('editor.save_failed_title'))
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setText(t('history.unsaved', id=sid))
+            box.setDetailedText(reason)
+            choices = buttons.Retry | buttons.Save | buttons.Discard
+            if can_cancel:
+                choices |= buttons.Cancel
+            box.setStandardButtons(choices)
+            box.action(t('explorer.save_as'), button=buttons.Save)
+            box.setDefaultButton(buttons.Cancel if can_cancel else buttons.Retry)
+            reply = buttons(box.exec())
+            if reply == buttons.Discard:
+                manager.discard_failed(sid)
+            elif reply == buttons.Retry:
+                manager.retry_recording(sid)
+            elif reply == buttons.Save:
+                path, _ = QFileDialog.getSaveFileName(
+                    self, t('explorer.save_as'), sid + '.json', 'JSON (*.json)')
+                if path:
+                    manager.retry_recording(sid, path)
+            elif can_cancel:
+                return False
 
     def _update_recording_ui(self):
+        if self.session_manager.final_saves:
+            self._record_save_timer.start()
         recording = self._recording_terminal is not None
         if hasattr(self, 'history_btn'):
             self.history_btn.setText(t("toolbar.history") + (" ●" if recording else ""))
@@ -6711,6 +6784,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         dialog = HistoryDialog(self.session_manager, self)
         self._history_dialog = dialog
         dialog.recording_toggle_requested.connect(self._toggle_terminal_recording)
+        dialog.recovery_started.connect(self._record_save_timer.start)
         self._update_recording_ui()
         try:
             dialog.exec()
@@ -7504,6 +7578,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 return
             MainWindow._quit_confirmed_at = time.monotonic()
 
+        if not force_closing and not self._finish_recording_saves(can_cancel=True):
+            event.ignore()
+            return
         if not force_closing and getattr(self, "editor_area", None) is not None:
             self.editor_area.clear_recovery_after_confirmed_close()
 
@@ -7579,6 +7656,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # the per-window executor without waiting for disk I/O on the GUI thread.
         try:
             self._stop_terminal_recording()
+            if not force_closing:
+                self._finish_recording_saves(can_cancel=False)
             self.session_manager.shutdown()
         except Exception as exc:
             logger.warning(f"[Close] session shutdown failed: {exc}")

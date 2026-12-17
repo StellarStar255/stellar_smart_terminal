@@ -88,6 +88,10 @@ TRANSLATIONS = {
     "history.no_terminal_text": "現在のターミナルにはエクスポートできるテキストがありません。以前の記録は「履歴」から選んでください。",
     "history.start_terminal_first": "記録したいターミナルを起動してから、手動で記録を開始してください。",
     "history.recording_started": "選択したターミナルの記録を開始しました。",
+    "history.saving": "記録を保存中…",
+    "history.unsaved": "記録 {id} は未保存でメモリに残っています。履歴から再試行するか、別名で保存できます。",
+    "history.stop_delete": "記録 {id} は進行中です。停止して完全に削除しますか？",
+    "history.visible_inputs": "画面上で確認できた入力のみ個別に表示します。プログラムの出力は引き続き記録されます。",
     "history.recording_saved": "記録を停止し、「履歴」に保存しました。",
 
     "remote.download_restore_failed": "{target} を復元できませんでした。元のデータは {backup} に保存されています。エラー: {error}",

@@ -5,7 +5,7 @@
 import re
 
 from PyQt6.QtWidgets import (
-    QPlainTextEdit,
+    QPlainTextEdit, QApplication, QFileDialog,
     QDialog, QVBoxLayout, QHBoxLayout, QTableWidget,
     QTableWidgetItem, QPushButton, QLabel, QLineEdit,
     QHeaderView, QTextEdit, QSplitter, QWidget, QSizePolicy
@@ -109,7 +109,11 @@ class _SessionListWorker(QThread):
 
     def run(self):
         try:
-            self._manager.flush()  # 在后台等待刚停止的录制落盘
+            try:
+                self._manager.flush()
+            except Exception:
+                # One failed recording must not hide every older session.
+                pass
             sessions = self._manager.list_sessions()
         except Exception:
             sessions = []
@@ -167,6 +171,34 @@ class HistoryDialog(QDialog):
     """历史记录对话框"""
 
     recording_toggle_requested = pyqtSignal()
+    recovery_started = pyqtSignal()
+
+    def update_recovery(self):
+        failures = self.session_manager.failed_recordings()
+        self._failed_id = next(iter(failures), None)
+        sid = self._failed_id
+        self.recovery_row.setVisible(bool(sid))
+        if sid:
+            job = self.session_manager.final_saves.get(sid)
+            busy = job is not None and not job[0].done()
+            self.recovery_label.setText(t('history.saving') if busy else t('history.unsaved', id=sid))
+            self.recovery_label.setToolTip(failures[sid])
+            self.retry_btn.setEnabled(not busy)
+            self.save_copy_btn.setEnabled(not busy)
+
+    def _retry_recording(self, save_as=False):
+        sid = self._failed_id
+        if not sid:
+            return
+        destination = None
+        if save_as:
+            destination, _ = QFileDialog.getSaveFileName(
+                self, t('explorer.save_as'), sid + '.json', 'JSON (*.json)')
+            if not destination:
+                return
+        if self.session_manager.retry_recording(sid, destination):
+            self.update_recovery()
+            self.recovery_started.emit()
 
     def set_recording(self, recording):
         stopped = getattr(self, '_recording', False) and not recording
@@ -269,7 +301,7 @@ class HistoryDialog(QDialog):
         title.setStyleSheet("color: #667eea; margin-bottom: 10px;")
         title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         layout.addWidget(title)
-        hint = QLabel(t("history.recording_hint"))
+        hint = QLabel(t("history.recording_hint") + " " + t("history.visible_inputs"))
         hint.setWordWrap(True)
         layout.addWidget(hint)
         row = QHBoxLayout()
@@ -280,6 +312,21 @@ class HistoryDialog(QDialog):
         row.addWidget(self.recording_btn)
         layout.addLayout(row)
         self.set_recording(False)
+
+        self.recovery_row = QWidget()
+        recovery = QHBoxLayout(self.recovery_row)
+        recovery.setContentsMargins(0, 0, 0, 0)
+        self.recovery_label = QLabel()
+        self.recovery_label.setWordWrap(True)
+        recovery.addWidget(self.recovery_label, 1)
+        self.retry_btn = QPushButton(t('notice.retry'))
+        self.save_copy_btn = QPushButton(t('explorer.save_as'))
+        self.retry_btn.clicked.connect(lambda: self._retry_recording())
+        self.save_copy_btn.clicked.connect(lambda: self._retry_recording(True))
+        recovery.addWidget(self.retry_btn)
+        recovery.addWidget(self.save_copy_btn)
+        layout.addWidget(self.recovery_row)
+        self.update_recovery()
 
         # 分割器
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -444,10 +491,12 @@ class HistoryDialog(QDialog):
 
     def _on_sessions_loaded(self, sessions):
         self._list_worker = None
+        self.update_recovery()
         if self._reload_pending:
             # 加载期间又有删除/刷新请求，用新数据再跑一轮
             self._reload_pending = False
             self._load_sessions()
+            return
         invalid = getattr(self.session_manager, "unreadable_sessions", ())
         self.warning.setText(t("history.unreadable", count=len(invalid)) if invalid else "")
         self.warning.setToolTip("\n".join(invalid[:20]))
@@ -700,15 +749,30 @@ class HistoryDialog(QDialog):
         if not session_id:
             return
 
+        owner = self.session_manager.recording_owner(session_id)
+        active = owner.current_session if owner else None
         reply = QMessageBox.question(
             self, t("history.confirm_delete_title"),
-            t("history.confirm_delete_msg", id=session_id),
+            t("history.stop_delete" if owner else "history.confirm_delete_msg", id=session_id),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             action=t("history.delete"), danger=True,
         )
 
         if reply == QMessageBox.StandardButton.Yes:
-            if self.session_manager.delete_session(session_id):
+            try:
+                deleted = self.session_manager.delete_session(session_id, stop_active=owner is not None)
+            except OSError as exc:
+                QMessageBox.critical(self, t('history.delete_failed_title'), str(exc))
+                return
+            if deleted:
+                if owner is not None:
+                    for window in QApplication.topLevelWidgets():
+                        if (getattr(window, 'session_manager', None) is owner
+                                and getattr(window, '_recording_terminal', None) is not None
+                                and owner.current_session is None):
+                            window._stop_terminal_recording(discarded=active)
+                self.table.clearSelection()
+                self.update_recovery()
                 self._load_sessions()
                 # 搜索模式下重跑当前搜索，清掉已删会话的命中行
                 if self._search_mode:

@@ -1651,7 +1651,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self.stream.use_utf8 = False
         self._tracked_mode_gen_seen = screen._tracked_mode_gen
         self._mouse_mode = self._mouse_mode_click = self._focus_report_mode = False
-        self.input_buffer = ''
+        self._reset_input_line()
         self._history_count_cached = self._history_count_locked()
         self._clear_selection()
         self._invalidate_render_cache()
@@ -3184,7 +3184,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
                     return
                 if not self._write_to_backend((cmd + '\r').encode('utf-8')):
                     return
-                if cmd.strip():
+                self._reset_input_line()
+                if cmd.strip() and not self._recording_input:
                     self.input_recorded.emit(cmd)
             if on_delivered is not None:
                 on_delivered()
