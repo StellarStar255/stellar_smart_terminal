@@ -430,6 +430,25 @@ class TestShellResizeRedraw(TerminalReflowBase):
         self.assertEqual(self.screen_texts(w)[:3], ['first', 'second', line])
         self.assertEqual(w.screen._total_history_lines, 0)
 
+    def test_conpty_delayed_full_repaint_after_shrink(self):
+        from unittest.mock import patch
+        w = self.make_widget(90, 6)
+        self.feed(w, 'keep\r\n' + self.prompt)
+        with patch('terminal_screen.sys.platform', 'win32'):
+            self.resize_screen(w, 6, 22)
+        # A wide frame arrives first. Its padding overflows at 22 columns.
+        start = '\033[?25l\033[Hkeep\033[K\r\n' + self.prompt.rstrip() + '\033[K'
+        stale = start + '\r\n\033[K' * 4 + '\033[2;51H\033[?25h'
+        current = start + '\r\n\033[K' * 2 + '\033[4;7H\033[?25h'
+        for ch in stale + current:
+            self.feed(w, ch)
+        self.assertEqual(self.history_texts(w), [])
+        self.assertEqual(w.screen._total_history_lines, 0)
+        self.assertEqual(''.join(self.screen_texts(w)), 'keep' + self.prompt.rstrip())
+        self.feed(w, '\r\nfirst\r\nsecond\r\nthird')
+        self.assertEqual(self.history_texts(w), ['keep'])
+        self.assertEqual(w.screen._total_history_lines, 1)
+
     def test_normal_physical_line_update(self):
         w = self.make_widget(90)
         self.feed(w, self.prompt)

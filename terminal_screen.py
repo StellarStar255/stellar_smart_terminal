@@ -11,6 +11,7 @@ terminal_widget 对外再导出上述符号，既有 import 路径不变。
 """
 import bisect
 import re
+import sys
 from collections import namedtuple
 from copy import copy
 from dataclasses import dataclass, field
@@ -399,6 +400,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
     _ALT_SCREEN_MODES = frozenset({47, 1047, 1049})
 
     def __init__(self, *args, **kwargs):
+        self._conpty_resize = None
         self._resize_redraw = None
         self._readline_tail = None
         self._readline_origin = None
@@ -490,6 +492,15 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
                 self._readline_origin = None
             self._track_private_modes(modes, False)
         super().reset_mode(*modes, **kwargs)
+        if self._conpty_resize == "waiting" and kwargs.get("private") and 25 in modes:
+            self._conpty_resize = "hidden"
+
+    def cursor_position(self, line=None, column=None):
+        if self._conpty_resize == "hidden" and (line or 1) == (column or 1) == 1:
+            self._conpty_resize = "painting"
+        else:
+            self._conpty_resize = None
+        super().cursor_position(line, column)
 
     _MOUSE_MODES = frozenset({1000, 1002, 1003, 1006})
 
@@ -628,6 +639,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         # 与 pyte 原生 resize 一致：滚动边距复位为整屏
         self.set_margins()
         self._resize_redraw = redraw
+        self._conpty_resize = "waiting" if sys.platform == "win32" else None
         self._startup_resize = not self._bracketed_paste
         self._readline_origin = None
         self._readline_tail = None
@@ -806,6 +818,13 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
 
     def before_event(self, event):
         super().before_event(event)
+        if self._conpty_resize is not None:
+            if ((self._conpty_resize == "waiting" and event != "reset_mode") or
+                    (self._conpty_resize == "hidden" and event != "cursor_position") or
+                    (self._conpty_resize in ("painting", "padding") and event in ("set_mode", "reset_mode"))):
+                self._conpty_resize = None
+            elif self._conpty_resize == "padding" and event == "draw":
+                self._conpty_resize = "painting"
         tail = self._readline_tail
         if tail is None and event == 'linefeed' and not self._in_draw:
             self._readline_origin = None
@@ -868,6 +887,8 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             redraw.saved[y] = copy(self.buffer[y])
 
     def erase_in_line(self, how=0, *args, **kwargs):
+        if self._conpty_resize == "painting" and not how and self.cursor.x == 0:
+            self._conpty_resize = "padding"
         if self._resize_redraw is not None:
             self._resize_redraw.readline = True
         self._save_resize_rows(how)
@@ -1037,6 +1058,11 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
     def index(self):
         """重写以追踪推入历史的行数和软换行状态"""
         top, bottom = self.margins or (0, self.lines - 1)
+        # A queued ConPTY repaint (hide cursor, home, paint, position,
+        # show cursor) may still target the previous width. Extra wraps
+        # during that repaint must not push copies into scrollback.
+        if self._conpty_resize == "padding" and self.cursor.y == bottom and not self._in_draw:
+            return
         if self.cursor.y == bottom and not self._in_alt_screen:
             # 备用屏幕上不追踪主屏幕的历史行数
             line = self.buffer[top]
@@ -1079,6 +1105,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
 
     def reset(self):
         # reset() 可能在 __init__ 中被 super().__init__() 调用
+        self._conpty_resize = None
         self._resize_redraw = self._readline_tail = self._readline_origin = None
         self._startup_resize = False
         self._sgr_fragment = ''
