@@ -186,18 +186,18 @@ class LayoutDragTest(unittest.TestCase):
         child = src._detach_tab(src._add_new_tab(tab_name='Orchid'))
         try:
             self.wait_for_cleanup(lambda: child.windowOpacity() > 0)
-            origin = child.pos()
+            # X11 may add decorations after the window first becomes visible.
+            # Measure both ends of the drag in client coordinates.
+            origin = child.geometry().topLeft()
             start = child.frameGeometry().center()
             end = start + QPoint(65, 30)
             move = GroupMoveSession([child], start)
             move.drag_to(end)
             move.finish(end)
-            # X11 can report the client origin until the window manager
-            # acknowledges the move. Check the requested frame displacement.
             placed = origin + (end - start)
-            self.wait_for_cleanup(lambda: child.pos() == placed)
+            self.wait_for_cleanup(lambda: child.geometry().topLeft() == placed)
             QTest.qWait(550)
-            self.assertEqual(child.pos(), placed)
+            self.assertEqual(child.geometry().topLeft(), placed)
         finally:
             child._force_closing = True
             child.close()
