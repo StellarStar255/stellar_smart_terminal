@@ -490,6 +490,9 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.assertTrue(sip.isdeleted(window))
         probe()
+        # QApplication shutdown can also destroy the sender before the worker returns.
+        sip.delete(window._quick_command_host_result)
+        probe()
 
     def test_ssh_selection_cannot_run_or_insert_into_local_shell(self):
         window = self.windows[0]
@@ -578,13 +581,17 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
                 palette.line_edit.setText('RemoteOnly')
                 # The wrapper takes the foreground before SSH starts. The local proxy
                 # keeps the client alive without a network service or credentials.
-                command = "ssh -F /dev/null -o 'ProxyCommand=sleep 10' test@palette-test.invalid echo ops@gateway.invalid"
+                # Let the proxy close the connection on demand. A Ctrl+C during
+                # SSH startup may arrive before its signal handlers are ready.
+                proxy = Path(project) / 'proxy.sh'
+                proxy.write_text("for i in $(seq 1 100); do [ -f done ] && exit 0; sleep 0.1; done\n")
+                command = "ssh -F /dev/null -o 'ProxyCommand=sh ./proxy.sh' test@palette-test.invalid echo ops@gateway.invalid"
                 term.send_text("sh -c " + shlex.quote("sleep 1.2; exec " + command) + "\r")
                 wait_for(lambda: group() not in (None, backend._child_pid))
                 wait_for(lambda: getattr(window, '_quick_command_host', None) is not None)
                 palette.line_edit.setText('RemoteOn')
                 self.assertIn('SSH test-ssh', palette.target_label.text())
-                term.send_text('\x03')
+                (Path(project) / 'done').touch()
                 wait_for(lambda: group() == backend._child_pid)
                 wait_for(lambda: palette.target_label.text() == t('palette.selection_changed'))
                 QTest.keyClick(palette.line_edit, Qt.Key.Key_Return)

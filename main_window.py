@@ -1658,8 +1658,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         host = match_host(args, parse_ssh_config())
             except Exception:
                 logger.debug("Could not identify the command palette SSH target", exc_info=True)
-            result.ready.emit(request, (terminal, backend, foreground),
-                              (host.alias or host.hostname) if host is not None else None)
+            try:
+                result.ready.emit(request, (terminal, backend, foreground),
+                                  (host.alias or host.hostname) if host is not None else None)
+            except RuntimeError:
+                # Qt can destroy the native sender during application shutdown
+                # even though this worker still holds the Python wrapper.
+                if not sip.isdeleted(result):
+                    raise
 
         QThreadPool.globalInstance().start(probe)
 

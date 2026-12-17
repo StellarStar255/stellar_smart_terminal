@@ -19,6 +19,8 @@ import sys
 import unittest
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import app_updater
@@ -140,6 +142,7 @@ class TestDownloaderGates(unittest.TestCase):
             dl.run()
         return errors, results, opened
 
+    @pytest.mark.usefixtures("isolated_update_tempdir")
     def test_untrusted_url_never_fetched(self):
         before = _tmp_dirs()
         dl = app_updater.UpdateDownloader("https://evil.example/setup.exe")
@@ -163,6 +166,7 @@ class TestDownloaderGates(unittest.TestCase):
             if results:
                 shutil.rmtree(os.path.dirname(results[0]), ignore_errors=True)
 
+    @pytest.mark.usefixtures("isolated_update_tempdir")
     def test_digest_mismatch_rejects_and_cleans(self):
         payload = b'tampered-bytes!' * 100
         digest = "sha256:" + hashlib.sha256(b'what the API promised').hexdigest()

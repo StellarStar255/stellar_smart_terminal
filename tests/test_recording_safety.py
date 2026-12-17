@@ -211,7 +211,9 @@ def test_active_delete_from_another_window_during_autosave(window, tmp_path):
 
 @pytest.mark.parametrize('sequence, expected', [
     (['lemon', 'ctrl-u', 'fig'], 'fig'),
-    (['pick red', 'ctrl-w', 'pear'], 'pick pear'),
+    # Windows and Linux reserve Ctrl+W for closing a tab. Use the terminal's
+    # backspace key there and exercise physical Ctrl+W on macOS.
+    (['pick red', *(['ctrl-w'] if sys.platform == 'darwin' else ['backspace'] * 3), 'pear'], 'pick pear'),
     (['ble', 'left', 'u'], 'blue'),
     (['apple', 'home', 'delete', 'P', 'end', 'backspace'], 'Pppl'),
     (['fruit', 'ctrl-a', 'ctrl-k', 'lime'], 'lime'),

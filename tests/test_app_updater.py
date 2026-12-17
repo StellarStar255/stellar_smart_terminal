@@ -9,6 +9,8 @@ import os
 import sys
 import unittest
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import app_updater
@@ -280,6 +282,7 @@ class TestDownloadCancel(unittest.TestCase):
         self._run_downloader(dl, [b'a' * 1024, b'b' * 1024])
         self.assertEqual(events, [])
 
+    @pytest.mark.usefixtures("isolated_update_tempdir")
     def test_cancel_before_completion_removes_workdir(self):
         import glob
         import tempfile as _tf
@@ -438,6 +441,7 @@ class TestDownloadTruncation(unittest.TestCase):
                 return delivered
         return _Resp
 
+    @pytest.mark.usefixtures("isolated_update_tempdir")
     def test_truncated_download_errors_and_cleans_up(self):
         import glob
         import tempfile as _tf

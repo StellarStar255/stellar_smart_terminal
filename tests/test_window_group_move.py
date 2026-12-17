@@ -430,10 +430,15 @@ class TestNavigatorGrip(unittest.TestCase):
             elif reason == 'screen_capture':
                 lw._native_button = lambda: False
                 with mock.patch.object(wn.QApplication, 'mouseButtons', return_value=Qt.MouseButton.LeftButton):
-                    QTest.qWait(200)
+                    # The watchdog requires two delivered ticks. Busy desktops
+                    # can coalesce timer events during the initial preview paint.
+                    for _ in range(50):
+                        if not lw.is_dragging():
+                            break
+                        QTest.qWait(20)
             else:
                 lw.hide()
-            self.assertFalse(lw.is_dragging())
+            self.assertFalse(lw.is_dragging(), reason)
             self.assertFalse(lw._drag_watch.isActive())
             self.assertIsNone(lw._ghost)
             self.assertTrue(wn.sip.isdeleted(card) or not card.isVisible())
