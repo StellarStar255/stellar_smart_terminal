@@ -3208,6 +3208,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         popup.ensurePolished()
         popup.layout().activate()
+        # On Cocoa, calling winId() before the dialog exists also forces
+        # native views on its siblings. Crossing from the status bar to the
+        # central widget can then miss the first mouse move and cursor change.
+        if QApplication.platformName() == 'cocoa':
+            popup.create()
         native = self._native_ns_window(popup) if _macos_native_available() else None
         if native is not None:
             from AppKit import NSWindowAnimationBehaviorNone

@@ -1508,6 +1508,7 @@ class _NavigatorEdgeTab(QWidget):
         self._edge_guide.setStyleSheet("background-color: #378bff; border: 0;")
         self._hover_origin = None
         self._outside_since = None
+        self._cocoa_list_visit = False
         self._stow_pointer = None
         self._reveal_on_activate = False
         self._native_mouse_buttons = None
@@ -2374,7 +2375,10 @@ class _NavigatorEdgeTab(QWidget):
                 or panel.window_list.is_dragging()):
             self._outside_since = None
             return
-        if hover_open:
+        # On a busy Cocoa event loop, a leave or timer can precede the
+        # queued list click. Hiding now removes the native click monitor
+        # and can send the click through to the terminal underneath.
+        if hover_open or self._cocoa_list_visit:
             now = time.monotonic()
             if self._outside_since is None:
                 self._outside_since = now
@@ -5301,6 +5305,8 @@ class WindowNavigatorPanel(QWidget):
             if obj is self._toolbar_viewport and event.type() == QEvent.Type.Resize:
                 self._fit_title_switcher_width()
             if obj == self.window_list.viewport():
+                if event.type() == QEvent.Type.Enter and self._edge_tab is not None:
+                    self._edge_tab._cocoa_list_visit = self._edge_tab._remove_title_monitor is not None
                 if event.type() == QEvent.Type.MouseMove and not event.buttons():
                     if self._keyboard_pointer == event.globalPosition().toPoint():
                         return False
@@ -5732,6 +5738,7 @@ class WindowNavigatorPanel(QWidget):
             if isinstance(getattr(self, 'title_label', None), _NavigatorMoveTitle):
                 self.title_label._drag_offset = None
             self._edge_tab.stop_title_press_monitor()
+            self._edge_tab._cocoa_list_visit = False
             self._edge_tab.timer.stop()
             self._edge_tab.finish_title_drag()
         if not self._show_on_activate and (not self._edge_tab or self._edge_tab.docked_screen is None):

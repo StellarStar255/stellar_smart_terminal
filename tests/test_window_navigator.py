@@ -795,6 +795,40 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertFalse(tab.hover_timer.isActive())
             self.assertFalse(panel.navigator_visible())
 
+    def test_cocoa_list_exit_keeps_click_monitor_until_queued_click_can_run(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import QEvent, Qt
+        from window_navigator import WindowNavigatorPanel
+
+        with patch('app_config.read_config', return_value={}), patch('app_config.update_config'), patch(
+                'window_navigator.QApplication.applicationState', return_value=Qt.ApplicationState.ApplicationActive):
+            panel = WindowNavigatorPanel()
+            self.addCleanup(panel.deleteLater)
+            panel.show()
+            tab = panel._edge_tab
+            outside = panel.frameGeometry().bottomRight() + panel.rect().center()
+            viewport = panel.window_list.viewport()
+            with patch.object(tab, '_remove_title_monitor', lambda: None), patch.object(
+                    tab, 'edge', return_value='right'), patch.object(tab, 'stow') as stow, patch(
+                    'window_navigator.QCursor.pos', return_value=outside) as cursor, patch(
+                    'window_navigator.time.monotonic', return_value=10.0) as now:
+                panel.eventFilter(viewport, QEvent(QEvent.Type.Enter))
+                panel.eventFilter(viewport, QEvent(QEvent.Type.Leave))
+                tab.check_pointer()
+                stow.assert_not_called()
+                # Returning to the list cancels the pending dismissal.
+                cursor.return_value = panel.frameGeometry().center()
+                tab.check_pointer()
+                cursor.return_value = outside
+                now.return_value += 0.2
+                tab.check_pointer()
+                stow.assert_not_called()
+                now.return_value += tab.HOVER_EXIT_DELAY + 0.01
+                tab.check_pointer()
+                stow.assert_called_once()
+            panel.hide()
+            self.assertFalse(tab._cocoa_list_visit)
+
     def test_top_hover_survives_brief_exits_then_stows_after_leaving(self):
         from unittest.mock import patch
         from PyQt6.QtCore import Qt

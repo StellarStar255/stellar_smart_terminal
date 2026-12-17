@@ -452,6 +452,12 @@ class DirectoryNewWindowTest(unittest.TestCase):
         popup = win._ql_popup
         self.assertFalse(popup.isVisible())
         self.assertIs(win.focusWidget(), focus)
+        if self.app.platformName() == 'cocoa':
+            # The hidden picker must not split the host into native views.
+            # A single mouse move from the status bar must reach the terminal.
+            self.assertIsNotNone(popup.windowHandle())
+            self.assertIsNone(win.statusBar().windowHandle())
+            self.assertIsNone(win.centralWidget().windowHandle())
         for opened in (True, False, True):
             QTest.mousePress(win.quick_launch_btn, Qt.MouseButton.LeftButton)
             self.assertEqual(popup.isVisible(), opened)
