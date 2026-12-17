@@ -1815,6 +1815,9 @@ class _NavigatorEdgeTab(QWidget):
         if self.geometry() != self._expected_strip:
             logger.info("Navigator handle moved from %s edge, restoring anchor", self.docked_edge)
             self.place_on_edge(screen.availableGeometry())
+        # WindowServer can change presentation without a Qt expose event.
+        if QApplication.platformName() == 'cocoa':
+            self._queue_inline_check()
         missing_surface = self.windowHandle() is None
         visible = self.isVisible() and not missing_surface
         if QApplication.platformName() == 'cocoa' and not missing_surface:
@@ -1916,18 +1919,43 @@ class _NavigatorEdgeTab(QWidget):
             child.hide()
             child.deleteLater()
 
+    def _handle_presented(self):
+        handle = self.windowHandle()
+        if not self.isVisible() or handle is None or not handle.isExposed():
+            return False
+        if QApplication.platformName() != 'cocoa':
+            return True
+        # During Stage Manager transitions an exposed NSWindow may be
+        # transparent or still positioned offstage. Query only our own strip.
+        try:
+            import objc
+            from Quartz import CGWindowListCopyWindowInfo, kCGWindowListOptionIncludingWindow
+            native = objc.objc_object(c_void_p=int(self.winId())).window()
+            if native is None or not native.isVisible() or native.alphaValue() <= 0:
+                return False
+            windows = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, native.windowNumber())
+            if windows is None:
+                return True  # WindowServer unavailable, keep Qt's exposure result.
+            if not windows or not windows[0].get('kCGWindowIsOnscreen'):
+                return False
+            bounds = windows[0]['kCGWindowBounds']
+            frame = QRectF(bounds['X'], bounds['Y'], bounds['Width'], bounds['Height']).toAlignedRect()
+            return (windows[0].get('kCGWindowAlpha', 1) > 0
+                    and frame.adjusted(-1, -1, 1, 1).contains(self._expected_strip))
+        except (ImportError, AttributeError, RuntimeError, KeyError, TypeError, ValueError):
+            logger.debug("Navigator presentation check unavailable", exc_info=True)
+            return True
+
     def _sync_inline(self):
         host = QApplication.activeWindow()
-        handle = self.windowHandle()
         if (self.docked_screen is None or sip.isdeleted(self.panel) or self.panel.isVisible()
                 or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive
-                or not isinstance(host, main_window.MainWindow) or not host.isVisible() or host.isMinimized()
-                or (self.isVisible() and handle is not None and handle.isExposed())):
+                or not isinstance(host, main_window.MainWindow) or not host.isVisible() or host.isMinimized()):
             self._clear_inline()
             return
         # Never put an overlay on a different screen or over another app.
         rect = QRect(host.mapFromGlobal(self._expected_strip.topLeft()), self._expected_strip.size())
-        if not host.rect().contains(rect):
+        if not host.rect().contains(rect) or self._handle_presented():
             self._clear_inline()
             return
         if self._inline is None or sip.isdeleted(self._inline) or self._inline.parentWidget() is not host:
@@ -1961,6 +1989,7 @@ class _NavigatorEdgeTab(QWidget):
                 or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive
                 or QApplication.platformName() != 'cocoa'):
             return
+        self._queue_inline_check()
         # Rapid stage switches can leave Qt itself hidden with both pointer
         # timers stopped. Reconcile the requested mode before inspecting AppKit.
         if self._focus_recovery_pending:
@@ -2040,6 +2069,10 @@ class _NavigatorEdgeTab(QWidget):
         # the panel in. Allow one final check after a longer quiet interval.
         state = QApplication.applicationState()
         if state == Qt.ApplicationState.ApplicationActive:
+            # A health deadline may have expired while inactive. Even when
+            # reordering is throttled, keep the in-window fallback alive.
+            if self.docked_screen is not None and not self._health_timer.isActive():
+                self._health_timer.start(2500)
             if self._restore_retried:
                 if not self._focus_recovery_used:
                     self._focus_recovery_pending = True

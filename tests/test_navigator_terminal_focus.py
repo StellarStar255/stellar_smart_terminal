@@ -2033,8 +2033,11 @@ def test_startup_recovers_after_repeated_stage_switches(windows, monkeypatch, ac
             assert tab.hover_timer.isActive() == docked
 
             # Exhaust the automatic budget, then interact without switching apps.
+            tab._health_timer.stop()  # Deadline expired while inactive.
             rapid_switch()
             assert not surface.isVisible() and tab._waiting_for_input
+            if docked:
+                assert tab._health_timer.isActive()
             QTest.keyClick(w, Qt.Key.Key_Shift)
             check_recovered()
             assert not tab._waiting_for_input
@@ -3445,6 +3448,49 @@ def test_handle_drag_menu_resume_and_nearby_pointer(windows, activate_test_windo
             assert config['navigator_edge_auto_hide'] is False
         finally:
             panel.close()
+
+
+def test_exposed_transparent_handle_recovers_without_focus_change(windows, activate_test_window):
+    app, (w, _) = windows
+    if app.platformName() != "cocoa":
+        pytest.skip("AppKit window alpha")
+    w.showMaximized()
+    activate_test_window(w)
+    area = w.screen().availableGeometry()
+    panel = WindowNavigatorPanel()
+    tab = panel._edge_tab
+    try:
+        with patch('window_navigator.QCursor.pos', return_value=area.center()):
+            panel.setGeometry(area.right() - 319, area.center().y() - 120, 320, 240)
+            tab.stow(w.screen(), 'right', panel.frameGeometry())
+            native = w._native_ns_window(tab)
+            QTest.qWait(300)
+            focus = app.focusWindow()
+            assert tab._inline is None
+            for check in (tab._check_handle_health, tab._check_native_visibility):
+                native.setAlphaValue_(0.0)
+                assert native.isVisible() and tab.windowHandle().isExposed()
+                check()
+                QTest.qWait(50)
+                child = tab._inline
+                assert child is not None and child.isVisible() and child.parentWidget() is w
+                assert child.mapToGlobal(QPoint()) == tab.geometry().topLeft()
+                native.setAlphaValue_(1.0)
+                check()
+                QTest.qWait(50)
+                assert tab._inline is None and app.focusWindow() is focus
+            # A stage thumbnail may still be reported as an onscreen window.
+            thumbnail = {'kCGWindowIsOnscreen': True, 'kCGWindowAlpha': 1,
+                         'kCGWindowBounds': {'X': 0, 'Y': 0, 'Width': 16, 'Height': 32}}
+            with patch('Quartz.CGWindowListCopyWindowInfo', return_value=[thumbnail]):
+                tab._check_handle_health()
+                QTest.qWait(50)
+                assert tab._inline is not None and tab._inline.isVisible()
+            tab._check_handle_health()
+            QTest.qWait(50)
+            assert tab._inline is None and app.focusWindow() is focus
+    finally:
+        panel.close()
 
 
 def test_startup_recovers_inline_handle_during_native_loss(windows, activate_test_window):
