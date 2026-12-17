@@ -104,6 +104,11 @@ class TestTabDragPreview(unittest.TestCase):
         lw.setCurrentRow(0)
         lw.startDrag(Qt.DropAction.MoveAction)
         self.addCleanup(lw._end_drag)
+        self.assertIsNone(lw._ghost)
+        self.assertEqual(asked, [])
+        from PyQt6.QtCore import QPoint
+        outside = lw.frameGeometry().bottomRight() + QPoint(40, 40)
+        lw._move_ghost(outside)
         self.assertIsInstance(lw._ghost, TabDragPreview)
         # Compare with the unnumbered card at the same font metrics.
         # A wide fallback font may legitimately elide either title.
@@ -112,6 +117,12 @@ class TestTabDragPreview(unittest.TestCase):
         self.assertEqual(lw._ghost._title_bg.name(), '#101010')
         self.assertEqual(asked, [77])                  # 拖影里是该窗口的缩略图
         self.assertIsNotNone(lw._ghost._thumb)
+        self.assertTrue(lw._ghost.isVisible())
+        lw._move_ghost(lw.frameGeometry().center())
+        self.assertFalse(lw._ghost.isVisible())
+        lw._move_ghost(outside)
+        self.assertTrue(lw._ghost.isVisible())
+        self.assertEqual(asked, [77])
 
 
     def test_tabs_use_vector_close_button_that_follows_theme(self):

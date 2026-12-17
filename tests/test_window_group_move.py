@@ -350,7 +350,7 @@ class TestNavigatorGrip(unittest.TestCase):
         lw.setCurrentRow(row)
         lw.startDrag(Qt.DropAction.MoveAction)
         self.assertTrue(lw.is_dragging())
-        self.assertIsNotNone(lw._ghost)
+        self.assertIsNone(lw._ghost)
 
     def test_release_outside_emits_drop_immediately(self):
         from PyQt6.QtCore import QEvent, QPoint, Qt
@@ -360,6 +360,7 @@ class TestNavigatorGrip(unittest.TestCase):
         self._start(lw, 1)
         outside = lw.mapToGlobal(QPoint(0, 0)) + QPoint(900, 900)
         lw.mouseMoveEvent(self._mouse(lw, QEvent.Type.MouseMove, outside))
+        self.assertTrue(lw._ghost.isVisible())
         lw.mouseReleaseEvent(self._mouse(lw, QEvent.Type.MouseButtonRelease, outside,
                                          Qt.MouseButton.NoButton))
         self.assertEqual(got, [(43, outside)])
@@ -369,6 +370,7 @@ class TestNavigatorGrip(unittest.TestCase):
     def test_release_inside_list_reorders_and_does_not_emit(self):
         from PyQt6.QtCore import QEvent, Qt
         lw = self._drag_list()
+        lw.thumbnail_provider = mock.Mock(return_value=None)
         got, moved = [], []
         lw.dropped_outside.connect(lambda *a: got.append(a))
         lw.model().rowsMoved.connect(lambda *a: moved.append(1))
@@ -382,6 +384,7 @@ class TestNavigatorGrip(unittest.TestCase):
         self.assertEqual(got, [])
         self.assertEqual(moved, [1])  # 面板靠 rowsMoved 切到手动排序
         self.assertEqual(texts[-1], 'item0')
+        lw.thumbnail_provider.assert_not_called()
 
     def test_esc_cancels_drag_and_release_moves_nothing(self):
         from PyQt6.QtCore import QEvent, QPoint, Qt
@@ -400,6 +403,30 @@ class TestNavigatorGrip(unittest.TestCase):
         lw.mouseReleaseEvent(self._mouse(lw, QEvent.Type.MouseButtonRelease, outside,
                                          Qt.MouseButton.NoButton))
         self.assertEqual((got, moved), ([], []))
+
+    def test_sidebar_preview_only_beyond_host_frame(self):
+        from PyQt6.QtCore import QEvent, QPoint
+        from PyQt6.QtWidgets import QWidget
+        host = QWidget()
+        self.addCleanup(host.deleteLater)
+        host.resize(600, 320)
+        lw = self._drag_list()
+        lw.setParent(host)
+        lw.show()
+        host.show()
+        self.app.processEvents()
+        lw.thumbnail_provider = mock.Mock(return_value=None)
+        self._start(lw, 0)
+        self.addCleanup(lw._end_drag)
+        inside = host.mapToGlobal(QPoint(360, 80))
+        outside = host.frameGeometry().bottomRight() + QPoint(20, 20)
+        lw.mouseMoveEvent(self._mouse(lw, QEvent.Type.MouseMove, inside))
+        lw.thumbnail_provider.assert_not_called()
+        lw.mouseMoveEvent(self._mouse(lw, QEvent.Type.MouseMove, outside))
+        self.assertTrue(lw._ghost.isVisible())
+        lw.mouseMoveEvent(self._mouse(lw, QEvent.Type.MouseMove, inside))
+        self.assertFalse(lw._ghost.isVisible())
+        lw.thumbnail_provider.assert_called_once_with(42)
 
     def test_esc_reaches_list_through_window_while_focus_elsewhere(self):
         """真实分发路径：焦点在别的控件上，Esc 发给窗口也要被拖拽中的列表收到。"""

@@ -319,6 +319,10 @@ class NavListWidget(QListWidget):
             return
         self._drag_row = row
         self._drop_row = None
+        # 焦点通常在终端上：拖动期间接管键盘，Esc 才送得到这里
+        self.grabKeyboard()
+
+    def _create_ghost(self, item):
         from widgets import TabDragPreview
         # 标题去掉列表里的「N. 」序号；圆点用条目文字色（即窗口色）
         title = re.sub(r'^\d+\.\s*', '', item.text())
@@ -329,17 +333,23 @@ class NavListWidget(QListWidget):
                 thumb = self.thumbnail_provider(wid)
             except Exception:
                 logger.debug("NavListWidget: thumbnail failed", exc_info=True)
-        ghost = TabDragPreview(title, self.ghost_theme, item.foreground().color().name(),
-                               thumbnail=thumb)
-        self._ghost = ghost
-        self._move_ghost(QCursor.pos())
-        ghost.show()
-        # 焦点通常在终端上：拖动期间接管键盘，Esc 才送得到这里
-        self.grabKeyboard()
+        return TabDragPreview(title, self.ghost_theme, item.foreground().color().name(),
+                              thumbnail=thumb)
 
     def _move_ghost(self, gpos):
-        if self._ghost is not None:
-            self._ghost.follow(gpos)
+        # Match the drop safety zone, including the entire host in sidebar mode.
+        if self.window().frameGeometry().contains(gpos):
+            if self._ghost is not None:
+                self._ghost.hide()
+            return
+        if self._ghost is None:
+            item = self.item(self._drag_row)
+            if item is None:
+                return
+            self._ghost = self._create_ghost(item)
+        self._ghost.follow(gpos)
+        if not self._ghost.isVisible():
+            self._ghost.show()
 
     def _end_drag(self):
         self._drag_row = None
@@ -363,7 +373,9 @@ class NavListWidget(QListWidget):
 
     def mouseMoveEvent(self, event):
         if not self.is_dragging():
-            return super().mouseMoveEvent(event)
+            super().mouseMoveEvent(event)
+            if not self.is_dragging():  # startDrag can run on this very move.
+                return
         gpos = event.globalPosition().toPoint()
         self._move_ghost(gpos)
         vpos = self.viewport().mapFromGlobal(gpos)
