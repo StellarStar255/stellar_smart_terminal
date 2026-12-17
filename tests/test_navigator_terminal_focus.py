@@ -3662,7 +3662,13 @@ def test_drag_to_stowed_handle_detaches_before_and_after_reveal(windows, activat
                     assert card._desktop == (source.screen().availableGeometry(), source.geometry())
                     assert not card.frameGeometry().intersects(edge.frameGeometry())
                     if action != 'quick':
-                        QTest.qWait(340)
+                        # Coalesced drag ticks may straddle the 220 ms hover
+                        # threshold. Wait for the panel and the next preview update.
+                        deadline = time.monotonic() + 2
+                        while time.monotonic() < deadline and timer.isActive():
+                            if panel.isVisible() and not card.frameGeometry().intersects(panel.frameGeometry()):
+                                break
+                            QTest.qWait(15)
                         assert panel.isVisible()
                         assert t('tab.drag_detach') in card._action
                         assert not card.frameGeometry().intersects(panel.frameGeometry())
