@@ -855,6 +855,7 @@ class TabSplitMixin:
         稳定之前，必须在这里补一次。
         """
         parent_maximized = target_maximized
+        live_tab = getattr(new_window, '_from_live_tab', False)
         logger.debug(
             "[align] start: parent_geo=%s parent_max=%s child_visible=%s",
             target_geo, parent_maximized, new_window.isVisible())
@@ -885,6 +886,10 @@ class TabSplitMixin:
             # 注意 showMaximized 可能被台前调度（Stage Manager）拦下而静默失败
             # ——子窗口拿到被压窄的普通几何且从未进入最大化状态。校正循环里
             # 会检测这种情况并退回逐像素几何断言。
+            if live_tab:
+                screen = QApplication.screenAt(target_geo.center())
+                if screen is not None and screen != new_window.screen():
+                    new_window.setScreen(screen)
             new_window.showMaximized()
         else:
             if new_window.isVisible():
@@ -932,6 +937,23 @@ class TabSplitMixin:
             except Exception:
                 logger.debug("_fix_left_width: suppressed exception", exc_info=True)
 
+        def _native_aligned():
+            # Avoid resizing a live terminal twice per tick when AppKit and
+            # Qt already agree. Cocoa measures y from the primary screen bottom.
+            if QApplication.platformName() != 'cocoa':
+                return True
+            try:
+                from AppKit import NSScreen
+                window = new_window._native_ns_window()
+                if window is None:
+                    return False
+                rect = window.contentRectForFrameRect_(window.frame())
+                top = NSScreen.screens()[0].frame().size.height - rect.origin.y - rect.size.height
+                return QRect(round(rect.origin.x), round(top), round(rect.size.width),
+                             round(rect.size.height)) == target_geo
+            except (ImportError, RuntimeError, AttributeError, IndexError):
+                return False
+
         def _realign(attempt=0, stable=0):
             if sip.isdeleted(new_window):
                 return
@@ -945,7 +967,7 @@ class TabSplitMixin:
                 _fix_left_width()
                 _reveal()
                 stable += 1
-            elif parent_maximized and attempt < 2:
+            elif parent_maximized and attempt < 2 and not (live_tab and QApplication.platformName() == 'cocoa'):
                 # showMaximized 可能尚未生效（异步/动画），先等两个快速 tick。
                 # 若被台前调度拦下（子窗口始终进不了最大化状态），随即退回
                 # 下面的逐像素几何断言——等待期越短，窗口停在系统给的错误
@@ -953,17 +975,21 @@ class TabSplitMixin:
                 stable = 0
             elif new_window.geometry() != target_geo:
                 new_window.setGeometry(target_geo)
+                if live_tab and new_window.geometry() == target_geo and _native_aligned():
+                    _fix_left_width()
+                    _reveal()
                 stable = 0
             elif attempt < 8:
-                # 前几个 tick 即使 Qt 侧已读到目标几何，也强制重新下发一次：
+                # 只在原生几何与 Qt 不一致时强制重新下发：
                 # 刚显示的窗口可能被系统（台前调度 Stage Manager、屏幕约束等）
                 # 挪走而 Qt 几何缓存未同步——看似已对齐实则没有，直接 setGeometry
                 # 会被 Qt 当作「无变化」跳过。先把高度收 1px 制造真实变化再设回
                 # 目标（向屏幕内收缩永远合法，不会反过来触发系统约束；位置偏移
                 # 则可能顶到菜单栏被再次约束）。两次调用在同一事件循环内完成，
                 # 不会渲染出中间态。
-                new_window.resize(target_geo.width(), target_geo.height() - 1)
-                new_window.setGeometry(target_geo)
+                if not live_tab or not _native_aligned():
+                    new_window.resize(target_geo.width(), target_geo.height() - 1)
+                    new_window.setGeometry(target_geo)
                 # 几何已到位（即便还在强制下发确认期）：左侧栏与显形都尽早做，
                 # 不必等稳定期——同一事件循环内完成，显形时画面已是最终状态
                 _fix_left_width()
@@ -984,13 +1010,16 @@ class TabSplitMixin:
             else:
                 logger.debug("[align] gave up after tick %d: child_geo=%s target=%s",
                              attempt, new_window.geometry(), target_geo)
-        QTimer.singleShot(loop_delay, _realign)
+        if not loop_delay and live_tab:
+            _realign()
+        else:
+            QTimer.singleShot(loop_delay, _realign)
 
     def _detach_tab(self, index, global_pos=None, follow_drag=False, drop_pos=None, *,
                     empty_source_cwd=None):
         """将标签页分离为独立窗口（创建完整的 host_class(self)）
 
-        drop_pos=None（右键菜单）：新窗口与父窗口逐像素重合地"原地出现"；
+        drop_pos=None（右键菜单、导航栏）：新窗口与父窗口逐像素重合地"原地出现"；
         drop_pos=光标位置（拖拽松手在空白处）：新窗口出现在松手处，标签栏
         正好落在光标下，尺寸取父窗口尺寸（父窗口最大化时取屏幕 60%）。
         follow_drag 参数已无作用，保留只为兼容旧调用。
@@ -1025,6 +1054,8 @@ class TabSplitMixin:
             'terminals': terminals,
             'session': session,
             'tab_name': taken['title'],
+            'source_theme': self.current_theme,
+            'source_sidebar': self._current_sidebar_panel(),
             'cwd': tab_cwd  # 传递工作目录
         }
 
@@ -1049,7 +1080,6 @@ class TabSplitMixin:
         # 继承父窗口面板的开关状态（Explorer / Git / Remote 互斥，开一个即可；
         # Log 独立），让分离出的窗口与父窗口外观一致，不造成认知负担
         try:
-            new_window._apply_sidebar_panel(self._current_sidebar_panel())
             new_window._last_sidebar_panel = self._last_sidebar_panel
             if getattr(self, 'log_panel_visible', False):
                 new_window._toggle_log_panel()
@@ -1074,8 +1104,7 @@ class TabSplitMixin:
         except Exception:
             logger.debug("_detach_tab: suppressed exception", exc_info=True)
 
-        # 拖拽与菜单 expand 共用「原地出现」语义：新窗口直接与父窗口逐像素
-        # 重合（隐形对齐后显形，见 _align_child_with_parent_geometry）。
+        # 只有桌面落点指定位置，导航栏和菜单拆窗都继承父窗口几何。
         if drop_pos is not None:
             self._place_detached_at(new_window, drop_pos)
         else:
@@ -1693,7 +1722,8 @@ class TabSplitMixin:
             nav_hit = navigator.hit(self, pos, panel, release=release, can_detach=can_detach)
             # Explicit navigator detachment shares desktop transfer, checks and undo.
             hit = nav_hit or self._layout_hit(pos, current, terminal)
-            if nav_hit and nav_hit[1] == 'nav_detach':
+            state['nav_detach'] = bool(nav_hit and nav_hit[1] == 'nav_detach')
+            if state['nav_detach']:
                 hit = None
             modifiers = preview.release_modifiers if release else None
             if modifiers is None:
@@ -1772,6 +1802,9 @@ class TabSplitMixin:
                             min(target_bar.width(), target_bar.tabRect(target_bar.count() - 1).right() + 50),
                             target_bar.height() // 2))
                 elif hit is None:
+                    # Remove the drag card before the synchronous window build.
+                    preview.hide()
+                    navigator.clear()
                     destination = None
                 modifiers = preview.release_modifiers
                 ratio = drag_feedback.share(QApplication.keyboardModifiers() if modifiers is None else modifiers)
@@ -1790,10 +1823,12 @@ class TabSplitMixin:
                     ratio = 0
                 exchanged = state.get('swap') or (terminal is not None and hit and hit[1] == 'pane'
                                                     and drag_feedback.swapping(terminal, hit[2]))
+                # The navigator is a command target, not a desktop placement point.
+                drop_pos = None if state['nav_detach'] else pos
                 if terminal is None:
-                    created = self._finish_tab_drag(current, pos, hit, ratio)
+                    created = self._finish_tab_drag(current, drop_pos, hit, ratio)
                 else:
-                    created = self._finish_pane_drag(terminal, pos, hit, ratio)
+                    created = self._finish_pane_drag(terminal, drop_pos, hit, ratio)
                     restore = False
                 if created is not None and focus in created.tab_terminals.get(0, ()):
                     created._focus_terminal_tab(0, preferred=focus)
@@ -1977,7 +2012,7 @@ class TabSplitMixin:
             # 拆不出新窗口，改为把本窗口搬到松手处（和拖浏览器唯一标签一样）
             if self.tab_widget.count() > 1:
                 return self._detach_tab(index, pos, drop_pos=pos)
-            elif not self.frameGeometry().contains(pos):
+            elif pos is not None and not self.frameGeometry().contains(pos):
                 self._move_window_to_drop(pos)
             return
         target, kind, zone = hit

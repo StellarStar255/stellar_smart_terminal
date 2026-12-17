@@ -322,6 +322,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         )
 
         self._initial_tab_data = initial_tab_data  # 保存初始 tab 数据
+        self._from_live_tab = bool(initial_tab_data and initial_tab_data.get('splitter') is not None)
         self._custom_window_title = window_title  # 自定义窗口标题
         self._macos_window_configured = False  # macOS 原生窗口标志（需在 showEvent 之前初始化）
 
@@ -494,7 +495,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if idx >= 0:
                 self.theme_combo.setCurrentIndex(idx)
             self.theme_combo.blockSignals(False)
-            self._apply_theme(self.current_theme)
+            # A live tab already has an owner using the shared palette and navigator.
+            same_theme = self._from_live_tab and initial_tab_data.get('source_theme') == self.current_theme
+            self._apply_theme(self.current_theme, shared=not same_theme)
 
         # 恢复图标蒙版checkbox状态
         if hasattr(self, 'icon_tint_checkbox'):
@@ -519,7 +522,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         # 启动时分别恢复内容字号和 GUI 字号。
         self._apply_global_zoom()
-        self._apply_gui_font()
+        # _apply_theme already scaled this entire widget tree.
+        self._apply_gui_font(styles_scaled=self._from_live_tab and self.current_theme in self.THEMES)
 
         # 恢复窗口几何（仅主窗口，不用于拖拽分离的 tab 窗口）
         if not initial_tab_data:
@@ -536,7 +540,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         sidebar_open = self._saved_sidebar_open
         if sidebar_open is None:
             sidebar_open = self._saved_explorer_panel_visible or self._saved_git_panel_visible
-        self._apply_sidebar_panel(self._last_sidebar_panel if sidebar_open else None)
+        # Apply the live sidebar once, without building a different saved panel first.
+        sidebar = self._last_sidebar_panel if sidebar_open else None
+        if self._from_live_tab:
+            sidebar = initial_tab_data.get('source_sidebar', sidebar)
+        self._apply_sidebar_panel(sidebar)
         if not initial_tab_data and self._saved_log_panel_visible:
             self._toggle_log_panel()
         self._sync_embedded_nav()

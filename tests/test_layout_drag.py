@@ -206,6 +206,13 @@ class LayoutDragTest(unittest.TestCase):
         self.assertIsNot(child, src)
         self.assertEqual(child.tab_terminals[0], [left, right])
         self.assertEqual(child.tab_cwds[0], folder.name)
+        self.wait_for_cleanup(lambda: child.geometry() == src.geometry() and child.windowOpacity() > 0)
+        self.assertFalse(child.editor_area.panes)
+        path = os.path.join(folder.name, 'notes.txt')
+        with open(path, 'w') as stream:
+            stream.write('Meadow')
+        child._open_file_in_editor(path, preview=True)
+        self.assertEqual(child.editor_area.active_pane.get_current_file(), path)
         self.assertIs(child.active_terminal, right)
         self.assertIs(right._backend, backend)
         self.assertTrue(right.is_running())

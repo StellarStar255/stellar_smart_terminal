@@ -3636,6 +3636,8 @@ def test_drag_to_stowed_handle_detaches_before_and_after_reveal(windows, activat
     panel = WindowNavigatorPanel()
     try:
         panel.show_floating()
+        if side == 'right':
+            source.showMaximized()
         activate_test_window(source)
         edge = panel._edge_tab
         index = source._add_new_tab(tab_name='Garden')
@@ -3679,6 +3681,9 @@ def test_drag_to_stowed_handle_detaches_before_and_after_reveal(windows, activat
                     assert child is other
                 else:
                     assert child not in (source, other)
+                    QTest.qWait(200)
+                    assert child.size() == source.size()
+                    assert child.windowOpacity() > 0
                 assert child.isVisible()
                 app._layout_undo.button.click()
                 QTest.qWait(60)

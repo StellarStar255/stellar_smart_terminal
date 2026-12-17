@@ -135,7 +135,7 @@ class ExplorerPanelMixin:
         # 而默认是隐藏的。容器/标题栏/splitter 照旧 eager，hasattr 守卫不变。
 
         # 内置文件编辑器（编辑器组：支持无限层级 split / v-split 并排查看不同文件）
-        self.editor_area = EditorArea(theme=current_theme)
+        self.editor_area = EditorArea(theme=current_theme, defer_first_pane=self._from_live_tab)
         self.editor_area.set_editor_font_family(self._editor_font_family)
         self.editor_area.reveal_requested.connect(self._reveal_editor_file)
         self.editor_area.all_closed.connect(self._on_editor_closed)

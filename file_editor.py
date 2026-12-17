@@ -6179,7 +6179,7 @@ class EditorArea(QWidget):
     word_wrap_toggled = pyqtSignal(bool)  # 右键菜单切换自动换行（转发给主窗口落盘）
     auto_save_toggled = pyqtSignal(bool)  # 右键菜单切换自动保存（转发给主窗口落盘）
 
-    def __init__(self, theme: dict = None, parent=None):
+    def __init__(self, theme: dict = None, parent=None, *, defer_first_pane=False):
         super().__init__(parent)
         self.theme = theme or {}
         self._panes: list[FileEditorWidget] = []
@@ -6198,7 +6198,15 @@ class EditorArea(QWidget):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
 
-        # 初始单窗格直接由布局持有；分屏后 _root 变成顶层 QSplitter
+        # Detached terminals may never open a file. Keep settings on the area
+        # until the first editor is requested, just as for subsequent splits.
+        self._root = None
+        if not defer_first_pane:
+            self._ensure_first_pane()
+
+    def _ensure_first_pane(self):
+        if self._root is not None:
+            return
         first = self._create_pane()
         self._root = first
         self._layout.addWidget(first)
@@ -6306,6 +6314,7 @@ class EditorArea(QWidget):
 
     @property
     def active_pane(self) -> FileEditorWidget | None:
+        self._ensure_first_pane()
         return self._active
 
     def close_focused_pane(self) -> bool:
@@ -6613,12 +6622,12 @@ class EditorArea(QWidget):
                 pass
 
     def open_file_in_active(self, file_path: str) -> bool:
-        if self._active is None:
-            return False
-        return self._active.open_from_explorer(file_path)
+        pane = self.active_pane
+        return bool(pane and pane.open_from_explorer(file_path))
 
     def preview_file_in_active(self, path):
-        return bool(self._active and self._active.open_from_explorer(path, preview=True))
+        pane = self.active_pane
+        return bool(pane and pane.open_from_explorer(path, preview=True))
 
     def goto_line_in_active(self, line_no: int):
         if self._active is not None:
