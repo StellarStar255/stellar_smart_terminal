@@ -124,7 +124,17 @@ class DirectoryNewWindowTest(unittest.TestCase):
         long_path = '/archive/' + 'illustrations/' * 20 + 'index'
 
         def geometry():
-            QTest.qWait(30)
+            # When the toolbar wraps, a temporary scrollbar can take width
+            # until the parent layout grants the new row its natural height.
+            scroll = w._toolbar_scroll
+            for _ in range(100):
+                QTest.qWait(10)
+                if (not scroll.verticalScrollBar().isVisible()
+                        and scroll.height() == w._toolbar_host.sizeHint().height()
+                        and w.dir_toolbar.width() == scroll.viewport().width()):
+                    break
+            else:
+                self.fail((scroll.size(), w._toolbar_host.sizeHint(), w.dir_toolbar.size()))
             controls = (w.dir_label, combo, w.dir_dropdown_btn, w.dir_back_btn,
                         w.browse_btn, w.open_dir_window_btn, w.dir_toolbar._extension)
             visible = [control for control in controls if control.isVisible()]

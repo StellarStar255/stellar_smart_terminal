@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.12 release notes](docs/releases/v1.36.12.md) — Read and copy release notes directly in Software Update. The main button shows whether you can install the update or open the releases page.
+[v1.36.13 release notes](docs/releases/v1.36.13.md) — Read and copy release notes directly in Software Update. The main button shows whether you can install the update or open the releases page.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
