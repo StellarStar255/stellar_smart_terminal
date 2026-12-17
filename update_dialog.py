@@ -69,6 +69,7 @@ class UpdateDialog(QDialog):
             view = _ReleaseNotes()
             view.setAccessibleName(label.text())
             view.setOpenLinks(False)
+            view.setTabChangesFocus(True)
             view.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
                                          Qt.TextInteractionFlag.TextSelectableByKeyboard)
             features = QTextDocument.MarkdownFeature
@@ -101,6 +102,9 @@ class UpdateDialog(QDialog):
             actions.addWidget(install)
         else:
             actions.addWidget(page)
+        self._tab_order = [cancel, install, page] if can_install else [cancel, page]
+        if notes:
+            self._tab_order.extend([copy, view])
         self.ensurePolished()
         if footer.sizeHint().width() > width - 48:
             footer.setDirection(QBoxLayout.Direction.TopToBottom)
@@ -112,6 +116,19 @@ class UpdateDialog(QDialog):
             content = int(view.document().size().height()) + 26
             height += min(260, max(80, content)) - view.sizeHint().height()
         self.resize(width, min(height, area.height() - 80))
+
+    def focusNextPrevChild(self, forward):
+        # macOS can limit Tab to text fields. Keep every action reachable
+        # without changing the system preference or other dialogs.
+        order = getattr(self, '_tab_order', ())
+        current = self.focusWidget()
+        if current not in order:
+            return super().focusNextPrevChild(forward)
+        step = 1 if forward else -1
+        target = order[(order.index(current) + step) % len(order)]
+        reason = Qt.FocusReason.TabFocusReason if forward else Qt.FocusReason.BacktabFocusReason
+        target.setFocus(reason)
+        return True
 
     def _button(self, key, name):
         button = QPushButton(t(key), self)

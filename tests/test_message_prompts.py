@@ -382,8 +382,13 @@ def test_update_notes_and_keyboard_focus(app):
         clipboard.return_value.setText.assert_called_once_with(notes)
     assert box.isVisible()
     cancel.setFocus()
-    QTest.keyClick(cancel, Qt.Key.Key_Tab)
-    assert box.focusWidget() is primary
+    page = next(b for b in box.findChildren(QPushButton) if b.text() == t('update.open_page'))
+    for target in (primary, page, copy, view, cancel, primary):
+        QTest.keyClick(box.focusWidget(), Qt.Key.Key_Tab)
+        assert box.focusWidget() is target
+    for target in (cancel, view, copy, page, primary):
+        QTest.keyClick(box.focusWidget(), Qt.Key.Key_Backtab)
+        assert box.focusWidget() is target
     QTest.keyClick(primary, Qt.Key.Key_Return)
     assert not box.isVisible() and box.result() == box.DialogCode.Accepted
     box.deleteLater()
