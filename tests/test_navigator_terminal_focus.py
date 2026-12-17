@@ -3477,6 +3477,11 @@ def test_startup_recovers_inline_handle_during_native_loss(windows, activate_tes
                 assert child.parentWidget() is w and app.focusWindow() is focus
                 assert child.mapToGlobal(QPoint()) == tab.geometry().topLeft()
                 assert child.size() == tab.size()
+                from drag_feedback import NavigatorDrop
+                preview = SimpleNamespace(_thumb=None, _details='')
+                hit = NavigatorDrop(preview).hit(w, tab.geometry().center(), panel,
+                                                 can_detach=True, release=True)
+                assert hit == (w, 'nav_detach', panel)
                 if attempt == 0:
                     tab._check_native_visibility()
                     for _ in range(50):
@@ -3575,3 +3580,65 @@ def test_native_list_held_drag_survives_empty_qt_buttons(windows, activate_test_
     finally:
         nav.close()
         nav.deleteLater()
+
+
+@pytest.mark.parametrize('side', ['right', 'left', 'top', 'bottom'])
+def test_drag_to_stowed_handle_detaches_before_and_after_reveal(windows, activate_test_window, side):
+    app, (source, other) = windows
+    from widgets import TabDragPreview
+    from i18n import t
+    panel = WindowNavigatorPanel()
+    try:
+        panel.show_floating()
+        activate_test_window(source)
+        edge = panel._edge_tab
+        index = source._add_new_tab(tab_name='Garden')
+        term = source.tab_terminals[index][0]
+        with patch.object(MainWindow, '_global_window_navigator', panel), \
+                patch.object(edge, 'mouse_buttons_down', return_value=True):
+            actions = ('quick', 'hold', 'merge') if side == 'right' else ('quick', 'hold')
+            for action in actions:
+                panel._force_refresh()
+                edge.stow(source.screen(), side, panel.frameGeometry())
+                QTest.qWait(80)
+                assert edge.isVisible()
+                pos = edge.frameGeometry().center()
+                with patch.object(QCursor, 'pos', return_value=pos) as pointer, patch.object(
+                        QApplication, 'mouseButtons', return_value=Qt.MouseButton.LeftButton) as buttons:
+                    source._begin_tab_drag(index, pos)
+                    timer = source._tab_drag_timer
+                    timer.timeout.emit()
+                    card = next(c for c in app.topLevelWidgets() if isinstance(c, TabDragPreview)
+                                and c.cancel_drag is not None)
+                    assert t('tab.drag_detach') in card._action
+                    assert not card.frameGeometry().intersects(edge.frameGeometry())
+                    if action != 'quick':
+                        QTest.qWait(340)
+                        assert panel.isVisible()
+                        assert t('tab.drag_detach') in card._action
+                        assert not card.frameGeometry().intersects(panel.frameGeometry())
+                    if action == 'merge':
+                        listing = panel.window_list
+                        item = panel._items_by_window[id(other)]
+                        listing.scrollToItem(item)
+                        view = listing.viewport()
+                        pointer.return_value = view.mapToGlobal(listing.visualItemRect(item).intersected(view.rect()).center())
+                        timer.timeout.emit()
+                        assert panel._hovered_item is item
+                        assert t('tab.drop_as_new_tab') in card._action
+                    buttons.return_value = Qt.MouseButton.NoButton
+                    timer.timeout.emit()
+                child = term._owner_window
+                if action == 'merge':
+                    assert child is other
+                else:
+                    assert child not in (source, other)
+                assert child.isVisible()
+                app._layout_undo.button.click()
+                QTest.qWait(60)
+                assert term._owner_window is source
+                activate_test_window(source)
+    finally:
+        source._cancel_layout_drag()
+        panel.close()
+        panel.deleteLater()

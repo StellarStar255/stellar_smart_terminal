@@ -62,6 +62,7 @@ class NavigatorDrop:
         self.panel = self.target = self.handle = None
         self.bounds = self.badge = None
         self.since = 0.
+        self.reveal_point = None
         self.scroll = EdgeScroll()
 
     def clear(self):
@@ -119,16 +120,32 @@ class NavigatorDrop:
             floating = None
         edge = getattr(floating, '_edge_tab', None)
         top = QApplication.topLevelAt(pos)
-        if (edge is not None and not sip.isdeleted(edge) and edge.isVisible()
-                and edge.frameGeometry().contains(pos) and top in (None, edge)):
-            self.clear()
-            if self.handle is not edge:
-                self.handle, self.since = edge, time.monotonic()
-            elif not release and time.monotonic() - self.since >= .22:
-                edge.reveal()
-                self.handle = None
-            return stay
-        self.handle = None
+        detach = (source, 'nav_detach', floating) if can_detach else stay
+        if edge is not None and not sip.isdeleted(edge):
+            # On macOS the visible handle may be a child of the active
+            # terminal while AppKit has ordered the floating tool window out.
+            for handle in (edge, edge._inline):
+                if (handle is None or sip.isdeleted(handle) or not handle.isVisible()
+                        or top not in (None, handle.window())
+                        or not handle.rect().contains(handle.mapFromGlobal(pos))):
+                    continue
+                self.clear()
+                self.bounds = QRect(handle.mapToGlobal(QPoint()), handle.size())
+                self.reveal_point = QPoint(pos)
+                if self.handle is not edge:
+                    self.handle, self.since = edge, time.monotonic()
+                elif not release and time.monotonic() - self.since >= .22:
+                    edge.reveal()
+                    if floating.isVisible():
+                        self.bounds = floating.frameGeometry()
+                return detach
+            # A row or control can appear underneath the stationary pointer.
+            # Keep the promised drop until the user moves to choose a row.
+            if (self.handle is edge and self.reveal_point is not None and floating.isVisible()
+                    and (pos - self.reveal_point).manhattanLength() <= 6):
+                self.bounds = floating.frameGeometry()
+                return detach
+        self.handle = self.reveal_point = None
         for panel in (floating, getattr(top, 'nav_panel', None)):
             if (panel is None or sip.isdeleted(panel) or not panel.isVisible()
                     or top not in (None, panel.window()) or not panel.rect().contains(panel.mapFromGlobal(pos))):

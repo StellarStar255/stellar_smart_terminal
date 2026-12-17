@@ -36,7 +36,7 @@ Open a file beside the terminals. With **Spring** on, click the editor to give y
 
 With two or more tabs open, drag one to an empty spot on your desktop to give it its own window. Drag it back to the tab bar to rejoin the original window. To see both terminals at once, drag the tab to an edge of the terminal area and release when the side you want lights up.
 
-The preview shows what will happen on release. Drop in the middle of another window to add a tab, or hold over the Window Navigator handle and drop on a window in its list. Press **Esc** to cancel.
+The preview shows what will happen on release. Drop in the middle of another window to add a tab. When the Window Navigator is tucked away, drop a tab or pane header directly on its edge handle to open a separate window. To merge instead, hold over the handle until the list opens, then move to the target window’s name and release. Press **Esc** to cancel.
 
 To combine windows, drag a window name from **Window Navigator** onto another window’s tab bar. The preview shows the number of tabs and where they will go. Release to move all terminal tabs in order, including split panes and running sessions. Keyboard input stays with the active pane from the window you dragged. Click **Undo drop** within eight seconds to restore both windows. Drag within the list to reorder windows. Drop on the desktop to move the window. Press **Esc** to cancel.
 
