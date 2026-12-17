@@ -1,8 +1,8 @@
-"""The new-release prompt, shared by manual checks and the status bar badge."""
+"""Shared presentation and keyboard navigation for the software update flow."""
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QColor, QTextCursor, QTextDocument
 from PyQt6.QtWidgets import (
-    QApplication, QBoxLayout, QDialog, QHBoxLayout, QLabel, QPushButton,
+    QApplication, QBoxLayout, QDialog, QHBoxLayout, QLabel, QPushButton, QCheckBox, QProgressBar,
     QTextBrowser, QVBoxLayout,
 )
 
@@ -16,10 +16,8 @@ class _ReleaseNotes(QTextBrowser):
         return None
 
 
-class UpdateDialog(QDialog):
-    OPEN_PAGE = 2
-
-    def __init__(self, parent, current, latest, notes, can_install):
+class _UpdateWindow(QDialog):
+    def __init__(self, parent, heading, message):
         super().__init__(parent)
         self.setWindowTitle("Stellar Smart Terminal")
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
@@ -39,15 +37,46 @@ class UpdateDialog(QDialog):
         summary = QVBoxLayout()
         summary.setSpacing(4)
         header.addLayout(summary, 1)
-        title = QLabel(t('update.title'))
+        title = QLabel(heading)
+        title.setWordWrap(True)
         title.setObjectName('heading')
         summary.addWidget(title)
-        version = QLabel(t('update.available', latest=latest, current=current).splitlines()[0])
+        version = QLabel(message)
+        version.setVisible(bool(message))
         version.setTextFormat(Qt.TextFormat.PlainText)
         version.setWordWrap(True)
         version.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         summary.addWidget(version)
 
+    def focusNextPrevChild(self, forward):
+        # macOS can limit Tab to text fields. Keep every action reachable
+        # without changing the system preference or other dialogs.
+        order = getattr(self, '_tab_order', ())
+        current = self.focusWidget()
+        if current not in order:
+            return super().focusNextPrevChild(forward)
+        step = 1 if forward else -1
+        target = order[(order.index(current) + step) % len(order)]
+        reason = Qt.FocusReason.TabFocusReason if forward else Qt.FocusReason.BacktabFocusReason
+        target.setFocus(reason)
+        return True
+
+    def _button(self, key, name):
+        button = QPushButton(t(key), self)
+        button.setObjectName(name)
+        button.setAutoDefault(True)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        return button
+
+
+
+class UpdateDialog(_UpdateWindow):
+    OPEN_PAGE = 2
+
+    def __init__(self, parent, current, latest, notes, can_install):
+        super().__init__(parent, t('update.title'),
+                         t('update.available', latest=latest, current=current).splitlines()[0])
+        layout = self.layout()
         area = self.screen().availableGeometry()
         width = min(540, area.width() - 48)
         # Our releases start with the product name and tag already shown above.
@@ -117,25 +146,82 @@ class UpdateDialog(QDialog):
             height += min(260, max(80, content)) - view.sizeHint().height()
         self.resize(width, min(height, area.height() - 80))
 
-    def focusNextPrevChild(self, forward):
-        # macOS can limit Tab to text fields. Keep every action reachable
-        # without changing the system preference or other dialogs.
-        order = getattr(self, '_tab_order', ())
-        current = self.focusWidget()
-        if current not in order:
-            return super().focusNextPrevChild(forward)
-        step = 1 if forward else -1
-        target = order[(order.index(current) + step) % len(order)]
-        reason = Qt.FocusReason.TabFocusReason if forward else Qt.FocusReason.BacktabFocusReason
-        target.setFocus(reason)
-        return True
 
-    def _button(self, key, name):
-        button = QPushButton(t(key), self)
-        button.setObjectName(name)
-        button.setAutoDefault(True)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        return button
+class UpdateStatusDialog(_UpdateWindow):
+    """A single action row for update results, progress and restart confirmation."""
+
+    def __init__(self, parent, heading, message='', *, action=None, error='', reopen=None,
+                 downloading=False):
+        super().__init__(parent, heading, message)
+        layout = self.layout()
+        width = min(500, self.screen().availableGeometry().width() - 48)
+        extras = []
+        if error:
+            layout.addSpacing(16)
+            detail = QTextBrowser()
+            detail.setAccessibleName(t('notice.details'))
+            detail.setTabChangesFocus(True)
+            detail.setPlainText(error)
+            detail.document().setTextWidth(width - 90)
+            detail.setFixedHeight(min(150, int(detail.document().size().height()) + 24))
+            layout.addWidget(detail)
+            copy = self._button('explorer.copy', 'link')
+            copy.clicked.connect(lambda: QApplication.clipboard().setText(error))
+            extras.extend([copy, detail])
+        if reopen is not None:
+            layout.addSpacing(16)
+            self.reopen = QCheckBox(t('update.reopen_windows'))
+            self.reopen.setChecked(reopen)
+            layout.addWidget(self.reopen)
+            extras.append(self.reopen)
+        if downloading:
+            self.setWindowModality(Qt.WindowModality.WindowModal)
+            layout.addSpacing(16)
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            self.bar = QProgressBar()
+            self.bar.setTextVisible(False)
+            self.bar.setRange(0, 0)
+            self.bar.setFixedHeight(8)
+            self.percent = QLabel()
+            row.addWidget(self.bar, 1)
+            row.addWidget(self.percent)
+            layout.addLayout(row)
+
+        layout.addSpacing(20)
+        footer = QHBoxLayout()
+        footer.setSpacing(10)
+        layout.addLayout(footer)
+        if error:
+            footer.addWidget(copy, 0, Qt.AlignmentFlag.AlignLeading)
+        footer.addStretch()
+        dismiss = self._button('update.cancel' if action or downloading else 'common.close',
+                               'cancel' if action or downloading else 'primary')
+        dismiss.clicked.connect(self.reject)
+        dismiss.setDefault(True)
+        dismiss.setFocus()
+        footer.addWidget(dismiss)
+        self._tab_order = [dismiss]
+        if action:
+            confirm = self._button(action, 'primary')
+            confirm.clicked.connect(self.accept)
+            footer.addWidget(confirm)
+            self._tab_order.append(confirm)
+        self._tab_order.extend(extras)
+        self.ensurePolished()
+        if footer.sizeHint().width() > width - 48:
+            footer.setDirection(QBoxLayout.Direction.TopToBottom)
+        self.resize(width, layout.totalHeightForWidth(width))
+
+    def set_progress(self, done, total):
+        if total > 0:
+            value = min(99, int(done * 100 / total))
+            self.bar.setRange(0, 100)
+            self.bar.setValue(value)
+            self.percent.setText(f'{value}%')
+        else:
+            self.bar.setRange(0, 0)
+            self.percent.setText(f'{done / 1048576:.1f} MiB')
 
 
 def _style(theme):
@@ -152,10 +238,13 @@ def _style(theme):
     ink = '#ffffff' if light else '#111118'
     return f"""
         QDialog {{ background: {theme['bg_dark']}; }}
-        QLabel, QTextBrowser, QPushButton {{ color: {theme['text']}; }}
+        QLabel, QCheckBox, QTextBrowser, QPushButton {{ color: {theme['text']}; }}
         QLabel {{ background: transparent; border: none; padding: 0; }}
         #heading {{ font-size: 19px; font-weight: 700; }}
         #section {{ font-weight: 600; }}
+        QProgressBar {{ background: {theme['bg_light']}; border: none; border-radius: 4px; }}
+        QProgressBar::chunk {{ background: {primary}; border-radius: 4px; }}
+        QCheckBox {{ background: transparent; spacing: 8px; }}
         QTextBrowser {{
             background: {panel}; border: 1px solid {theme['border']};
             border-radius: 9px; padding: 8px;

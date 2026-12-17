@@ -1,7 +1,7 @@
 """MainWindow 的「应用内更新」混入（从 main_window.py 拆出）。
 
-自动/手动检查更新、状态栏角标、下载并确认重启安装。纯粹的方法搬迁，
-行为不变；进程级去重标志 _auto_update_check_done 随类继承，写入用
+自动/手动检查更新、状态栏角标、下载并确认重启安装。
+进程级去重标志 _auto_update_check_done 随类继承，写入用
 type(self) 落在真正的 MainWindow 类上（多窗口共享，与拆分前一致）。
 
 窗口恢复（restore_windows_after_update / _stash_windows_for_restore）
@@ -12,16 +12,13 @@ import shutil
 
 from PyQt6.QtCore import Qt, QObject, QUrl
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QProgressDialog, QPushButton,
-)
-from message_box import MessageBox as QMessageBox
+from PyQt6.QtWidgets import QApplication, QPushButton
 from PyQt6 import sip
 
 import app_config
 from app_logging import get_logger
 from i18n import t
-from update_dialog import UpdateDialog
+from update_dialog import UpdateDialog, UpdateStatusDialog
 
 
 # 进程级一次性标志（_auto_update_check_done）经 window_host.host_class(self)
@@ -81,7 +78,6 @@ class UpdateMixin:
         self._update_downloader = None    # 进行中的下载线程
         self._update_progress = None      # 下载进度对话框（关窗时借它走取消路径）
     """应用内更新相关方法。依赖宿主类提供 self.statusbar、
-    self._styled_message_box / _make_styled_message_box、
     self._stash_windows_for_restore。"""
 
     # 进程内只自动检查一次（多窗口时由最先到点的窗口执行）
@@ -170,11 +166,16 @@ class UpdateMixin:
             self._check_for_updates()
 
     def _retry_update(self, key, error):
-        buttons = QMessageBox.StandardButton
-        reply = QMessageBox.warning(
-            self, t("update.title"), t(key, error=error),
-            buttons.Retry | buttons.Cancel, buttons.Cancel, details=error)
-        return reply == buttons.Retry and not sip.isdeleted(self)
+        hint = t('update.rate_limit') if 'rate limit' in error.lower() else ''
+        box = UpdateStatusDialog(self, t(key), hint, action='notice.retry', error=error)
+        return self._exec_update_status(box)
+
+    def _exec_update_status(self, box):
+        result = box.exec()
+        if sip.isdeleted(box):
+            return False
+        box.deleteLater()
+        return result == box.DialogCode.Accepted
 
     def _on_update_check_result(self, info: dict, auto: bool = False):
         """展示更新弹窗。auto=True 表示来自启动角标：用户取消时记住该版本，
@@ -186,9 +187,8 @@ class UpdateMixin:
         latest_tag = info.get('tag', '')
         latest_v = app_updater.parse_version(latest_tag)
         if cur_v and latest_v and latest_v <= cur_v:
-            self._styled_message_box(
-                QMessageBox.Icon.Information, t("update.title"),
-                t("update.up_to_date", version=cur))
+            self._exec_update_status(UpdateStatusDialog(
+                self, t("update.title"), t("update.up_to_date", version=cur)))
             return
 
         notes = (info.get('notes') or '').strip()
@@ -223,12 +223,9 @@ class UpdateMixin:
         digest = asset.get('digest')
         # 下载阶段只写临时目录，中途取消没有半成品风险（真正的换包发生在
         # 下载完成、用户确认重启之后），所以取消按钮和关窗都允许中止
-        progress = QProgressDialog(t("update.downloading"),
-                                   t("update.cancel"), 0, 100, self)
-        progress.setWindowTitle(t("update.title"))
-        progress.setWindowModality(Qt.WindowModality.WindowModal)
-        progress.setMinimumDuration(0)
-        progress.setValue(0)
+        progress = UpdateStatusDialog(self, t("update.downloading"), downloading=True)
+        progress.set_progress(0, expected_size)
+        progress.finished.connect(progress.deleteLater)
 
         # 不设 Qt 父对象：主窗口 WA_DeleteOnClose，下载中关窗会连带析构运行中
         # 的线程而 abort；交给进程级池托管，关窗只 cancel（见 _UpdateWorkerPool）
@@ -236,13 +233,12 @@ class UpdateMixin:
             app_updater.UpdateDownloader(url, expected_size, digest=digest))
         self._update_downloader = dl
         self._update_progress = progress
-        # finished: 正常收尾（on_done/on_error 关闭对话框也会触发 canceled，
-        # 用它区分）；cancelled: 用户点了取消或关掉了进度窗
-        state = {'finished': False, 'cancelled': False}
+        state = {'cancelled': False}
 
         def on_cancelled():
-            if state['finished'] or state['cancelled']:
+            if state['cancelled']:
                 return
+            self._update_progress = None
             state['cancelled'] = True
             dl.cancel()
             if not sip.isdeleted(self):
@@ -253,26 +249,21 @@ class UpdateMixin:
         def on_progress(done, total):
             if state['cancelled'] or sip.isdeleted(progress):
                 return
-            if total > 0:
-                progress.setMaximum(100)
-                progress.setValue(min(99, int(done * 100 / total)))
+            progress.set_progress(done, total)
 
         def on_done(app_path):
             if state['cancelled'] or sip.isdeleted(self):
-                return   # 取消后才送达的完成信号：不再弹重启确认
-            state['finished'] = True
-            progress.close()
-            box = self._make_styled_message_box(
-                QMessageBox.Icon.Question, t("update.title"),
-                t("update.restart_confirm"),
-                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel)
-            box.action(t("notice.restart"), button=QMessageBox.StandardButton.Ok)
-            reopen_chk = QCheckBox(t("update.reopen_windows"), box)
-            reopen_chk.setChecked(bool(app_config.read_config().get(
-                'update_reopen_windows', True)))
-            box.setCheckBox(reopen_chk)
-            if box.exec() == QMessageBox.StandardButton.Ok:
-                reopen = reopen_chk.isChecked()
+                # 成功信号发出时下载器已把临时目录的清理责任交给界面。
+                self._discard_update_workdir(dl)
+                return
+            self._update_progress = None
+            progress.accept()
+            heading, _, message = t("update.restart_confirm").partition("\n")
+            box = UpdateStatusDialog(
+                self, heading, message, action='notice.restart',
+                reopen=bool(app_config.read_config().get('update_reopen_windows', True)))
+            if self._exec_update_status(box):
+                reopen = box.reopen.isChecked()
                 app_config.update_config({'update_reopen_windows': reopen},
                                          description='update reopen pref')
                 if reopen:
@@ -289,16 +280,16 @@ class UpdateMixin:
         def on_error(err):
             if state['cancelled'] or sip.isdeleted(self):
                 return
-            state['finished'] = True
-            progress.close()
+            self._update_progress = None
+            progress.accept()
             if self._retry_update("update.download_failed", err):
                 self._start_update_download(asset)
 
-        # 取消按钮和标题栏关闭都会发 canceled（Qt 在 closeEvent 里同样发射）
-        progress.canceled.connect(on_cancelled)
+        progress.rejected.connect(on_cancelled)
         dl.progress.connect(on_progress)
         dl.finished_ok.connect(on_done)
         dl.error.connect(on_error)
+        progress.show()
         dl.start()
 
     def _close_all_windows_as_batch(self):
@@ -331,7 +322,7 @@ class UpdateMixin:
         try:
             progress = self._update_progress
             if progress is not None and not sip.isdeleted(progress):
-                progress.cancel()   # 走 canceled → on_cancelled → dl.cancel()
+                progress.reject()
         except Exception:
             logger.debug("_shutdown_update_workers: progress cancel failed",
                          exc_info=True)

@@ -20,7 +20,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtWidgets import QApplication
-from message_box import MessageBox as QMessageBox
+from update_dialog import UpdateStatusDialog
 
 from _qt_quit_reset_2026_09_win import dispose_windows
 
@@ -55,13 +55,6 @@ class _StubDownloader(QThread):
         self.finished_ok.emit(app_path)
 
 
-class _ReplyBox(QMessageBox):
-    reply = QMessageBox.StandardButton.Cancel
-
-    def exec(self):
-        return _ReplyBox.reply
-
-
 class TestRestartCancelCleansWorkdir(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -72,11 +65,8 @@ class TestRestartCancelCleansWorkdir(unittest.TestCase):
     def _run_download(self, reply, install_ret):
         w = self.mw.MainWindow()
         try:
-            def fake_box(self_, icon, title, text, buttons=None):
-                return _ReplyBox(self_)
-            _ReplyBox.reply = reply
             with mock.patch.object(app_updater, 'UpdateDownloader', _StubDownloader), \
-                 mock.patch.object(self.mw.MainWindow, '_make_styled_message_box', fake_box), \
+                 mock.patch.object(UpdateStatusDialog, 'exec', return_value=reply), \
                  mock.patch.object(app_updater, 'install_and_restart',
                                    return_value=install_ret) as install, \
                  mock.patch.object(QApplication, 'closeAllWindows'):
@@ -87,18 +77,18 @@ class TestRestartCancelCleansWorkdir(unittest.TestCase):
             dispose_windows(self.app, [w])
 
     def test_cancel_at_restart_confirm_removes_workdir(self):
-        workdir, install = self._run_download(QMessageBox.StandardButton.Cancel, True)
+        workdir, install = self._run_download(UpdateStatusDialog.DialogCode.Rejected, True)
         install.assert_not_called()
         self.assertFalse(os.path.exists(workdir), workdir)
 
     def test_install_refused_removes_workdir(self):
         # 源码运行 / 不支持的平台：install_and_restart 返回 False，包也用不上了
-        workdir, install = self._run_download(QMessageBox.StandardButton.Ok, False)
+        workdir, install = self._run_download(UpdateStatusDialog.DialogCode.Accepted, False)
         install.assert_called_once()
         self.assertFalse(os.path.exists(workdir), workdir)
 
     def test_ok_keeps_workdir_for_installer_and_passes_it_along(self):
-        workdir, install = self._run_download(QMessageBox.StandardButton.Ok, True)
+        workdir, install = self._run_download(UpdateStatusDialog.DialogCode.Accepted, True)
         try:
             install.assert_called_once()
             self.assertEqual(install.call_args.kwargs.get('workdir'), workdir)

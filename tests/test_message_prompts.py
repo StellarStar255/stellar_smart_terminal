@@ -197,11 +197,12 @@ def test_update_retries_only_on_request(app):
     window = Window()
     window.statusbar = Mock()
     window._check_for_updates = Mock()
-    with patch.object(MessageBox, 'warning', side_effect=[B.Cancel, B.Retry]):
-        window._on_update_check_error('Timed out')
-        window._check_for_updates.assert_not_called()
-        window._on_update_check_error('Timed out')
-        window._check_for_updates.assert_called_once()
+    QTimer.singleShot(0, lambda: QTest.keyClick(app.activeModalWidget(), Qt.Key.Key_Return))
+    window._on_update_check_error('Timed out')
+    window._check_for_updates.assert_not_called()
+    QTimer.singleShot(0, lambda: app.activeModalWidget().findChild(QPushButton, 'primary').click())
+    window._on_update_check_error('HTTP Error 403: rate limit exceeded')
+    window._check_for_updates.assert_called_once()
     window.deleteLater()
 
 
@@ -392,3 +393,84 @@ def test_update_notes_and_keyboard_focus(app):
     QTest.keyClick(primary, Qt.Key.Key_Return)
     assert not box.isVisible() and box.result() == box.DialogCode.Accepted
     box.deleteLater()
+
+
+@pytest.mark.parametrize('language', SUPPORTED_LANGUAGES)
+def test_update_status_layout(app, language):
+    from PyQt6.QtWidgets import QLabel, QWidget
+    from update_dialog import UpdateStatusDialog
+
+    set_language(language)
+    parent = QWidget()
+    error = '<b>timeout</b>' + 'x' * 4000
+    for index, (title, body, options) in enumerate([
+        (t('update.check_failed'), t('update.rate_limit'), dict(action='notice.retry', error=error)),
+        (t('update.download_failed'), '', dict(action='notice.retry', error='Timeout')),
+        (t('update.title'), t('update.up_to_date', version='2.1'), {}),
+        (t('update.downloading'), '', dict(downloading=True)),
+        (*t('update.restart_confirm').splitlines(), dict(action='notice.restart', reopen=True)),
+    ]):
+        parent.current_theme = '暗夜紫' if index % 2 == 0 else '浅色'
+        box = UpdateStatusDialog(parent, title, body, **options)
+        box.show()
+        app.processEvents()
+        for button in box.findChildren(QPushButton):
+            assert box.rect().contains(button.geometry())
+            assert button.width() >= button.sizeHint().width()
+        for label in box.findChildren(QLabel):
+            if label.isVisible() and label.wordWrap():
+                assert label.height() >= label.heightForWidth(label.width())
+        if options.get('error') == error:
+            detail = box.findChild(QTextBrowser)
+            assert detail.toPlainText() == error
+            assert detail.verticalScrollBar().maximum() > 0
+            with patch.object(QApplication, 'clipboard') as clipboard:
+                box.findChild(QPushButton, 'link').click()
+                clipboard.return_value.setText.assert_called_once_with(error)
+        if 'reopen' in options:
+            assert box.reopen.isChecked()
+            box.reopen.click()
+            assert not box.reopen.isChecked()
+        if options.get('downloading'):
+            box.set_progress(100, 0)
+            assert box.bar.maximum() == 0
+            box.set_progress(12, 24)
+            assert box.bar.value() == 50
+        QTest.keyClick(box, Qt.Key.Key_Return)
+        assert not box.isVisible() and box.result() == box.DialogCode.Rejected
+    parent.deleteLater()
+
+
+@pytest.mark.parametrize('cancel', ['escape', 'close', 'button'])
+def test_update_cancel_before_queued_completion(app, tmp_path, cancel):
+    from unittest.mock import Mock
+    from PyQt6.QtWidgets import QWidget
+    from main_window_update import UpdateMixin
+    from app_updater import UpdateDownloader
+
+    class Window(QWidget, UpdateMixin):
+        pass
+
+    window = Window()
+    window.statusbar = Mock()
+    directory = tmp_path / 'stellar_update_example'
+    directory.mkdir()
+    with patch.object(UpdateDownloader, 'start'), patch.object(UpdateDownloader, 'cancel') as stop, \
+            patch.object(window, '_exec_update_status') as prompt:
+        window._start_update_download({'browser_download_url': 'https://example.invalid/file.zip'})
+        worker = window._update_downloader
+        worker.workdir = str(directory)
+        box = window._update_progress
+        if cancel == 'escape':
+            QTest.keyClick(box, Qt.Key.Key_Escape)
+        elif cancel == 'button':
+            box.findChild(QPushButton, 'cancel').click()
+        else:
+            box.close()
+        stop.assert_called_once()
+        worker.progress.emit(100, 100)
+        worker.finished_ok.emit(str(directory / 'example.zip'))
+        worker.finished.emit()
+        prompt.assert_not_called()
+        assert not directory.exists()
+    window.deleteLater()
