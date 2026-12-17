@@ -7,7 +7,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 from PyQt6.QtCore import QEvent, Qt, QTimer
-from PyQt6.QtTest import QTest
+from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtWidgets import QApplication, QPlainTextEdit, QPushButton, QTextBrowser
 from i18n import get_language, set_language, SUPPORTED_LANGUAGES, t
 from main_window_theme import message_box_qss
@@ -59,6 +59,37 @@ def test_task_prompt_keeps_identity_and_escapes_markup(app):
     assert box.defaultButton() is box.escapeButton() is box.button(B.Cancel)
     assert box.button(B.Yes).property('danger')
     box.close()
+
+
+@pytest.mark.parametrize('theme', THEMES.values(), ids=THEMES.keys())
+@pytest.mark.parametrize('key', [Qt.Key.Key_Return, Qt.Key.Key_Escape])
+def test_close_prompt_focus_border_follows_keyboard(app, theme, key):
+    box = MessageBox()
+    box.setStandardButtons(B.Yes | B.Cancel)
+    box.setStyleSheet(message_box_qss(theme))
+    box.action('Close Tab', danger=True)
+    lines = [('Garden', 'Watering', '', 'status.running')]
+    box.setText(task_guard.task_message(lines))
+    task_guard.show_details(box, lines, theme)
+    box.show()
+    app.processEvents()
+    cancel, close = box.button(B.Cancel), box.button(B.Yes)
+
+    def has_ring(button):
+        image = button.grab().toImage()
+        return image.pixelColor(image.width() // 2, 0).name() == theme['text']
+
+    sizes = (cancel.size(), close.size())
+    assert cancel.hasFocus() and has_ring(cancel) and not has_ring(close)
+    direction = Qt.Key.Key_Right if close.x() > cancel.x() else Qt.Key.Key_Left
+    QTest.keyClick(cancel, direction)
+    app.processEvents()
+    assert close.hasFocus() and has_ring(close) and not has_ring(cancel)
+    assert (cancel.size(), close.size()) == sizes
+    finished = QSignalSpy(box.finished)
+    QTest.keyClick(close, key)
+    assert finished or finished.wait(1000)
+    assert finished[0][0] == (B.Yes if key == Qt.Key.Key_Return else B.Cancel)
 
 
 @pytest.mark.parametrize('key', [Qt.Key.Key_Return, Qt.Key.Key_Escape])

@@ -158,6 +158,11 @@ def message_box_qss(theme: dict, check_image: str = "") -> str:
                 background-color: {theme.get('accent_hover', accent)};
                 border-color: {theme.get('accent_hover', accent)};
             }}
+            /* Keep the button size constant as keyboard focus moves. */
+            QMessageBox QPushButton:focus, QMessageBox QPushButton:focus:hover {{
+                border: 2px solid {theme.get('text', '#333333')};
+                padding: 5px 19px;
+            }}
         """
         _QSS_CACHE[key] = qss
     return qss
