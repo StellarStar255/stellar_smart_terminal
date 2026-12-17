@@ -1013,7 +1013,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._resume_cursor_if_focused()
         # 窗口显示后重新计算，这时DPI等信息更准确
         self._calculate_char_size()
-        self._update_terminal_size()
+        self._sync_layout_size()
         # 分屏时新窗格可能在 splitter 布局完成前就收到首个 paintEvent（此时尺寸仍为 0，
         # paintEvent 会提前 return 而不填背景）；由于设了 WA_OpaquePaintEvent，未填的区域
         # 会透出桌面。这里在布局稳定后再强制重绘一次兜底——只是一次额外 paint，绝对安全。
@@ -1383,14 +1383,23 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
         # 记录当前大小
         self._last_resize_size = self.size()
-        self._resize_pending = True
-
-        # 使用防抖：重启定时器，等待用户停止拖拽后再更新
-        # 150ms 是个平衡点：足够短以保持响应性，足够长以避免频繁重绘
-        self._resize_timer.start(150)
+        self._schedule_grid_resize()
 
         # 立即触发一次轻量级重绘（只是缩放旧缓存，不重建）
         self.update()
+
+    def _sync_layout_size(self):
+        # Reparenting a live pane can show it and change its header while
+        # the new splitter still has its temporary geometry. Sending both
+        # sizes lets two shell redraws arrive against the same final grid.
+        if self._backend is None:
+            self._update_terminal_size()
+        else:
+            self._schedule_grid_resize()
+
+    def _schedule_grid_resize(self):
+        self._resize_pending = True
+        self._resize_timer.start(150)
 
     def _do_resize_update(self):
         """防抖后真正执行 resize 更新"""
@@ -2884,7 +2893,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if self._scrollback_dot_btn is not None and self._scrollback_dot_btn.isVisible():
             self._position_scrollback_dot()
         self._invalidate_render_cache()
-        self._update_terminal_size()
+        self._sync_layout_size()
         self.update()
 
     def _create_header_bar(self):

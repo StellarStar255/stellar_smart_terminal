@@ -102,3 +102,47 @@ while True:
         splitter.close()
         splitter.deleteLater()
         _APP.processEvents()
+
+
+def test_moving_live_pane_sends_only_settled_size():
+    """Moving a pane shows it before the destination splitter has its sizes."""
+    from unittest.mock import Mock
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    global _APP
+    _APP = QApplication.instance() or QApplication([])
+    root = QSplitter()
+    term = TerminalWidget()
+    root.addWidget(term)
+    nested = QSplitter(Qt.Orientation.Vertical)
+    nested.addWidget(QWidget())
+    root.addWidget(nested)
+    root.resize(1200, 600)
+    root.show()
+    _APP.processEvents()
+    term.flush_resize()
+    backend = Mock()
+    term._backend = backend
+    try:
+        for destination in (nested, root) * 3:
+            backend.resize.reset_mock()
+            previous = term.term_cols, term.term_rows
+            term.setParent(None)
+            destination.addWidget(term)
+            term.show()
+            term.set_pane_handle_visible(destination is nested)
+            destination.setSizes([800, 400])
+            # No transient size should reach the child, even if the shell
+            # would answer two WINCH notifications in one read.
+            backend.resize.assert_not_called()
+            QTest.qWait(250)
+            final = term.term_cols, term.term_rows
+            assert final != previous
+            backend.resize.assert_called_once_with(*final)
+    finally:
+        term._backend = None
+        term.cleanup()
+        root.close()
+        root.deleteLater()
+        _APP.processEvents()
