@@ -72,7 +72,8 @@ def test_close_prompt_focus_border_follows_keyboard(app, theme, key):
     box.setText(task_guard.task_message(lines))
     task_guard.show_details(box, lines, theme)
     box.show()
-    app.processEvents()
+    # X11 delivers activation asynchronously after the window manager maps the dialog.
+    assert QTest.qWaitForWindowActive(box, 3000)
     cancel, close = box.button(B.Cancel), box.button(B.Yes)
 
     def has_ring(button):
