@@ -63,11 +63,16 @@ def test_task_prompt_keeps_identity_and_escapes_markup(app):
 
 @pytest.mark.parametrize('theme', THEMES.values(), ids=THEMES.keys())
 @pytest.mark.parametrize('key', [Qt.Key.Key_Return, Qt.Key.Key_Escape])
-def test_close_prompt_focus_border_follows_keyboard(app, theme, key):
+@pytest.mark.parametrize('click_only', [False, True])
+def test_close_prompt_focus_border_follows_keyboard(app, theme, key, click_only):
     box = MessageBox()
     box.setStandardButtons(B.Yes | B.Cancel)
     box.setStyleSheet(message_box_qss(theme))
     box.action('Close Tab', danger=True)
+    # macOS can exclude push buttons from the tab chain.
+    if click_only:
+        for button in box.buttons():
+            button.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
     lines = [('Garden', 'Watering', '', 'status.running')]
     box.setText(task_guard.task_message(lines))
     task_guard.show_details(box, lines, theme)
@@ -86,6 +91,11 @@ def test_close_prompt_focus_border_follows_keyboard(app, theme, key):
     QTest.keyClick(cancel, direction)
     app.processEvents()
     assert close.hasFocus() and has_ring(close) and not has_ring(cancel)
+    reverse = Qt.Key.Key_Left if direction == Qt.Key.Key_Right else Qt.Key.Key_Right
+    QTest.keyClick(close, reverse)
+    assert cancel.hasFocus() and cancel.isDefault()
+    QTest.keyClick(cancel, direction)
+    assert close.hasFocus() and close.isDefault()
     assert (cancel.size(), close.size()) == sizes
     finished = QSignalSpy(box.finished)
     QTest.keyClick(close, key)

@@ -49,6 +49,17 @@ class MessageBox(QMessageBox):
             self._danger = button
 
     def eventFilter(self, obj, event):
+        # macOS can omit buttons from Qt's keyboard traversal. Follow the
+        # displayed order without changing the system's Tab preference.
+        if (event.type() == QEvent.Type.KeyPress and isinstance(obj, QPushButton)
+                and obj.hasFocus() and not event.modifiers()
+                and event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right)):
+            step = 1 if event.key() == Qt.Key.Key_Right else -1
+            neighbors = [b for b in self.buttons() if b.isVisible() and b.isEnabled()
+                         and (b.x() - obj.x()) * step > 0]
+            if neighbors:
+                min(neighbors, key=lambda b: abs(b.x() - obj.x())).setFocus(Qt.FocusReason.TabFocusReason)
+                return True
         # A queued Qt translator change can arrive just after opening a prompt.
         # Our button text describes the action, so don't reset it to Qt's Yes/No.
         if event.type() == QEvent.Type.LanguageChange and isinstance(obj, QDialogButtonBox):
@@ -87,6 +98,7 @@ class MessageBox(QMessageBox):
                   B.Ok: 'common.close'}
         self.findChild(QDialogButtonBox).installEventFilter(self)
         for button in self.buttons():
+            button.installEventFilter(self)
             kind = self.standardButton(button)
             if kind in self._labels:
                 button.setText(self._labels[kind])
