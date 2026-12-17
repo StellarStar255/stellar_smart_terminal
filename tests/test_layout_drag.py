@@ -1784,6 +1784,8 @@ class LayoutDragTest(unittest.TestCase):
     def test_directional_focus_without_outline_or_header_tint_and_hover_grip(self):
         import pane_layout as panes
         w = self.new_window()
+        # Test fixed geometry independently of Spring's focus animation.
+        w._spring_mode_enabled = False
         with patch.object(w, '_start_split_process'):
             panes.apply(w, panes.preset('main_side', 1))
         w.activateWindow()
@@ -1815,6 +1817,24 @@ class LayoutDragTest(unittest.TestCase):
             background = image.pixelColor(2, middle)
             self.assertEqual(image.pixelColor(0, middle), background)
             self.assertEqual(image.pixelColor(image.width() // 2, 4), background)
+
+    def test_directional_focus_expands_narrow_pane_with_spring(self):
+        import pane_layout as panes
+        w = self.new_window()
+        w._spring_mode_enabled = True
+        with patch.object(w, '_start_split_process'):
+            panes.apply(w, panes.preset('main_side', 1))
+        w.activateWindow()
+        a, b, _ = w.tab_terminals[0]
+        a.setFocus()
+        self.wait_for_cleanup(lambda: a.hasFocus() and not w._layout_drop_guard.isActive())
+        root = w.tab_widget.widget(0)
+        before = root.sizes()
+        self.assertLess(before[1], before[0])
+        QTest.keyClick(a, Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+        self.wait_for_cleanup(lambda: b.hasFocus() and root.sizes()[1] > root.sizes()[0])
+        self.assertIs(w.active_terminal, b)
+        self.assertGreater(root.sizes()[1], before[1])
 
     def test_preflight_rejects_later_recording_conflict(self):
         import layout_undo
