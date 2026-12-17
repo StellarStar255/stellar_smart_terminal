@@ -270,20 +270,36 @@ def test_long_heading_and_expanded_details_stay_on_screen(app):
     assert title in box.findChild(QTextBrowser).toPlainText()
     assert title not in box.windowTitle()
     toggle = next(b for b in box.findChildren(QPushButton) if b.isCheckable())
-    box.move(screen.bottomRight() - box.rect().bottomRight())
+    panel = box.findChild(QPlainTextEdit)
+
+    def wait_for_layout(opened):
+        # X11 can still deliver the preceding move/resize after the click.
+        # Wait for the native geometry to match the requested fixed size.
+        from time import monotonic
+        deadline = monotonic() + 3
+        while monotonic() < deadline:
+            QTest.qWait(10)
+            if (panel.isVisible() == opened and box.size() == box.minimumSize()
+                    and screen.contains(box.geometry())):
+                return
+        pytest.fail(f'Unsettled dialog: {box.geometry()}, expected {box.minimumSize()}, {screen}')
+
+    frame = box.frameGeometry()
+    frame.moveBottomRight(screen.adjusted(0, 0, -12, -12).bottomRight())
+    box.move(frame.topLeft())
+    QApplication.sync()
+    wait_for_layout(False)
     QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)
-    app.processEvents()
+    wait_for_layout(True)
     assert box.geometry().bottom() <= screen.bottom()
     assert box.geometry().right() <= screen.right()
     expanded = box.size()
     for _ in range(3):
         toggle.click()
-        app.processEvents()
-        assert not box.findChild(QPlainTextEdit).isVisible()
+        wait_for_layout(False)
         toggle.click()
-        app.processEvents()
+        wait_for_layout(True)
         assert box.size() == expanded
-        assert box.findChild(QPlainTextEdit).isVisible()
     assert box.defaultButton() == box.button(B.Cancel)
     box.close()
 
