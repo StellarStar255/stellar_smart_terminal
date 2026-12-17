@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.20 更新说明](docs/releases/v1.36.20.md) — 修复拖入、拖出嵌套分屏时长提示符和彩色提示符重复的问题，中文等双宽字符在行尾完整换行。
+[v1.36.21 更新说明](docs/releases/v1.36.21.md) — 修复嵌套分屏的提示符重复、Windows 滚动历史重复和行尾双宽字符显示不全的问题。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
