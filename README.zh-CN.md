@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.21 更新说明](docs/releases/v1.36.21.md) — 修复嵌套分屏的提示符重复、Windows 滚动历史重复和行尾双宽字符显示不全的问题。
+[v1.36.22 更新说明](docs/releases/v1.36.22.md) — 从导航器拖到标签栏可合并窗口，拖回导航器可拆出标签。编辑器跟随本地文件移动，录制保存失败后可以重试。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
