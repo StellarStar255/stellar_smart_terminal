@@ -125,6 +125,54 @@ class TestTabDragPreview(unittest.TestCase):
         self.assertEqual(asked, [77])
 
 
+    def test_navigator_drag_stays_on_exit_side_near_screen_edge(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from window_navigator import NavListWidget
+        lw = NavListWidget()
+        self.addCleanup(lw.deleteLater)
+        bounds = lw.screen().availableGeometry()
+        lw.resize(310, 320)
+        lw.addItem('Meadow')
+        lw.show()
+        self.app.processEvents()
+        lw.move(bounds.right() - lw.frameGeometry().width() + 1, bounds.top() + 50)
+        self.app.processEvents()
+        lw.setCurrentRow(0)
+        lw.startDrag(Qt.DropAction.MoveAction)
+        self.addCleanup(lw._end_drag)
+        host = lw.frameGeometry()
+        y = host.center().y()
+        for distance in [3, 45, 5, 50, 8, 40]:
+            point = QPoint(host.left() - distance, y)
+            lw._move_ghost(point)
+            card = lw._ghost.frameGeometry()
+            self.assertTrue(bounds.contains(card))
+            self.assertLess(card.right(), point.x())
+            self.assertFalse(card.intersects(host))
+        # Move close to the other edge and back. The card should change
+        # sides only once when the cursor runs out of space.
+        for x in (bounds.left() + 2, bounds.left() + 50, bounds.left() + 3):
+            point = QPoint(x, y)
+            lw._move_ghost(point)
+            self.assertGreater(lw._ghost.frameGeometry().left(), point.x())
+
+    def test_navigator_preview_does_not_bounce_at_opposite_edge(self):
+        from unittest.mock import Mock, patch
+        from PyQt6.QtCore import QPoint, QRect
+        from PyQt6.QtWidgets import QApplication
+        screen = Mock()
+        screen.availableGeometry.return_value = QRect(-800, 0, 800, 600)
+        host = QRect(-310, 100, 310, 480)
+        card = self._card('Harbor')
+        with patch.object(QApplication, 'screenAt', return_value=screen):
+            card.follow_navigator(QPoint(-350, 240), host)
+            card.show()
+            for x in [-480, -468, -472, -466, -475]:
+                point = QPoint(x, 455)
+                card.follow_navigator(point, host)
+                self.assertGreater(card.x(), x)
+                self.assertTrue(screen.availableGeometry().contains(card.frameGeometry()))
+
     def test_tabs_use_vector_close_button_that_follows_theme(self):
         """标签 × 是自绘 TabCloseButton（不是红球 QPushButton），切主题会重新取色。"""
         from PyQt6.QtGui import QColor

@@ -1285,12 +1285,38 @@ class TabDragPreview(QWidget):
         if self.isVisible() and self.frameGeometry().contains(pos):
             self.follow(pos, self._avoid)
 
-    def follow(self, cursor_pos: QPoint, avoid=None):
+    def _fit_screen(self, cursor_pos):
         screen = QApplication.screenAt(cursor_pos) or self.screen()
         bounds = screen.availableGeometry()
         self._scale = min(1., bounds.width() * .46 / self._base_size.width(),
                           bounds.height() * .58 / self._base_size.height())
         self.resize(self._base_size * self._scale)
+        return bounds
+
+    def follow_navigator(self, cursor_pos, host):
+        """Keep the card on the same side while there is room for it."""
+        bounds = self._fit_screen(cursor_pos)
+        gap = 5
+        x = cursor_pos.x()
+        y = max(bounds.top(), min(cursor_pos.y() - 2, bounds.bottom() + 1 - self.height()))
+        if not self.isVisible():
+            self._flip_x = x < host.left()
+        left = QPoint(x - self.width() - gap, y)
+        right = QPoint(x + gap, y)
+        first, other = (left, right) if self._flip_x else (right, left)
+        rect = QRect(first, self.size())
+        alternate = QRect(other, self.size())
+        # After an edge forces a switch, leave room for hand movement before
+        # switching back to clear the panel on a narrow display.
+        can_return = (rect.intersects(host) and not alternate.intersects(host)
+                      and bounds.contains(alternate.adjusted(-32, 0, 32, 0)))
+        if not bounds.contains(rect) or can_return:
+            self._flip_x = not self._flip_x
+            first = other
+        self.move(first)
+
+    def follow(self, cursor_pos: QPoint, avoid=None):
+        bounds = self._fit_screen(cursor_pos)
         pos = cursor_pos + self.CURSOR_OFFSET - QPoint(self.SHADOW, self.SHADOW)
         # Leave room before switching back so a one-pixel wobble cannot
         # repeatedly flip the entire card across the pointer.

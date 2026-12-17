@@ -401,13 +401,16 @@ class NavListWidget(QListWidget):
 
     def _move_ghost(self, gpos):
         import drag_feedback
-        if self._ghost is not None:
-            self._ghost.clear_pointer(gpos)
+        host = self.window().frameGeometry()
+        # Move once before hit testing. Cocoa can report the previous card
+        # as the top window even though it is transparent to mouse input.
+        if self._ghost is not None and self._ghost.isVisible():
+            self._ghost.follow_navigator(gpos, host)
         pair = self.merge_target(self._drag_id, gpos) if self.merge_target else None
         if self._hint_window is not None and (not pair or self._hint_window is not pair[1]):
             self._clear_hint()
         # An embedded navigator can merge into its own host, but must not move windows over it.
-        if not pair and self.window().frameGeometry().contains(gpos):
+        if not pair and host.contains(gpos):
             if self._ghost is not None:
                 self._ghost.hide()
             return
@@ -430,8 +433,8 @@ class NavListWidget(QListWidget):
                 dst._show_tab_drop_hint(global_pos=gpos)
                 dst._update_tab_drop_caret(gpos, label)
         self._ghost.set_action(label, drag_feedback.color(action, self.ghost_theme or {}))
-        self._ghost.follow(gpos)
         if not self._ghost.isVisible():
+            self._ghost.follow_navigator(gpos, host)
             self._ghost.show()
 
     def _end_drag(self):
