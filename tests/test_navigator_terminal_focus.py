@@ -634,6 +634,38 @@ def test_floating_navigator_hands_focus_to_terminal(windows, activate_test_windo
         nav.close()
 
 
+def test_floating_navigator_cursor_after_switch(windows, activate_test_window):
+    app, (source, target) = windows
+    activate_test_window(source)
+    target._ensure_quick_launch_popup()
+    source._open_floating_navigator(wait_for_visit=False)
+    nav = MainWindow._global_window_navigator
+    original = QCursor.pos()
+    try:
+        nav.move(source.screen().availableGeometry().center() - nav.rect().center())
+        nav.show_floating()
+        assert QTest.qWaitForWindowExposed(nav)
+        click_window(nav, target)
+        wait_for_keyboard_focus(target.terminal)
+        nav.hide()
+        for panel in ('git', 'explorer'):
+            if panel == 'git' and not target.git_panel_visible:
+                target._toggle_git_panel(sync_visibility=False)
+            if panel == 'explorer' and not target.explorer_panel_visible:
+                target._toggle_explorer_panel(sync_visibility=False)
+            app.processEvents()
+            sidebar = target.git_panel_container if panel == 'git' else target.explorer_panel.tree_view.viewport()
+            assert sidebar.isVisible()
+            for widget, shape in ((target.statusBar(), Qt.CursorShape.ArrowCursor),
+                                  (target.terminal, Qt.CursorShape.IBeamCursor),
+                                  (sidebar, Qt.CursorShape.ArrowCursor)):
+                QTest.mouseMove(widget, widget.rect().center())
+                assert widget.cursor().shape() == shape
+    finally:
+        nav.close()
+        QCursor.setPos(original)
+
+
 def test_floating_native_click_transfers_focus_only_on_release(windows, activate_test_window):
     """Exercise the WM click-to-focus path, which QTest.mouseClick bypasses."""
     app, (source, target) = windows

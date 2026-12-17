@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.8 更新说明](docs/releases/v1.36.8.md) — 拖动标签或窗格时，分屏预览更稳定。切换输入焦点时，窗格不再显示彩色边框或标题栏高亮。
+[v1.36.9 更新说明](docs/releases/v1.36.9.md) — 修复 macOS 切换窗口后 Git 面板和文件树误显示斜向缩放光标的问题。快速点击窗口导航器后移开鼠标，切窗也更可靠。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

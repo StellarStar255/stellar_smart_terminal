@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.8 release notes](docs/releases/v1.36.8.md) — Split previews stay steady as you drag tabs and panes. Switching focus no longer adds a colored border or highlights the pane header.
+[v1.36.9 release notes](docs/releases/v1.36.9.md) — On macOS, switching windows keeps the correct pointer in Git and Explorer. The Window Navigator also handles quick clicks more reliably.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
