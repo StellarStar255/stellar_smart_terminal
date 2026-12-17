@@ -181,7 +181,7 @@ class LayoutDragTest(unittest.TestCase):
         src = self.new_window()
         src.showNormal()
         src.resize(1000, 700)
-        src.move(src.screen().availableGeometry().topLeft() + QPoint(15, 40))
+        src.move(src.screen().availableGeometry().topLeft() + QPoint(15, 0))
         self.app.processEvents()
         child = src._detach_tab(src._add_new_tab(tab_name='Orchid'))
         try:
@@ -190,7 +190,9 @@ class LayoutDragTest(unittest.TestCase):
             # Measure both ends of the drag in client coordinates.
             origin = child.geometry().topLeft()
             start = child.frameGeometry().center()
-            end = start + QPoint(65, 30)
+            # On a small Mac desktop the minimum-height window can already
+            # touch the Dock. Move horizontally to test alignment, not Dock clamping.
+            end = start + QPoint(65, 0)
             move = GroupMoveSession([child], start)
             move.drag_to(end)
             move.finish(end)
