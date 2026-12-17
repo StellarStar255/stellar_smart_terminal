@@ -655,6 +655,85 @@ class LayoutDragTest(unittest.TestCase):
         src._stop_terminal_recording()
         self.assertEqual(''.join(e.content for e in session.entries), 'firstsecondthird')
 
+    def test_navigator_merge_order_split_api_and_recording(self):
+        from PyQt6.QtCore import QEvent, QPointF
+        from PyQt6.QtGui import QMouseEvent
+        from window_navigator import WindowNavigatorPanel
+        from i18n import t
+        src, dst = self.new_window(), self.new_window()
+        fixed, pane = self.split_pair(src)
+        src.active_terminal = pane
+        import sys
+        import tempfile
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        pane.start_process([sys.executable, '-u', '-c', "print('ready'); input()"], cwd=folder.name)
+        self.addCleanup(pane.stop_process)
+        self.wait_for_cleanup(lambda: 'ready' in pane.get_content())
+        backend = pane._backend
+        src._toggle_terminal_recording()
+        session = src.session_manager.current_session
+        src._add_new_tab(tab_name='Orchard')
+        server = self.start_api(src, 1, src.terminal)
+        dst._add_new_tab(tab_name='Market')
+        src.tab_widget.setCurrentIndex(0)
+        pages = [dst.tab_widget.widget(0), src.tab_widget.widget(0),
+                 src.tab_widget.widget(1), dst.tab_widget.widget(1)]
+        nav = WindowNavigatorPanel()
+        self.addCleanup(nav.deleteLater)
+        nav.show()
+        self.app.processEvents()
+        lw = nav.window_list
+        lw.setCurrentItem(nav._items_by_window[id(src)])
+        bar = dst.tab_widget.tabBar()
+        pos = bar.mapToGlobal(bar.tabRect(1).topLeft() + QPoint(3, 5))
+        nav.move(pos + QPoint(80, 80))
+        def send(kind, buttons):
+            local = lw.viewport().mapFromGlobal(pos)
+            self.app.sendEvent(lw.viewport(), QMouseEvent(
+                kind, QPointF(local), QPointF(pos), Qt.MouseButton.LeftButton,
+                buttons, Qt.KeyboardModifier.NoModifier))
+        with patch.object(QApplication, 'topLevelAt', return_value=dst):
+            button = dst.new_tab_btn
+            self.assertIsNone(nav._merge_target(id(src), button.mapToGlobal(button.rect().center())))
+            self.assertIsNone(nav._merge_target(id(src), dst._tab_page_rect().center()))
+            self.assertIsNone(nav._merge_target(id(dst), pos))
+            lw.startDrag(Qt.DropAction.MoveAction)
+            send(QEvent.Type.MouseMove, Qt.MouseButton.LeftButton)
+            self.assertTrue(dst._tab_drop_hint.isVisible())
+            self.assertEqual(lw._ghost._action, t('tab.merge_all', count=2))
+            self.app.sendEvent(lw.viewport(), QEvent(QEvent.Type.UngrabMouse))
+            self.assertFalse(dst._tab_drop_hint.isVisible())
+            send(QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton)
+            self.assertEqual(src.tab_widget.count(), 2)
+            lw.startDrag(Qt.DropAction.MoveAction)
+            send(QEvent.Type.MouseMove, Qt.MouseButton.LeftButton)
+            send(QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton)
+        self.assertFalse(dst._tab_drop_hint.isVisible())
+        self.assertEqual(src.tab_widget.count(), 0)
+        self.assertEqual([dst.tab_widget.widget(i) for i in range(4)], pages)
+        self.assertIs(dst.tab_widget.currentWidget(), pages[1])
+        self.assertEqual(set(dst.tab_terminals[1]), {fixed, pane})
+        self.assertIs(dst.openai_server_manager.servers[2], server)
+        self.assertIs(dst._recording_terminal, pane)
+        self.assertIs(pane._backend, backend)
+        self.assertTrue(pane.is_running())
+        self.assertIs(dst.tab_sessions[1], session)
+        self.app.processEvents()
+        self.assertTrue(sip.isdeleted(src) or not src.isVisible())
+
+    def test_navigator_merge_conflict_preserves_every_tab(self):
+        src, dst = self.new_window(), self.new_window()
+        src._add_new_tab(tab_name='Harbor')
+        for win in (src, dst):
+            with patch.object(win.terminal, 'is_running', return_value=True):
+                win._toggle_terminal_recording()
+        self.assertEqual(dst._window_merge_error(src), 'tab.record_conflict')
+        self.assertFalse(dst._merge_window_tabs(src, dst._tab_drop_strip_rect().center()))
+        self.assertEqual((src.tab_widget.count(), dst.tab_widget.count()), (2, 1))
+        for win in (src, dst):
+            self.assertIs(win._recording_terminal, win.terminal)
+
     def test_busy_merge_keeps_both_services(self):
         src, dst = self.new_window(), self.new_window()
         a = self.start_api(src, 0, src.terminal)

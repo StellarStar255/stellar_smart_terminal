@@ -1513,6 +1513,7 @@ TRANSLATIONS = {
     "tab.drag_above": "Dividir arriba",
     "tab.drag_below": "Dividir abajo",
     "tab.drag_detach": "Nueva ventana",
+    "tab.merge_all": "Unir las pestañas ({count})",
     "tab.drag_move": "Mover ventana",
     "tab.api_conflict": "Solo se admite un servidor API por pestaña.",
     "tab.record_conflict": "La ventana de destino ya graba otra terminal.",

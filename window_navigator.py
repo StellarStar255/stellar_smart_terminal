@@ -13,6 +13,7 @@ import os
 from html import escape
 from pathlib import Path
 import re
+import sys
 import time
 import weakref
 
@@ -225,6 +226,12 @@ class NavListWidget(QListWidget):
         self.ghost_theme = None   # 面板 _apply_style 灌入当前主题，拖影卡片按它配色
         self.thumbnail_provider = None  # wid → QPixmap：拖影里显示的窗口缩略图（面板提供）
 
+        self.merge_target = None
+        self._hint_window = None
+        self._drag_watch = QTimer(self)
+        self._drag_watch.setInterval(60)
+        self._drag_watch.timeout.connect(self._check_drag_button)
+        self._cancelled_drag = False
         self.viewed_window_id = None
         self.waiting_color = waiting_input_color({})
         self.output_color = QColor('#a6b9d2')
@@ -303,6 +310,8 @@ class NavListWidget(QListWidget):
         self.sync_pulse()
 
     def hideEvent(self, event):
+        if self.is_dragging():
+            self._cancel_drag()
         self._pulse_timer.stop()
         self._pulse_region = QRegion()
         super().hideEvent(event)
@@ -317,10 +326,59 @@ class NavListWidget(QListWidget):
         item = self.item(row) if row >= 0 else None
         if item is None:
             return
+        self._cancelled_drag = False
         self._drag_row = row
+        self._drag_id = item.data(Qt.ItemDataRole.UserRole)
+        self._missed_release = False
+        self._native_button = None
+        if sys.platform == 'darwin':
+            try:
+                from AppKit import NSEvent
+                self._native_button = lambda: bool(NSEvent.pressedMouseButtons() & 1)
+            except ImportError:
+                pass
+        elif sys.platform == 'win32':
+            self._native_button = lambda: bool(ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000)
+        if self._native_button and not self._native_button():
+            self._native_button = None  # Synthetic or remapped mouse buttons.
+        QApplication.instance().installEventFilter(self)
+        self._drag_watch.start()
         self._drop_row = None
         # 焦点通常在终端上：拖动期间接管键盘，Esc 才送得到这里
         self.grabKeyboard()
+
+    def eventFilter(self, obj, event):
+        if getattr(self, '_drag_row', None) is not None:
+            kind = event.type()
+            if (kind == QEvent.Type.ApplicationDeactivate
+                    or (kind == QEvent.Type.ApplicationStateChange and
+                        QApplication.applicationState() != Qt.ApplicationState.ApplicationActive)
+                    or (kind == QEvent.Type.UngrabMouse and obj in (self, self.viewport()))
+                    or (kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton
+                        and isinstance(obj, QWidget) and obj not in (self, self.viewport()))):
+                self._cancel_drag()
+        return super().eventFilter(obj, event)
+
+    def _check_drag_button(self):
+        # A screenshot overlay can swallow mouse-up without deactivating Qt.
+        # The floating macOS panel consumes AppKit events and forwards them
+        # with sendEvent. Qt's global button mask stays empty during that drag.
+        held = (self._native_button() if self._native_button else
+                bool(QApplication.mouseButtons() & Qt.MouseButton.LeftButton))
+        if not held and self._missed_release:
+            self._cancel_drag()
+        self._missed_release = not held
+
+    def _cancel_drag(self):
+        if self.is_dragging():
+            self._cancelled_drag = True
+            self._end_drag()
+
+    def mousePressEvent(self, event):
+        if self.is_dragging():
+            self._cancel_drag()
+        self._cancelled_drag = False
+        super().mousePressEvent(event)
 
     def _create_ghost(self, item):
         from widgets import TabDragPreview
@@ -336,9 +394,20 @@ class NavListWidget(QListWidget):
         return TabDragPreview(title, self.ghost_theme, item.foreground().color().name(),
                               thumbnail=thumb)
 
+    def _clear_hint(self):
+        if self._hint_window is not None and not sip.isdeleted(self._hint_window):
+            self._hint_window._hide_tab_drop_hint()
+        self._hint_window = None
+
     def _move_ghost(self, gpos):
-        # Match the drop safety zone, including the entire host in sidebar mode.
-        if self.window().frameGeometry().contains(gpos):
+        import drag_feedback
+        if self._ghost is not None:
+            self._ghost.clear_pointer(gpos)
+        pair = self.merge_target(self._drag_id, gpos) if self.merge_target else None
+        if self._hint_window is not None and (not pair or self._hint_window is not pair[1]):
+            self._clear_hint()
+        # An embedded navigator can merge into its own host, but must not move windows over it.
+        if not pair and self.window().frameGeometry().contains(gpos):
             if self._ghost is not None:
                 self._ghost.hide()
             return
@@ -347,6 +416,20 @@ class NavListWidget(QListWidget):
             if item is None:
                 return
             self._ghost = self._create_ghost(item)
+            self._ghost.watch_drag(self._cancel_drag, item.text())
+        label, action = t('tab.drag_move'), 'detach'
+        if pair:
+            src, dst = pair
+            error = dst._window_merge_error(src)
+            if error:
+                self._clear_hint()
+                label, action = t(error), 'stay'
+            else:
+                label, action = t('tab.merge_all', count=src.tab_widget.count()), 'merge'
+                self._hint_window = dst
+                dst._show_tab_drop_hint(global_pos=gpos)
+                dst._update_tab_drop_caret(gpos, label)
+        self._ghost.set_action(label, drag_feedback.color(action, self.ghost_theme or {}))
         self._ghost.follow(gpos)
         if not self._ghost.isVisible():
             self._ghost.show()
@@ -354,8 +437,14 @@ class NavListWidget(QListWidget):
     def _end_drag(self):
         self._drag_row = None
         self._drop_row = None
+        self._drag_watch.stop()
+        QApplication.instance().removeEventFilter(self)
+        self._clear_hint()
         self.releaseKeyboard()
+        self.setState(self.State.NoState)
         if self._ghost is not None:
+            QApplication.instance().removeEventFilter(self._ghost)
+            self._ghost.cancel_drag = None
             self._ghost.hide()
             self._ghost.deleteLater()
             self._ghost = None
@@ -372,6 +461,12 @@ class NavListWidget(QListWidget):
         return idx.row() + (1 if vpos.y() > rect.center().y() else 0)
 
     def mouseMoveEvent(self, event):
+        if self._cancelled_drag and event.buttons() & Qt.MouseButton.LeftButton:
+            return
+        if self.is_dragging() and not event.buttons() & Qt.MouseButton.LeftButton:
+            if not self._native_button or not self._native_button():
+                self._cancel_drag()
+            return
         if not self.is_dragging():
             super().mouseMoveEvent(event)
             if not self.is_dragging():  # startDrag can run on this very move.
@@ -393,8 +488,13 @@ class NavListWidget(QListWidget):
         event.accept()
 
     def mouseReleaseEvent(self, event):
+        if self._cancelled_drag:
+            event.accept()
+            return
         if not self.is_dragging():
             return super().mouseReleaseEvent(event)
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
         # 不交给基类：否则松手会被当成一次单击而切换窗口
         src = self._drag_row
         item = self.item(src)
@@ -402,6 +502,8 @@ class NavListWidget(QListWidget):
         gpos = event.globalPosition().toPoint()
         dst = self._drop_row_at(self.viewport().mapFromGlobal(gpos))
         self._end_drag()
+        if wid != self._drag_id:
+            return
         if dst is not None:
             if dst not in (src, src + 1):
                 self.model().moveRow(QModelIndex(), src, QModelIndex(), dst)
@@ -411,7 +513,7 @@ class NavListWidget(QListWidget):
 
     def keyPressEvent(self, event):
         if self.is_dragging() and event.key() == Qt.Key.Key_Escape:
-            self._end_drag()  # 之后手还按着移动/松手都按普通事件处理，不会搬窗口
+            self._cancel_drag()  # 之后手还按着移动/松手都按普通事件处理，不会搬窗口
             event.accept()
             return
         super().keyPressEvent(event)
@@ -3400,6 +3502,7 @@ class WindowNavigatorPanel(QWidget):
         # 拖出列表、在另一块显示器上松手 → 把该窗口搬过去
         self.window_list.dropped_outside.connect(self._on_item_dropped_outside)
         self.window_list.thumbnail_provider = self._window_thumbnail
+        self.window_list.merge_target = self._merge_target
         # 使用自定义 delegate 禁用默认选中高亮
         self.window_list.setItemDelegate(NoHighlightDelegate(self.window_list))
         # 启用拖拽排序
@@ -3984,9 +4087,30 @@ class WindowNavigatorPanel(QWidget):
         return window.grab().scaledToWidth(
             TabDragPreview.WIDTH * 2, Qt.TransformationMode.SmoothTransformation)
 
+    def _merge_target(self, wid, pos):
+        ref = self._window_refs.get(wid)
+        src = ref() if ref else None
+        dst = QApplication.topLevelAt(pos)
+        if (src is dst or not isinstance(src, main_window.MainWindow)
+                or not isinstance(dst, main_window.MainWindow)):
+            return None
+        if any(sip.isdeleted(w) or w._closing_in_progress or w._force_closing for w in (src, dst)):
+            return None
+        if (src.tab_widget.count() and dst.isVisible() and not dst.isMinimized()
+                and dst.tab_widget.isVisible() and dst._tab_drop_strip_rect().contains(pos)):
+            corner = dst.tab_widget.cornerWidget(Qt.Corner.TopRightCorner)
+            if corner and corner.isVisible() and corner.rect().contains(corner.mapFromGlobal(pos)):
+                return None
+            return src, dst
+        return None
+
     def _on_item_dropped_outside(self, wid, global_pos):
-        """条目被拖到列表外松手：窗口搬到松手处（同屏只挪位置，跨屏按比例缩放）。
-        松手点仍在本面板所在的窗口里时不搬——那里是排序/误拖的安全区。"""
+        """其他窗口的标签栏接收全部终端标签，其余落点沿用移动窗口的规则。"""
+        pair = self._merge_target(wid, global_pos)
+        if pair:
+            src, dst = pair
+            dst._merge_window_tabs(src, global_pos)
+            return
         ref = self._window_refs.get(wid)
         window = ref() if ref is not None else None
         if window is None or sip.isdeleted(window):

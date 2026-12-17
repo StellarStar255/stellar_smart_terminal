@@ -1801,6 +1801,7 @@ TRANSLATIONS = {
     "tab.drag_above": {"zh": "向上分屏", "en": "Split above", "fr": "Diviser en haut"},
     "tab.drag_below": {"zh": "向下分屏", "en": "Split below", "fr": "Diviser en bas"},
     "tab.drag_detach": {"zh": "独立成窗", "en": "Open in new window", "fr": "Nouvelle fenêtre"},
+    "tab.merge_all": {"zh": "合并全部标签（{count}）", "en": "Merge all tabs ({count})", "fr": "Fusionner les onglets ({count})"},
     "tab.drag_move": {"zh": "移动窗口", "en": "Move window", "fr": "Déplacer la fenêtre"},
     "tab.api_conflict": {"zh": "无法移动。每个标签只能运行一个 API 服务。", "en": "Move blocked. Only one API server can run per tab.", "fr": "Déplacement impossible. Un seul serveur API par onglet."},
     "tab.record_conflict": {"zh": "无法移动。目标窗口正在录制另一个终端。", "en": "Move blocked. The destination is recording another terminal.", "fr": "La fenêtre cible enregistre déjà un autre terminal."},

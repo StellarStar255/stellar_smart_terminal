@@ -1452,6 +1452,7 @@ TRANSLATIONS = {
     "tab.drag_above": "تقسيم إلى الأعلى",
     "tab.drag_below": "تقسيم إلى الأسفل",
     "tab.drag_detach": "نافذة جديدة",
+    "tab.merge_all": "دمج كل علامات التبويب ({count})",
     "tab.drag_move": "نقل النافذة",
     "tab.api_conflict": "يمكن تشغيل خادم API واحد فقط لكل علامة تبويب.",
     "tab.record_conflict": "النافذة المستهدفة تسجل طرفية أخرى.",

@@ -1452,6 +1452,7 @@ TRANSLATIONS = {
     "tab.drag_above": "向上分割",
     "tab.drag_below": "向下分割",
     "tab.drag_detach": "獨立成視窗",
+    "tab.merge_all": "合併全部分頁（{count}）",
     "tab.drag_move": "移動視窗",
     "tab.api_conflict": "無法移動。每個分頁只能執行一個 API 服務。",
     "tab.record_conflict": "無法移動。目標視窗正在錄製另一個終端機。",

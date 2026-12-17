@@ -1513,6 +1513,7 @@ TRANSLATIONS = {
     "tab.drag_above": "上に分割",
     "tab.drag_below": "下に分割",
     "tab.drag_detach": "新しいウィンドウに分離",
+    "tab.merge_all": "全タブを統合（{count}）",
     "tab.drag_move": "ウィンドウを移動",
     "tab.api_conflict": "タブごとに実行できる API サーバーは 1 つです。",
     "tab.record_conflict": "移動先ですでに別の端末を記録しています。",

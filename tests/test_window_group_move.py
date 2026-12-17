@@ -404,6 +404,35 @@ class TestNavigatorGrip(unittest.TestCase):
                                          Qt.MouseButton.NoButton))
         self.assertEqual((got, moved), ([], []))
 
+    def test_interrupted_drag_cancels_without_moving_on_late_release(self):
+        from PyQt6.QtCore import QEvent, QPoint, Qt
+        from PyQt6.QtTest import QTest
+        import window_navigator as wn
+        lw = self._drag_list()
+        got = []
+        lw.dropped_outside.connect(lambda *args: got.append(args))
+        outside = lw.frameGeometry().bottomRight() + QPoint(100, 100)
+        for reason in ('app', 'screen_capture', 'hide'):
+            self._start(lw, 0)
+            lw.mouseMoveEvent(self._mouse(lw, QEvent.Type.MouseMove, outside))
+            card = lw._ghost
+            self.assertTrue(card.isVisible())
+            if reason == 'app':
+                self.app.sendEvent(self.app, QEvent(QEvent.Type.ApplicationDeactivate))
+            elif reason == 'screen_capture':
+                lw._native_button = lambda: False
+                with mock.patch.object(wn.QApplication, 'mouseButtons', return_value=Qt.MouseButton.LeftButton):
+                    QTest.qWait(200)
+            else:
+                lw.hide()
+            self.assertFalse(lw.is_dragging())
+            self.assertFalse(lw._drag_watch.isActive())
+            self.assertIsNone(lw._ghost)
+            self.assertTrue(wn.sip.isdeleted(card) or not card.isVisible())
+            lw.mouseReleaseEvent(self._mouse(lw, QEvent.Type.MouseButtonRelease, outside,
+                                             Qt.MouseButton.NoButton))
+            self.assertEqual(got, [])
+
     def test_sidebar_preview_only_beyond_host_frame(self):
         from PyQt6.QtCore import QEvent, QPoint
         from PyQt6.QtWidgets import QWidget

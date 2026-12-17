@@ -1452,6 +1452,7 @@ TRANSLATIONS = {
     "tab.drag_above": "Dividi sopra",
     "tab.drag_below": "Dividi sotto",
     "tab.drag_detach": "Nuova finestra",
+    "tab.merge_all": "Unisci le schede ({count})",
     "tab.drag_move": "Sposta finestra",
     "tab.api_conflict": "È consentito un solo server API per scheda.",
     "tab.record_conflict": "La finestra di destinazione sta registrando un altro terminale.",

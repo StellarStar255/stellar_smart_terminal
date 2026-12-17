@@ -1284,6 +1284,39 @@ class TabSplitMixin:
         if hint is not None and not sip.isdeleted(hint):
             hint.hide()
 
+    def _window_merge_error(self, src):
+        if self._recording_terminal is not None and src._recording_terminal is not None:
+            return 'tab.record_conflict'
+        return None
+
+    def _merge_window_tabs(self, src, pos):
+        """Move the entire ordered set under one recording and API transfer guard."""
+        count = src.tab_widget.count()
+        if src is self or not count:
+            return False
+        destinations = {}
+        for i in range(count):
+            terms = src.tab_terminals.get(i)
+            if not terms or src.tab_splitters.get(i) is not src.tab_widget.widget(i):
+                return False
+            destinations.update(layout_transfer.move(terms, self))
+        selected = src.tab_widget.currentWidget()
+        insert = self._tab_insert_index_at(pos)
+        with layout_transfer.protect(destinations) as error:
+            if error:
+                layout_transfer.conflict(self, error)
+                return False
+            for _ in range(count):
+                if self._adopt_tab_from_live(src, 0, insert) < 0:
+                    return False
+                if insert is not None:
+                    insert += 1
+        self.raise_()
+        self.activateWindow()
+        self._focus_terminal_tab(self.tab_widget.indexOf(selected))
+        self._checkpoint_workspace()
+        return True
+
     def _adopt_tab_from(self, src, src_index, insert_index=None):
         """把 src 窗口的第 src_index 页整个搬进本窗口（终端不重建、shell 不断）。
 

@@ -1452,6 +1452,7 @@ TRANSLATIONS = {
     "tab.drag_above": "위로 분할",
     "tab.drag_below": "아래로 분할",
     "tab.drag_detach": "새 창으로 열기",
+    "tab.merge_all": "모든 탭 병합 ({count})",
     "tab.drag_move": "창 이동",
     "tab.api_conflict": "탭마다 API 서버 하나만 실행할 수 있습니다.",
     "tab.record_conflict": "대상 창에서 다른 터미널을 녹화 중입니다.",

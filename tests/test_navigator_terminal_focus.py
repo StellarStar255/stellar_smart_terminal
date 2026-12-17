@@ -3492,3 +3492,86 @@ def test_startup_recovers_inline_handle_during_native_loss(windows, activate_tes
                     assert app.focusWindow() is focus
     finally:
         panel.close()
+
+
+@pytest.mark.parametrize("action", ["move", "reorder", "merge", "missed_release"])
+def test_native_list_held_drag_survives_empty_qt_buttons(windows, activate_test_window, action):
+    app, (source, target) = windows
+    if app.platformName() != 'cocoa':
+        pytest.skip('AppKit forwards floating navigator mouse events')
+    import objc
+    import AppKit
+    from AppKit import NSApp, NSEvent
+    from window_group_move import move_window_to_point
+
+    nav = WindowNavigatorPanel()
+    try:
+        nav.show_floating()
+        activate_test_window(source)
+        nav._force_refresh()
+        listing = nav.window_list
+        item = nav._items_by_window[id(target)]
+        listing.scrollToItem(item)
+        view = objc.objc_object(c_void_p=int(nav.winId()))
+        origin = listing.viewport().mapTo(nav, listing.visualItemRect(item).center())
+
+        def send(kind, pos):
+            point = view.convertPoint_toView_((pos.x(), pos.y()), None)
+            event = NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_(
+                kind, point, 0, 1, view.window().windowNumber(), None, 1, 1, 1.0)
+            NSApp.sendEvent_(event)
+            app.processEvents()
+
+        end = QPoint(-80, origin.y())
+        moved = QSignalSpy(listing.model().rowsMoved)
+        if action == 'move':
+            bounds = source.screen().availableGeometry()
+            target.setGeometry(bounds.x() + 10, bounds.y() + 40, 740, 480)
+            drop = bounds.center() + QPoint(bounds.width() // 5, 0)
+            nav.move(bounds.topLeft() + QPoint(10, 50))
+            QTest.qWait(60)
+            initial = target.geometry()
+            end = nav.mapFromGlobal(drop)
+        elif action == 'reorder':
+            other = listing.visualItemRect(nav._items_by_window[id(source)])
+            end = listing.viewport().mapTo(nav, other.center() + QPoint(
+                0, other.height() // 4 * (1 if listing.row(item) == 0 else -1)))
+        elif action == 'merge':
+            drop = source._tab_drop_strip_rect().center()
+            nav.move(drop + QPoint(70, 60))
+            QTest.qWait(60)
+            assert QApplication.topLevelAt(drop) is source
+            end = nav.mapFromGlobal(drop)
+            page = target.tab_widget.currentWidget()
+        with patch.object(AppKit, 'NSEvent', wraps=NSEvent) as events, patch(
+                'window_navigator.move_window_to_point', wraps=move_window_to_point) as move:
+            events.pressedMouseButtons.return_value = 1
+            send(AppKit.NSEventTypeLeftMouseDown, origin)
+            send(AppKit.NSEventTypeLeftMouseDragged, origin + QPoint(25, 0))
+            send(AppKit.NSEventTypeLeftMouseDragged, end)
+            assert listing.is_dragging()
+            assert not app.mouseButtons() & Qt.MouseButton.LeftButton
+            QTest.qWait(350)
+            assert listing.is_dragging()
+            if action == 'reorder':
+                assert listing._ghost is None
+            else:
+                assert listing._ghost.isVisible()
+            events.pressedMouseButtons.return_value = 0
+            if action == 'missed_release':
+                QTest.qWait(200)
+                assert not listing.is_dragging()
+            send(AppKit.NSEventTypeLeftMouseUp, end)
+            assert not listing.is_dragging()
+            assert listing._ghost is None
+            if action == 'move':
+                move.assert_called_once_with(target, drop)
+                assert target.geometry().topLeft() != initial.topLeft()
+            else:
+                move.assert_not_called()
+            assert len(moved) == int(action == 'reorder')
+            if action == 'merge':
+                assert source.tab_widget.currentWidget() is page
+    finally:
+        nav.close()
+        nav.deleteLater()

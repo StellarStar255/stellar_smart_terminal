@@ -1452,6 +1452,7 @@ TRANSLATIONS = {
     "tab.drag_above": "Dividir acima",
     "tab.drag_below": "Dividir abaixo",
     "tab.drag_detach": "Nova janela",
+    "tab.merge_all": "Juntar todas as abas ({count})",
     "tab.drag_move": "Mover janela",
     "tab.api_conflict": "Só é permitido um servidor API por aba.",
     "tab.record_conflict": "A janela de destino já grava outro terminal.",

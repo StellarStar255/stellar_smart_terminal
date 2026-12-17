@@ -1471,6 +1471,7 @@ TRANSLATIONS = {
     "tab.drag_above": "Yukarı böl",
     "tab.drag_below": "Aşağı böl",
     "tab.drag_detach": "Yeni pencere",
+    "tab.merge_all": "Sekmeleri birleştir ({count})",
     "tab.drag_move": "Pencereyi taşı",
     "tab.api_conflict": "Sekme başına yalnızca bir API sunucusu çalışabilir.",
     "tab.record_conflict": "Hedef pencere başka bir terminali kaydediyor.",

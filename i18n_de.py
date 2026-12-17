@@ -1452,6 +1452,7 @@ TRANSLATIONS = {
     "tab.drag_above": "Oben teilen",
     "tab.drag_below": "Unten teilen",
     "tab.drag_detach": "Neues Fenster",
+    "tab.merge_all": "Alle Tabs übernehmen ({count})",
     "tab.drag_move": "Fenster verschieben",
     "tab.api_conflict": "Nur ein API-Server pro Tab möglich.",
     "tab.record_conflict": "Das Zielfenster zeichnet bereits ein anderes Terminal auf.",

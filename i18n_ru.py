@@ -1452,6 +1452,7 @@ TRANSLATIONS = {
     "tab.drag_above": "Разделить сверху",
     "tab.drag_below": "Разделить снизу",
     "tab.drag_detach": "Новое окно",
+    "tab.merge_all": "Объединить вкладки ({count})",
     "tab.drag_move": "Переместить окно",
     "tab.api_conflict": "На вкладке возможен только один сервер API.",
     "tab.record_conflict": "В целевом окне уже идёт запись другого терминала.",
