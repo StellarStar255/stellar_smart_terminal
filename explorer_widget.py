@@ -816,7 +816,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if self._pending_external_open is not None:
             viewport, _ = self._pending_external_open
             if (event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick)
-                    or (obj is viewport and event.type() == QEvent.Type.Hide)):
+                    or (obj is viewport and event.type() in (QEvent.Type.Hide, QEvent.Type.WindowDeactivate))):
                 self._external_open_timer.stop()
                 self._pending_external_open = None
             elif (obj is viewport and event.type() == QEvent.Type.MouseButtonRelease

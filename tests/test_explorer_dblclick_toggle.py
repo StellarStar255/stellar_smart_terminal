@@ -413,6 +413,68 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
             check_launch()
             self.assertEqual(opened, [])
 
+    def test_shift_double_click_cancel_on_switch_and_retry_with_default_app(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from explorer_widget import _default_app_label
+
+        panel = self.panel
+        panel.single_preview = True
+        folder = Path(self.tmp) / 'garden'
+        folder.mkdir()
+        target = folder / '花园 50% #1.html'
+        target.write_text('<button>Grow</button>')
+        panel.set_root_path(str(folder))
+        self._wait_loaded(str(folder))
+        tree = panel.tree_view
+        for _ in range(150):
+            index = panel._proxy.mapFromSource(panel.model.index(str(target)))
+            if index.isValid() and tree.visualRect(index).isValid():
+                break
+            QTest.qWait(10)
+        pos = tree.visualRect(index).center()
+        self.assertTrue(index.isValid())
+        self.assertEqual(tree.indexAt(pos), index)
+        left = Qt.MouseButton.LeftButton
+        shift = Qt.KeyboardModifier.ShiftModifier
+        plain = Qt.KeyboardModifier.NoModifier
+
+        def gesture():
+            QTest.mouseClick(tree.viewport(), left, shift, pos)
+            QTest.mouseDClick(tree.viewport(), left, shift, pos)
+            QTest.mouseRelease(tree.viewport(), left, shift, pos)
+
+        with patch('explorer_widget.QDesktopServices.openUrl', return_value=True) as launch, \
+                patch('explorer_widget.QMessageBox.warning') as warning, \
+                patch.object(QApplication, 'queryKeyboardModifiers', return_value=shift) as keys:
+            gesture()
+            self.app.sendEvent(panel, QEvent(QEvent.Type.WindowDeactivate))
+            keys.return_value = plain
+            QTest.qWait(90)
+            launch.assert_not_called()
+            self.app.sendEvent(panel, QEvent(QEvent.Type.WindowActivate))
+            menu = panel._build_context_menu(pos)
+            next(a for a in menu.actions() if a.text() == _default_app_label()).trigger()
+            launch.assert_called_once()
+            url = launch.call_args.args[0]
+            self.assertEqual(Path(url.toLocalFile()), target)
+            self.assertFalse(url.hasFragment())
+            for success in (False, True, True):
+                launch.reset_mock()
+                launch.return_value = success
+                gesture()
+                for _ in range(100):
+                    if launch.called:
+                        break
+                    QTest.qWait(10)
+                launch.assert_called_once_with(url)
+                warning.assert_called_once()
+            launch.reset_mock()
+            gesture()
+            panel.shutdown()
+            QTest.qWait(90)
+            launch.assert_not_called()
+
     def test_shift_double_click_folder_still_expands(self):
         from unittest.mock import patch
         tree = self.panel.tree_view
