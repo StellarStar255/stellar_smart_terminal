@@ -125,7 +125,12 @@ class LayoutDragTest(unittest.TestCase):
         item = next(listing.item(i) for i in range(listing.count())
                     if panel._resolve_window(listing.item(i)) is dst)
         listing.scrollToItem(item)
-        point = listing.viewport().mapToGlobal(listing.visualItemRect(item).center())
+        # A long window title can put the full row's center outside the panel.
+        viewport = listing.viewport()
+        visible = listing.visualItemRect(item).intersected(viewport.rect())
+        self.assertFalse(visible.isEmpty())
+        self.assertIs(listing.itemAt(visible.center()), item)
+        point = viewport.mapToGlobal(visible.center())
         with patch.object(self.window, '_global_window_navigator', panel), \
                 patch.object(QApplication, 'topLevelAt', return_value=panel), \
                 patch.object(QCursor, 'pos', return_value=point), \
