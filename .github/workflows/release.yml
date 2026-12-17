@@ -238,7 +238,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: cocoa
         run: |
-          python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py -k "prompt_pins_during_drag"
+          python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py tests/test_split_prompt_pty.py -k "prompt_pins_during_drag or split_prompt_pty"
 
       - name: Verify Git drafts, commit language and Explorer gestures (Cocoa)
         env:
@@ -288,7 +288,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: windows
         run: |
-          python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py -k "prompt_pins_during_drag"
+          python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py tests/test_split_prompt_pty.py -k "prompt_pins_during_drag or split_prompt_pty"
 
       - name: Verify Git drafts, commit language and Explorer gestures (Windows)
         env:
@@ -341,7 +341,7 @@ jobs:
           QT_QPA_PLATFORM: xcb
         run: |
           command -v tmux
-          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py -k "prompt_pins_during_drag"'
+          xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec 'openbox --sm-disable & python -m pytest -v --timeout=60 --timeout-method=thread tests/test_terminal_tui_selection_pty.py tests/test_split_prompt_pty.py -k "prompt_pins_during_drag or split_prompt_pty"'
 
       - name: Verify Git drafts, commit language and Explorer gestures (X11)
         env:

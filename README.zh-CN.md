@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.17 更新说明](docs/releases/v1.36.17.md) — 升级弹窗统一了布局，错误详情可以直接复制，下载进度和重启选项更清晰。
+[v1.36.18 更新说明](docs/releases/v1.36.18.md) — 多次分屏、拖动或调整宽度后，长提示符不再重复，并保留上方输出和正在编辑的命令。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

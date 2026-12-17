@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.17 release notes](docs/releases/v1.36.17.md) — Software Update now shows copyable error details, download progress and restart options in a consistent layout.
+[v1.36.18 release notes](docs/releases/v1.36.18.md) — Long shell prompts no longer repeat when you split, move or resize panes. Output above the prompt and commands in progress stay intact.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

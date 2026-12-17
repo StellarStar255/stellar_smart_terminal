@@ -341,14 +341,14 @@ def map_reflow_position(row_map, old_row, old_col):
 
 @dataclass
 class _ResizeRedraw:
-    old_offset: int
-    start: int
+    anchors: dict[int, tuple[int, str]]
     end: int
-    prefix: str
+    cursor_start: int
+    forced_breaks: dict[int, tuple[int, str]]
     started: bool = False
     erased: bool = False
     up: int = 0
-    matched: int = 0
+    matched: str = ""
     saved: dict = field(default_factory=dict)
 
 
@@ -659,18 +659,43 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         for line_obj, flag in zip(line_objs, new_soft):
             line_obj.soft_wrapped = bool(flag)
 
-        if (not self._in_alt_screen and old_columns != new_columns and
-                cursor is not None and keep and cy == keep - 1 and not bottom_rows):
-            old, new = row_map
-            idx = old_hist_len + cy
-            key = (old[idx][0], 0)
-            old_offset = idx - bisect.bisect_left(old, key)
-            first = bisect.bisect_left(new, key)
+        if (self._in_alt_screen or old_columns == new_columns or
+                cursor is None or not keep or bottom_rows):
+            return
+        old, new = row_map
+        idx = old_hist_len + cy
+        if old[idx][0] != old[-1][0]:
+            return  # Other output below the active logical line.
+        # Readline and zsh can emit CRLF at a prompt boundary. Don't merge
+        # hard breaks. Map possible redraw origins by the number of cursor-up
+        # steps the shell sends in the OLD grid, then verify the text on draw.
+        anchors = {}
+        forced_breaks = {}
+        logical = old[idx][0]
+        while logical >= 0:
+            first = bisect.bisect_left(new, (logical, 0))
             start = first - hist_n
-            if old_offset != new_idx - first and start >= -len(history.top):
-                prefix = ''.join(line_objs[first][x].data for x in range(min(32, new_columns)))
+            if start < -len(history.top):
+                break
+            origin = bisect.bisect_left(old, (logical, 0))
+            up = idx - origin
+            breaks = old[idx][0] - logical
+            forced = 0 < breaks < up and start != cursor.y - breaks
+            if start != cursor.y - up or forced:
+                row = line_objs[first]
+                prefix = ''.join(row[x].data for x in range(min(16, new_columns))).rstrip()
                 if prefix.strip():
-                    return _ResizeRedraw(old_offset, start, screen_n - 1, prefix.rstrip())
+                    if start != cursor.y - up:
+                        anchors[up] = (start, prefix)
+                    # Readline sometimes counts only its explicit CRLFs
+                    # when the PTY also auto-wrapped the intervening text.
+                    if forced and len(prefix) >= 12:
+                        forced_breaks[breaks] = (start, prefix)
+            if origin <= old_hist_len or start <= 0:
+                break
+            logical -= 1
+        if anchors or forced_breaks:
+            return _ResizeRedraw(anchors, screen_n - 1, cursor.y, forced_breaks)
 
     def before_event(self, event):
         super().before_event(event)
@@ -698,12 +723,12 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         redraw = self._resize_redraw
         if redraw is None:
             return
-        if how or self.cursor.x or redraw.up > redraw.old_offset:
+        if how or self.cursor.x or redraw.up > max(redraw.anchors.keys() | redraw.forced_breaks.keys()):
             self._resize_redraw = None
             return
         redraw.erased = True
         # Widening: a shell may erase earlier output before drawing anything.
-        for y in range(self.cursor.y, redraw.start):
+        for y in range(self.cursor.y, redraw.cursor_start):
             if y in redraw.saved:
                 break
             redraw.saved[y] = copy(self.buffer[y])
@@ -714,30 +739,39 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
 
     def _finish_resize_redraw(self, text):
         redraw, self._resize_redraw = self._resize_redraw, None
-        if not redraw.erased or redraw.up != redraw.old_offset or not text:
+        if not redraw.erased or not text:
             return
         # Keep partial matches on the physical row until the whole prefix
         # matches. A split read or a colour change may leave just one glyph.
-        remaining = redraw.prefix[redraw.matched:]
-        if not text.startswith(remaining):
-            if remaining.startswith(text):
-                if self.cursor.y < redraw.start and self.cursor.y not in redraw.saved:
+        sample = redraw.matched + text[:16]
+        for candidates in (redraw.anchors, redraw.forced_breaks):
+            if redraw.up not in candidates:
+                continue
+            start, prefix = candidates[redraw.up]
+            if sample.startswith(prefix):
+                break
+            if prefix.startswith(sample):
+                if self.cursor.y < start and self.cursor.y not in redraw.saved:
                     redraw.saved[self.cursor.y] = copy(self.buffer[self.cursor.y])
-                redraw.matched += len(text)
+                redraw.matched = sample
                 self._resize_redraw = redraw
+                return
+        else:
             return
-        if -redraw.start > len(self.history.top):
+        if -start > len(self.history.top):
             return
         row = self.buffer[self.cursor.y]
         partial = {x: row[x] for x in range(self.cursor.x)}
         # Narrowing: go back to the logical start, including any prefix
         # pushed into scrollback. Only the shell's own redraw replaces it.
-        self.buffer.update(redraw.saved)
-        self.dirty.update(redraw.saved)
-        for _ in range(-redraw.start):
+        for y, saved in redraw.saved.items():
+            if y < start:
+                self.buffer[y] = saved
+                self.dirty.add(y)
+        for _ in range(-start):
             self.history.top.pop()
             self._total_history_lines -= 1
-        self.cursor.y = max(0, redraw.start)
+        self.cursor.y = max(0, start)
         for y in range(self.cursor.y, redraw.end + 1):
             self.buffer.pop(y, None)
             self.dirty.add(y)

@@ -304,6 +304,20 @@ class TestShellResizeRedraw(TerminalReflowBase):
         self.assertEqual(w.screen.buffer[1][0].fg, 'green')
         self.assertEqual(w.screen.buffer[1][6].fg, 'default')
 
+    def test_hard_prompt_break_and_auto_wrapped_input(self):
+        for width, target, segments in (
+                (len(self.prompt), 22, [self.prompt, 'echo pending']),
+                (38, 41, [self.prompt[:24], self.prompt[24:] + 'echo pending', 'tail']),
+                (38, 21, [self.prompt[:24], self.prompt[24:] + 'echo pending', 'tail'])):
+            with self.subTest(width=width, target=target):
+                w = self.make_widget(width)
+                self.feed(w, 'keep\r\n' + '\r\n'.join(segments))
+                self.resize_screen(w, 10, target)
+                text = ''.join(segments)
+                self.feed(w, '\r\033[K\r' + '\033[A\033[K\r' * (len(segments) - 1) + text)
+                self.assertEqual(self.screen_texts(w)[0], 'keep')
+                self.assertEqual(''.join(w.screen.display[1:]).rstrip(), text)
+
     def test_normal_physical_line_update(self):
         w = self.make_widget(90)
         self.feed(w, self.prompt)
