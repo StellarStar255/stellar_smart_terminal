@@ -102,8 +102,8 @@ def _cocoa_resize_recovery():
     return recover
 
 
-class HoverToolTipPlacement(QObject):
-    """Handle pointer recovery and tooltip placement in one application hover filter."""
+class HoverToolTipPlacement(DialogCloseShortcutFilter):
+    """Use one global event filter for pointer recovery, tooltips and dialog shortcuts."""
 
     def __init__(self, app):
         super().__init__(app)
@@ -162,6 +162,8 @@ class HoverToolTipPlacement(QObject):
         elif kind == QEvent.Type.ToolTip and isinstance(obj, QWidget):
             self._anchor = self._hover_rect(obj, event.pos())
             self._request_finished.start(0)
+        elif kind == QEvent.Type.KeyPress:
+            return super().eventFilter(obj, event)
         elif (not self._anchor.isEmpty()
               and kind in (QEvent.Type.Show, QEvent.Type.Move, QEvent.Type.Resize)
               and isinstance(obj, QWidget) and obj.inherits("QTipLabel")
@@ -653,7 +655,14 @@ class SmartTerminalApplication(QApplication):
                     continue
         self._pending_open_dirs.append(path)
 
+    # Handle Quit on its sole receiver. Installing a separate global filter
+    # would dispatch every widget construction and style event to Python.
+    handles_batch_quit = True
+
     def event(self, e):
+        if e.type() == QEvent.Type.Quit:
+            with MainWindow._batch_window_exit():
+                return super().event(e)
         if e.type() == QEvent.Type.FileOpen:
             path = e.file()
             if path:
@@ -818,10 +827,6 @@ def main():
 
     # 安装 Ctrl+C (SIGINT) 处理器：在终端里按两次 Ctrl+C 可保存并退出
     install_sigint_handler(app)
-
-    # 所有 QDialog 弹窗支持 Cmd+W / Ctrl+W 关闭（保持引用防 GC）
-    app._dialog_close_filter = DialogCloseShortcutFilter(app)
-    app.installEventFilter(app._dialog_close_filter)
 
     if os.environ.get('STELLAR_UI_WATCHDOG') != '0':
         from ui_watchdog import UiWatchdog

@@ -146,6 +146,50 @@ class LayoutDragTest(unittest.TestCase):
             self.assertIsNone(panel._hovered_item)
         panel.hide()
 
+    def test_detach_reserves_sidebar_before_loading_content(self):
+        import tempfile
+        src = self.new_window()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name in ('git', 'explorer'):
+            with self.subTest(name=name):
+                src._apply_sidebar_panel(name)
+                self.app.processEvents()
+                index = src._add_new_tab(tab_name='Orchard', tab_cwd=folder.name)
+                width = src.sidebar_splitter.sizes()[0]
+                child = src._detach_tab(index)
+                try:
+                    self.assertEqual(child._current_sidebar_panel(), name)
+                    self.assertFalse(hasattr(child, name + '_panel'))
+                    self.assertEqual(child._main_content_stack.count(), 1)
+                    self.wait_for_cleanup(lambda: hasattr(child, name + '_panel'))
+                    self.assertEqual(child.sidebar_splitter.sizes()[0], width)
+                    self.assertEqual(child._main_content_stack.count(), 1)
+                    if name == 'git':
+                        self.assertEqual(child._git_picker.workspace, os.path.realpath(folder.name))
+                        child._show_git_output('Harvest', 'Done')
+                        self.assertEqual(child._main_content_stack.currentWidget(), child.git_output_view)
+                        self.assertEqual(child._main_content_stack.count(), 2)
+                    else:
+                        self.assertTrue(os.path.samefile(child.explorer_panel._current_path, folder.name))
+                finally:
+                    child._force_closing = True
+                    child.close()
+
+    def test_detach_respects_sidebar_switch_before_first_paint(self):
+        src = self.new_window()
+        src._apply_sidebar_panel('git')
+        child = src._detach_tab(src._add_new_tab(tab_name='Brook'))
+        try:
+            child._apply_sidebar_panel('explorer')
+            QTest.qWait(150)
+            self.assertTrue(child.explorer_panel.isVisible())
+            self.assertFalse(hasattr(child, 'git_panel'))
+            self.assertFalse(child._git_picker.workspace)
+        finally:
+            child._force_closing = True
+            child.close()
+
     def test_navigator_detach_live_tab_cancel_restore_and_undo(self):
         import sys
         import tempfile

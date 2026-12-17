@@ -70,7 +70,6 @@ from session_manager import SessionManager, Session, SessionEntry
 from exporter import export_session
 from history_dialog import HistoryDialog
 # openai_server（OpenAIServerManager）在 __init__ 里惰性导入：只有建窗口才用到
-from git_widget import GitDiffView, GitOutputView
 from window_navigator import NAV_PRIORITY, WindowNavigatorPanel, _WindowSwitchHover
 from main_window_update import UpdateMixin  # 应用内更新流程（从 main_window 拆出）
 from main_window_theme import ThemeMixin  # 主题/配色（从 main_window 拆出）
@@ -322,6 +321,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         )
 
         self._initial_tab_data = initial_tab_data  # 保存初始 tab 数据
+        self._pending_detach_sidebar = False
         self._from_live_tab = bool(initial_tab_data and initial_tab_data.get('splitter') is not None)
         self._custom_window_title = window_title  # 自定义窗口标题
         self._macos_window_configured = False  # macOS 原生窗口标志（需在 showEvent 之前初始化）
@@ -544,7 +544,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         sidebar = self._last_sidebar_panel if sidebar_open else None
         if self._from_live_tab:
             sidebar = initial_tab_data.get('source_sidebar', sidebar)
-        self._apply_sidebar_panel(sidebar)
+        # Reserve the inherited width now, load the contents after first paint.
+        self._pending_detach_sidebar = self._from_live_tab and sidebar in ('git', 'explorer')
+        self._apply_sidebar_panel(sidebar, defer_content=self._pending_detach_sidebar)
         if not initial_tab_data and self._saved_log_panel_visible:
             self._toggle_log_panel()
         self._sync_embedded_nav()
@@ -579,6 +581,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self._auto_update_timer.timeout.connect(
                 self._maybe_auto_check_updates)
             self._auto_update_timer.start(5000)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._pending_detach_sidebar:
+            self._pending_detach_sidebar = False
+            # Leave a turn for terminal input and the compositor. The bound
+            # slot is disconnected by Qt if undo destroys the window first.
+            QTimer.singleShot(40, self._load_detached_sidebar)
+
+    def _load_detached_sidebar(self):
+        if self._closing_in_progress:
+            return
+        if self.git_panel_visible and not self._git_picker.workspace:
+            self._git_picker.set_workspace(self._window_cwd, rescan=True)
+        elif self.explorer_panel_visible and not hasattr(self, 'explorer_panel'):
+            self._ensure_explorer_panel()
 
     def showEvent(self, event):
         """窗口显示事件 - 设置 macOS 原生窗口属性"""
@@ -834,17 +852,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         self._setup_sidebar_panels()
 
-        # 主内容区用堆叠：第 0 页是终端，第 1 页是 Git 的左右并排 diff
-        # （双击文件查看 diff 时切到第 1 页，占用整块右侧大空间，返回时切回终端）
+        # Git detail pages are created on demand. The terminal stays at index 0.
         self._main_content_stack = QStackedWidget()
-        self._main_content_stack.addWidget(self.tab_widget)  # index 0: 终端
-        _diff_theme = self.THEMES.get(self.current_theme, next(iter(self.THEMES.values())))
-        self.git_diff_view = GitDiffView(theme=_diff_theme)
-        self.git_diff_view.closed.connect(self._hide_git_diff)
-        self._main_content_stack.addWidget(self.git_diff_view)  # index 1: diff
-        self.git_output_view = GitOutputView(theme=_diff_theme)
-        self.git_output_view.closed.connect(self._hide_git_diff)
-        self._main_content_stack.addWidget(self.git_output_view)  # index 2: pull 输出
+        self._main_content_stack.addWidget(self.tab_widget)
         self.main_splitter.addWidget(self._main_content_stack)
 
         self._setup_log_panel()
@@ -6173,16 +6183,16 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if window._file_sidebar_open() != opened:
                 window._apply_sidebar_panel(window._last_sidebar_panel if opened else None)
 
-    def _apply_sidebar_panel(self, panel):
+    def _apply_sidebar_panel(self, panel, *, defer_content=False):
         """Apply a panel locally during restore or cross-window synchronization."""
         current = self._current_sidebar_panel()
         if current == panel:
             return
         target = panel or current
         if target == 'explorer':
-            self._toggle_explorer_panel(sync_visibility=False)
+            self._toggle_explorer_panel(sync_visibility=False, defer_content=defer_content)
         elif target == 'git':
-            self._toggle_git_panel(sync_visibility=False)
+            self._toggle_git_panel(sync_visibility=False, defer_content=defer_content)
         elif target == 'remote':
             self._toggle_remote_panel(sync_visibility=False)
 
@@ -6552,8 +6562,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if hasattr(self, '_git_title'):
             self._git_title.setText(t("toolbar.git"))
 
-        self.git_diff_view.apply_language()
-        self.git_output_view.apply_language()
+        for view in self._git_detail_views():
+            view.apply_language()
         self._remote_title.setText(t("remote.title"))
         self.nav_panel.apply_language()
         self.sidebar_sync_checkbox.setText(t("sidebar.sync_heights"))
@@ -7703,7 +7713,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if cls._quit_event_filter is not None:
             return
         app = QApplication.instance()
-        if app is None:
+        if app is None or getattr(app, 'handles_batch_quit', False):
             return
         cls._quit_event_filter = _QuitEventFilter(cls, app)
         app.installEventFilter(cls._quit_event_filter)

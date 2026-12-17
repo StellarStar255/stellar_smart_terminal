@@ -857,10 +857,8 @@ class ThemeMixin:
         # Git 面板样式
         if hasattr(self, 'git_panel'):
             self.git_panel.apply_theme(t)
-        if hasattr(self, 'git_diff_view'):
-            self.git_diff_view.apply_theme(t)
-        if hasattr(self, 'git_output_view'):
-            self.git_output_view.apply_theme(t)
+        for view in self._git_detail_views():
+            view.apply_theme(t)
 
         # Git 面板容器标题栏样式（直接使用保存的引用，避免 findChildren 搜索）
         if hasattr(self, '_git_header'):

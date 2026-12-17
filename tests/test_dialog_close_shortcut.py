@@ -15,14 +15,14 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QLineEdit, QMainWindow,
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 
-from app import DialogCloseShortcutFilter
+from app import HoverToolTipPlacement
 
 
 class TestDialogCloseShortcut(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
-        cls.filter = DialogCloseShortcutFilter(cls.app)
+        cls.filter = HoverToolTipPlacement(cls.app)
         cls.app.installEventFilter(cls.filter)
 
     @classmethod

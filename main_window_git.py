@@ -1,14 +1,37 @@
 """MainWindow 的 Git 侧面板混入（从 main_window.py 拆出）。面板搭建、显示/隐藏、diff/output 查看、GUI 字体应用。纯方法搬迁，行为不变。"""
 import time
+from functools import cached_property
 
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 from git_repository_picker import GitRepositoryPicker
-from git_widget import GitPanel
+from git_widget import GitDiffView, GitOutputView, GitPanel
 from transfer_progress import ElidedLabel
 
 
 class GitPanelMixin:
+
+    def _git_detail_views(self):
+        # Refresh only existing pages without triggering their descriptors.
+        for name in ('git_diff_view', 'git_output_view'):
+            if name in vars(self):
+                yield vars(self)[name]
+
+    def _create_git_detail(self, view_type):
+        view = view_type(theme=self.THEMES.get(self.current_theme, self.THEMES["午夜黑"]))
+        view.closed.connect(self._hide_git_diff)
+        self._main_content_stack.addWidget(view)
+        if self._gui_font_size > 0:
+            self._scale_gui_font_sizes(self._gui_font_size, root=view)
+        return view
+
+    @cached_property
+    def git_diff_view(self):
+        return self._create_git_detail(GitDiffView)
+
+    @cached_property
+    def git_output_view(self):
+        return self._create_git_detail(GitOutputView)
 
     def _apply_gui_font_to_git_panel(self):
         """把当前 GUI 字号应用到 Git 面板：diff 查看器 + 提交 graph（默认12pt，6-32）。
@@ -149,8 +172,9 @@ class GitPanelMixin:
         panel = getattr(self, 'git_panel', None)
         if panel is not None and (panel.git_manager._repo_path or '') != root:
             # Each in-flight operation keeps the panel and manager it started with.
-            self.git_diff_view.set_context(None, None, False)
-            if self._main_content_stack.currentWidget() in (self.git_diff_view, self.git_output_view):
+            if 'git_diff_view' in vars(self):
+                self.git_diff_view.set_context(None, None, False)
+            if self._main_content_stack.currentWidget() in self._git_detail_views():
                 self._hide_git_diff()
             self._pending_git_panels[panel.git_manager._repo_path] = panel
             panel.set_background(True)
@@ -236,7 +260,7 @@ class GitPanelMixin:
         self._main_content_stack.setCurrentWidget(self.git_output_view)
 
     def _on_git_worktree_context_invalidated(self):
-        if self.sender() is not self.git_panel:
+        if self.sender() is not self.git_panel or 'git_diff_view' not in vars(self):
             return
         self.git_diff_view.set_context(None, None, False)
         if self._main_content_stack.currentWidget() is self.git_diff_view:
@@ -248,7 +272,7 @@ class GitPanelMixin:
             self.git_panel.cancel_detail_request()
         self._main_content_stack.setCurrentWidget(self.tab_widget)
 
-    def _toggle_git_panel(self, *, selected=None, sync_visibility=True):
+    def _toggle_git_panel(self, *, selected=None, sync_visibility=True, defer_content=False):
         """切换 Git 面板显示"""
         self.git_panel_visible = not self.git_panel_visible
         self.git_toggle_btn.setChecked(self.git_panel_visible)
@@ -280,7 +304,8 @@ class GitPanelMixin:
             self.git_panel_container.show()
             self.left_panel_container.show()
             # 设置仓库路径
-            self._git_picker.set_workspace(self._window_cwd, selected=selected, rescan=True)
+            if not defer_content:
+                self._git_picker.set_workspace(self._window_cwd, selected=selected, rescan=True)
             # 同时隐藏 Remote 面板
             if getattr(self, 'remote_panel_visible', False):
                 self.remote_panel_visible = False

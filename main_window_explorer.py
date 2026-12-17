@@ -271,6 +271,9 @@ class ExplorerPanelMixin:
         panel.file_deleted.connect(self._editor_path_deleted)
         panel.move_target_open = self._editor_target_open
         self._on_explorer_favorites_changed()
+        # A shortcut can request the panel before the deferred first load.
+        if self.explorer_panel_visible:
+            panel.set_root_path(self._window_cwd)
         return panel
 
     @staticmethod
@@ -395,7 +398,7 @@ class ExplorerPanelMixin:
         if hasattr(self, 'explorer_panel'):
             self.explorer_panel.refresh()
 
-    def _toggle_explorer_panel(self, *, focus_view=False, sync_visibility=True):
+    def _toggle_explorer_panel(self, *, focus_view=False, sync_visibility=True, defer_content=False):
         """切换 Explorer 面板显示"""
         self.explorer_panel_visible = not self.explorer_panel_visible
         self.explorer_toggle_btn.setChecked(self.explorer_panel_visible)
@@ -413,11 +416,13 @@ class ExplorerPanelMixin:
                     self.remote_toggle_btn.setChecked(False)
                 self.remote_panel_container.hide()
 
-            self._ensure_explorer_panel()
             self.explorer_panel_container.show()
             self.left_panel_container.show()
             # 设置根目录为当前工作目录（路径未变时内部会跳过重扫描）
-            self.explorer_panel.set_root_path(self._window_cwd)
+            if hasattr(self, 'explorer_panel'):
+                self.explorer_panel.set_root_path(self._window_cwd)
+            elif not defer_content or focus_view:
+                self._ensure_explorer_panel()
 
             # 恢复文件编辑器（如果之前有打开的文件）
             if not self.editor_area.isHidden() and self._editor_has_any_file():
