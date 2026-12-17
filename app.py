@@ -67,11 +67,47 @@ class DialogCloseShortcutFilter(QObject):
         return super().eventFilter(obj, event)
 
 
+def _cocoa_resize_recovery():
+    """AppKit can retain a frame cursor while Qt already reports an arrow."""
+    if QApplication.platformName() != 'cocoa':
+        return None
+    try:
+        import AppKit
+        cursor = AppKit.NSCursor
+        resize = cursor.frameResizeCursorFromPosition_inDirections_
+        arrow = cursor.arrowCursor()
+        frames = tuple(resize(getattr(AppKit, 'NSCursorFrameResizePosition' + edge),
+                              AppKit.NSCursorFrameResizeDirectionsAll)
+                       for edge in ('TopLeft', 'TopRight', 'BottomLeft', 'BottomRight',
+                                    'Left', 'Right', 'Top', 'Bottom'))
+    except (ImportError, AttributeError):
+        return None  # Older macOS or PyObjC without the frame cursor API.
+
+    def recover(widget, event):
+        if event.buttons() or widget.cursor().shape() != Qt.CursorShape.ArrowCursor:
+            return
+        current = cursor.currentCursor()
+        if current is arrow or current not in frames:
+            return
+        if (QApplication.applicationState() != Qt.ApplicationState.ApplicationActive
+                or QApplication.overrideCursor() is not None or QWidget.mouseGrabber() is not None
+                or QApplication.activePopupWidget() is not None):
+            return
+        # AppKit owns the resize zone even when Qt hits an ordinary child there.
+        window = widget.window()
+        pos = widget.mapTo(window, event.position().toPoint())
+        if window.rect().adjusted(8, 8, -8, -8).contains(pos):
+            arrow.set()
+
+    return recover
+
+
 class HoverToolTipPlacement(QObject):
-    """Keep Qt's hover tooltip outside the control or item that opened it."""
+    """Handle pointer recovery and tooltip placement in one application hover filter."""
 
     def __init__(self, app):
         super().__init__(app)
+        self._recover_cursor = _cocoa_resize_recovery()
         self._anchor = QRect()
         self._request_finished = QTimer(self)
         self._request_finished.setSingleShot(True)
@@ -120,7 +156,10 @@ class HoverToolTipPlacement(QObject):
 
     def eventFilter(self, obj, event):
         kind = event.type()
-        if kind == QEvent.Type.ToolTip and isinstance(obj, QWidget):
+        if (kind == QEvent.Type.MouseMove and self._recover_cursor is not None
+                and event.spontaneous() and isinstance(obj, QWidget)):
+            self._recover_cursor(obj, event)
+        elif kind == QEvent.Type.ToolTip and isinstance(obj, QWidget):
             self._anchor = self._hover_rect(obj, event.pos())
             self._request_finished.start(0)
         elif (not self._anchor.isEmpty()
