@@ -348,12 +348,12 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
         panel.single_preview = True
         folder = Path(self.tmp) / 'recipes'
         folder.mkdir()
-        for name in ('apple.txt', 'bread.txt', 'tea #1.txt'):
+        for name in ('apple.txt', 'bread.txt', 'tea #1.html'):
             (folder / name).write_text(name)
         panel.set_root_path(str(folder))
         self._wait_loaded(str(folder))
         tree = panel.tree_view
-        target = str(folder / 'tea #1.txt')
+        target = str(folder / 'tea #1.html')
         opened = []
         panel.file_preview_requested.connect(lambda path, line: opened.append(path))
         panel.file_edit_requested.connect(lambda path, line: opened.append(path))
@@ -379,11 +379,26 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
             self.assertEqual(len(tree.selectionModel().selectedRows()), 3)
             launch.assert_not_called()
             QTest.mouseDClick(tree.viewport(), left, shift, pos)
-            QTest.mouseRelease(tree.viewport(), left, shift, pos)
+            launch.assert_not_called()
+            with patch.object(QApplication, 'queryKeyboardModifiers', return_value=shift) as keys:
+                QTest.mouseRelease(tree.viewport(), left, shift, pos)
+                QTest.qWait(60)
+                launch.assert_not_called()
+                keys.return_value = Qt.KeyboardModifier.NoModifier
+                QTest.qWait(80)
             check_launch()
             self.assertFalse(tree._rename_timer.isActive())
             launch.reset_mock()
-            panel._on_search_results(panel._search_gen, [(target, False, 'tea #1.txt', 8, 'tea')], False)
+            # A new click cancels a deferred launch and keeps its own release.
+            QTest.mouseClick(tree.viewport(), left, shift, pos)
+            QTest.mouseDClick(tree.viewport(), left, shift, pos)
+            QTest.mouseRelease(tree.viewport(), left, shift, pos)
+            QTest.mouseClick(tree.viewport(), left, Qt.KeyboardModifier.NoModifier, pos)
+            QTest.qWait(80)
+            launch.assert_not_called()
+            self.assertEqual(opened, [target])
+            opened.clear()
+            panel._on_search_results(panel._search_gen, [(target, False, 'tea #1.html', 8, 'tea')], False)
             results = panel.search_results
             tree.hide()
             results.show()
@@ -391,7 +406,10 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
             pos = results.visualItemRect(results.item(0)).center()
             QTest.mouseClick(results.viewport(), left, shift, pos)
             QTest.mouseDClick(results.viewport(), left, shift, pos)
-            QTest.mouseRelease(results.viewport(), left, shift, pos)
+            launch.assert_not_called()
+            # Releasing Shift first must not turn the final mouse-up into a preview.
+            QTest.mouseRelease(results.viewport(), left, Qt.KeyboardModifier.NoModifier, pos)
+            QTest.qWait(80)
             check_launch()
             self.assertEqual(opened, [])
 

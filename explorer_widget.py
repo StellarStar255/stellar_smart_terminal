@@ -656,6 +656,10 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._refresh_after_edit = False
         self._reveal_index = None
         self._refresh_scroll = None
+        self._pending_external_open = None
+        self._external_open_timer = QTimer(self)
+        self._external_open_timer.setInterval(25)
+        self._external_open_timer.timeout.connect(self._finish_external_open)
         self._setup_ui()
         self._connect_signals()
 
@@ -809,6 +813,18 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 QEvent.Type.Wheel, QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
             self._refresh_scroll = None
             self._reveal_index = None
+        if self._pending_external_open is not None:
+            viewport, _ = self._pending_external_open
+            if (event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick)
+                    or (obj is viewport and event.type() == QEvent.Type.Hide)):
+                self._external_open_timer.stop()
+                self._pending_external_open = None
+            elif (obj is viewport and event.type() == QEvent.Type.MouseButtonRelease
+                  and event.button() == Qt.MouseButton.LeftButton):
+                # Consume the matching release too. If Shift came up first,
+                # the view would otherwise emit a plain click and preview.
+                self._external_open_timer.start()
+                return True
         # Use the actual double-click target, never the Shift-selected range.
         if (event.type() == QEvent.Type.MouseButtonDblClick
                 and event.button() == Qt.MouseButton.LeftButton
@@ -826,7 +842,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 if data and not data[1]:
                     path = data[0]
             if path and os.path.isfile(path):
-                self._open_file(path)
+                self._pending_external_open = (obj, path)
                 return True
         # Cocoa treats Command-Up as a text navigation key in the search field.
         if (sys.platform == 'darwin' and obj is getattr(self, 'search_edit', None)
@@ -2113,6 +2129,15 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 # 编辑器展示不了的格式（Excel 等）→ 系统默认应用打开
                 self._open_file(file_path)
 
+    def _finish_external_open(self):
+        # Query live state even if focus moved and Qt missed the key release.
+        if QApplication.queryKeyboardModifiers() & Qt.KeyboardModifier.ShiftModifier:
+            return
+        self._external_open_timer.stop()
+        _, path = self._pending_external_open
+        self._pending_external_open = None
+        self._open_file(path)
+
     def _open_file(self, file_path: str):
         """使用系统默认应用打开文件"""
         url = QUrl.fromLocalFile(file_path)
@@ -2662,6 +2687,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def shutdown(self):
         """释放本地工作线程池（关窗/关面板时调用；幂等）。"""
+        self._external_open_timer.stop()
+        self._pending_external_open = None
         self._search_timer.stop()
         self._local_search.invalidate()
         pool = self._local_pool
