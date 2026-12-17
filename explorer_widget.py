@@ -10,6 +10,9 @@ import sys
 import re
 import subprocess
 import shutil
+import tempfile
+import unicodedata
+import stat
 import shlex
 import threading
 from collections import deque
@@ -19,7 +22,8 @@ from typing import Optional
 
 from i18n import t
 from transfer_progress import ProgressText
-from ssh_process_io import TransferCancelledError
+from ssh_process_io import TransferCancelledError, TransferCancellation, check_transfer_cancelled
+from file_persistence import rename_new_entry, _replace_file
 import explorer_clipboard
 import explorer_common
 import explorer_favorites
@@ -442,14 +446,16 @@ _SIZE_SCAN_CAP = 50000     # 目录条目超过这个数就放弃精确统计（
 def local_entry_size(path: str) -> int:
     """复制/移动前算总字节数，给进度条当分母；算不出（超大目录）返回 0。
 
-    文件跟随软链（复制也是跟随的）；目录内不进软链，与 copytree(symlinks=True)
-    一致。
+    复制保留软链本身，统计时不追踪链接。
     """
     try:
-        if os.path.isdir(path) and not os.path.islink(path):
+        if os.path.islink(path):
+            return 0
+        if os.path.isdir(path):
             total = 0
             seen = 0
             for root, dirs, files in os.walk(path, followlinks=False):
+                check_transfer_cancelled()
                 for f in files:
                     fp = os.path.join(root, f)
                     if os.path.islink(fp):
@@ -467,25 +473,140 @@ def local_entry_size(path: str) -> int:
         return 0
 
 
-def _prepare_local_copy(src: str, dst: str, overwrite: bool) -> int:
-    """复制/移动前的准备，在工作线程里跑：覆盖时先删掉目标，再统计源大小。
+def _entry_version(path):
+    info = os.lstat(path)
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
 
-    以前这两步都在 GUI 线程同步做——local_entry_size 要 os.walk 最多 5 万
-    条目、覆盖一个大目录的 rmtree 更是秒级，期间整个窗口无响应。
-    返回值给进度条当分母（算不出返回 0）。
-    """
-    if overwrite and os.path.lexists(dst):
-        if os.path.isdir(dst) and not os.path.islink(dst):
-            shutil.rmtree(dst)
-        else:
-            os.remove(dst)
-    return local_entry_size(src)
+
+def _inside_directory(path, directory):
+    # Compare directory identities too: a case-insensitive volume may accept
+    # different spellings of the same path even when normcase is a no-op.
+    parent = Path(path).resolve()
+    folder = Path(directory).resolve()
+    if parent.is_relative_to(folder):
+        return True
+    index = len(parent.parts) - len(folder.parts)
+    return index >= 0 and os.path.samefile(parent.parents[index - 1] if index else parent, folder)
+
+
+def _check_local_paths(src, dst, expected):
+    source = os.lstat(src)
+    if stat.S_ISDIR(source.st_mode) and _inside_directory(os.path.dirname(dst), src):
+        raise OSError(t("explorer.move_inside"))
+    if expected is not None:
+        if os.path.samestat(source, os.lstat(dst)):
+            raise shutil.SameFileError(src, dst)
+        if stat.S_ISDIR(expected[2]) and _inside_directory(os.path.dirname(src), dst):
+            raise OSError(t("explorer.copy_ancestor"))
+
+
+class _LocalDestinations:
+    """Reserve batch names before workers run, including keep-both suffixes."""
+
+    def __init__(self, target, resolve, sources):
+        self.sources = sources
+        self.target = os.path.abspath(target)
+        self.resolve = resolve
+        # A drop can contain a source already in the target folder. Protect
+        # that name even if the other folder's namesake is processed first.
+        self.reserved = set()
+        parents = {}
+        for source in sources:
+            parent, name = os.path.split(os.path.abspath(source))
+            if parent not in parents:
+                try:
+                    parents[parent] = os.path.samefile(parent, self.target)
+                except OSError:
+                    parents[parent] = False  # plan() reports missing sources per row
+            if parents[parent]:
+                self.reserved.add(self._key(name))
+        self.sticky = None
+        self.cancelled = False
+
+    @staticmethod
+    def _key(name):
+        if sys.platform == 'darwin':
+            return unicodedata.normalize('NFC', name).casefold()
+        return os.path.normcase(name)
+
+    def _taken(self, name):
+        return self._key(name) in self.reserved or os.path.lexists(os.path.join(self.target, name))
+
+    def plan(self, src, *, duplicate_in_place=False):
+        src = os.path.abspath(src)
+        os.lstat(src)
+        name = os.path.basename(src)
+        same = os.path.samefile(os.path.dirname(src), self.target)
+        if same and not duplicate_in_place:
+            return None
+        dst = os.path.join(self.target, name)
+        expected = None
+        keep = same or self._key(name) in self.reserved
+        if not keep and os.path.lexists(dst):
+            version = _entry_version(dst)
+            decision = self.resolve(name, self.sticky)
+            if decision is None:
+                self.cancelled = True
+                return None
+            action, sticky = decision
+            if sticky:
+                self.sticky = action
+            if action == "skip":
+                return None
+            if action == "overwrite":
+                # Replacing a folder must not remove another source in the batch.
+                if stat.S_ISDIR(version[2]):
+                    for other in self.sources:
+                        if _inside_directory(os.path.dirname(os.path.abspath(other)), dst):
+                            raise OSError(t("explorer.copy_ancestor"))
+                expected = version
+            else:
+                keep = True
+        if keep:
+            name = explorer_clipboard.next_free_name(name, self._taken, max_utf8_bytes=255)
+            dst = os.path.join(self.target, name)
+        _check_local_paths(src, dst, expected)
+        self.reserved.add(self._key(name))
+        return dst, expected
+
+
+_local_publish_lock = threading.Lock()
+
+
+def _publish_local_entry(incoming, dst, staging, expected):
+    """Commit a complete entry. Never clean up a backup that failed to restore."""
+    with _local_publish_lock:
+        check_transfer_cancelled()
+        if expected is None:
+            rename_new_entry(incoming, dst)
+            return
+        if _entry_version(dst) != expected:
+            raise FileExistsError(t("editor.file_changed_title") + " " + dst)
+        if not stat.S_ISDIR(expected[2]) and not stat.S_ISDIR(os.lstat(incoming).st_mode):
+            _replace_file(incoming, dst)
+            return
+        previous = os.path.join(staging, 'previous')
+        os.rename(dst, previous)
+        try:
+            rename_new_entry(incoming, dst)
+        except BaseException:
+            try:
+                rename_new_entry(previous, dst)
+            except OSError as exc:
+                raise RuntimeError(t("remote.download_restore_failed", target=dst,
+                                     backup=previous, error=str(exc))) from exc
+            raise
 
 
 def _copy_file_reporting(src: str, dst: str, report) -> None:
     """copy2 的分块版：每写一块就上报增量字节，让单个大文件也有进度。"""
-    with open(src, 'rb') as fs, open(dst, 'wb') as fd:
+    check_transfer_cancelled()
+    if not stat.S_ISREG(os.lstat(src).st_mode):
+        raise shutil.SpecialFileError(src)
+    with open(src, 'rb') as fs, open(dst, 'xb') as fd:
         while True:
+            check_transfer_cancelled()
             buf = fs.read(_COPY_CHUNK)
             if not buf:
                 break
@@ -498,38 +619,72 @@ def _copy_file_reporting(src: str, dst: str, report) -> None:
 
 
 def copy_local_entry(src: str, dst: str, move: bool = False,
-                     on_bytes=None) -> None:
-    """在工作线程里执行的本地复制/移动（不碰任何 Qt 对象）。
+                     on_bytes=None, expected=None) -> None:
+    """Stage on the destination volume. Same-volume moves commit by rename."""
+    src, dst = os.path.abspath(src), os.path.abspath(dst)
+    parent = os.path.dirname(dst)
+    _check_local_paths(src, dst, expected)
+    original = _entry_version(src)
+    directory = stat.S_ISDIR(original[2])
+    direct = move and original[0] == os.stat(parent).st_dev
+    total = 0
+    # A directory timestamp alone does not detect edits to existing children.
+    # Only cross-volume moves remove a tree after copying it.
+    children = {}
 
-    copytree 必须 symlinks=True：默认会跟随软链，目录里一个 `link -> ..`
-    就一路复制到 ENAMETOOLONG 才停，指向 `/` 的软链会试图复制整块盘。
+    def remember_children(folder, names):
+        check_transfer_cancelled()
+        for name in names:
+            path = os.path.join(folder, name)
+            children[path] = _entry_version(path)
+        return ()
 
-    on_bytes(累计字节)：给出时按块上报进度（复制、跨设备移动）。同设备
-    移动是一次 rename，完成后直接报整个条目的大小。
-    """
-    done = {"n": 0}
+    def verify_source():
+        if _entry_version(src) != original:
+            raise OSError(t("editor.file_changed_title") + " " + src)
+        for path, version in children.items():
+            if _entry_version(path) != version:
+                raise OSError(t("editor.file_changed_title") + " " + path)
 
-    def _report(delta: int):
+    def report(delta):
+        nonlocal total
+        total += delta
         if on_bytes is not None:
-            done["n"] += delta
-            on_bytes(done["n"])
+            on_bytes(total)
 
-    def _cf(s_, d_):
-        _copy_file_reporting(s_, d_, _report)
+    def copy_file(source, target):
+        _copy_file_reporting(source, target, report)
 
-    if move:
-        shutil.move(src, dst, copy_function=_cf)
-        if on_bytes is not None and done["n"] == 0:
-            on_bytes(local_entry_size(dst))   # rename 快路径：一步到位
-    elif os.path.islink(src):
-        # 软链本身（文件或目录链接）：复制链接而不是跟随，与 copytree(symlinks=True)
-        # 口径一致；跟随的话指向大目录/上级的链接会把目标整个拷一遍
-        os.symlink(os.readlink(src), dst)
-        _report(0)
-    elif os.path.isdir(src):
-        shutil.copytree(src, dst, symlinks=True, copy_function=_cf)
-    else:
-        _cf(src, dst)
+    move_size = local_entry_size(src) if direct and on_bytes is not None else None
+    staging = tempfile.mkdtemp(prefix='.stellar-copy-', dir=parent)
+    incoming = os.path.join(staging, 'incoming')
+    previous = os.path.join(staging, 'previous')
+    committed = False
+    try:
+        check_transfer_cancelled()
+        if direct:
+            incoming = src
+        elif stat.S_ISLNK(original[2]):
+            os.symlink(os.readlink(src), incoming, target_is_directory=os.path.isdir(src))
+        elif directory:
+            shutil.copytree(src, incoming, symlinks=True, copy_function=copy_file,
+                            ignore=remember_children if move else None)
+        else:
+            copy_file(src, incoming)
+        verify_source()
+        _publish_local_entry(incoming, dst, staging, expected)
+        committed = True
+        if move_size is not None:
+            report(move_size)
+        if move and not direct:
+            verify_source()
+            if directory:
+                shutil.rmtree(src)
+            else:
+                os.unlink(src)
+    finally:
+        if committed or not os.path.lexists(previous):
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 class _LocalSearchState:
@@ -1338,78 +1493,45 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         - 目录递归复制
         """
         errors = []
-        skipped = 0
-        # 先在 GUI 线程把冲突问完；覆盖删除 + 大小统计 + 真正的复制都整批
-        # 交给工作线程（这里只跑事件循环画进度）
-        pairs: list = []   # (src, dst, overwrite)
-        sticky_decision = None
-
-        def local_name_exists(name: str) -> bool:
-            return os.path.lexists(os.path.join(target_dir, name))
-
+        pairs = []
+        destinations = _LocalDestinations(target_dir, self._resolve_paste_conflict, src_paths)
         for src in src_paths:
             try:
-                if not os.path.exists(src):
-                    errors.append(f"{os.path.basename(src)}: not found")
-                    continue
-                name = os.path.basename(src.rstrip(os.sep)) or os.path.basename(src)
-                dst = os.path.join(target_dir, name)
-                if os.path.samefile(os.path.dirname(src), target_dir):
-                    skipped += 1
-                    continue
-                if (os.path.isdir(src) and not os.path.islink(src)
-                        and Path(target_dir).resolve().is_relative_to(Path(src).resolve())):
-                    raise OSError(t("explorer.move_inside"))
-                overwrite = False
-                if os.path.lexists(dst):
-                    decision = self._resolve_paste_conflict(name, sticky_decision)
-                    if decision is None:
-                        break            # 取消：剩余条目一律不复制
-                    action, sticky = decision
-                    if sticky:
-                        sticky_decision = action
-                    if action == "skip":
-                        skipped += 1
-                        continue
-                    if action == "overwrite":
-                        if (not os.path.islink(dst) and os.path.isdir(dst)
-                                and Path(src).parent.resolve().is_relative_to(Path(dst).resolve())):
-                            raise OSError(t("explorer.copy_ancestor"))
-                        overwrite = True
-                    else:  # keep both → (N) 尾缀另存
-                        name = explorer_clipboard.next_free_name(name, local_name_exists)
-                        dst = os.path.join(target_dir, name)
-                pairs.append((src, dst, overwrite))
+                plan = destinations.plan(src)
+                if destinations.cancelled:
+                    break
+                if plan:
+                    pairs.append((src, *plan))
             except Exception as e:
                 errors.append(f"{os.path.basename(src)}: {e}")
         if pairs:
             pool = self._local_executor()
-            preps = [pool.submit(_prepare_local_copy, src, dst, ow)
-                     for src, dst, ow in pairs]
+            preps = [pool.submit(local_entry_size, src)
+                     for src, _, _ in pairs]
             try:
                 self._wait_future_with_progress(preps, ProgressText("explorer.pasting"))
             except RuntimeError:
                 pass  # 逐个 future 归因到文件名
             ready: list = []
             sizes: list = []
-            for (src, dst, _ow), fut in zip(pairs, preps):
+            for (src, dst, expected), fut in zip(pairs, preps):
                 if not fut.done() or fut.cancelled():
                     continue   # 面板已销毁 / 批量被取消：不再复制
                 exc = fut.exception()
                 if exc is not None:
                     errors.append(f"{os.path.basename(src)}: {exc}")
                     continue
-                ready.append((src, dst))
+                ready.append((src, dst, expected))
                 sizes.append(fut.result())
             live, on_bytes = self._local_byte_counter(len(ready))
-            futures = [pool.submit(copy_local_entry, src, dst, False, on_bytes(i))
-                       for i, (src, dst) in enumerate(ready)]
+            futures = [pool.submit(copy_local_entry, src, dst, False, on_bytes(i), expected)
+                       for i, (src, dst, expected) in enumerate(ready)]
             try:
                 self._wait_future_with_progress(
                     futures, ProgressText("explorer.pasting"), sizes=sizes, live=live)
             except RuntimeError:
                 pass  # 逐个 future 归因到文件名
-            for (src, _dst), fut in zip(ready, futures):
+            for (src, _dst, _expected), fut in zip(ready, futures):
                 exc = fut.exception() if fut.done() else None
                 if exc is not None:
                     errors.append(f"{os.path.basename(src)}: {exc}")
@@ -2835,8 +2957,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             self._reopen_transfer_job()
             return
         # 剪切（Cmd+X）→ 本地项按"移动"处理；粘贴后剪贴板一次性失效
+        cut_token = explorer_clipboard.cut_token() if from_clipboard else None
         if move_mode is None:
-            move_mode = explorer_clipboard.is_cut()
+            move_mode = cut_token is not None
         try:
             os.makedirs(target_dir, exist_ok=True)
         except Exception as e:
@@ -2846,12 +2969,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
         target_abs = os.path.abspath(target_dir)
         errors: list[str] = []
-        # 跨文件夹冲突时记住用户的选择
-        sticky_decision: Optional[str] = None  # 'overwrite' / 'keep' / None
-        cancel_all = False
-
-        def local_name_exists(name: str) -> bool:
-            return os.path.exists(os.path.join(target_dir, name))
+        destinations = _LocalDestinations(
+            target_abs, self._resolve_paste_conflict, [it[1] for it in items if it[0] == "local"])
 
         def retry_failed(rows):
             self._clipboard_paste_into(target_abs, items=[items[row] for row in rows], move_mode=move_mode)
@@ -2863,9 +2982,11 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             header=ProgressText("explorer.pasting_into", dst=target_dir),
             retry_failed=retry_failed if any(item[0] == 'remote' for item in items) else None)
 
+        batch_cancel = TransferCancellation()
+        if job is not None:
+            job.force_canceled.connect(batch_cancel.cancel)
         for row, it in enumerate(items):
-            if cancel_all or (job is not None and job.was_canceled()):
-                cancel_all = True
+            if job is not None and job.was_canceled():
                 break
             kind = it[0]
             request = job.task_cancellation(row) if job is not None else None
@@ -2877,54 +2998,31 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             try:
                 if kind == "local":
                     src = it[1]
-                    name = os.path.basename(src.rstrip("/"))
-                    src_dir_abs = os.path.abspath(os.path.dirname(src.rstrip("/")))
-                    same_folder = (src_dir_abs == target_abs)
-                    dst = os.path.join(target_dir, name)
-                    # 剪切到原文件夹 = 原地移动，无事可做
-                    if move_mode and same_folder:
-                        self._finish_job_row(job, row)
+                    plan = destinations.plan(src, duplicate_in_place=not move_mode)
+                    if destinations.cancelled:
+                        break
+                    if plan is None:
+                        self._skip_job_row(job, row)
                         continue
-                    # 同源同目标：原地复制 → 自动 (N) 后缀，绝不弹窗
-                    overwrite = False
-                    if same_folder:
-                        if os.path.exists(dst):
-                            name = explorer_clipboard.next_free_name(name, local_name_exists)
-                            dst = os.path.join(target_dir, name)
-                    elif os.path.exists(dst):
-                        # 跨文件夹冲突：问一次
-                        decision = self._resolve_paste_conflict(name, sticky_decision)
-                        if decision is None:
-                            cancel_all = True
-                            break
-                        # decision == ('overwrite'|'keep', sticky)
-                        action, sticky = decision
-                        if sticky:
-                            sticky_decision = action
-                        if action == "skip":
-                            self._skip_job_row(job, row)
-                            continue
-                        if action == "overwrite":
-                            overwrite = True
-                        else:  # keep
-                            name = explorer_clipboard.next_free_name(name, local_name_exists)
-                            dst = os.path.join(target_dir, name)
-                    # 覆盖删除 + 大小统计 + 复制/移动都在工作线程跑，这里只跑
-                    # 事件循环画进度
-                    prep = self._local_executor().submit(
-                        request.wrap(_prepare_local_copy) if request is not None else _prepare_local_copy,
-                        src, dst, overwrite)
+                    dst, expected = plan
+                    if request is not None:
+                        job.force_canceled.connect(request.cancel)
+                    request = request or batch_cancel
+                    prep = self._local_executor().submit(request.wrap(local_entry_size), src)
                     self._wait_future_with_progress([prep], ProgressText("explorer.pasting"),
                                                     tolerate_errors=True)
                     if not prep.done() or prep.cancelled():
-                        cancel_all = True   # 批量被取消 / 面板已销毁
                         break
-                    size = prep.result()   # 覆盖删除失败 → 抛出，由下面 except 归因到本条目
+                    size = prep.result()   # 统计失败由下面 except 归因到本条目
                     live, on_bytes = self._local_byte_counter(1)
                     fut = self._local_executor().submit(
-                        copy_local_entry, src, dst, move_mode, on_bytes(0))
+                        request.wrap(copy_local_entry), src, dst, move_mode, on_bytes(0), expected)
                     self._wait_future_with_progress(
-                        [fut], ProgressText("explorer.pasting"), sizes=[size], live=live)
+                        [fut], ProgressText("explorer.pasting"), sizes=[size], live=live, tolerate_errors=True)
+                    if not fut.done():
+                        request.cancel()
+                        break
+                    fut.result()
                     self._finish_job_row(job, row)
 
                 elif kind == "remote":
@@ -2938,13 +3036,12 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     # 远端 → 本地，永远算 "跨文件夹"（不同存储）
                     conflict = "fail"
                     if os.path.lexists(dst):
-                        decision = self._resolve_paste_conflict(name, sticky_decision)
+                        decision = self._resolve_paste_conflict(name, destinations.sticky)
                         if decision is None:
-                            cancel_all = True
                             break
                         action, sticky = decision
                         if sticky:
-                            sticky_decision = action
+                            destinations.sticky = action
                         if action == "skip":
                             self._skip_job_row(job, row)
                             continue
@@ -2965,7 +3062,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 self._finish_job_row(job, row, reason)
 
         failures = self._end_transfer_job(job)
-        if move_mode and from_clipboard:
+        if move_mode and cut_token and cut_token == explorer_clipboard.cut_token():
             # 剪切是一次性的：来源已被移走，残留的剪贴板路径已失效
             explorer_clipboard.clear()
         # 失败已经逐行写在统一窗口里了，就不再叠一个弹窗；没有窗口

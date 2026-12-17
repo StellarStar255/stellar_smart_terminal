@@ -18,14 +18,12 @@ can paste into Finder / other apps. Conversely, Cmd+V honors external
 file URLs that other apps (Finder, Chrome, etc.) put on the system
 clipboard, treating them as local sources.
 
-Tracking which is "newer" is done by snapshotting the system clipboard's
-URLs at the moment we last set our internal state. On paste, if the
-current system URLs differ from that snapshot, an external app has
-updated the clipboard since — use those URLs. Otherwise prefer our
-internal state (which may include remote info the OS can't represent).
+A private MIME token distinguishes our URL list from a later copy of the
+same paths by another application. An unmarked external copy never moves files.
 """
 import os
 import re
+import uuid
 from typing import Callable, Optional
 
 
@@ -92,25 +90,30 @@ def next_free_name(basename: str, exists_fn: Callable[[str], bool], *, max_utf8_
     return numbered_copy_name(base_stem, ext, int(_time.time()), max_utf8_bytes=max_utf8_bytes)
 
 
+_COPY_MIME = "application/x-stellar-file-copy"
+_copy_token = None
 _items: list[tuple] = []
 _cut = False  # True → Paste 按"移动"处理（Cmd+X 剪切）
 _last_system_urls: list[str] = []  # abs paths we last saw/wrote on system clipboard
 
 
-def _system_urls() -> list[str]:
+def _system_snapshot():
     """Read current local file URLs off the OS clipboard. Empty if none."""
     from PyQt6.QtWidgets import QApplication
     cb = QApplication.clipboard()
     md = cb.mimeData()
-    if md is None or not md.hasUrls():
-        return []
+    if md is None:
+        return [], None
+    token = bytes(md.data(_COPY_MIME)) or None
+    if not md.hasUrls():
+        return [], token
     out: list[str] = []
     for u in md.urls():
         if u.isLocalFile():
             p = u.toLocalFile()
             if p:
                 out.append(p)
-    return out
+    return _norm(out), token
 
 
 def _norm(paths: list[str]) -> list[str]:
@@ -121,13 +124,15 @@ def mirror_file_urls(paths: list[str], text: Optional[str] = None) -> None:
     """Write paths as file URLs onto the OS clipboard."""
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtCore import QUrl, QMimeData
-    global _last_system_urls
+    global _last_system_urls, _copy_token
     mime = QMimeData()
+    _copy_token = uuid.uuid4().hex.encode('ascii')
+    mime.setData(_COPY_MIME, _copy_token)
     mime.setUrls([QUrl.fromLocalFile(p) for p in paths])
     if text is not None:
         mime.setText(text)
-    QApplication.clipboard().setMimeData(mime)
     _last_system_urls = _norm(paths)
+    QApplication.clipboard().setMimeData(mime)
 
 
 def set_items(items: list[tuple], push_local_paths: Optional[list[str]] = None,
@@ -140,48 +145,44 @@ def set_items(items: list[tuple], push_local_paths: Optional[list[str]] = None,
 
     cut=True 表示剪切（Cmd+X）：随后的 Paste 应把来源**移动**到目标处。
     """
-    global _items, _last_system_urls, _cut
+    global _items, _last_system_urls, _cut, _copy_token
     _items = list(items or [])
-    _cut = bool(cut)
+    _cut = bool(cut and push_local_paths)
     if push_local_paths is not None:
         mirror_file_urls(push_local_paths)
     else:
-        _last_system_urls = _norm(_system_urls())
+        _last_system_urls, _copy_token = _system_snapshot()
 
 
 def clear() -> None:
-    global _items, _last_system_urls, _cut
+    global _items, _last_system_urls, _cut, _copy_token
     _items = []
     _cut = False
-    _last_system_urls = _norm(_system_urls())
-
-
-def _system_was_updated_externally() -> bool:
-    sys_urls = _system_urls()
-    if not sys_urls:
-        return False
-    return _norm(sys_urls) != _last_system_urls
+    _last_system_urls, _copy_token = _system_snapshot()
 
 
 def effective_items() -> list[tuple]:
-    """The items that Paste should act on.
-
-    Returns external system URLs (as local items) if the OS clipboard was
-    updated by another app since we last set ours; otherwise our internal
-    items.
-    """
-    if _system_was_updated_externally():
-        return [("local", p) for p in _system_urls()]
+    """Forget stale selections, including cuts replaced by plain text."""
+    global _items, _cut
+    urls, token = _system_snapshot()
+    if urls != _last_system_urls or (_copy_token and token != _copy_token):
+        _items = []
+        _cut = False
+        return [("local", path) for path in urls]
     return list(_items)
 
 
+def cut_token():
+    effective_items()
+    return _copy_token if _cut else None
+
+
 def is_cut() -> bool:
-    """Paste 是否应按"移动"处理。外部应用覆盖系统剪贴板后，剪切语义随之失效
-    （此时 Paste 的来源已是外部内容，按复制处理）。"""
-    return _cut and not _system_was_updated_externally()
+    return cut_token() is not None
 
 
 def has_items() -> bool:
+    effective_items()
     return bool(_items)
 
 

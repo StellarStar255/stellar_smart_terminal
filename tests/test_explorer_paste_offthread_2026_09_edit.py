@@ -226,11 +226,11 @@ class TestClipboardPaste(_Base):
                          "跳过不该加尾缀另存")
 
     def test_overwrite_failure_is_reported_not_copied(self):
-        """覆盖前的 rmtree 失败：条目记为失败，不会再往已存在的目标上复制。"""
+        """提交前移开旧目录失败：条目记为失败，原目录不变。"""
         dst = os.path.join(self.target, 'srcdir')
         os.makedirs(dst)
         explorer_clipboard.set_items([("local", self.src)])
-        with mock.patch.object(shutil, 'rmtree', side_effect=OSError('busy')), \
+        with mock.patch.object(os, 'rename', side_effect=OSError('busy')), \
                 mock.patch.object(explorer_common, 'resolve_paste_conflict',
                                   return_value=('overwrite', False)), \
                 mock.patch.object(QMessageBox, 'warning') as warn:
