@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.23 更新说明](docs/releases/v1.36.23.md) — 从导航器拖到标签栏可合并窗口，拖回导航器可拆出标签。编辑器跟随本地文件移动，录制保存失败后可以重试。
+[v1.36.24 更新说明](docs/releases/v1.36.24.md) — 从导航器拖到标签栏可合并窗口，拖回导航器可拆出标签。编辑器跟随本地文件移动，录制保存失败后可以重试。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
