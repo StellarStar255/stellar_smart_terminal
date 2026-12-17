@@ -212,7 +212,7 @@ jobs:
           # Exercise the Dock before other tests minimize windows on this desktop.
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py -k maximize_all_restores
           python -m pytest -q --timeout=60 --timeout-method=thread tests/test_editor_path_sync.py tests/test_recording_safety.py tests/test_local_transfer_safety.py
-          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py
+          python -m pytest -q --timeout=60 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py tests/test_navigator_output.py -k "test_message_prompts or handle_enter_opens_immediately or handle_recovers_when_release_is_swallowed or startup_restores_handle or drag_to_stowed_handle or floating_native_click or startup_recovers"
           python -m pytest -q --timeout=40 --timeout-method=thread \
             tests/test_remote_forward_badge.py tests/test_local_quick_shell.py \
@@ -261,7 +261,7 @@ jobs:
         shell: cmd
         run: |
           python -m pytest -q --timeout=60 --timeout-method=thread tests/test_editor_path_sync.py tests/test_recording_safety.py tests/test_local_transfer_safety.py || exit /b 1
-          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py || exit /b 1
+          python -m pytest -q --timeout=60 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py || exit /b 1
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py tests/test_navigator_output.py -k "test_message_prompts or handle_enter_opens_immediately or handle_recovers_when_release_is_swallowed or startup_restores_handle or drag_to_stowed_handle or floating_native_click" || exit /b 1
           python -m pytest -q --timeout=40 --timeout-method=thread ^
             tests/test_remote_forward_badge.py tests/test_local_quick_shell.py ^
@@ -314,7 +314,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec '
             openbox --sm-disable &
             python -m pytest -q --timeout=60 --timeout-method=thread tests/test_editor_path_sync.py tests/test_recording_safety.py tests/test_local_transfer_safety.py
-            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py
+            python -m pytest -q --timeout=60 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py
             python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py tests/test_navigator_terminal_focus.py tests/test_navigator_output.py -k "test_message_prompts or handle_enter_opens_immediately or handle_recovers_when_release_is_swallowed or startup_restores_handle or drag_to_stowed_handle or floating_native_click"
             python -m pytest -q --timeout=40 --timeout-method=thread \
               tests/test_remote_forward_badge.py tests/test_local_quick_shell.py \

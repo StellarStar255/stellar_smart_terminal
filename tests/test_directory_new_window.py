@@ -1209,8 +1209,14 @@ class DirectoryNewWindowTest(unittest.TestCase):
         move = self._quick_launch_pointer()
 
         def hover(row):
-            move(listing.viewport().mapTo(win._ql_popup, listing.visualItemRect(listing.item(row)).center()))
+            item = listing.item(row)
+            move(listing.viewport().mapTo(win._ql_popup, listing.visualItemRect(item).center()))
             self.app.processEvents()
+            # Windows may coalesce mouse moves. Allow the popup's normal
+            # hover timer to catch up without sending another event.
+            data = item.data(Qt.ItemDataRole.UserRole)
+            expected = bool(data and data[0] == "history")
+            self._wait_for_picker_state(lambda: button.isVisible() == expected)
 
         hover(0)
         self.assertFalse(button.isVisible())
