@@ -192,8 +192,10 @@ class LayoutDragTest(unittest.TestCase):
             move = GroupMoveSession([child], start)
             move.drag_to(end)
             move.finish(end)
-            placed = child.pos()
-            self.assertNotEqual(placed, origin)
+            # X11 can report the client origin until the window manager
+            # acknowledges the move. Check the requested frame displacement.
+            placed = origin + (end - start)
+            self.wait_for_cleanup(lambda: child.pos() == placed)
             QTest.qWait(550)
             self.assertEqual(child.pos(), placed)
         finally:
