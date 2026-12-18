@@ -2,8 +2,10 @@ import CryptoKit
 import Foundation
 import Network
 import SwiftUI
+import Security
+import UserNotifications
 
-struct Invite: Decodable {
+struct Invite: Codable {
     let v: Int
     let host: String
     let port: UInt16
@@ -21,7 +23,7 @@ struct Invite: Decodable {
     }
 }
 
-// Trust only the ephemeral certificate carried by this invitation. Never
+// Trust only the certificate carried by this invitation. Never
 // send an invitation on a redirected URL or a connection without a pin check.
 private final class CertificatePin: @unchecked Sendable {
     private let lock = NSLock()
@@ -50,6 +52,63 @@ private final class CertificatePin: @unchecked Sendable {
     }
 }
 
+private enum PairedComputer {
+    static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "StellarTerminal.Pairing",
+         kSecAttrAccount as String: "computer"]
+    }
+
+    static func read() -> Invite? {
+        var request = query
+        request[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode(Invite.self, from: data)
+    }
+
+    static func save(_ value: Invite) -> Bool {
+        guard let data = try? JSONEncoder().encode(value) else { return false }
+        var attributes: [String: Any] = [kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let result = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if result != errSecItemNotFound { return result == errSecSuccess }
+        attributes.merge(query) { old, _ in old }
+        return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func remove() -> Bool {
+        let result = SecItemDelete(query as CFDictionary)
+        return result == errSecSuccess || result == errSecItemNotFound
+    }
+}
+
+struct PhoneEvent: Identifiable {
+    let id: String
+    let target: String
+    let title: String
+    let date: Date
+
+    init?(_ item: [String: String]) {
+        guard let id = item["id"], let target = item["target"], let seconds = Double(item["time"] ?? "") else { return nil }
+        self.id = id
+        self.target = target
+        self.date = Date(timeIntervalSince1970: seconds)
+        switch item["kind"] {
+        case "waiting": title = "终端可能正在等待确认"
+        case "idle": title = "输出已暂停，任务可能已完成"
+        case "alert": title = "终端触发了提醒规则"
+        default: return nil
+        }
+    }
+}
+
+struct Pane: Identifiable {
+    let id: String
+    let name: String
+}
+
 @MainActor
 final class Link: ObservableObject {
     @Published var status = "在电脑上打开「终端 → 手机连接当前终端」"
@@ -58,8 +117,63 @@ final class Link: ObservableObject {
     @Published var control = false
     @Published var connected = false
     @Published var draft = ""
+    @Published var panes: [Pane] = []
+    @Published var events: [PhoneEvent] = []
+    @Published var notice: PhoneEvent?
+    @Published var notifications = UserDefaults.standard.bool(forKey: "localNotifications")
+
+    func toggleNotifications() async {
+        if notifications {
+            notifications = false
+        } else {
+            let granted = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            notifications = granted == true
+            if !notifications { error = "请在系统设置中允许通知" }
+        }
+        UserDefaults.standard.set(notifications, forKey: "localNotifications")
+    }
+
+    private func updateEvents(_ rows: [[String: String]]) {
+        let items = rows.compactMap(PhoneEvent.init)
+        if let notice, !items.contains(where: { $0.id == notice.id }) { self.notice = nil }
+        events = items
+        guard let recent = items.last else { return }
+        let defaults = UserDefaults.standard
+        guard defaults.string(forKey: "lastTerminalEvent") != recent.id else { return }
+        defaults.set(recent.id, forKey: "lastTerminalEvent")
+        notice = recent
+        guard notifications, abs(recent.date.timeIntervalSinceNow) < 15 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Stellar Terminal"
+        content.body = recent.title
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: recent.id, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+    }
+
+    @Published var target = ""
+    @Published var switching = false
+    private var drafts: [String: String] = [:]
+    private var requested: String?
+    private var commandStarted: ContinuousClock.Instant?
+    var selectedName: String { panes.first(where: { $0.id == target })?.name ?? "当前终端" }
+
+    func select(_ id: String) {
+        guard let ws = socket, !sending, !switching, target != id else { return }
+        requested = id
+        commandStarted = .now
+        switching = true
+        send(["select": id], on: ws)
+    }
+
     @Published var sending = false
     @Published var error = ""
+    @Published private(set) var saved = PairedComputer.read()
+    private var current: Invite?
+    private var retry: Task<Void, Never>?
+    private var attempts = 0
+    private var resumeOnActive = false
+    private var autoRetry = false
     private var socket: NWConnection?
     private var heartbeat: Task<Void, Never>?
     private var lastResponse = ContinuousClock.now
@@ -67,10 +181,42 @@ final class Link: ObservableObject {
 
     func connect(_ payload: String) {
         guard !connected, let invite = try? JSONDecoder().decode(Invite.self, from: Data(payload.utf8)),
-              let url = invite.endpoint else {
+              invite.endpoint != nil else {
             status = "请扫描 Smart Terminal 生成的二维码"
             return
         }
+        start(invite, savedConnection: false)
+    }
+
+    func reconnect() {
+        guard let saved, !connected else { return }
+        attempts = 0
+        start(saved, savedConnection: true)
+    }
+
+    func forget() {
+        disconnect()
+        guard PairedComputer.remove() else { status = "无法移除钥匙串中的配对"; return }
+        saved = nil
+        status = "已移除。请在电脑上撤销旧设备后重新配对。"
+    }
+
+    func background() {
+        let shouldResume = autoRetry && !sending
+        if connected || retry != nil { disconnect("回到前台后可继续连接") }
+        resumeOnActive = shouldResume
+    }
+
+    func foreground() {
+        if resumeOnActive { resumeOnActive = false; reconnect() }
+    }
+
+    private func start(_ invite: Invite, savedConnection: Bool) {
+        guard let url = invite.endpoint else { return }
+        retry?.cancel()
+        retry = nil
+        current = invite
+        autoRetry = savedConnection
         let pin = CertificatePin()
         let ws = pin.connection(to: url, fingerprint: invite.pin)
         socket = ws
@@ -89,11 +235,15 @@ final class Link: ObservableObject {
                     }
                     self.status = "正在配对…"
                     self.receive(on: ws)
-                    self.send(["secret": invite.secret], on: ws)
+                    if savedConnection {
+                        self.send(["resume": invite.secret], on: ws)
+                    } else {
+                        self.send(["secret": invite.secret, "v": 2] as [String: Any], on: ws)
+                    }
                 case .waiting where ws.currentPath?.unsatisfiedReason == .localNetworkDenied:
                     self.disconnect("请在 iPhone 设置中允许 Stellar Terminal 访问本地网络")
                 case .failed, .cancelled:
-                    self.disconnect(self.failure(pin, host: invite.host))
+                    self.lost(self.failure(pin, host: invite.host), retryable: pin.matched != false)
                 default: break
                 }
             }
@@ -103,11 +253,17 @@ final class Link: ObservableObject {
             while !Task.isCancelled && socket === ws {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled, socket === ws else { return }
-                if lastResponse.duration(to: .now) >= .seconds(20) {
-                    disconnect(failure(pin, host: invite.host))
+                // Heartbeats can arrive even if an individual request has no reply.
+                // Reconnect to read the authoritative target, never replay input.
+                if let commandStarted, commandStarted.duration(to: .now) >= .seconds(15) {
+                    lost("操作确认超时，请检查电脑端")
                     return
                 }
-                if !code.isEmpty { send(["ping": true], on: ws) }
+                if lastResponse.duration(to: .now) >= .seconds(20) {
+                    lost(failure(pin, host: invite.host), retryable: pin.matched != false)
+                    return
+                }
+                if !code.isEmpty || screen != nil { send(["ping": true], on: ws) }
             }
         }
     }
@@ -127,7 +283,7 @@ final class Link: ObservableObject {
             Task { @MainActor in
                 guard let self, let ws, self.socket === ws else { return }
                 if error != nil || opcode == .close {
-                    self.disconnect(self.code.isEmpty ? "电脑未接受配对，请确认配对码仍有效" : "共享已结束或连接中断")
+                    self.lost("连接已中断，请确认电脑仍在共享")
                     return
                 }
                 if opcode == .ping || opcode == .pong {
@@ -144,12 +300,41 @@ final class Link: ObservableObject {
                     self.code = value
                     self.status = "请在电脑上核对数字并允许查看"
                 }
+                if let credential = reply["credential"] as? String, credential.count == 43,
+                   let invite = self.current, !self.code.isEmpty {
+                    let record = Invite(v: 1, host: invite.host, port: invite.port, pin: invite.pin, secret: credential)
+                    if PairedComputer.save(record) {
+                        self.saved = record
+                        self.autoRetry = true
+                    } else {
+                        self.error = "未能保存配对。请在电脑上撤销后重新扫码。"
+                    }
+                }
                 if let text = reply["screen"] as? String {
+                    if let items = reply["panes"] as? [[String: String]], let id = reply["target"] as? String {
+                        self.panes = items.compactMap { row in
+                            guard let key = row["id"], let name = row["name"] else { return nil }
+                            return Pane(id: key, name: name)
+                        }
+                        if self.target != id {
+                            if !self.target.isEmpty { self.drafts[self.target] = self.draft }
+                            self.target = id
+                            self.draft = self.drafts[id] ?? ""
+                        }
+                        if self.requested == id || !self.panes.contains(where: { $0.id == self.requested }) {
+                            if self.switching { self.commandStarted = nil }
+                            self.switching = false
+                            self.requested = nil
+                        }
+                    }
+                    self.updateEvents(reply["events"] as? [[String: String]] ?? [])
+                    if self.screen == nil { self.attempts = 0 }
                     self.screen = text
                     self.control = reply["control"] as? Bool == true
                 }
                 if let ok = reply["accepted"] as? Bool {
                     if ok && self.sendingText { self.draft = "" }
+                    self.commandStarted = nil
                     self.sending = false
                     self.error = ok ? "" : "输入未被接受，请检查电脑端授权"
                 }
@@ -158,8 +343,8 @@ final class Link: ObservableObject {
         }
     }
 
-    private func send<T: Encodable>(_ values: T, on ws: NWConnection) {
-        guard let data = try? JSONEncoder().encode(values) else {
+    private func send(_ values: [String: Any], on ws: NWConnection) {
+        guard let data = try? JSONSerialization.data(withJSONObject: values) else {
             disconnect("消息编码失败")
             return
         }
@@ -170,25 +355,60 @@ final class Link: ObservableObject {
             guard error != nil else { return }
             Task { @MainActor in
                 guard let self, let ws, self.socket === ws else { return }
-                self.disconnect("发送中断，请检查电脑端状态")
+                self.lost("发送中断，请检查电脑端状态")
             }
         })
     }
 
+    func key(_ name: String) {
+        guard let ws = socket, control, !sending, !switching, !target.isEmpty else { return }
+        commandStarted = .now
+        sending = true
+        sendingText = false
+        send(["key": name, "target": target], on: ws)
+    }
+
     func submit(enter: Bool) {
-        guard let ws = socket, control, !sending, enter == draft.isEmpty else { return }
-        let values = enter ? ["key": "return"] : ["text": draft]
+        guard let ws = socket, control, !sending, !switching, enter == draft.isEmpty else { return }
+        var values = enter ? ["key": "return"] : ["text": draft]
+        if !target.isEmpty { values["target"] = target }
+        commandStarted = .now
         sending = true
         sendingText = !enter
         send(values, on: ws)
     }
 
+    private func lost(_ reason: String, retryable: Bool = true) {
+        let again = retryable && autoRetry && attempts < 5 && !sending && !switching
+        disconnect(reason)
+        guard again else { return }
+        autoRetry = true
+        attempts += 1
+        status += " · 正在重试 (\(attempts)/5)"
+        retry = Task {
+            try? await Task.sleep(for: .seconds(min(12, 1 << attempts)))
+            guard !Task.isCancelled, let saved, !connected else { return }
+            start(saved, savedConnection: true)
+        }
+    }
+
     func disconnect(_ reason: String = "已断开，可重新扫码") {
+        autoRetry = false
+        resumeOnActive = false
+        current = nil
+        commandStarted = nil
+        retry?.cancel()
+        retry = nil
         heartbeat?.cancel()
         heartbeat = nil
         socket?.stateUpdateHandler = nil
         socket?.cancel()
         socket = nil
+        switching = false
+        requested = nil
+        events = []
+        notice = nil
+        panes = []
         screen = nil
         code = ""
         connected = false

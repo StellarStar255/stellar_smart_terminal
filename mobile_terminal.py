@@ -1,6 +1,10 @@
-"""Single-use, foreground-approved mobile access to one running PTY."""
+"""Explicitly enabled, pinned mobile access to one running PTY."""
 import datetime as dt
+import hashlib
 import ipaddress
+import os
+from pathlib import Path
+import tempfile
 import json
 import secrets
 import time
@@ -12,7 +16,7 @@ from PyQt6.QtGui import QPainter, QPixmap
 from PyQt6.QtNetwork import (QHostAddress, QNetworkInterface, QSslCertificate,
                              QSslConfiguration, QSslKey, QSsl, QSslSocket)
 from PyQt6.QtWebSockets import QWebSocketServer
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QLabel, QMessageBox,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QLabel, QMessageBox,
                              QPushButton, QVBoxLayout)
 
 from app_logging import get_logger
@@ -34,7 +38,50 @@ def addresses():
             yield str(ip)
 
 
-def configure_tls(server, host):
+def pairing_file():
+    from utils import get_data_dir, is_frozen
+    if is_frozen() or os.environ.get("STELLAR_DATA_DIR"):
+        root = get_data_dir()
+    else:
+        from PyQt6.QtCore import QStandardPaths
+        root = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)) / "TerminalSource"
+    return root / "mobile_private" / "phone.json"
+
+
+def save_device(path, record):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as stream:
+        try:
+            json.dump(record, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        except Exception:
+            stream.close()
+            Path(stream.name).unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(stream.name, path)
+    finally:
+        Path(stream.name).unlink(missing_ok=True)
+
+
+def configure_tls(server, host, identity=None):
+    if identity is None:
+        identity = new_identity(host)
+    config = QSslConfiguration.defaultConfiguration()
+    config.setPeerVerifyMode(QSslSocket.PeerVerifyMode.VerifyNone)
+    config.setProtocol(QSsl.SslProtocol.TlsV1_2OrLater)
+    cert = QSslCertificate(identity["cert"].encode())
+    key = QSslKey(identity["key"].encode(), QSsl.KeyAlgorithm.Rsa)
+    if cert.isNull() or key.isNull() or not cert.expiryDate().isValid():
+        raise ValueError("Invalid pairing identity")
+    config.setLocalCertificate(cert)
+    config.setPrivateKey(key)
+    server.setSslConfiguration(config)
+    return hashlib.sha256(bytes(cert.toDer())).hexdigest()
+
+
+def new_identity(host):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -45,7 +92,7 @@ def configure_tls(server, host):
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
             .public_key(key.public_key()).serial_number(x509.random_serial_number())
             .not_valid_before(now - dt.timedelta(days=1))
-            .not_valid_after(now + dt.timedelta(days=1))
+            .not_valid_after(now + dt.timedelta(days=365))
             .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(host))]), False)
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
             .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
@@ -55,16 +102,9 @@ def configure_tls(server, host):
                 crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
             .sign(key, hashes.SHA256()))
     pem = serialization.Encoding.PEM
-    config = QSslConfiguration.defaultConfiguration()
-    # Pairing uses a one-time secret, not client certificates.
-    config.setPeerVerifyMode(QSslSocket.PeerVerifyMode.VerifyNone)
-    config.setProtocol(QSsl.SslProtocol.TlsV1_2OrLater)
-    config.setLocalCertificate(QSslCertificate(cert.public_bytes(pem)))
-    config.setPrivateKey(QSslKey(key.private_bytes(
-        pem, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()),
-        QSsl.KeyAlgorithm.Rsa))
-    server.setSslConfiguration(config)
-    return cert.fingerprint(hashes.SHA256()).hex()
+    return {"cert": cert.public_bytes(pem).decode(),
+            "key": key.private_bytes(pem, serialization.PrivateFormat.TraditionalOpenSSL,
+                                     serialization.NoEncryption()).decode()}
 
 
 def qr_image(payload):
@@ -84,9 +124,19 @@ def qr_image(payload):
     return pix
 
 
-def input_bytes(message):
-    if message == {"key": "return"}:
-        return b"\r"
+_KEYS = {"return": b"\r", "escape": b"\x1b", "tab": b"\t", "interrupt": b"\x03",
+         "backspace": b"\x7f", "backtab": b"\x1b[Z"}
+_ARROWS = {"up": b"A", "down": b"B", "right": b"C", "left": b"D"}
+
+
+def input_bytes(message, application_cursor=False):
+    if set(message) == {"key"}:
+        key = message["key"]
+        if not isinstance(key, str):
+            return None
+        if key in _ARROWS:
+            return (b"\x1bO" if application_cursor else b"\x1b[") + _ARROWS[key]
+        return _KEYS.get(key)
     text = message.get("text")
     if set(message) != {"text"} or not isinstance(text, str) or not 1 <= len(text) <= 1024:
         return None
@@ -102,6 +152,19 @@ class Pairing(QDialog):
         self.setWindowTitle(t("menu.mobile_terminal"))
         self.terminal = terminal
         self.backend = terminal._backend
+        self.events = []
+        self.watches = {}
+        self.primary = secrets.token_hex(12)
+        self.selected = self.primary
+        self.targets = {self.primary: (owner, terminal, self.backend)}
+        self.multiple = QCheckBox(label("同时共享当前已运行的所有窗口和窗格（含 SSH）",
+                                        "Include all currently running windows and panes (including SSH)"))
+        self.multiple.toggled.connect(self.change_scope)
+        self.target_label = QLabel()
+        self.target_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.target_label.setWordWrap(True)
+        self.target_label.setMaximumWidth(480)
+        self.update_label()
         self.server = QWebSocketServer("Stellar", QWebSocketServer.SslMode.SecureMode, self)
         self.server.setHandshakeTimeout(5000)
         self.server.setMaxPendingConnections(4)
@@ -110,6 +173,11 @@ class Pairing(QDialog):
         self.clients = set()
         self.approved = False
         self.secret = ""
+        self.device_file = pairing_file()
+        self.persistent = False
+        self.device_hash = ""
+        self.modern = False
+        self.identity = None
         self.last = None
         self.deadline = 0.0
         self.timer = QTimer(self)
@@ -122,6 +190,15 @@ class Pairing(QDialog):
         self.start = QPushButton(label("生成一次性二维码", "Create one-time QR code"))
         self.start.setAutoDefault(False)
         self.start.clicked.connect(self.listen)
+        self.remember = QCheckBox(label("记住此手机，允许在共享期间自动重连", "Remember this phone and allow reconnection while sharing"))
+        self.resume = QPushButton(label("向已配对手机共享（只读）", "Share with paired phone (read only)"))
+        self.resume.clicked.connect(self.open_saved)
+        self.revoke = QPushButton(label("撤销已配对手机并停止共享", "Revoke paired phone and stop sharing"))
+        self.revoke.setAutoDefault(False)
+        self.revoke.clicked.connect(self.forget)
+        self.resume.setVisible(self.device_file.exists())
+        self.revoke.setVisible(self.device_file.exists())
+        self.remember.setVisible(not self.device_file.exists())
         self.qr = QLabel()
         self.qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status = QLabel(label("选择手机可访问的局域网或 Tailscale 地址。", "Choose a LAN or Tailscale address reachable by your phone."))
@@ -129,22 +206,154 @@ class Pairing(QDialog):
         self.allow.setAutoDefault(False)
         self.allow.clicked.connect(self.approve)
         self.allow.hide()
-        self.control = QCheckBox(label("允许手机输入和执行命令（包括 SSH）", "Allow typing and executing commands, including over SSH"))
+        self.control = QCheckBox(label("允许手机在所有共享窗格输入和执行命令（含 SSH）", "Allow commands in all shared panes, including SSH"))
         self.control.setEnabled(False)
-        self.control.toggled.connect(self.refresh)
+        self.control.toggled.connect(self.refresh_if_active)
         close = QPushButton(label("关闭并停止共享", "Close and stop sharing"))
         close.clicked.connect(self.reject)
         close.setDefault(True)
-        for widget in (self.host, self.start, self.qr, self.status, self.allow, self.control, close):
+        for widget in (self.target_label, self.multiple, self.resume, self.host, self.start, self.qr, self.status, self.remember, self.allow, self.control, self.revoke, close):
             layout.addWidget(widget)
         if not self.host.count():
             self.start.setEnabled(False)
             self.status.setText(label("未找到局域网地址，请连接 Wi-Fi 后重试。", "No private address found. Connect to Wi-Fi and retry."))
 
+    @staticmethod
+    def target_valid(target):
+        owner, term, backend = target
+        return (not sip.isdeleted(owner) and not sip.isdeleted(term)
+                and owner._owns_terminal(term) and term._backend is backend
+                and term.is_running() and not term._cleaned_up)
+
     def valid(self):
-        term = self.terminal
-        return (not sip.isdeleted(term) and self.parent()._owns_terminal(term)
-                and term._backend is self.backend and term.is_running() and not term._cleaned_up)
+        return self.target_valid(self.targets[self.primary])
+
+    def name(self, key):
+        owner, term, _ = self.targets[key]
+        for idx, panes in getattr(owner, "tab_terminals", {}).items():
+            if term in panes:
+                title = owner.windowTitle()
+                tab = owner.tab_widget.tabText(idx)
+                pane = term.get_split_label() or str(panes.index(term) + 1)
+                return f"{title[:60]} · {tab[:48]} · {pane[:32]}"
+        return label("当前终端", "Current terminal")
+
+    def update_label(self):
+        text = label("共享目标  ", "Phone target  ") + self.name(self.selected)
+        if self.target_label.text() != text:
+            self.target_label.setText(text)
+
+    def sync_watches(self):
+        for key in set(self.watches) - set(self.targets):
+            self.unwatch(key)
+        for key, (_, term, _) in self.targets.items():
+            if key in self.watches:
+                continue
+            self.watches[key] = []
+            for signal, kind in (("interaction_requested", "waiting"),
+                                 ("attention_requested", "idle"), ("alert_matched", "alert")):
+                source = getattr(term, signal, None)
+                if source is not None:
+                    def capture(*_, target=key, category=kind):
+                        self.record_event(target, category)
+                    self.watches[key].append(source.connect(capture))
+
+    def unwatch(self, key):
+        for connection in self.watches.pop(key, []):
+            self.disconnect(connection)
+        self.events = [event for event in self.events if event["target"] != key]
+
+    def record_event(self, key, kind):
+        if key not in self.targets or not self.target_valid(self.targets[key]):
+            return
+        if not (self.approved or self.persistent):
+            return
+        self.events.append({"id": secrets.token_hex(12), "target": key, "kind": kind,
+                            "time": str(int(time.time()))})
+        self.events = self.events[-32:]
+
+    def change_scope(self, enabled):
+        if not self.valid():
+            self.reject()
+            return
+        self.control.setChecked(False)
+        self.selected = self.primary
+        self.targets = {self.primary: self.targets[self.primary]}
+        if enabled:
+            for owner in QApplication.topLevelWidgets():
+                if not isinstance(owner, type(self.parent())):
+                    continue
+                for panes in getattr(owner, "tab_terminals", {}).values():
+                    for term in panes:
+                        if term is self.terminal or sip.isdeleted(term):
+                            continue
+                        candidate = (owner, term, term._backend)
+                        if self.target_valid(candidate):
+                            self.targets[secrets.token_hex(12)] = candidate
+        self.update_label()
+        if self.approved or self.persistent:
+            self.sync_watches()
+        self.refresh_if_active()
+
+    def refresh_if_active(self):
+        if self.approved:
+            self.last = None
+            self.refresh()
+
+    def prune(self):
+        for key, target in list(self.targets.items()):
+            if key != self.primary and not self.target_valid(target):
+                self.unwatch(key)
+                del self.targets[key]
+        if self.selected not in self.targets:
+            self.selected = self.primary
+            self.control.setChecked(False)
+            self.update_label()
+
+    def forget(self):
+        self.stop()
+        try:
+            self.device_file.unlink(missing_ok=True)
+        except OSError:
+            self.status.setText(label("已停止共享，移除配对失败。", "Sharing stopped. Could not remove pairing."))
+            return
+        self.reject()
+
+    def open_saved(self):
+        if not self.valid():
+            self.reject()
+            return
+        try:
+            record = json.loads(self.device_file.read_text())
+            host = record["host"]
+            if host not in list(addresses()):
+                raise ValueError("Address unavailable")
+            configure_tls(self.server, host, record)
+            if not self.server.listen(QHostAddress(host), record["port"]):
+                raise OSError("Port unavailable")
+            digest = record["hash"]
+            if not isinstance(digest, str) or len(digest) != 64 or not digest.isascii():
+                raise ValueError("Invalid pairing record")
+            self.device_hash = digest
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            self.server.close()
+            self.status.setText(label("请检查原网络和端口，或撤销设备后重新配对。", "Check the original address and port or revoke and pair again."))
+            return
+        self.persistent = True
+        self.host.setCurrentText(host)
+        self.host.setEnabled(False)
+        self.start.hide()
+        self.resume.hide()
+        self.remember.hide()
+        self.sync_watches()
+        self.wait_for_phone()
+        self.timer.start(500)
+
+    def wait_for_phone(self):
+        self.deadline = float("inf")
+        self.last = None
+        self.approved = False
+        self.status.setText(label("等待已配对手机连接，关闭窗口可停止共享。", "Waiting for paired phone. Close to stop sharing."))
 
     def listen(self):
         if not self.valid():
@@ -152,7 +361,8 @@ class Pairing(QDialog):
             return
         host = self.host.currentText()
         try:
-            pin = configure_tls(self.server, host)
+            self.identity = new_identity(host)
+            pin = configure_tls(self.server, host, self.identity)
             if not QSslSocket.supportsSsl() or not self.server.listen(QHostAddress(host), 0):
                 raise RuntimeError()
             self.secret = secrets.token_urlsafe(32)
@@ -166,6 +376,7 @@ class Pairing(QDialog):
             return
         self.host.setEnabled(False)
         self.start.hide()
+        self.resume.hide()
         self.status.setText(label("请用手机扫码，5 分钟内有效。", "Scan with the phone within 5 minutes."))
         self.deadline = time.monotonic() + 300
         self.timer.start(500)
@@ -175,7 +386,7 @@ class Pairing(QDialog):
         if socket is None:
             return
         socket.setParent(self)
-        if len(self.clients) >= 4 or not self.secret:
+        if len(self.clients) >= 4 or not (self.secret or self.persistent):
             socket.abort()
             socket.deleteLater()
             return
@@ -194,7 +405,11 @@ class Pairing(QDialog):
         self.clients.discard(socket)
         socket.deleteLater()
         if self.phone is socket:
-            self.reject()
+            self.phone = None
+            if self.persistent:
+                self.wait_for_phone()
+            else:
+                self.reject()
 
     def receive(self, socket, raw):
         if socket not in self.clients or not self.valid() or time.monotonic() >= self.deadline:
@@ -207,6 +422,20 @@ class Pairing(QDialog):
         except (ValueError, RecursionError):
             socket.abort()
             return
+        if self.persistent and socket is not self.phone:
+            token = message.get("resume")
+            if (not isinstance(token, str) or not token.isascii() or not self.device_hash
+                    or not secrets.compare_digest(hashlib.sha256(token.encode()).hexdigest(), self.device_hash)):
+                socket.abort()
+                return
+            previous = self.phone
+            self.phone = socket
+            if previous is not None:
+                previous.abort()
+            self.modern = True
+            self.last = None
+            self.approve()
+            return
         if self.phone is None:
             token = message.get("secret")
             if not self.secret or not isinstance(token, str) or not token.isascii() or not secrets.compare_digest(token, self.secret):
@@ -214,7 +443,11 @@ class Pairing(QDialog):
                 return
             self.secret = ""
             self.phone = socket
-            self.server.close()
+            self.modern = message.get("v") == 2
+            if not self.modern:
+                self.server.close()
+                self.remember.setChecked(False)
+                self.remember.hide()
             self.qr.clear()
             code = f"{secrets.randbelow(1000000):06d}"
             self.status.setText(label("请核对手机上的数字 ", "Check the code on your phone ") + code)
@@ -229,42 +462,86 @@ class Pairing(QDialog):
                 self.deadline = time.monotonic() + 30
             socket.sendTextMessage('{"pong":true}')
             return
-        data = input_bytes(message)
+        self.prune()
+        if self.approved and self.modern and "select" in message:
+            choice = message.get("select")
+            if isinstance(choice, str) and choice in self.targets:
+                self.selected = choice
+                self.update_label()
+            self.refresh_if_active()
+            return
+        target = message.pop("target", None) if self.modern else self.primary
+        term = self.targets[self.selected][1]
+        data = input_bytes(message, getattr(term.screen, "_decckm", False))
         ok = bool(self.approved and self.control.isChecked() and data
-                  and self.terminal._write_to_backend(data))
+                  and target == self.selected and term._write_to_backend(data))
         socket.sendTextMessage(json.dumps({"accepted": ok}))
 
     def approve(self):
         if self.phone is None or time.monotonic() >= self.deadline:
             self.reject()
             return
+        if not self.persistent and self.modern and self.remember.isChecked():
+            token = secrets.token_urlsafe(32)
+            self.device_hash = hashlib.sha256(token.encode()).hexdigest()
+            try:
+                if self.device_file.exists():
+                    raise FileExistsError()
+                save_device(self.device_file, dict(self.identity, hash=self.device_hash,
+                            host=self.host.currentText(), port=self.server.serverPort()))
+            except OSError:
+                self.remember.setChecked(False)
+                self.status.setText(label("保存失败，可重新点击允许进行临时配对。", "Save failed. Approve again for temporary pairing."))
+                return
+            self.persistent = True
+            self.revoke.show()
+            self.phone.sendTextMessage(json.dumps({"credential": token}))
+        if not self.persistent:
+            self.server.close()
+        self.identity = None
+        self.remember.hide()
         self.approved = True
+        self.sync_watches()
         self.deadline = time.monotonic() + 30
         self.allow.hide()
         self.control.setEnabled(True)
-        self.status.setText(label("正在共享此窗格的实时屏幕。", "Sharing this pane’s live screen."))
+        self.status.setText(label("已连接，手机可切换共享范围内的窗格。", "Connected. The phone can switch between shared panes."))
         self.refresh()
 
     def refresh(self):
+        if self.persistent and self.phone is not None and time.monotonic() >= self.deadline:
+            self.phone.abort()
+            return
         if not self.valid() or time.monotonic() >= self.deadline:
             self.reject()
             return
         if not self.approved or self.phone is None or self.phone.bytesToWrite() > 65536:
             return
-        term = self.terminal
+        self.prune()
+        term = self.targets[self.selected][1]
         if not term._screen_lock.acquire(blocking=False):
             return
         try:
             screen = "\n".join(line.rstrip() for line in term.screen.display).rstrip()
         finally:
             term._screen_lock.release()
-        state = screen, self.control.isChecked()
+        frame = {"screen": screen, "control": self.control.isChecked()}
+        if self.modern:
+            frame["events"] = list(self.events)
+            frame["target"] = self.selected
+            frame["panes"] = [{"id": key, "name": self.name(key)} for key in self.targets]
+            self.update_label()
+        state = frame
         if state != self.last:
             self.last = state
-            self.phone.sendTextMessage(json.dumps({"screen": screen, "control": state[1]}, ensure_ascii=False))
+            self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
 
     def stop(self):
+        for key in list(self.watches):
+            self.unwatch(key)
         self.timer.stop()
+        self.persistent = False
+        self.device_hash = ""
         self.secret = ""
         self.phone = None
         self.approved = False
@@ -275,7 +552,7 @@ class Pairing(QDialog):
 
 
 def show_pairing(owner):
-    existing = owner.findChild(Pairing)
+    existing = next((w for w in QApplication.topLevelWidgets() if isinstance(w, Pairing) and w.isVisible()), None)
     if existing and existing.isVisible():
         existing.raise_()
         existing.activateWindow()

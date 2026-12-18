@@ -100,3 +100,6 @@ assets/smart_terminal.icns
 
 # Durable unsent remote editor content (private application data).
 remote_pending/
+
+# Private phone pairing identity
+mobile_private/
