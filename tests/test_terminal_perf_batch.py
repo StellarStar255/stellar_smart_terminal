@@ -279,16 +279,30 @@ class TestIdleRendering(_Base):
     def test_output_burst_keeps_one_frame_and_idle_deadline(self):
         w = self._widget()
         try:
-            w._on_output_activity(1)
-            self.assertTrue(w.refresh_timer.isSingleShot())
-            frame = w.refresh_timer.timerId()
-            idle = w._activity_idle_timer.timerId()
-            deadline = w._activity_deadline_ns
-            for _ in range(100):
+            # A whole burst can fit within one Windows clock tick.
+            with mock.patch('terminal_widget.time') as clock:
+                clock.monotonic_ns.return_value = 10_000_000_000
                 w._on_output_activity(1)
-            self.assertEqual(frame, w.refresh_timer.timerId())
-            self.assertEqual(idle, w._activity_idle_timer.timerId())
-            self.assertGreater(w._activity_deadline_ns, deadline)
+                self.assertTrue(w.refresh_timer.isSingleShot())
+                frame = w.refresh_timer.timerId()
+                idle = w._activity_idle_timer.timerId()
+                deadline = clock.monotonic_ns.return_value + w._ACTIVITY_IDLE_MS * 1_000_000
+                for _ in range(100):
+                    w._on_output_activity(1)
+                self.assertEqual(w._activity_deadline_ns, deadline)
+                clock.monotonic_ns.return_value += 16_000_000
+                w._on_output_activity(1)
+                self.assertEqual(frame, w.refresh_timer.timerId())
+                self.assertEqual(idle, w._activity_idle_timer.timerId())
+                self.assertEqual(w._activity_deadline_ns, deadline + 16_000_000)
+                with mock.patch.object(w, '_on_activity_settled') as settled:
+                    clock.monotonic_ns.return_value = deadline
+                    w._check_activity_deadline()
+                    settled.assert_not_called()
+                    self.assertEqual(w._activity_idle_timer.interval(), 16)
+                    clock.monotonic_ns.return_value += 16_000_000
+                    w._check_activity_deadline()
+                    settled.assert_called_once_with()
         finally:
             w.cleanup()
             w.deleteLater()
