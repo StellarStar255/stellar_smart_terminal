@@ -227,6 +227,7 @@ jobs:
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "restart_preserves_dropped or height_survives_restart or corner_drop_centers or tracks_rebased_display"
           STELLAR_SSH_INTEGRATION=1 python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_live_search.py tests/test_terminal_search_performance.py tests/test_render_scroll_blit.py tests/test_terminal_perf_batch.py tests/test_terminal_cell_reuse.py
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does or marker_fades or waiting_marker or single_marker or same_color"
           python -m pytest -q --timeout=40 --timeout-method=thread \
             tests/test_workspace_preferences.py -k maximize_button
@@ -278,6 +279,7 @@ jobs:
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py || exit /b 1
           set STELLAR_SSH_INTEGRATION=
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py || exit /b 1
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_live_search.py tests/test_terminal_search_performance.py tests/test_render_scroll_blit.py tests/test_terminal_perf_batch.py tests/test_terminal_cell_reuse.py || exit /b 1
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does or marker_fades or waiting_marker or single_marker or same_color" || exit /b 1
           python -m pytest -q --timeout=40 --timeout-method=thread ^
             tests/test_workspace_preferences.py -k maximize_button || exit /b 1
@@ -330,6 +332,7 @@ jobs:
             STELLAR_SSH_INTEGRATION=1 python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py
             STELLAR_SSH_INTEGRATION=1 python -m pytest -q --timeout=40 --timeout-method=thread tests/test_openssh_forward_integration.py -k terminal_reconnect
             python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_live_search.py tests/test_terminal_search_performance.py tests/test_render_scroll_blit.py tests/test_terminal_perf_batch.py tests/test_terminal_cell_reuse.py
             python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_output.py -k "delayed_display_migration or early_idle_timeout or edge_click_follows or edge_overview or pending_alert_moves or closing_background_tab or marker_priority or switching_tabs_does or marker_fades or waiting_marker or single_marker or same_color"
             python -m pytest -q --timeout=40 --timeout-method=thread \
               tests/test_workspace_preferences.py -k maximize_button
