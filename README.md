@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.29 release notes](docs/releases/v1.36.29.md) — Reduces unnecessary redraws and memory use during heavy output. Terminal and cross-window searches keep matches and previews up to date as scrollback changes.
+[v1.36.30 release notes](docs/releases/v1.36.30.md) — Keeps full-screen programs visible through rapid pane resizes, reduces unnecessary redraws and keeps terminal search results up to date.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

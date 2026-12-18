@@ -1873,6 +1873,9 @@ class _NavigatorEdgeTab(QWidget):
     def _wait_for_input(self):
         if self._waiting_for_input:
             return
+        # The health or focus check can exhaust the retry budget before
+        # the queued exposure check fires. Leave only the quiet recheck.
+        self._visibility_check.stop()
         self._waiting_for_input = True
         QApplication.instance().installEventFilter(self)
         # Workspace restoration can outlast both fast retries. Allow one

@@ -959,11 +959,8 @@ else:
 
         def _set_pty_size(self, fd: int, cols: int, rows: int):
             """设置 PTY 大小"""
-            try:
-                size = struct.pack('HHHH', rows, cols, 0, 0)
-                fcntl.ioctl(fd, termios.TIOCSWINSZ, size)
-            except Exception:
-                logger.debug("_set_pty_size: suppressed exception", exc_info=True)
+            size = struct.pack('HHHH', rows, cols, 0, 0)
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, size)
 
         def _read_master_once(self) -> bytes:
             try:
@@ -1097,9 +1094,9 @@ else:
             if self._master_fd is None:
                 return False
             try:
+                self._set_pty_size(self._master_fd, cols, rows)
                 self._cols = cols
                 self._rows = rows
-                self._set_pty_size(self._master_fd, cols, rows)
 
                 # TIOCSWINSZ already notifies the foreground process group.
                 # A second SIGWINCH can arrive after Readline has redrawn,

@@ -45,6 +45,14 @@ class TestChildEnvInjection(unittest.TestCase):
             resize.assert_called_once_with(12, 35, 19)
             signal_group.assert_not_called()
 
+    def test_resize_failure_does_not_claim_new_dimensions(self):
+        from unittest.mock import patch
+        backend = create_backend()
+        old = backend._cols, backend._rows
+        with patch.object(backend, '_master_fd', 12), patch('fcntl.ioctl', side_effect=OSError('busy')):
+            self.assertFalse(backend.resize(35, 19))
+            self.assertEqual((backend._cols, backend._rows), old)
+
     def _spawn_env_output(self):
         with tempfile.TemporaryDirectory(prefix='backend_env_test_') as tmp:
             out_path = os.path.join(tmp, 'env.txt')

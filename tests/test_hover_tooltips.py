@@ -54,6 +54,9 @@ def test_hover_tooltip_clears_its_target(target):
     try:
         host.show()
         assert QTest.qWaitForWindowExposed(host)
+        if _APP.platformName() == "cocoa":
+            host.activateWindow()
+            assert QTest.qWaitForWindowActive(host)
         if target == "button":
             receiver, area = control, control.rect()
         elif target == "tab":
@@ -69,9 +72,13 @@ def test_hover_tooltip_clears_its_target(target):
         point = QPoint(area.center().x(), area.top() + 2)
         global_pos = receiver.mapToGlobal(point)
         QApplication.sendEvent(receiver, QHelpEvent(QEvent.Type.ToolTip, point, global_pos))
-        QTest.qWait(25)
-        tip = next(widget for widget in _APP.topLevelWidgets()
-                   if widget.inherits("QTipLabel") and widget.isVisible())
+        for _ in range(100):
+            QTest.qWait(10)
+            tip = next((widget for widget in _APP.topLevelWidgets()
+                        if widget.inherits("QTipLabel") and widget.isVisible()), None)
+            if tip is not None and QToolTip.text() == hint:
+                break
+        assert tip is not None
         assert QToolTip.text() == hint
         assert not tip.frameGeometry().intersects(QRect(receiver.mapToGlobal(area.topLeft()), area.size()))
     finally:

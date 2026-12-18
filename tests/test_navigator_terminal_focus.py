@@ -2164,7 +2164,10 @@ def test_handle_health_reset_and_edge_wake(windows, monkeypatch, activate_test_w
             # handle wakes it. A stationary cursor and a drag must not.
             tab.hover_timer.stop()
             QWidget.setVisible(tab, False)
+            # A health check can exhaust retries before the exposure timer fires.
+            tab._visibility_check.start()
             tab._wait_for_input()
+            assert not tab._visibility_check.isActive()
             assert tab._edge_wake.isActive()
             tab._handle_recheck.stop()
             with patch.object(tab, '_show_at_edge') as rejected, patch.object(tab, 'destroy', wraps=tab.destroy) as recreate:

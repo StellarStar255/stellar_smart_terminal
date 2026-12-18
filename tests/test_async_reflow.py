@@ -152,6 +152,75 @@ class TestAsyncReflow(AsyncReflowBase):
         self.assertFalse(w.screen._in_alt_screen)
         w.deleteLater()
 
+    def test_superseded_shrink_preserves_live_grid(self):
+        # Hold delivery of the worker result until the pane returns to
+        # its previous size. No resize notification reaches the program.
+        from unittest.mock import Mock, patch
+        from terminal_widget import TerminalWidget
+        w = self._widget()
+        try:
+            original = w.size()
+            w._reflow_ms_per_line = 1.0
+            w.stream.feed('\x1b[?1049h')
+            for i in range(w.term_rows):
+                w.stream.feed(f'\x1b[{i+1};1Hentry {i:03}' + '-' * (w.term_cols - 10))
+            before = w.screen.display
+            executor = Mock()
+            with patch.object(TerminalWidget, '_get_reflow_executor', return_value=executor):
+                w.resize(500, 240)
+                w._update_terminal_size()
+                fn, count = executor.submit.call_args.args
+                with patch.object(w, '_reflow_finished') as done:
+                    fn(count)
+                w.stream.feed('\x1b[1;1Hnew')
+                w.resize(original)
+                w._update_terminal_size()
+            w._on_reflow_finished(*done.emit.call_args.args)
+            self._wait_reflow_done(w)
+            self.assertEqual(w.screen.display[1:], before[1:])
+            self.assertEqual(w.screen.display[0], 'new' + before[0][3:])
+        finally:
+            w.cleanup()
+            w.deleteLater()
+
+    def test_alt_resize_discards_stale_shell_snapshot(self):
+        w = self._widget()
+        try:
+            w.stream.feed('\x1b[?1049h')
+            apply = w.screen.prepare_alt_resize(12, 44)
+            w.screen.clear_scrollback()
+            apply(12, 44)
+            w.stream.feed('\x1b[?1049l')
+            self.assertEqual(len(w.screen.history.top), 0)
+            self.assertEqual(w.screen.lines, w.term_rows)
+        finally:
+            w.cleanup()
+            w.deleteLater()
+
+    def test_failed_resize_retries_current_size_and_stops_on_close(self):
+        from unittest.mock import Mock
+        from PyQt6.QtTest import QTest
+        w = self._widget(hist_lines=1)
+        backend = w._backend = Mock()
+        try:
+            backend.resize.side_effect = [False, True]
+            w._update_pty_size()
+            for _ in range(100):
+                if backend.resize.call_count == 2:
+                    break
+                QTest.qWait(10)
+            self.assertEqual(backend.resize.call_count, 2)
+            backend.resize.assert_called_with(w.term_cols, w.term_rows)
+            self.assertFalse(w._pty_retry_timer.isActive())
+            backend.resize.side_effect = OSError('busy')
+            w._update_pty_size()
+            self.assertTrue(w._pty_retry_timer.isActive())
+            w.stop_process()
+            self.assertFalse(w._pty_retry_timer.isActive())
+        finally:
+            w.cleanup()
+            w.deleteLater()
+
     def test_env_forces_sync(self):
         """STELLAR_SYNC_REFLOW=1（映射为类开关）时永远同步"""
         from terminal_widget import TerminalWidget

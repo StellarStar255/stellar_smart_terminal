@@ -631,6 +631,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._reflow_inflight = False   # 后台 worker 是否在跑（GUI 线程独占读写）
         self._reflow_scaling = False    # paintEvent 是否走"旧缓存贴图"模式
         self._pending_shrink_rows = False  # 行数变小待处理（收尾时提示符归顶）
+        self._prepared_alt_resize = None
         self._reflow_finished.connect(self._on_reflow_finished)
         self._search_finished.connect(self._on_search_finished)
         self._scrollback_level = 0
@@ -780,6 +781,10 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._output_buffer_timer.setInterval(100)
 
         # Resize 防抖定时器 - 避免拖拽时频繁重绘导致闪烁
+        self._pty_retry_timer = QTimer(self)
+        self._pty_retry_timer.setSingleShot(True)
+        self._pty_retry_timer.timeout.connect(self._retry_pty_size)
+        self._pty_retries = 0
         self._resize_timer = QTimer()
         self._resize_timer.setSingleShot(True)
         self._resize_timer.timeout.connect(self._do_resize_update)
@@ -1222,7 +1227,10 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
                 rows, cols = self.term_rows, self.term_cols
                 if (self.screen.lines, self.screen.columns) != (rows, cols):
                     _t0 = time.perf_counter()
-                    self.screen.resize(rows, cols)
+                    if self.screen._in_alt_screen and self.screen._saved_main_buffer is not None:
+                        self._prepared_alt_resize = self.screen.prepare_alt_resize(rows, cols)
+                    else:
+                        self.screen.resize(rows, cols)
                     reflow_ms = (time.perf_counter() - _t0) * 1000.0
                 self._history_count_cached = self._history_count_locked()
         except Exception:
@@ -1236,6 +1244,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     def _on_reflow_finished(self, reflow_lines: int, reflow_ms: float):
         """GUI 线程：后台 reflow 完成。尺寸已过期则续跑，否则收尾。"""
         if self._cleaned_up:
+            self._prepared_alt_resize = None
             self._reflow_inflight = False
             self._reflow_scaling = False
             return
@@ -1246,6 +1255,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             return
         try:
             self._reflow_inflight = False
+            commit, self._prepared_alt_resize = self._prepared_alt_resize, None
+            if commit is not None:
+                commit(self.term_rows, self.term_cols)
             if (self.screen.lines, self.screen.columns) != (self.term_rows, self.term_cols):
                 self._start_async_reflow(self._raw_history_count() + self.screen.lines)
                 return
@@ -1309,14 +1321,24 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             screen.dirty.update(range(lines))
 
     def _update_pty_size(self):
-        """更新PTY终端大小"""
-        if self._backend is None:
-            return
+        self._pty_retry_timer.stop()
+        self._pty_retries = 0
+        self._retry_pty_size()
 
+    def _retry_pty_size(self):
+        # Only the settled grid is authoritative. A later reflow starts
+        # its own retry budget, and closing a session cancels pending work.
+        if self._backend is None or self._cleaned_up or self._reflow_inflight:
+            return
         try:
-            self._backend.resize(self.term_cols, self.term_rows)
-        except Exception as e:
-            logger.warning(f"[Terminal] Error updating PTY size: {e}")
+            if self._backend.resize(self.term_cols, self.term_rows) is not False:
+                return
+        except Exception as exc:
+            logger.warning("[Terminal] Error updating PTY size: %s", exc)
+        delays = (100, 300, 900)
+        if self._pty_retries < len(delays):
+            self._pty_retry_timer.start(delays[self._pty_retries])
+            self._pty_retries += 1
 
     def _write_to_backend(self, data: bytes) -> bool:
         """写入数据到终端后端"""
@@ -2065,6 +2087,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             return
         self._cancel_clipboard_probes()
         self._paste_thumbnails.clear()
+        self._pty_retry_timer.stop()
         self._activity_idle_timer.stop()
         self._end_output_activity()
         self._pending_user_command = False
@@ -2476,6 +2499,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._process_start_token = None
         self._output_cancelled.set()
         self._paste_thumbnails.clear()
+        self._pty_retry_timer.stop()
         self._activity_idle_timer.stop()
         self._end_output_activity()
         self._pending_user_command = False
@@ -2642,10 +2666,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         """refresh_terminal 抖动后把 PTY 尺寸恢复到当前实际值，并再重绘一次。"""
         if self._backend is None:
             return
-        try:
-            self._backend.resize(self.term_cols, self.term_rows)
-        except Exception as e:
-            logger.warning(f"[Terminal] refresh restore error: {e}")
+        self._update_pty_size()
         self._invalidate_render_cache()
 
     def is_running(self) -> bool:

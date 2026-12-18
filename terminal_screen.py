@@ -694,16 +694,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
                                          self._saved_main_buffer,
                                          self._saved_main_cursor)
                 self._saved_main_history_lines = self._total_history_lines
-            # pyte shrinks by deleting from row zero. Old margins can
-            # block the delete or leave rows beyond the new screen.
-            self.margins = None
-            shrinking = new_columns < self.columns
-            super().resize(new_lines, new_columns)
-            if shrinking:
-                for line in self.buffer.values():
-                    self._clip_wide_tail(line)
-            self.ensure_vbounds()
-            self.ensure_hbounds()
+            self._resize_alt_grid(new_lines, new_columns)
             return
 
         redraw = self._reflow_main_screen(new_lines, new_columns, self.buffer, self.cursor)
@@ -717,6 +708,45 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         self._startup_resize = not self._bracketed_paste
         self._readline_origin = None
         self._readline_tail = None
+
+    def _resize_alt_grid(self, new_lines, new_columns):
+        # pyte shrinks by deleting from row zero. Old margins can
+        # block the delete or leave rows beyond the new screen.
+        self.margins = None
+        shrinking = new_columns < self.columns
+        super().resize(new_lines, new_columns)
+        if shrinking:
+            for line in self.buffer.values():
+                self._clip_wide_tail(line)
+        self.ensure_vbounds()
+        self.ensure_hbounds()
+
+    def prepare_alt_resize(self, lines, columns):
+        """Reflow the saved shell off-thread, leaving the live TUI at the PTY size."""
+        saved = self._saved_main_buffer
+        history = self.history
+        # Only container membership and the cursor change. Reflow reuses
+        # unchanged rows and allocates new ones for changed wrap boundaries.
+        work = copy(self)
+        work.history = history._replace(top=history.top.copy(), bottom=history.bottom.copy())
+        buffer = copy(saved)
+        cursor = copy(self._saved_main_cursor)
+        work._reflow_main_screen(lines, columns, buffer, cursor)
+
+        def commit(rows, cols):
+            # A superseded shrink must never clip the live grid. Returning
+            # to the original size will not cause the PTY to send SIGWINCH.
+            if ((rows, cols) != (lines, columns) or not self._in_alt_screen
+                    or saved is not self._saved_main_buffer or history is not self.history):
+                return
+            self.history = work.history
+            self._saved_main_buffer = buffer
+            self._saved_main_cursor = cursor
+            self._saved_main_history_lines = self._total_history_lines = work._total_history_lines
+            self.graphics.clear_placements(keep_transfer=True)
+            self._resize_alt_grid(lines, columns)
+
+        return commit
 
     def _reflow_main_screen(self, new_lines, new_columns, buffer, cursor):
         """按新尺寸重排主屏状态：history.top + buffer + 软换行标记 + 光标。
