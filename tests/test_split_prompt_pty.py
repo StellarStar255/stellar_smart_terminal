@@ -162,3 +162,42 @@ def test_moving_live_pane_sends_only_settled_size():
         root.close()
         root.deleteLater()
         _APP.processEvents()
+
+
+def test_split_prompt_partial_redraw_after_resize():
+    """Replay fragmented UTF-8 and a pane update through the visible Qt widget."""
+    global _APP
+    _APP = QApplication.instance() or QApplication([])
+    term = TerminalWidget()
+    try:
+        term.resize(810, 410)
+        term.show()
+        _APP.processEvents()
+        term.flush_resize()
+        term._on_output(b"shell\x1b[?1049h")
+        for width in (640, 860, 560, 810):
+            term.resize(width, 410)
+            _APP.processEvents()
+            term.flush_resize()
+            cols = term.term_cols
+            assert cols >= 16 and term.term_rows >= 5
+            frame = ("\x1b[H\x1b[2J标题\r\n旧书\r\n目录\r\n新书\r\n状态"
+                     "\x1b[1;4r\x1b[2S\x1b[3;1H⚠️ OK\x1b[4;1H> 查找"
+                     f"\x1b[2;{cols - 1}H书\x1b[2;{cols - 1}H 新年")
+            for byte in frame.encode():
+                term._on_output(bytes([byte]))
+            _APP.processEvents()
+            rows = term.screen.display
+            assert rows[0].rstrip() == "目录"
+            assert rows[1].strip() == "新书"
+            assert rows[2].rstrip() == "新年K"
+            assert rows[3].rstrip() == "> 查找"
+            assert rows[4].rstrip() == "状态"
+            assert not term.grab().isNull()
+        term._on_output(b"\x1b[r\x1b[?1049l")
+        assert term.screen.display[0].strip() == "shell"
+        assert not term.screen.history.top
+    finally:
+        term.cleanup()
+        term.close()
+        term.deleteLater()

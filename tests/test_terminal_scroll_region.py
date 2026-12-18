@@ -255,3 +255,15 @@ def test_alt_resize_clips_both_cells_of_wide_glyph_before_partial_redraw():
     screen.resize(4, 8)
     stream.feed("\x1b[1;6HX")
     assert rows(screen)[:2] == ["1234 X", "123书"]
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_overwrite_before_wide_wrap_clears_old_continuation(split):
+    screen = CompatibleHistoryScreen(6, 4, history=5)
+    stream = pyte.Stream(screen)
+    stream.feed("\x1b[?1049hAB图书\x1b[1;5H")
+    text = " 新年 "
+    for part in (text if split else [text]):
+        stream.feed(part)
+    assert screen.display[:2] == ["AB图  ", "新年  "]
+    assert screen.buffer[0][5].data == " "

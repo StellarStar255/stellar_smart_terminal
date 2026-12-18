@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.25 release notes](docs/releases/v1.36.25.md) — Drag windows into a tab bar to merge them, or drop a tab on the navigator to detach it. Open editors follow local file moves, and unsaved recordings can be retried.
+[v1.36.26 release notes](docs/releases/v1.36.26.md) — Fixes repeated lines and stale prompts in tmux panes. Chinese text and status symbols stay aligned during partial redraws and window resizing.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

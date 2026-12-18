@@ -1183,21 +1183,27 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
                     if x == self.columns:
                         x = 0
                     if width == 2 and x == self.columns - 1:
-                        super().draw(data[start:i])
+                        if start < i:
+                            self._draw_cells(data[start:i])
                         self.carriage_return()
                         self.linefeed()
                         start, x = i, 0
                     x += width
                 data = data[start:]
-            super().draw(data)
-            x = self.cursor.x
-            if 0 < x < self.columns:
-                line = self.buffer.get(self.cursor.y)
-                if line and line[x].data == '' and _cell_width(line[x - 1].data) != 2:
-                    line[x] = self.default_char
+            self._draw_cells(data)
         finally:
             self.cursor.attrs = attrs
             self._in_draw = False
+
+    def _draw_cells(self, data):
+        # Repair the end of each physical run before a pre-wrap can move
+        # the cursor or scroll the damaged row into history.
+        super().draw(data)
+        x = self.cursor.x
+        if 0 < x < self.columns:
+            line = self.buffer.get(self.cursor.y)
+            if line and line[x].data == '' and _cell_width(line[x - 1].data) != 2:
+                line[x] = self.default_char
 
     def repeat(self, count=1, *args, **kwargs):
         """REP (CSI Pn b): 将上一个图形字符重复 N 次。"""
