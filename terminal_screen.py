@@ -16,6 +16,7 @@ import unicodedata
 from collections import namedtuple
 from copy import copy
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import pyte
 from wcwidth import wcswidth
@@ -29,6 +30,17 @@ LinkedChar = namedtuple("LinkedChar", (*Char._fields, "hyperlink"))
 
 # Common immutable cells can be shared by every scrollback line.
 _PLAIN_CELLS = {c: Char(c) for c in map(chr, range(32, 127))}
+
+
+@lru_cache(maxsize=128)
+def _ascii_cells(attrs):
+    # Populate lazily so a stream of one-off RGB colours costs one cell each.
+    return _PLAIN_CELLS if attrs == Char(" ") else {}
+
+
+@lru_cache(maxsize=8192)
+def _glyph_cell(attrs, char):
+    return attrs._replace(data=char)
 
 
 # pyte 0.8 未实现 REP (CSI Pn b) —— 把前一个图形字符重复 N 次。
@@ -58,7 +70,7 @@ def _cell_is_blank(ch) -> bool:
             and not getattr(ch, 'hyperlink', None))
 
 
-def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
+def reflow_rows(rows, soft_flags, new_columns, old_columns=None, *, default_char=None):
     """把物理行按软换行标记拼成逻辑行，再按 new_columns 重新折行（纯函数）。
 
     输入格式：
@@ -70,6 +82,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
         soft_flags  —— soft_flags[i] 为 True 表示第 i 行与下一行同属一个逻辑行
                        （终端 DECAWM 自动换行）。
         new_columns —— 新的终端列宽。
+        default_char —— 提供时直接构建屏幕行，避免保留整段历史的临时元组。
         old_columns —— 旧列宽；用于把软换行行的尾部空洞补齐到整行宽度，
                        保持逻辑行内的相对位置（None 时不补）。
 
@@ -103,6 +116,17 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
         return list(rows), list(soft_flags), (starts, starts)
 
     out_rows, out_soft = [], []
+
+    def append_rebuilt(cells):
+        # Materialize just one row at a time. Keep the public list format
+        # unless the screen supplied a default for sparse cells.
+        if default_char is None:
+            out_rows.append(cells if isinstance(cells, list) else list(cells))
+        else:
+            line = StaticDefaultDict(default_char)
+            line.update(cells)
+            out_rows.append(line)
+
     old_starts, new_starts = [], []
     wcw = _cell_width
     li = 0  # 逻辑行序号
@@ -200,7 +224,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
             total_len = len(chars)
             s = 0
             while s < total_len:
-                out_rows.append(list(enumerate(chars[s:s + new_columns])))
+                append_rebuilt(enumerate(chars[s:s + new_columns]))
                 new_starts.append((li, s))
                 s += new_columns
                 out_soft.append(s < total_len)
@@ -236,7 +260,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
                     while rem:
                         space = new_columns - ccol
                         if space <= 0:
-                            out_rows.append(cur)
+                            append_rebuilt(cur)
                             out_soft.append(True)
                             new_starts.append((li, row_start))
                             cur = []
@@ -257,7 +281,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
                         idx += 1
                     if ccol + 2 > new_columns and ccol > 0:
                         # 宽字符放不下（行尾只剩 1 列）→ 整体挪到下一行，不切断
-                        out_rows.append(cur)
+                        append_rebuilt(cur)
                         out_soft.append(True)
                         new_starts.append((li, row_start))
                         cur = []
@@ -273,7 +297,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
                     pos = col + 2
                 else:
                     if ccol >= new_columns:
-                        out_rows.append(cur)
+                        append_rebuilt(cur)
                         out_soft.append(True)
                         new_starts.append((li, row_start))
                         cur = []
@@ -302,7 +326,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
                     while rem:
                         space = new_columns - ccol
                         if space <= 0:
-                            out_rows.append(cur)
+                            append_rebuilt(cur)
                             out_soft.append(True)
                             new_starts.append((li, row_start))
                             cur = []
@@ -315,7 +339,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
                         off += take
                         rem -= take
             line_off += pos
-        out_rows.append(cur)
+        append_rebuilt(cur)
         out_soft.append(False)
         new_starts.append((li, row_start))
         li += 1
@@ -724,22 +748,20 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         src_lines = htop + [buffer.get(y) for y in range(keep)] + bottom_rows
 
         # 行对象（稀疏 dict）直接传给纯函数（按需惰性转换，免去为快路径行做
-        # 提取的开销）；快路径透传会原样返回同一对象，借 id 复用原行容器。
+        # 提取的开销）；快路径透传会原样返回同一对象，复用原行容器。
         rows = [line if line else [] for line in src_lines]
         flags = [line is not None and getattr(line, 'soft_wrapped', False)
                  for line in src_lines]
-        reuse = {id(line): line for line in src_lines if line}
 
-        new_rows, new_soft, row_map = reflow_rows(
-            rows, flags, new_columns, old_columns)
-
-        # 重建行对象（未受影响的行复用原对象）
         default_char = self.default_char
+        new_rows, new_soft, row_map = reflow_rows(
+            rows, flags, new_columns, old_columns, default_char=default_char)
+
+        # Both untouched rows and reflow results are ready for the screen.
         line_objs = []
         for cells in new_rows:
-            orig = reuse.get(id(cells))
-            if orig is not None:
-                line_objs.append(orig)
+            if isinstance(cells, StaticDefaultDict):
+                line_objs.append(cells)
             else:
                 line_obj = StaticDefaultDict(default_char)
                 if cells:
@@ -1195,10 +1217,62 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             self.cursor.attrs = attrs
             self._in_draw = False
 
+    def _write_run(self, data):
+        """Reuse immutable cells for advancing text in the normal character set."""
+        cursor = self.cursor
+        attrs = cursor.attrs
+        if (type(attrs) is not Char or pyte.modes.IRM in self.mode
+                or (self.g1_charset if self.charset else self.g0_charset) is not pyte.charsets.LAT1_MAP
+                or self.columns <= 0 or not 0 <= cursor.x <= self.columns):
+            return False
+        x = cursor.x
+        if data.isascii():
+            if not data.isprintable() or (x + len(data) > self.columns and pyte.modes.DECAWM not in self.mode):
+                return False
+            cells = _ascii_cells(attrs)
+            start = 0
+            while start < len(data):
+                if cursor.x == self.columns:
+                    self.dirty.add(cursor.y)
+                    self.carriage_return()
+                    self.linefeed()
+                end = min(len(data), start + self.columns - cursor.x)
+                line = self.buffer[cursor.y]
+                for col, char in enumerate(data[start:end], cursor.x):
+                    cell = cells.get(char)
+                    if cell is None:
+                        cells[char] = cell = attrs._replace(data=char)
+                    line[col] = cell
+                cursor.x += end - start
+                start = end
+        else:
+            # draw() excluded zero-width marks. _draw_run already wraps
+            # before any wide glyph that would straddle the right margin.
+            if self.columns < 2 or pyte.modes.DECAWM not in self.mode:
+                return False
+            line = self.buffer[cursor.y]
+            for char in data:
+                if x == self.columns:
+                    cursor.x = x
+                    self.dirty.add(cursor.y)
+                    self.carriage_return()
+                    self.linefeed()
+                    x = cursor.x
+                    line = self.buffer[cursor.y]
+                line[x] = _glyph_cell(attrs, char)
+                if wcwidth(char) == 2:
+                    x += 1
+                    line[x] = _glyph_cell(attrs, "")
+                x += 1
+            cursor.x = x
+        self.dirty.add(cursor.y)
+        return True
+
     def _draw_cells(self, data):
         # Repair the end of each physical run before a pre-wrap can move
         # the cursor or scroll the damaged row into history.
-        super().draw(data)
+        if not self._write_run(data):
+            super().draw(data)
         x = self.cursor.x
         if 0 < x < self.columns:
             line = self.buffer.get(self.cursor.y)

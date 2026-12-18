@@ -406,6 +406,7 @@ class GitManager(QObject):
             self._watcher.deleteLater()
             self._watcher = None
         self._refresh_timer.stop()
+        self._debounce_timer.stop()
 
     def _on_file_changed(self, path: str):
         """文件变更回调"""
@@ -422,7 +423,8 @@ class GitManager(QObject):
         self._debounce_timer.start()
 
     def _on_timer_refresh(self):
-        """定时器刷新回调"""
+        """A poll also covers changes queued by the file watcher."""
+        self._debounce_timer.stop()
         self._emit_status_changed()
 
     def pause_polling(self):
@@ -439,7 +441,9 @@ class GitManager(QObject):
             self._refresh_timer.start()
 
     def _emit_status_changed(self):
-        """发出状态变更信号"""
+        """A watcher refresh starts a new backup polling interval."""
+        if self._refresh_timer.isActive():
+            self._refresh_timer.start()
         self.status_changed.emit()
 
     def _spawn_git(self, args: list, stdin=None, *, repo_path=None):

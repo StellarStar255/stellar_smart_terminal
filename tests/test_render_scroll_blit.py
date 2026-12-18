@@ -272,3 +272,31 @@ class TestCellLoopOptimizations(_RenderTestBase):
         img1 = self._image(w).copy()
         self._force_full_rebuild(w)
         self.assertEqual(img1, self._image(w))
+
+
+class TestRepeatedFrames(_RenderTestBase):
+    def test_identical_alt_rows_and_style_changes(self):
+        w = self._widget(lines=0)
+        try:
+            w.stream.feed('\x1b[?1049h')
+            frame = '\x1b[2;3H\x1b[32m猫 book\x1b[0m'
+            w.stream.feed(frame)
+            self._rebuild(w)
+            before = self._image(w)
+            cached = w._painted_rows[1]
+            w.stream.feed(frame)
+            self._rebuild(w)
+            self.assertIs(w._painted_rows[1], cached)
+            self.assertEqual(before, self._image(w))
+            w.stream.feed(frame.replace('32m', '31m'))
+            self._rebuild(w)
+            changed = self._image(w)
+            self.assertNotEqual(before, changed)
+            self._force_full_rebuild(w)
+            self.assertEqual(changed, self._image(w))
+            w.stream.feed('\x1b[?1049l')
+            self._rebuild(w)
+            self.assertIsNone(w._painted_rows)
+        finally:
+            w.cleanup()
+            w.deleteLater()

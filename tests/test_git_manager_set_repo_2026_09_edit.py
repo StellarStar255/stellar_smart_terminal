@@ -60,6 +60,19 @@ class TestSetRepositoryShortCircuit(unittest.TestCase):
             result = fn()
         return result, run.call_count + popen.call_count, which.call_count
 
+    def test_poll_absorbs_pending_watcher_refresh(self):
+        events = []
+        self.gm.status_changed.connect(lambda: events.append(True))
+        self.gm._on_dir_changed(self.repo)
+        self.assertTrue(self.gm._debounce_timer.isActive())
+        self.gm._on_timer_refresh()
+        self.assertFalse(self.gm._debounce_timer.isActive())
+        self.assertEqual(events, [True])
+        self.assertFalse(self.gm._refresh_timer.isActive())
+        self.gm._on_dir_changed(self.repo)
+        self.gm._stop_watching()
+        self.assertFalse(self.gm._debounce_timer.isActive())
+
     def test_second_set_same_repo_spawns_nothing(self):
         self.assertTrue(self.gm.set_repository(self.repo))
         ok, procs, whiches = self._count_subprocesses(

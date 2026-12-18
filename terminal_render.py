@@ -543,6 +543,16 @@ class TerminalRenderMixin:
             self.term_font.key(),
             self._render_epoch,
         )
+        # TUIs often erase and rewrite identical rows. Keep only the visible
+        # alternate screen, including styles and the sparse row's default.
+        # Cell tuples are immutable, but the row dictionaries are not.
+        painted = None
+        if (self.screen._in_alt_screen and not self.scroll_offset
+                and num_cols * self.term_rows <= 16384):
+            painted = getattr(self, '_painted_rows', None)
+            if pixmap_recreated or self._last_render_state != render_state or painted is None:
+                painted = {}
+        self._painted_rows = painted
         rows_to_draw = None  # None = 整屏重绘
         if (not pixmap_recreated
                 and screen_dirty is not None
@@ -551,6 +561,11 @@ class TerminalRenderMixin:
             visible_rows = end_line - start_line
             dirty_rows = set()
             for dirty_r in screen_dirty:
+                if painted is not None and dirty_r in painted and 0 <= dirty_r < len(display_lines):
+                    row = display_lines[dirty_r]
+                    default, cells = painted[dirty_r]
+                    if row.default == default and row == cells:
+                        continue
                 # 脏行上下各扩一行，防御个别字形（emoji/fallback glyph）
                 # 略微越出本行像素带时留下残影
                 for rr in (dirty_r - 1, dirty_r, dirty_r + 1):
@@ -646,6 +661,8 @@ class TerminalRenderMixin:
         for display_row, buffer_line in enumerate(display_lines):
             if rows_to_draw is not None and display_row not in rows_to_draw:
                 continue
+            if painted is not None:
+                painted[display_row] = (buffer_line.default, buffer_line.copy())
             row_y = int(pad_top + display_row * char_height)
             # 用下一行起点减去本行起点作为本行高度，防止分数像素累计造成行间空隙
             row_h = int(pad_top + (display_row + 1) * char_height) - row_y

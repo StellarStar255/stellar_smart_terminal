@@ -89,6 +89,21 @@ class TestGestureSnapshot(_Base):
         w.screen.history = w.screen.history._replace(top=counting)
         return counting
 
+    def test_history_slice_uses_nearer_end_and_preserves_order(self):
+        w = self._widget(lines=200)
+        try:
+            expected = list(w.screen.history.top)
+            n = len(expected)
+            counting = self._install_counter(w)
+            self.assertEqual(w._get_history_slice(n - 7, n + 5), expected[-7:])
+            self.assertEqual(counting.iter_count, 0)
+            for first, last in [(0, 5), (n // 2, n // 2 + 8), (n - 12, n - 5),
+                                (n, n + 1), (n + 5, n + 9), (n - 3, n - 3)]:
+                self.assertEqual(w._get_history_slice(first, last), expected[first:last])
+        finally:
+            w.cleanup()
+            w.deleteLater()
+
     def test_double_click_word_select_copies_history_at_most_twice(self):
         w = self._widget(lines=3000)
         counting = self._install_counter(w)
@@ -261,6 +276,23 @@ class TestRestartAndCleanup(_Base):
 
 
 class TestIdleRendering(_Base):
+    def test_output_burst_keeps_one_frame_and_idle_deadline(self):
+        w = self._widget()
+        try:
+            w._on_output_activity(1)
+            self.assertTrue(w.refresh_timer.isSingleShot())
+            frame = w.refresh_timer.timerId()
+            idle = w._activity_idle_timer.timerId()
+            deadline = w._activity_deadline_ns
+            for _ in range(100):
+                w._on_output_activity(1)
+            self.assertEqual(frame, w.refresh_timer.timerId())
+            self.assertEqual(idle, w._activity_idle_timer.timerId())
+            self.assertGreater(w._activity_deadline_ns, deadline)
+        finally:
+            w.cleanup()
+            w.deleteLater()
+
     def test_idle_timers_and_background_frame(self):
         from PyQt6.QtTest import QTest
         w = self._widget()

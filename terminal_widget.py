@@ -762,9 +762,10 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         }
 
         # 刷新定时器 - 只在有变化时重绘，降低频率
-        self.refresh_timer = QTimer()
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.setSingleShot(True)
         self.refresh_timer.timeout.connect(self._conditional_update)
-        self.refresh_timer.setInterval(50)
+        self._last_refresh_ns = 0
 
         # 输出记录缓冲区 - 批量发送以减少信号开销
         self._output_buffer = deque()
@@ -1025,6 +1026,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self.cursor_timer.stop()
         # The screen owns the text and images. Recreate its DPR-sized raster on show.
         self._cache_pixmap = None
+        self._painted_rows = None
         self._cache_valid = False
 
     def sizeHint(self):
@@ -1061,13 +1063,17 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
     def _schedule_refresh(self):
         if self.refresh_timer is not None and not self.refresh_timer.isActive():
-            self.refresh_timer.start()
+            # Keep the existing frame cadence during a burst without waking
+            # again to check for output after the last frame.
+            period = 200 if self._timers_paused else 50
+            elapsed = (time.monotonic_ns() - self._last_refresh_ns) // 1_000_000
+            self.refresh_timer.start(max(1, period - elapsed) if elapsed < period * 2 else period)
 
     def _conditional_update(self):
         """条件刷新 - 只在内容变化时重绘"""
         if not self._content_dirty:
-            self.refresh_timer.stop()
             return
+        self._last_refresh_ns = time.monotonic_ns()
         self._invalidate_render_cache()
         # 内容增长可能改变 scrollback 压力等级（节流到刷新频率，开销仅一次乘法）
         self._update_scrollback_level()
@@ -1925,7 +1931,10 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self._had_output_activity = True
             self.output_active_changed.emit(True)
         self._activity_bytes += n
-        self._activity_idle_timer.start(self._ACTIVITY_IDLE_MS)
+        # The timeout checks the latest deadline. Avoid unregistering and
+        # registering the same Qt timer on every packet of a busy stream.
+        if not self._activity_idle_timer.isActive():
+            self._activity_idle_timer.start(self._ACTIVITY_IDLE_MS)
 
     def _on_history_grew(self, lines_added: int):
         """GUI 线程：读取线程 feed 新增历史行后，补偿回滚浏览位置。
@@ -2353,7 +2362,18 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             history = self._screen_history
             if not history:
                 return []
-            return list(itertools.islice(history.top, start, stop))
+            # islice walks every skipped row. Start at the nearer end of
+            # the deque, especially when scrolling just above live output.
+            rows = history.top
+            size = len(rows)
+            stop = min(stop, size)
+            if start >= stop:
+                return []
+            if size - stop < start:
+                result = list(itertools.islice(reversed(rows), size - stop, size - start))
+                result.reverse()
+                return result
+            return list(itertools.islice(rows, start, stop))
 
     def _history_count_locked(self) -> int:
         """历史行数（显示语义：备用屏幕为 0）。调用方须持 _screen_lock。"""
