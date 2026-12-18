@@ -20,6 +20,11 @@ TerminalWidget 的滚动条/滚轮/命令标记/搜索栏方法集合，纯方�
 
 import re
 from bisect import bisect_right
+from functools import lru_cache
+from itertools import islice
+from weakref import ref
+
+from pyte.screens import StaticDefaultDict
 
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
@@ -27,6 +32,11 @@ from i18n import t
 from app_logging import get_logger
 
 logger = get_logger(__name__)
+
+
+@lru_cache(maxsize=32)
+def _identity_columns(width):
+    return tuple(range(width))
 
 
 class WrappedMatch(tuple):
@@ -442,7 +452,7 @@ class TerminalScrollSearchMixin:
             self._current_match_index = -1
             self._search_seq += 1  # 在途的 worker 结果作废
             with self._search_cache_lock:
-                self._search_line_cache.clear()  # 释放被钉住的历史行引用
+                self._search_line_cache.clear()
             self.setFocus()
             self.update()
 
@@ -531,6 +541,8 @@ class TerminalScrollSearchMixin:
         self._search_pending_text = text
 
         if not text:
+            with self._search_cache_lock:
+                self._search_line_cache.clear()
             self._search_debounce_timer.stop()
             self._search_matches = []
             self._current_match_index = -1
@@ -553,14 +565,29 @@ class TerminalScrollSearchMixin:
         if columns is None:
             columns = self.screen.columns
         try:
-            columns = max(columns, max(buffer_line.keys()) + 1)
-        except (ValueError, AttributeError, TypeError):  # 空行/异常行按屏宽
-            pass
+            extent = max(buffer_line.keys()) + 1
+            columns = max(columns, extent)
+        except (ValueError, AttributeError, TypeError):
+            extent = columns
+        # Ordinary log rows need no width lookups or per-row column tuple.
+        # Fill by column so holes and out-of-order writes retain their positions.
+        if isinstance(buffer_line, StaticDefaultDict) and buffer_line.default.data == ' ':
+            cells = [' '] * columns
+            for x, cell in buffer_line.items():
+                if x < 0 or len(cell.data) != 1:
+                    break
+                cells[x] = cell.data
+            else:
+                line_text = ''.join(cells)
+                if line_text.isascii():
+                    return line_text, _identity_columns(columns)
+        else:
+            extent = columns
         is_wide = self._is_wide_char
         chars = []
         cols = []
         col = 0
-        while col < columns:
+        while col < extent:
             try:
                 char = buffer_line[col]
                 data = getattr(char, 'data', None)
@@ -577,6 +604,9 @@ class TerminalScrollSearchMixin:
             else:
                 # 宽字符占位 stub，跳过
                 col += 1
+        if col < columns:
+            chars.append(' ' * (columns - col))
+            cols.extend(range(col, columns))
         return ''.join(chars), tuple(cols)
 
     @classmethod
@@ -668,25 +698,28 @@ class TerminalScrollSearchMixin:
             timer.start(50)
             return
         try:
-            history = self._get_history_top()
-            origin = self._search_origin(len(history))
+            count = self._history_count_locked()
+            origin = self._search_origin(count)
             columns = self.screen.columns
-            signature = (id(self.screen), self.screen._in_alt_screen, columns, self.term_rows)
+            signature = (id(self.screen), self.screen._in_alt_screen, columns, self.term_rows, text)
             start = 0
-            # Only immutable history before the previous screen can be reused.
-            # Include the whole wrapped line crossing that boundary.
+            # Copy only newly frozen rows, including the logical line that
+            # straddles the old boundary. Walk backwards once for long wraps.
             if refresh and self._search_boundary and signature == self._search_boundary[0]:
                 start = self._search_boundary[1] - origin
-                if not 0 <= start <= len(history):
+                if not 0 <= start <= count:
                     start = 0
-                while start and getattr(history[start - 1], 'soft_wrapped', False):
-                    start -= 1
+                elif start and getattr(self.screen.history.top[start - 1], 'soft_wrapped', False):
+                    for line in islice(reversed(self.screen.history.top), count - start, None):
+                        if not getattr(line, 'soft_wrapped', False):
+                            break
+                        start -= 1
             else:
                 self._search_base = origin
-            self._search_boundary = (signature, origin + len(history))
+            self._search_boundary = (signature, origin + count)
             first = start + origin - self._search_base
             self._search_merge_from = first if refresh else None
-            history = history[start:]
+            history = self._get_history_slice(start, count)
             self._search_inflight = seq
             buffer = self.screen.buffer
             # 当前屏幕行可变：提取必须在锁内完成；历史行已冻结，交给 worker
@@ -724,12 +757,22 @@ class TerminalScrollSearchMixin:
                                is_stale, first_row=0) -> list:
         if not text:
             return []
-        pattern = re.compile('(?=' + re.escape(text) + ')', re.IGNORECASE)
+        pattern = re.compile(re.escape(text), re.IGNORECASE)
         matches = []
         limit = self._MAX_SEARCH_RESULTS
         parts = []
 
         def consume(line_text, col_map, row, wrapped):
+            if not wrapped and not parts:
+                # Advance by one character to include overlapping occurrences.
+                found = pattern.search(line_text)
+                while found and len(matches) < limit:
+                    start = found.start()
+                    last = found.end() - 1
+                    right = col_map[last] + (2 if self._is_wide_char(line_text[last]) else 1)
+                    matches.append((row, col_map[start], right - col_map[start]))
+                    found = pattern.search(line_text, start + 1)
+                return
             if line_text:
                 parts.append((row, line_text, col_map))
             if wrapped or not parts:
@@ -738,7 +781,8 @@ class TerminalScrollSearchMixin:
             offsets = [0]
             for _, value, _ in parts:
                 offsets.append(offsets[-1] + len(value))
-            for found in pattern.finditer(joined):
+            found = pattern.search(joined)
+            while found:
                 start = found.start()
                 end = start + len(text)
                 spans = []
@@ -751,10 +795,11 @@ class TerminalScrollSearchMixin:
                 matches.append(spans[0] if len(spans) == 1 else WrappedMatch(spans))
                 if len(matches) >= limit:
                     return
+                found = pattern.search(joined, start + 1)
             parts.clear()
 
         # 1) 历史行：行对象推入历史后内容不再变化，可按 id 缓存提取结果。
-        #    缓存值中保留行对象引用，钉住对象保证 id 在缓存有效期内不被复用。
+        # Check the weak reference as Python can reuse an evicted row’s id.
         cache = self._search_line_cache
         cache_lock = self._search_cache_lock
         for abs_row, line in enumerate(history, first_row):
@@ -763,7 +808,7 @@ class TerminalScrollSearchMixin:
             key = id(line)
             with cache_lock:
                 cached = cache.get(key)
-                if cached is not None and cached[0] is line:
+                if cached is not None and cached[0]() is line:
                     cache.move_to_end(key)
                     line_text, col_map = cached[1], cached[2]
                     cached_hit = True
@@ -771,12 +816,18 @@ class TerminalScrollSearchMixin:
                     cached_hit = False
             if not cached_hit:
                 line_text, col_map = self._extract_search_line(line, columns)
-                with cache_lock:
-                    if is_stale():
-                        return []
-                    cache[key] = (line, line_text, col_map)
-                    if len(cache) > self._SEARCH_LINE_CACHE_MAX:
-                        cache.popitem(last=False)
+                try:
+                    row_ref = ref(line)
+                except TypeError:  # Plain dict snapshots cannot be weakly referenced.
+                    row_ref = None
+                if row_ref is not None:
+                    with cache_lock:
+                        if is_stale():
+                            return []
+                        cache[key] = (row_ref, line_text, col_map)
+                        cache.move_to_end(key)
+                        if len(cache) > self._SEARCH_LINE_CACHE_MAX:
+                            cache.popitem(last=False)
             consume(line_text, col_map, abs_row, getattr(line, 'soft_wrapped', False))
             if len(matches) >= limit:
                 return matches

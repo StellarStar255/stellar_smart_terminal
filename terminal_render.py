@@ -15,6 +15,8 @@ TerminalWidget 的绘制/缓存/字符度量方法集合，纯方法搬迁：
 初始化并持有；本 mixin 不可独立实例化。
 """
 
+from bisect import bisect_left
+
 from wcwidth import wcswidth
 
 from PyQt6.QtCore import QRect, Qt, QTimer
@@ -26,6 +28,11 @@ from app_logging import get_logger
 from i18n import t
 
 logger = get_logger(__name__)
+
+
+def _match_last_row(match):
+    spans = getattr(match, 'spans', None)
+    return spans[-1][0] if spans else match[0]
 
 
 class TerminalRenderMixin:
@@ -366,7 +373,13 @@ class TerminalRenderMixin:
             origin = self._search_origin(self._get_history_count())
             display_start = self._rendered_display_start + origin - getattr(self, '_search_base', origin)
 
-            for idx, match in enumerate(self._search_matches):
+            # Fixed-length matches have ordered starts and ends, even when
+            # they overlap. Include hits wrapping into the viewport from above.
+            matches = self._search_matches
+            first = bisect_left(matches, display_start, key=_match_last_row)
+            stop = bisect_left(matches, (display_start + self.term_rows,), lo=first)
+            for idx in range(first, stop):
+                match = matches[idx]
                 color = (self._search_current_color if idx == self._current_match_index
                          else self._search_highlight_color)
                 for match_row, match_col, match_len in getattr(match, 'spans', (match,)):

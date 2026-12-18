@@ -933,10 +933,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._search_debounce_timer = QTimer()
         self._search_debounce_timer.setSingleShot(True)
         self._search_debounce_timer.timeout.connect(self._perform_search)
-        # 历史行提取缓存：id(line) -> (line_ref, text, col_map)
-        # 值里保留 line 引用以「钉住」对象，保证缓存有效期内 id 不会被复用
+        # Weak row references prevent search from extending scrollback lifetime.
         self._search_line_cache = OrderedDict()
-        self._SEARCH_LINE_CACHE_MAX = 30000
+        self._SEARCH_LINE_CACHE_MAX = min(30000, self.screen.history.size)
 
         # 命令标记：用户按 Enter 提交命令时记录的行位置（累计行号坐标，
         # 不随历史 deque 丢头失效；换算见 _current_mark_positions）。
@@ -1166,7 +1165,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         # reflow 重建了行对象、改变了历史长度：
         # - 渲染快照失配 → epoch 自增，保证下次走整屏重绘（增量重绘按
         #   _last_render_state 比对，行对象内容变化不会反映在 screen.dirty 里）
-        # - 全历史搜索缓存按 id(line) 钉住旧行对象，全部失效，主动清空
+        # - 重排后搜索结果与列位置全部失效
         # - 回滚浏览位置 clamp 到新历史范围
         self._render_epoch += 1
         self._invalidate_search_rows()
