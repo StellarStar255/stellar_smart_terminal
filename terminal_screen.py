@@ -5,7 +5,7 @@ pyte 的扩展与纯函数 reflow 逻辑：
 - CompatibleHistoryScreen：pyte.HistoryScreen 兼容层 + 备用屏幕(1049/47/1047)
   + DECCKM/Bracketed Paste 追踪 + REP + resize 完整 reflow + 软换行追踪
 - reflow_rows / map_reflow_position / _cell_is_blank：按新宽度重排的纯函数
-- 模块导入即注册 pyte 缺失的 REP (CSI Pn b) 分发
+- 模块导入即注册 pyte 缺失的 REP、SU、SD 分发
 
 terminal_widget 对外再导出上述符号，既有 import 路径不变。
 """
@@ -36,6 +36,8 @@ _PLAIN_CELLS = {c: Char(c) for c in map(chr, range(32, 127))}
 # 在任何 Stream 创建之前就往类属性里写。
 if 'b' not in pyte.Stream.csi:
     pyte.Stream.csi['b'] = 'repeat'
+pyte.Stream.csi.setdefault('S', 'scroll_up')
+pyte.Stream.csi.setdefault('T', 'scroll_down')
 
 
 def _cell_is_blank(ch) -> bool:
@@ -1054,6 +1056,38 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             if line is not None and getattr(line, 'soft_wrapped', False):
                 line.soft_wrapped = False
         super().linefeed()
+
+    def scroll_up(self, count=1, *extra, private=False):
+        # Private graphics queries and multi-parameter commands share CSI S/T.
+        if not private and not extra:
+            self._scroll_region(count or 1)
+
+    def scroll_down(self, count=1, *extra, private=False):
+        if not private and not extra:
+            self._scroll_region(-(count or 1))
+
+    def _scroll_region(self, delta):
+        """SU/SD move entire rows inside DECSTBM, independent of cursor position."""
+        top, bottom = self.margins or (0, self.lines - 1)
+        count = min(abs(delta), bottom - top + 1)
+        if delta > 0:
+            if top == 0 and not self._in_alt_screen:
+                self.history.top.extend(self.buffer[y] for y in range(count))
+                self._total_history_lines += count
+            targets = range(top, bottom + 1)
+            offset = count
+        else:
+            targets = range(bottom, top - 1, -1)
+            offset = -count
+        # Move in overlap-safe order. A missing source is a blank row and
+        # must also erase the destination. Keep soft wraps and links intact.
+        for y in targets:
+            source = y + offset
+            if top <= source <= bottom and source in self.buffer:
+                self.buffer[y] = self.buffer[source]
+            else:
+                self.buffer.pop(y, None)
+        self.dirty.update(targets)
 
     def index(self):
         """重写以追踪推入历史的行数和软换行状态"""
