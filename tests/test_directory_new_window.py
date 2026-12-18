@@ -46,6 +46,20 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.addCleanup(sessions.stop)
         self.addCleanup(self.close_windows)
 
+    def test_directory_width_tracks_late_toolbar_extension(self):
+        from main_window_toolbar import FoldoutToolBar
+        with patch.object(FoldoutToolBar, 'findChild', return_value=None):
+            bar = FoldoutToolBar(self.win._toolbar_scroll)
+            self.addCleanup(bar.deleteLater)
+            self.assertGreaterEqual(bar.extension_width(), 0)
+            bar._open_under_pointer()
+            bar._expand()
+        bar.show()
+        self.addCleanup(bar.close)
+        self.app.processEvents()
+        self.assertIsNotNone(bar._extension)
+        self.assertEqual(bar._extension.focusPolicy(), Qt.FocusPolicy.StrongFocus)
+
     def close_windows(self):
         for window in list(self.win.detached_windows) + [self.win]:
             window._force_closing = True

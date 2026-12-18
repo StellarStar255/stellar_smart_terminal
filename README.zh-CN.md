@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.26 更新说明](docs/releases/v1.36.26.md) — 修复 tmux 分屏里的重复行和提示符残影，改善局部刷新和窗口缩放时的中文与状态符号对齐。
+[v1.36.27 更新说明](docs/releases/v1.36.27.md) — 修复 tmux 分屏里的重复行和提示符残影，改善局部刷新和窗口缩放时的中文与状态符号对齐。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

@@ -1,5 +1,6 @@
 """Exercise the Explorer -> editor path across independent windows."""
 import os
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -70,12 +71,20 @@ def test_move_between_windows(windows, tmp_path, action):
         panel._clipboard_paste_into(str(target), items=[('local', str(path))], move_mode=True)
         if action == 'folder':
             dst = target / folder.name / src.name
+    editors = [first.active_pane, *(p for p in second._panes if p is not pane)]
+    # A late rename notification can remove the watch and start the 150 ms
+    # recovery timer near the end of the initial event-processing window.
     QTest.qWait(200)
+    deadline = time.monotonic() + 3
+    while any(editor._external_change_timer and editor._external_change_timer.isActive()
+              for editor in editors):
+        assert time.monotonic() < deadline, "file watcher did not settle after move"
+        QTest.qWait(10)
     assert not warn.called
     assert not src.exists() or dst == src
     assert str(dst) in pane._buffers and pane._buffers[str(dst)].dirty
     assert Path(pane._backup_paths(str(dst))[0]).exists()
-    for editor in [first.active_pane, *(p for p in second._panes if p is not pane)]:
+    for editor in editors:
         assert Path(editor.get_current_file()) == dst
         assert dst in map(Path, editor._file_watcher.files())
     second.set_auto_save_enabled(True)

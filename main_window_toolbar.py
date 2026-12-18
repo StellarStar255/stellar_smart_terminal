@@ -9,7 +9,7 @@ from PyQt6.QtCore import QEvent, QSize, QTimer, Qt
 from PyQt6.QtGui import QAction, QCursor, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
-    QStyleFactory, QToolBar, QToolButton, QWidget, QWidgetAction,
+    QStyle, QStyleFactory, QToolBar, QToolButton, QWidget, QWidgetAction,
 )
 import app_config
 from command_palette import CommandPalette
@@ -57,9 +57,7 @@ class FoldoutToolBar(QToolBar):
     def __init__(self, scroll_area):
         super().__init__()
         self._scroll_area = scroll_area
-        self._extension = self.findChild(QToolButton, "qt_toolbar_ext_button")
-        self._extension.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._extension.installEventFilter(self)
+        self._extension = None
         self._hover = QTimer(self, singleShot=True, interval=160)
         self._hover.timeout.connect(self._open_under_pointer)
         self._dismiss = QTimer(self, interval=220)
@@ -73,6 +71,25 @@ class FoldoutToolBar(QToolBar):
         self._escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._escape.setEnabled(False)
         self._escape.activated.connect(self.collapse)
+
+        self._bind_extension()
+
+    def _bind_extension(self):
+        # Qt's internal overflow button may not be available at construction.
+        if self._extension is None:
+            self._extension = self.findChild(QToolButton, "qt_toolbar_ext_button")
+            if self._extension is not None:
+                self._extension.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                self._extension.installEventFilter(self)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._bind_extension()
+
+    def extension_width(self):
+        if self._extension is not None:
+            return self._extension.sizeHint().width()
+        return self.style().pixelMetric(QStyle.PixelMetric.PM_ToolBarExtensionExtent, None, self)
 
     def addWidget(self, widget):
         # Reuse the QWidgetAction that owns this control across Pin transitions.
@@ -105,13 +122,13 @@ class FoldoutToolBar(QToolBar):
         return super().eventFilter(obj, event)
 
     def _open_under_pointer(self):
-        if (self._extension.isVisible() and self._extension.rect().contains(self._extension.mapFromGlobal(QCursor.pos()))
+        if (self._extension is not None and self._extension.isVisible() and self._extension.rect().contains(self._extension.mapFromGlobal(QCursor.pos()))
                 and not QApplication.mouseButtons() and QApplication.activePopupWidget() is None
                 and QApplication.activeModalWidget() is None):
             self._expand()
 
     def _expand(self, *, keyboard=False):
-        if self._expanded_actions or not self._extension.isVisible():
+        if self._expanded_actions or self._extension is None or not self._extension.isVisible():
             return
         focus = QApplication.focusWidget()
         restore_focus = focus is not None and self.isAncestorOf(focus) and focus is not self._extension
@@ -1427,7 +1444,7 @@ class ToolbarMixin:
                     self.browse_btn, self.open_dir_window_btn)
         # LayoutRequest can arrive while layout().geometry() is still invalid.
         margins = bar.layout().contentsMargins()
-        remaining = bar.width() - margins.left() - margins.right() - bar._extension.sizeHint().width()
+        remaining = bar.width() - margins.left() - margins.right() - bar.extension_width()
         widths = []
         for widget in controls:
             # A fixed-width history button can be wider than its icon-based hint.
