@@ -123,3 +123,17 @@ def test_expired_invite(share):
 @pytest.mark.parametrize("text", ["", "\r", "\x03", "\x1b[A", "\x7f", "a" * 1025, "\udfff", 123])
 def test_no_implicit_control_keys(text):
     assert mobile.input_bytes({"text": text}) is None
+
+
+def test_invitation_certificate_is_for_tls_server(share):
+    from cryptography import x509
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+
+    dialog, _ = share
+    leaf = dialog.server.sslConfiguration().localCertificate()
+    cert = x509.load_der_x509_certificate(bytes(leaf.toDer()))
+    extensions = cert.extensions
+    assert not extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+    assert extensions.get_extension_for_class(x509.KeyUsage).value.digital_signature
+    usages = extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    assert list(usages) == [ExtendedKeyUsageOID.SERVER_AUTH]
