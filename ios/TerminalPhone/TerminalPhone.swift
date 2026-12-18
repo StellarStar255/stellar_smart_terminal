@@ -50,12 +50,195 @@ struct Scanner: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: DataScannerViewController, context: Context) {}
 }
 
+private enum Ink {
+    static let canvas = Color(red: 0.043, green: 0.050, blue: 0.067)
+    static let panel = Color(red: 0.079, green: 0.090, blue: 0.115)
+    static let raised = Color(red: 0.135, green: 0.150, blue: 0.181)
+    static let amber = Color(red: 1, green: 0.68, blue: 0.31)
+    static let muted = Color(red: 0.65, green: 0.68, blue: 0.74)
+    static let rule = Color.white.opacity(0.095)
+    static let live = Color(red: 0.38, green: 0.85, blue: 0.66)
+}
+
+private struct PairingArt: View {
+    let verifying: Bool
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(RadialGradient(colors: [Ink.amber.opacity(0.18), .clear],
+                                           center: .center, startRadius: 5, endRadius: 130))
+                .frame(maxWidth: 340, minHeight: 260)
+            Canvas { context, size in
+                for x in stride(from: 4, to: Int(size.width), by: 16) {
+                    for y in stride(from: 4, to: Int(size.height), by: 16) {
+                        let dot = CGRect(x: CGFloat(x), y: CGFloat(y), width: 1.8, height: 1.8)
+                        context.fill(Path(ellipseIn: dot), with: .color(Ink.amber.opacity(0.42)))
+                    }
+                }
+            }
+            .mask(RadialGradient(colors: [.white, .clear], center: .center, startRadius: 66, endRadius: 167))
+            VStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 5) {
+                        ForEach(0..<3, id: \.self) { _ in
+                            Circle().fill(Color.white.opacity(0.3)).frame(width: 5, height: 5)
+                        }
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 20, weight: .heavy))
+                        .overlay(alignment: .bottomTrailing) {
+                            Capsule().frame(width: 16, height: 3).offset(x: 21, y: -1)
+                        }
+                        .foregroundStyle(Ink.amber).padding(.leading, 3)
+                    ForEach([94, 64], id: \.self) { width in
+                        Capsule().fill(Color.white.opacity(0.14)).frame(width: CGFloat(width), height: 3)
+                    }
+                }
+                .frame(width: 137, height: 87, alignment: .topLeading)
+                .padding(15)
+                .background(LinearGradient(colors: [Ink.raised, Ink.canvas], startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.33), lineWidth: 1.4))
+                Capsule().fill(LinearGradient(colors: [.gray, .white.opacity(0.78), .gray],
+                                               startPoint: .leading, endPoint: .trailing))
+                    .frame(width: 196, height: 5)
+            }.offset(x: -18, y: -4)
+
+            RoundedRectangle(cornerRadius: 14).fill(Ink.canvas)
+                .frame(width: 58, height: 105)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 11)
+                        .fill(LinearGradient(colors: [Ink.amber.opacity(0.29), Ink.amber.opacity(0.055)],
+                                             startPoint: .topTrailing, endPoint: .bottomLeading)).padding(4)
+                    VStack {
+                        Capsule().frame(width: 18, height: 4).padding(.top, 9)
+                        Spacer()
+                        Image(systemName: verifying ? "checkmark.shield.fill" : "qrcode.viewfinder")
+                            .font(.system(size: 29, weight: .medium))
+                        Spacer()
+                        Capsule().frame(width: 19, height: 2).padding(.bottom, 8)
+                    }.foregroundStyle(Ink.amber)
+                    RoundedRectangle(cornerRadius: 14).stroke(Ink.amber, lineWidth: 1.6)
+                }.shadow(color: .black.opacity(0.65), radius: 9, x: -4, y: 3)
+                .offset(x: 68, y: 28)
+        }
+        .frame(height: 210)
+        .accessibilityHidden(true)
+    }
+}
+
 struct Console: View {
     @Environment(\.scenePhase) private var phase
+    @Environment(\.verticalSizeClass) private var verticalSize
     @StateObject private var link = Link()
     @State private var scanning = false
     @State private var confirming = false
     @State private var interrupt = false
+    @State private var forgetting = false
+    @State private var leaving = false
+    @FocusState private var typing: Bool
+    @AppStorage("phone.textSize") private var textSize = 14.0
+    @AppStorage("phone.wrap") private var wrap = false
+
+    private var busy: Bool { link.sending || link.switching }
+    private var landscape: Bool { verticalSize == .compact }
+
+    private func scan() {
+        link.disconnect("请扫描电脑上的二维码")
+        Task {
+            guard DataScannerViewController.isSupported,
+                  await AVCaptureDevice.requestAccess(for: .video),
+                  DataScannerViewController.isAvailable else {
+                link.status = "请使用支持扫码的 iPhone，并在设置中允许相机访问"
+                return
+            }
+            scanning = true
+        }
+    }
+
+    private var connectionPage: some View {
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    HStack(spacing: 9) {
+                        Image(systemName: "terminal.fill").foregroundStyle(Ink.amber).font(.title2)
+                        Text("Stellar Terminal").font(.headline)
+                        Spacer()
+                        if link.connected {
+                            Button("取消") { link.disconnect() }.foregroundStyle(Ink.muted)
+                        } else if link.saved != nil {
+                            Menu {
+                                Button("移除本机配对", systemImage: "trash", role: .destructive) { forgetting = true }
+                            } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
+                                .accessibilityLabel("配对设置")
+                        }
+                    }.frame(minHeight: 48)
+
+                    Spacer(minLength: 16)
+                    if !landscape { PairingArt(verifying: !link.code.isEmpty) }
+                    VStack(spacing: 14) {
+                        Text(link.connected ? (link.code.isEmpty ? "正在连接" : "核对配对码") :
+                                (link.saved == nil ? "连接电脑终端" : "连接已配对的电脑"))
+                            .font(.system(.title, design: .rounded, weight: .bold)).foregroundStyle(.white)
+                        if !link.code.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(Array(link.code.enumerated()), id: \.offset) { position, digit in
+                                    Text(String(digit)).font(.system(.title, design: .monospaced, weight: .semibold))
+                                        .foregroundStyle(Ink.amber)
+                                        .frame(maxWidth: 44, minHeight: 54)
+                                        .background(Ink.raised, in: RoundedRectangle(cornerRadius: 10))
+                                        .padding(.leading, position == 3 ? 6 : 0)
+                                }
+                            }.accessibilityElement(children: .ignore).accessibilityLabel(link.code)
+                        } else if link.connected {
+                            ProgressView().tint(Ink.amber)
+                        } else if let saved = link.saved {
+                            Label(saved.host, systemImage: "desktopcomputer")
+                                .font(.system(.body, design: .monospaced)).foregroundStyle(Ink.amber)
+                        }
+                        if link.status == Link.initialStatus {
+                            Text("在电脑的「终端」菜单中选择\n「手机连接当前终端」，生成二维码。")
+                        } else {
+                            Text(link.status)
+                        }
+                    }
+                    .multilineTextAlignment(.center).lineSpacing(5)
+                    .foregroundStyle(Ink.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 12)
+                    if !link.connected && !link.draft.isEmpty {
+                        VStack(spacing: 6) {
+                            Text("保留的草稿").foregroundStyle(Ink.muted)
+                            Text(link.draft).lineLimit(3).textSelection(.enabled)
+                            Button("清除草稿", role: .destructive) { link.draft = "" }
+                        }.font(.callout).padding(.top, 14)
+                    }
+                    Spacer(minLength: 36)
+                    if !link.connected {
+                        Button {
+                            if link.saved == nil { scan() } else { link.reconnect() }
+                        } label: {
+                            Label(link.saved == nil ? "扫码连接" : "重新连接",
+                                  systemImage: link.saved == nil ? "qrcode.viewfinder" : "arrow.clockwise")
+                                .font(.headline).frame(maxWidth: .infinity, minHeight: 54)
+                                .background(Ink.amber, in: RoundedRectangle(cornerRadius: 16))
+                                .foregroundStyle(Ink.canvas)
+                        }.buttonStyle(.plain)
+                        if link.saved != nil {
+                            Button("扫描新二维码", systemImage: "qrcode.viewfinder", action: scan)
+                                .frame(minHeight: 44).padding(.top, 6)
+                        }
+                    }
+                    Label("加密直连 · 局域网或 Tailscale", systemImage: "lock.fill")
+                        .font(.footnote).foregroundStyle(Ink.muted).padding(.vertical, 20)
+                }
+                .padding(.horizontal, 24)
+                .frame(maxWidth: 510)
+                .frame(minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
 
     private var reminders: some View {
         Menu {
@@ -77,137 +260,235 @@ struct Console: View {
             }
         } label: {
             Image(systemName: link.notice == nil ? "bell" : "bell.badge")
-        }.disabled(link.sending || link.switching)
+                .font(.system(size: 18)).frame(width: 42, height: 44)
+        }.disabled(busy).accessibilityLabel("提醒")
+    }
+
+    private var header: some View {
+        HStack(spacing: 0) {
+            Menu {
+                ForEach(link.panes) { pane in
+                    Button {
+                        typing = false
+                        link.select(pane.id)
+                    } label: {
+                        Label(pane.name, systemImage: pane.id == link.target ? "checkmark" : "terminal")
+                    }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(link.selectedName).font(.headline).lineLimit(1).truncationMode(.middle)
+                        if link.panes.count > 1 {
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2.bold())
+                        }
+                    }
+                    if !landscape {
+                        HStack(spacing: 6) {
+                            Circle().fill(Ink.live).frame(width: 7, height: 7)
+                            Text(link.switching ? "正在切换" : (link.control ? "可输入" : "只读"))
+                            if link.panes.count > 1 { Text("·  \(link.panes.count) 个窗格") }
+                        }.font(.caption).foregroundStyle(Ink.muted)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }.disabled(busy || link.panes.count < 2)
+            reminders
+            Menu {
+                Section("终端显示") {
+                    Toggle("自动换行", isOn: $wrap)
+                    ControlGroup {
+                        Button("缩小字号", systemImage: "textformat.size.smaller") {
+                            textSize -= 1
+                        }.disabled(textSize <= 10)
+                        Button("重置字号", systemImage: "arrow.counterclockwise") { textSize = 14 }
+                        Button("放大字号", systemImage: "textformat.size.larger") {
+                            textSize += 1
+                        }.disabled(textSize >= 24)
+                    }
+                }
+                Button("断开连接", systemImage: "power", role: .destructive) { leaving = true }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.system(size: 20)).frame(width: 42, height: 44)
+            }.accessibilityLabel("终端设置与断开连接")
+        }
+        .foregroundStyle(.white)
+        .padding(.leading, 16).padding(.trailing, 5).padding(.vertical, landscape ? 0 : 6)
+        .background(Ink.panel)
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     private var keys: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                Button("Esc") { link.key("escape") }
-                Button("Tab") { link.key("tab") }
-                Button("↑") { link.key("up") }.accessibilityLabel("上")
-                Button("↓") { link.key("down") }.accessibilityLabel("下")
-                Button("←") { link.key("left") }.accessibilityLabel("左")
-                Button("→") { link.key("right") }.accessibilityLabel("右")
-                Button("⌫") { link.key("backspace") }.accessibilityLabel("退格")
-                Button("⇧Tab") { link.key("backtab") }
-                Button("Ctrl+C", role: .destructive) { interrupt = true; confirming = true }
-            }.buttonStyle(.bordered).font(.callout.monospaced())
-        }.disabled(link.sending || link.switching || link.target.isEmpty)
+        HStack(spacing: 5) {
+            Button("Esc") { link.key("escape") }
+            Button("Tab") { link.key("tab") }
+            ForEach(["left", "up", "down", "right"], id: \.self) { key in
+                Button { link.key(key) } label: { Image(systemName: "arrow." + key) }
+                    .accessibilityLabel(["left":"向左", "up":"向上", "down":"向下", "right":"向右"][key] ?? key)
+            }
+            Button { link.key("backspace") } label: { Image(systemName: "delete.left") }
+                .accessibilityLabel("退格")
+            Menu {
+                Button("Shift + Tab") { link.key("backtab") }
+                Button("Ctrl+C · 中断任务", role: .destructive) { interrupt = true; confirming = true }
+            } label: {
+                Image(systemName: "ellipsis").frame(maxWidth: .infinity, minHeight: 34)
+                    .background(Ink.raised, in: RoundedRectangle(cornerRadius: 8))
+            }.accessibilityLabel("更多按键")
+        }
+        .buttonStyle(Keycap())
+        .disabled(busy || link.target.isEmpty)
+        .font(.system(.subheadline, design: .monospaced, weight: .medium))
+        .foregroundStyle(Color.white.opacity(0.92))
+        .frame(minHeight: 42)
+    }
+
+    private struct Keycap: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background(configuration.isPressed ? Ink.amber.opacity(0.45) : Ink.raised,
+                            in: RoundedRectangle(cornerRadius: 8))
+                .frame(minHeight: 42).contentShape(Rectangle())
+        }
+    }
+
+    private var composer: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(Ink.amber)
+            TextField("输入文字", text: $link.draft)
+                .focused($typing).textFieldStyle(.plain)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                .font(.system(.body, design: .monospaced))
+                .submitLabel(.done)
+                .onSubmit { typing = false }
+            if typing {
+                Button { typing = false } label: {
+                    Image(systemName: "keyboard.chevron.compact.down").frame(width: 32, height: 40)
+                }.foregroundStyle(Ink.muted).accessibilityLabel("收起键盘")
+            }
+            Button {
+                if link.draft.isEmpty {
+                    interrupt = false
+                    confirming = true
+                } else {
+                    link.submit(enter: false)
+                }
+            } label: {
+                Label(link.draft.isEmpty ? "回车" : "发送",
+                      systemImage: link.draft.isEmpty ? "return" : "arrow.up")
+                    .font(.subheadline.bold()).lineLimit(1).fixedSize()
+                    .padding(.horizontal, 12).frame(minHeight: 38)
+                    .background(link.draft.isEmpty ? Ink.raised : Ink.amber, in: RoundedRectangle(cornerRadius: 10))
+                    .foregroundStyle(link.draft.isEmpty ? .white : Ink.canvas)
+            }.accessibilityHint(link.draft.isEmpty ? "确认后发送回车" : "发送文字，不含回车")
+        }
+        .buttonStyle(.plain).padding(.leading, 13).padding(.trailing, 5).padding(.vertical, 5)
+        .background(Ink.canvas, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(typing ? Ink.amber.opacity(0.65) : Ink.rule))
+        .disabled(busy)
+    }
+
+    private func terminal(_ screen: String) -> some View {
+        VStack(spacing: 0) {
+            header
+            if let notice = link.notice {
+                HStack(spacing: 12) {
+                    Button {
+                        link.select(notice.target)
+                        link.notice = nil
+                    } label: {
+                        Label(notice.title, systemImage: "bell.badge.fill")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.disabled(busy)
+                    Button { link.notice = nil } label: { Image(systemName: "xmark").frame(width: 36, height: 40) }
+                        .accessibilityLabel("忽略")
+                }
+                .font(.subheadline).padding(.horizontal, 16)
+                .foregroundStyle(Ink.amber).background(Ink.amber.opacity(0.1))
+            }
+            GeometryReader { area in
+                ScrollView(wrap ? .vertical : [.horizontal, .vertical]) {
+                    Text(verbatim: screen)
+                        .font(.system(size: textSize, design: .monospaced))
+                        .lineSpacing(4)
+                        .foregroundStyle(Color(white: 0.92))
+                        .fixedSize(horizontal: !wrap, vertical: true)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 14).padding(.vertical, 15)
+                        .frame(minWidth: area.size.width, minHeight: area.size.height, alignment: .topLeading)
+                }
+                .defaultScrollAnchor(.bottomLeading)
+                .scrollDismissesKeyboard(.interactively)
+                .id(link.target)
+            }
+            if !link.error.isEmpty {
+                Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
+            }
+            VStack(spacing: 4) {
+                if link.control {
+                    if landscape {
+                        HStack(spacing: 12) { keys; composer }
+                    } else {
+                        keys
+                        composer
+                    }
+                    if !typing && !landscape {
+                        Text("发送文字不含回车，交互程序可能立即响应按键")
+                            .font(.caption2).foregroundStyle(Ink.muted).padding(.top, 3)
+                    }
+                } else {
+                    Label("当前只读，可在电脑上允许输入", systemImage: "lock")
+                        .font(.footnote).foregroundStyle(Ink.muted).padding(.vertical, 10)
+                }
+            }
+            .padding(.horizontal, 12).padding(.top, 5).padding(.bottom, 7)
+            .frame(maxWidth: .infinity).background(Ink.panel.ignoresSafeArea(edges: .bottom))
+            .overlay(alignment: .top) { Divider() }
+        }
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 10) {
-                if let screen = link.screen {
-                    Menu {
-                        ForEach(link.panes) { pane in
-                            Button { link.select(pane.id) } label: {
-                                Label(pane.name, systemImage: pane.id == link.target ? "checkmark" : "terminal")
-                            }
-                        }
-                    } label: {
-                        HStack {
-                            Image(systemName: link.control ? "keyboard" : "eye")
-                            Text(link.selectedName).lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            if link.panes.count > 1 { Image(systemName: "chevron.up.chevron.down") }
-                        }.font(.subheadline)
-                    }.disabled(link.sending || link.switching || link.panes.count < 2)
-                    if let notice = link.notice {
-                        HStack {
-                            Button(notice.title) { link.select(notice.target); link.notice = nil }
-                                .disabled(link.sending || link.switching)
-                            Spacer()
-                            Button("忽略") { link.notice = nil }
-                        }.font(.caption)
-                    }
-                    if !link.control { Text("只读 · 在电脑上开启输入").font(.caption).foregroundStyle(.secondary) }
-                    ScrollView([.horizontal, .vertical]) {
-                        Text(screen).font(.system(size: 14, design: .monospaced))
-                            .fixedSize().textSelection(.enabled).padding(12)
-                    }
-                    .defaultScrollAnchor(.bottomLeading)
-                    .id(link.target)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .background(Color(white: 0.08), in: RoundedRectangle(cornerRadius: 12))
-                    .foregroundStyle(.white)
-                    if !link.error.isEmpty { Text(link.error).foregroundStyle(.red) }
-                    if link.control {
-                        keys
-                        HStack {
-                            TextField("输入文字，不含回车", text: $link.draft)
-                                .autocorrectionDisabled().textInputAutocapitalization(.never)
-                                .textFieldStyle(.roundedBorder)
-                            Button("发送") { link.submit(enter: false) }.disabled(link.draft.isEmpty)
-                            Button("回车") { interrupt = false; confirming = true }.disabled(!link.draft.isEmpty)
-                        }.disabled(link.sending || link.switching)
-                        Text("全屏程序可能立即响应按键。").font(.caption).foregroundStyle(.secondary)
-                    }
-                } else {
-                    Spacer()
-                    Image(systemName: "terminal").font(.system(size: 54)).foregroundStyle(.tint)
-                    Text(link.status).multilineTextAlignment(.center)
-                    if !link.code.isEmpty {
-                        Text(link.code).font(.largeTitle.monospacedDigit()).tracking(5)
-                    } else if !link.connected {
-                        if let saved = link.saved {
-                            Button("连接已配对电脑 · \(saved.host)") { link.reconnect() }
-                                .buttonStyle(.borderedProminent)
-                            Button("移除本机配对", role: .destructive) { link.forget() }
-                        }
-                        Button("扫码连接") {
-                            link.disconnect("请扫描电脑上的二维码")
-                            Task {
-                                guard DataScannerViewController.isSupported,
-                                      await AVCaptureDevice.requestAccess(for: .video),
-                                      DataScannerViewController.isAvailable else {
-                                    link.status = "需要支持扫码的 iPhone，并在设置中允许相机访问"
-                                    return
-                                }
-                                scanning = true
-                            }
-                        }.buttonStyle(.borderedProminent)
-                    }
-                    if !link.connected && !link.draft.isEmpty {
-                        Text("保留了上次未发送或未确认的文字").font(.caption)
-                        Text(link.draft).lineLimit(3).textSelection(.enabled)
-                        Button("清除草稿", role: .destructive) { link.draft = "" }
-                    }
-                    Spacer()
-                }
+        ZStack {
+            Ink.canvas.ignoresSafeArea()
+            if let screen = link.screen { terminal(screen) } else { connectionPage }
+        }
+        .preferredColorScheme(.dark)
+        .tint(Ink.amber)
+        .onAppear { link.reconnect() }
+        .confirmationDialog("断开后电脑上的任务仍会继续运行", isPresented: $leaving, titleVisibility: .visible) {
+            Button("断开连接", role: .destructive) { link.disconnect() }
+        }
+        .confirmationDialog("仅移除手机上的配对记录？", isPresented: $forgetting, titleVisibility: .visible) {
+            Button("移除本机配对", role: .destructive) { link.forget() }
+        } message: { Text("如需撤销授权，请在电脑上移除设备。") }
+        .sheet(isPresented: $scanning) {
+            Scanner { value in
+                scanning = false
+                link.connect(value)
+            }.ignoresSafeArea()
+        }
+        .confirmationDialog(interrupt ? "中断当前任务？" : "向当前终端发送回车？", isPresented: $confirming, titleVisibility: .visible) {
+            Button(interrupt ? "发送 Ctrl+C" : "发送回车", role: .destructive) {
+                if interrupt { link.key("interrupt") } else { link.submit(enter: true) }
             }
-            .padding()
-            .onAppear { link.reconnect() }
-            .navigationTitle("Stellar Terminal")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if link.screen != nil { reminders }
-                if link.connected { Button("断开", role: .destructive) { link.disconnect() } }
-            }
-            .sheet(isPresented: $scanning) {
-                Scanner { value in
-                    scanning = false
-                    link.connect(value)
-                }.ignoresSafeArea()
-            }
-            .confirmationDialog(interrupt ? "中断当前任务？" : "向当前终端发送回车？", isPresented: $confirming, titleVisibility: .visible) {
-                Button(interrupt ? "发送 Ctrl+C" : "发送回车", role: .destructive) {
-                    if interrupt { link.key("interrupt") } else { link.submit(enter: true) }
-                }
-            } message: {
-                Text(link.selectedName)
-            }
-            .onChange(of: link.target) { _, _ in confirming = false }
-            .onChange(of: link.control) { _, enabled in
-                if !enabled { confirming = false }
-            }
-            .privacySensitive()
-            .overlay { if phase != .active { Color.black.ignoresSafeArea() } }
-            .onChange(of: phase) { _, new in
-                if new == .background { link.background() }
-                if new == .active { link.foreground() }
-            }
+        } message: {
+            Text(link.selectedName)
+        }
+        .onChange(of: link.target) { _, _ in confirming = false }
+        .onChange(of: link.control) { _, enabled in
+            if !enabled { confirming = false }
+        }
+        .onChange(of: link.screen == nil) { _, disconnected in
+            if disconnected { leaving = false; typing = false }
+        }
+        .privacySensitive()
+        .overlay { if phase != .active { Color.black.ignoresSafeArea() } }
+        .onChange(of: phase) { _, new in
+            if new == .background { link.background() }
+            if new == .active { link.foreground() }
         }
     }
 }

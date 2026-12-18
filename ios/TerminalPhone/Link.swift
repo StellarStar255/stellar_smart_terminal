@@ -111,7 +111,8 @@ struct Pane: Identifiable {
 
 @MainActor
 final class Link: ObservableObject {
-    @Published var status = "在电脑上打开「终端 → 手机连接当前终端」"
+    static let initialStatus = "在电脑上打开「终端 → 手机连接当前终端」"
+    @Published var status = Link.initialStatus
     @Published var code = ""
     @Published var screen: String?
     @Published var control = false
