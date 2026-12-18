@@ -112,6 +112,10 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -r requirements.txt pytest pytest-timeout --quiet
+      - name: Terminal scroll regions, resize and ConPTY
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_scroll_region.py tests/test_terminal_tui_selection_pty.py tests/test_terminal_reflow.py::TestShellResizeRedraw::test_conpty_delayed_full_repaint_after_shrink
       - name: Mixed-scale window placement and Explorer clipboard and refresh
         env:
           QT_QPA_PLATFORM: offscreen

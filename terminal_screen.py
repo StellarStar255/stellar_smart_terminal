@@ -502,7 +502,29 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             self._conpty_resize = "painting"
         else:
             self._conpty_resize = None
+        if self.margins and pyte.modes.DECOM in self.mode:
+            line = min(line or 1, self.margins.bottom - self.margins.top + 1)
         super().cursor_position(line, column)
+
+    def cursor_to_line(self, line=None):
+        # pyte assumes origin mode always has explicit margins, even after CSI r.
+        self.cursor.y = (line or 1) - 1
+        if self.margins and pyte.modes.DECOM in self.mode:
+            self.cursor.y += self.margins.top
+        self.ensure_vbounds()
+
+    def set_margins(self, top=None, bottom=None):
+        # pyte calls without arguments during resize. The parser passes 0
+        # for a missing CSI parameter, which also needs to home the cursor.
+        if top is None and bottom is None:
+            self.margins = None
+            return
+        top, bottom = top or 1, bottom or self.lines
+        if top == 1 and bottom == self.lines:
+            self.margins = None
+            self.cursor_position()
+        else:
+            super().set_margins(top, bottom)
 
     _MOUSE_MODES = frozenset({1000, 1002, 1003, 1006})
 
@@ -575,6 +597,10 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         self._saved_main_history_lines = self._total_history_lines
         if save_cursor:
             self._saved_main_cursor = copy.copy(self.cursor)
+        # The shell defaults to LF+CR for plain output. Full-screen clients
+        # use LF for vertical movement at a fixed column (e.g. pane erasure).
+        self._saved_main_lnm = pyte.modes.LNM in self.mode
+        self.mode.discard(pyte.modes.LNM)
         self._in_alt_screen = True
         self.hyperlink = ''
         # 清空当前缓冲区作为备用屏幕
@@ -598,9 +624,12 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             self.cursor.x = max(0, min(self.cursor.x, self.columns - 1))
             self._saved_main_buffer = None
             self._saved_main_cursor = None
-        # 备用屏幕上 RI 等操作不该往 history.bottom 塞行（reverse_index 已改走
-        # Screen 原生实现）；这里再兜底清空，确保 TUI 内容绝不并进主屏 reflow。
+        # 备用屏幕上 RI 等操作不该往 history.bottom 塞行；这里再兜底清空，确保 TUI 内容绝不并进主屏 reflow。
         self.history.bottom.clear()
+        if self._saved_main_lnm:
+            self.mode.add(pyte.modes.LNM)
+        else:
+            self.mode.discard(pyte.modes.LNM)
         self._in_alt_screen = False
         self.hyperlink = ''
 
@@ -631,7 +660,12 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
                                          self._saved_main_buffer,
                                          self._saved_main_cursor)
                 self._saved_main_history_lines = self._total_history_lines
+            # pyte shrinks by deleting from row zero. Old margins can
+            # block the delete or leave rows beyond the new screen.
+            self.margins = None
             super().resize(new_lines, new_columns)
+            self.ensure_vbounds()
+            self.ensure_hbounds()
             return
 
         redraw = self._reflow_main_screen(new_lines, new_columns, self.buffer, self.cursor)
@@ -862,7 +896,15 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
     def cursor_up(self, count=None):
         if self._resize_redraw is not None:
             self._resize_redraw.up += count or 1
-        super().cursor_up(count)
+        # Outside the region, moving away from it must never jump back in.
+        top = self.margins.top if self.margins and self.cursor.y >= self.margins.top else 0
+        self.cursor.y = max(top, self.cursor.y - (count or 1))
+
+    def cursor_down(self, count=None):
+        bottom = self.lines - 1
+        if self.margins and self.cursor.y <= self.margins.bottom:
+            bottom = self.margins.bottom
+        self.cursor.y = min(bottom, self.cursor.y + (count or 1))
 
     def _save_resize_rows(self, how):
         redraw = self._resize_redraw
@@ -1066,13 +1108,34 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         if not private and not extra:
             self._scroll_region(-(count or 1))
 
-    def _scroll_region(self, delta):
-        """SU/SD move entire rows inside DECSTBM, independent of cursor position."""
+    def insert_lines(self, count=None):
+        self._edit_lines(-(count or 1))
+
+    def delete_lines(self, count=None):
+        self._edit_lines(count or 1)
+
+    def _edit_lines(self, delta):
         top, bottom = self.margins or (0, self.lines - 1)
+        if top <= self.cursor.y <= bottom:
+            self._shift_rows(self.cursor.y, bottom, delta)
+            self.carriage_return()
+
+    def _scroll_region(self, delta):
+        """Scroll the entire region without moving the cursor (SU/SD, IND/RI)."""
+        top, bottom = self.margins or (0, self.lines - 1)
+        self._shift_rows(top, bottom, delta, save_history=not self._in_alt_screen)
+
+    def _shift_rows(self, top, bottom, delta, *, save_history=False):
         count = min(abs(delta), bottom - top + 1)
         if delta > 0:
-            if top == 0 and not self._in_alt_screen:
-                self.history.top.extend(self.buffer[y] for y in range(count))
+            if save_history:
+                for y in range(top, top + count):
+                    line = self.buffer[y]
+                    for column, cell in line.items():
+                        plain = _PLAIN_CELLS.get(cell.data)
+                        if plain is not None and cell == plain:
+                            line[column] = plain
+                    self.history.top.append(line)
                 self._total_history_lines += count
             targets = range(top, bottom + 1)
             offset = count
@@ -1091,39 +1154,27 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
 
     def index(self):
         """重写以追踪推入历史的行数和软换行状态"""
-        top, bottom = self.margins or (0, self.lines - 1)
+        bottom = self.margins.bottom if self.margins else self.lines - 1
         # A queued ConPTY repaint (hide cursor, home, paint, position,
         # show cursor) may still target the previous width. Extra wraps
         # during that repaint must not push copies into scrollback.
         if self._conpty_resize == "padding" and self.cursor.y == bottom and not self._in_draw:
             return
-        if self.cursor.y == bottom and not self._in_alt_screen:
-            # 备用屏幕上不追踪主屏幕的历史行数
-            line = self.buffer[top]
-            for column, cell in line.items():
-                plain = _PLAIN_CELLS.get(cell.data)
-                if plain is not None and cell == plain:
-                    line[column] = plain
-            self._total_history_lines += 1
         if self._in_draw:
-            # draw() 触发的 index 是自动换行（软换行）
             self.buffer[self.cursor.y].soft_wrapped = True
-        if self._in_alt_screen:
-            # 备用屏幕上不推入主屏幕历史，直接调用 Screen.index
-            pyte.Screen.index(self)
+        if self.cursor.y == bottom:
+            self._scroll_region(1)
         else:
-            super().index()
+            self.cursor_down()
 
     def reverse_index(self):
-        """重写：不走 HistoryScreen.reverse_index。
-
-        pyte 的版本在光标位于顶行时把被挤出的底行 append 进 history.bottom
-        （向下分页缓冲）。本应用从不使用 prev/next_page，bottom 没有任何消费者；
-        而备用屏幕上 vim/less 的 ESC M 会把 TUI 内容塞进去，resize reflow 时被
-        当成「屏幕下方的内容」并进主屏，退出 TUI 后提示符下多出几行残影。
-        主屏与备用屏幕一律按真实终端语义直接丢弃被挤出的底行。
-        """
-        pyte.Screen.reverse_index(self)
+        # Discard displaced rows instead of populating pyte's history.bottom,
+        # which would leak TUI rows into the main buffer during reflow.
+        top = self.margins.top if self.margins else 0
+        if self.cursor.y == top:
+            self._scroll_region(-1)
+        else:
+            self.cursor_up()
 
     def erase_in_display(self, how=0, *args, **kwargs):
         self._save_resize_rows(how)
