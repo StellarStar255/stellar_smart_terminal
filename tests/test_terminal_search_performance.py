@@ -105,3 +105,48 @@ def test_visible_highlights_include_wrapped_hits_from_above(terminal):
     assert w.grab().toImage() == filtered
     w._search_matches = visible[1:]
     assert w.grab().toImage() != filtered
+
+
+def test_capped_refresh_refills_partial_row_after_eviction(terminal):
+    w = terminal
+    w._MAX_SEARCH_RESULTS = 7
+    w.stream.feed('pear pear\r\n' * (w.term_rows + 64))
+    search(w, 'pear')
+    with patch.object(w, '_get_history_slice', wraps=w._get_history_slice) as read:
+        search(w, 'pear', refresh=True)
+        read.assert_not_called()
+    for batch in (1, 3, 15, 43, 2, w.term_rows):
+        w.stream.feed('plum\r\n' * batch)
+        search(w, 'pear', refresh=True)
+        delta = w._search_origin(64) - w._search_base
+        actual = [(r - delta, c, size) for r, c, size in w._search_matches]
+        search(w, 'pear')
+        assert actual == w._search_matches
+
+
+def test_capped_visible_hits_can_change_before_freezing(terminal):
+    w = terminal
+    w._MAX_SEARCH_RESULTS = 3
+    w.stream.feed('pear pear pear')
+    search(w, 'pear')
+    w.stream.feed('\r\x1b[2Kplum' + '\r\n' * w.term_rows)
+    search(w, 'pear', refresh=True)
+    assert not w._search_matches
+
+
+def test_capped_refresh_revalidates_distant_jump_target(terminal):
+    w = terminal
+    w._MAX_SEARCH_RESULTS = 5
+    w.stream.feed('pear pear\r\n' * (w.term_rows + 5))
+    target = (w.term_rows + 4, 0, 4)
+    w._search_anchor = target
+    search(w, 'pear')
+    assert w._search_matches[w._current_match_index] == target
+    w.stream.feed('plum\r\n')
+    search(w, 'pear', refresh=True)
+    assert len(w._search_matches) == 5
+    assert w._search_matches[w._current_match_index] == target
+    w.stream.feed('\x1b[2J')
+    search(w, 'pear', refresh=True)
+    assert target not in w._search_matches
+    assert len(w._search_matches) == 5

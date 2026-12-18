@@ -57,12 +57,49 @@ def scan(term, query, cancel, cache=None):
             floor = 0
         while floor and wrapped(floor - 1):
             floor -= 1
+
+    def reuse_history():
+        """Append immutable hits and return the exclusive end of any remaining scan."""
+        for hit in cache['hits']:
+            r, text, offset, context, center, stamp = hit
+            relative = r + stamp[2] - anchor[2]
+            if relative < 0:
+                # Eviction may split a wrapped line, exposing a later
+                # occurrence after its original first match disappeared.
+                end = 1
+                while end < floor and wrapped(end - 1):
+                    end += 1
+                if hits and hits[-1][0] + hits[-1][-1][2] - anchor[2] < end:
+                    return 0
+                return end
+            if relative < floor:
+                if relative < center:
+                    # The match survived, but its preview lost older rows.
+                    hit = (r, text, offset, context[center - relative:], relative, stamp)
+                hits.append(hit)
+                if len(hits) == 100:
+                    return 0
+        if len(cache['hits']) < 100:
+            return 0
+        # A capped scan may have skipped older hits. Resume before the
+        # oldest cached logical line if screen edits left vacancies.
+        oldest = cache['hits'][-1]
+        end = min(floor, oldest[0] + oldest[-1][2] - anchor[2])
+        while end and wrapped(end - 1):
+            end -= 1
+        return end
+
     end = count
     pattern = re.compile(re.escape(query), re.IGNORECASE)
-    while end > floor and not cancel.is_set():
+    while end and not cancel.is_set():
+        if end == floor:
+            end = reuse_history()
+            floor = 0
+            continue
         row = end - 1
         while row and wrapped(row - 1):
             row -= 1
+        line_start = row
         parts = []
         for i in range(row, end):
             if cancel.is_set():
@@ -93,15 +130,8 @@ def scan(term, query, cancel, cache=None):
             hits.append((row, text, offset, context, row - start, (*anchor, last - first)))
             if len(hits) >= 100:
                 break
-        end = row
+        end = line_start
     if cache is not None and not cancel.is_set():
-        if floor and len(hits) < 100:
-            for hit in cache['hits']:
-                relative = hit[0] + hit[-1][2] - anchor[2]
-                if 0 <= relative < floor:
-                    hits.append(hit)
-                    if len(hits) == 100:
-                        break
         cache.update(signature=signature, boundary=anchor[2] + len(history), hits=hits)
     return hits
 

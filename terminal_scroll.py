@@ -703,10 +703,24 @@ class TerminalScrollSearchMixin:
             columns = self.screen.columns
             signature = (id(self.screen), self.screen._in_alt_screen, columns, self.term_rows, text)
             start = 0
+            selected = None
             # Copy only newly frozen rows, including the logical line that
             # straddles the old boundary. Walk backwards once for long wraps.
             if refresh and self._search_boundary and signature == self._search_boundary[0]:
-                start = self._search_boundary[1] - origin
+                _, frozen_end, cutoff = self._search_boundary
+                idx = self._current_match_index
+                if cutoff is not None and 0 <= idx < len(self._search_matches):
+                    selected = self._search_matches[idx]
+                start = (frozen_end if cutoff is None else min(frozen_end, cutoff)) - origin
+                # A capped scan may have stopped halfway through history.
+                # If all its hits are still immutable and retained, new
+                # output cannot affect the first page of results.
+                if cutoff is not None and len(self._search_matches) == self._MAX_SEARCH_RESULTS:
+                    last = self._search_matches[-1]
+                    last_row = getattr(last, 'spans', (last,))[-1][0]
+                    if (self._search_matches[0][0] + self._search_base >= origin
+                            and last_row + self._search_base < min(frozen_end, origin + count)):
+                        return
                 if not 0 <= start <= count:
                     start = 0
                 elif start and getattr(self.screen.history.top[start - 1], 'soft_wrapped', False):
@@ -716,7 +730,7 @@ class TerminalScrollSearchMixin:
                         start -= 1
             else:
                 self._search_base = origin
-            self._search_boundary = (signature, origin + count)
+            self._search_boundary = (signature, origin + count, None)
             first = start + origin - self._search_base
             self._search_merge_from = first if refresh else None
             history = self._get_history_slice(start, count)
@@ -733,19 +747,30 @@ class TerminalScrollSearchMixin:
         self._search_debounce_timer.stop()
         _tw.TerminalWidget._get_search_executor().submit(
             self._search_worker, seq, text, history, screen_lines, columns,
-            first)
+            first, selected)
 
     # 限制搜索结果数量，防止内存暴涨
     _MAX_SEARCH_RESULTS = 5000
 
     def _search_worker(self, seq, text, history, screen_lines, columns,
-                       first_row):
+                       first_row, selected=None):
         """后台线程：在快照上匹配，结果带序号发回 GUI。"""
         matches = []
         try:
             matches = self._match_search_snapshot(
                 text, history, screen_lines, columns,
                 lambda: self._search_seq != seq, first_row=first_row)
+            # A cross-window jump can select a hit beyond the local cap.
+            # Recheck only its physical rows if the scan stopped before it.
+            if (selected is not None and len(matches) >= self._MAX_SEARCH_RESULTS
+                    and selected[0] > matches[-1][0] and self._search_seq == seq):
+                start = selected[0] - first_row
+                stop = start + len(getattr(selected, 'spans', (selected,)))
+                visible = screen_lines[max(0, start - len(history)):max(0, stop - len(history))]
+                candidates = self._match_search_snapshot(
+                    text, history[start:stop], visible, columns,
+                    lambda: self._search_seq != seq, first_row=selected[0])
+                matches.extend(m for m in candidates if m == selected)
         except Exception:
             logger.exception("[Terminal] search worker failed")
         try:
@@ -839,6 +864,14 @@ class TerminalScrollSearchMixin:
         consume('', (), 0, False)
         return matches
 
+    def _limit_search_boundary(self, matches):
+        # Revisit the entire final matching row after eviction: part of
+        # that row (and any later rows) may never have been searched.
+        if len(matches) >= self._MAX_SEARCH_RESULTS and self._search_boundary:
+            signature, boundary, _ = self._search_boundary
+            cutoff = self._search_base + matches[self._MAX_SEARCH_RESULTS - 1][0]
+            self._search_boundary = (signature, boundary, cutoff)
+
     def _on_search_finished(self, seq: int, matches: list):
         """GUI 线程：worker 结果到达。序号过期（查询已变/搜索栏已关）则丢弃。"""
         if seq != self._search_seq or getattr(self, '_cleaned_up', False):
@@ -848,11 +881,15 @@ class TerminalScrollSearchMixin:
             self._search_inflight = None
             merge = self._search_merge_from
         if merge is not None:
+            self._shift_search_results()
             previous = self._search_matches
             idx = self._current_match_index
             active = previous[idx] if 0 <= idx < len(previous) else None
             combined = [m for m in previous if m[0] < merge] + matches
-            self._search_matches = combined[-self._MAX_SEARCH_RESULTS:]
+            self._limit_search_boundary(combined)
+            self._search_matches = combined[:self._MAX_SEARCH_RESULTS]
+            if active is not None and active in combined[self._MAX_SEARCH_RESULTS:]:
+                self._search_matches[-1] = active
             self._current_match_index = (self._search_matches.index(active)
                                          if active in self._search_matches else
                                          min(max(0, idx), len(self._search_matches) - 1))
@@ -860,6 +897,7 @@ class TerminalScrollSearchMixin:
             self._update_match_label()
             self.update()
             return
+        self._limit_search_boundary(matches)
         self._search_matches = matches
         self._current_match_index = -1
         self._shift_search_results()

@@ -263,3 +263,37 @@ def test_clear_and_reflow_refresh_both_searches_without_output(monkeypatch):
         win.close()
         win.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_cached_search_refills_after_clear_and_rechecks_split_line(monkeypatch):
+    from threading import Event
+    from terminal_widget import TerminalWidget
+    from live_search import scan
+    global app
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(TerminalWidget, 'SCROLLBACK_LINES', 150)
+    term = TerminalWidget()
+    cache = {}
+
+    def results(state):
+        return [(r + stamp[2], text, offset, preview, center, stamp[3])
+                for r, text, offset, preview, center, stamp in scan(term, 'pear', Event(), state)]
+
+    try:
+        term.stream.feed('pear\r\n' * (150 + term.term_rows))
+        assert len(results(cache)) == 100
+        term.stream.feed('\x1b[2J')
+        assert results(cache) == results(None)
+        assert len(cache['hits']) == 100
+
+        term.clear_screen()
+        cache.clear()
+        term.stream.feed('pear'.ljust(term.screen.columns, 'x') + 'pear\r\n')
+        term.stream.feed('plum\r\n' * (150 + term.term_rows - 3))
+        assert len(results(cache)) == 1
+        term.stream.feed('plum\r\n')
+        assert results(cache) == results(None)
+        assert len(cache['hits']) == 1
+    finally:
+        term.cleanup()
+        term.deleteLater()
