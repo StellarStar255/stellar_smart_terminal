@@ -1,0 +1,20 @@
+name: TerminalPhone
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  TerminalPhone:
+    type: application
+    platform: iOS
+    sources: [TerminalPhone]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.stellar.smartterminal.phone
+        SWIFT_VERSION: 5.0
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Stellar Terminal
+        INFOPLIST_KEY_NSCameraUsageDescription: 扫描电脑上的一次性配对码
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: 连接你选择共享的终端
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES

@@ -231,9 +231,14 @@ class MenusMixin:
 
     # ---------- 终端 ----------
 
+    def _connect_phone(self):
+        from mobile_terminal import show_pairing
+        show_pairing(self)
+
     def _build_terminal_menu(self, menubar):
         menu = menubar.addMenu(t("menu.terminal"))
         self._shortcut_menu_action(menu, "new_session", "shortcuts.act.new_session")
+        self._own_action(menu, "menu.mobile_terminal", self._connect_phone)
         self._stop_session_action = self._own_action(menu, "menu.stop_session", self._stop_session)
         self._stop_session_action.setToolTip(t("toolbar.stop_tooltip"))
         self._sync_stop_controls()
