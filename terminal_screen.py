@@ -631,6 +631,9 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         # use LF for vertical movement at a fixed column (e.g. pane erasure).
         self._saved_main_lnm = pyte.modes.LNM in self.mode
         self.mode.discard(pyte.modes.LNM)
+        # Several switches can land in one frame. The final screen mode
+        # alone cannot tell the renderer that every row was replaced.
+        self.dirty.update(range(self.lines))
         self._in_alt_screen = True
         self.hyperlink = ''
         # 清空当前缓冲区作为备用屏幕
@@ -660,6 +663,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             self.mode.add(pyte.modes.LNM)
         else:
             self.mode.discard(pyte.modes.LNM)
+        self.dirty.update(range(self.lines))
         self._in_alt_screen = False
         self.hyperlink = ''
 
@@ -1429,7 +1433,8 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         history.bottom.clear()
         # position 复位到底部,避免分页状态残留(top/bottom 已被原地清空)
         self.history = history._replace(position=history.size)
-        self._total_history_lines = 0
+        # As with ED 3, retain the cumulative coordinate of the first
+        # visible row. Command marks and search results use it as an origin.
 
     def is_soft_wrapped(self, buffer_line) -> bool:
         """检查指定行是否因自动换行而换行（标记挂在行对象上，见 __init__）"""

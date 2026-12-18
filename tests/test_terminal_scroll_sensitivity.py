@@ -77,6 +77,7 @@ class _Base(unittest.TestCase):
         w.char_height = 16.0
         w._scroll_accum = 0.0
         w._app_wheel_accum = 0.0
+        w.screen = type('S', (), {'_in_alt_screen': False})()
         w.scroll_offset = 0
         w._mouse_mode = False
         w._is_selecting = False

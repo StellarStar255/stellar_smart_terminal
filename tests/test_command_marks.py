@@ -77,6 +77,16 @@ class TestCommandMarks(unittest.TestCase):
         self.assertEqual(len(w._command_marks), before)
         w.stream.feed("\x1b[?1049l")
 
+    def test_clearing_history_keeps_only_marks_on_visible_lines(self):
+        w = self.w
+        w._record_command_mark()
+        _feed_lines(w, w.term_rows * 3)
+        w._record_command_mark()
+        w.clear_scrollback()
+        self.assertEqual(w._current_mark_positions(), [w.screen.cursor.y])
+        _feed_lines(w, 8)
+        self.assertEqual(w._current_mark_positions(), [w.screen.cursor.y])
+
     def test_marks_survive_history_trim(self):
         w = self.w
         _feed_lines(w, 3)

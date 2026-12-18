@@ -41,6 +41,16 @@ class WrappedMatch(tuple):
 class TerminalScrollSearchMixin:
     """TerminalWidget 的滚动/命令标记/搜索方法集合（见模块 docstring）"""
 
+    @property
+    def scroll_offset(self):
+        # A full-screen application has its own viewport. The shell's
+        # scroll position must not suppress its cursor, graphics or mouse.
+        return 0 if self.screen._in_alt_screen else self._main_scroll_offset
+
+    @scroll_offset.setter
+    def scroll_offset(self, value):
+        self._main_scroll_offset = value
+
     def _update_scrollback_level(self):
         """按"预测 reflow 耗时 = 历史行数 × 实测每行毫秒"算严重度，变化时发信号。
 
@@ -158,8 +168,18 @@ class TerminalScrollSearchMixin:
         if sb is None:
             return
         max_scroll = self._get_history_count()  # 备用屏幕返回 0
+        # A history erase or resize may have removed the current viewport.
+        # Never clamp against a cached count from a different screen.
+        if self.scroll_offset > max_scroll and self._screen_lock.acquire(blocking=False):
+            try:
+                max_scroll = self._history_count_locked()
+                if not self.screen._in_alt_screen:
+                    self.scroll_offset = min(self.scroll_offset, max_scroll)
+            finally:
+                self._screen_lock.release()
         if max_scroll <= 0:
-            if sb.isVisible():
+            # isVisible() is false for every child of a hidden tab.
+            if not sb.isHidden():
                 sb.hide()
             return
         self._scrollbar_syncing = True
@@ -173,7 +193,7 @@ class TerminalScrollSearchMixin:
         finally:
             sb.blockSignals(False)
             self._scrollbar_syncing = False
-        if not sb.isVisible():
+        if sb.isHidden():
             self._position_scrollbar()
             sb.show()
             sb.raise_()
@@ -595,6 +615,21 @@ class TerminalScrollSearchMixin:
             self._update_match_label()
         self.update()
 
+    def _invalidate_search_rows(self):
+        """Clearing or reflowing rows changes both searches without PTY output."""
+        self._output_revision += 1
+        self._search_seq += 1
+        self._search_boundary = None
+        self._search_anchor = None
+        self._search_matches = []
+        self._current_match_index = -1
+        with self._search_cache_lock:
+            self._search_line_cache.clear()
+        if self._search_bar and not self._search_bar.isHidden():
+            self._update_match_label()
+            if self._search_pending_text and not self._search_debounce_timer.isActive():
+                self._search_refresh_timer.start(50)
+
     def _refresh_search(self):
         if (self._cleaned_up or not self._search_pending_text or not self._search_bar
                 or self._search_bar.isHidden() or self._search_debounce_timer.isActive()):
@@ -737,6 +772,8 @@ class TerminalScrollSearchMixin:
             if not cached_hit:
                 line_text, col_map = self._extract_search_line(line, columns)
                 with cache_lock:
+                    if is_stale():
+                        return []
                     cache[key] = (line, line_text, col_map)
                     if len(cache) > self._SEARCH_LINE_CACHE_MAX:
                         cache.popitem(last=False)

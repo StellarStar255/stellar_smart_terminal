@@ -300,3 +300,50 @@ class TestRepeatedFrames(_RenderTestBase):
         finally:
             w.cleanup()
             w.deleteLater()
+
+    def test_screen_switches_between_frames_clear_previous_rows(self):
+        for mode in (47, 1047, 1049):
+            with self.subTest(mode=mode):
+                w = self._widget(lines=0)
+                enter, leave = f'\x1b[?{mode}h', f'\x1b[?{mode}l'
+                try:
+                    w._process_output_text(enter + '\x1b[6;4Hprevious page')
+                    self._rebuild(w)
+                    old = self._image(w)
+                    w._process_output_text(leave + enter + 'new')
+                    self._rebuild(w)
+                    actual = self._image(w)
+                    self.assertNotEqual(old, actual)
+                    self._force_full_rebuild(w)
+                    self.assertEqual(actual, self._image(w))
+                finally:
+                    w.cleanup()
+                    w.deleteLater()
+
+    def test_hidden_terminal_enters_and_leaves_alternate_screen(self):
+        w = self._widget(lines=100)
+        try:
+            w.show()
+            self.app.processEvents()
+            w.scroll_offset = 12
+            w._invalidate_render_cache()
+            self.assertTrue(w._v_scrollbar.isVisible())
+            w.hide()
+            w._process_output_text('\x1b[?1049h\x1b[?1000hmenu')
+            w._conditional_update()
+            w.show()
+            self.app.processEvents()
+            self.assertFalse(w._v_scrollbar.isVisible())
+            self.assertEqual(w.scroll_offset, 0)
+            w._process_output_text('\x1b[?1000l\x1b[?1049l')
+            w._conditional_update()
+            self.assertEqual(w.scroll_offset, 12)
+            self.assertTrue(w._v_scrollbar.isVisible())
+            w._process_output_text('\x1b[3J')
+            w._conditional_update()
+            self.assertEqual(w.scroll_offset, 0)
+            self.assertTrue(w._v_scrollbar.isHidden())
+        finally:
+            w.cleanup()
+            w.close()
+            w.deleteLater()

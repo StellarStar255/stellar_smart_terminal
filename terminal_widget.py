@@ -1169,8 +1169,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         # - 全历史搜索缓存按 id(line) 钉住旧行对象，全部失效，主动清空
         # - 回滚浏览位置 clamp 到新历史范围
         self._render_epoch += 1
-        with self._search_cache_lock:
-            self._search_line_cache.clear()
+        self._invalidate_search_rows()
         if self.scroll_offset > 0:
             self.scroll_offset = min(self.scroll_offset, self._get_history_count())
 
@@ -2434,8 +2433,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self._history_count_cached = self._history_count_locked()
         finally:
             self._screen_lock.release()
-        with self._search_cache_lock:
-            self._search_line_cache.clear()
+        self._invalidate_search_rows()
         self._invalidate_render_cache()
         self._update_scrollback_level()  # 历史归零 → 压力等级降回 0，指示点消失
 
@@ -2591,9 +2589,14 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             return
         try:
             self.screen.reset()
+            self._history_count_cached = self._history_count_locked()
+            self._command_marks.clear()
+            self.scroll_offset = 0
         finally:
             self._screen_lock.release()
+        self._invalidate_search_rows()
         self._invalidate_render_cache()
+        self._update_scrollback_level()
 
     def refresh_terminal(self):
         """刷新终端显示。按前台是否为全屏 TUI 程序自适应：

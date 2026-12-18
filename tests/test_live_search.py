@@ -215,3 +215,51 @@ def test_incremental_results_match_full_scan_after_eviction():
     finally:
         term.cleanup()
         term.deleteLater()
+
+
+def test_clear_and_reflow_refresh_both_searches_without_output(monkeypatch):
+    from terminal_widget import TerminalWidget
+    global app
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(TerminalWidget, 'start_process', lambda *a, **kw: None)
+    win = MainWindow()
+    win.show()
+    QTest.qWait(80)
+    term = win.terminal
+    dialog = LiveSearch(win)
+
+    def wait_for_count(count):
+        for _ in range(200):
+            QTest.qWait(20)
+            if len(term._search_matches) == dialog.results.count() == count:
+                return
+        raise AssertionError((term._search_matches, dialog.results.count(), count))
+
+    try:
+        term._on_output(b'pear old\r\n' + b'row\r\n' * 125 + b'pear new')
+        term._show_search_bar()
+        term._search_bar.findChild(QLineEdit).setText('pear')
+        dialog.show()
+        dialog.query.setText('pear')
+        wait_for_count(2)
+        old_seq = term._search_seq
+        old_matches = list(term._search_matches)
+        term.clear_scrollback()
+        term._on_search_finished(old_seq, old_matches)
+        assert not term._search_matches
+        wait_for_count(1)
+        assert 'pear new' in dialog.results.item(0).text()
+        assert term._search_matches[0][0] == term.screen.cursor.y
+        win.resize(win.width() + 95, win.height())
+        QTest.qWait(400)
+        wait_for_count(1)
+        assert term._search_matches[0][0] == term.screen.cursor.y
+        term.clear_screen()
+        wait_for_count(0)
+        assert term._match_label.text() == '0/0'
+    finally:
+        dialog.reject()
+        win._force_closing = True
+        win.close()
+        win.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
