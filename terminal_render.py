@@ -15,7 +15,7 @@ TerminalWidget 的绘制/缓存/字符度量方法集合，纯方法搬迁：
 初始化并持有；本 mixin 不可独立实例化。
 """
 
-import unicodedata
+from wcwidth import wcswidth
 
 from PyQt6.QtCore import QRect, Qt, QTimer
 from PyQt6.QtGui import (
@@ -152,8 +152,7 @@ class TerminalRenderMixin:
         cache = self._wide_char_cache
         result = cache.get(char)
         if result is None:
-            # east_asian_width 只接受单个字符，取第一个字符判断
-            result = unicodedata.east_asian_width(char[0]) in ('F', 'W')
+            result = wcswidth(char) == 2
             if len(cache) >= self._WIDE_CHAR_CACHE_MAX:
                 cache.clear()
             cache[char] = result

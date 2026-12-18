@@ -170,3 +170,88 @@ def test_mixed_partial_updates_across_resizes():
     stream.feed("\x1b[r\x1b[?1049l")
     assert rows(screen) == ["shell"] + [""] * (height - 1)
     assert not screen.history.top and not screen.history.bottom
+
+
+@pytest.mark.parametrize("column, replacement, expected", [
+    (2, "X", "AX 文B"),
+    (3, "X", "A X文B"),
+    (3, "界", "A 界 B"),
+    (2, "中文", "A中文B"),
+    (3, "xyz", "A xyzB"),
+])
+def test_partial_overwrite_of_wide_cells(column, replacement, expected):
+    screen = CompatibleHistoryScreen(14, 4, history=3)
+    stream = pyte.Stream(screen)
+    stream.feed(f"\x1b[?1049hA中文B\x1b[1;{column}H{replacement}")
+    assert rows(screen)[0] == expected
+    assert screen.buffer[0][5].data == "B"
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_status_symbol_keeps_following_text_and_columns(split):
+    screen = CompatibleHistoryScreen(20, 4, history=5)
+    stream = pyte.Stream(screen)
+    text = "A⚠️ OK中文"
+    for part in (text if split else [text]):
+        stream.feed(part)
+    assert rows(screen)[0] == text
+    assert screen.cursor.x == 10
+    assert screen.buffer[0][2].data == ""
+    screen.resize(4, 8)
+    screen.resize(4, 20)
+    assert rows(screen)[0] == text
+
+
+def test_wrap_before_wide_glyph_keeps_previous_last_cell():
+    screen = CompatibleHistoryScreen(4, 3, history=3)
+    stream = pyte.Stream(screen)
+    stream.feed("ab书\x1b[1;4H画")
+    assert rows(screen) == ["ab书", "画", ""]
+
+
+@pytest.mark.parametrize("mark", ["\u200b", "\u200d", "\ufe0e", "\ufe0f", "\u0301"])
+def test_zero_width_marks_do_not_discard_remaining_output(mark):
+    screen = CompatibleHistoryScreen(20, 3, history=3)
+    stream = pyte.Stream(screen)
+    stream.feed("书" + mark + " A42")
+    assert screen.buffer[0][0].data == "书" + mark
+    assert screen.buffer[0][1].data == ""
+    assert rows(screen)[0].endswith(" A42")
+    assert screen.cursor.x == 6
+
+
+def test_emoji_selector_at_wrap_boundary_survives_reflow():
+    screen = CompatibleHistoryScreen(5, 4, history=3)
+    stream = pyte.Stream(screen)
+    stream.feed("1234⚠")
+    stream.feed("\ufe0f OK")
+    assert rows(screen)[:2] == ["1234", "⚠️ OK"]
+    screen.resize(4, 12)
+    assert rows(screen)[0] == "1234⚠️ OK"
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("X", "A中文B"),
+    ("K", "A中"),
+    ("1K", "   文B"),
+    ("P", "A 文B"),
+    ("@", "A中 文B"),
+    ("2P", "A中B"),
+])
+def test_cell_edits_do_not_leave_half_a_glyph(command, expected):
+    screen = CompatibleHistoryScreen(9, 3, history=5)
+    stream = pyte.Stream(screen)
+    stream.feed("A中文B\x1b[1;3H\x1b[" + command)
+    assert rows(screen)[0] == expected
+    assert screen.cursor.x == 2
+    assert max(screen.buffer[0]) < screen.columns
+
+
+def test_alt_resize_clips_both_cells_of_wide_glyph_before_partial_redraw():
+    screen = CompatibleHistoryScreen(8, 4, history=5)
+    stream = pyte.Stream(screen)
+    stream.feed("\x1b[?1049h1234书\r\n123书")
+    screen.resize(4, 5)
+    screen.resize(4, 8)
+    stream.feed("\x1b[1;6HX")
+    assert rows(screen)[:2] == ["1234 X", "123书"]

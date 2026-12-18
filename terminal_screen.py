@@ -12,11 +12,13 @@ terminal_widget 对外再导出上述符号，既有 import 路径不变。
 import bisect
 import re
 import sys
+import unicodedata
 from collections import namedtuple
 from copy import copy
 from dataclasses import dataclass, field
 
 import pyte
+from wcwidth import wcswidth
 from pyte.screens import Char, StaticDefaultDict, wcwidth
 
 from terminal_graphics import TerminalGraphics
@@ -38,6 +40,10 @@ if 'b' not in pyte.Stream.csi:
     pyte.Stream.csi['b'] = 'repeat'
 pyte.Stream.csi.setdefault('S', 'scroll_up')
 pyte.Stream.csi.setdefault('T', 'scroll_down')
+
+
+def _cell_width(data):
+    return wcwidth(data) if len(data) == 1 else wcswidth(data)
 
 
 def _cell_is_blank(ch) -> bool:
@@ -98,7 +104,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
 
     out_rows, out_soft = [], []
     old_starts, new_starts = [], []
-    wcw = wcwidth  # 局部绑定（热路径）
+    wcw = _cell_width
     li = 0  # 逻辑行序号
     i, n = 0, len(rows)
     while i < n:
@@ -119,7 +125,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
                     last_col = max(row)
                     last_ch = row[last_col]
                 data = last_ch.data
-                width = 2 if (data and wcw(data[0]) == 2) else 1
+                width = 2 if (data and wcw(data) == 2) else 1
                 fits = last_col + width <= new_columns
             if fits:
                 old_starts.append((li, 0))
@@ -243,7 +249,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
                         off += take
                         rem -= take
                 data = ch[0]  # Char 是 namedtuple，data 是第 0 个字段（C 级索引）
-                if data and wcw(data[0]) == 2:
+                if data and wcw(data) == 2:
                     stub = None
                     if idx < m and cells[idx][0] == col + 1 \
                             and cells[idx][1][0] == '':
@@ -288,7 +294,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None):
                     if nxt_cells:
                         c0, ch0 = nxt_cells[0]
                         d0 = ch0.data
-                        if c0 == 0 and d0 and wcw(d0[0]) == 2:
+                        if c0 == 0 and d0 and wcw(d0) == 2:
                             gap = 0
                 if gap:
                     pos += gap
@@ -663,7 +669,11 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             # pyte shrinks by deleting from row zero. Old margins can
             # block the delete or leave rows beyond the new screen.
             self.margins = None
+            shrinking = new_columns < self.columns
             super().resize(new_lines, new_columns)
+            if shrinking:
+                for line in self.buffer.values():
+                    self._clip_wide_tail(line)
             self.ensure_vbounds()
             self.ensure_hbounds()
             return
@@ -930,6 +940,42 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
                 break
             redraw.saved[y] = copy(self.buffer[y])
 
+    def _repair_cell_edge(self, x):
+        """Keep a wide lead outside an edit if its second cell is still free."""
+        line = self.buffer.get(self.cursor.y)
+        if not line or not 0 <= x < self.columns:
+            return
+        if x and _cell_width(line[x - 1].data) == 2:
+            if line[x].data in ('', ' '):
+                line[x] = line[x - 1]._replace(data='')
+            else:
+                line[x - 1] = self.default_char
+        elif line[x].data == '':
+            line[x] = self.default_char
+
+    def erase_characters(self, count=None):
+        super().erase_characters(count)
+        self._repair_cell_edge(self.cursor.x)
+        self._repair_cell_edge(self.cursor.x + (count or 1))
+
+    def delete_characters(self, count=None):
+        super().delete_characters(count)
+        self._repair_cell_edge(self.cursor.x)
+
+    def insert_characters(self, count=None):
+        super().insert_characters(count)
+        self._repair_cell_edge(self.cursor.x)
+        self._repair_cell_edge(self.cursor.x + (count or 1))
+        # pyte may shift a cell one past the right edge.
+        line = self.buffer[self.cursor.y]
+        line.pop(self.columns, None)
+        self._clip_wide_tail(line)
+
+    def _clip_wide_tail(self, line):
+        # A full-screen app may only repaint newly exposed columns on grow.
+        if _cell_width(line[self.columns - 1].data) == 2:
+            line.pop(self.columns - 1, None)
+
     def erase_in_line(self, how=0, *args, **kwargs):
         if self._conpty_resize == "painting" and not how and self.cursor.x == 0:
             self._conpty_resize = "padding"
@@ -937,6 +983,8 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
             self._resize_redraw.readline = True
         self._save_resize_rows(how)
         super().erase_in_line(how, *args, **kwargs)
+        if how in (0, 1):
+            self._repair_cell_edge(self.cursor.x + how)
 
     def _finish_resize_redraw(self, text):
         redraw, self._resize_redraw = self._resize_redraw, None
@@ -1041,19 +1089,90 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
                 self._activity_rows.pop(y, None)
         return changed or scrolled
 
+    @property
+    def display(self):
+        # Empty continuation cells already contribute zero characters.
+        # pyte instead infers their position from the first code point,
+        # which fails for emoji presentation sequences and partial erases.
+        return [''.join(line[x].data for x in range(self.columns))
+                for line in (self.buffer[y] for y in range(self.lines))]
+
+    def _append_mark(self, mark):
+        # Extend the lead cell even when a selector arrives in a later read
+        # or the cursor is waiting to wrap at the right margin.
+        x = self.cursor.x
+        if not x:
+            return
+        line = self.buffer[self.cursor.y]
+        col = x - 1
+        if not line[col].data and col:
+            col -= 1
+        cell = line[col]
+        # Bound storage and normalization work for repeated combining marks.
+        if not cell.data or len(cell.data) >= 32:
+            return
+        text = unicodedata.normalize("NFC", cell.data + mark)
+        if mark == '\ufe0f' and x == col + 1 and wcswidth(text) == 2:
+            if x == self.columns and self.columns > 1 and pyte.modes.DECAWM in self.mode:
+                line.pop(col, None)
+                self._in_draw = True
+                try:
+                    self.carriage_return()
+                    self.linefeed()
+                finally:
+                    self._in_draw = False
+                line = self.buffer[self.cursor.y]
+                col, x = 0, 1
+            if x < self.columns:
+                line[x] = cell._replace(data='')
+                self.cursor.x = x + 1
+                if self.cursor.x < self.columns and line[self.cursor.x].data == '':
+                    line[self.cursor.x] = self.default_char
+        line[col] = cell._replace(data=text)
+        self.dirty.add(self.cursor.y)
+
     def draw(self, *chars):
+        # pyte stops at unhandled zero-width characters, dropping all later
+        # text in that read. Pass only advancing runs to its painter.
+        data = ''.join(chars)
+        if data.isascii():
+            self._draw_run(data)
+            return
+        start = 0
+        for i, char in enumerate(data):
+            width = wcwidth(char)
+            if width > 0:
+                continue
+            if start < i:
+                self._draw_run(data[start:i])
+            if width == 0:
+                self._append_mark(char)
+            start = i + 1
+        if start < len(data):
+            self._draw_run(data[start:])
+
+    def _draw_run(self, data):
         if self._resize_redraw is not None:
-            self._finish_resize_redraw(''.join(chars))
+            self._finish_resize_redraw(data)
         if self._readline_tail is not None:
-            chars = (self._readline_tail.draw(self, ''.join(chars)),)
+            data = self._readline_tail.draw(self, data)
         if not self._drew_text:
-            self._drew_text = any(piece.strip() for piece in chars)
+            self._drew_text = bool(data.strip())
         self._in_draw = True
         attrs = self.cursor.attrs
         try:
             if self.hyperlink:
                 self.cursor.attrs = LinkedChar(*attrs, self.hyperlink)
-            data = ''.join(chars)
+            if data:
+                self._last_drawn_char = data[-1]
+            # A wide glyph occupies a lead cell and an empty continuation.
+            # Only the two edges of a replacement can split an old pair.
+            x = self.cursor.x
+            if x and data and not (x == self.columns - 1 and wcwidth(data[0]) == 2
+                                   and pyte.modes.DECAWM in self.mode):
+                line = self.buffer.get(self.cursor.y)
+                if line and x < self.columns and line[x].data == '':
+                    line[x - 1] = self.default_char
             if (not data.isascii() and self.columns > 1 and pyte.modes.DECAWM in self.mode
                     and self.cursor.x + 2 * len(data) > self.columns):
                 # pyte otherwise writes half a wide glyph in the final cell.
@@ -1071,10 +1190,11 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
                     x += width
                 data = data[start:]
             super().draw(data)
-            # 记录最后绘制的字符，供 REP (CSI Pn b) 使用
-            for piece in chars:
-                if piece:
-                    self._last_drawn_char = piece[-1] if isinstance(piece, str) else piece
+            x = self.cursor.x
+            if 0 < x < self.columns:
+                line = self.buffer.get(self.cursor.y)
+                if line and line[x].data == '' and _cell_width(line[x - 1].data) != 2:
+                    line[x] = self.default_char
         finally:
             self.cursor.attrs = attrs
             self._in_draw = False
