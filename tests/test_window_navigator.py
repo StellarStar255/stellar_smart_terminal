@@ -1108,7 +1108,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
     def test_background_handle_hover_opens_and_retracts_without_activation(self):
         from unittest.mock import patch
-        from PyQt6.QtCore import Qt
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtGui import QMoveEvent
+        from PyQt6.QtTest import QSignalSpy
         from window_navigator import WindowNavigatorPanel
 
         panel = WindowNavigatorPanel()
@@ -1143,17 +1145,58 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertTrue(tab.isVisible())
                 self.assertTrue(tab.hover_timer.isActive())
                 cursor.return_value = tab.geometry().center()
-                allowed.side_effect = lambda: tab.docked_screen is not None
+                changes = QSignalSpy(tab.windowHandle().visibleChanged)
+
+                def covered(*, check_panel=False):
+                    return not check_panel and tab.docked_screen is not None
+
+                allowed.side_effect = covered
                 tab._poll_edge()
+                self.assertEqual(list(changes), [])
                 self.assertFalse(panel.isVisible())
                 self.assertTrue(tab.isVisible())
-                # A covered panel must not keep retrying under a stationary pointer.
+                # Pointer polls must not enumerate windows on every tick.
+                allowed.reset_mock()
+                for _ in range(10):
+                    tab._poll_edge()
+                allowed.assert_not_called()
+                cursor.return_value = screen.geometry().center()
                 allowed.side_effect = None
+                tab.sync_background_visibility()
                 tab._poll_edge()
                 self.assertFalse(panel.isVisible())
-                cursor.return_value = screen.geometry().center()
-                tab._poll_edge()
+                self.assertEqual(list(changes), [])
                 cursor.return_value = tab.geometry().center()
+                allowed.side_effect = covered
+                tab._poll_edge()
+                tab.sync_background_visibility()
+                tab._poll_edge()
+                self.assertEqual(list(changes), [])
+                allowed.side_effect = None
+                tab.sync_background_visibility()
+                with patch.object(tab, 'mouse_buttons_down', return_value=True):
+                    tab._poll_edge()
+                    self.assertFalse(panel.isVisible())
+                show = panel.show
+
+                def show_with_inset():
+                    show()
+                    with patch.object(QMoveEvent, 'spontaneous', return_value=True):
+                        panel.move(tab._reveal_position - QPoint(100, 0))
+
+                with patch.object(panel, 'show', side_effect=show_with_inset):
+                    tab._poll_edge()
+                self.assertTrue(panel.isVisible())
+                self.assertEqual(panel.pos(), tab._reveal_position)
+                self.assertEqual(tab._hover_origin, cursor.return_value)
+                self.assertEqual(list(changes), [[False]])
+                # A new obstruction may also arrive after the panel opens.
+                allowed.side_effect = covered
+                tab.sync_background_visibility()
+                self.assertTrue(tab.isVisible())
+                self.assertFalse(panel.isVisible())
+                allowed.side_effect = None
+                tab.sync_background_visibility()
                 tab._poll_edge()
                 self.assertTrue(panel.isVisible())
                 raised.assert_not_called()

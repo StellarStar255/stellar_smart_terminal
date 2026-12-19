@@ -1659,6 +1659,7 @@ class _NavigatorEdgeTab(QWidget):
         self.hover_timer.timeout.connect(self._poll_edge)
         self._click_monitor = None
         self._background_hover = False
+        self._background_hover_blocked = False
         self._background_reveal = QTimer(self)
         self._background_reveal.setSingleShot(True)
         self._background_reveal.setInterval(200)
@@ -2342,10 +2343,11 @@ class _NavigatorEdgeTab(QWidget):
                 return
             if pos is None:
                 pos = _navigator_cursor_pos(self.docked_screen)
-            if self.geometry().contains(pos):
-                self._hover_reveal(pos)
-            else:
+            if not self.geometry().contains(pos):
+                self._background_hover_blocked = False
                 self._stow_pointer = None
+            elif not self._background_hover_blocked:
+                self._hover_reveal(pos)
             return
         if not self.isVisible():
             self._handle_visible_since = None
@@ -2836,7 +2838,7 @@ class _NavigatorEdgeTab(QWidget):
                 break
         return terminal_visible
 
-    def _can_show_in_background(self):
+    def _can_show_in_background(self, *, check_panel=False):
         from AppKit import NSApplication, NSWorkspace
         from Quartz import (CGWindowListCopyWindowInfo, kCGNullWindowID,
                             kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly)
@@ -2845,7 +2847,7 @@ class _NavigatorEdgeTab(QWidget):
             return False
         windows = CGWindowListCopyWindowInfo(
             kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID)
-        if self.docked_screen is None:
+        if check_panel or self.docked_screen is None:
             import objc
             terminal_ids = {
                 objc.objc_object(c_void_p=int(w.winId())).window().windowNumber()
@@ -2893,6 +2895,7 @@ class _NavigatorEdgeTab(QWidget):
                 NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown, self._queue_background_order_check)
 
     def _stop_background_checks(self):
+        self._background_hover_blocked = False
         self._background_timer.stop()
         self._background_settle.stop()
         self._background_reveal.stop()
@@ -2924,6 +2927,9 @@ class _NavigatorEdgeTab(QWidget):
         if state == Qt.ApplicationState.ApplicationActive:
             return
         if surface is self:
+            # Retry a covered visit only after a window-order refresh. The
+            # next pointer poll rechecks position, buttons and popup state.
+            self._background_hover_blocked = False
             if visible:
                 if not self.hover_timer.isActive():
                     self._stow_pointer = _navigator_cursor_pos(self.docked_screen)
@@ -2936,7 +2942,13 @@ class _NavigatorEdgeTab(QWidget):
             # an invisible expanded panel waiting for activation.
             if not visible:
                 screen, edge = self.revealed_anchor
+                still_hovering = self.geometry().contains(_navigator_cursor_pos(screen))
                 self.stow(screen, edge, self.panel.frameGeometry())
+                # Coverage interrupted an existing visit, unlike a manual
+                # drop that places a handle under a stationary pointer.
+                if still_hovering and self.isVisible():
+                    self._stow_pointer = None
+                    self._background_hover_blocked = True
                 return
             confirm_reveal = True
         if surface is self.panel and visible and not surface.isVisible() and not confirm_reveal:
@@ -2971,9 +2983,19 @@ class _NavigatorEdgeTab(QWidget):
         if (self.docked_screen is not None and self._background_timer.isActive()
                 and self._hover_origin is not None and self.isVisible()
                 and QApplication.applicationState() == Qt.ApplicationState.ApplicationInactive):
-            # setVisible checks the expanded footprint before showing this
-            # non-activating tool. Never raise it above the foreground app.
+            # show() dismisses the handle synchronously. Check the already
+            # positioned panel first so a covered destination leaves it intact.
+            try:
+                available = self._can_show_in_background(check_panel=True)
+            except (ImportError, AttributeError, RuntimeError):
+                available = False
+            if not available:
+                self._background_hover_blocked = True
+                self._hover_origin = None
+                return
             self.panel.show()
+            if self.panel.isVisible():
+                self._align_revealed_panel()
             return
         if self.docked_screen is not None and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
             position = self._reveal_position
@@ -2987,13 +3009,16 @@ class _NavigatorEdgeTab(QWidget):
             if self._reveal_client_position is not None and self.revealed_anchor:
                 self._restore_x11_reveal = True
                 self._placement_timer.start(120)
-            # Stage Manager can inset a newly ordered-in window from the left edge.
-            position = self._reveal_position
-            if self.panel.pos() != position and not self._at_reveal_client_position(self.panel.pos()):
-                anchor = self.revealed_anchor
-                self.panel.move(position)
-                self.revealed_anchor = anchor
-                self.arm()
+            self._align_revealed_panel()
+
+    def _align_revealed_panel(self):
+        # Stage Manager can inset a newly ordered-in window from the left edge.
+        position = self._reveal_position
+        if self.panel.pos() != position and not self._at_reveal_client_position(self.panel.pos()):
+            anchor, origin = self.revealed_anchor, self._hover_origin
+            self.panel.move(position)
+            self.revealed_anchor, self._hover_origin = anchor, origin
+            self.arm()
 
     def _marker_center(self):
         # All states share the former output position. Avoid the central icon.
