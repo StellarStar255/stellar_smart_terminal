@@ -1,4 +1,4 @@
-"""Explicitly enabled, pinned mobile access to one running PTY."""
+"""Explicitly enabled, pinned mobile access to shared terminals."""
 import datetime as dt
 import hashlib
 import ipaddress
@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import json
 import secrets
+import sys
 import time
 import unicodedata
 
@@ -16,7 +17,7 @@ from PyQt6.QtGui import QPainter, QPixmap
 from PyQt6.QtNetwork import (QHostAddress, QNetworkInterface, QSslCertificate,
                              QSslConfiguration, QSslKey, QSsl, QSslSocket)
 from PyQt6.QtWebSockets import QWebSocketServer
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QLabel, QMessageBox,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QMessageBox,
                              QPushButton, QVBoxLayout)
 
 from app_logging import get_logger
@@ -145,6 +146,50 @@ def input_bytes(message, application_cursor=False):
     return text.encode()
 
 
+MAX_IMAGE = 4 * 1024 * 1024
+TARGET_BYTES = 24
+
+
+def save_phone_image(jpeg, candidates):
+    """Decode on the clipboard worker. Reject oversized images before allocating pixels."""
+    from PyQt6.QtCore import QBuffer, QIODevice
+    from PyQt6.QtGui import QImageReader
+    from terminal_input import _ImageSaveRequest, _save_paste_image
+
+    if not jpeg.startswith(b"\xff\xd8") or len(jpeg) > MAX_IMAGE:
+        return None
+    source = QBuffer()
+    source.setData(jpeg)
+    if not source.open(QIODevice.OpenModeFlag.ReadOnly):
+        return None
+    reader = QImageReader(source, b"jpeg")
+    reader.setAutoDetectImageFormat(False)
+    size = reader.size()
+    if not (0 < size.width() <= 2048 and 0 < size.height() <= 2048):
+        return None
+    image = reader.read()
+    if image.isNull():
+        return None
+    return _save_paste_image(_ImageSaveRequest(None, image, candidates, None, 0))
+
+
+def discard_image(future):
+    from terminal_input import _remove_paste_file
+    if not future.cancelled() and future.exception() is None:
+        _remove_paste_file(future.result())
+
+
+def phone_paste(term, text):
+    if not isinstance(text, str) or not text or len(text) > 32768:
+        return False
+    value = text.replace("\r\n", "\n").replace("\r", "\n")
+    if any(c != "\n" and unicodedata.category(c) in {"Cc", "Cs", "Zl", "Zp"} for c in value):
+        return False
+    if not value.strip("\n") or len(value.encode()) > 32768:
+        return False
+    return term._write_paste(term._prepare_paste_text(value), require_bracketed=True)
+
+
 class Pairing(QDialog):
     def __init__(self, owner, terminal):
         super().__init__(owner)
@@ -160,6 +205,22 @@ class Pairing(QDialog):
         self.multiple = QCheckBox(label("同时共享当前已运行的所有窗口和窗格（含 SSH）",
                                         "Include all currently running windows and panes (including SSH)"))
         self.multiple.toggled.connect(self.change_scope)
+        self.projects = {}
+        self.launch = QCheckBox(label("允许从手机新建终端或启动 Codex", "Allow new terminals and Codex from phone"))
+        self.launch.setEnabled(False)
+        self.launch.toggled.connect(self.launch_changed)
+        self.project_picker = QPushButton(label("添加可启动的项目目录…", "Add project folder…"))
+        self.project_picker.setAutoDefault(False)
+        self.project_picker.clicked.connect(self.choose_project)
+        self.project_picker.hide()
+        self.project_names = QLabel()
+        self.project_names.setTextFormat(Qt.TextFormat.PlainText)
+        self.project_names.setWordWrap(True)
+        self.project_names.setMaximumWidth(460)
+        self.project_names.hide()
+        self.pending_launch = None
+        self.launch_timer = QTimer(self)
+        self.launch_timer.timeout.connect(self.check_launch)
         self.target_label = QLabel()
         self.target_label.setTextFormat(Qt.TextFormat.PlainText)
         self.target_label.setWordWrap(True)
@@ -180,6 +241,9 @@ class Pairing(QDialog):
         self.identity = None
         self.last = None
         self.deadline = 0.0
+        self.image_job = None
+        self.image_timer = QTimer(self)
+        self.image_timer.timeout.connect(self.finish_image)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.finished.connect(self.stop)
@@ -209,10 +273,12 @@ class Pairing(QDialog):
         self.control = QCheckBox(label("允许手机在所有共享窗格输入和执行命令（含 SSH）", "Allow commands in all shared panes, including SSH"))
         self.control.setEnabled(False)
         self.control.toggled.connect(self.refresh_if_active)
+        self.control.toggled.connect(self.cancel_image)
+        self.control.toggled.connect(self.input_permission)
         close = QPushButton(label("关闭并停止共享", "Close and stop sharing"))
         close.clicked.connect(self.reject)
         close.setDefault(True)
-        for widget in (self.target_label, self.multiple, self.resume, self.host, self.start, self.qr, self.status, self.remember, self.allow, self.control, self.revoke, close):
+        for widget in (self.target_label, self.multiple, self.resume, self.host, self.start, self.qr, self.status, self.remember, self.allow, self.control, self.launch, self.project_names, self.project_picker, self.revoke, close):
             layout.addWidget(widget)
         if not self.host.count():
             self.start.setEnabled(False)
@@ -271,6 +337,105 @@ class Pairing(QDialog):
         self.events.append({"id": secrets.token_hex(12), "target": key, "kind": kind,
                             "time": str(int(time.time()))})
         self.events = self.events[-32:]
+
+    def input_permission(self, enabled):
+        self.launch.setEnabled(enabled)
+        if not enabled:
+            self.launch.setChecked(False)
+
+    def launch_changed(self, enabled):
+        self.projects.clear()
+        self.project_picker.setVisible(enabled)
+        self.project_names.setVisible(enabled)
+        self.project_names.clear()
+        if enabled and self.valid() and not getattr(self.terminal, "_ssh_recovery", None):
+            cwd = self.terminal.get_cwd() or getattr(self.terminal, "_working_dir", None)
+            if cwd:
+                self.add_project(cwd)
+        if not enabled and self.pending_launch:
+            self.finish_launch(False)
+        self.refresh_if_active()
+
+    def choose_project(self):
+        folder = QFileDialog.getExistingDirectory(self, label("选择手机可启动的目录", "Choose project folder"))
+        if not sip.isdeleted(self) and folder and self.launch.isChecked():
+            self.add_project(folder)
+            self.refresh_if_active()
+
+    def add_project(self, folder):
+        try:
+            path = Path(folder).resolve(strict=True)
+            if not path.is_dir() or path in self.projects.values():
+                return
+        except (OSError, RuntimeError):
+            return
+        self.projects[secrets.token_hex(12)] = path
+        self.project_names.setText("\n".join(str(item) for item in self.projects.values()))
+
+    def start_tab(self, socket, message):
+        from dialogs import get_terminal_shell
+        from local_ai_cli import executable
+        key, kind, project = (message.get(k) for k in ("target", "launch", "project"))
+        if (not self.modern or not self.permits(socket, key) or not self.launch.isChecked()
+                or not isinstance(project, str) or project not in self.projects
+                or set(message) != {"launch", "target", "project"} or kind not in ("shell", "codex")
+                or self.pending_launch or self.image_job):
+            socket.sendTextMessage('{"accepted":false}')
+            return
+        folder = self.projects[project]
+        try:
+            if folder.resolve(strict=True) != folder or not folder.is_dir():
+                raise OSError()
+        except (OSError, RuntimeError):
+            socket.sendTextMessage(json.dumps({"accepted": False, "reason": "项目目录已变化，请在电脑重新授权"}))
+            return
+        command = [get_terminal_shell()] if kind == "shell" else [executable("codex")]
+        if not command[0]:
+            socket.sendTextMessage(json.dumps({"accepted": False, "reason": "电脑未找到 Codex CLI"}))
+            return
+        if sys.platform == "win32" and kind == "codex" and command[0].lower().endswith((".cmd", ".bat")):
+            command = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", command[0]]
+        owner = self.parent()
+        previous = owner.tab_widget.currentWidget()
+        focused = owner.active_terminal
+        name = (folder.name or str(folder)) + (" · Codex" if kind == "codex" else " · Shell")
+        index = owner._add_new_tab(tab_name=name, tab_cwd=str(folder))
+        term = owner.tab_terminals[index][0]
+        term.start_process(command, cwd=str(folder))
+        if previous is not None and owner.tab_widget.indexOf(previous) >= 0:
+            owner.tab_widget.setCurrentWidget(previous)
+            if focused is not None and owner._owns_terminal(focused):
+                owner.active_terminal = focused
+                focused.setFocus()
+        self.pending_launch = (socket, key, term, time.monotonic() + 10)
+        self.check_launch()
+
+    def check_launch(self):
+        if not self.pending_launch:
+            return
+        socket, key, term, limit = self.pending_launch
+        if (not self.permits(socket, key) or not self.launch.isChecked() or sip.isdeleted(term)
+                or not self.parent()._owns_terminal(term) or time.monotonic() > limit):
+            self.finish_launch(False)
+        elif term.is_starting():
+            self.launch_timer.start(80)
+        else:
+            self.finish_launch(term.is_running())
+
+    def finish_launch(self, ok):
+        self.launch_timer.stop()
+        socket, _, term, _ = self.pending_launch
+        self.pending_launch = None
+        if socket is not self.phone or socket not in self.clients:
+            return
+        if ok:
+            self.selected = secrets.token_hex(12)
+            self.targets[self.selected] = (self.parent(), term, term._backend)
+            self.sync_watches()
+            self.refresh_if_active()
+            socket.sendTextMessage(json.dumps({"accepted": True, "created": self.selected}))
+        else:
+            socket.sendTextMessage(json.dumps({"accepted": False, "reason": "未接入新终端，请检查电脑端状态"}))
 
     def change_scope(self, enabled):
         if not self.valid():
@@ -395,7 +560,7 @@ class Pairing(QDialog):
         socket.setMaxAllowedIncomingMessageSize(8192)
         socket.disconnected.connect(lambda: self.drop(socket))
         socket.textMessageReceived.connect(lambda raw: self.receive(socket, raw))
-        socket.binaryMessageReceived.connect(lambda _: socket.abort())
+        socket.binaryMessageReceived.connect(lambda payload: self.receive_image(socket, payload))
         timeout = QTimer(socket)
         timeout.setSingleShot(True)
         timeout.timeout.connect(lambda: socket.abort() if socket is not self.phone else None)
@@ -405,14 +570,76 @@ class Pairing(QDialog):
         self.clients.discard(socket)
         socket.deleteLater()
         if self.phone is socket:
+            self.cancel_image()
             self.phone = None
             if self.persistent:
                 self.wait_for_phone()
             else:
                 self.reject()
 
+    def permits(self, socket, key):
+        return (self.approved and self.control.isChecked() and socket is self.phone
+                and socket in self.clients and self.valid() and time.monotonic() < self.deadline
+                and self.selected == key and self.target_valid(self.targets[key]))
+
+    def cancel_image(self):
+        if self.image_job is None:
+            return
+        future, socket, _ = self.image_job
+        self.image_timer.stop()
+        self.image_job = None
+        future.add_done_callback(discard_image)
+        if socket is self.phone and socket in self.clients:
+            socket.sendTextMessage('{"accepted":false}')
+
+    def receive_image(self, socket, payload):
+        if socket is not self.phone or not self.modern:
+            socket.abort()
+            return
+        key = self.selected
+        if (not self.permits(socket, key) or self.image_job is not None or self.pending_launch
+                or not TARGET_BYTES < len(payload) <= MAX_IMAGE + TARGET_BYTES
+                or bytes(payload[:TARGET_BYTES]) != key.encode()):
+            socket.sendTextMessage('{"accepted":false}')
+            return
+        owner, term, backend = self.targets[key]
+        ssh = getattr(owner, "_ssh_args_under", None)
+        if getattr(term, "_ssh_recovery", None) or (ssh and ssh(getattr(backend, "_child_pid", None))):
+            socket.sendTextMessage(json.dumps({"accepted": False, "reason": "图片仅支持本地终端"}))
+            return
+        future = term._get_clipboard_executor().submit(
+            save_phone_image, bytes(payload[TARGET_BYTES:]), term._image_save_candidates())
+        self.image_job = future, socket, key
+        self.image_timer.start(40)
+
+    def finish_image(self):
+        if not self.image_job:
+            return
+        future, socket, key = self.image_job
+        if not future.done():
+            return
+        self.image_job = None
+        self.image_timer.stop()
+        path = future.result() if not future.cancelled() and future.exception() is None else None
+        ok = False
+        if path and self.permits(socket, key):
+            term = self.targets[key][1]
+            if not getattr(term, "_native_paste_queue", None):
+                ok = term._type_media_path(path, "", " ", path)
+        if not ok:
+            discard_image(future)
+        if socket is self.phone and socket in self.clients:
+            socket.sendTextMessage(json.dumps({"accepted": ok}))
+
     def receive(self, socket, raw):
-        if socket not in self.clients or not self.valid() or time.monotonic() >= self.deadline:
+        # A sleeping host can wake after the previous phone's heartbeat
+        # deadline. Only that old connection is stale, not a fresh login.
+        expired = time.monotonic() >= self.deadline
+        if (socket not in self.clients or not self.valid()
+                or (expired and (not self.persistent or socket is self.phone))):
+            socket.abort()
+            return
+        if len(raw) > 65536 + 256:
             socket.abort()
             return
         try:
@@ -429,7 +656,9 @@ class Pairing(QDialog):
                 socket.abort()
                 return
             previous = self.phone
+            self.cancel_image()
             self.phone = socket
+            self.deadline = time.monotonic() + 30
             if previous is not None:
                 previous.abort()
             self.modern = True
@@ -463,6 +692,12 @@ class Pairing(QDialog):
             socket.sendTextMessage('{"pong":true}')
             return
         self.prune()
+        if "launch" in message:
+            self.start_tab(socket, message)
+            return
+        if self.image_job is not None or self.pending_launch:
+            socket.sendTextMessage('{"accepted":false}')
+            return
         if self.approved and self.modern and "select" in message:
             choice = message.get("select")
             if isinstance(choice, str) and choice in self.targets:
@@ -472,6 +707,10 @@ class Pairing(QDialog):
             return
         target = message.pop("target", None) if self.modern else self.primary
         term = self.targets[self.selected][1]
+        if self.modern and set(message) == {"paste"}:
+            ok = self.permits(socket, target) and phone_paste(term, message["paste"])
+            socket.sendTextMessage(json.dumps({"accepted": ok, "reason": "需要支持整段粘贴的终端，且文字不能含控制字符"}))
+            return
         data = input_bytes(message, getattr(term.screen, "_decckm", False))
         ok = bool(self.approved and self.control.isChecked() and data
                   and target == self.selected and term._write_to_backend(data))
@@ -501,12 +740,25 @@ class Pairing(QDialog):
         self.identity = None
         self.remember.hide()
         self.approved = True
+        if self.modern:
+            self.phone.setMaxAllowedIncomingFrameSize(MAX_IMAGE + TARGET_BYTES)
+            self.phone.setMaxAllowedIncomingMessageSize(MAX_IMAGE + TARGET_BYTES)
         self.sync_watches()
         self.deadline = time.monotonic() + 30
         self.allow.hide()
         self.control.setEnabled(True)
         self.status.setText(label("已连接，手机可切换共享范围内的窗格。", "Connected. The phone can switch between shared panes."))
         self.refresh()
+
+    def pane_state(self, key):
+        term = self.targets[key][1]
+        if getattr(term, "_last_interaction_sig", None) is not None:
+            return "waiting"
+        if getattr(term, "_had_output_activity", False):
+            return "output"
+        if getattr(term, "_pending_user_command", False):
+            return "submitted"
+        return "idle"
 
     def refresh(self):
         if self.persistent and self.phone is not None and time.monotonic() >= self.deadline:
@@ -528,8 +780,12 @@ class Pairing(QDialog):
         frame = {"screen": screen, "control": self.control.isChecked()}
         if self.modern:
             frame["events"] = list(self.events)
+            frame["images"] = not bool(getattr(term, "_ssh_recovery", None))
             frame["target"] = self.selected
-            frame["panes"] = [{"id": key, "name": self.name(key)} for key in self.targets]
+            frame["panes"] = [{"id": key, "name": self.name(key), "state": self.pane_state(key)}
+                              for key in self.targets]
+            frame["projects"] = ([{"id": key, "name": str(path)} for key, path in self.projects.items()]
+                                 if self.launch.isChecked() and self.control.isChecked() else [])
             self.update_label()
         state = frame
         if state != self.last:
@@ -537,6 +793,9 @@ class Pairing(QDialog):
             self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
 
     def stop(self):
+        self.launch_timer.stop()
+        self.pending_launch = None
+        self.cancel_image()
         for key in list(self.watches):
             self.unwatch(key)
         self.timer.stop()

@@ -9,11 +9,15 @@
 /* Begin PBXBuildFile section */
 		015776485EBDE94BCC00EB91 /* Link.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC65EAEEA011A09BD2F90DF2 /* Link.swift */; };
 		09BD193886416054454220ED /* TerminalPhone.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */; };
+		47C2E67C514B3BCCE94A6526 /* PhoneInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 998D9815E655318DD8758AF6 /* PhoneInput.swift */; };
+		CE85CE6B49A05E9AF5EB008A /* TerminalReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65AFC668C0194930D17ECBE /* TerminalReader.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		083FBC946EF77FEA69B478CB /* TerminalPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TerminalPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		998D9815E655318DD8758AF6 /* PhoneInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneInput.swift; sourceTree = "<group>"; };
 		D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPhone.swift; sourceTree = "<group>"; };
+		D65AFC668C0194930D17ECBE /* TerminalReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalReader.swift; sourceTree = "<group>"; };
 		DC65EAEEA011A09BD2F90DF2 /* Link.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Link.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -22,7 +26,9 @@
 			isa = PBXGroup;
 			children = (
 				DC65EAEEA011A09BD2F90DF2 /* Link.swift */,
+				998D9815E655318DD8758AF6 /* PhoneInput.swift */,
 				D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */,
+				D65AFC668C0194930D17ECBE /* TerminalReader.swift */,
 			);
 			path = TerminalPhone;
 			sourceTree = "<group>";
@@ -99,7 +105,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				015776485EBDE94BCC00EB91 /* Link.swift in Sources */,
+				47C2E67C514B3BCCE94A6526 /* PhoneInput.swift in Sources */,
 				09BD193886416054454220ED /* TerminalPhone.swift in Sources */,
+				CE85CE6B49A05E9AF5EB008A /* TerminalReader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -234,6 +242,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Stellar Terminal";
 				INFOPLIST_KEY_NSCameraUsageDescription = "扫描电脑上的一次性配对码";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接你选择共享的终端";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "按下听写后将语音转换为终端输入草稿";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "仅在本机识别语音，确认后发送文字";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -256,6 +266,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Stellar Terminal";
 				INFOPLIST_KEY_NSCameraUsageDescription = "扫描电脑上的一次性配对码";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接你选择共享的终端";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "按下听写后将语音转换为终端输入草稿";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "仅在本机识别语音，确认后发送文字";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				LD_RUNPATH_SEARCH_PATHS = (

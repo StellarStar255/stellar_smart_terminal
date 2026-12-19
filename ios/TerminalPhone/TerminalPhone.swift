@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import VisionKit
 import AVFoundation
@@ -131,16 +132,23 @@ struct Console: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.verticalSizeClass) private var verticalSize
     @StateObject private var link = Link()
+    @State private var creating = false
     @State private var scanning = false
+    @StateObject private var voice = Dictation()
+    @State private var picking = false
+    @State private var photo: PhotosPickerItem?
+    @State private var imageData: Data?
+    @State private var imageTarget = ""
+    @State private var preparingImage = false
     @State private var confirming = false
     @State private var interrupt = false
     @State private var forgetting = false
     @State private var leaving = false
     @FocusState private var typing: Bool
     @AppStorage("phone.textSize") private var textSize = 14.0
-    @AppStorage("phone.wrap") private var wrap = false
+    @AppStorage("phone.wrap") private var wrap = true
 
-    private var busy: Bool { link.sending || link.switching }
+    private var busy: Bool { link.sending || link.switching || voice.active || preparingImage }
     private var landscape: Bool { verticalSize == .compact }
 
     private func scan() {
@@ -164,7 +172,7 @@ struct Console: View {
                         Image(systemName: "terminal.fill").foregroundStyle(Ink.amber).font(.title2)
                         Text("Stellar Terminal").font(.headline)
                         Spacer()
-                        if link.connected {
+                        if link.connected || link.autoRetry {
                             Button("取消") { link.disconnect() }.foregroundStyle(Ink.muted)
                         } else if link.saved != nil {
                             Menu {
@@ -272,7 +280,7 @@ struct Console: View {
                         typing = false
                         link.select(pane.id)
                     } label: {
-                        Label(pane.name, systemImage: pane.id == link.target ? "checkmark" : "terminal")
+                        Label(pane.name + " · " + pane.activity, systemImage: pane.id == link.target ? "checkmark" : "terminal")
                     }
                 }
             } label: {
@@ -287,7 +295,7 @@ struct Console: View {
                         HStack(spacing: 6) {
                             Circle().fill(Ink.live).frame(width: 7, height: 7)
                             Text(link.switching ? "正在切换" : (link.control ? "可输入" : "只读"))
-                            if link.panes.count > 1 { Text("·  \(link.panes.count) 个窗格") }
+                            if let pane = link.panes.first(where: { $0.id == link.target }) { Text("·  " + pane.activity) }
                         }.font(.caption).foregroundStyle(Ink.muted)
                     }
                 }
@@ -296,8 +304,12 @@ struct Console: View {
             }.disabled(busy || link.panes.count < 2)
             reminders
             Menu {
+                Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
+                    typing = false
+                    creating = true
+                }.disabled(busy)
                 Section("终端显示") {
-                    Toggle("自动换行", isOn: $wrap)
+                    Toggle("适应屏幕宽度", isOn: $wrap)
                     ControlGroup {
                         Button("缩小字号", systemImage: "textformat.size.smaller") {
                             textSize -= 1
@@ -355,15 +367,65 @@ struct Console: View {
         }
     }
 
+    private func clearInputTools() {
+        voice.stop()
+        photo = nil
+        preparingImage = false
+        imageData = nil
+        imageTarget = ""
+    }
+
+    private func dictate() {
+        typing = false
+        let prefix = link.draft
+        let id = link.target
+        link.error = ""
+        voice.start(update: { words in
+            if link.target == id && link.control { link.draft = prefix + words }
+        }, failure: { link.error = $0 })
+    }
+
+    private var attachment: some View {
+        HStack {
+            if let imageData, let preview = UIImage(data: imageData) {
+                Image(uiImage: preview).resizable().scaledToFit().frame(width: 68, height: 52)
+                Text("图片将发送到 " + link.selectedName).font(.caption).lineLimit(2)
+                Spacer()
+                Button("移除") { clearInputTools() }
+                Button("发送图片") { link.sendImage(imageData, to: imageTarget) }
+                    .buttonStyle(.bordered).disabled(!link.acceptsPhotos)
+            } else if preparingImage {
+                ProgressView()
+                Text("正在准备图片…").font(.caption)
+                Spacer()
+                Button("取消") { clearInputTools() }
+            }
+        }.disabled(link.sending)
+    }
+
     private var composer: some View {
         HStack(spacing: 8) {
-            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(Ink.amber)
-            TextField("输入文字", text: $link.draft)
+            if voice.active {
+                Button { voice.stop() } label: {
+                    Label("停止听写", systemImage: "stop.circle.fill").font(.subheadline)
+                }.foregroundStyle(.red)
+            } else {
+                Menu {
+                    Button("语音听写", systemImage: "mic", action: dictate)
+                    Button("照片或截图", systemImage: "photo") {
+                        typing = false
+                        picking = true
+                    }.disabled(!link.acceptsPhotos)
+                } label: {
+                    Image(systemName: "plus.circle").font(.title3).frame(minWidth: 28, minHeight: 38)
+                }.accessibilityLabel("语音和图片").disabled(busy)
+            }
+            TextField("输入文字", text: $link.draft, axis: .vertical)
+                .lineLimit(1...4).disabled(voice.active || link.sending || link.switching)
                 .focused($typing).textFieldStyle(.plain)
                 .autocorrectionDisabled().textInputAutocapitalization(.never)
                 .font(.system(.body, design: .monospaced))
-                .submitLabel(.done)
-                .onSubmit { typing = false }
+
             if typing {
                 Button { typing = false } label: {
                     Image(systemName: "keyboard.chevron.compact.down").frame(width: 32, height: 40)
@@ -383,12 +445,11 @@ struct Console: View {
                     .padding(.horizontal, 12).frame(minHeight: 38)
                     .background(link.draft.isEmpty ? Ink.raised : Ink.amber, in: RoundedRectangle(cornerRadius: 10))
                     .foregroundStyle(link.draft.isEmpty ? .white : Ink.canvas)
-            }.accessibilityHint(link.draft.isEmpty ? "确认后发送回车" : "发送文字，不含回车")
+            }.disabled(busy || imageData != nil).accessibilityHint(link.draft.isEmpty ? "确认后发送回车" : "发送文字，不含回车")
         }
         .buttonStyle(.plain).padding(.leading, 13).padding(.trailing, 5).padding(.vertical, 5)
         .background(Ink.canvas, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(typing ? Ink.amber.opacity(0.65) : Ink.rule))
-        .disabled(busy)
     }
 
     private func terminal(_ screen: String) -> some View {
@@ -409,26 +470,14 @@ struct Console: View {
                 .font(.subheadline).padding(.horizontal, 16)
                 .foregroundStyle(Ink.amber).background(Ink.amber.opacity(0.1))
             }
-            GeometryReader { area in
-                ScrollView(wrap ? .vertical : [.horizontal, .vertical]) {
-                    Text(verbatim: screen)
-                        .font(.system(size: textSize, design: .monospaced))
-                        .lineSpacing(4)
-                        .foregroundStyle(Color(white: 0.92))
-                        .fixedSize(horizontal: !wrap, vertical: true)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 14).padding(.vertical, 15)
-                        .frame(minWidth: area.size.width, minHeight: area.size.height, alignment: .topLeading)
-                }
-                .defaultScrollAnchor(.bottomLeading)
-                .scrollDismissesKeyboard(.interactively)
+            TerminalReader(screen: screen, size: $textSize, wrap: wrap)
                 .id(link.target)
-            }
             if !link.error.isEmpty {
                 Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
             }
             VStack(spacing: 4) {
                 if link.control {
+                    if preparingImage || imageData != nil { attachment }
                     if landscape {
                         HStack(spacing: 12) { keys; composer }
                     } else {
@@ -464,6 +513,29 @@ struct Console: View {
         .confirmationDialog("仅移除手机上的配对记录？", isPresented: $forgetting, titleVisibility: .visible) {
             Button("移除本机配对", role: .destructive) { link.forget() }
         } message: { Text("如需撤销授权，请在电脑上移除设备。") }
+        .sheet(isPresented: $creating) {
+            NavigationStack {
+                List {
+                    if link.projects.isEmpty {
+                        Text("请在电脑的手机连接窗口允许输入，勾选「允许从手机新建终端或启动 Codex」，再确认项目目录。")
+                    }
+                    ForEach(link.projects) { project in
+                        Section {
+                            Button("新建终端", systemImage: "terminal") {
+                                creating = false
+                                link.create("shell", project: project.id)
+                            }
+                            Button("启动 Codex", systemImage: "play.circle") {
+                                creating = false
+                                link.create("codex", project: project.id)
+                            }
+                        } header: { Text(project.name).textCase(nil) }
+                    }
+                }
+                .navigationTitle("选择项目").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("取消") { creating = false } }
+            }.tint(Ink.amber).presentationDetents([.medium, .large])
+        }
         .sheet(isPresented: $scanning) {
             Scanner { value in
                 scanning = false
@@ -477,17 +549,42 @@ struct Console: View {
         } message: {
             Text(link.selectedName)
         }
-        .onChange(of: link.target) { _, _ in confirming = false }
+        .photosPicker(isPresented: $picking, selection: $photo, matching: .images)
+        .task(id: photo) {
+            guard let photo else { return }
+            preparingImage = true
+            imageTarget = link.target
+            link.sentImage = false
+            link.error = ""
+            defer { if !Task.isCancelled { preparingImage = false } }
+            do {
+                guard let data = try await photo.loadTransferable(type: Data.self) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                let encoded = try await Task.detached(priority: .userInitiated) {
+                    try PhotoEncoder.encode(data)
+                }.value
+                guard !Task.isCancelled, link.target == imageTarget, link.control else { return }
+                imageData = encoded
+            } catch {
+                if !Task.isCancelled { link.error = "无法读取或压缩图片，请选择较小的照片"; clearInputTools() }
+            }
+        }
+        .onChange(of: link.sentImage) { _, sent in if sent { clearInputTools() } }
+        .onChange(of: link.target) { _, _ in confirming = false; clearInputTools() }
         .onChange(of: link.control) { _, enabled in
-            if !enabled { confirming = false }
+            if !enabled { confirming = false; clearInputTools() }
         }
         .onChange(of: link.screen == nil) { _, disconnected in
-            if disconnected { leaving = false; typing = false }
+            if disconnected { creating = false; leaving = false; typing = false }
         }
         .privacySensitive()
         .overlay { if phase != .active { Color.black.ignoresSafeArea() } }
         .onChange(of: phase) { _, new in
-            if new == .background { link.background() }
+            if new == .background {
+                voice.stop()
+                link.background()
+            }
             if new == .active { link.foreground() }
         }
     }

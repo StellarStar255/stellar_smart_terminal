@@ -928,7 +928,7 @@ class TerminalInputMixin:
         except Exception:
             logger.debug("_paste_from_clipboard: suppressed exception", exc_info=True)
 
-    def _write_paste(self, data: bytes) -> bool:
+    def _write_paste(self, data: bytes, *, require_bracketed: bool = False) -> bool:
         """将粘贴内容写入后端，必要时以 Bracketed Paste 序列包裹
 
         当应用（如 Claude Code）启用了 DECSET 2004 时，终端需要把粘贴内容
@@ -945,8 +945,11 @@ class TerminalInputMixin:
         本终端却报错。这里只剥「末尾」的 \\r，行内换行照旧保留（多行粘进 TUI 编辑器
         仍然逐行生效）。
         """
+        bracketed = self._is_bracketed_paste_enabled()
+        if require_bracketed and not bracketed:
+            return False
         self._begin_input_line()
-        if self._is_bracketed_paste_enabled():
+        if bracketed:
             data = data.rstrip(b'\r\n')
             data = b'\x1b[200~' + data + b'\x1b[201~'
         accepted = self._write_to_backend(data)
@@ -1098,12 +1101,14 @@ class TerminalInputMixin:
             return
         self._type_media_path(local_path, prefix, suffix, local_path)
 
-    def _type_media_path(self, path: str, prefix: str, suffix: str, local_path: str):
+    def _type_media_path(self, path: str, prefix: str, suffix: str, local_path: str) -> bool:
         path_text = (prefix + path if prefix else self._quote_pasted_path(path)) + suffix
         if self._write_paste(path_text.encode('utf-8')):
             self._insert_input(path_text)
             self._remember_paste_image(local_path)
             self.image_pasted.emit(local_path)
+            return True
+        return False
 
     @staticmethod
     def _quote_pasted_path(path: str) -> str:

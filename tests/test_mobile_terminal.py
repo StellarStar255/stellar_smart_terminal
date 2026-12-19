@@ -245,3 +245,135 @@ def test_offline_events_are_bounded_and_never_include_output(share):
     assert history[-1]["kind"] == "waiting"
     assert all(set(row) == {"kind", "target", "time", "id"} for row in history)
     resumed.abort()
+
+
+def test_multiline_only_when_bracketed(share):
+    from terminal_input import TerminalInputMixin
+    dialog, writes = share
+    term = dialog.terminal
+    term._is_bracketed_paste_enabled = lambda: False
+    term._prepare_paste_text = lambda text: TerminalInputMixin._prepare_paste_text(term, text)
+    term._write_paste = lambda data, **kw: TerminalInputMixin._write_paste(term, data, **kw)
+    term._begin_input_line = lambda: None
+    assert not mobile.phone_paste(term, "line one\nline two")
+    term._is_bracketed_paste_enabled = lambda: True
+    for text in ["", "\n", "a\x1b[201~\nb", "a\0", "x"*32769, "a\x03", ["bad"]]:
+        assert not mobile.phone_paste(term, text)
+    assert mobile.phone_paste(term, "春天\r\n果园\n")
+    assert writes == ["\x1b[200~春天\r果园\x1b[201~".encode()]
+
+
+def test_phone_jpeg_requires_live_permission(share, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from PyQt6.QtCore import QBuffer, QIODevice
+    from PyQt6.QtGui import QImage
+
+    dialog, _ = share
+    term = dialog.terminal
+    client, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    term._image_save_candidates = lambda: [tmp_path]
+    delivered = []
+    term._type_media_path = lambda path, *_: delivered.append(path) is None
+    image = QImage(650, 420, QImage.Format.Format_RGB32)
+    image.fill(0xFFC360)
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    assert image.save(buf, "JPEG")
+    payload = dialog.primary.encode() + bytes(buf.data())
+
+    def send(data, ok):
+        frames.clear()
+        client.sendBinaryMessage(data)
+        wait_for(lambda: any(m.get("accepted") is ok for m in frames))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        term._get_clipboard_executor = lambda: pool
+        send(payload, False)
+        dialog.control.click()
+        send(dialog.primary.encode()+b"invalid", False)
+        send(b"x"*24 + payload[24:], False)
+        assert not delivered
+        send(payload, True)
+        assert len(delivered) == 1
+        assert QImage(delivered[0]).size() == image.size()
+        gate = threading.Event()
+        pool.submit(gate.wait, 3)
+        client.sendBinaryMessage(payload)
+        wait_for(lambda: dialog.image_job is not None)
+        dialog.control.click()
+        gate.set()
+    assert len(delivered) == len(list(tmp_path.glob("*.png"))) == 1
+
+
+def test_phone_repeated_network_changes_and_sleep(share):
+    dialog, writes = share
+    phone, replies = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: replies)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: any("credential" in m for m in replies))
+    token = next(m["credential"] for m in replies if "credential" in m)
+    dialog.control.click()
+    for attempt in range(10):
+        phone.sendTextMessage(json.dumps({"text": str(attempt), "target": dialog.primary}))
+        wait_for(lambda: len(writes) == attempt + 1)
+        old = phone
+        if attempt % 3 == 0:
+            dialog.deadline = time.monotonic() - 1
+        if attempt % 3 == 1:
+            phone.abort()
+            wait_for(lambda: dialog.phone is None)
+        phone, replies = connect(dialog, {"resume": token})
+        wait_for(lambda: any(m.get("control") for m in replies))
+        wait_for(lambda: old.state() == QAbstractSocket.SocketState.UnconnectedState)
+        assert len(dialog.clients) == 1 and dialog.approved
+        assert writes == [str(i).encode() for i in range(attempt + 1)]
+    dialog.deadline = time.monotonic() - 1
+    dialog.refresh()
+    wait_for(lambda: dialog.phone is None)
+    assert not dialog.approved and dialog.server.isListening()
+
+
+def test_project_launch_is_scoped_and_revocable(share, tmp_path):
+    dialog, writes = share
+    dialog.terminal.get_cwd = lambda: None
+    client, replies = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: replies)
+    dialog.approve()
+    dialog.control.setChecked(True)
+    wait_for(lambda: replies[-1].get("control"))
+    assert replies[-1]["projects"] == []
+    project = tmp_path / "Seedlings"
+    project.mkdir()
+    dialog.launch.setChecked(True)
+    dialog.add_project(project)
+    dialog.add_project(project)
+    dialog.terminal._last_interaction_sig = "private"
+    dialog.refresh_if_active()
+    wait_for(lambda: replies[-1].get("projects"))
+    assert len(replies[-1]["projects"]) == 1
+    assert replies[-1]["panes"][0]["state"] == "waiting"
+    token = replies[-1]["projects"][0]["id"]
+    request = {"launch": "shell", "target": dialog.primary, "project": token}
+
+    def denied(**changes):
+        replies.clear()
+        client.sendTextMessage(json.dumps({**request, **changes}))
+        wait_for(lambda: any(item.get("accepted") is False for item in replies))
+
+    denied(project=str(project))
+    denied(launch="other")
+    denied(target="stale")
+    denied(arguments=["--other"])
+    project.rmdir()
+    denied()
+    project.mkdir()
+    dialog.control.setChecked(False)
+    assert not dialog.launch.isChecked() and not dialog.projects
+    dialog.control.setChecked(True)
+    dialog.launch.setChecked(True)
+    denied()
+    assert not writes
+    client.close()

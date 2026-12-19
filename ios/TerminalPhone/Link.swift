@@ -104,7 +104,21 @@ struct PhoneEvent: Identifiable {
     }
 }
 
+struct Project: Identifiable {
+    let id: String
+    let name: String
+}
+
 struct Pane: Identifiable {
+    var state: String = "idle"
+    var activity: String {
+        switch state {
+        case "waiting": "等待操作"
+        case "output": "正在输出"
+        case "submitted": "已提交"
+        default: "暂无输出"
+        }
+    }
     let id: String
     let name: String
 }
@@ -118,6 +132,7 @@ final class Link: ObservableObject {
     @Published var control = false
     @Published var connected = false
     @Published var draft = ""
+    @Published var projects: [Project] = []
     @Published var panes: [Pane] = []
     @Published var events: [PhoneEvent] = []
     @Published var notice: PhoneEvent?
@@ -159,6 +174,15 @@ final class Link: ObservableObject {
     private var commandStarted: ContinuousClock.Instant?
     var selectedName: String { panes.first(where: { $0.id == target })?.name ?? "当前终端" }
 
+    func create(_ kind: String, project: String) {
+        guard let ws = socket, control, !sending, !switching, !target.isEmpty,
+              projects.contains(where: { $0.id == project }) else { return }
+        commandStarted = .now
+        sending = true
+        sendingText = false
+        send(["launch": kind, "project": project, "target": target], on: ws)
+    }
+
     func select(_ id: String) {
         guard let ws = socket, !sending, !switching, target != id else { return }
         requested = id
@@ -168,13 +192,40 @@ final class Link: ObservableObject {
     }
 
     @Published var sending = false
+    @Published var acceptsPhotos = false
+    @Published var sentImage = false
+    private var sendingImage = false
     @Published var error = ""
     @Published private(set) var saved = PairedComputer.read()
     private var current: Invite?
     private var retry: Task<Void, Never>?
     private var attempts = 0
     private var resumeOnActive = false
-    private var autoRetry = false
+    private var pathMonitor: NWPathMonitor?
+    private var pathChanged: Task<Void, Never>?
+
+    private func observeRoute(_ ws: NWConnection) {
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self, weak ws] path in
+            Task { @MainActor in
+                guard let self, let ws, self.socket === ws, self.autoRetry else { return }
+                self.pathChanged?.cancel()
+                guard path.status == .satisfied, self.screen != nil else { return }
+                // Keep working connections intact, including Tailscale roaming.
+                let observed = self.lastResponse
+                self.pathChanged = Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    guard !Task.isCancelled, self.socket === ws, self.lastResponse == observed,
+                          !self.sending, !self.switching else { return }
+                    self.lost("网络已切换，正在恢复连接")
+                }
+                self.send(["ping": true], on: ws)
+            }
+        }
+        monitor.start(queue: .main)
+    }
+    @Published private(set) var autoRetry = false
     private var socket: NWConnection?
     private var heartbeat: Task<Void, Never>?
     private var lastResponse = ContinuousClock.now
@@ -203,7 +254,7 @@ final class Link: ObservableObject {
     }
 
     func background() {
-        let shouldResume = autoRetry && !sending
+        let shouldResume = resumeOnActive || (autoRetry && !sending)
         if connected || retry != nil { disconnect("回到前台后可继续连接") }
         resumeOnActive = shouldResume
     }
@@ -249,6 +300,7 @@ final class Link: ObservableObject {
                 }
             }
         }
+        observeRoute(ws)
         ws.start(queue: .main)
         heartbeat = Task {
             while !Task.isCancelled && socket === ws {
@@ -283,7 +335,8 @@ final class Link: ObservableObject {
                           as? NWProtocolWebSocket.Metadata)?.opcode
             Task { @MainActor in
                 guard let self, let ws, self.socket === ws else { return }
-                if error != nil || opcode == .close {
+                // A transport EOF can arrive without a WebSocket close frame or NWError.
+                if error != nil || opcode == .close || (opcode == nil && data?.isEmpty != false) {
                     self.lost("连接已中断，请确认电脑仍在共享")
                     return
                 }
@@ -315,7 +368,11 @@ final class Link: ObservableObject {
                     if let items = reply["panes"] as? [[String: String]], let id = reply["target"] as? String {
                         self.panes = items.compactMap { row in
                             guard let key = row["id"], let name = row["name"] else { return nil }
-                            return Pane(id: key, name: name)
+                            return Pane(state: row["state"] ?? "idle", id: key, name: name)
+                        }
+                        self.projects = (reply["projects"] as? [[String: String]] ?? []).compactMap { row in
+                            guard let key = row["id"], let path = row["name"] else { return nil }
+                            return Project(id: key, name: path)
                         }
                         if self.target != id {
                             if !self.target.isEmpty { self.drafts[self.target] = self.draft }
@@ -332,12 +389,20 @@ final class Link: ObservableObject {
                     if self.screen == nil { self.attempts = 0 }
                     self.screen = text
                     self.control = reply["control"] as? Bool == true
+                    self.acceptsPhotos = reply["images"] as? Bool == true
                 }
                 if let ok = reply["accepted"] as? Bool {
                     if ok && self.sendingText { self.draft = "" }
                     self.commandStarted = nil
+                    if ok, let created = reply["created"] as? String, created != self.target {
+                        self.switching = true
+                        self.requested = created
+                        self.commandStarted = .now
+                    }
                     self.sending = false
-                    self.error = ok ? "" : "输入未被接受，请检查电脑端授权"
+                    self.sentImage = self.sendingImage && ok
+                    self.sendingImage = false
+                    self.error = ok ? "" : (reply["reason"] as? String ?? "输入未被接受，请检查电脑端授权")
                 }
                 self.receive(on: ws)
             }
@@ -349,7 +414,25 @@ final class Link: ObservableObject {
             disconnect("消息编码失败")
             return
         }
-        let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
+        transmit(data, on: ws, binary: false)
+    }
+
+    func sendImage(_ jpeg: Data, to destination: String) {
+        guard let ws = socket, control, acceptsPhotos, !sending, !switching,
+              destination == target, target.utf8.count == 24 else {
+            error = "目标已变化，请重新选择图片"
+            return
+        }
+        sentImage = false
+        sendingText = false
+        sendingImage = true
+        sending = true
+        commandStarted = .now
+        transmit(Data(target.utf8) + jpeg, on: ws, binary: true)
+    }
+
+    private func transmit(_ data: Data, on ws: NWConnection, binary: Bool) {
+        let metadata = NWProtocolWebSocket.Metadata(opcode: binary ? .binary : .text)
         let context = NWConnection.ContentContext(identifier: "terminal", metadata: [metadata])
         ws.send(content: data, contentContext: context, isComplete: true,
                 completion: .contentProcessed { [weak self, weak ws] error in
@@ -371,7 +454,9 @@ final class Link: ObservableObject {
 
     func submit(enter: Bool) {
         guard let ws = socket, control, !sending, !switching, enter == draft.isEmpty else { return }
-        var values = enter ? ["key": "return"] : ["text": draft]
+        guard draft.utf8.count <= 32768 else { error = "文字太长，请分段发送（每次最多 32 KB）"; return }
+        let paste = draft.contains(where: { $0.isNewline }) || draft.unicodeScalars.count > 1024
+        var values = enter ? ["key": "return"] : [(paste ? "paste" : "text"): draft]
         if !target.isEmpty { values["target"] = target }
         commandStarted = .now
         sending = true
@@ -380,20 +465,24 @@ final class Link: ObservableObject {
     }
 
     private func lost(_ reason: String, retryable: Bool = true) {
-        let again = retryable && autoRetry && attempts < 5 && !sending && !switching
+        let again = retryable && autoRetry && !sending
         disconnect(reason)
         guard again else { return }
         autoRetry = true
-        attempts += 1
-        status += " · 正在重试 (\(attempts)/5)"
+        attempts = min(5, attempts + 1)
+        status += " · 正在重试"
         retry = Task {
-            try? await Task.sleep(for: .seconds(min(12, 1 << attempts)))
+            try? await Task.sleep(for: .seconds(min(30, 1 << attempts)))
             guard !Task.isCancelled, let saved, !connected else { return }
             start(saved, savedConnection: true)
         }
     }
 
     func disconnect(_ reason: String = "已断开，可重新扫码") {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        pathChanged?.cancel()
+        pathChanged = nil
         autoRetry = false
         resumeOnActive = false
         current = nil
@@ -409,11 +498,15 @@ final class Link: ObservableObject {
         requested = nil
         events = []
         notice = nil
+        projects = []
         panes = []
         screen = nil
         code = ""
         connected = false
         control = false
+        acceptsPhotos = false
+        sentImage = false
+        sendingImage = false
         status = sending ? "发送结果未知，请核对终端后再操作" : reason
         sending = false
     }
