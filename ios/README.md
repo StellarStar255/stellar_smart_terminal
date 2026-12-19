@@ -4,7 +4,7 @@ iPhone 可连接正在运行的终端，查看实时文本、切换共享窗格�
 
 ## 首次使用
 
-1. 电脑端在项目根目录使用 Python 3.10 或更新版本的虚拟环境，执行 `python -m pip install -r requirements.txt` 和 `python app.py`。旧版安装包没有手机入口。
+1. 电脑端安装 Stellar Smart Terminal v1.36.31 或更新版本。也可以在项目根目录使用 Python 3.10 或更新版本的虚拟环境，执行 `python -m pip install -r requirements.txt` 和 `python app.py`。
 2. 用 Xcode 打开 `ios/TerminalPhone.xcodeproj`，选择自己的开发团队和支持 VisionKit 扫码的 iPhone（iOS 17 或更新版本）运行。修改工程配置后可在 ios 目录运行 `xcodegen generate`。签名配置留在本地。
 3. 选中一个运行中的终端，点击「终端 → 手机连接当前终端…」。选择手机可达的私网 IPv4 地址，点击「生成一次性二维码」。两端需要局域网互访或已有的 Tailscale 连接。建议优先选择稳定的地址。不要把端口映射到公网。
 4. 在 App 内扫码，允许相机和本地网络访问。二维码包含五分钟有效的一次性密钥及证书指纹，请勿转发。两端数字相同才点「允许查看」。如需免扫码重连，批准前勾选「记住此手机」。出现意外请求时关闭共享窗口。

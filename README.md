@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.30 release notes](docs/releases/v1.36.30.md) — Keeps full-screen programs visible through rapid pane resizes, reduces unnecessary redraws and keeps terminal search results up to date.
+[v1.36.31 release notes](docs/releases/v1.36.31.md) — Hover over the Window Navigator handle on a second Mac display without switching apps, or share a terminal with the iPhone development app.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
