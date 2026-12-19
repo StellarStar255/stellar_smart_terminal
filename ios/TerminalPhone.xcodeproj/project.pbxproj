@@ -10,6 +10,7 @@
 		015776485EBDE94BCC00EB91 /* Link.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC65EAEEA011A09BD2F90DF2 /* Link.swift */; };
 		09BD193886416054454220ED /* TerminalPhone.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */; };
 		47C2E67C514B3BCCE94A6526 /* PhoneInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 998D9815E655318DD8758AF6 /* PhoneInput.swift */; };
+		A62A62FF42A7E829E8D5735F /* TerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEF1C05CF39C388346D5F464 /* TerminalSurface.swift */; };
 		CE85CE6B49A05E9AF5EB008A /* TerminalReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65AFC668C0194930D17ECBE /* TerminalReader.swift */; };
 /* End PBXBuildFile section */
 
@@ -19,6 +20,7 @@
 		D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPhone.swift; sourceTree = "<group>"; };
 		D65AFC668C0194930D17ECBE /* TerminalReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalReader.swift; sourceTree = "<group>"; };
 		DC65EAEEA011A09BD2F90DF2 /* Link.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Link.swift; sourceTree = "<group>"; };
+		EEF1C05CF39C388346D5F464 /* TerminalSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurface.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -29,6 +31,7 @@
 				998D9815E655318DD8758AF6 /* PhoneInput.swift */,
 				D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */,
 				D65AFC668C0194930D17ECBE /* TerminalReader.swift */,
+				EEF1C05CF39C388346D5F464 /* TerminalSurface.swift */,
 			);
 			path = TerminalPhone;
 			sourceTree = "<group>";
@@ -108,6 +111,7 @@
 				47C2E67C514B3BCCE94A6526 /* PhoneInput.swift in Sources */,
 				09BD193886416054454220ED /* TerminalPhone.swift in Sources */,
 				CE85CE6B49A05E9AF5EB008A /* TerminalReader.swift in Sources */,
+				A62A62FF42A7E829E8D5735F /* TerminalSurface.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -428,3 +428,36 @@ def test_remembered_phone_control_does_not_survive_offline_revocation(share):
     wait_for(lambda: any(m.get("accepted") is False for m in frames))
     assert not writes
     phone.close()
+
+
+def test_phone_cursor_follows_terminal_cells_and_empty_lines():
+    from terminal_screen import CompatibleHistoryScreen
+    screen = CompatibleHistoryScreen(40, 8)
+    screen.draw("春🌱e\u0301  tree")
+    screen.cursor.x = 7
+    text, offset = mobile.phone_screen(screen, True)
+    assert text.endswith("  tree")
+    assert offset == len(text.split("tree")[0].encode("utf-16-le")) // 2
+    screen.cursor_position(4, 3)
+    blank, offset = mobile.phone_screen(screen, True)
+    assert blank == text + "\n\n\n  "
+    assert offset == len(blank.encode("utf-16-le")) // 2
+    screen.cursor.hidden = True
+    assert mobile.phone_screen(screen, True) == (text, None)
+    assert mobile.phone_screen(screen, False) == (text, None)
+
+
+def test_phone_cursor_moves_without_new_text(share):
+    from terminal_screen import CompatibleHistoryScreen
+    dialog, _ = share
+    screen = dialog.terminal.screen = CompatibleHistoryScreen(40, 8)
+    screen.draw("orchard")
+    client, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    wait_for(lambda: frames[-1].get("cursor") == 7)
+    screen.cursor_back(2)
+    dialog.refresh()
+    wait_for(lambda: frames[-1].get("cursor") == 5)
+    assert frames[-1]["screen"] == "orchard"
+    client.close()

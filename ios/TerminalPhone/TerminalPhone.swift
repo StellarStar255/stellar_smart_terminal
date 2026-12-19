@@ -143,11 +143,16 @@ struct Console: View {
     @State private var confirmingInterrupt = false
     @State private var forgetting = false
     @State private var leaving = false
-    @FocusState private var typing: Bool
+    @State private var typing = false
+    @State private var composing = false
+    @State private var editingDraft = false
+    @State private var copying = false
+    @State private var snapshot = ""
+    @FocusState private var draftFocused: Bool
     @AppStorage("phone.textSize") private var textSize = 14.0
     @AppStorage("phone.wrap") private var wrap = true
 
-    private var busy: Bool { link.sending || link.switching || voice.active || preparingImage }
+    private var busy: Bool { link.sending || link.switching || voice.active || preparingImage || composing }
     private var landscape: Bool { verticalSize == .compact }
 
     private func scan() {
@@ -320,6 +325,11 @@ struct Console: View {
                     typing = false
                     creating = true
                 }.disabled(busy)
+                Button("选取终端文字", systemImage: "text.viewfinder") {
+                    typing = false
+                    snapshot = link.screen ?? ""
+                    copying = true
+                }
                 Section("终端显示") {
                     Toggle("适应屏幕宽度", isOn: $wrap)
                     ControlGroup {
@@ -343,26 +353,49 @@ struct Console: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
+    private func shortcut(_ name: String) {
+        link.typeKey(name, to: link.target)
+    }
+
     private var keys: some View {
-        HStack(spacing: 5) {
-            Button("Esc") { link.key("escape") }
-            Button("Tab") { link.key("tab") }
-            ForEach(["left", "up", "down", "right"], id: \.self) { key in
-                Button { link.key(key) } label: { Image(systemName: "arrow." + key) }
-                    .accessibilityLabel(["left":"向左", "up":"向上", "down":"向下", "right":"向右"][key] ?? key)
-            }
-            Button { link.key("backspace") } label: { Image(systemName: "delete.left") }
-                .accessibilityLabel("退格")
+        HStack(spacing: 4) {
             Menu {
-                Button("Shift + Tab") { link.key("backtab") }
+                Button("编辑多行文字", systemImage: "square.and.pencil") {
+                    typing = false
+                    editingDraft = true
+                    draftFocused = true
+                }
+                Button("语音听写", systemImage: "mic") {
+                    editingDraft = true
+                    dictate()
+                }
+                Button("照片或截图", systemImage: "photo") {
+                    typing = false
+                    picking = true
+                }.disabled(!link.acceptsPhotos)
+                Divider()
+                Button("Shift + Tab") { shortcut("backtab") }
                 Button("Ctrl+C · 中断任务", role: .destructive) { confirmingInterrupt = true }
             } label: {
-                Image(systemName: "ellipsis").frame(maxWidth: .infinity, minHeight: 34)
-                    .background(Ink.raised, in: RoundedRectangle(cornerRadius: 8))
-            }.accessibilityLabel("更多按键")
+                Image(systemName: "plus.circle").font(.title3).frame(width: 32, height: 42)
+            }.buttonStyle(.plain).accessibilityLabel("更多输入方式").disabled(busy)
+            Button("Esc") { shortcut("escape") }
+            Button("Tab") { shortcut("tab") }
+            ForEach(["left", "up", "down", "right"], id: \.self) { key in
+                Button { shortcut(key) } label: { Image(systemName: "arrow." + key) }
+                    .accessibilityLabel(["left":"向左", "up":"向上", "down":"向下", "right":"向右"][key] ?? key)
+            }
+            Button { shortcut("backspace") } label: { Image(systemName: "delete.left") }
+                .accessibilityLabel("退格")
+            Button { shortcut("return") } label: { Image(systemName: "return") }
+                .accessibilityLabel("回车")
+            Button { typing.toggle() } label: {
+                Image(systemName: typing ? "keyboard.chevron.compact.down" : "keyboard")
+                    .foregroundStyle(Ink.amber)
+            }.accessibilityLabel(typing ? "收起键盘" : "打开键盘")
         }
         .buttonStyle(Keycap())
-        .disabled(busy || link.target.isEmpty)
+        .disabled((link.sending && !link.streaming) || link.switching || link.target.isEmpty || composing)
         .font(.system(.subheadline, design: .monospaced, weight: .medium))
         .foregroundStyle(Color.white.opacity(0.92))
         .frame(minHeight: 42)
@@ -377,6 +410,13 @@ struct Console: View {
                             in: RoundedRectangle(cornerRadius: 8))
                 .frame(minHeight: 42).contentShape(Rectangle())
         }
+    }
+
+    private func endEditing() {
+        typing = false
+        composing = false
+        editingDraft = false
+        draftFocused = false
     }
 
     private func clearInputTools() {
@@ -416,56 +456,37 @@ struct Console: View {
     }
 
     private var composer: some View {
-        HStack(spacing: 8) {
-            if voice.active {
-                Button { voice.stop() } label: {
-                    Label("停止听写", systemImage: "stop.circle.fill").font(.subheadline)
-                }.foregroundStyle(.red)
-            } else {
-                Menu {
-                    Button("只输入，不回车", systemImage: "text.cursor") {
-                        link.submit(execute: false)
-                    }.disabled(link.draft.isEmpty || imageData != nil)
-                    Button("语音听写", systemImage: "mic", action: dictate)
-                    Button("照片或截图", systemImage: "photo") {
-                        typing = false
-                        picking = true
-                    }.disabled(!link.acceptsPhotos)
-                } label: {
-                    Image(systemName: "plus.circle").font(.title3).frame(minWidth: 28, minHeight: 38)
-                }.accessibilityLabel("更多输入方式").disabled(busy)
-            }
-            TextField("输入文字", text: $link.draft, axis: .vertical)
-                .lineLimit(1...4).disabled(voice.active || link.sending || link.switching)
-                .focused($typing).textFieldStyle(.plain)
-                .autocorrectionDisabled().textInputAutocapitalization(.never)
-                .font(.system(.body, design: .monospaced))
-
-            if typing {
-                Button { typing = false } label: {
-                    Image(systemName: "keyboard.chevron.compact.down").frame(width: 32, height: 40)
-                }.foregroundStyle(Ink.muted).accessibilityLabel("收起键盘")
-            }
-            Button {
-                link.submit()
-            } label: {
-                Label(link.draft.isEmpty ? "回车" : "发送",
-                      systemImage: link.draft.isEmpty ? "return" : "arrow.up")
-                    .font(.subheadline.bold()).lineLimit(1).fixedSize()
-                    .padding(.horizontal, 12).frame(minHeight: 38)
-                    .background(link.draft.isEmpty ? Ink.raised : Ink.amber, in: RoundedRectangle(cornerRadius: 10))
-                    .foregroundStyle(link.draft.isEmpty ? .white : Ink.canvas)
-            }.disabled(busy || imageData != nil).accessibilityHint(link.draft.isEmpty ? "立即发送回车" : "发送文字并立即回车执行")
+        VStack(spacing: 8) {
+            TextField("编辑文字", text: $link.draft, axis: .vertical)
+                .lineLimit(1...5).disabled(voice.active || link.sending)
+                .focused($draftFocused).autocorrectionDisabled().textInputAutocapitalization(.never)
+                .font(.system(.body, design: .monospaced)).padding(10)
+                .background(Ink.canvas, in: RoundedRectangle(cornerRadius: 10))
+            HStack {
+                Button("收起") { voice.stop(); editingDraft = false }
+                Spacer()
+                if voice.active {
+                    Button("停止听写") { voice.stop() }.foregroundStyle(.red)
+                } else {
+                    Button("只输入") { link.submit(execute: false) }.disabled(link.draft.isEmpty)
+                    Button("发送") { link.submit() }.disabled(link.draft.isEmpty).buttonStyle(.borderedProminent)
+                }
+            }.disabled(link.sending)
         }
-        .buttonStyle(.plain).padding(.leading, 13).padding(.trailing, 5).padding(.vertical, 5)
-        .background(Ink.canvas, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(typing ? Ink.amber.opacity(0.65) : Ink.rule))
+        .onChange(of: link.sending) { wasSending, sending in
+            if wasSending && !sending && link.draft.isEmpty { editingDraft = false }
+        }
     }
 
     private func terminal(_ screen: String) -> some View {
         VStack(spacing: 0) {
             header
-            TerminalReader(screen: screen, size: $textSize, wrap: wrap)
+            let destination = link.target
+            TerminalReader(screen: screen, cursor: link.cursor,
+                           enabled: link.control && !link.switching && !editingDraft && !preparingImage && imageData == nil,
+                           typing: $typing, composing: $composing,
+                           sendText: { link.type($0, to: destination) },
+                           sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap)
                 .id(link.target)
             if !link.error.isEmpty {
                 Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
@@ -476,16 +497,8 @@ struct Console: View {
             VStack(spacing: 4) {
                 if link.control {
                     if preparingImage || imageData != nil { attachment }
-                    if landscape {
-                        HStack(spacing: 12) { keys; composer }
-                    } else {
-                        keys
-                        composer
-                    }
-                    if !typing && !landscape {
-                        Text("发送后自动回车 · 只输入文字请点左侧「+」")
-                            .font(.caption2).foregroundStyle(Ink.muted).padding(.top, 3)
-                    }
+                    if editingDraft { composer }
+                    else if imageData == nil && !preparingImage { keys }
                 } else {
                     Label("当前只读，可在电脑上允许输入", systemImage: "lock")
                         .font(.footnote).foregroundStyle(Ink.muted).padding(.vertical, 10)
@@ -511,6 +524,15 @@ struct Console: View {
         .confirmationDialog("仅移除手机上的配对记录？", isPresented: $forgetting, titleVisibility: .visible) {
             Button("移除本机配对", role: .destructive) { link.forget() }
         } message: { Text("如需撤销授权，请在电脑上移除设备。") }
+        .sheet(isPresented: $copying, onDismiss: { snapshot = "" }) {
+            NavigationStack {
+                TextEditor(text: .constant(snapshot))
+                    .font(.system(size: textSize, design: .monospaced))
+                    .padding(.horizontal).navigationTitle("选取终端文字")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("完成") { copying = false } }
+            }
+        }
         .sheet(isPresented: $creating) {
             NavigationStack {
                 List {
@@ -567,12 +589,12 @@ struct Console: View {
             }
         }
         .onChange(of: link.sentImage) { _, sent in if sent { clearInputTools() } }
-        .onChange(of: link.target) { _, _ in confirmingInterrupt = false; link.sentImage = false; clearInputTools() }
+        .onChange(of: link.target) { _, _ in confirmingInterrupt = false; link.sentImage = false; endEditing(); clearInputTools() }
         .onChange(of: link.control) { _, enabled in
-            if !enabled { confirmingInterrupt = false; clearInputTools() }
+            if !enabled { confirmingInterrupt = false; endEditing(); clearInputTools() }
         }
         .onChange(of: link.screen == nil) { _, disconnected in
-            if disconnected { creating = false; leaving = false; typing = false }
+            if disconnected { copying = false; snapshot = ""; creating = false; leaving = false; typing = false }
         }
         .privacySensitive()
         .overlay { if phase != .active { Color.black.ignoresSafeArea() } }

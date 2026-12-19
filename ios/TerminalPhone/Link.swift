@@ -132,6 +132,11 @@ final class Link: ObservableObject {
     @Published var status = Link.initialStatus
     @Published var code = ""
     @Published var screen: String?
+    @Published private(set) var cursor: Int?
+    private var keystrokes: [[String: String]] = []
+    private var lastTyped: ContinuousClock.Instant?
+    private var typingTarget: String?
+    var streaming: Bool { typingTarget != nil }
     @Published var control = false
     @Published var connected = false
     @Published var draft = ""
@@ -397,6 +402,7 @@ final class Link: ObservableObject {
                             return Project(id: key, name: path)
                         }
                         if self.target != id {
+                            self.keystrokes.removeAll()
                             self.pendingReturn?.cancel()
                             if !self.target.isEmpty { self.drafts[self.target] = self.draft }
                             self.target = id
@@ -410,10 +416,14 @@ final class Link: ObservableObject {
                     }
                     self.updateEvents(reply["events"] as? [[String: String]] ?? [])
                     if self.screen == nil { self.attempts = 0 }
+                    self.cursor = reply["cursor"] as? Int
                     self.screen = text
                     self.control = reply["control"] as? Bool == true
                     self.acceptsPhotos = reply["images"] as? Bool == true
-                    if !self.control { self.pendingReturn?.cancel() }
+                    if !self.control {
+                        self.keystrokes.removeAll()
+                        self.pendingReturn?.cancel()
+                    }
                     if let text = self.pendingText, !self.control || text.target != self.target {
                         self.pendingText?.execute = false
                     }
@@ -437,10 +447,15 @@ final class Link: ObservableObject {
                         self.requested = created
                         self.commandStarted = .now
                     }
+                    if let destination = self.typingTarget {
+                        if !ok || !self.control || destination != self.target { self.keystrokes.removeAll() }
+                        self.typingTarget = nil
+                    }
                     self.sending = false
                     self.sentImage = self.sendingImage && ok
                     self.sendingImage = false
                     self.error = ok ? "" : (reply["reason"] as? String ?? "输入未被接受，请检查电脑端授权")
+                    self.flushKeystrokes()
                 }
                 self.receive(on: ws)
             }
@@ -481,6 +496,44 @@ final class Link: ObservableObject {
         })
     }
 
+    // Only one outstanding write. Never replay buffered keys on a new connection.
+    func type(_ value: String, to destination: String) {
+        guard !value.isEmpty else { return }
+        let paste = value.contains(where: { $0.isNewline }) || value.unicodeScalars.count > 1024
+        enqueue([paste ? "paste" : "text": value], to: destination)
+    }
+
+    func typeKey(_ name: String, to destination: String) {
+        enqueue(["key": name], to: destination)
+    }
+
+    private func enqueue(_ value: [String: String], to destination: String) {
+        guard control, !switching, destination == target, !destination.isEmpty,
+              !sending || typingTarget == destination else { return }
+        guard keystrokes.count < 256, (value.values.first?.utf8.count ?? 0) <= 32768 else {
+            keystrokes.removeAll()
+            error = "输入过快或过长，请检查终端"
+            return
+        }
+        keystrokes.append(value)
+        flushKeystrokes()
+    }
+
+    private func flushKeystrokes() {
+        guard !sending, !switching, control, let ws = socket, !keystrokes.isEmpty else { return }
+        var values = keystrokes.removeFirst()
+        values["target"] = target
+        typingTarget = target
+        commandStarted = .now
+        sending = true
+        if values["key"] == "return", let lastTyped, lastTyped.duration(to: .now) < .milliseconds(150) {
+            returnAfterText(on: ws, to: target)
+        } else {
+            send(values, on: ws)
+        }
+        lastTyped = values["key"] == nil ? .now : nil
+    }
+
     func key(_ name: String) {
         guard let ws = socket, control, !sending, !switching, !target.isEmpty else { return }
         commandStarted = .now
@@ -498,6 +551,8 @@ final class Link: ObservableObject {
             guard !Task.isCancelled, self.control, self.target == destination, !self.switching else {
                 self.commandStarted = nil
                 self.sending = false
+                self.typingTarget = nil
+                self.keystrokes.removeAll()
                 self.error = "文字已输入，未发送回车，请核对终端"
                 return
             }
@@ -562,6 +617,10 @@ final class Link: ObservableObject {
         notice = nil
         projects = []
         panes = []
+        cursor = nil
+        lastTyped = nil
+        keystrokes.removeAll()
+        typingTarget = nil
         screen = nil
         code = ""
         connected = false

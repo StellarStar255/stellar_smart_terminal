@@ -190,6 +190,23 @@ def phone_paste(term, text):
     return term._write_paste(term._prepare_paste_text(value), require_bracketed=True)
 
 
+def phone_screen(screen, include_cursor):
+    """Map terminal cells to a TextKit UTF-16 position within the same snapshot."""
+    rows = [line.rstrip() for line in screen.display]
+    cursor = getattr(screen, "cursor", None) if include_cursor else None
+    if cursor is None or cursor.hidden or not 0 <= cursor.y < len(rows):
+        return "\n".join(rows).rstrip(), None
+    row = cursor.y
+    cells = screen.buffer[row]
+    prefix = "".join(cells[i].data for i in range(min(cursor.x, screen.columns)))
+    # Keep blank lines and indentation only as far as the insertion point.
+    if len(prefix) > len(rows[row]):
+        rows[row] = prefix
+    before = "\n".join(rows[:row] + [prefix])
+    content = "\n".join(rows).rstrip()
+    return (content if len(content) >= len(before) else before), len(before.encode("utf-16-le")) // 2
+
+
 class Pairing(QDialog):
     def __init__(self, owner, terminal):
         super().__init__(owner)
@@ -246,6 +263,9 @@ class Pairing(QDialog):
         self.image_timer.timeout.connect(self.finish_image)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
+        self.echo_timer = QTimer(self)
+        self.echo_timer.setSingleShot(True)
+        self.echo_timer.timeout.connect(self.refresh_if_connected)
         self.finished.connect(self.stop)
         owner.destroyed.connect(self.stop)
         layout = QVBoxLayout(self)
@@ -459,6 +479,10 @@ class Pairing(QDialog):
         if self.approved or self.persistent:
             self.sync_watches()
         self.refresh_if_active()
+
+    def refresh_if_connected(self):
+        if self.approved and self.phone is not None:
+            self.refresh()
 
     def refresh_if_active(self):
         if self.approved:
@@ -721,11 +745,15 @@ class Pairing(QDialog):
         term = self.targets[self.selected][1]
         if self.modern and set(message) == {"paste"}:
             ok = self.permits(socket, target) and phone_paste(term, message["paste"])
+            if ok and not self.echo_timer.isActive():
+                self.echo_timer.start(55)
             socket.sendTextMessage(json.dumps({"accepted": ok, "reason": "需要支持整段粘贴的终端，且文字不能含控制字符"}))
             return
         data = input_bytes(message, getattr(term.screen, "_decckm", False))
         ok = bool(self.approved and self.control.isChecked() and data
                   and target == self.selected and term._write_to_backend(data))
+        if ok and self.modern and not self.echo_timer.isActive():
+            self.echo_timer.start(55)
         socket.sendTextMessage(json.dumps({"accepted": ok}))
 
     def approve(self):
@@ -786,11 +814,12 @@ class Pairing(QDialog):
         if not term._screen_lock.acquire(blocking=False):
             return
         try:
-            screen = "\n".join(line.rstrip() for line in term.screen.display).rstrip()
+            screen, cursor = phone_screen(term.screen, self.modern)
         finally:
             term._screen_lock.release()
         frame = {"screen": screen, "control": self.control.isChecked()}
         if self.modern:
+            frame["cursor"] = cursor
             frame["events"] = list(self.events)
             frame["images"] = not bool(getattr(term, "_ssh_recovery", None))
             frame["target"] = self.selected
@@ -805,6 +834,7 @@ class Pairing(QDialog):
             self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
 
     def stop(self):
+        self.echo_timer.stop()
         self.launch_timer.stop()
         self.pending_launch = None
         self.cancel_image()
