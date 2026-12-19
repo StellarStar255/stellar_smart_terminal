@@ -4,7 +4,11 @@
 遮罩在目标处开洞、卡片区域不被 mask 裁掉；退出/完成写 onboarding_shown；
 帮助菜单有入口；中英文案对每一步都齐全。
 """
+import os
+import tempfile
 import unittest
+from contextlib import ExitStack
+from unittest.mock import patch
 
 from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QRect
@@ -53,6 +57,15 @@ class TourOnMainWindowTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         import main_window
         cls.mw = main_window
+        # Use a fresh first-run layout. Restoring a sidebar or maximized
+        # window can shrink the terminal below the large-target threshold.
+        stack = ExitStack()
+        cls.addClassCleanup(stack.close)
+        directory = stack.enter_context(tempfile.TemporaryDirectory())
+        stack.enter_context(patch.dict(os.environ, STELLAR_DATA_DIR=directory))
+        config = app_config.get_config_path()
+        config.write_text('{}', encoding='utf-8')
+        stack.enter_context(patch.object(main_window.MainWindow, 'CONFIG_FILE', config))
         cls.win = main_window.MainWindow()
         cls.win.resize(1400, 900)
         cls.win.show()
@@ -122,7 +135,9 @@ class TourOnMainWindowTest(unittest.TestCase):
         _pump()
         self.assertEqual(tour.current_step.key, 'terminal')
         card = tour.overlay.card.geometry()
-        self.assertTrue(tour.overlay.hole().contains(card))
+        hole = tour.overlay.hole()
+        self.assertGreater(hole.width() * hole.height() * 2, self.win.width() * self.win.height())
+        self.assertTrue(hole.contains(card), (hole, card))
         self.assertTrue(tour.overlay.mask().contains(card.center()))
 
     def test_hidden_targets_skip_step(self):
