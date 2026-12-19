@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.32 更新说明](docs/releases/v1.36.32.md) — 在 Mac 多屏环境中，无需切换应用即可悬停展开窗口导航。新增终端共享入口，可连接 iPhone 开发版。
+[v1.36.33 更新说明](docs/releases/v1.36.33.md) — 重启后，每个分屏分别保留输出圆点、独立字号和鼠标点击转发设置。Mac 多屏环境下，焦点在其他应用时，窗口导航也会高亮鼠标所在行。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

@@ -440,7 +440,8 @@ class TestShellResizeRedraw(TerminalReflowBase):
         start = '\033[?25l\033[Hkeep\033[K\r\n' + self.prompt.rstrip() + '\033[K'
         stale = start + '\r\n\033[K' * 4 + '\033[2;51H\033[?25h'
         current = start + '\r\n\033[K' * 2 + '\033[4;7H\033[?25h'
-        for ch in stale + current:
+        # Multiple earlier sizes can be queued in a single pipe read.
+        for ch in stale * 3 + current:
             self.feed(w, ch)
         self.assertEqual(self.history_texts(w), [])
         self.assertEqual(w.screen._total_history_lines, 0)

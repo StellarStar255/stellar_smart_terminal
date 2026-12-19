@@ -509,6 +509,10 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
                 self._startup_resize = False
             self._track_private_modes(modes, True)
         super().set_mode(*modes, **kwargs)
+        if self._conpty_resize == "positioned":
+            # ConPTY may queue several screen sizes before the next read.
+            # Only a completed repaint can start another adjacent frame.
+            self._conpty_resize = "waiting" if kwargs.get("private") and modes == (25,) else None
 
     def reset_mode(self, *modes, **kwargs):
         """拦截 private mode 重置，处理备用屏幕退出和 DECCKM"""
@@ -524,12 +528,14 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
                 self._readline_origin = None
             self._track_private_modes(modes, False)
         super().reset_mode(*modes, **kwargs)
-        if self._conpty_resize == "waiting" and kwargs.get("private") and 25 in modes:
-            self._conpty_resize = "hidden"
+        if self._conpty_resize == "waiting":
+            self._conpty_resize = "hidden" if kwargs.get("private") and modes == (25,) else None
 
     def cursor_position(self, line=None, column=None):
         if self._conpty_resize == "hidden" and (line or 1) == (column or 1) == 1:
             self._conpty_resize = "painting"
+        elif self._conpty_resize == "padding":
+            self._conpty_resize = "positioned"
         else:
             self._conpty_resize = None
         if self.margins and pyte.modes.DECOM in self.mode:
@@ -922,6 +928,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         super().before_event(event)
         if self._conpty_resize is not None:
             if ((self._conpty_resize == "waiting" and event != "reset_mode") or
+                    (self._conpty_resize == "positioned" and event != "set_mode") or
                     (self._conpty_resize == "hidden" and event != "cursor_position") or
                     (self._conpty_resize in ("painting", "padding") and event in ("set_mode", "reset_mode"))):
                 self._conpty_resize = None
