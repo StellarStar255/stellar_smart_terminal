@@ -2529,6 +2529,18 @@ class _NavigatorEdgeTab(QWidget):
             return
         screen = panel.screen()
         frame, pos = panel.frameGeometry(), _navigator_cursor_pos(screen)
+        # Inactive tools can miss both mouse moves and the viewport leave.
+        # Reuse the exit poll for visual feedback without selecting a window.
+        if (self._background_hover and not panel.window_list.is_dragging()
+                and not QApplication.activePopupWidget() and not QApplication.activeModalWidget()
+                and not self.mouse_buttons_down() and panel._keyboard_pointer != pos):
+            viewport = panel.window_list.viewport()
+            local = viewport.mapFromGlobal(pos)
+            if viewport.visibleRegion().contains(local):
+                panel._keyboard_pointer = None
+                panel._set_hovered_item(panel.window_list.itemAt(local))
+            else:
+                panel._set_hovered_item(None)
         # Keep the original hover point through native show/move events, even
         # if the window manager is still adjusting the panel frame.
         hover_open = self._hover_origin is not None

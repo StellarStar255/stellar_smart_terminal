@@ -2947,6 +2947,57 @@ def test_search_windows_preview_and_existing_binding(windows, activate_test_wind
     assert first.nav_panel.fold_button.isChecked()
 
 
+def test_background_handle_tracks_rows_without_mouse_events(windows):
+    app, _ = windows
+    nav = WindowNavigatorPanel()
+    edge = nav._edge_tab
+    screen = nav.screen()
+    inactive = Qt.ApplicationState.ApplicationInactive
+    try:
+        nav.show()
+        with patch('window_navigator._navigator_cursor_pos', return_value=screen.geometry().center()) as cursor:
+            edge.stow(screen, 'right', nav.frameGeometry())
+            with patch.object(QApplication, 'applicationState', return_value=inactive), patch.object(
+                    QApplication, 'platformName', return_value="cocoa"), patch.object(
+                    QApplication, "screens", return_value=[screen, screen]), patch.object(
+                    edge, "_can_show_in_background", return_value=True), patch(
+                    'window_navigator._configure_passive_panel'):
+                nav._sync_floating_visibility(inactive)
+                cursor.return_value = edge.geometry().center()
+                edge._poll_edge()
+                assert nav.isVisible() and edge.timer.isActive()
+                nav._force_refresh()
+                listing = nav.window_list
+                listing.setCurrentRow(0)
+                selected, target = listing.item(0), listing.item(1)
+                original = selected.background()
+                focus = app.focusWidget()
+                cursor.return_value = listing.viewport().mapToGlobal(listing.visualItemRect(target).center())
+                with patch.object(edge, 'mouse_buttons_down', return_value=True):
+                    edge.timer.timeout.emit()
+                    assert nav._hovered_item is None
+                edge.timer.timeout.emit()
+                assert nav._hovered_item is target
+                assert target.background().color() == nav._get_faded_bg_color(
+                    target.foreground().color().name(), hover=True)
+                with patch.object(nav, '_update_item_color') as repaint:
+                    for _ in range(10):
+                        edge.timer.timeout.emit()
+                    repaint.assert_not_called()
+                cursor.return_value = listing.viewport().mapToGlobal(listing.visualItemRect(selected).center())
+                edge.timer.timeout.emit()
+                assert nav._hovered_item is selected
+                assert target.background().style() == Qt.BrushStyle.NoBrush
+                cursor.return_value = nav.title_label.mapToGlobal(nav.title_label.rect().center())
+                edge.timer.timeout.emit()
+                assert nav._hovered_item is None
+                assert listing.currentItem() is selected and selected.background() == original
+                assert app.focusWidget() is focus
+    finally:
+        nav.close()
+        nav.deleteLater()
+
+
 def test_navigator_hover_updates_only_changed_rows(windows, monkeypatch):
     _, (first, second) = windows
     nav = first.nav_panel
