@@ -592,6 +592,12 @@ class Pairing(QDialog):
         if socket is self.phone and socket in self.clients:
             socket.sendTextMessage('{"accepted":false}')
 
+    def image_target_is_local(self, key):
+        owner, term, backend = self.targets[key]
+        ssh = getattr(owner, "_ssh_args_under", None)
+        return not (getattr(term, "_ssh_recovery", None)
+                    or (ssh and ssh(getattr(backend, "_child_pid", None))))
+
     def receive_image(self, socket, payload):
         if socket is not self.phone or not self.modern:
             socket.abort()
@@ -602,9 +608,8 @@ class Pairing(QDialog):
                 or bytes(payload[:TARGET_BYTES]) != key.encode()):
             socket.sendTextMessage('{"accepted":false}')
             return
-        owner, term, backend = self.targets[key]
-        ssh = getattr(owner, "_ssh_args_under", None)
-        if getattr(term, "_ssh_recovery", None) or (ssh and ssh(getattr(backend, "_child_pid", None))):
+        term = self.targets[key][1]
+        if not self.image_target_is_local(key):
             socket.sendTextMessage(json.dumps({"accepted": False, "reason": "图片仅支持本地终端"}))
             return
         future = term._get_clipboard_executor().submit(
@@ -621,15 +626,22 @@ class Pairing(QDialog):
         self.image_job = None
         self.image_timer.stop()
         path = future.result() if not future.cancelled() and future.exception() is None else None
-        ok = False
+        reply = {"accepted": False}
         if path and self.permits(socket, key):
             term = self.targets[key][1]
-            if not getattr(term, "_native_paste_queue", None):
-                ok = term._type_media_path(path, "", " ", path)
-        if not ok:
+            # SSH can start inside the original PTY while the worker is encoding.
+            if not self.image_target_is_local(key):
+                reply["reason"] = "图片仅支持本地终端"
+            elif getattr(term, "_native_paste_queue", None):
+                reply["reason"] = "电脑仍在粘贴，请稍后重试"
+            else:
+                reply["accepted"] = term._type_media_path(path, "", " ", path)
+        elif not path:
+            reply["reason"] = "电脑无法保存图片，请检查图片格式和磁盘空间"
+        if not reply["accepted"]:
             discard_image(future)
         if socket is self.phone and socket in self.clients:
-            socket.sendTextMessage(json.dumps({"accepted": ok}))
+            socket.sendTextMessage(json.dumps(reply))
 
     def receive(self, socket, raw):
         # A sleeping host can wake after the previous phone's heartbeat

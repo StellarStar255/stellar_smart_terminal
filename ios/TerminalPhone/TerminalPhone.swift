@@ -140,8 +140,7 @@ struct Console: View {
     @State private var imageData: Data?
     @State private var imageTarget = ""
     @State private var preparingImage = false
-    @State private var confirming = false
-    @State private var interrupt = false
+    @State private var confirmingInterrupt = false
     @State private var forgetting = false
     @State private var leaving = false
     @FocusState private var typing: Bool
@@ -185,7 +184,8 @@ struct Console: View {
                     Spacer(minLength: 16)
                     if !landscape { PairingArt(verifying: !link.code.isEmpty) }
                     VStack(spacing: 14) {
-                        Text(link.connected ? (link.code.isEmpty ? "正在连接" : "核对配对码") :
+                        Text(link.retryAt != nil ? "等待重新连接" :
+                             link.connected ? (link.code.isEmpty ? "正在连接" : "核对配对码") :
                                 (link.saved == nil ? "连接电脑终端" : "连接已配对的电脑"))
                             .font(.system(.title, design: .rounded, weight: .bold)).foregroundStyle(.white)
                         if !link.code.isEmpty {
@@ -209,6 +209,13 @@ struct Console: View {
                         } else {
                             Text(link.status)
                         }
+                        if let retryAt = link.retryAt {
+                            TimelineView(.periodic(from: .now, by: 1)) { tick in
+                                let left = max(0, Int(ceil(retryAt.timeIntervalSince(tick.date))))
+                                Text("\(left) 秒后自动重试").monospacedDigit()
+                                    .font(.subheadline).foregroundStyle(Ink.amber)
+                            }
+                        }
                     }
                     .multilineTextAlignment(.center).lineSpacing(5)
                     .foregroundStyle(Ink.muted)
@@ -226,7 +233,7 @@ struct Console: View {
                         Button {
                             if link.saved == nil { scan() } else { link.reconnect() }
                         } label: {
-                            Label(link.saved == nil ? "扫码连接" : "重新连接",
+                            Label(link.saved == nil ? "扫码连接" : (link.retryAt == nil ? "重新连接" : "立即重试"),
                                   systemImage: link.saved == nil ? "qrcode.viewfinder" : "arrow.clockwise")
                                 .font(.headline).frame(maxWidth: .infinity, minHeight: 54)
                                 .background(Ink.amber, in: RoundedRectangle(cornerRadius: 16))
@@ -269,7 +276,7 @@ struct Console: View {
         } label: {
             Image(systemName: link.notice == nil ? "bell" : "bell.badge")
                 .font(.system(size: 18)).frame(width: 42, height: 44)
-        }.disabled(busy).accessibilityLabel("提醒")
+        }.disabled(busy).accessibilityLabel(link.notice == nil ? "提醒" : "有新提醒")
     }
 
     private var header: some View {
@@ -280,7 +287,12 @@ struct Console: View {
                         typing = false
                         link.select(pane.id)
                     } label: {
-                        Label(pane.name + " · " + pane.activity, systemImage: pane.id == link.target ? "checkmark" : "terminal")
+                        Label {
+                            Text(pane.name)
+                            if let activity = pane.activity { Text(activity) }
+                        } icon: {
+                            Image(systemName: pane.id == link.target ? "checkmark" : "terminal")
+                        }
                     }
                 }
             } label: {
@@ -295,7 +307,7 @@ struct Console: View {
                         HStack(spacing: 6) {
                             Circle().fill(Ink.live).frame(width: 7, height: 7)
                             Text(link.switching ? "正在切换" : (link.control ? "可输入" : "只读"))
-                            if let pane = link.panes.first(where: { $0.id == link.target }) { Text("·  " + pane.activity) }
+                            if let activity = link.panes.first(where: { $0.id == link.target })?.activity { Text("·  " + activity) }
                         }.font(.caption).foregroundStyle(Ink.muted)
                     }
                 }
@@ -343,7 +355,7 @@ struct Console: View {
                 .accessibilityLabel("退格")
             Menu {
                 Button("Shift + Tab") { link.key("backtab") }
-                Button("Ctrl+C · 中断任务", role: .destructive) { interrupt = true; confirming = true }
+                Button("Ctrl+C · 中断任务", role: .destructive) { confirmingInterrupt = true }
             } label: {
                 Image(systemName: "ellipsis").frame(maxWidth: .infinity, minHeight: 34)
                     .background(Ink.raised, in: RoundedRectangle(cornerRadius: 8))
@@ -411,6 +423,9 @@ struct Console: View {
                 }.foregroundStyle(.red)
             } else {
                 Menu {
+                    Button("只输入，不回车", systemImage: "text.cursor") {
+                        link.submit(execute: false)
+                    }.disabled(link.draft.isEmpty || imageData != nil)
                     Button("语音听写", systemImage: "mic", action: dictate)
                     Button("照片或截图", systemImage: "photo") {
                         typing = false
@@ -418,7 +433,7 @@ struct Console: View {
                     }.disabled(!link.acceptsPhotos)
                 } label: {
                     Image(systemName: "plus.circle").font(.title3).frame(minWidth: 28, minHeight: 38)
-                }.accessibilityLabel("语音和图片").disabled(busy)
+                }.accessibilityLabel("更多输入方式").disabled(busy)
             }
             TextField("输入文字", text: $link.draft, axis: .vertical)
                 .lineLimit(1...4).disabled(voice.active || link.sending || link.switching)
@@ -432,12 +447,7 @@ struct Console: View {
                 }.foregroundStyle(Ink.muted).accessibilityLabel("收起键盘")
             }
             Button {
-                if link.draft.isEmpty {
-                    interrupt = false
-                    confirming = true
-                } else {
-                    link.submit(enter: false)
-                }
+                link.submit()
             } label: {
                 Label(link.draft.isEmpty ? "回车" : "发送",
                       systemImage: link.draft.isEmpty ? "return" : "arrow.up")
@@ -445,7 +455,7 @@ struct Console: View {
                     .padding(.horizontal, 12).frame(minHeight: 38)
                     .background(link.draft.isEmpty ? Ink.raised : Ink.amber, in: RoundedRectangle(cornerRadius: 10))
                     .foregroundStyle(link.draft.isEmpty ? .white : Ink.canvas)
-            }.disabled(busy || imageData != nil).accessibilityHint(link.draft.isEmpty ? "确认后发送回车" : "发送文字，不含回车")
+            }.disabled(busy || imageData != nil).accessibilityHint(link.draft.isEmpty ? "立即发送回车" : "发送文字并立即回车执行")
         }
         .buttonStyle(.plain).padding(.leading, 13).padding(.trailing, 5).padding(.vertical, 5)
         .background(Ink.canvas, in: RoundedRectangle(cornerRadius: 14))
@@ -455,25 +465,13 @@ struct Console: View {
     private func terminal(_ screen: String) -> some View {
         VStack(spacing: 0) {
             header
-            if let notice = link.notice {
-                HStack(spacing: 12) {
-                    Button {
-                        link.select(notice.target)
-                        link.notice = nil
-                    } label: {
-                        Label(notice.title, systemImage: "bell.badge.fill")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }.disabled(busy)
-                    Button { link.notice = nil } label: { Image(systemName: "xmark").frame(width: 36, height: 40) }
-                        .accessibilityLabel("忽略")
-                }
-                .font(.subheadline).padding(.horizontal, 16)
-                .foregroundStyle(Ink.amber).background(Ink.amber.opacity(0.1))
-            }
             TerminalReader(screen: screen, size: $textSize, wrap: wrap)
                 .id(link.target)
             if !link.error.isEmpty {
                 Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
+            } else if link.sentImage {
+                Label("图片已粘贴，请核对终端后再回车", systemImage: "checkmark.circle")
+                    .font(.footnote).foregroundStyle(Ink.live).padding(8)
             }
             VStack(spacing: 4) {
                 if link.control {
@@ -485,7 +483,7 @@ struct Console: View {
                         composer
                     }
                     if !typing && !landscape {
-                        Text("发送文字不含回车，交互程序可能立即响应按键")
+                        Text("发送后自动回车 · 只输入文字请点左侧「+」")
                             .font(.caption2).foregroundStyle(Ink.muted).padding(.top, 3)
                     }
                 } else {
@@ -506,7 +504,7 @@ struct Console: View {
         }
         .preferredColorScheme(.dark)
         .tint(Ink.amber)
-        .onAppear { link.reconnect() }
+        .onAppear { link.startOnce() }
         .confirmationDialog("断开后电脑上的任务仍会继续运行", isPresented: $leaving, titleVisibility: .visible) {
             Button("断开连接", role: .destructive) { link.disconnect() }
         }
@@ -542,10 +540,8 @@ struct Console: View {
                 link.connect(value)
             }.ignoresSafeArea()
         }
-        .confirmationDialog(interrupt ? "中断当前任务？" : "向当前终端发送回车？", isPresented: $confirming, titleVisibility: .visible) {
-            Button(interrupt ? "发送 Ctrl+C" : "发送回车", role: .destructive) {
-                if interrupt { link.key("interrupt") } else { link.submit(enter: true) }
-            }
+        .confirmationDialog("中断当前任务？", isPresented: $confirmingInterrupt, titleVisibility: .visible) {
+            Button("发送 Ctrl+C", role: .destructive) { link.key("interrupt") }
         } message: {
             Text(link.selectedName)
         }
@@ -571,9 +567,9 @@ struct Console: View {
             }
         }
         .onChange(of: link.sentImage) { _, sent in if sent { clearInputTools() } }
-        .onChange(of: link.target) { _, _ in confirming = false; clearInputTools() }
+        .onChange(of: link.target) { _, _ in confirmingInterrupt = false; link.sentImage = false; clearInputTools() }
         .onChange(of: link.control) { _, enabled in
-            if !enabled { confirming = false; clearInputTools() }
+            if !enabled { confirmingInterrupt = false; clearInputTools() }
         }
         .onChange(of: link.screen == nil) { _, disconnected in
             if disconnected { creating = false; leaving = false; typing = false }

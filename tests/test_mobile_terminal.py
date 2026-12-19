@@ -377,3 +377,54 @@ def test_project_launch_is_scoped_and_revocable(share, tmp_path):
     denied()
     assert not writes
     client.close()
+
+
+def test_phone_image_rechecks_local_destination_after_encoding(share, tmp_path, monkeypatch):
+    from concurrent.futures import Future
+
+    dialog, _ = share
+    client, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    dialog.control.setChecked(True)
+    owner, term = dialog.parent(), dialog.terminal
+    pending = Future()
+    term._get_clipboard_executor = lambda: SimpleNamespace(submit=lambda *_: pending)
+    term._image_save_candidates = lambda: [tmp_path]
+    delivered = []
+    term._type_media_path = lambda path, *_: delivered.append(path) is None
+    monkeypatch.setattr(owner, "_ssh_args_under", lambda _: None, raising=False)
+    client.sendBinaryMessage(dialog.primary.encode() + b"photo")
+    wait_for(lambda: dialog.image_job is not None)
+    # The same shell can enter SSH without changing the terminal or its backend.
+    monkeypatch.setattr(owner, "_ssh_args_under", lambda _: ["ssh", "orchard.invalid"])
+    path = tmp_path / "orchard.png"
+    path.touch()
+    pending.set_result(str(path))
+    wait_for(lambda: any("accepted" in m for m in frames))
+    assert not delivered and not path.exists()
+    assert any(m.get("accepted") is False for m in frames)
+    client.close()
+
+
+def test_remembered_phone_control_does_not_survive_offline_revocation(share):
+    dialog, writes = share
+    dialog.terminal.get_cwd = lambda: None
+    client, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: any("credential" in m for m in frames))
+    token = next(m["credential"] for m in frames if "credential" in m)
+    dialog.control.setChecked(True)
+    dialog.launch.setChecked(True)
+    client.abort()
+    wait_for(lambda: dialog.phone is None)
+    dialog.control.setChecked(False)
+    phone, frames = connect(dialog, {"resume": token})
+    wait_for(lambda: any("screen" in m for m in frames))
+    assert not frames[-1]["control"] and not frames[-1]["projects"]
+    phone.sendTextMessage(json.dumps({"key": "return", "target": dialog.primary}))
+    wait_for(lambda: any(m.get("accepted") is False for m in frames))
+    assert not writes
+    phone.close()

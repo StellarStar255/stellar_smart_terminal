@@ -88,16 +88,19 @@ struct PhoneEvent: Identifiable {
     let id: String
     let target: String
     let title: String
+    let kind: String
     let date: Date
 
     init?(_ item: [String: String]) {
-        guard let id = item["id"], let target = item["target"], let seconds = Double(item["time"] ?? "") else { return nil }
+        guard let id = item["id"], let target = item["target"], let kind = item["kind"],
+              let seconds = Double(item["time"] ?? "") else { return nil }
         self.id = id
         self.target = target
         self.date = Date(timeIntervalSince1970: seconds)
-        switch item["kind"] {
+        self.kind = kind
+        switch kind {
         case "waiting": title = "终端可能正在等待确认"
-        case "idle": title = "输出已暂停，任务可能已完成"
+        case "idle": title = "输出停顿"
         case "alert": title = "终端触发了提醒规则"
         default: return nil
         }
@@ -111,12 +114,12 @@ struct Project: Identifiable {
 
 struct Pane: Identifiable {
     var state: String = "idle"
-    var activity: String {
+    var activity: String? {
         switch state {
         case "waiting": "等待操作"
         case "output": "正在输出"
         case "submitted": "已提交"
-        default: "暂无输出"
+        default: nil
         }
     }
     let id: String
@@ -151,14 +154,23 @@ final class Link: ObservableObject {
 
     private func updateEvents(_ rows: [[String: String]]) {
         let items = rows.compactMap(PhoneEvent.init)
-        if let notice, !items.contains(where: { $0.id == notice.id }) { self.notice = nil }
         events = items
-        guard let recent = items.last else { return }
+        // A pause is history only. A prompt can also be resolved while offline.
+        let active = items.filter { event in
+            event.kind == "alert" || (event.kind == "waiting" &&
+                panes.contains { $0.id == event.target && $0.state == "waiting" })
+        }
+        if let notice, !active.contains(where: { $0.id == notice.id }) { self.notice = nil }
+        guard let latest = items.last else { return }
         let defaults = UserDefaults.standard
-        guard defaults.string(forKey: "lastTerminalEvent") != recent.id else { return }
-        defaults.set(recent.id, forKey: "lastTerminalEvent")
+        let previous = defaults.string(forKey: "lastTerminalEvent")
+        guard previous != latest.id else { return }
+        defaults.set(latest.id, forKey: "lastTerminalEvent")
+        let newItems = items.reversed().prefix { $0.id != previous }
+        guard let recent = active.last(where: { event in newItems.contains { $0.id == event.id } }),
+              abs(recent.date.timeIntervalSinceNow) < 15 else { return }
         notice = recent
-        guard notifications, abs(recent.date.timeIntervalSinceNow) < 15 else { return }
+        guard notifications else { return }
         let content = UNMutableNotificationContent()
         content.title = "Stellar Terminal"
         content.body = recent.title
@@ -179,7 +191,6 @@ final class Link: ObservableObject {
               projects.contains(where: { $0.id == project }) else { return }
         commandStarted = .now
         sending = true
-        sendingText = false
         send(["launch": kind, "project": project, "target": target], on: ws)
     }
 
@@ -226,10 +237,20 @@ final class Link: ObservableObject {
         monitor.start(queue: .main)
     }
     @Published private(set) var autoRetry = false
+    @Published private(set) var retryAt: Date?
+    private var didStart = false
+
+    func startOnce() {
+        guard !didStart else { return }
+        didStart = true
+        reconnect()
+    }
+
     private var socket: NWConnection?
     private var heartbeat: Task<Void, Never>?
     private var lastResponse = ContinuousClock.now
-    private var sendingText = false
+    private var pendingText: (target: String, execute: Bool)?
+    private var pendingReturn: Task<Void, Never>?
 
     func connect(_ payload: String) {
         guard !connected, let invite = try? JSONDecoder().decode(Invite.self, from: Data(payload.utf8)),
@@ -267,6 +288,7 @@ final class Link: ObservableObject {
         guard let url = invite.endpoint else { return }
         retry?.cancel()
         retry = nil
+        retryAt = nil
         current = invite
         autoRetry = savedConnection
         let pin = CertificatePin()
@@ -285,7 +307,7 @@ final class Link: ObservableObject {
                         self.disconnect("无法核对电脑证书，已停止连接")
                         return
                     }
-                    self.status = "正在配对…"
+                    self.status = savedConnection ? "正在恢复共享…" : "正在配对…"
                     self.receive(on: ws)
                     if savedConnection {
                         self.send(["resume": invite.secret], on: ws)
@@ -375,6 +397,7 @@ final class Link: ObservableObject {
                             return Project(id: key, name: path)
                         }
                         if self.target != id {
+                            self.pendingReturn?.cancel()
                             if !self.target.isEmpty { self.drafts[self.target] = self.draft }
                             self.target = id
                             self.draft = self.drafts[id] ?? ""
@@ -390,9 +413,24 @@ final class Link: ObservableObject {
                     self.screen = text
                     self.control = reply["control"] as? Bool == true
                     self.acceptsPhotos = reply["images"] as? Bool == true
+                    if !self.control { self.pendingReturn?.cancel() }
+                    if let text = self.pendingText, !self.control || text.target != self.target {
+                        self.pendingText?.execute = false
+                    }
                 }
                 if let ok = reply["accepted"] as? Bool {
-                    if ok && self.sendingText { self.draft = "" }
+                    if let text = self.pendingText {
+                        self.pendingText = nil
+                        if ok {
+                            if text.target == self.target { self.draft = "" }
+                            else { self.drafts[text.target] = nil }
+                            if text.execute {
+                                self.returnAfterText(on: ws, to: text.target)
+                                self.receive(on: ws)
+                                return
+                            }
+                        }
+                    }
                     self.commandStarted = nil
                     if ok, let created = reply["created"] as? String, created != self.target {
                         self.switching = true
@@ -424,7 +462,6 @@ final class Link: ObservableObject {
             return
         }
         sentImage = false
-        sendingText = false
         sendingImage = true
         sending = true
         commandStarted = .now
@@ -448,19 +485,39 @@ final class Link: ObservableObject {
         guard let ws = socket, control, !sending, !switching, !target.isEmpty else { return }
         commandStarted = .now
         sending = true
-        sendingText = false
         send(["key": name, "target": target], on: ws)
     }
 
-    func submit(enter: Bool) {
-        guard let ws = socket, control, !sending, !switching, enter == draft.isEmpty else { return }
+    // Keep the operation busy across both acknowledgements. An immediate
+    // Return can be interpreted as part of a paste burst by terminal apps.
+    private func returnAfterText(on ws: NWConnection, to destination: String) {
+        pendingReturn = Task { [weak self, weak ws] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self, let ws, self.socket === ws else { return }
+            self.pendingReturn = nil
+            guard !Task.isCancelled, self.control, self.target == destination, !self.switching else {
+                self.commandStarted = nil
+                self.sending = false
+                self.error = "文字已输入，未发送回车，请核对终端"
+                return
+            }
+            self.commandStarted = .now
+            self.send(["key": "return", "target": destination], on: ws)
+        }
+    }
+
+    func submit(execute: Bool = true) {
+        guard let ws = socket, control, !sending, !switching, !target.isEmpty else { return }
+        guard !draft.isEmpty else {
+            if execute { key("return") }
+            return
+        }
         guard draft.utf8.count <= 32768 else { error = "文字太长，请分段发送（每次最多 32 KB）"; return }
         let paste = draft.contains(where: { $0.isNewline }) || draft.unicodeScalars.count > 1024
-        var values = enter ? ["key": "return"] : [(paste ? "paste" : "text"): draft]
-        if !target.isEmpty { values["target"] = target }
+        let values = [(paste ? "paste" : "text"): draft, "target": target]
         commandStarted = .now
         sending = true
-        sendingText = !enter
+        pendingText = (target, execute)
         send(values, on: ws)
     }
 
@@ -470,9 +527,10 @@ final class Link: ObservableObject {
         guard again else { return }
         autoRetry = true
         attempts = min(5, attempts + 1)
-        status += " · 正在重试"
+        let delay = min(30, 1 << attempts)
+        retryAt = Date().addingTimeInterval(TimeInterval(delay))
         retry = Task {
-            try? await Task.sleep(for: .seconds(min(30, 1 << attempts)))
+            try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let saved, !connected else { return }
             start(saved, savedConnection: true)
         }
@@ -483,9 +541,13 @@ final class Link: ObservableObject {
         pathMonitor = nil
         pathChanged?.cancel()
         pathChanged = nil
+        retryAt = nil
         autoRetry = false
         resumeOnActive = false
         current = nil
+        pendingReturn?.cancel()
+        pendingReturn = nil
+        pendingText = nil
         commandStarted = nil
         retry?.cancel()
         retry = nil
