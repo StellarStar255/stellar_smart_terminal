@@ -1210,6 +1210,57 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.assertFalse(tab.hover_timer.isActive())
                     panel.hide()
 
+    def test_activation_only_resumes_a_blocked_handle_visit(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from window_navigator import WindowNavigatorPanel
+
+        active = Qt.ApplicationState.ApplicationActive
+        inactive = Qt.ApplicationState.ApplicationInactive
+        for case in ('covered', 'refresh', 'focus burst', 'ordinary', 'left', 'hidden', 'moved'):
+            with self.subTest(case=case):
+                panel = WindowNavigatorPanel()
+                self.addCleanup(panel.deleteLater)
+                self.app.applicationStateChanged.disconnect(panel._edge_tab._application_state_changed)
+                tab = panel._edge_tab
+                screen = panel.screen()
+                with patch('window_navigator.QApplication.applicationState', return_value=active) as state, patch(
+                        'window_navigator._navigator_cursor_pos', return_value=screen.geometry().center()) as cursor:
+                    panel.show()
+                    tab.stow(screen, 'right', panel.frameGeometry())
+                    target = tab.geometry().center()
+                    with patch('window_navigator.QApplication.platformName', return_value='cocoa'), patch(
+                            'window_navigator.QApplication.screens', return_value=[screen, screen]), patch.object(
+                            tab, '_can_show_in_background', side_effect=lambda check_panel=False: not check_panel):
+                        state.return_value = inactive
+                        panel._sync_floating_visibility(inactive)
+                        cursor.return_value = target
+                        if case != 'ordinary':
+                            tab._poll_edge()
+                            self.assertTrue(tab._background_hover_blocked)
+                        if case == 'refresh':
+                            tab.sync_background_visibility()
+                        elif case == 'left':
+                            cursor.return_value = screen.geometry().center()
+                            tab._poll_edge()
+                            cursor.return_value = target
+                        elif case == 'hidden':
+                            tab.hide()
+                        elif case == 'moved':
+                            tab.move(tab.x(), tab.y() + 5)
+                        state.return_value = active
+                        if case == 'focus burst':
+                            tab._focus_settle.start()
+                            tab._application_state_changed(active)
+                            tab._focus_settle.stop()
+                            tab._finish_focus_change()
+                    if case != 'focus burst':
+                        panel._sync_floating_visibility(active)
+                    self.assertFalse(panel.isVisible())
+                    tab._poll_edge()
+                    self.assertEqual(panel.isVisible(), case in ('covered', 'refresh', 'focus burst'))
+                    panel.hide()
+
     def test_delayed_handle_enter_respects_current_pointer_position(self):
         from unittest.mock import patch
         from PyQt6.QtCore import QPoint, QPointF, Qt

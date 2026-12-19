@@ -1660,6 +1660,7 @@ class _NavigatorEdgeTab(QWidget):
         self._click_monitor = None
         self._background_hover = False
         self._background_hover_blocked = False
+        self._blocked_hover_rect = None
         self._background_reveal = QTimer(self)
         self._background_reveal.setSingleShot(True)
         self._background_reveal.setInterval(200)
@@ -2345,6 +2346,7 @@ class _NavigatorEdgeTab(QWidget):
                 pos = _navigator_cursor_pos(self.docked_screen)
             if not self.geometry().contains(pos):
                 self._background_hover_blocked = False
+                self._blocked_hover_rect = None
                 self._stow_pointer = None
             elif not self._background_hover_blocked:
                 self._hover_reveal(pos)
@@ -2638,6 +2640,7 @@ class _NavigatorEdgeTab(QWidget):
         self._hover_origin = None
         self._outside_since = None
         self._background_hover = False
+        self._blocked_hover_rect = None
         self._stow_pointer = _navigator_cursor_pos(screen)
         self.last_docked_edge = edge
         if self.side_handle and self.side_handle[0] != edge:
@@ -2894,6 +2897,12 @@ class _NavigatorEdgeTab(QWidget):
             self._click_monitor = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
                 NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown, self._queue_background_order_check)
 
+    def _block_background_hover(self):
+        # Poll throttling ends on a window-order refresh. The visit itself
+        # survives that refresh and any focus settling until the user leaves.
+        self._background_hover_blocked = True
+        self._blocked_hover_rect = self.geometry()
+
     def _stop_background_checks(self):
         self._background_hover_blocked = False
         self._background_timer.stop()
@@ -2948,7 +2957,7 @@ class _NavigatorEdgeTab(QWidget):
                 # drop that places a handle under a stationary pointer.
                 if still_hovering and self.isVisible():
                     self._stow_pointer = None
-                    self._background_hover_blocked = True
+                    self._block_background_hover()
                 return
             confirm_reveal = True
         if surface is self.panel and visible and not surface.isVisible() and not confirm_reveal:
@@ -2990,7 +2999,7 @@ class _NavigatorEdgeTab(QWidget):
             except (ImportError, AttributeError, RuntimeError):
                 available = False
             if not available:
-                self._background_hover_blocked = True
+                self._block_background_hover()
                 self._hover_origin = None
                 return
             self.panel.show()
@@ -3119,6 +3128,7 @@ class _NavigatorEdgeTab(QWidget):
         self._fade.stop()  # Show the current state immediately when stowing.
 
     def hideEvent(self, event):
+        self._blocked_hover_rect = None
         if QApplication.platformName() == 'cocoa':
             self._queue_inline_check()
         self._cancel_handle_drag()
@@ -4054,7 +4064,12 @@ class WindowNavigatorPanel(QWidget):
                 tab._reveal_on_activate = False
                 QTimer.singleShot(0, tab.reveal)
                 return
-            tab._stow_pointer = _navigator_cursor_pos(tab.docked_screen)
+            pos = _navigator_cursor_pos(tab.docked_screen)
+            visit, tab._blocked_hover_rect = tab._blocked_hover_rect, None
+            # Only resume a real visit on the same visible handle. Let the
+            # regular hover poll enforce the button, marker and menu guards.
+            resume = visit is not None and tab.isVisible() and visit == tab.geometry() and visit.contains(pos)
+            tab._stow_pointer = None if resume else pos
             tab._handle_retries = 0
             if not tab.isVisible():
                 tab._show_at_edge(tab)
