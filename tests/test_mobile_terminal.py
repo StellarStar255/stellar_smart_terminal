@@ -37,6 +37,7 @@ def share(monkeypatch, tmp_path):
     term._backend = object()
     term._cleaned_up = False
     term.is_running = lambda: True
+    term.get_cwd = lambda: None
     term._screen_lock = threading.Lock()
     term.screen = SimpleNamespace(display=["Orchard", "春天"])
     writes = []
@@ -167,7 +168,7 @@ def test_remember_reconnect_reopen_and_revoke(share):
     assert again.server.serverPort() == port
     client, replies = connect(again, {"resume": token})
     wait_for(lambda: any("screen" in m for m in replies))
-    assert not replies[-1]["control"]
+    assert replies[-1]["control"]
     path = again.device_file
     again.forget()
     wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)
@@ -461,3 +462,73 @@ def test_phone_cursor_moves_without_new_text(share):
     wait_for(lambda: frames[-1].get("cursor") == 5)
     assert frames[-1]["screen"] == "orchard"
     client.close()
+
+
+def test_saved_sharing_options_restore_before_connect_and_clear_on_revoke(share, tmp_path):
+    dialog, _ = share
+    owner, term = dialog.parent(), dialog.terminal
+    term.get_cwd = lambda: str(tmp_path)
+    dialog.multiple.click()
+    phone, replies = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: replies)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: any("credential" in m for m in replies))
+    token = next(m["credential"] for m in replies if "credential" in m)
+    dialog.control.click()
+    dialog.launch.click()
+    saved = dialog.settings()
+    assert all(saved.values())
+    dialog.reject()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+
+    again = mobile.Pairing(owner, term)
+    assert again.settings() == saved and not again.server.isListening()
+    assert list(again.projects.values()) == [tmp_path.resolve()]
+    again.open_saved()
+    phone, replies = connect(again, {"resume": token})
+    wait_for(lambda: any(m.get("projects") for m in replies))
+    assert replies[-1]["control"] and again.multiple.isChecked()
+    again.control.click()
+    again.reject()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+
+    last = mobile.Pairing(owner, term)
+    assert last.settings() == {"multiple": True, "control": False, "launch": False}
+    last.forget()
+    fresh = mobile.Pairing(owner, term)
+    assert not any(fresh.settings().values()) and not fresh.control.isEnabled()
+    fresh.reject()
+
+
+def test_new_invitation_does_not_inherit_remembered_access(share):
+    dialog, _ = share
+    owner, term = dialog.parent(), dialog.terminal
+    path = dialog.device_file
+    dialog.reject()
+    mobile.save_device(path, {"hash": "a" * 64})
+    saved = mobile.Pairing(owner, term)
+    assert not any(saved.settings().values())
+    saved.multiple.click()
+    saved.control.click()
+    saved.launch.click()
+    assert all(saved.settings().values())
+    saved.start.click()
+    assert not any(saved.settings().values()) and not saved.control.isEnabled()
+    assert all(json.loads(path.read_text())["settings"].values())
+    saved.reject()
+
+
+def test_old_dialog_cannot_restore_revoked_permissions(share):
+    dialog, _ = share
+    owner, term = dialog.parent(), dialog.terminal
+    path = dialog.device_file
+    dialog.reject()
+    mobile.save_device(path, {"hash": "b" * 64, "settings": {"control": "false", "launch": True}})
+    stale = mobile.Pairing(owner, term)
+    assert not any(stale.settings().values())
+    mobile.save_device(path, {"hash": "c" * 64})
+    stale.control.click()
+    assert json.loads(path.read_text()) == {"hash": "c" * 64}
+    assert not stale.settings_warning.isHidden()
+    stale.reject()
