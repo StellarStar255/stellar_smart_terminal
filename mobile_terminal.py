@@ -302,10 +302,15 @@ class Pairing(QDialog):
         self.restore_settings()
         for option in (self.multiple, self.control, self.launch):
             option.toggled.connect(self.save_settings)
+        self.sharing_badge = None
+        self.hide_button = QPushButton(label("隐藏并保持共享", "Hide and keep sharing"))
+        self.hide_button.setAutoDefault(False)
+        self.hide_button.clicked.connect(self.hide_sharing)
+        self.hide_button.hide()
         close = QPushButton(label("关闭并停止共享", "Close and stop sharing"))
         close.clicked.connect(self.reject)
         close.setDefault(True)
-        for widget in (self.target_label, self.multiple, self.resume, self.host, self.start, self.qr, self.status, self.remember, self.allow, self.control, self.launch, self.project_names, self.project_picker, self.settings_warning, self.revoke, close):
+        for widget in (self.target_label, self.multiple, self.resume, self.host, self.start, self.qr, self.status, self.remember, self.allow, self.control, self.launch, self.project_names, self.project_picker, self.settings_warning, self.revoke, self.hide_button, close):
             layout.addWidget(widget)
         if not self.host.count():
             self.start.setEnabled(False)
@@ -548,6 +553,25 @@ class Pairing(QDialog):
             self.control.setChecked(False)
             self.update_label()
 
+    def hide_sharing(self):
+        if not (self.approved or self.persistent):
+            return
+        if self.sharing_badge is None:
+            self.sharing_badge = QPushButton(label("手机共享中", "Phone sharing active"))
+            self.sharing_badge.setToolTip(t("menu.mobile_terminal"))
+            self.sharing_badge.clicked.connect(self.restore_window)
+            self.parent().statusBar().addPermanentWidget(self.sharing_badge)
+            self.destroyed.connect(self.sharing_badge.deleteLater)
+        self.sharing_badge.show()
+        self.hide()
+
+    def restore_window(self):
+        if self.sharing_badge is not None:
+            self.sharing_badge.hide()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
     def forget(self):
         self.stop()
         try:
@@ -592,6 +616,7 @@ class Pairing(QDialog):
         self.timer.start(500)
 
     def wait_for_phone(self):
+        self.hide_button.show()
         self.deadline = float("inf")
         self.last = None
         self.approved = False
@@ -840,6 +865,7 @@ class Pairing(QDialog):
         self.identity = None
         self.remember.hide()
         self.approved = True
+        self.hide_button.show()
         if self.modern:
             self.phone.setMaxAllowedIncomingFrameSize(MAX_IMAGE + TARGET_BYTES)
             self.phone.setMaxAllowedIncomingMessageSize(MAX_IMAGE + TARGET_BYTES)
@@ -894,6 +920,9 @@ class Pairing(QDialog):
             self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
 
     def stop(self):
+        self.hide_button.hide()
+        if self.sharing_badge is not None:
+            self.sharing_badge.hide()
         self.echo_timer.stop()
         self.launch_timer.stop()
         self.pending_launch = None
@@ -914,11 +943,10 @@ class Pairing(QDialog):
 
 
 def show_pairing(owner):
-    existing = next((w for w in QApplication.topLevelWidgets() if isinstance(w, Pairing) and w.isVisible()), None)
-    if existing and existing.isVisible():
-        existing.raise_()
-        existing.activateWindow()
-        return
+    for window in QApplication.topLevelWidgets():
+        if isinstance(window, Pairing) and (window.isVisible() or window.approved or window.persistent):
+            window.restore_window()
+            return
     term = owner._current_active_terminal()
     if term is None or not term.isVisible() or not term.is_running():
         QMessageBox.information(owner, t("menu.mobile_terminal"), label("请先选择运行中的终端。", "Select a running terminal first."))

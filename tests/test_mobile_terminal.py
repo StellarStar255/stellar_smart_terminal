@@ -12,7 +12,7 @@ from PyQt6.QtCore import QEvent, QUrl
 from PyQt6.QtNetwork import QAbstractSocket
 from PyQt6.QtTest import QTest
 from PyQt6.QtWebSockets import QWebSocket
-from PyQt6.QtWidgets import QApplication, QWidget
+from PyQt6.QtWidgets import QApplication, QMainWindow, QWidget
 
 import mobile_terminal as mobile
 
@@ -32,7 +32,7 @@ def share(monkeypatch, tmp_path):
     monkeypatch.setattr(mobile, "pairing_file", lambda: tmp_path / "phone.json")
     global _app
     _app = QApplication.instance() or QApplication([])
-    owner = QWidget()
+    owner = QMainWindow()
     term = QWidget(owner)
     term._backend = object()
     term._cleaned_up = False
@@ -103,6 +103,36 @@ def test_one_time_pairing_approval_control_and_stop(share):
     wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)
 
 
+def test_hide_preserves_input_and_restores_from_badge_or_menu(share):
+    dialog, writes = share
+    assert dialog.hide_button.isHidden()
+    client, replies = connect(dialog, dialog.secret)
+    wait_for(lambda: replies)
+    dialog.allow.click()
+    dialog.control.click()
+    dialog.hide_button.click()
+    assert not dialog.isVisible() and not dialog.sharing_badge.isHidden()
+    client.sendTextMessage(json.dumps({"text": "seed"}))
+    wait_for(lambda: writes == [b"seed"])
+    dialog.sharing_badge.click()
+    assert dialog.isVisible() and dialog.sharing_badge.isHidden()
+    dialog.hide_button.click()
+    mobile.show_pairing(QWidget())
+    assert dialog.isVisible() and dialog.control.isChecked()
+    dialog.close()
+    wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)
+
+
+def test_hidden_temporary_share_ends_on_disconnect(share):
+    dialog, _ = share
+    client, replies = connect(dialog, dialog.secret)
+    wait_for(lambda: replies)
+    dialog.allow.click()
+    dialog.hide_button.click()
+    client.abort()
+    wait_for(lambda: mobile.sip.isdeleted(dialog) or not dialog.timer.isActive())
+
+
 def test_process_replacement_revokes_access(share):
     dialog, writes = share
     client, replies = connect(dialog, dialog.secret)
@@ -166,9 +196,13 @@ def test_remember_reconnect_reopen_and_revoke(share):
     again.show()
     again.open_saved()
     assert again.server.serverPort() == port
+    again.hide_button.click()
     client, replies = connect(again, {"resume": token})
     wait_for(lambda: any("screen" in m for m in replies))
     assert replies[-1]["control"]
+    assert not again.isVisible()
+    mobile.show_pairing(owner)
+    assert again.isVisible()
     path = again.device_file
     again.forget()
     wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)
@@ -182,7 +216,7 @@ def test_select_and_remove_other_window_without_redirecting_input(share):
     dialog.approve()
     wait_for(lambda: any("panes" in m for m in replies))
     assert len(replies[-1]["panes"]) == 1
-    other = QWidget()
+    other = QMainWindow()
     pane = QWidget(other)
     pane._backend = object()
     pane._cleaned_up = False
