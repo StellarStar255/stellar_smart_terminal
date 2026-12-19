@@ -1658,6 +1658,7 @@ class _NavigatorEdgeTab(QWidget):
         self.hover_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.hover_timer.timeout.connect(self._poll_edge)
         self._click_monitor = None
+        self._background_hover = False
         self._background_reveal = QTimer(self)
         self._background_reveal.setSingleShot(True)
         self._background_reveal.setInterval(200)
@@ -2303,6 +2304,9 @@ class _NavigatorEdgeTab(QWidget):
         if self.docked_screen is None or sip.isdeleted(self.docked_screen):
             self.hover_timer.stop()
             return
+        if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+            self.check_edge_hover()
+            return
         if self._handle_press is not None:
             # A popup or the system can consume mouse-up without sending
             # UngrabMouse. Give an in-flight release time to commit its drop.
@@ -2327,8 +2331,21 @@ class _NavigatorEdgeTab(QWidget):
         self.check_edge_hover(pos)
 
     def check_edge_hover(self, pos=None):
-        if (self.docked_screen is None or self._focus_settle.isActive()
-                or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive):
+        if self.docked_screen is None or self._focus_settle.isActive():
+            return
+        state = QApplication.applicationState()
+        if state != Qt.ApplicationState.ApplicationActive:
+            # Inactive Cocoa tools may receive no enter event. Only the
+            # visible handle itself is a target, never the extended edge.
+            if (state != Qt.ApplicationState.ApplicationInactive or not self._background_timer.isActive()
+                    or not self.isVisible() or self._handle_press is not None or self._reveal_on_activate):
+                return
+            if pos is None:
+                pos = _navigator_cursor_pos(self.docked_screen)
+            if self.geometry().contains(pos):
+                self._hover_reveal(pos)
+            else:
+                self._stow_pointer = None
             return
         if not self.isVisible():
             self._handle_visible_since = None
@@ -2449,7 +2466,8 @@ class _NavigatorEdgeTab(QWidget):
         return edge if distances[edge] <= 10 else None
 
     def arm(self):
-        if QApplication.applicationState() == Qt.ApplicationState.ApplicationActive and self.edge():
+        if (QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
+                or self._background_hover) and self.edge():
             self.timer.start()
         else:
             self.timer.stop()
@@ -2617,6 +2635,7 @@ class _NavigatorEdgeTab(QWidget):
         self._restore_x11_reveal = False
         self._hover_origin = None
         self._outside_since = None
+        self._background_hover = False
         self._stow_pointer = _navigator_cursor_pos(screen)
         self.last_docked_edge = edge
         if self.side_handle and self.side_handle[0] != edge:
@@ -2642,8 +2661,12 @@ class _NavigatorEdgeTab(QWidget):
             self._stow_pointer = None
         self._handle_retries = 0
         self._rebuilt_handle = False
-        self._show_at_edge(self)
-        self._sync_hover_timer()
+        if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+            self.panel._show_on_activate = False
+            self.sync_background_visibility()
+        else:
+            self._show_at_edge(self)
+            self._sync_hover_timer()
         self._health_timer.start(2500)
         if self._return_display:
             # The display may have reconnected while the list was expanded.
@@ -2780,6 +2803,7 @@ class _NavigatorEdgeTab(QWidget):
         self._focus_settle.stop()
         self._restore_x11_reveal = False
         self._reveal_on_activate = False
+        self._background_hover = False
         self._stop_background_checks()
         self.revealed_anchor = None
         self._stow_pointer = None
@@ -2899,6 +2923,22 @@ class _NavigatorEdgeTab(QWidget):
                 visible = False
         if state == Qt.ApplicationState.ApplicationActive:
             return
+        if surface is self:
+            if visible:
+                if not self.hover_timer.isActive():
+                    self._stow_pointer = _navigator_cursor_pos(self.docked_screen)
+                    self.hover_timer.start(100)
+            else:
+                self.hover_timer.stop()
+        if surface is self.panel and self.revealed_anchor and self._background_hover:
+            # A deliberate visit can open immediately. If another window
+            # covers the destination, restore the handle instead of leaving
+            # an invisible expanded panel waiting for activation.
+            if not visible:
+                screen, edge = self.revealed_anchor
+                self.stow(screen, edge, self.panel.frameGeometry())
+                return
+            confirm_reveal = True
         if surface is self.panel and visible and not surface.isVisible() and not confirm_reveal:
             # Dock and Stage Manager transitions can briefly expose the terminal
             # between two covered frames. Recheck before ordering its panel in.
@@ -2928,6 +2968,13 @@ class _NavigatorEdgeTab(QWidget):
             widget.raise_()
 
     def reveal(self):
+        if (self.docked_screen is not None and self._background_timer.isActive()
+                and self._hover_origin is not None and self.isVisible()
+                and QApplication.applicationState() == Qt.ApplicationState.ApplicationInactive):
+            # setVisible checks the expanded footprint before showing this
+            # non-activating tool. Never raise it above the foreground app.
+            self.panel.show()
+            return
         if self.docked_screen is not None and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
             position = self._reveal_position
             if self._reveal_client_position is not None and self.panel.frameGeometry() == self.panel.geometry():
@@ -3970,6 +4017,7 @@ class WindowNavigatorPanel(QWidget):
             tab.hover_timer.stop()
             tab.sync_background_visibility(state)
         elif self._show_on_activate:
+            tab._background_hover = False
             tab._stop_background_checks()
             self._show_on_activate = False
             QWidget.setVisible(self, True)
@@ -4076,7 +4124,10 @@ class WindowNavigatorPanel(QWidget):
         if tab is not None:
             self._show_on_activate = bool(visible and QApplication.applicationState() != Qt.ApplicationState.ApplicationActive)
             if self._show_on_activate:
+                tab.revealed_anchor = anchor
+                tab._background_hover = bool(anchor and tab._hover_origin is not None)
                 tab.sync_background_visibility()
+                tab.arm()
                 return
         super().setVisible(visible)
         if anchor:

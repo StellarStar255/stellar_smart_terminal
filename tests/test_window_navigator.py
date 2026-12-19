@@ -1095,15 +1095,77 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
             self.assertTrue(tab.isVisible())
             self.assertFalse(panel.isVisible())
             self.assertTrue(tab._background_timer.isActive())
-            self.assertFalse(tab.hover_timer.isActive())
+            self.assertTrue(tab.hover_timer.isActive())
             for elsewhere in (False, True, False, True):
                 other.return_value = elsewhere
                 tab.sync_background_visibility()
                 self.assertEqual(tab.isVisible(), elsewhere)
+                self.assertEqual(tab.hover_timer.isActive(), elsewhere)
             raise_tab.assert_not_called()
             panel.hide()
             self.assertFalse(tab._background_timer.isActive())
             self.assertFalse(tab.isVisible())
+
+    def test_background_handle_hover_opens_and_retracts_without_activation(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from window_navigator import WindowNavigatorPanel
+
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.show()
+        tab = panel._edge_tab
+        screen = panel.screen()
+        inactive = Qt.ApplicationState.ApplicationInactive
+        self.app.applicationStateChanged.disconnect(tab._application_state_changed)
+        with patch('window_navigator._navigator_cursor_pos', return_value=screen.geometry().center()) as cursor:
+            tab.stow(screen, 'right', panel.frameGeometry())
+            with patch('window_navigator.QApplication.platformName', return_value='cocoa'), patch(
+                    'window_navigator.QApplication.applicationState', return_value=inactive), patch(
+                    'window_navigator.QApplication.screens', return_value=[screen, screen]), patch.object(
+                    tab, '_can_show_in_background', return_value=True) as allowed, patch.object(
+                    panel, 'raise_') as raised, patch.object(panel, 'activateWindow') as activated, patch(
+                    'window_navigator._configure_passive_panel'):
+                panel._sync_floating_visibility(inactive)
+                cursor.return_value = tab.geometry().center()
+                with patch.object(tab, 'mouse_buttons_down', return_value=True):
+                    tab._poll_edge()
+                    self.assertFalse(panel.isVisible())
+                tab._poll_edge()
+                self.assertTrue(panel.isVisible())
+                self.assertFalse(tab.isVisible())
+                self.assertTrue(tab.timer.isActive())
+                cursor.return_value = screen.geometry().topLeft()
+                tab.check_pointer()
+                tab._outside_since = 0
+                tab.check_pointer()
+                self.assertFalse(panel.isVisible())
+                self.assertTrue(tab.isVisible())
+                self.assertTrue(tab.hover_timer.isActive())
+                cursor.return_value = tab.geometry().center()
+                allowed.side_effect = lambda: tab.docked_screen is not None
+                tab._poll_edge()
+                self.assertFalse(panel.isVisible())
+                self.assertTrue(tab.isVisible())
+                # A covered panel must not keep retrying under a stationary pointer.
+                allowed.side_effect = None
+                tab._poll_edge()
+                self.assertFalse(panel.isVisible())
+                cursor.return_value = screen.geometry().center()
+                tab._poll_edge()
+                cursor.return_value = tab.geometry().center()
+                tab._poll_edge()
+                self.assertTrue(panel.isVisible())
+                raised.assert_not_called()
+                activated.assert_not_called()
+                with patch('window_navigator.QApplication.applicationState',
+                           return_value=Qt.ApplicationState.ApplicationActive):
+                    panel._sync_floating_visibility(Qt.ApplicationState.ApplicationActive)
+                    self.assertTrue(panel.isVisible())
+                    self.assertTrue(tab.timer.isActive())
+                    self.assertFalse(tab._background_timer.isActive())
+                    self.assertFalse(tab.hover_timer.isActive())
+                    panel.hide()
 
     def test_delayed_handle_enter_respects_current_pointer_position(self):
         from unittest.mock import patch
