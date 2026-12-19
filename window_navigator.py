@@ -2531,14 +2531,14 @@ class _NavigatorEdgeTab(QWidget):
         frame, pos = panel.frameGeometry(), _navigator_cursor_pos(screen)
         # Inactive tools can miss both mouse moves and the viewport leave.
         # Reuse the exit poll for visual feedback without selecting a window.
-        if (self._background_hover and not panel.window_list.is_dragging()
+        if ((self._background_hover or panel._polled_hover) and not panel.window_list.is_dragging()
                 and not QApplication.activePopupWidget() and not QApplication.activeModalWidget()
                 and not self.mouse_buttons_down() and panel._keyboard_pointer != pos):
             viewport = panel.window_list.viewport()
             local = viewport.mapFromGlobal(pos)
             if viewport.visibleRegion().contains(local):
                 panel._keyboard_pointer = None
-                panel._set_hovered_item(panel.window_list.itemAt(local))
+                panel._set_hovered_item(panel.window_list.itemAt(local), polled=True)
             else:
                 panel._set_hovered_item(None)
         # Keep the original hover point through native show/move events, even
@@ -3678,6 +3678,7 @@ class WindowNavigatorPanel(QWidget):
         self._keyboard_pointer = None
         self._search_layout = None
         self._hovered_item = None
+        self._polled_hover = False
         self._hover_visible_rect = QRect()
         self._hover_layout_timer = QTimer(self)
         self._hover_layout_timer.setSingleShot(True)
@@ -5323,6 +5324,7 @@ class WindowNavigatorPanel(QWidget):
         # 更新列表
         self._items_by_window.clear()
         self._hovered_item = None
+        self._polled_hover = False
         self.window_list.clear()
         # 钉死的内嵌面板只显示与宿主同屏的窗口：分散在不同显示器时，各屏的
         # 列表只关心本屏的工作区（跨屏跳转用浮动导航面板）。编号仍按全局
@@ -5513,7 +5515,10 @@ class WindowNavigatorPanel(QWidget):
         if self._keyboard_pointer is None:
             self._set_hovered_item(item)
 
-    def _set_hovered_item(self, item):
+    def _set_hovered_item(self, item, *, polled=False):
+        # Activation alone doesn't guarantee a viewport enter/leave pair.
+        # Keep tracking a polled row until Qt takes over or the pointer exits.
+        self._polled_hover = polled and item is not None
         if item is self._hovered_item:
             return
         previous = self._hovered_item
@@ -5604,7 +5609,7 @@ class WindowNavigatorPanel(QWidget):
                         return False
                     self._keyboard_pointer = None
                     item = self.window_list.itemAt(event.position().toPoint())
-                    if item is not self._hovered_item:
+                    if item is not self._hovered_item or self._polled_hover:
                         self.window_list.itemDelegate().show_clipped_tooltip(
                             self.window_list, item)
                         self._set_hovered_item(item)

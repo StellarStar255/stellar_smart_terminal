@@ -2947,7 +2947,8 @@ def test_search_windows_preview_and_existing_binding(windows, activate_test_wind
     assert first.nav_panel.fold_button.isChecked()
 
 
-def test_background_handle_tracks_rows_without_mouse_events(windows):
+@pytest.mark.parametrize('side', ['top', 'right', 'bottom', 'left'])
+def test_background_handle_tracks_rows_without_mouse_events(windows, side):
     app, _ = windows
     nav = WindowNavigatorPanel()
     edge = nav._edge_tab
@@ -2956,12 +2957,15 @@ def test_background_handle_tracks_rows_without_mouse_events(windows):
     try:
         nav.show()
         with patch('window_navigator._navigator_cursor_pos', return_value=screen.geometry().center()) as cursor:
-            edge.stow(screen, 'right', nav.frameGeometry())
-            with patch.object(QApplication, 'applicationState', return_value=inactive), patch.object(
-                    QApplication, 'platformName', return_value="cocoa"), patch.object(
-                    QApplication, "screens", return_value=[screen, screen]), patch.object(
+            edge.stow(screen, side, nav.frameGeometry())
+            # Keep MainWindow's native setup on the real Qt backend. Offscreen
+            # window IDs are not NSView pointers.
+            with patch('window_navigator.QApplication', wraps=QApplication) as qt, patch.object(
                     edge, "_can_show_in_background", return_value=True), patch(
                     'window_navigator._configure_passive_panel'):
+                qt.applicationState.return_value = inactive
+                qt.platformName.return_value = 'cocoa'
+                qt.screens.return_value = [screen, screen]
                 nav._sync_floating_visibility(inactive)
                 cursor.return_value = edge.geometry().center()
                 edge._poll_edge()
@@ -2993,6 +2997,18 @@ def test_background_handle_tracks_rows_without_mouse_events(windows):
                 assert nav._hovered_item is None
                 assert listing.currentItem() is selected and selected.background() == original
                 assert app.focusWidget() is focus
+
+                # Reactivation can fall between the last inactive poll and
+                # a move to the title without Qt ever seeing a viewport enter.
+                cursor.return_value = listing.viewport().mapToGlobal(listing.visualItemRect(target).center())
+                edge.timer.timeout.emit()
+                assert nav._hovered_item is target
+                qt.applicationState.return_value = Qt.ApplicationState.ApplicationActive
+                nav._sync_floating_visibility(qt.applicationState.return_value)
+                cursor.return_value = nav.title_label.mapToGlobal(nav.title_label.rect().center())
+                edge.timer.timeout.emit()
+                assert nav._hovered_item is None
+                assert target.background().style() == Qt.BrushStyle.NoBrush
     finally:
         nav.close()
         nav.deleteLater()
