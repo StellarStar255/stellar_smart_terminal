@@ -281,7 +281,7 @@ struct Console: View {
         } label: {
             Image(systemName: link.notice == nil ? "bell" : "bell.badge")
                 .font(.system(size: 18)).frame(width: 42, height: 44)
-        }.disabled(busy).accessibilityLabel(link.notice == nil ? "提醒" : "有新提醒")
+        }.allowsHitTesting(!busy).accessibilityLabel(link.notice == nil ? "提醒" : "有新提醒")
     }
 
     private var header: some View {
@@ -318,7 +318,7 @@ struct Console: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
-            }.disabled(busy || link.panes.count < 2)
+            }.disabled(link.panes.count < 2).allowsHitTesting(!busy)
             reminders
             Menu {
                 Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
@@ -378,7 +378,7 @@ struct Console: View {
                 Button("Ctrl+C · 中断任务", role: .destructive) { confirmingInterrupt = true }
             } label: {
                 Image(systemName: "plus.circle").font(.title3).frame(width: 32, height: 42)
-            }.buttonStyle(.plain).accessibilityLabel("更多输入方式").disabled(busy)
+            }.buttonStyle(.plain).accessibilityLabel("更多输入方式").allowsHitTesting(!busy)
             Button("Esc") { shortcut("escape") }
             Button("Tab") { shortcut("tab") }
             ForEach(["left", "up", "down", "right"], id: \.self) { key in
@@ -395,7 +395,8 @@ struct Console: View {
             }.accessibilityLabel(typing ? "收起键盘" : "打开键盘")
         }
         .buttonStyle(Keycap())
-        .disabled((link.sending && !link.streaming) || link.switching || link.target.isEmpty || composing)
+        .disabled((link.sending && !link.streaming) || link.switching || link.target.isEmpty)
+        .allowsHitTesting(!composing)
         .font(.system(.subheadline, design: .monospaced, weight: .medium))
         .foregroundStyle(Color.white.opacity(0.92))
         .frame(minHeight: 42)

@@ -92,6 +92,7 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
 struct TerminalSurface: UIViewRepresentable {
     let screen: String
     let cursor: Int?
+    let holdCaret: Bool
     let size: CGFloat
     let wrap: Bool
     let enabled: Bool
@@ -104,7 +105,7 @@ struct TerminalSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> Surface { Surface() }
 
     func updateUIView(_ view: Surface, context: Context) {
-        view.render(screen, cursor: cursor, size: size)
+        view.render(screen, cursor: cursor, size: size, holdCaret: holdCaret)
         view.input.sendText = enabled ? sendText : { _ in }
         view.input.sendKey = enabled ? sendKey : { _ in }
         view.input.focusChanged = { focused in
@@ -118,16 +119,13 @@ struct TerminalSurface: UIViewRepresentable {
         }
         view.enabled = enabled
         view.output.isUserInteractionEnabled = !enabled
-        let focus = enabled && typing
-        if focus != view.input.isFirstResponder {
-            if focus { view.input.becomeFirstResponder() }
-            else { view.input.resignFirstResponder() }
-        }
+        view.setKeyboardFocus(enabled && typing)
     }
 
     static func dismantleUIView(_ view: Surface, coordinator: ()) {
         view.input.sendText = { _ in }
         view.input.sendKey = { _ in }
+        view.setKeyboardFocus(false)
         view.input.resignFirstResponder()
     }
 
@@ -143,6 +141,20 @@ struct TerminalSurface: UIViewRepresentable {
         let bar = UIView()
         var enabled = false
         var positionChanged: (CGRect) -> Void = { _ in }
+        private var wantsKeyboard = false
+
+        func setKeyboardFocus(_ focused: Bool) {
+            guard focused != wantsKeyboard else { return }
+            wantsKeyboard = focused
+            // Keyboard changes resize the enclosing scroll view. Finish the
+            // current SwiftUI update before starting that layout pass.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.wantsKeyboard == focused else { return }
+                if focused { self.input.becomeFirstResponder() }
+                else { self.input.resignFirstResponder() }
+            }
+        }
+
         private var offset: Int?
         private var content = ""
         private var pointSize: CGFloat = 0
@@ -164,7 +176,7 @@ struct TerminalSurface: UIViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError() }
 
-        func render(_ text: String, cursor: Int?, size: CGFloat) {
+        func render(_ text: String, cursor: Int?, size: CGFloat, holdCaret: Bool) {
             if content != text || pointSize != size {
                 content = text
                 pointSize = size
@@ -178,13 +190,14 @@ struct TerminalSurface: UIViewRepresentable {
                 input.font = font
                 invalidateIntrinsicContentSize()
             }
-            offset = cursor
+            if !holdCaret { offset = cursor }
             setNeedsLayout()
         }
 
         override func layoutSubviews() {
             super.layoutSubviews()
             output.frame = bounds
+            bar.isHidden = offset == nil
             let end = output.textStorage.length
             let index = min(end, max(0, offset ?? end))
             guard let position = output.position(from: output.beginningOfDocument, offset: index) else { return }
@@ -192,7 +205,6 @@ struct TerminalSurface: UIViewRepresentable {
             rect.size.width = 2
             rect.size.height = max(pointSize, rect.height)
             bar.frame = rect
-            bar.isHidden = offset == nil
             // A transparent editor at the real caret gives iOS a native IME anchor.
             let x = min(rect.minX, max(0, bounds.width - 80))
             input.frame = CGRect(x: x, y: rect.minY, width: max(80, min(280, bounds.width - x)),
