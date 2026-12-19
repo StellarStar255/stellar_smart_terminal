@@ -40,7 +40,8 @@ struct TerminalReader: View {
                 ScrollView(wrap ? .vertical : [.horizontal, .vertical]) {
                     TerminalSurface(screen: frozen ?? screen, cursor: frozen == nil ? cursor : nil,
                                     holdCaret: typing && cursor == nil && !followOutput && frozen == nil,
-                                    size: size, wrap: wrap, enabled: enabled && frozen == nil,
+                                    size: size, wrap: wrap, availableWidth: area.size.width - 28,
+                                    enabled: enabled && frozen == nil,
                                     typing: $typing, composing: $composing, caret: $caret,
                                     sendText: sendText, sendKey: sendKey)
                         .overlay(alignment: .topLeading) {

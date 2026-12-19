@@ -95,6 +95,7 @@ struct TerminalSurface: UIViewRepresentable {
     let holdCaret: Bool
     let size: CGFloat
     let wrap: Bool
+    let availableWidth: CGFloat
     let enabled: Bool
     @Binding var typing: Bool
     @Binding var composing: Bool
@@ -105,7 +106,8 @@ struct TerminalSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> Surface { Surface() }
 
     func updateUIView(_ view: Surface, context: Context) {
-        view.render(screen, cursor: cursor, size: size, holdCaret: holdCaret)
+        view.render(screen, cursor: cursor, size: size, holdCaret: holdCaret,
+                    width: wrap ? availableWidth : nil)
         view.input.sendText = enabled ? sendText : { _ in }
         view.input.sendKey = enabled ? sendKey : { _ in }
         view.input.focusChanged = { focused in
@@ -157,6 +159,8 @@ struct TerminalSurface: UIViewRepresentable {
 
         private var offset: Int?
         private var content = ""
+        private var lastWidth: CGFloat?
+        private var lastCursor: Int?
         private var pointSize: CGFloat = 0
 
         init() {
@@ -176,21 +180,31 @@ struct TerminalSurface: UIViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError() }
 
-        func render(_ text: String, cursor: Int?, size: CGFloat, holdCaret: Bool) {
-            if content != text || pointSize != size {
+        func render(_ text: String, cursor: Int?, size: CGFloat, holdCaret: Bool, width: CGFloat?) {
+            if content != text || pointSize != size || lastWidth != width || lastCursor != cursor {
+                lastWidth = width
+                lastCursor = cursor
                 content = text
                 pointSize = size
                 let font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
+                let (display, mapped) = TerminalColumns.fit(text, cursor: cursor, width: (width ?? 0) - 2) {
+                    ($0 as NSString).size(withAttributes: [.font: font]).width
+                }
+                if !holdCaret { offset = mapped }
+                if output.text == display && input.font == font {
+                    setNeedsLayout()
+                    return
+                }
                 let style = NSMutableParagraphStyle()
                 style.lineSpacing = 4
                 style.lineBreakMode = .byCharWrapping
-                output.attributedText = NSAttributedString(string: text, attributes: [
+                output.attributedText = NSAttributedString(string: display, attributes: [
                     .font: font, .foregroundColor: UIColor(white: 0.92, alpha: 1), .paragraphStyle: style
                 ])
                 input.font = font
                 invalidateIntrinsicContentSize()
             }
-            if !holdCaret { offset = cursor }
+            if !holdCaret && cursor == nil { offset = nil }
             setNeedsLayout()
         }
 
@@ -212,5 +226,87 @@ struct TerminalSurface: UIViewRepresentable {
             input.isUserInteractionEnabled = enabled && input.isFirstResponder
             positionChanged(rect)
         }
+    }
+}
+
+// Reflow only runs of aligned columns. Keep the source snapshot intact for
+// copying and translate the desktop UTF-16 caret past any replaced padding.
+enum TerminalColumns {
+    static func fit(_ source: String, cursor: Int?, width: CGFloat,
+                    measure: (String) -> CGFloat) -> (String, Int?) {
+        guard width > 0, source.contains("  ") else { return (source, cursor) }
+        var rows = source.components(separatedBy: "\n")
+        var start = 0
+        let space = measure(" ")
+        guard space > 0 else { return (source, cursor) }
+        let columns = rows.map { line -> (step: Int, fields: [String])? in
+            defer { start += line.utf16.count + 1 }
+            if let cursor, (start ... start + line.utf16.count).contains(cursor) { return nil }
+            guard line.first != " ", line.contains("  ") else { return nil }
+
+            // A full-width entry may leave only one separating space. Infer
+            // the stride from the second word and verify subsequent gaps.
+            var step = 0
+            var cell = 0
+            var fields = [String]()
+            var fieldStart = line.startIndex
+            var previous = line.startIndex
+            for word in line.split(separator: " ") {
+                let gap = line.distance(from: previous, to: word.startIndex)
+                cell += gap
+                if step == 0 && gap > 0 { step = cell }
+                if step > 0 && cell == (fields.count + 1) * step {
+                    fields.append(String(line[fieldStart..<previous]))
+                    fieldStart = word.startIndex
+                } else if gap >= 2 {
+                    return nil
+                }
+                cell += Int((measure(String(word)) / space).rounded())
+                previous = word.endIndex
+            }
+            guard !fields.isEmpty else { return nil }
+            fields.append(String(line[fieldStart...]))
+            return (step, fields)
+        }
+        var index = 0
+        var original = 0
+        var mapped = cursor
+        while index < rows.count {
+            let first = index
+            index += 1
+            if let column = columns[first] {
+                while index < rows.count, let next = columns[index], column.step == next.step {
+                    index += 1
+                }
+            }
+            let block = rows[first..<index]
+            let length = block.reduce(0) { $0 + $1.utf16.count + 1 }
+            defer { original += length }
+            guard block.count >= 2, block.contains(where: { measure($0) > width }) else { continue }
+
+            // Use one column width for the whole block, even on shorter rows.
+            let fields = columns[first..<index].compactMap { $0?.fields }
+            let widest = fields.joined().map(measure).max() ?? width
+            let stride = ceil(widest / space) + 2
+            let count = max(1, Int((width / space + 2) / stride))
+            for (i, items) in zip(first..<index, fields) {
+                var line = ""
+                for (j, item) in items.enumerated() {
+                    if j > 0 {
+                        if j.isMultiple(of: count) { line += "\n" }
+                        else {
+                            let padding = Int(stride - ceil(measure(items[j - 1]) / space))
+                            line += String(repeating: " ", count: padding)
+                        }
+                    }
+                    line += item
+                }
+                if let cursor, cursor > original {
+                    mapped = mapped.map { $0 + line.utf16.count - rows[i].utf16.count }
+                }
+                rows[i] = line
+            }
+        }
+        return (rows.joined(separator: "\n"), mapped)
     }
 }

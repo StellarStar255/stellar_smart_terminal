@@ -153,6 +153,15 @@ struct Console: View {
     @AppStorage("phone.wrap") private var wrap = true
 
     private var busy: Bool { link.sending || link.switching || voice.active || preparingImage || composing }
+    private var terminalTitle: String {
+        let parts = link.selectedName.components(separatedBy: " · ")
+        guard parts.count == 3 else { return link.selectedName }
+        let suffix = " - Smart Terminal"
+        let window = parts[0].hasSuffix(suffix) ? String(parts[0].dropLast(suffix.count)) : parts[0]
+        let name = window == parts[1] ? window : window + " · " + parts[1]
+        return parts[2] == "1" && link.panes.count == 1 ? name : name + " · " + parts[2]
+    }
+
     private var landscape: Bool { verticalSize == .compact }
 
     private func scan() {
@@ -303,7 +312,7 @@ struct Console: View {
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Text(link.selectedName).font(.headline).lineLimit(1).truncationMode(.middle)
+                        Text(terminalTitle).font(.headline).lineLimit(1).truncationMode(.middle)
                         if link.panes.count > 1 {
                             Image(systemName: "chevron.up.chevron.down").font(.caption2.bold())
                         }
