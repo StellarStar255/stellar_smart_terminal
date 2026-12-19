@@ -460,8 +460,31 @@ def workspace_panes(root):
         yield root
 
 
-def workspace_details(root):
-    return [dict(cwd=term.get_cwd() or term._working_dir or '', label=term.get_split_label() or '')
+def workspace_preferences(term, default_forward):
+    prefs = {}
+    if not term.output_marker_enabled:
+        prefs['output_marker_enabled'] = False
+    if term.independent_font_size:
+        prefs['terminal_font_size_override'] = term.term_font.pointSize()
+    if term._mouse_click_forward_enabled != default_forward:
+        prefs['mouse_click_forward_enabled'] = term._mouse_click_forward_enabled
+    return prefs
+
+
+def restore_preferences(term, prefs):
+    term.set_output_marker_enabled(prefs.get('output_marker_enabled') is not False)
+    point_size = prefs.get('terminal_font_size_override')
+    if type(point_size) is int and 8 <= point_size <= 32:
+        term.independent_font_size = True
+        term.apply_font_size(point_size)
+    forward = prefs.get('mouse_click_forward_enabled')
+    if isinstance(forward, bool):
+        term.set_mouse_click_forward_enabled(forward)
+
+
+def workspace_details(root, default_forward):
+    return [dict(cwd=term.get_cwd() or term._working_dir or '', label=term.get_split_label() or '',
+                 preferences=workspace_preferences(term, default_forward))
             for term in workspace_panes(root)]
 
 
@@ -479,6 +502,11 @@ def restore_details(root, details):
     for term, item in zip(workspace_panes(root), details):
         if not isinstance(item, dict) or term.has_started():
             continue
+        # Older snapshots only stored preferences on the tab. Leave those
+        # first-slot settings intact when a detail contains just cwd and label.
+        prefs = item.get('preferences')
+        if isinstance(prefs, dict):
+            restore_preferences(term, prefs)
         cwd, label = item.get('cwd'), item.get('label')
         if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd):
             term.set_working_dir(cwd)

@@ -5860,15 +5860,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         geometry = pane_layout.snapshot(page, workspace=True)
                         if pane_layout.slots(geometry) == len(terms):
                             tab['pane_geometry'] = geometry
-                            tab['pane_details'] = pane_layout.workspace_details(page)
-                    if terms:
+                            tab['pane_details'] = pane_layout.workspace_details(page, w._mouse_click_forward_enabled)
+                    if terms and 'pane_details' not in tab:
                         term = w.active_terminal if w.active_terminal in terms else terms[0]
-                        if not term.output_marker_enabled:
-                            tab['output_marker_enabled'] = False
-                        if term.independent_font_size:
-                            tab['terminal_font_size_override'] = term.term_font.pointSize()
-                        if term._mouse_click_forward_enabled != w._mouse_click_forward_enabled:
-                            tab['mouse_click_forward_enabled'] = term._mouse_click_forward_enabled
+                        tab.update(pane_layout.workspace_preferences(term, w._mouse_click_forward_enabled))
                     tabs.append(tab)
             except Exception:
                 logger.debug("_collect_windows_snapshot: suppressed exception", exc_info=True)
@@ -6135,16 +6130,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             terms = self.tab_terminals.get(0, [])
             if terms and not terms[0].has_started():
                 terms[0].set_working_dir(cwd)
-        forward = entry.get('mouse_click_forward_enabled')
         terms = self.tab_terminals.get(0, [])
         if terms:
-            terms[0].set_output_marker_enabled(entry.get('output_marker_enabled') is not False)
-            point_size = entry.get('terminal_font_size_override')
-            if type(point_size) is int and 8 <= point_size <= 32:
-                terms[0].independent_font_size = True
-                terms[0].apply_font_size(point_size)
-        if terms and isinstance(forward, bool):
-            terms[0].set_mouse_click_forward_enabled(forward)
+            pane_layout.restore_preferences(terms[0], entry)
         name = entry.get('name') or ''
         if name:
             page0 = self.tab_widget.widget(0)

@@ -1750,6 +1750,65 @@ class LayoutDragTest(unittest.TestCase):
         self.assertTrue(dialog.log.item(0).toolTip())
         dialog.deleteLater()
 
+    def test_workspace_preferences_follow_visual_panes_after_swap_and_split(self):
+        import pane_layout as panes
+        w = self.new_window()
+        a, b = self.split_pair(w)
+        a.set_split_label('Lake')
+        b.set_split_label('Hill')
+        b.set_output_marker_enabled(False)
+        b.set_independent_font_size(True)
+        b.apply_font_size(19)
+        b.set_mouse_click_forward_enabled(not w._mouse_click_forward_enabled)
+
+        def preferences(term):
+            return (term.get_split_label(), term.output_marker_enabled,
+                    term.term_font.pointSize() if term.independent_font_size else None,
+                    term._mouse_click_forward_enabled)
+
+        def check_restore():
+            terms = list(panes.workspace_panes(w.tab_widget.widget(0)))
+            # Save with the muted pane active, even when it isn't the first slot.
+            w.active_terminal = b
+            entry = next(e for e in w._collect_windows_snapshot() if e['window_id'] == w._workspace_id)
+            dst = self.new_window()
+            dst._restore_tabs_from_snapshot(entry['tabs'], 0)
+            result = list(panes.workspace_panes(dst.tab_widget.widget(0)))
+            self.assertEqual(list(map(preferences, result)), list(map(preferences, terms)))
+            self.assertFalse(any(term.has_started() for term in result))
+
+        check_restore()
+        w.activateWindow()
+        b.setFocus()
+        self.app.processEvents()
+        w._layout_key_swap()
+        self.assertIs(next(panes.workspace_panes(w.tab_widget.widget(0))), b)
+        with patch.object(w, '_start_split_process'):
+            w._split_vertical_current_terminal()
+        c = next(term for term in w.tab_terminals[0] if term not in (a, b))
+        c.set_split_label('Forest')
+        c.set_independent_font_size(True)
+        c.apply_font_size(23)
+        check_restore()
+
+    def test_workspace_legacy_split_preferences_apply_only_to_first_slot(self):
+        import pane_layout as panes
+        w = self.new_window()
+        default = w._mouse_click_forward_enabled
+        entry = dict(pane_geometry=dict(vertical=True, sizes=[1, 1], children=[None, None]),
+                     pane_details=[dict(label='Lake'), dict(label='Hill')],
+                     output_marker_enabled=False, terminal_font_size_override=17,
+                     mouse_click_forward_enabled=not default)
+        w._restore_tabs_from_snapshot([entry], 0)
+        first, second = panes.workspace_panes(w.tab_widget.widget(0))
+        self.assertFalse(first.output_marker_enabled)
+        self.assertTrue(first.independent_font_size)
+        self.assertEqual(first.term_font.pointSize(), 17)
+        self.assertEqual(first._mouse_click_forward_enabled, not default)
+        self.assertTrue(second.output_marker_enabled)
+        self.assertFalse(second.independent_font_size)
+        self.assertEqual(second._mouse_click_forward_enabled, default)
+
     def test_workspace_restores_per_pane_details_without_running(self):
         import tempfile
         import pane_layout as panes
