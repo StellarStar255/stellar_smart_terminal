@@ -2351,6 +2351,9 @@ class _NavigatorEdgeTab(QWidget):
             elif not self._background_hover_blocked:
                 self._hover_reveal(pos)
             return
+        # A focus burst may synchronize visibility more than once before
+        # this first foreground poll can process the pending visit.
+        self._blocked_hover_rect = None
         if not self.isVisible():
             self._handle_visible_since = None
             # A native window manager may keep rejecting a show. Do not
@@ -2903,6 +2906,15 @@ class _NavigatorEdgeTab(QWidget):
         self._background_hover_blocked = True
         self._blocked_hover_rect = self.geometry()
 
+    def _restore_hover_guard(self):
+        pos = _navigator_cursor_pos(self.docked_screen)
+        visit = self._blocked_hover_rect
+        if visit is not None and self.isVisible() and visit == self.geometry() and visit.contains(pos):
+            self._stow_pointer = None
+        else:
+            self._blocked_hover_rect = None
+            self._stow_pointer = pos
+
     def _stop_background_checks(self):
         self._background_hover_blocked = False
         self._background_timer.stop()
@@ -2941,10 +2953,15 @@ class _NavigatorEdgeTab(QWidget):
             self._background_hover_blocked = False
             if visible:
                 if not self.hover_timer.isActive():
-                    self._stow_pointer = _navigator_cursor_pos(self.docked_screen)
+                    self._restore_hover_guard()
                     self.hover_timer.start(100)
             else:
                 self.hover_timer.stop()
+        elif self._background_timer.isActive() and self.revealed_anchor and self._hover_origin is not None:
+            # A foreground hover can remain visible on another display
+            # after deactivation. Keep tracking its exit just like a visit
+            # that began in the background.
+            self._background_hover = True
         if surface is self.panel and self.revealed_anchor and self._background_hover:
             # A deliberate visit can open immediately. If another window
             # covers the destination, restore the handle instead of leaving
@@ -2959,6 +2976,8 @@ class _NavigatorEdgeTab(QWidget):
                     self._stow_pointer = None
                     self._block_background_hover()
                 return
+            if not self.timer.isActive():
+                self.arm()
             confirm_reveal = True
         if surface is self.panel and visible and not surface.isVisible() and not confirm_reveal:
             # Dock and Stage Manager transitions can briefly expose the terminal
@@ -4064,12 +4083,7 @@ class WindowNavigatorPanel(QWidget):
                 tab._reveal_on_activate = False
                 QTimer.singleShot(0, tab.reveal)
                 return
-            pos = _navigator_cursor_pos(tab.docked_screen)
-            visit, tab._blocked_hover_rect = tab._blocked_hover_rect, None
-            # Only resume a real visit on the same visible handle. Let the
-            # regular hover poll enforce the button, marker and menu guards.
-            resume = visit is not None and tab.isVisible() and visit == tab.geometry() and visit.contains(pos)
-            tab._stow_pointer = None if resume else pos
+            tab._restore_hover_guard()
             tab._handle_retries = 0
             if not tab.isVisible():
                 tab._show_at_edge(tab)

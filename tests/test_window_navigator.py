@@ -1210,6 +1210,45 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.assertFalse(tab.hover_timer.isActive())
                     panel.hide()
 
+    def test_hover_exit_survives_deactivation_and_repeated_focus_changes(self):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from window_navigator import WindowNavigatorPanel
+
+        active = Qt.ApplicationState.ApplicationActive
+        inactive = Qt.ApplicationState.ApplicationInactive
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        tab = panel._edge_tab
+        self.app.applicationStateChanged.disconnect(tab._application_state_changed)
+        screen = panel.screen()
+        with patch('window_navigator.QApplication.applicationState', return_value=active) as state, patch(
+                'window_navigator._navigator_cursor_pos', return_value=screen.geometry().center()) as cursor:
+            panel.show()
+            tab.stow(screen, 'right', panel.frameGeometry())
+            cursor.return_value = tab.geometry().center()
+            tab._poll_edge()
+            self.assertTrue(panel.isVisible())
+            self.assertTrue(tab.timer.isActive())
+            with patch('window_navigator.QApplication.platformName', return_value='cocoa'), patch(
+                    'window_navigator.QApplication.screens', return_value=[screen, screen]), patch.object(
+                    tab, '_can_show_in_background', return_value=True), patch(
+                    'window_navigator._configure_passive_panel'):
+                for current in (inactive, active, inactive, inactive):
+                    state.return_value = current
+                    panel._sync_floating_visibility(current)
+                    self.assertTrue(tab.timer.isActive())
+                    tab.check_pointer()
+                    self.assertTrue(panel.isVisible())
+                cursor.return_value = screen.geometry().topLeft()
+                tab.check_pointer()
+                tab._outside_since = 0
+                tab.check_pointer()
+                self.assertFalse(panel.isVisible())
+                self.assertTrue(tab.isVisible())
+                self.assertTrue(tab.hover_timer.isActive())
+                panel.hide()
+
     def test_activation_only_resumes_a_blocked_handle_visit(self):
         from unittest.mock import patch
         from PyQt6.QtCore import Qt
@@ -1217,7 +1256,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
 
         active = Qt.ApplicationState.ApplicationActive
         inactive = Qt.ApplicationState.ApplicationInactive
-        for case in ('covered', 'refresh', 'focus burst', 'ordinary', 'left', 'hidden', 'moved'):
+        resumed = ('covered', 'refresh', 'focus burst', 'repeat', 'back to inactive')
+        for case in (*resumed, 'ordinary', 'left', 'hidden', 'moved'):
             with self.subTest(case=case):
                 panel = WindowNavigatorPanel()
                 self.addCleanup(panel.deleteLater)
@@ -1231,7 +1271,7 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     target = tab.geometry().center()
                     with patch('window_navigator.QApplication.platformName', return_value='cocoa'), patch(
                             'window_navigator.QApplication.screens', return_value=[screen, screen]), patch.object(
-                            tab, '_can_show_in_background', side_effect=lambda check_panel=False: not check_panel):
+                            tab, '_can_show_in_background', side_effect=lambda check_panel=False: not check_panel) as allowed:
                         state.return_value = inactive
                         panel._sync_floating_visibility(inactive)
                         cursor.return_value = target
@@ -1254,11 +1294,23 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                             tab._application_state_changed(active)
                             tab._focus_settle.stop()
                             tab._finish_focus_change()
+                        if case == 'back to inactive':
+                            panel._sync_floating_visibility(active)
+                            state.return_value = inactive
+                            allowed.side_effect = None
+                            allowed.return_value = True
+                            panel._sync_floating_visibility(inactive)
+                            tab._poll_edge()
+                            self.assertTrue(panel.isVisible())
+                            panel.hide()
+                            continue
                     if case != 'focus burst':
+                        panel._sync_floating_visibility(active)
+                    if case == 'repeat':
                         panel._sync_floating_visibility(active)
                     self.assertFalse(panel.isVisible())
                     tab._poll_edge()
-                    self.assertEqual(panel.isVisible(), case in ('covered', 'refresh', 'focus burst'))
+                    self.assertEqual(panel.isVisible(), case in resumed)
                     panel.hide()
 
     def test_delayed_handle_enter_respects_current_pointer_position(self):
