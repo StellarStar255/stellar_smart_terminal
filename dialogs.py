@@ -794,6 +794,30 @@ class _ProxyCombo(QComboBox):
         super().showPopup()
 
 
+class _TokenLimitsLabel(QLabel):
+    """Reserve all wrapped lines in the nested advanced settings grid."""
+
+    def _fit_lines(self):
+        # A previous minimum clamps heightForWidth even after widening.
+        self.setMinimumHeight(0)
+        self.setMinimumHeight(max(0, self.heightForWidth(self.width())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self._fit_lines()
+
+    def setText(self, text):
+        if self.text() != text:
+            super().setText(text)
+            if self.isVisible():
+                self._fit_lines()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit_lines()
+
+
 class LLMConfigDialog(QDialog):
     """LLM API 配置管理对话框"""
 
@@ -827,7 +851,8 @@ class LLMConfigDialog(QDialog):
                 cfg['cli_options'] = self._sanitize_cli_options(cfg['cli_options'])
         self.default_index = default_index if 0 <= default_index < len(configs) else 0
         self.setWindowTitle(t("llm.config_title"))
-        self.setMinimumSize(680, 460)
+        # Let Qt raise the minimum height when advanced fields wrap.
+        self.setMinimumWidth(680)
         self.resize(760, 500)
 
         # 使用唯一 ID 来稳定关联 item 和 config
@@ -1121,7 +1146,7 @@ class LLMConfigDialog(QDialog):
         adv_grid.addWidget(self.top_p_edit, 1, 3)
         adv_grid.addWidget(QLabel(t("llm.window_proxy" if self.window_scope else "llm.proxy_label")), 2, 0)
         adv_grid.addWidget(self.proxy_combo, 2, 1, 1, 3)
-        self.token_limits = QLabel()
+        self.token_limits = _TokenLimitsLabel()
         self.token_limits.setWordWrap(True)
         adv_grid.addWidget(self.token_limits, 3, 0, 1, 4)
         adv_grid.setColumnStretch(1, 1)

@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.34 release notes](docs/releases/v1.36.34.md) — AI Model Settings now asks before discarding edits. DeepSeek generates Git commit messages without thinking mode and can use up to 4,096 tokens.
+[v1.36.35 release notes](docs/releases/v1.36.35.md) — AI Model Settings now asks before discarding edits. DeepSeek generates Git commit messages without thinking mode and can use up to 4,096 tokens.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

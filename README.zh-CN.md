@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.34 更新说明](docs/releases/v1.36.34.md) — AI 模型设置关闭前会提示保存修改。DeepSeek 生成 Git 提交说明时关闭思考模式，上限提高到 4096 Token。
+[v1.36.35 更新说明](docs/releases/v1.36.35.md) — AI 模型设置关闭前会提示保存修改。DeepSeek 生成 Git 提交说明时关闭思考模式，上限提高到 4096 Token。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

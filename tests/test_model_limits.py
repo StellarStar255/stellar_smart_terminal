@@ -274,3 +274,35 @@ def test_cancel_during_stream_never_emits_final_result(caplog):
     failed.assert_not_called()
     assert 'Inline completion success' not in caplog.text
     assert reply.close.called
+
+
+@pytest.mark.parametrize('language', ['en', 'fr', 'ar'])
+def test_wrapped_token_limits_fit_after_resize_and_profile_switch(model_app, language):
+    from dialogs import LLMConfigDialog
+    from i18n import get_language, set_language
+
+    previous = get_language()
+    set_language(language)
+    dialog = LLMConfigDialog([{'name': 'Garden', 'api_base': 'https://api.deepseek.com/v1'},
+                              {'name': 'Forest', 'cli': 'codex'}])
+    try:
+        font = dialog.font()
+        font.setPixelSize(18)
+        dialog.setFont(font)
+        dialog.show()
+        dialog.adv_toggle.click()
+        label = dialog.token_limits
+        for width in (680, 1100, 710):
+            dialog.resize(width, 460)
+            dialog.config_list.setCurrentRow(1)
+            dialog.config_list.setCurrentRow(0)
+            for _ in range(4):
+                model_app.processEvents()
+            assert label.isVisible()
+            assert label.height() >= label.heightForWidth(label.width())
+            assert dialog.adv_widget.rect().contains(label.geometry())
+            assert dialog.editor_panel.rect().contains(dialog.adv_widget.geometry())
+    finally:
+        dialog.reject()
+        dialog.deleteLater()
+        set_language(previous)
