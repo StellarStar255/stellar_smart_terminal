@@ -250,7 +250,8 @@ final class Link: ObservableObject {
     var activePin: String? { current?.pin ?? saved?.pin }
     private var retry: Task<Void, Never>?
     private var attempts = 0
-    private var resumeOnActive = false
+    private var resumeOnActive: Search?
+    private var reconnectMode: Search = .selected
     private var pathMonitor: NWPathMonitor?
     private var pathChanged: Task<Void, Never>?
 
@@ -329,6 +330,7 @@ final class Link: ObservableObject {
         searching = true
         choosing = mode != .refresh
         if choosing {
+            reconnectMode = mode
             autoRetry = true
             retry?.cancel()
             retryAt = nil
@@ -416,13 +418,16 @@ final class Link: ObservableObject {
     }
 
     func background() {
-        let shouldResume = resumeOnActive || (autoRetry && !sending)
+        let resume = resumeOnActive ?? (autoRetry && !sending ? reconnectMode : nil)
         if connected || retry != nil || searching { disconnect("回到前台后可继续连接") }
-        resumeOnActive = shouldResume
+        resumeOnActive = resume
     }
 
     func foreground() {
-        if resumeOnActive { resumeOnActive = false; reconnect() }
+        guard let mode = resumeOnActive else { return }
+        resumeOnActive = nil
+        attempts = 0
+        discover(mode)
     }
 
     private func start(_ invite: Invite, savedConnection: Bool) {
@@ -537,6 +542,7 @@ final class Link: ObservableObject {
                 }
                 if let text = reply["screen"] as? String {
                     self.rememberEndpoint(reply)
+                    self.reconnectMode = .selected
                     if let items = reply["panes"] as? [[String: String]], let id = reply["target"] as? String {
                         self.panes = items.compactMap { row in
                             guard let key = row["id"], let name = row["name"] else { return nil }
@@ -726,6 +732,7 @@ final class Link: ObservableObject {
         let again = retryable && autoRetry && !sending
         disconnect(reason)
         guard again else { return }
+        reconnectMode = automatic ? .automatic : .selected
         autoRetry = true
         attempts = min(5, attempts + 1)
         let delay = min(30, 1 << attempts)
@@ -746,7 +753,8 @@ final class Link: ObservableObject {
         pathChanged = nil
         retryAt = nil
         autoRetry = false
-        resumeOnActive = false
+        resumeOnActive = nil
+        reconnectMode = .selected
         current = nil
         pendingReturn?.cancel()
         pendingReturn = nil

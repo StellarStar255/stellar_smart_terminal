@@ -842,8 +842,9 @@ def test_start_phone_service_before_terminal_and_attach_once(share, empty):
     wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
 
 
-def test_launch_from_idle_requires_authorized_project(share, tmp_path, monkeypatch):
-    dialog, term, phone, frames, writes = idle_share(share)
+@pytest.mark.parametrize("cancel", [None, "revoke", "disconnect"])
+def test_launch_from_idle_requires_authorized_project(share, tmp_path, monkeypatch, cancel):
+    dialog, term, phone, frames, writes = idle_share(share, empty=cancel is not None)
     owner = dialog.parent()
     owner._window_cwd = str(tmp_path)
     launched = []
@@ -856,7 +857,7 @@ def test_launch_from_idle_requires_authorized_project(share, tmp_path, monkeypat
     child.screen = SimpleNamespace(display=["Fern"])
     child.get_split_label = lambda: None
     child.is_running = lambda: child._backend is not None
-    child.is_starting = lambda: False
+    child.is_starting = lambda: cancel is not None
     owner._owns_terminal = lambda item: item in (term, child)
 
     def add_tab(**kwargs):
@@ -879,8 +880,89 @@ def test_launch_from_idle_requires_authorized_project(share, tmp_path, monkeypat
     assert not launched and not writes
     request["project"] = frames[-1]["projects"][0]["id"]
     phone.sendTextMessage(json.dumps(request))
+    if cancel:
+        wait_for(lambda: dialog.pending_launch is not None)
+        if cancel == "revoke":
+            dialog.launch.setChecked(False)
+        else:
+            phone.abort()
+            wait_for(lambda: dialog.phone is None)
+        child.is_starting = lambda: False
+        dialog.check_launch()
+        dialog.refresh()
+        assert not dialog.targets and not dialog.pending_launch
+        assert not any(f.get("created") for f in frames)
+        dialog.reject()
+        return
     wait_for(lambda: any(f.get("created") for f in frames))
     assert launched == [(["test-shell"], str(tmp_path.resolve()))]
     assert dialog.terminal is child and dialog.selected == dialog.primary
     assert any(f.get("screen") == "Fern" and f["control"] for f in frames)
+    dialog.reject()
+
+
+def test_first_pane_started_during_scope_change_is_not_listed_twice(share):
+    dialog, term, phone, frames, _ = idle_share(share, empty=True)
+    owner = dialog.parent()
+    owner.tab_terminals = {0: [term]}
+    owner.tab_widget = SimpleNamespace(tabText=lambda _: "Seedlings")
+    term.get_split_label = lambda: None
+    term._backend = object()
+    dialog.multiple.click()
+    dialog.refresh()
+    assert len(dialog.targets) == 1
+    assert dialog.selected == dialog.primary
+    wait_for(lambda: frames[-1].get("panes"))
+    assert len(frames[-1]["panes"]) == 1
+    phone.close()
+    dialog.reject()
+
+
+def test_waiting_share_does_not_follow_focus_or_capture_other_tabs(share):
+    dialog, term, phone, frames, writes = idle_share(share)
+    owner = dialog.parent()
+    other = QWidget(owner)
+    other._backend = object()
+    other._cleaned_up = False
+    other.is_running = lambda: True
+    owner._owns_terminal = lambda item: item in (term, other)
+    owner._current_active_terminal = lambda: other
+    owner.terminal = other
+    owner.tab_terminals = {0: [term], 1: [other]}
+    owner.tab_widget = SimpleNamespace(tabText=lambda idx: str(idx))
+    term.get_split_label = lambda: None
+    dialog.refresh()
+    assert not dialog.targets and frames[-1].get("waiting")
+    term._backend = object()
+    dialog.refresh()
+    wait_for(lambda: frames[-1].get("panes"))
+    assert len(dialog.targets) == 1 and dialog.targets[dialog.primary][1] is term
+    assert not writes
+    phone.close()
+    dialog.reject()
+
+
+def test_waiting_share_keeps_one_id_when_only_one_of_two_new_panes_survives(share):
+    dialog, term, phone, frames, _ = idle_share(share, empty=True)
+    owner = dialog.parent()
+    other = QWidget(owner)
+    owner._owns_terminal = lambda item: item in (term, other)
+    owner.tab_widget = SimpleNamespace(tabText=lambda idx: str(idx))
+    owner.tab_terminals = {0: [term, other]}
+    for pane in (term, other):
+        pane._backend = object()
+        pane._cleaned_up = False
+        pane.is_running = lambda: True
+        pane.get_split_label = lambda: None
+        pane.screen = SimpleNamespace(display=["Orchard"])
+        pane._screen_lock = threading.Lock()
+    dialog.multiple.click()
+    wait_for(lambda: len(frames[-1].get("panes", [])) == 2)
+    first_id = dialog.selected
+    owner.tab_terminals = {0: [term]}
+    other._cleaned_up = True
+    dialog.refresh()
+    assert list(dialog.targets) == [first_id]
+    assert dialog.selected == first_id
+    phone.close()
     dialog.reject()

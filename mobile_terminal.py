@@ -514,9 +514,15 @@ class Pairing(QDialog):
             return
         if self.terminal is None and self.await_first_pane:
             panes = [term for group in getattr(self.parent(), "tab_terminals", {}).values() for term in group]
-            if len(panes) == 1 and self.parent()._owns_terminal(panes[0]):
+            if not panes:
+                return
+            # Only the first unambiguous desktop pane can be auto-attached.
+            # Never adopt a later survivor, or bypass finish_launch when a
+            # phone-created process finishes after cancellation.
+            self.await_first_pane = False
+            if (len(panes) == 1 and self.parent()._owns_terminal(panes[0])
+                    and not getattr(panes[0], "_phone_created", False)):
                 self.terminal = panes[0]
-                self.await_first_pane = False
         term = self.terminal
         if term is None or not term.is_running():
             return
@@ -525,7 +531,8 @@ class Pairing(QDialog):
         self.targets[self.primary] = (self.parent(), term, term._backend)
         if self.selected == previous:
             self.selected = self.primary
-        self.sync_watches()
+        if self.approved or self.persistent:
+            self.sync_watches()
         self.update_label()
 
     def name(self, key):
@@ -642,6 +649,7 @@ class Pairing(QDialog):
         name = (folder.name or str(folder)) + (" · Codex" if kind == "codex" else " · Shell")
         index = owner._add_new_tab(tab_name=name, tab_cwd=str(folder))
         term = owner.tab_terminals[index][0]
+        term._phone_created = True
         term.start_process(command, cwd=str(folder))
         if previous is not None and owner.tab_widget.indexOf(previous) >= 0:
             owner.tab_widget.setCurrentWidget(previous)
@@ -689,6 +697,8 @@ class Pairing(QDialog):
         self.rebuild_scope(enabled)
 
     def rebuild_scope(self, enabled):
+        # Resolve the first pane before enumerating the remaining panes.
+        self.attach_started_terminal()
         self.selected = self.primary
         self.targets = {k: v for k, v in self.targets.items() if k == self.primary}
         if enabled:

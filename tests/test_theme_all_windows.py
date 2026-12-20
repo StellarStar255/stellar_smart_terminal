@@ -9,6 +9,9 @@
 import os
 import sys
 import unittest
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -19,6 +22,14 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from PyQt6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        # A previously saved toolbar may hide the controls used by the hover test.
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        config = patch('app_config.get_config_path', return_value=Path(directory.name) / 'config.json')
+        config.start()
+        self.addCleanup(config.stop)
 
     def _make_windows(self, n=2):
         import main_window
@@ -41,7 +52,6 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
             self.app.processEvents()
 
     def test_saved_graphite_theme_restores_under_its_new_name(self):
-        from unittest.mock import patch
         from i18n import t
 
         with patch('app_config.read_config', return_value={'theme': 'VS Code 深色'}):
@@ -136,7 +146,8 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
             for theme in ('暗夜紫', '浅色', '石墨灰'):
                 window._apply_theme(theme)
                 self.app.processEvents()
-                for button in (window.manage_preset_btn, window.explorer_toggle_btn,
+                self.assertTrue(window.preset_switch_btn.isVisible())
+                for button in (window.phone_btn, window.manage_preset_btn, window.explorer_toggle_btn,
                                window.git_toggle_btn, window.remote_toggle_btn, window.log_toggle_btn):
                     for checked in ((False, True) if button.isCheckable() else (False,)):
                         with self.subTest(theme=theme, button=button.text(), checked=checked):
