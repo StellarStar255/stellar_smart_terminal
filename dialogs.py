@@ -824,12 +824,13 @@ class LLMConfigDialog(QDialog):
         for cfg in self.configs:
             if 'cli_options' in cfg:
                 cfg['cli_options'] = self._sanitize_cli_options(cfg['cli_options'])
-        self.default_index = default_index
+        self.default_index = default_index if 0 <= default_index < len(configs) else 0
         self.setWindowTitle(t("llm.config_title"))
         self.setMinimumSize(680, 460)
         self.resize(760, 500)
 
         # 使用唯一 ID 来稳定关联 item 和 config
+        self._invalid_numbers = {}
         self._config_id_counter = 0
         self._config_map = {}  # id -> config
         for c in self.configs:
@@ -847,6 +848,7 @@ class LLMConfigDialog(QDialog):
         self.finished.connect(self._cancel_cli_test)
         self._setup_ui()
         self._apply_style()
+        self.save_settings = None
         self._initial_settings = self._settings_snapshot()
 
     def _settings_snapshot(self):
@@ -875,7 +877,7 @@ class LLMConfigDialog(QDialog):
 
     def closeEvent(self, event):
         # The explicit Cancel button calls reject() directly and skips this prompt.
-        if self._settings_snapshot() != self._initial_settings:
+        if self._first_invalid_number() or self._settings_snapshot() != self._initial_settings:
             buttons = QMessageBox.StandardButton
             choice = QMessageBox.question(
                 self, t('llm.config_title'), t('llm.save_changes'),
@@ -1159,6 +1161,7 @@ class LLMConfigDialog(QDialog):
         self.timeout_edit.blockSignals(True)
         self.timeout_edit.setText(str(local_ai_cli.cli_timeout(config) if cli else config.get('timeout', 30)))
         self.timeout_edit.blockSignals(False)
+        self._restore_number_edits(config)
         self._update_source_fields(cli)
 
     def _pick_proxy(self, index):
@@ -1507,6 +1510,7 @@ class LLMConfigDialog(QDialog):
                 self.max_tokens_edit.setText(str(config.get('max_tokens', 4096)))
                 self.temperature_edit.setText(str(config.get('temperature', 1.0)))
                 self.top_p_edit.setText(str(config.get('top_p', 1.0)))
+                self._restore_number_edits(config)
                 self.proxy_edit.setText(self._profile_proxy(config) or '')
                 # 同步角色胶囊状态（chips 只连 clicked，setChecked 不会触发回调）
                 idx = self.configs.index(config)
@@ -1564,6 +1568,31 @@ class LLMConfigDialog(QDialog):
             # 更新列表显示（保留默认/补全/Git 标记）
             item.setText(self._item_label(config))
 
+    def _number_fields(self, config):
+        if config.get('cli'):
+            yield 'cli_timeout', self.timeout_edit, 120, None
+        else:
+            yield 'timeout', self.timeout_edit, 30, None
+            yield 'max_tokens', self.max_tokens_edit, 4096, None
+            yield 'temperature', self.temperature_edit, 1.0, 2
+            yield 'top_p', self.top_p_edit, 1.0, 1
+
+    def _first_invalid_number(self):
+        # Preserve drafts for inactive providers, but only validate fields
+        # the user can see when saving the selected provider.
+        for row, config in enumerate(self.configs):
+            for key, edit, _, maximum in self._number_fields(config):
+                if (config['_id'], key) in self._invalid_numbers:
+                    return row, edit, maximum
+
+    def _restore_number_edits(self, config):
+        for key, edit, _, _ in self._number_fields(config):
+            raw = self._invalid_numbers.get((config['_id'], key))
+            if raw is not None:
+                blocked = edit.blockSignals(True)
+                edit.setText(raw)
+                edit.blockSignals(blocked)
+
     def _on_field_changed(self):
         """同步当前编辑的字段到配置"""
         if self._closing:
@@ -1576,28 +1605,20 @@ class LLMConfigDialog(QDialog):
             config['api_base'] = self.api_base_edit.text()
             config['api_key'] = self.api_key_edit.text()
             config['model'] = self.model_edit.text()
-            # 数值字段需要验证和转换
-            try:
-                timeout_key = 'cli_timeout' if config.get('cli') else 'timeout'
-                value = int(self.timeout_edit.text() or (120 if config.get('cli') else 30))
-                if value > 0:
-                    config[timeout_key] = value
-            except ValueError:
-                pass  # Keep the last valid timeout while the field is being edited.
-            try:
-                config['max_tokens'] = int(self.max_tokens_edit.text()) if self.max_tokens_edit.text() else 4096
-            except ValueError:
-                config['max_tokens'] = 4096
-            try:
-                temp = float(self.temperature_edit.text()) if self.temperature_edit.text() else 1.0
-                config['temperature'] = max(0.0, min(2.0, temp))  # 限制范围 0-2
-            except ValueError:
-                config['temperature'] = 1.0
-            try:
-                top_p = float(self.top_p_edit.text()) if self.top_p_edit.text() else 1.0
-                config['top_p'] = max(0.0, min(1.0, top_p))  # 限制范围 0-1
-            except ValueError:
-                config['top_p'] = 1.0
+            for key, edit, default, maximum in self._number_fields(config):
+                raw = edit.text()
+                field = (cid, key)
+                try:
+                    value = type(default)(raw) if raw else default
+                    if not (0 <= value <= maximum if maximum else value > 0):
+                        raise ValueError
+                except ValueError:
+                    # Preserve unfinished edits across profile changes. Never
+                    # write an invalid value that invalidates the whole list.
+                    self._invalid_numbers[field] = raw
+                else:
+                    self._invalid_numbers.pop(field, None)
+                    config[key] = value
             if not self.window_scope:
                 config['proxy'] = self.proxy_edit.text()
 
@@ -1611,16 +1632,19 @@ class LLMConfigDialog(QDialog):
             self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
             self.toggle_key_btn.setText(t("llm.show_key"))
 
-    def _add_config(self):
+    def _append_config(self, config):
+        if not self.configs:
+            self.default_index = 0
         cid = self._next_config_id()
-        new_config = self.DEFAULT_CONFIG.copy()
-        new_config['_id'] = cid
-        new_config['name'] = t("llm.default_name", n=len(self.configs) + 1)
-        self.configs.append(new_config)
-        self._config_map[cid] = new_config
-        item = QListWidgetItem(new_config['name'])
+        config['_id'] = cid
+        self.configs.append(config)
+        self._config_map[cid] = config
+        item = QListWidgetItem(self._item_label(config))
         item.setData(Qt.ItemDataRole.UserRole, cid)
         self.config_list.addItem(item)
+
+    def _add_config(self):
+        self._append_config(dict(self.DEFAULT_CONFIG, name=t("llm.default_name", n=len(self.configs) + 1)))
         self.config_list.setCurrentRow(len(self.configs) - 1)
 
     def _delete_config(self):
@@ -1638,6 +1662,7 @@ class LLMConfigDialog(QDialog):
                 return
             config_index = self.configs.index(config)
             self.configs.remove(config)
+            self._invalid_numbers = {k: v for k, v in self._invalid_numbers.items() if k[0] != cid}
             if cid in self._config_map:
                 del self._config_map[cid]
             self.config_list.takeItem(row)
@@ -1700,8 +1725,9 @@ class LLMConfigDialog(QDialog):
         # 整数字段
         for key, default in (('timeout', 30), ('max_tokens', 4096)):
             try:
-                config[key] = int(raw[key]) if raw.get(key) not in (None, '') else default
-            except (ValueError, TypeError):
+                value = int(raw[key]) if raw.get(key) not in (None, '') else default
+                config[key] = value if value > 0 else default
+            except (ValueError, TypeError, OverflowError):
                 config[key] = default
         # 浮点字段（带范围限制）
         try:
@@ -1737,19 +1763,9 @@ class LLMConfigDialog(QDialog):
         if not items:
             QMessageBox.warning(self, t("llm.paste_failed"), t("llm.invalid_config"))
             return
-        last_row = -1
         for raw in items:
-            config = self._sanitize_config(raw)
-            cid = self._next_config_id()
-            config['_id'] = cid
-            self.configs.append(config)
-            self._config_map[cid] = config
-            list_item = QListWidgetItem(config['name'])
-            list_item.setData(Qt.ItemDataRole.UserRole, cid)
-            self.config_list.addItem(list_item)
-            last_row = self.config_list.count() - 1
-        if last_row >= 0:
-            self.config_list.setCurrentRow(last_row)
+            self._append_config(self._sanitize_config(raw))
+        self.config_list.setCurrentRow(len(self.configs) - 1)
         notify(self, t("llm.paste_done", n=len(items)))
 
     def _on_rows_moved(self, parent, start, end, destination, row):
@@ -1780,18 +1796,30 @@ class LLMConfigDialog(QDialog):
 
     def accept(self):
         """重写 accept 方法，确保当前编辑在关闭前被保存"""
+        invalid = self._first_invalid_number()
+        if invalid:
+            row, edit, maximum = invalid
+            self.config_list.setCurrentRow(row)
+            self.adv_toggle.setChecked(True)
+            edit.setFocus()
+            edit.selectAll()
+            hint = t("llm.number_range", maximum=maximum) if maximum else t("llm.positive_integer")
+            QMessageBox.warning(self, t("llm.config_title"), hint)
+            return
         if self.window_proxy_changed:
             try:
                 self.window_proxy = proxy_settings.proxy_url(self.window_proxy)
             except ValueError as exc:
                 QMessageBox.warning(self, t("llm.window_proxy"), str(exc))
                 return
+        if self.save_settings is not None:
+            if not self.save_settings(self):
+                return
+        elif self.window_proxy_changed:
             if not proxy_settings.remember(self.window_proxy):
                 QMessageBox.warning(self, t("llm.window_proxy"), t("llm.proxy_save_failed"))
                 return
         self._closing = True
-        # 保存当前编辑
-        self._on_field_changed()
         super().accept()
 
     @staticmethod

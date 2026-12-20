@@ -438,6 +438,9 @@ TRANSLATIONS = {
     "preset.json_imported": {"zh": "已导入 {n} 条，跳过 {skipped} 条重复项。点 OK 保存。", "en": "Imported {n} presets; skipped {skipped} duplicates. Click OK to save.", "fr": "{n} préréglages importés ; {skipped} doublons ignorés. Cliquez sur OK pour enregistrer."},
 
     # ===== LLM 配置对话框 =====
+    "llm.settings_changed": {"zh": "其他窗口已修改模型配置。请保留需要的修改，取消后重新打开设置以查看最新配置。", "en": "Model settings changed in another window. Copy any edits you need, then cancel and reopen settings to see the latest version.", "fr": "Les réglages ont changé dans une autre fenêtre. Copiez vos modifications, annulez puis rouvrez les réglages."},
+    "llm.number_range": {"zh": "请输入 0 到 {maximum} 之间的数值。", "en": "Enter a number from 0 to {maximum}.", "fr": "Saisissez un nombre entre 0 et {maximum}."},
+    "llm.positive_integer": {"zh": "请输入大于 0 的整数。", "en": "Enter a positive integer.", "fr": "Saisissez un entier positif."},
     "llm.save_changes": {"zh": "是否保存对 AI 模型配置的修改？", "en": "Save changes to AI model settings?", "fr": "Enregistrer les modifications des réglages des modèles IA ?"},
     "llm.config_title": {"zh": "AI 模型配置", "en": "AI Model Settings", "fr": "Réglages des modèles IA"},
     "llm.source": {"zh": "模型来源", "en": "Provider", "fr": "Fournisseur"},

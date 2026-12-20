@@ -151,3 +151,17 @@ def test_failed_export_preserves_previous_file(tmp_path, config_path, monkeypatc
         settings_transfer.export_settings(export)
     assert export.read_bytes() == b'previous export'
     assert not list(tmp_path.glob('.settings_*.tmp'))
+
+
+def test_legacy_bad_model_limits_do_not_hide_other_profiles(config_path):
+    profiles = [{'name': 'Garden', 'max_tokens': -1, 'api_key': 'sample-key'},
+                {'name': 'Meadow', 'timeout': 0, 'temperature': 9, 'top_p': -1},
+                {'name': 'Forest', 'model': 'oak', 'max_tokens': 8192}]
+    config_path.write_text(json.dumps({'llm_configs': profiles, 'default_llm_config': 2}))
+    original = config_path.read_bytes()
+    settings = app_config.read_config()
+    assert settings['llm_configs'] == [dict(profiles[0], max_tokens=4096),
+                                       dict(profiles[1], timeout=30, temperature=1.0, top_p=1.0),
+                                       profiles[2]]
+    assert settings['default_llm_config'] == 2
+    assert config_path.read_bytes() == original

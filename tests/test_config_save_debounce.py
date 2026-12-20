@@ -77,13 +77,15 @@ class TestConfigSaveTiming(unittest.TestCase):
         profiles = [default, assigned]
         try:
             with (mock.patch.object(win, 'llm_configs', profiles),
-                  mock.patch.object(win, '_save_config') as save):
+                  mock.patch.object(self.app_config, 'read_config', return_value={}),
+                  mock.patch.object(self.app_config, 'update_config_with', return_value=True) as save):
                 def repair(dialog):
                     self.assertEqual(dialog.config_list.currentRow(), 1)
                     self.assertEqual(dialog.api_base_edit.text(), '')
                     self.assertEqual(dialog.api_key_edit.text(), '')
                     dialog.api_base_edit.setText('http://localhost:8080/v1')
-                    return dialog.DialogCode.Accepted
+                    dialog.accept()
+                    return dialog.result()
 
                 with mock.patch.object(LLMConfigDialog, 'exec', repair):
                     win._show_llm_config(selected_config=win.get_git_llm_config())

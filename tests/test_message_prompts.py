@@ -591,3 +591,26 @@ def test_update_download_retry_and_restart_preference(app, saved):
         install.assert_called_once()
         window._close_all_windows_as_batch.assert_called_once()
     window.deleteLater()
+
+
+@pytest.mark.parametrize('language', SUPPORTED_LANGUAGES)
+def test_translated_standard_buttons_fit_model_settings_prompt(app, language):
+    from dialogs import LLMConfigDialog
+    set_language(language)
+    parent = LLMConfigDialog([{'name': 'Garden'}])
+    box = MessageBox(parent)
+    try:
+        box.setWindowTitle(t('llm.config_title'))
+        box.setText(t('llm.save_changes'))
+        box.setIcon(MessageBox.Icon.Question)
+        box.setStandardButtons(B.Save | B.Discard | B.Cancel)
+        box.setDefaultButton(B.Cancel)
+        box.show()
+        app.processEvents()
+        assert box.button(B.Discard).text() == t('git.menu_discard')
+        for button in box.buttons():
+            assert button.width() >= button.minimumSizeHint().width()
+            assert button.mapTo(box, button.rect().topRight()).x() < box.width()
+    finally:
+        box.reject()
+        parent.deleteLater()

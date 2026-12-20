@@ -54,19 +54,19 @@ def history(config=None):
     return list(dict.fromkeys(url for value in values if (url := saved_url(value))))
 
 
+def add_to_history(cfg, url):
+    if not url:
+        return False
+    items = history(cfg)
+    if url not in items:
+        items.append(url)
+    return app_config.merge_patch(cfg, {'git_proxies': items})
+
+
 def remember(url):
     if not url:
         return True
-
-    def add(cfg):
-        items = history(cfg)
-        if url not in items:
-            items.append(url)
-        if items == cfg.get('git_proxies'):
-            return False
-        cfg['git_proxies'] = items
-
-    return app_config.update_config_with(add, description='remember proxy')
+    return app_config.update_config_with(lambda cfg: add_to_history(cfg, url), description='remember proxy')
 
 
 def replace(old, new):

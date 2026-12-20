@@ -177,6 +177,23 @@ def validate_settings(settings):
                         raise ValueError(f'invalid setting {key}[{i}]: invalid regex') from None
 
 
+def model_profiles_for_read(profiles):
+    """Recover invalid numeric fields from older editors without changing the file."""
+    if not isinstance(profiles, list) or not all(isinstance(p, dict) for p in profiles):
+        return profiles
+    result = []
+    for profile in profiles:
+        record = profile.copy()
+        for key, default in (('timeout', 30), ('max_tokens', 4096)):
+            if key in record and not _number(record[key], 1, integer=True):
+                record[key] = default
+        for key, maximum in (('temperature', 2), ('top_p', 1)):
+            if key in record and not _number(record[key], 0, maximum):
+                record[key] = 1.0
+        result.append(record)
+    return result
+
+
 def config_for_read(config):
     """Return a usable copy plus invalid field names; never rewrite source data.
 
@@ -184,6 +201,8 @@ def config_for_read(config):
     back to each caller's normal defaults without discarding unrelated settings.
     """
     result = dict(config)
+    if 'llm_configs' in result:
+        result['llm_configs'] = model_profiles_for_read(result['llm_configs'])
     invalid = []
     for key in PORTABLE_KEYS:
         if key not in result:

@@ -109,6 +109,10 @@ class MessageBox(QMessageBox):
                     or self.buttonRole(button) == self.ButtonRole.DestructiveRole):
                 button.setProperty('danger', True)
                 button.style().polish(button)
+            # Qt may retain the size of the original standard caption after
+            # translation (e.g. Discard becomes Discard Changes).
+            button.ensurePolished()
+            button.setMinimumWidth(max(button.minimumWidth(), button.minimumSizeHint().width()))
         if not self.defaultButton():
             for kind in (B.Cancel, B.No, B.Ok, B.Close):
                 if self.button(kind):

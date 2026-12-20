@@ -19,6 +19,8 @@ def windows(tmp_path, monkeypatch):
     app_config.update_config({'git_proxy': 'localhost:8111', 'llm_configs': [
         {'name': 'Catalog', 'model': 'demo', 'proxy': '8112'}]})
     app = QApplication.instance() or QApplication([])
+    # Scope deferred workspace checkpoints to this temporary configuration.
+    monkeypatch.setattr(app, '_ws_checkpoint_timer', None, raising=False)
     a, b = MainWindow(), MainWindow()
     a.show()
     b.show()
@@ -30,6 +32,9 @@ def windows(tmp_path, monkeypatch):
             win._force_closing = True
             win.close()
             win.deleteLater()
+        if app._ws_checkpoint_timer is not None:
+            app._ws_checkpoint_timer.stop()
+            app._ws_checkpoint_timer.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
@@ -109,3 +114,77 @@ def test_explicit_proxy_overrides_inherited_bypass_for_child_only():
     proxy_settings.apply_env(env, url)
     assert env['no_proxy'] == env['NO_PROXY'] == 'localhost,127.0.0.1,::1'
     assert env['https_proxy'] == env['HTTPS_PROXY'] == url
+
+
+def test_settings_failed_write_keeps_draft_and_retries_atomically(windows):
+    from dialogs import QMessageBox
+    from i18n import t
+    a, b = windows
+    old = a._window_proxy
+    original = app_config.read_config()
+    buttons = QMessageBox.StandardButton
+
+    def edit(dialog):
+        dialog.show()
+        dialog.model_edit.setText('cedar')
+        dialog.git_chip.click()
+        dialog._edit_proxy('8333')
+        with (patch.object(app_config, 'atomic_write_json', return_value=False),
+              patch.object(QMessageBox, 'question', return_value=buttons.Save),
+              patch.object(QMessageBox, 'warning') as warn):
+            dialog.close()
+            warn.assert_called_once()
+        assert dialog.isVisible() and dialog.model_edit.text() == 'cedar'
+        assert a.llm_configs == original['llm_configs']
+        assert a._window_proxy == old
+        assert app_config.read_config() == original
+        assert a.statusbar.currentMessage() != t('status.llm_config_saved')
+        with patch.object(QMessageBox, 'question', return_value=buttons.Save):
+            dialog.close()
+        return dialog.result()
+
+    with patch.object(LLMConfigDialog, 'exec', edit):
+        a._show_llm_config()
+    assert a.get_git_llm_config()['model'] == 'cedar'
+    assert a._window_proxy == 'http://127.0.0.1:8333'
+    assert a._window_proxy in proxy_settings.history()
+    assert a.statusbar.currentMessage() == t('status.llm_config_saved')
+    b._save_config()
+    assert app_config.read_config()['llm_configs'] == a.llm_configs
+
+    def reopen(dialog):
+        assert dialog.model_edit.text() == 'cedar'
+        assert dialog.git_chip.isChecked()
+        dialog.reject()
+        return dialog.result()
+
+    with patch.object(LLMConfigDialog, 'exec', reopen):
+        b._show_llm_config()
+
+
+def test_settings_do_not_overwrite_concurrent_profile_edit(windows):
+    from dialogs import QMessageBox
+    from i18n import t
+    a, b = windows
+
+    def second(dialog):
+        dialog.model_edit.setText('oak')
+        dialog.accept()
+        return dialog.result()
+
+    def first(dialog):
+        dialog.show()
+        dialog.model_edit.setText('maple')
+        with patch.object(LLMConfigDialog, 'exec', second):
+            b._show_llm_config()
+        with patch.object(QMessageBox, 'warning') as warning:
+            dialog.accept()
+            assert warning.call_args.args[2] == t('llm.settings_changed')
+        assert dialog.isVisible() and dialog.model_edit.text() == 'maple'
+        dialog.reject()
+        return dialog.result()
+
+    with patch.object(LLMConfigDialog, 'exec', first):
+        a._show_llm_config()
+    a._save_config()
+    assert app_config.read_config()['llm_configs'][0]['model'] == 'oak'

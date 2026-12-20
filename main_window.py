@@ -6357,28 +6357,59 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def _show_llm_config(self, *, selected_config=None):
         """显示 LLM API 配置对话框"""
-        dialog = LLMConfigDialog(self.llm_configs, self.default_llm_config, self,
+        from config_schema import model_profiles_for_read
+
+        # Another window may have saved profiles since this window opened.
+        disk = app_config.read_config()
+        profiles = disk.get('llm_configs', self.llm_configs)
+        default = disk.get('default_llm_config', self.default_llm_config)
+        dialog = LLMConfigDialog(profiles, default, self,
                                  theme=self.THEMES.get(self.current_theme, self.THEMES["午夜黑"]),
                                  window_scope=True, window_proxy=self._window_proxy,
                                  legacy_proxy=self._legacy_git_proxy)
         if selected_config is not None:
-            current = next((i for i, cfg in enumerate(self.llm_configs) if cfg.get('for_git')),
-                           self.default_llm_config)
-            dialog.config_list.setCurrentRow(current if 0 <= current < len(self.llm_configs) else 0)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            if dialog.window_proxy_changed:
-                self._set_window_proxy(dialog.window_proxy)
-            configs = dialog.get_configs()
-            default_index = dialog.get_default_index()
-            if configs != self.llm_configs or default_index != self.default_llm_config:
-                self.llm_configs = configs
-                self.default_llm_config = default_index
-                self._llm_configs_modified = True
-                self._save_config()
-            self.statusbar.showMessage(t("status.llm_config_saved"), 3000)
+            current = next((i for i, cfg in enumerate(profiles) if cfg.get('for_git')), default)
+            dialog.config_list.setCurrentRow(current if 0 <= current < len(profiles) else 0)
 
+        def save(editor):
+            # Commit settings and proxy history together before closing. Keep
+            # the editor intact if the write fails or a newer edit conflicts.
+            conflict = False
+            configs = editor.get_configs()
+            index = editor.get_default_index()
+            changed = configs != profiles or index != default
 
+            def update(cfg):
+                nonlocal conflict
+                current_profiles = model_profiles_for_read(cfg.get('llm_configs', profiles))
+                if changed and (current_profiles != profiles
+                                or cfg.get('default_llm_config', default) != default):
+                    conflict = True
+                    return False
+                if changed:
+                    cfg.update(llm_configs=configs, default_llm_config=index)
+                if editor.window_proxy_changed:
+                    return proxy_settings.add_to_history(cfg, editor.window_proxy) or changed
+                return changed
 
+            if changed or editor.window_proxy_changed:
+                ok = app_config.update_config_with(update, description='model settings')
+                if conflict or not ok:
+                    QMessageBox.warning(editor, t('msg.save_failed'),
+                                        t('llm.settings_changed' if conflict else 'status.config_save_failed'))
+                    return False
+            return True
+
+        dialog.save_settings = save
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.llm_configs = dialog.get_configs()
+                self.default_llm_config = dialog.get_default_index()
+                if dialog.window_proxy_changed:
+                    self._set_window_proxy(dialog.window_proxy)
+                self.statusbar.showMessage(t("status.llm_config_saved"), 3000)
+        finally:
+            dialog.deleteLater()
 
     def _get_button_row(self, btn_name: str) -> int:
         """判断按钮应该在第几行（1=row1, 2=pinned area）

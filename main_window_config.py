@@ -40,7 +40,6 @@ class ConfigMixin:
         hasattr/getattr 兜底里，一个键改默认要改三份。
         """
         self._presets_modified = False  # 预设是否在本窗口中被修改（防止多窗口覆盖）
-        self._llm_configs_modified = False  # LLM API 配置是否在本窗口中被修改
         self._shortcuts_modified = False  # 快捷键覆盖是否在本窗口中被修改
         self._gui_font_family = ""
         self._terminal_font_family = ""
@@ -419,7 +418,6 @@ class ConfigMixin:
                 self._dir_order_edits.clear()
                 self._dir_history_restores.clear()
                 self._presets_modified = False
-                self._llm_configs_modified = False
                 self._shortcuts_modified = False
             if not ok:
                 # 写失败不再无声丢失（磁盘满/权限/文件损坏），状态栏提示
@@ -469,14 +467,10 @@ class ConfigMixin:
             else:
                 presets_to_save = existing_config.get('presets', self.presets)
 
-            # 同理保护 LLM API 配置：本窗口没改过就用磁盘上的最新值，避免一个持有
-            # 旧副本的窗口（不是最后关闭的那个）在退出时把别的窗口新存的 API 配置覆盖掉。
-            if self._llm_configs_modified:
-                llm_configs_to_save = self.llm_configs
-                default_llm_to_save = self.default_llm_config
-            else:
-                llm_configs_to_save = existing_config.get('llm_configs', self.llm_configs)
-                default_llm_to_save = existing_config.get('default_llm_config', self.default_llm_config)
+            # Model settings are saved by the editor. Never overwrite newer
+            # profiles from another window during a workspace checkpoint.
+            llm_configs_to_save = existing_config.get('llm_configs', self.llm_configs)
+            default_llm_to_save = existing_config.get('default_llm_config', self.default_llm_config)
 
             # 同理保护自定义快捷键：本窗口没改过就用磁盘最新值，避免覆盖其它窗口的改动
             if self._shortcuts_modified:

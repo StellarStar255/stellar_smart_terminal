@@ -108,3 +108,100 @@ def test_failed_proxy_validation_keeps_editor_open(editor):
         warning.assert_called_once()
     assert editor.isVisible()
     assert editor.result() == QDialog.DialogCode.Rejected
+
+
+@pytest.mark.parametrize('field,invalid,valid', [
+    ('max_tokens_edit', '-1', '2048'), ('max_tokens_edit', '0', '1'),
+    ('timeout_edit', '1.5', '45'), ('timeout_edit', '0', '1'),
+    ('top_p_edit', 'nan', '0'), ('top_p_edit', '1.1', '1'),
+    ('temperature_edit', 'inf', '2'), ('temperature_edit', '-0.1', '0.5'),
+])
+def test_invalid_number_survives_navigation_and_retry(editor, field, invalid, valid):
+    edit = getattr(editor, field)
+    edit.setText(invalid)
+    editor.config_list.setCurrentRow(1)
+    with (patch.object(QMessageBox, 'question', return_value=B.Save) as ask,
+          patch.object(QMessageBox, 'warning') as warning):
+        editor.close()
+        ask.assert_called_once()
+        warning.assert_called_once()
+    assert editor.isVisible() and editor.adv_toggle.isChecked()
+    assert editor.config_list.currentRow() == 0
+    assert edit.text() == invalid
+    edit.setText(valid)
+    editor.accept()
+    assert editor.result() == QDialog.DialogCode.Accepted
+    assert editor.get_configs()[0][field.removesuffix('_edit')] == float(valid)
+
+
+def test_delete_invalid_profile_then_close(editor):
+    editor._add_config()
+    editor.max_tokens_edit.setText('-1')
+    with patch.object(QMessageBox, 'question', return_value=B.Yes) as ask:
+        editor._delete_config()
+        editor.close()
+        ask.assert_called_once()
+    assert not editor.isVisible()
+
+
+def test_import_nonpositive_limits_cannot_invalidate_all_profiles(editor):
+    from config_schema import validate_settings
+    for bad in (-1, 0, 'invalid', float('inf')):
+        cfg = editor._sanitize_config({'name': 'Sprout', 'timeout': bad, 'max_tokens': bad})
+        validate_settings({'llm_configs': [*editor.get_configs(), cfg]})
+
+
+@pytest.mark.parametrize('imported', [False, True])
+def test_first_profile_after_deleting_all_is_default(editor, imported):
+    with patch.object(QMessageBox, 'question', return_value=B.Yes):
+        editor._delete_config()
+        editor._delete_config()
+    assert not editor.get_configs()
+    if imported:
+        with patch('dialogs.QApplication.clipboard') as clipboard:
+            clipboard.return_value.text.return_value = '[{"name": "Forest"}, {"name": "Pond"}]'
+            editor._paste_as_json()
+        editor.config_list.setCurrentRow(0)
+    else:
+        editor._add_config()
+    assert editor.default_index == 0
+    assert editor.default_chip.isChecked()
+    assert '★' in editor.config_list.item(0).text()
+    editor.accept()
+    assert editor.get_default_index() == 0
+
+
+def test_settings_close_shortcut_from_field_preserves_edits(app, editor):
+    from app import HoverToolTipPlacement
+    event_filter = HoverToolTipPlacement(app)
+    app.installEventFilter(event_filter)
+    try:
+        editor.api_key_edit.setText('sample-key')
+        with patch.object(QMessageBox, 'question', return_value=B.Cancel) as question:
+            QTest.keyClick(editor.api_key_edit, Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier)
+            question.assert_called_once()
+            assert 'sample-key' not in question.call_args.args[2]
+        assert editor.isVisible()
+        assert editor.api_key_edit.text() == 'sample-key'
+    finally:
+        app.removeEventFilter(event_filter)
+        event_filter.deleteLater()
+
+
+def test_inactive_cli_draft_does_not_trigger_prompt_after_reverting_provider(editor):
+    cli_index = editor.source_combo.findData('codex')
+    editor.source_combo.setCurrentIndex(cli_index)
+    editor.timeout_edit.setText('-1')
+    editor.source_combo.setCurrentIndex(0)
+    assert editor.timeout_edit.text() == '30'
+    editor.source_combo.setCurrentIndex(cli_index)
+    assert editor.timeout_edit.text() == '-1'
+    with patch.object(QMessageBox, 'warning') as warning:
+        editor.accept()
+        warning.assert_called_once()
+    assert editor.isVisible()
+    editor.source_combo.setCurrentIndex(0)
+    with patch.object(QMessageBox, 'question') as question:
+        editor.close()
+        question.assert_not_called()
+    assert not editor.isVisible()
