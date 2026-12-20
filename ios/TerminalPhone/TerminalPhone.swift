@@ -187,7 +187,6 @@ struct Console: View {
     @State private var composing = false
     @State private var editingDraft = false
     @State private var copying = false
-    @State private var frozen: String?
     @State private var snapshot = ""
     @FocusState private var draftFocused: Bool
     @AppStorage("phone.textSize") private var textSize = 14.0
@@ -372,11 +371,33 @@ struct Console: View {
     @State private var allRecents = false
     @AppStorage("phone.grouping") private var grouping = "window"
 
+    @ViewBuilder private func paneActions(_ pane: Pane) -> some View {
+        Button(link.pinned(pane) ? "取消收藏" : "收藏置顶", systemImage: link.pinned(pane) ? "star.slash" : "star") {
+            link.togglePin(pane)
+        }
+        Button("编辑终端备注", systemImage: "pencil") {
+            paneAlias = link.alias(pane)
+            renamePane = pane
+        }
+        if pane.id != link.target {
+            Button("切换到此终端", systemImage: "terminal") {
+                choosingPane = false
+                link.choose(pane)
+            }.disabled(busy)
+        }
+        if link.canLocate && link.control {
+            Button(pane.id == link.target ? "在电脑上定位" : "切换并在电脑上定位", systemImage: "scope") {
+                choosingPane = false
+                link.choose(pane, locateOnDesktop: true)
+            }.disabled(busy)
+        }
+    }
+
     private func paneRow(_ pane: Pane) -> some View {
         HStack {
             Button {
                 choosingPane = false
-                if pane.id != link.target { link.select(pane.id) }
+                link.choose(pane)
             } label: {
                 HStack {
                     Image(systemName: pane.id == link.target ? "checkmark" : "terminal")
@@ -385,6 +406,9 @@ struct Console: View {
                             Text(link.alias(pane)).font(.headline)
                         }
                         Text(pane.name).foregroundStyle(link.alias(pane).isEmpty ? Color.white : Ink.muted)
+                        if let status = pane.inputStatus {
+                            Label(status, systemImage: "keyboard").font(.caption).foregroundStyle(Ink.amber)
+                        }
                         HStack {
                             if pane.unread { Label("新输出", systemImage: "circle.fill").foregroundStyle(Ink.amber) }
                             if let activity = pane.activity {
@@ -395,6 +419,7 @@ struct Console: View {
                     Spacer()
                 }.contentShape(Rectangle())
             }.buttonStyle(.borderless).disabled(busy)
+                .contextMenu { paneActions(pane) }
             Button {
                 paneAlias = link.alias(pane)
                 renamePane = pane
@@ -423,11 +448,16 @@ struct Console: View {
                         ForEach(link.recentPanes.prefix(allRecents ? 8 : 3)) { pane in
                             Button {
                                 choosingPane = false
-                                link.select(pane.id)
+                                link.choose(pane)
                             } label: {
-                                Label(link.paneLabel(pane), systemImage: "clock.arrow.circlepath")
-                                    .lineLimit(1).truncationMode(.middle)
-                            }.disabled(busy)
+                                VStack(alignment: .leading) {
+                                    Label(link.paneLabel(pane), systemImage: "clock.arrow.circlepath")
+                                        .lineLimit(1).truncationMode(.middle)
+                                    if let status = pane.inputStatus {
+                                        Text(status).font(.caption).foregroundStyle(Ink.amber)
+                                    }
+                                }
+                            }.disabled(busy).contextMenu { paneActions(pane) }
                         }
                         if link.recentPanes.count > 3 {
                             Button(allRecents ? "收起" : "显示更多最近使用的终端") { allRecents.toggle() }
@@ -459,7 +489,7 @@ struct Console: View {
                                         link.create("codex", project: project.id)
                                     }
                                 } label: { Label(project.name, systemImage: "folder") }
-                                .disabled(busy)
+                                .disabled(busy || link.frozen != nil)
                                 Spacer()
                                 favoriteButton(project)
                             }
@@ -565,7 +595,7 @@ struct Console: View {
                 ForEach(link.attentionPanes) { pane in
                     Button {
                         showingAttention = false
-                        if pane.id != link.target { link.select(pane.id) }
+                        link.choose(pane)
                     } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(link.alias(pane).isEmpty ? pane.name : link.alias(pane)).foregroundStyle(.primary)
@@ -622,6 +652,7 @@ struct Console: View {
         if link.waitingForTerminal { return "已连接电脑" }
         if link.switching { return "正在切换" }
         if !link.control { return "只读" }
+        if link.frozen != nil { return "阅读历史画面" }
         if link.inputBusy { return link.inputAction == nil ? "暂不可输入" : "等待接管" }
         return "可输入"
     }
@@ -671,13 +702,13 @@ struct Console: View {
                 Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
                     typing = false
                     creating = true
-                }.disabled(busy)
+                }.disabled(busy || link.frozen != nil)
                 if link.canLocate && link.control {
                     Button("在电脑上定位", systemImage: "scope", action: link.locate).disabled(busy)
                 }
                 Button("搜索与选取终端文字", systemImage: "text.viewfinder") {
                     typing = false
-                    snapshot = frozen ?? link.screen ?? ""
+                    snapshot = link.frozen ?? link.screen ?? ""
                     copying = true
                 }
                 Button("常用命令", systemImage: "star.square") {
@@ -688,7 +719,7 @@ struct Console: View {
                     typing = false
                     showingDrafts = true
                 }.disabled(busy)
-                if let action = link.inputAction, !action.take {
+                if link.frozen == nil, let action = link.inputAction, !action.take {
                     Button("释放输入权", systemImage: "keyboard.chevron.compact.down") {
                         changingInput = action
                     }.disabled(busy)
@@ -839,7 +870,7 @@ struct Console: View {
                 Spacer()
                 Button("移除") { clearInputTools() }
                 Button("发送图片") { link.sendImage(imageData, to: imageTarget) }
-                    .buttonStyle(.bordered).disabled(!link.acceptsPhotos || link.inputBusy)
+                    .buttonStyle(.bordered).disabled(!link.acceptsPhotos || link.inputBusy || link.frozen != nil)
             } else if preparingImage {
                 ProgressView()
                 Text("正在准备图片…").font(.caption)
@@ -865,8 +896,8 @@ struct Console: View {
                 if voice.active {
                     Button("停止听写") { voice.stop() }.foregroundStyle(.red)
                 } else {
-                    Button("只输入") { link.submit(execute: false) }.disabled(link.draft.isEmpty || link.inputBusy)
-                    Button(link.canRetryReturn ? "仅补回车" : "发送") { link.submit() }.disabled(link.draft.isEmpty || link.inputBusy).buttonStyle(.borderedProminent)
+                    Button("只输入") { link.submit(execute: false) }.disabled(link.draft.isEmpty || link.inputBusy || link.frozen != nil)
+                    Button(link.canRetryReturn ? "仅补回车" : "发送") { link.submit() }.disabled(link.draft.isEmpty || link.inputBusy || link.frozen != nil).buttonStyle(.borderedProminent)
                 }
             }.disabled(link.sending)
         }
@@ -893,13 +924,19 @@ struct Console: View {
                         .padding(.vertical, 4)
                 }
             }
-            if link.inputState != .idle {
+            if link.frozen != nil {
+                Text("正在阅读历史画面，点「回到最新」后可发送和接管").font(.footnote).foregroundStyle(Ink.amber).padding(6)
+            } else if link.inputState != .idle {
                 HStack {
                     switch link.inputState {
                     case .mine: Label("本机输入中", systemImage: "keyboard")
                     case .busy:
-                        Text(link.inputOwner + (link.takeIn > 0 ? " 输入中 · 约\(link.takeIn)秒后可接管" : " 输入中，请稍候"))
-                            .lineLimit(2)
+                        if link.resumeIn > 0 {
+                            Text(link.inputOwner + " 正在操作 · 约\(link.resumeIn)秒后恢复")
+                        } else {
+                            Text(link.inputOwner + (link.takeIn > 0 ? " 输入中 · 约\(link.takeIn)秒后可接管" : " 输入中，请稍候"))
+                                .lineLimit(2)
+                        }
                     case .available: Text(link.inputOwner + " 有未完成输入").lineLimit(2)
                     case .released: Text("等待接管 · 已保留输入行")
                     case .idle: EmptyView()
@@ -942,7 +979,7 @@ struct Console: View {
                        enabled: link.control && !link.inputBusy && !link.switching && !editingDraft && !preparingImage && imageData == nil,
                        typing: $typing, composing: $composing,
                        sendText: { link.type($0, to: destination) },
-                       sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap, swipe: swipe, frozen: $frozen)
+                       sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap, swipe: swipe, frozen: $link.frozen)
             .id(link.target)
         if !link.error.isEmpty {
             Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
@@ -967,7 +1004,7 @@ struct Console: View {
                     if showReplies && !typing {
                         ReplyBar(link: link) { editingDraft = true; draftFocused = true }.disabled(busy)
                     }
-                    keys.disabled(link.inputBusy)
+                    keys.disabled(link.inputBusy || link.frozen != nil)
                 }
             } else {
                 Label(readOnlyHint, systemImage: "lock")
@@ -1149,7 +1186,7 @@ struct Console: View {
         }
         .onChange(of: link.sentImage) { _, sent in if sent { clearInputTools() } }
         .onChange(of: link.target) { _, _ in
-            frozen = nil
+            link.frozen = nil
             copying = false
             snapshot = ""
             confirmingInterrupt = false
@@ -1157,15 +1194,25 @@ struct Console: View {
             endEditing()
             clearInputTools()
         }
+        .onChange(of: link.inputAction) { _, new in
+            if let changingInput, changingInput != new { self.changingInput = nil }
+        }
+        .onChange(of: link.frozen != nil) { _, reading in
+            if reading {
+                typing = false
+                changingInput = nil
+                confirmingInterrupt = false
+            }
+        }
         .onChange(of: link.control) { _, enabled in
-            if !enabled { confirmingInterrupt = false; endEditing(); clearInputTools() }
+            if !enabled { changingInput = nil; confirmingInterrupt = false; endEditing(); clearInputTools() }
         }
         .onChange(of: link.waitingForTerminal && !link.panes.isEmpty) { _, needsSelection in
             if needsSelection { choosingPane = true }
         }
         .onChange(of: link.screen == nil) { _, disconnected in
             if disconnected {
-                showingAttention = false; frozen = nil; copying = false; snapshot = ""; creating = false; leaving = false; typing = false
+                showingAttention = false; link.frozen = nil; copying = false; snapshot = ""; creating = false; leaving = false; typing = false
                 choosingPane = false; choosingComputer = false
             } else if let pin = link.activePin, lastOverview != pin {
                 lastOverview = pin

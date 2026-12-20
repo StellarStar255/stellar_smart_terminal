@@ -151,6 +151,15 @@ struct Pane: Identifiable {
     var windowID = ""
     var project = ""
     var projectID = ""
+    var inputStatus: String?
+    static func ownership(_ row: [String: String]) -> String? {
+        switch row["inputState"] {
+        case "mine": return "本机输入中"
+        case "busy": return String((row["inputOwner"] ?? "其他设备").prefix(60)) + " 操作中"
+        case "released": return "等待接管"
+        default: return nil
+        }
+    }
 }
 
 struct PaneGroup: Identifiable {
@@ -171,6 +180,15 @@ final class Link: ObservableObject {
     @Published var status = Link.initialStatus
     @Published var code = ""
     @Published var screen: String?
+    @Published var frozen: String? {
+        didSet {
+            guard frozen != nil else { return }
+            keystrokes.removeAll()
+            pendingText?.interrupted = true
+            pendingReturn?.cancel()
+            resendRequest = nil
+        }
+    }
     @Published private(set) var cursor: Int?
     private var keystrokes: [[String: String]] = []
     private var lastTyped: ContinuousClock.Instant?
@@ -200,11 +218,13 @@ final class Link: ObservableObject {
 
     @Published private(set) var inputOwner = ""
     @Published private(set) var takeIn = 0
+    @Published private(set) var resumeIn = 0
 
     private func updateInputState(_ reply: [String: Any]) {
         inputBusy = reply["inputBusy"] as? Bool == true
         inputOwner = String((reply["inputOwner"] as? String ?? "其他设备").prefix(60))
         takeIn = reply["takeIn"] as? Int ?? 0
+        resumeIn = reply["resumeIn"] as? Int ?? 0
         if let action = reply["inputAction"] as? String, ["take", "release"].contains(action),
            let revision = reply["inputRevision"] as? String {
             inputAction = InputAction(take: action == "take", revision: revision, target: target)
@@ -225,6 +245,7 @@ final class Link: ObservableObject {
     }
 
     func changeInput(_ action: InputAction) {
+        guard frozen == nil else { return }
         guard action == inputAction, action.target == target, action.take == inputBusy,
               let ws = socket, control, !sending, !switching else {
             error = "输入状态已变化，请重新核对终端"
@@ -651,6 +672,7 @@ final class Link: ObservableObject {
     }
 
     func create(_ kind: String, project: String) {
+        guard frozen == nil else { return }
         guard let ws = socket, control || waitingForTerminal, !sending, !switching, !target.isEmpty,
               projects.contains(where: { $0.id == project }) else { return }
         commandStarted = .now
@@ -659,6 +681,19 @@ final class Link: ObservableObject {
     }
 
     @Published private(set) var canLocate = false
+
+    private var locateAfterSelection: Pane?
+
+    func choose(_ pane: Pane, locateOnDesktop: Bool = false) {
+        guard socket != nil, !sending, !switching,
+              panes.contains(where: { $0.id == pane.id && $0.session == pane.session }) else { return }
+        if locateOnDesktop {
+            guard control, canLocate else { return }
+            if target == pane.id { locate(); return }
+            locateAfterSelection = pane
+        }
+        select(pane.id)
+    }
 
     func locate() {
         guard let ws = socket, canLocate, control, !sending, !switching, !target.isEmpty else { return }
@@ -902,6 +937,7 @@ final class Link: ObservableObject {
     }
 
     func confirmResend(_ request: ResendRequest) {
+        guard frozen == nil else { return }
         guard request.key == composerDestination, request.destination == target,
               request.content == draft else { return }
         resendRequest = nil
@@ -1373,13 +1409,14 @@ final class Link: ObservableObject {
                             guard let key = row["id"], let name = row["name"] else { return nil }
                             return Pane(session: row["session"] ?? key, state: row["state"] ?? "idle", unread: row["unread"] == "1", id: key, name: name,
                                         window: row["window"] ?? "", windowID: row["windowID"] ?? "",
-                                        project: row["project"] ?? "", projectID: row["projectID"] ?? "")
+                                        project: row["project"] ?? "", projectID: row["projectID"] ?? "", inputStatus: Pane.ownership(row))
                         }
                         self.projects = (reply["projects"] as? [[String: String]] ?? []).compactMap { row in
                             guard let key = row["id"], let path = row["name"] else { return nil }
                             return Project(id: key, name: path)
                         }
                         if self.target != id {
+                            self.frozen = nil
                             self.lastTyped = nil
                             self.typingTicket = nil
                             self.keystrokes.removeAll()
@@ -1407,6 +1444,15 @@ final class Link: ObservableObject {
                     self.issue = nil
                     self.control = !self.waitingForTerminal && reply["control"] as? Bool == true
                     self.acceptsPhotos = reply["images"] as? Bool == true
+                    if let pane = self.locateAfterSelection, !self.switching {
+                        self.locateAfterSelection = nil
+                        if self.target == pane.id, self.control, self.canLocate,
+                           self.panes.contains(where: { $0.id == pane.id && $0.session == pane.session }) {
+                            self.locate()
+                        } else {
+                            self.error = "终端或权限已变化，未在电脑上定位"
+                        }
+                    }
                     if !self.control || self.inputBusy {
                         self.keystrokes.removeAll()
                         self.pendingReturn?.cancel()
@@ -1497,6 +1543,7 @@ final class Link: ObservableObject {
     }
 
     func sendImage(_ jpeg: Data, to destination: String) {
+        guard frozen == nil else { return }
         guard let ws = socket, control, !inputBusy, acceptsPhotos, !sending, !switching,
               destination == target, target.utf8.count == 24 else {
             error = "目标已变化，请重新选择图片"
@@ -1534,6 +1581,7 @@ final class Link: ObservableObject {
     }
 
     private func enqueue(_ value: [String: String], to destination: String) {
+        guard frozen == nil else { return }
         guard control, !inputBusy, !switching, destination == target, !destination.isEmpty,
               !sending || typingTarget == destination else { return }
         guard keystrokes.count < 256, (value.values.first?.utf8.count ?? 0) <= 32768 else {
@@ -1546,6 +1594,7 @@ final class Link: ObservableObject {
     }
 
     private func flushKeystrokes() {
+        guard frozen == nil else { return }
         guard !sending, !switching, !inputBusy, control, let ws = socket, !keystrokes.isEmpty else { return }
         var values = keystrokes.removeFirst()
         values["target"] = target
@@ -1561,6 +1610,7 @@ final class Link: ObservableObject {
     }
 
     func key(_ name: String) {
+        guard frozen == nil else { return }
         guard let ws = socket, control, !inputBusy, !sending, !switching, !target.isEmpty else { return }
         commandStarted = .now
         sending = true
@@ -1574,7 +1624,7 @@ final class Link: ObservableObject {
             try? await Task.sleep(for: .milliseconds(150))
             guard let self, let ws, self.socket === ws else { return }
             self.pendingReturn = nil
-            guard !Task.isCancelled, self.control, !self.inputBusy, self.target == destination, !self.switching,
+            guard !Task.isCancelled, self.frozen == nil, self.control, !self.inputBusy, self.target == destination, !self.switching,
                   self.awaitingSubmission == nil || self.awaitingSubmission?.key == self.draftKey else {
                 self.commandStarted = nil
                 self.sending = false
@@ -1602,6 +1652,7 @@ final class Link: ObservableObject {
     }
 
     private func submit(execute: Bool, confirmed: Bool) {
+        guard frozen == nil else { return }
         guard let ws = socket, control, !inputBusy, !sending, !switching, !target.isEmpty else { return }
         guard !draft.isEmpty else {
             if execute { key("return") }
@@ -1696,6 +1747,7 @@ final class Link: ObservableObject {
         inputBusy = false
         inputOwner = ""
         takeIn = 0
+        resumeIn = 0
         inputState = .idle
         inputAction = nil
         returnRetry = nil
@@ -1713,6 +1765,7 @@ final class Link: ObservableObject {
         socket?.cancel()
         socket = nil
         switching = false
+        locateAfterSelection = nil
         requested = nil
         events = []
         notice = nil
@@ -1723,6 +1776,7 @@ final class Link: ObservableObject {
         typingTicket = nil
         keystrokes.removeAll()
         typingTarget = nil
+        frozen = nil
         screen = nil
         waitingForTerminal = false
         code = ""

@@ -832,7 +832,13 @@ class Pairing(QDialog):
             self.sync_watches()
         self.update_label()
 
-    def pane_info(self, key):
+    def input_owner_name(self, turn):
+        if turn.owner is DESKTOP:
+            return "电脑"
+        return next((w.phone_name()[:60] for w in sharing_windows()
+                     if w.input_owner is turn.owner), "其他设备")
+
+    def pane_info(self, key, *, include_input=False):
         owner, term, _ = self.targets[key]
         if not hasattr(owner, "_phone_window_id"):
             owner._phone_window_id = secrets.token_hex(12)
@@ -843,7 +849,17 @@ class Pairing(QDialog):
         revision = getattr(term, "_output_revision", 0)
         if key == self.selected or key not in self.seen_output:
             self.seen_output[key] = revision
-        return {"id": key, "unread": "1" if self.seen_output[key] != revision else "0", "name": self.name(key), "state": self.pane_state(key),
+        ownership = {}
+        if include_input and (turn := self.input_turn(term)):
+            if turn.owner is None:
+                ownership["inputState"] = "released"
+            elif turn.owner is self.input_owner:
+                if turn.pending:
+                    ownership["inputState"] = "mine"
+            else:
+                ownership["inputState"] = "busy"
+                ownership["inputOwner"] = self.input_owner_name(turn)
+        return {**ownership, "id": key, "unread": "1" if self.seen_output[key] != revision else "0", "name": self.name(key), "state": self.pane_state(key),
                 "session": self.session_id(key), "window": owner.windowTitle()[:60],
                 "windowID": owner._phone_window_id, "project": project, "projectID": project_id}
 
@@ -1716,6 +1732,8 @@ class Pairing(QDialog):
 
     def busy_reply(self, term):
         turn = self.input_turn(term)
+        if turn and not turn.pending:
+            return {"accepted": False, "inputBusy": True, "reason": "终端正在接收按键，请稍后重试"}
         if turn and turn.owner is DESKTOP:
             return {"accepted": False, "inputBusy": True, "reason": "电脑已输入内容，请先核对终端并确认接管"}
         if turn and turn.owner is None:
@@ -2093,13 +2111,11 @@ class Pairing(QDialog):
                 if not mine:
                     frame["inputBusy"] = True
                     frame["inputState"] = "busy"
-                    if turn.owner is DESKTOP:
-                        frame["inputOwner"] = "电脑"
-                    elif turn.owner is not None:
-                        frame["inputOwner"] = next((w.phone_name()[:60] for w in sharing_windows()
-                                                    if w.input_owner is turn.owner), "其他设备")
-                    if turn.pending and turn.protected_until > time.monotonic():
-                        frame["takeIn"] = max(1, math.ceil(turn.protected_until - time.monotonic()))
+                    if turn.owner is not None:
+                        frame["inputOwner"] = self.input_owner_name(turn)
+                    remaining = turn.protected_until - time.monotonic()
+                    if remaining > 0:
+                        frame["takeIn" if turn.pending else "resumeIn"] = math.ceil(remaining)
                 elif turn.pending:
                     frame["inputState"] = "mine"
                     if turn.ticket:
@@ -2121,7 +2137,7 @@ class Pairing(QDialog):
             else:
                 frame["session"] = self.session_id(self.selected)
             frame["target"] = self.selected
-            frame["panes"] = [self.pane_info(key) for key in self.targets]
+            frame["panes"] = [self.pane_info(key, include_input=allowed) for key in self.targets]
             frame["projects"] = ([{"id": key, "name": str(path)} for key, path in self.projects.items()]
                                  if self.launch.isChecked() and allowed else [])
             self.update_label()

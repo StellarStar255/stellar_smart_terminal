@@ -1,10 +1,13 @@
 """Per-process editing state shared by the terminal and mobile clients."""
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+import re
 import secrets
 import time
 
 DESKTOP = object()
+_HORIZONTAL = re.compile(rb"(?:\x1b[O\[][CD])+")
+_ARROWS = re.compile(rb"(?:\x1b[O\[][ABCD])+")
 
 
 @dataclass
@@ -36,4 +39,10 @@ def local_input(term, data):
     if data.endswith((b"\r", b"\x03")):
         term._phone_input = None
     else:
-        term._phone_input = InputTurn(term._backend, DESKTOP, True)
+        previous = getattr(term, "_phone_input", None)
+        pending = previous and previous.backend is term._backend and previous.pending
+        # Up/down can recall a shell command. Only treat those as navigation
+        # on the alternate screen, and never discard a pending edit when moving the cursor.
+        alternate = getattr(getattr(term, "screen", None), "_in_alt_screen", False)
+        navigation = (_ARROWS if alternate else _HORIZONTAL).fullmatch(data)
+        term._phone_input = InputTurn(term._backend, DESKTOP, bool(pending or not navigation))

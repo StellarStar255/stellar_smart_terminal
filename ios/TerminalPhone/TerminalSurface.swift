@@ -133,12 +133,22 @@ struct TerminalSurface: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: Surface, context: Context) -> CGSize? {
         let width = wrap ? max(1, proposal.width ?? 320) : 100000
-        let measured = uiView.output.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        let measured = uiView.measure(width: width)
         return CGSize(width: wrap ? width : ceil(measured.width) + 3, height: ceil(measured.height) + 2)
     }
 
     final class Surface: UIView {
-        let output = UITextView()
+        // Reuse TextKit 1 layout across measurements of the same snapshot.
+        let output = UITextView(usingTextLayoutManager: false)
+        private var measurement: (width: CGFloat, size: CGSize)?
+
+        func measure(width: CGFloat) -> CGSize {
+            if let measurement, measurement.width == width { return measurement.size }
+            let size = output.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+            measurement = (width, size)
+            return size
+        }
+
         let input = TerminalKeyboard()
         let bar = UIView()
         var enabled = false
@@ -187,8 +197,12 @@ struct TerminalSurface: UIViewRepresentable {
                 content = text
                 pointSize = size
                 let font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
+                var widths: [String: CGFloat] = [:]
                 let (display, mapped) = TerminalColumns.fit(text, cursor: cursor, width: (width ?? 0) - 2) {
-                    ($0 as NSString).size(withAttributes: [.font: font]).width
+                    if let measured = widths[$0] { return measured }
+                    let measured = ($0 as NSString).size(withAttributes: [.font: font]).width
+                    widths[$0] = measured
+                    return measured
                 }
                 if !holdCaret { offset = mapped }
                 if output.text == display && input.font == font {
@@ -198,6 +212,7 @@ struct TerminalSurface: UIViewRepresentable {
                 let style = NSMutableParagraphStyle()
                 style.lineSpacing = 4
                 style.lineBreakMode = .byCharWrapping
+                measurement = nil
                 output.attributedText = NSAttributedString(string: display, attributes: [
                     .font: font, .foregroundColor: UIColor(white: 0.92, alpha: 1), .paragraphStyle: style
                 ])

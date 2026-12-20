@@ -2261,3 +2261,43 @@ def test_desktop_edit_requires_fresh_phone_takeover(share):
     assert term._write_to_backend(b"\x03")
     assert send(text="new")["accepted"]
     phone.abort()
+
+
+@pytest.mark.parametrize("arrows,alternate,requires_take", [
+    (b"\x1b[C\x1b[D", False, False), (b"\x1bOD", False, False),
+    (b"\x1b[A", False, True), (b"\x1bOB", False, True),
+    (b"\x1bOA", True, False), (b"\x1b[B", True, False),
+    (b"\x1b[Dedit", True, True),
+])
+def test_navigation_guard_preserves_pending_edits(share, arrows, alternate, requires_take):
+    from terminal_turn import local_input
+    dialog, _ = share
+    term = dialog.terminal
+    term.screen._in_alt_screen = alternate
+    local_input(term, arrows)
+    turn = dialog.input_turn(term)
+    assert turn.pending == requires_take
+    turn.protected_until = 0
+    assert dialog.input_busy(term) == requires_take
+    dialog.note_input(term)
+    local_input(term, arrows)
+    turn = dialog.input_turn(term)
+    assert turn.pending and turn.ticket is None
+    turn.protected_until = 0
+    assert dialog.input_busy(term)
+
+
+def test_pane_list_ownership_and_read_only_privacy(share):
+    from terminal_turn import local_input
+    dialog, _ = share
+    term = dialog.terminal
+    dialog.note_input(term)
+    assert dialog.pane_info(dialog.selected, include_input=True)["inputState"] == "mine"
+    dialog.release_turn(term)
+    assert dialog.pane_info(dialog.selected, include_input=True)["inputState"] == "released"
+    local_input(term, b"sample")
+    info = dialog.pane_info(dialog.selected, include_input=True)
+    assert info["inputOwner"] == "电脑"
+    assert all(isinstance(value, str) for value in info.values())
+    assert not {"inputRevision", "returnTicket", "inputTicket"}.intersection(info)
+    assert not {"inputOwner", "inputState"}.intersection(dialog.pane_info(dialog.selected))
