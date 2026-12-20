@@ -1806,3 +1806,94 @@ def test_history_has_no_terminal_content_and_can_be_cleared(share):
     history.findChild(QPushButton).click()
     assert not mobile._share_history
     history.close()
+
+
+@pytest.mark.parametrize("reason", ["expired", "stopped", "revoked"])
+def test_phone_receives_share_end_before_close(share, reason):
+    dialog, term, phone, frames, writes = idle_share(share)
+    dialog.duration.setCurrentIndex(1)
+    dialog.refresh()
+    wait_for(lambda: any("remaining" in row for row in frames))
+    info = next(row for row in frames if "remaining" in row)
+    assert 1795 < info["remaining"] <= 1800
+    assert info["shareDeadline"] == dialog.expires_at
+    if reason == "expired":
+        dialog.monotonic_end = time.monotonic() - 1
+        dialog.refresh()
+    elif reason == "stopped":
+        dialog.reject()
+    else:
+        dialog.forget()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    assert frames[-1] == {"shareEnded": reason}
+    assert not writes
+
+
+def test_overview_single_phone_read_only_independent_and_reconnects(share, tmp_path):
+    first, writes = share
+    owner = first.parent()
+    first.nickname.setText("Birch")
+    second = mobile.Pairing(owner, first.terminal, mobile.new_device_file())
+    second.nickname.setText("Cedar")
+    second.start.click()
+    connections = []
+    for dialog in (first, second):
+        phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+        wait_for(lambda: frames)
+        dialog.remember.click()
+        dialog.approve()
+        dialog.control.click()
+        dialog.launch.click()
+        dialog.add_project(tmp_path)
+        dialog.refresh()
+        wait_for(lambda: frames[-1].get("projects"))
+        connections.append((phone, frames))
+    phone, frames = connections[0]
+    other, replies = connections[1]
+    first.duration.setCurrentIndex(1)
+    original = first.device_file.read_bytes()
+    token = next(row["credential"] for row in frames if "credential" in row)
+    project = frames[-1]["projects"][0]["id"]
+    menu = mobile.phone_menu(owner)
+    next(a for a in menu.actions() if a.objectName() == "phoneOverview").trigger()
+    overview = owner.findChild(mobile.ShareOverview)
+    try:
+        assert overview.table.rowCount() == 2 and overview.selected() is first
+        assert overview.table.item(0, 5).text() == "1"
+        assert ":" in overview.table.item(0, 4).text()
+        overview.toggle.click()
+        wait_for(lambda: frames[-1].get("temporaryReadOnly"))
+        assert not frames[-1]["control"] and not frames[-1]["images"] and not frames[-1]["projects"]
+        assert "Orchard" in frames[-1]["screen"]
+        assert first.control.isChecked() and first.launch.isChecked()
+        assert first.device_file.read_bytes() == original
+        assert replies[-1]["control"] and not second.temporary_read_only
+        for action in ({"text": "no"}, {"key": "return"}, {"paste": "blocked"},
+                       {"launch": "shell", "project": project}, None):
+            frames.clear()
+            if action:
+                phone.sendTextMessage(json.dumps(dict(action, target=first.selected)))
+            else:
+                phone.sendBinaryMessage(first.selected.encode() + b"photo")
+            wait_for(lambda: any(row.get("accepted") is False for row in frames))
+        other.sendTextMessage(json.dumps({"target": second.selected, "text": "ok"}))
+        wait_for(lambda: writes)
+        assert writes == [b"ok"]
+        phone.abort()
+        wait_for(lambda: first.phone is None)
+        resumed, messages = connect(first, {"resume": token})
+        wait_for(lambda: any(row.get("temporaryReadOnly") for row in messages))
+        mobile.pause_phone_control(True)
+        overview.toggle.click()
+        assert not first.temporary_read_only and not first.can_control(first.phone, first.selected)
+        mobile.pause_phone_control(False)
+        wait_for(lambda: messages[-1].get("control"))
+        assert messages[-1]["projects"] and first.device_file.read_bytes() == original
+        first.reject()
+        overview.refresh()
+        assert overview.table.rowCount() == 1 and overview.selected() is second
+        resumed.abort()
+    finally:
+        overview.close()
+        mobile.pause_phone_control(False)
+        mobile.stop_all_shares()

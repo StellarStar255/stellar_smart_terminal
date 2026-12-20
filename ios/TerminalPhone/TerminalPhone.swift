@@ -144,6 +144,8 @@ struct Console: View {
     @State private var renamingComputer: Invite?
     @State private var computerAlias = ""
     @State private var choosingComputer = false
+    @AppStorage("phone.showReplies") private var showReplies = true
+    @State private var showingAttention = false
     @State private var choosingPane = false
     @State private var renamePane: Pane?
     @State private var paneAlias = ""
@@ -498,8 +500,45 @@ struct Console: View {
         }
     }
 
+    private var attention: some View {
+        NavigationStack {
+            List {
+                if link.attentionPanes.isEmpty {
+                    Text("这台电脑暂无等待操作、失败或有新输出的终端。").foregroundStyle(Ink.muted)
+                }
+                ForEach(link.attentionPanes) { pane in
+                    Button {
+                        showingAttention = false
+                        if pane.id != link.target { link.select(pane.id) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(link.alias(pane).isEmpty ? pane.name : link.alias(pane)).foregroundStyle(.primary)
+                            if !pane.project.isEmpty { Text(pane.project).foregroundStyle(Ink.muted).font(.caption) }
+                            HStack {
+                                if let activity = pane.activity { Text(activity) }
+                                if pane.unread { Text("新输出") }
+                            }.foregroundStyle(pane.state == "failed" ? Color.red : Ink.amber).font(.subheadline)
+                        }
+                    }.disabled(busy)
+                }
+            }
+            .navigationTitle("待处理 · " + (link.activeName ?? "当前电脑")).navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { showingAttention = false } }
+        }.presentationDetents([.medium, .large])
+    }
+
+    private func swipe(_ movement: CGSize) {
+        guard !busy, !editingDraft, !typing, imageData == nil,
+              let next = link.adjacentPane(movement) else { return }
+        link.select(next)
+    }
+
     private var reminders: some View {
         Menu {
+            Button("待处理终端 · \(link.attentionPanes.count)", systemImage: "list.bullet") {
+                typing = false
+                showingAttention = true
+            }
             Button(link.notifications ? "关闭系统本地通知" : "启用系统本地通知") {
                 Task { await link.toggleNotifications() }
             }
@@ -517,9 +556,9 @@ struct Console: View {
                 }
             }
         } label: {
-            Image(systemName: link.notice == nil ? "bell" : "bell.badge")
+            Image(systemName: link.notice == nil && link.attentionPanes.isEmpty ? "bell" : "bell.badge")
                 .font(.system(size: 18)).frame(width: 42, height: 44)
-        }.allowsHitTesting(!busy).accessibilityLabel(link.notice == nil ? "提醒" : "有新提醒")
+        }.allowsHitTesting(!busy).accessibilityLabel(link.notice == nil && link.attentionPanes.isEmpty ? "提醒" : "有新提醒")
     }
 
     private var header: some View {
@@ -549,6 +588,7 @@ struct Console: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }.allowsHitTesting(!busy)
+            .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { swipe($0.translation) })
             if let ms = link.latency {
                 Text("\(ms) ms")
                     .font(.caption2.monospacedDigit())
@@ -570,7 +610,7 @@ struct Console: View {
                 if link.canLocate && link.control {
                     Button("在电脑上定位", systemImage: "scope", action: link.locate).disabled(busy)
                 }
-                Button("选取终端文字", systemImage: "text.viewfinder") {
+                Button("搜索与选取终端文字", systemImage: "text.viewfinder") {
                     typing = false
                     snapshot = link.screen ?? ""
                     copying = true
@@ -647,6 +687,7 @@ struct Console: View {
                     typing = false
                     showingCommands = true
                 }.disabled(busy || link.composerDestination?.persistent != true)
+                Toggle("显示快捷回复栏", isOn: $showReplies)
                 Button("编辑多行文字", systemImage: "square.and.pencil") {
                     typing = false
                     editingDraft = true
@@ -764,9 +805,24 @@ struct Console: View {
         }
     }
 
+    private var readOnlyHint: String {
+        if link.controlPaused { return "控制已暂停，请在电脑端检查暂停或锁屏设置" }
+        if link.temporaryReadOnly { return "临时只读，可在电脑端「共享状态总览」恢复" }
+        return "当前只读，请在电脑端「共享与权限」允许输入"
+    }
+
     private func terminal(_ screen: String) -> some View {
         VStack(spacing: 0) {
             header
+            if let end = link.shareEndsAt {
+                TimelineView(.periodic(from: .now, by: 1)) { tick in
+                    let seconds = max(0, Int(ceil(end.timeIntervalSince(tick.date))))
+                    Label((seconds <= 300 ? "共享即将结束 · " : "共享剩余 ") + String(format: "%d:%02d", seconds / 60, seconds % 60),
+                          systemImage: seconds <= 300 ? "exclamationmark.triangle" : "timer")
+                        .font(.caption.monospacedDigit()).foregroundStyle(seconds <= 300 ? Ink.amber : Ink.muted)
+                        .padding(.vertical, 4)
+                }
+            }
             if link.slowResponse {
                 Label("网络响应较慢，请等待确认，避免重复发送", systemImage: "wifi.exclamationmark")
                     .font(.caption).foregroundStyle(Ink.amber).padding(.vertical, 5)
@@ -799,7 +855,7 @@ struct Console: View {
                        enabled: link.control && !link.switching && !editingDraft && !preparingImage && imageData == nil,
                        typing: $typing, composing: $composing,
                        sendText: { link.type($0, to: destination) },
-                       sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap)
+                       sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap, swipe: swipe)
             .id(link.target)
         if !link.error.isEmpty {
             Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
@@ -821,10 +877,13 @@ struct Console: View {
                             draftFocused = true
                         }.font(.footnote).disabled(busy)
                     }
+                    if showReplies && !typing {
+                        ReplyBar(link: link) { editingDraft = true; draftFocused = true }.disabled(busy)
+                    }
                     keys
                 }
             } else {
-                Label(link.controlPaused ? "控制已暂停，请在电脑端检查暂停或锁屏设置" : "当前只读，请在电脑端「共享与权限」允许输入", systemImage: "lock")
+                Label(readOnlyHint, systemImage: "lock")
                     .font(.footnote).foregroundStyle(Ink.muted).padding(.vertical, 10)
             }
         }
@@ -858,6 +917,7 @@ struct Console: View {
         .preferredColorScheme(.dark)
         .tint(Ink.amber)
         .onAppear { link.startOnce() }
+        .sheet(isPresented: $showingAttention) { attention }
         .sheet(isPresented: $choosingComputer) { computerPicker }
         .sheet(isPresented: $choosingPane, onDismiss: { paneQuery = "" }) { sharedItems }
         .sheet(isPresented: $showingCommands) {
@@ -893,13 +953,7 @@ struct Console: View {
             Button("移除本机配对", role: .destructive) { link.forget() }
         } message: { Text((link.saved?.address ?? "") + " · 本机上这台电脑的草稿和常用命令也会删除。如需撤销授权，请在电脑上移除设备。") }
         .sheet(isPresented: $copying, onDismiss: { snapshot = "" }) {
-            NavigationStack {
-                TextEditor(text: .constant(snapshot))
-                    .font(.system(size: textSize, design: .monospaced))
-                    .padding(.horizontal).navigationTitle("选取终端文字")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("完成") { copying = false } }
-            }
+            ScreenSearch(snapshot: snapshot, size: textSize)
         }
         .sheet(isPresented: $creating) {
             NavigationStack {
@@ -972,7 +1026,7 @@ struct Console: View {
         }
         .onChange(of: link.screen == nil) { _, disconnected in
             if disconnected {
-                copying = false; snapshot = ""; creating = false; leaving = false; typing = false
+                showingAttention = false; copying = false; snapshot = ""; creating = false; leaving = false; typing = false
                 choosingPane = false; choosingComputer = false
             } else if let pin = link.activePin, lastOverview != pin {
                 lastOverview = pin

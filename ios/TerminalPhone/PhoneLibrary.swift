@@ -14,6 +14,7 @@ struct SavedDraft: Identifiable {
     let project: String
     let text: String
     let modified: Date
+    var unsaved = false
 }
 
 enum DraftStore {
@@ -139,7 +140,7 @@ struct DraftBox: View {
     }
 
     private var filtered: [SavedDraft] {
-        entries.filter { query.isEmpty || $0.project.localizedStandardContains(query) || $0.text.localizedStandardContains(query) }
+        link.visibleDrafts(entries, for: computer).filter { query.isEmpty || $0.project.localizedStandardContains(query) || $0.text.localizedStandardContains(query) }
     }
 
     private var canRestore: Bool {
@@ -147,7 +148,7 @@ struct DraftBox: View {
     }
 
     private func restore(_ entry: SavedDraft) {
-        guard canRestore && entry.computer == computer else { return }
+        guard canRestore, entry.computer == computer, filtered.contains(where: { $0.id == entry.id && $0.text == entry.text }) else { return }
         link.draft = entry.text
         dismiss()
         edit()
@@ -185,10 +186,11 @@ struct DraftBox: View {
                                 else { replacement = entry }
                             }.disabled(!canRestore)
                             Spacer()
-                            Button("删除", role: .destructive) { deleting = entry }
+                            Button("删除", role: .destructive) { deleting = entry }.disabled(entry.unsaved)
                         }.buttonStyle(.borderless)
                     } header: {
                         VStack(alignment: .leading) {
+                            if entry.unsaved { Label("尚未保存 · 仅在内存中", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                             Text(entry.project).textCase(nil)
                             Text(entry.modified.formatted(date: .abbreviated, time: .shortened))
                         }
@@ -200,6 +202,9 @@ struct DraftBox: View {
             .toolbar { Button("完成") { dismiss() } }
             .onAppear { destination = link.composerDestination; computer = link.activePin ?? "" }
             .task(id: computer + reloadID.uuidString) { await reload() }
+            .onChange(of: link.unsavedCount) { old, new in
+                if new < old { entries = []; reloadID = UUID() }
+            }
             .onChange(of: link.autosaveDrafts) { _, _ in reloadID = UUID() }
             .alert("替换当前未发送的草稿？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { entry in
                 Button("替换", role: .destructive) { restore(entry) }

@@ -13,6 +13,7 @@ struct TerminalReader: View {
     @State private var caret: CGRect = .zero
     @Binding var size: Double
     let wrap: Bool
+    let swipe: (CGSize) -> Void
     @State private var frozen: String?
     @State private var initialSize: Double?
     @State private var bottom: CGFloat = 0
@@ -83,6 +84,9 @@ struct TerminalReader: View {
                     }
                     .onEnded { value in
                         dragging = false
+                        if wrap && frozen == nil && initialSize == nil && !typing && !composing {
+                            swipe(value.translation)
+                        }
                         if value.translation.height < 0 && bottom <= 2 { frozen = nil }
                     })
                 .simultaneousGesture(MagnifyGesture()

@@ -174,14 +174,20 @@ final class Link: ObservableObject {
     private(set) var restoredPane = false
     @Published var control = false
     @Published var controlPaused = false
+    @Published var temporaryReadOnly = false
     @Published var connected = false
     @Published var autosaveDrafts = UserDefaults.standard.object(forKey: "autosaveDrafts") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(autosaveDrafts, forKey: "autosaveDrafts")
             if autosaveDrafts, !draft.isEmpty, let draftKey { saveDraft(draft, key: draftKey) }
-            else {
+            else if !autosaveDrafts {
+                memoryOnly.merge(failedDrafts) { _, latest in latest }
+                if let item = pendingDraft { memoryOnly[item.key] = (item.text, item.project, Date()) }
                 cancelDraftWrite()
-                if !autosaveDrafts { failedDrafts.removeAll(); draftRetry?.cancel(); draftRetry = nil; retrySeconds = 1 }
+                failedDrafts.removeAll()
+                draftRetry?.cancel()
+                draftRetry = nil
+                retrySeconds = 1
             }
         }
     }
@@ -241,11 +247,16 @@ final class Link: ObservableObject {
 
     private func saveDraft(_ text: String, key: DraftKey, deferWrite: Bool = false) {
         drafts[key] = text
-        guard key.persistent && autosaveDrafts else { return }
+        guard key.persistent else { return }
         if pendingDraft?.key != key { flushDraft() }
         cancelDraftWrite()
         let project = [panes.first { $0.id == target }?.project ?? "", selectedName]
             .filter { !$0.isEmpty }.joined(separator: " · ")
+        if !autosaveDrafts {
+            memoryOnly[key] = (text, project, Date())
+            return
+        }
+        memoryOnly[key] = nil
         pendingDraft = (key, text, project)
         guard deferWrite else { flushDraft(); return }
         draftTimer = Task { [weak self] in
@@ -256,10 +267,27 @@ final class Link: ObservableObject {
 
     // Keep failed writes scoped to their original computer and process, including
     // empty writes (a sent draft must not reappear after a failed deletion).
-    @Published private var failedDrafts: [DraftKey: (text: String, project: String)] = [:]
+    private typealias DraftChange = (text: String, project: String, date: Date)
+    @Published private var memoryOnly: [DraftKey: DraftChange] = [:]
+    @Published private var failedDrafts: [DraftKey: DraftChange] = [:]
     private var draftRetry: Task<Void, Never>?
     private var retrySeconds = 1
     var unsavedCount: Int { failedDrafts.count }
+
+    func visibleDrafts(_ stored: [SavedDraft], for pin: String) -> [SavedDraft] {
+        var entries = stored.filter { $0.computer == pin }
+        let changes = memoryOnly.merging(failedDrafts) { _, latest in latest }
+        for (key, item) in changes where key.computer == pin {
+            let id = DraftStore.identifier(key)
+            entries.removeAll { $0.id == id }
+            // A failed deletion must also mask the old disk copy.
+            if !item.text.isEmpty {
+                entries.append(SavedDraft(id: id, computer: pin, project: item.project,
+                                          text: item.text, modified: item.date, unsaved: true))
+            }
+        }
+        return entries.sorted { $0.modified > $1.modified }
+    }
 
     private func persistDraft(_ key: DraftKey, text: String, project: String) {
         do {
@@ -267,7 +295,7 @@ final class Link: ObservableObject {
             failedDrafts[key] = nil
             if key == draftKey { draftWarning = "" }
         } catch {
-            failedDrafts[key] = (text, project)
+            failedDrafts[key] = (text, project, Date())
         }
         if failedDrafts.isEmpty {
             draftRetry?.cancel()
@@ -318,6 +346,7 @@ final class Link: ObservableObject {
     }
 
     private func discardDraftCache(for pin: String) {
+        memoryOnly = memoryOnly.filter { $0.key.computer != pin }
         failedDrafts = failedDrafts.filter { $0.key.computer != pin }
         if pendingDraft?.key.computer == pin { cancelDraftWrite() }
         if unconfirmed?.key?.computer == pin { unconfirmed = nil }
@@ -453,6 +482,7 @@ final class Link: ObservableObject {
             if !notifications { error = "请在系统设置中允许通知" }
         }
         UserDefaults.standard.set(notifications, forKey: "localNotifications")
+        scheduleExpiryReminder()
     }
 
     private func updateEvents(_ rows: [[String: String]]) {
@@ -817,16 +847,73 @@ final class Link: ObservableObject {
         status = "已移除 " + saved.address + "。请在对应电脑上撤销授权。"
     }
 
+    @Published private(set) var shareEndsAt: Date?
+    private var deadlineID: Double?
+    private var expiryPin: String?
+    private var expiryTask: Task<Void, Never>?
+
+    private func scheduleExpiryReminder() {
+        let center = UNUserNotificationCenter.current()
+        let identifier = "phone.shareExpiry"
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        guard notifications, let end = shareEndsAt, end.timeIntervalSinceNow > 301 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Stellar Terminal"
+        content.body = "按上次连接时的设置，共享将在 5 分钟后结束。"
+        content.sound = .default
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: end.timeIntervalSinceNow - 300, repeats: false)
+        center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger), withCompletionHandler: nil)
+    }
+
+    private func clearExpiry() {
+        guard deadlineID != nil else { return }
+        expiryTask?.cancel()
+        expiryTask = nil
+        shareEndsAt = nil
+        scheduleExpiryReminder()
+        deadlineID = nil
+        expiryPin = nil
+    }
+
+    private func updateExpiry(_ reply: [String: Any]) {
+        guard let seconds = reply["remaining"] as? Double, let id = reply["shareDeadline"] as? Double,
+              seconds.isFinite, seconds >= 0, seconds <= 14401 else { clearExpiry(); return }
+        guard id != deadlineID || expiryPin != current?.pin else { return }
+        clearExpiry()
+        deadlineID = id
+        expiryPin = current?.pin
+        shareEndsAt = Date().addingTimeInterval(seconds)
+        scheduleExpiryReminder()
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            guard let self, self.deadlineID == id else { return }
+            self.endShare("expired")
+        }
+    }
+
+    private func endShare(_ reason: String) {
+        let message: String
+        switch reason {
+        case "expired": message = "共享已到期。请在电脑上重新开启共享后再连接。"
+        case "revoked": message = "电脑已撤销这台手机的授权。请重新扫码配对。"
+        default: message = "电脑已停止共享。请在电脑上重新开启共享后再连接。"
+        }
+        let uncertain = sending
+        disconnect(message)
+        if uncertain { status = message + " " + status }
+    }
+
     func background() {
         flushDraft()
         let resume = resumeOnActive ?? (autoRetry && !sending ? reconnectMode : nil)
-        if connected || retry != nil || searching { disconnect("回到前台后可继续连接") }
+        if connected || retry != nil || searching { disconnect("回到前台后可继续连接", retainExpiry: resume != nil) }
         resumeOnActive = resume
     }
 
     func foreground() {
         retryCleanup()
         retryDrafts()
+        if let shareEndsAt, shareEndsAt <= Date() { endShare("expired"); return }
         guard let mode = resumeOnActive else { return }
         resumeOnActive = nil
         attempts = 0
@@ -846,6 +933,7 @@ final class Link: ObservableObject {
             target = ""
             draft = ""
         }
+        if expiryPin != invite.pin { clearExpiry() }
         current = invite
         restoredPane = false
         aliases = UserDefaults.standard.dictionary(forKey: "paneAliases." + invite.pin) as? [String: String] ?? [:]
@@ -947,6 +1035,10 @@ final class Link: ObservableObject {
                 }
                 self.lastResponse = .now
                 if reply["pong"] as? Bool == true { self.receivedPong() }
+                if let reason = reply["shareEnded"] as? String {
+                    self.endShare(reason)
+                    return
+                }
                 if reply["pairingRejected"] as? Bool == true {
                     self.disconnect("电脑未接受原配对。请核对电脑与共享端口，必要时重新扫码配对。")
                     return
@@ -967,6 +1059,7 @@ final class Link: ObservableObject {
                     }
                 }
                 if let text = reply["screen"] as? String {
+                    self.updateExpiry(reply)
                     if let session = reply["session"] as? String, let pin = self.current?.pin,
                        self.computers.contains(where: { $0.pin == pin }) {
                         self.rememberPane(session, on: pin)
@@ -1008,6 +1101,7 @@ final class Link: ObservableObject {
                     self.screen = text
                     self.waitingForTerminal = reply["waiting"] as? Bool == true
                     self.canLocate = reply["canLocate"] as? Bool == true
+                    self.temporaryReadOnly = reply["temporaryReadOnly"] as? Bool == true
                     self.controlPaused = reply["paused"] as? Bool == true
                     self.control = !self.waitingForTerminal && reply["control"] as? Bool == true
                     self.acceptsPhotos = reply["images"] as? Bool == true
@@ -1196,7 +1290,7 @@ final class Link: ObservableObject {
 
     private func lost(_ reason: String, retryable: Bool = true, automatic: Bool = false) {
         let again = retryable && autoRetry && !sending
-        disconnect(reason)
+        disconnect(reason, retainExpiry: again)
         guard again else { return }
         reconnectMode = automatic ? .automatic : .selected
         autoRetry = true
@@ -1210,7 +1304,8 @@ final class Link: ObservableObject {
         }
     }
 
-    func disconnect(_ reason: String = "已断开连接") {
+    func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false) {
+        if !retainExpiry { clearExpiry() }
         flushDraft()
         stopDiscovery()
         if let current { online[current.pin] = nil }
@@ -1253,6 +1348,8 @@ final class Link: ObservableObject {
         code = ""
         connected = false
         control = false
+        temporaryReadOnly = false
+        controlPaused = false
         acceptsPhotos = false
         sentImage = false
         sendingImage = false

@@ -18,7 +18,7 @@ from PyQt6.QtGui import QPainter, QPixmap
 from PyQt6.QtNetwork import (QHostAddress, QNetworkInterface, QSslCertificate,
                              QSslConfiguration, QSslKey, QSsl, QSslSocket)
 from PyQt6.QtWebSockets import QWebSocketServer
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QLineEdit, QMenu,
+from PyQt6.QtWidgets import (QAbstractItemView, QHeaderView, QTableWidget, QTableWidgetItem, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QLineEdit, QMenu,
                              QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
 from app_logging import get_logger
@@ -479,6 +479,8 @@ class Pairing(QDialog):
                               (60, label("1 小时", "1 hour")), (240, label("4 小时", "4 hours"))):
             self.duration.addItem(text, minutes)
         self.expires_at = self.monotonic_end = None
+        self.temporary_read_only = False
+        self.end_reason = "stopped"
         self.expiry_label = QLabel()
         self.expiry_label.setWordWrap(True)
         self.restore_settings()
@@ -1156,6 +1158,7 @@ class Pairing(QDialog):
         if not self.expired():
             return False
         message = label("共享已到期", "Sharing expired")
+        self.end_reason = "expired"
         self.record_share(message)
         self.parent().statusBar().showMessage(self.phone_name() + " · " + message, 6000)
         self.reject()
@@ -1184,9 +1187,28 @@ class Pairing(QDialog):
     def phone_name(self):
         return self.nickname.text().strip() or str(self.server.serverPort() or self.primary[:4])
 
+    def toggle_read_only(self):
+        if not (self.approved or self.persistent) or self.expire_if_due():
+            return
+        self.temporary_read_only = not self.temporary_read_only
+        if self.temporary_read_only:
+            self.cancel_image()
+            if self.pending_launch:
+                self.finish_launch(False)
+        self.record_share(self.read_only_action(not self.temporary_read_only))
+        self.publish_state()
+        self.refresh_if_active()
+
+    @staticmethod
+    def read_only_action(active):
+        return (label("取消临时只读", "End temporary read-only") if active else
+                label("临时只读", "Make temporarily read-only"))
+
     def permission_text(self):
         if controls_paused():
             return label("所有手机控制已暂停 · 只读", "All phone control paused · Read only")
+        if self.temporary_read_only:
+            return label("临时只读 · 已保留原权限", "Temporarily read-only · Permissions preserved")
         permissions = [label("可执行命令", "Commands allowed") if self.control.isChecked()
                        else label("只读", "Read only")]
         if self.launch.isChecked():
@@ -1244,16 +1266,18 @@ class Pairing(QDialog):
 
     def forget(self):
         expected = self.settings_hash
-        self.stop()
         try:
             if expected and self.device_file.exists():
                 if json.loads(self.device_file.read_text())["hash"] != expected:
                     raise ValueError("Pairing changed")
             self.device_file.unlink(missing_ok=True)
+            self.end_reason = "revoked"
+            self.stop()
             mark_review(self.device_file, False)
             self.record_share(label("撤销配对", "Pairing revoked"))
             update_phone_buttons()
         except (OSError, ValueError, KeyError, TypeError):
+            self.stop()
             mark_review(self.device_file, True)
             self.revoke.setEnabled(False)
             self.status.setText(label("已停止共享，移除失败。请重新打开窗口核对配对。", "Sharing stopped. Reopen to check the pairing."))
@@ -1522,7 +1546,8 @@ class Pairing(QDialog):
                 self.reject()
 
     def can_control(self, socket, key):
-        return (not self.expired() and not controls_paused() and self.approved and self.control.isChecked() and socket is self.phone
+        return (not self.expired() and not self.temporary_read_only and not controls_paused()
+                and self.approved and self.control.isChecked() and socket is self.phone
                 and socket in self.clients and self.valid() and time.monotonic() < self.deadline
                 and self.selected == key)
 
@@ -1834,18 +1859,22 @@ class Pairing(QDialog):
                 screen, cursor = phone_screen(term.screen, self.modern)
             finally:
                 term._screen_lock.release()
-        allowed = self.control.isChecked() and not controls_paused()
+        allowed = self.control.isChecked() and not self.temporary_read_only and not controls_paused()
         frame = {"screen": screen, "control": allowed and not waiting}
+        if self.temporary_read_only and self.modern:
+            frame["temporaryReadOnly"] = True
         if controls_paused() and self.modern:
             frame["paused"] = True
         if self.modern:
+            if self.expires_at is not None:
+                frame["shareDeadline"] = self.expires_at
             frame["computer"] = self.computer_name
             frame["canLocate"] = allowed and not waiting
             if self.advertisement and self.advertisement.dns:
                 frame["magicDNS"] = self.advertisement.dns
             frame["cursor"] = cursor
             frame["events"] = list(self.events)
-            frame["images"] = not controls_paused() and not waiting and not getattr(term, "_ssh_recovery", None)
+            frame["images"] = allowed and not waiting and not getattr(term, "_ssh_recovery", None)
             if waiting:
                 frame["waiting"] = True
             else:
@@ -1858,9 +1887,34 @@ class Pairing(QDialog):
         state = frame
         if state != self.last:
             self.last = state
+            if self.modern and self.expires_at is not None:
+                # Remaining time is relative to the desktop. Keep the changing
+                # value out of the snapshot comparison to avoid idle traffic.
+                frame = dict(frame, remaining=max(0, min(self.expires_at - time.time(),
+                                                       self.monotonic_end - time.monotonic())))
             self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
 
+    def finish_phone(self):
+        socket = self.phone
+        if not (self.modern and self.approved and socket in self.clients):
+            return
+        # Disable input before draining the last frame. The dialog can be
+        # destroyed as soon as stop returns, so detach the closing connection.
+        self.clients.discard(socket)
+        self.phone = None
+        for signal in (socket.textMessageReceived, socket.binaryMessageReceived, socket.pong, socket.disconnected):
+            signal.disconnect()
+        for timer in socket.findChildren(QTimer, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            timer.stop()
+        socket.setParent(QApplication.instance())
+        socket.disconnected.connect(socket.deleteLater)
+        socket.sendTextMessage(json.dumps({"shareEnded": self.end_reason}))
+        socket.close()
+        QTimer.singleShot(1500, socket.deleteLater)
+
     def stop(self):
+        self.finish_phone()
+        self.temporary_read_only = False
         if self.persistent or self.approved:
             self.record_share(label("停止共享", "Sharing stopped"))
         self.expires_at = self.monotonic_end = None
@@ -1982,7 +2036,107 @@ def add_phone_actions(menu, window, owner):
         action.setChecked(box.isChecked())
         action.setEnabled(box.isEnabled())
         action.triggered.connect(lambda enabled, option=box: set_permission(option, enabled))
+    menu.addAction(window.read_only_action(window.temporary_read_only), window.toggle_read_only).setObjectName("phoneReadOnly")
     menu.addAction(label("停止共享", "Stop sharing"), window.reject)
+
+
+class ShareOverview(QDialog):
+    """One row per active listener. Never retain a stale row's permissions."""
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle(label("共享状态总览", "Sharing overview"))
+        self.resize(850, 340)
+        layout = QVBoxLayout(self)
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels([label("手机", "Phone"), label("状态", "Status"),
+                                              label("权限", "Access"), label("延迟", "Latency"),
+                                              label("剩余时间", "Remaining"), label("窗格", "Panes")])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.verticalHeader().hide()
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table)
+        self.empty = QLabel(label("当前没有共享中的手机", "No active shares"))
+        layout.addWidget(self.empty)
+        buttons = QHBoxLayout()
+        self.manage = QPushButton(label("管理共享…", "Manage sharing…"))
+        self.toggle = QPushButton()
+        buttons.addWidget(self.manage)
+        buttons.addWidget(self.toggle)
+        layout.addLayout(buttons)
+        self.windows = []
+        self.table.currentCellChanged.connect(self.buttons)
+        self.table.cellDoubleClicked.connect(self.open_selected)
+        self.manage.clicked.connect(self.open_selected)
+        self.toggle.clicked.connect(self.toggle_selected)
+        self.timer = QTimer(self, interval=1000)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start()
+        self.refresh()
+
+    def selected(self):
+        row = self.table.currentRow()
+        if 0 <= row < len(self.windows):
+            window = self.windows[row]
+            if not sip.isdeleted(window) and (window.persistent or window.approved):
+                return window
+        return None
+
+    def buttons(self):
+        window = self.selected()
+        self.manage.setEnabled(window is not None)
+        self.toggle.setEnabled(window is not None)
+        self.toggle.setText(Pairing.read_only_action(window is not None and window.temporary_read_only))
+
+    def toggle_selected(self):
+        window = self.selected()
+        if window:
+            window.toggle_read_only()
+        self.refresh()
+
+    def open_selected(self):
+        window = self.selected()
+        if window:
+            window.restore_window()
+
+    def refresh(self):
+        current = self.selected()
+        windows = sorted(sharing_windows(), key=lambda w: (w.phone_name(), str(w.device_file)))
+        if self.windows != windows:
+            self.windows = windows
+            self.table.setRowCount(len(windows))
+            self.table.setCurrentCell(windows.index(current) if current in windows else (0 if windows else -1), 0)
+        self.empty.setVisible(not windows)
+        for row, window in enumerate(windows):
+            remaining = label("持续共享", "Until stopped")
+            if window.expires_at is not None:
+                seconds = max(0, int(min(window.expires_at - time.time(), window.monotonic_end - time.monotonic())))
+                remaining = str(dt.timedelta(seconds=seconds))
+            latency = f"{window.latency_ms} ms" if window.approved and window.latency_ms is not None else "—"
+            values = (window.phone_name(), window.state_label(), window.permission_text(),
+                      latency, remaining, str(len(window.targets)))
+            for column, value in enumerate(values):
+                item = self.table.item(row, column)
+                if item is None:
+                    item = QTableWidgetItem()
+                    self.table.setItem(row, column, item)
+                if item.text() != value:
+                    item.setText(value)
+                item.setToolTip(window.summary())
+        self.buttons()
+
+
+def show_overview(owner):
+    dialog = owner.findChild(ShareOverview, options=Qt.FindChildOption.FindDirectChildrenOnly)
+    if not dialog:
+        dialog = ShareOverview(owner)
+    dialog.show()
+    dialog.raise_()
+    dialog.activateWindow()
 
 
 def needs_lock_check():
@@ -2114,6 +2268,8 @@ def fill_phone_menu(menu, owner):
             action = devices.addAction(title.replace("&", "&&"))
             action.triggered.connect(lambda _, chosen=path: show_pairing(owner, device=chosen))
 
+    menu.addAction(label("共享状态总览…", "Sharing overview…"),
+                   lambda: show_overview(owner)).setObjectName("phoneOverview")
     menu.addAction(label("共享操作记录…", "Sharing history…"),
                    lambda: show_share_history(owner)).setObjectName("phoneHistory")
     policy = menu.addMenu(label("电脑锁屏时", "When computer locks"))
