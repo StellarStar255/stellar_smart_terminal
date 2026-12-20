@@ -14,7 +14,7 @@ struct TerminalReader: View {
     @Binding var size: Double
     let wrap: Bool
     let swipe: (CGSize) -> Void
-    @State private var frozen: String?
+    @Binding var frozen: String?
     @State private var initialSize: Double?
     @State private var bottom: CGFloat = 0
     @State private var dragging = false

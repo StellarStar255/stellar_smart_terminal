@@ -186,8 +186,20 @@ struct DraftBox: View {
                                 else { replacement = entry }
                             }.disabled(!canRestore)
                             Spacer()
-                            Button("删除", role: .destructive) { deleting = entry }.disabled(entry.unsaved)
+                            if !entry.unsaved {
+                                Button("删除", role: .destructive) { deleting = entry }
+                            }
                         }.buttonStyle(.borderless)
+                        if entry.unsaved {
+                            HStack {
+                                Button("保存到本机") {
+                                    do { try link.resolveDraft(entry, save: true); reloadID = UUID() }
+                                    catch { message = "保存失败，请检查草稿内容和设备存储后重试" }
+                                }
+                                Spacer()
+                                Button("放弃修改", role: .destructive) { deleting = entry }
+                            }.buttonStyle(.borderless)
+                        }
                     } header: {
                         VStack(alignment: .leading) {
                             if entry.unsaved { Label("尚未保存 · 仅在内存中", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
@@ -210,10 +222,14 @@ struct DraftBox: View {
                 Button("替换", role: .destructive) { restore(entry) }
                 Button("取消", role: .cancel) {}
             }
-            .alert("删除这条草稿？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { entry in
-                Button("删除", role: .destructive) {
-                    do { try link.deleteDraft(entry); reloadID = UUID() }
-                    catch { message = "删除失败，草稿可能已变化，请重新打开草稿箱" }
+            .alert(deleting?.unsaved == true ? "放弃未保存的修改？已保存的版本将保留。" : "删除这条草稿？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { entry in
+                Button(entry.unsaved ? "放弃修改" : "删除", role: .destructive) {
+                    do {
+                        if entry.unsaved { try link.resolveDraft(entry, save: false) }
+                        else { try link.deleteDraft(entry) }
+                        reloadID = UUID()
+                    }
+                    catch { message = "操作失败，草稿可能已变化，请重新打开草稿箱" }
                 }
                 Button("取消", role: .cancel) {}
             }

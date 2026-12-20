@@ -192,6 +192,28 @@ final class Link: ObservableObject {
         }
     }
 
+    func resolveDraft(_ entry: SavedDraft, save: Bool) throws {
+        let changes = memoryOnly.merging(failedDrafts) { _, latest in latest }
+        guard entry.unsaved, let (key, item) = changes.first(where: {
+            $0.key.computer == entry.computer && DraftStore.identifier($0.key) == entry.id
+        }), item.date == entry.modified, item.text == entry.text, pendingDraft?.key != key,
+              drafts[key] == entry.text else { throw CocoaError(.fileWriteFileExists) }
+        if save {
+            try DraftStore.write(item.text, key: key, project: item.project)
+        } else {
+            let previous = try DraftStore.read(key)
+            drafts[key] = previous
+            if draftKey == key {
+                loadingDraft = true
+                draft = previous
+                loadingDraft = false
+            }
+        }
+        memoryOnly[key] = nil
+        failedDrafts[key] = nil
+        if key == draftKey { draftWarning = "" }
+    }
+
     func deleteDraft(_ saved: SavedDraft) throws {
         flushDraft()
         guard !failedDrafts.keys.contains(where: { DraftStore.identifier($0) == saved.id }) else {
@@ -613,11 +635,28 @@ final class Link: ObservableObject {
     @Published private(set) var retryAt: Date?
     private var didStart = false
 
+    @Published private(set) var preferredPin = UserDefaults.standard.string(forKey: "preferredComputerPin")
+
+    func prefer(_ pin: String?) {
+        preferredPin = pin
+        UserDefaults.standard.set(pin, forKey: "preferredComputerPin")
+    }
+
     func startOnce() {
         guard !didStart else { return }
         didStart = true
         retryCleanup()
-        discover(.automatic)
+        if let preferredPin {
+            guard computers.contains(where: { $0.pin == preferredPin }) else {
+                status = "首选电脑不可用，请手动选择电脑"
+                return
+            }
+            // Use the explicit-selection retry path, including after backgrounding.
+            if saved?.pin == preferredPin { reconnect() }
+            else { switchComputer(preferredPin) }
+        } else {
+            discover(.automatic)
+        }
     }
 
     private var socket: NWConnection?
@@ -831,6 +870,7 @@ final class Link: ObservableObject {
             status = "无法移除钥匙串中的配对"
             return
         }
+        if preferredPin == saved.pin { prefer(nil) }
         renameComputer(saved, to: "")
         computers = records
         pendingCleanup.append(saved.pin)
@@ -876,8 +916,9 @@ final class Link: ObservableObject {
     }
 
     private func updateExpiry(_ reply: [String: Any]) {
+        // A running share may be extended beyond the longest initial preset.
         guard let seconds = reply["remaining"] as? Double, let id = reply["shareDeadline"] as? Double,
-              seconds.isFinite, seconds >= 0, seconds <= 14401 else { clearExpiry(); return }
+              seconds.isFinite, seconds >= 0, seconds <= 365 * 86400 else { clearExpiry(); return }
         guard id != deadlineID || expiryPin != current?.pin else { return }
         clearExpiry()
         deadlineID = id

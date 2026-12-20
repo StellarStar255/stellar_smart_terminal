@@ -471,6 +471,7 @@ class Pairing(QDialog):
         self.retry_timer = QTimer(self, singleShot=True)
         self.retry_timer.timeout.connect(self.save_settings)
         self.save_attempts = 0
+        self.save_error = ""
         self.autostart = QCheckBox(label("启动应用时自动向此手机共享", "Share with this phone when the app starts"))
         self.autostart.setToolTip(label("使用启动时的主窗口及此手机保存的权限。", "Uses the first window and this phone’s saved permissions."))
         self.duration = QComboBox()
@@ -543,8 +544,27 @@ class Pairing(QDialog):
         duration_row.addWidget(QLabel(label("共享时长", "Sharing duration")))
         duration_row.addWidget(self.duration, 1)
         connection.addLayout(duration_row)
+        self.extensions = []
+        for minutes, caption in ((15, label("+15 分钟", "+15 min")), (60, label("+1 小时", "+1 hour"))):
+            button = QPushButton(caption)
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda _, value=minutes: self.extend_duration(value))
+            button.hide()
+            duration_row.addWidget(button)
+            self.extensions.append(button)
         connection.addWidget(self.expiry_label)
         connection.addWidget(self.permission_note)
+        self.startup_note = QLabel()
+        self.startup_note.setWordWrap(True)
+        connection.addWidget(self.startup_note)
+        self.once = QPushButton(label("仅本次共享", "Share this time only"))
+        self.disable_and_stop = QPushButton(label("停止并关闭自动共享", "Stop and disable automatic sharing"))
+        for button in (self.once, self.disable_and_stop):
+            button.setAutoDefault(False)
+            connection.addWidget(button)
+        self.once.clicked.connect(lambda: self.autostart.setChecked(False))
+        self.disable_and_stop.clicked.connect(self.stop_and_disable)
+        self.update_startup_note()
         connection.addStretch()
         permissions = page(label("共享与权限", "Permissions"))
         for widget in (self.target_label, self.multiple, self.follow, self.follow_ssh, self.control, self.launch, self.project_names):
@@ -735,8 +755,11 @@ class Pairing(QDialog):
             message = (label("权限未保存，已阻止自动共享。", "Settings not saved. Automatic sharing blocked.")
                        if marked else label("设置与保护标记均未保存，重启前请检查旧授权！",
                                             "Settings and safety flag could not be saved. Check old grants before restarting!"))
+            self.save_error = message
             if self.retry_timer.isActive():
                 message += label(" 正在重试…", " Retrying…")
+            if hasattr(self, "startup_note"):
+                self.update_startup_note()
             self.settings_warning.setText(message)
             self.settings_warning.show()
             self.retry_save.show()
@@ -745,6 +768,8 @@ class Pairing(QDialog):
             if self.save_attempts:
                 self.parent().statusBar().showMessage(label("手机共享设置已保存", "Phone sharing settings saved"), 4000)
             self.save_attempts = 0
+            if hasattr(self, "startup_note"):
+                self.update_startup_note()
             self.retry_save.hide()
             self.settings_warning.hide()
 
@@ -1135,21 +1160,63 @@ class Pairing(QDialog):
             prefix = label("开启", "Enabled") if option.isChecked() else label("关闭", "Disabled")
             self.record_share(prefix + " · " + option.text())
 
+    def update_startup_note(self):
+        automatic = self.autostart.isChecked()
+        active = self.persistent or self.approved
+        self.once.setVisible(automatic and active)
+        self.disable_and_stop.setVisible(automatic and active)
+        self.startup_note.setVisible(bool(self.settings_hash) and not self.save_attempts)
+        if automatic:
+            timing = self.duration.currentText()
+            if self.duration.currentData():
+                timing = label("重新计时 ", "New timer ") + timing
+            self.startup_note.setText(label("下次启动自动共享", "Next launch shares automatically")
+                                      + " · " + self.permission_text(saved=True) + " · " + timing)
+        else:
+            self.startup_note.setText(label("仅本次共享，下次启动需手动开启。",
+                                            "This time only. Start sharing manually next time."))
+
+    def stop_and_disable(self):
+        self.autostart.setChecked(False)
+        failure = self.save_error if self.save_attempts else ""
+        owner = self.parent()
+        self.reject()
+        if failure:
+            # Closing cancels the retry timer. Keep the warning visible on the host.
+            owner.statusBar().showMessage(label("已停止共享。", "Sharing stopped. ")
+                                          + failure, 12000)
+
     def change_duration(self):
         if self.expire_if_due():
             return
         if self.persistent or self.approved:
             self.begin_duration()
+        self.update_startup_note()
         self.save_settings()
 
     def begin_duration(self):
         seconds = self.duration.currentData() * 60
         self.expires_at = time.time() + seconds if seconds else None
         self.monotonic_end = time.monotonic() + seconds if seconds else None
-        until = dt.datetime.fromtimestamp(self.expires_at).strftime("%H:%M:%S") if seconds else ""
-        self.expiry_label.setText((label("自动停止于 ", "Stops at ") + until) if seconds else "")
+        self.update_deadline()
         self.record_share(label("共享时长", "Sharing duration") + " · " + self.duration.currentText())
         self.publish_state()
+
+    def update_deadline(self):
+        for button in self.extensions:
+            button.setVisible(self.expires_at is not None)
+        until = dt.datetime.fromtimestamp(self.expires_at).strftime("%m-%d %H:%M:%S") if self.expires_at else ""
+        self.expiry_label.setText(label("自动停止于 ", "Stops at ") + until if until else "")
+
+    def extend_duration(self, minutes):
+        if self.expires_at is None or self.expire_if_due():
+            return
+        self.expires_at += minutes * 60
+        self.monotonic_end += minutes * 60
+        self.update_deadline()
+        self.record_share(label(f"本次延长 {minutes} 分钟", f"Extended by {minutes} minutes"))
+        self.publish_state()
+        self.refresh_if_active()
 
     def expired(self):
         return self.expires_at is not None and (time.time() >= self.expires_at or time.monotonic() >= self.monotonic_end)
@@ -1204,10 +1271,10 @@ class Pairing(QDialog):
         return (label("取消临时只读", "End temporary read-only") if active else
                 label("临时只读", "Make temporarily read-only"))
 
-    def permission_text(self):
-        if controls_paused():
+    def permission_text(self, *, saved=False):
+        if not saved and controls_paused():
             return label("所有手机控制已暂停 · 只读", "All phone control paused · Read only")
-        if self.temporary_read_only:
+        if not saved and self.temporary_read_only:
             return label("临时只读 · 已保留原权限", "Temporarily read-only · Permissions preserved")
         permissions = [label("可执行命令", "Commands allowed") if self.control.isChecked()
                        else label("只读", "Read only")]
@@ -1236,6 +1303,7 @@ class Pairing(QDialog):
 
     def publish_state(self):
         self.permission_note.setText(self.permission_text())
+        self.update_startup_note()
         if self.persistent or self.approved:
             self.close_button.setText(label("停止共享", "Stop sharing"))
         if self.sharing_badge is not None and not sip.isdeleted(self.sharing_badge):
@@ -1498,6 +1566,7 @@ class Pairing(QDialog):
             self.saved_projects = None
             self.autostart.setChecked(False)
             self.autostart.hide()
+            self.update_startup_note()
             self.nickname.clear()
             self.revoke.hide()
             self.remember.show()
@@ -1918,7 +1987,7 @@ class Pairing(QDialog):
         if self.persistent or self.approved:
             self.record_share(label("停止共享", "Sharing stopped"))
         self.expires_at = self.monotonic_end = None
-        self.expiry_label.clear()
+        self.update_deadline()
         self._checking_lock = False
         self.retry_timer.stop()
         self.probe_timer.stop()

@@ -1897,3 +1897,61 @@ def test_overview_single_phone_read_only_independent_and_reconnects(share, tmp_p
         overview.close()
         mobile.pause_phone_control(False)
         mobile.stop_all_shares()
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_only_this_share_disables_next_launch(share, stop):
+    dialog, term, phone, frames, _ = idle_share(share)
+    owner, path = dialog.parent(), dialog.device_file
+    dialog.control.setChecked(True)
+    dialog.duration.setCurrentIndex(1)
+    dialog.autostart.click()
+    dialog.temporary_read_only = True
+    dialog.publish_state()
+    assert mobile.label("可执行命令", "Commands allowed") in dialog.startup_note.text()
+    assert dialog.duration.currentText() in dialog.startup_note.text()
+    assert dialog.once.isVisible()
+    (dialog.disable_and_stop if stop else dialog.once).click()
+    assert json.loads(path.read_text())["autostart"] is False
+    if not stop:
+        assert dialog.server.isListening() and dialog.temporary_read_only
+        dialog.reject()
+    mobile.start_saved_shares(owner)
+    assert not mobile.sharing_windows()
+
+
+def test_extend_active_share_without_changing_default(share):
+    dialog, term, phone, frames, _ = idle_share(share)
+    assert all(button.isHidden() for button in dialog.extensions)
+    dialog.duration.setCurrentIndex(1)
+    original = dialog.expires_at
+    mono = dialog.monotonic_end
+    for button, seconds in zip(dialog.extensions, (900, 4500)):
+        assert button.isVisible()
+        button.click()
+        assert dialog.expires_at == original + seconds
+        assert dialog.monotonic_end == mono + seconds
+        wait_for(lambda: frames[-1].get("shareDeadline") == original + seconds)
+        assert json.loads(dialog.device_file.read_text())["duration"] == 30
+    dialog.monotonic_end = time.monotonic() - 1
+    dialog.extensions[0].click()
+    assert not mobile.sharing_windows()
+
+
+def test_stop_and_disable_warns_if_settings_cannot_be_saved(share, monkeypatch):
+    dialog, term, phone, frames, _ = idle_share(share)
+    owner, path = dialog.parent(), dialog.device_file
+    dialog.autostart.click()
+
+    def unavailable(*args):
+        raise OSError("Storage unavailable")
+
+    monkeypatch.setattr(mobile, "save_device", unavailable)
+    dialog.disable_and_stop.click()
+    assert not mobile.sharing_windows()
+    assert mobile.requires_review(path)
+    warning = owner.statusBar().currentMessage()
+    assert mobile.label("权限未保存", "Settings not saved") in warning
+    assert mobile.label("正在重试", "Retrying") not in warning
+    mobile.start_saved_shares(owner)
+    assert not mobile.sharing_windows()

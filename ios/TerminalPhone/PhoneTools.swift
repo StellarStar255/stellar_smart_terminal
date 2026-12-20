@@ -103,7 +103,8 @@ private struct ReplyEditor: View {
 }
 
 struct ScreenSearch: View {
-    let snapshot: String
+    @State var snapshot: String
+    let latest: String?
     let size: Double
     @State private var query = ""
     @State private var ranges: [NSRange] = []
@@ -143,7 +144,15 @@ struct ScreenSearch: View {
                         }.disabled(ranges.isEmpty).accessibilityLabel("下一处")
                     }
                 }
+                if let latest, latest != snapshot {
+                    Button("有新输出，搜索最新内容") {
+                        index = 0
+                        ranges = Self.matches(latest, query: query)
+                        snapshot = latest
+                    }.font(.footnote)
+                }
                 HighlightedSnapshot(text: snapshot, size: size, ranges: ranges, index: index)
+                    .id(snapshot)
             }
             .padding(.horizontal)
             .navigationTitle("搜索与选取文字").navigationBarTitleDisplayMode(.inline)

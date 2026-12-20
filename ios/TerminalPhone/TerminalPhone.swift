@@ -172,6 +172,7 @@ struct Console: View {
     @State private var composing = false
     @State private var editingDraft = false
     @State private var copying = false
+    @State private var frozen: String?
     @State private var snapshot = ""
     @FocusState private var draftFocused: Bool
     @AppStorage("phone.textSize") private var textSize = 14.0
@@ -253,7 +254,9 @@ struct Console: View {
         }.disabled(busy)
     }
 
-    private var computerRows: some View {
+    @ViewBuilder private var computerRows: some View {
+        Text(link.preferredPin == nil ? "点星标固定启动时连接的电脑" : "启动时只连接星标电脑。离线时可点选其他电脑。")
+            .font(.caption).foregroundStyle(Ink.muted)
         ForEach(link.computers, id: \.pin) { computer in
             HStack {
                 Button {
@@ -273,6 +276,13 @@ struct Console: View {
                                              ? Ink.live : Ink.muted)
                     }.frame(minHeight: 48).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(busy)
+                Button {
+                    link.prefer(link.preferredPin == computer.pin ? nil : computer.pin)
+                } label: {
+                    Image(systemName: link.preferredPin == computer.pin ? "star.fill" : "star")
+                        .frame(width: 36, height: 44)
+                }.buttonStyle(.borderless)
+                    .accessibilityLabel(link.preferredPin == computer.pin ? "取消首选电脑" : "设为首选电脑")
                 Button {
                     computerAlias = link.computerAlias(computer)
                     renamingComputer = computer
@@ -612,7 +622,7 @@ struct Console: View {
                 }
                 Button("搜索与选取终端文字", systemImage: "text.viewfinder") {
                     typing = false
-                    snapshot = link.screen ?? ""
+                    snapshot = frozen ?? link.screen ?? ""
                     copying = true
                 }
                 Button("常用命令", systemImage: "star.square") {
@@ -855,7 +865,7 @@ struct Console: View {
                        enabled: link.control && !link.switching && !editingDraft && !preparingImage && imageData == nil,
                        typing: $typing, composing: $composing,
                        sendText: { link.type($0, to: destination) },
-                       sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap, swipe: swipe)
+                       sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap, swipe: swipe, frozen: $frozen)
             .id(link.target)
         if !link.error.isEmpty {
             Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
@@ -953,7 +963,7 @@ struct Console: View {
             Button("移除本机配对", role: .destructive) { link.forget() }
         } message: { Text((link.saved?.address ?? "") + " · 本机上这台电脑的草稿和常用命令也会删除。如需撤销授权，请在电脑上移除设备。") }
         .sheet(isPresented: $copying, onDismiss: { snapshot = "" }) {
-            ScreenSearch(snapshot: snapshot, size: textSize)
+            ScreenSearch(snapshot: snapshot, latest: link.screen, size: textSize)
         }
         .sheet(isPresented: $creating) {
             NavigationStack {
@@ -1017,7 +1027,15 @@ struct Console: View {
             }
         }
         .onChange(of: link.sentImage) { _, sent in if sent { clearInputTools() } }
-        .onChange(of: link.target) { _, _ in confirmingInterrupt = false; link.sentImage = false; endEditing(); clearInputTools() }
+        .onChange(of: link.target) { _, _ in
+            frozen = nil
+            copying = false
+            snapshot = ""
+            confirmingInterrupt = false
+            link.sentImage = false
+            endEditing()
+            clearInputTools()
+        }
         .onChange(of: link.control) { _, enabled in
             if !enabled { confirmingInterrupt = false; endEditing(); clearInputTools() }
         }
@@ -1026,7 +1044,7 @@ struct Console: View {
         }
         .onChange(of: link.screen == nil) { _, disconnected in
             if disconnected {
-                showingAttention = false; copying = false; snapshot = ""; creating = false; leaving = false; typing = false
+                showingAttention = false; frozen = nil; copying = false; snapshot = ""; creating = false; leaving = false; typing = false
                 choosingPane = false; choosingComputer = false
             } else if let pin = link.activePin, lastOverview != pin {
                 lastOverview = pin
