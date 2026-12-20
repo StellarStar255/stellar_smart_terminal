@@ -380,6 +380,7 @@ TRANSLATIONS = {
     "preset.json_entry_error": "프리셋 #{n} 오류: 이름은 문자열, 명령은 문자열 배열이어야 합니다.",
     "preset.json_import_error": "JSON을 가져올 수 없음",
     "preset.json_imported": "프리셋 {n}개를 가져오고 중복 {skipped}개를 건너뛰었습니다. 확인을 눌러 저장하세요.",
+    "llm.save_changes": "AI 모델 설정 변경 사항을 저장할까요?",
     "llm.config_title": "AI 모델 설정",
     "llm.source": "제공자",
     "llm.cli_test": "연결 테스트",

@@ -847,6 +847,48 @@ class LLMConfigDialog(QDialog):
         self.finished.connect(self._cancel_cli_test)
         self._setup_ui()
         self._apply_style()
+        self._initial_settings = self._settings_snapshot()
+
+    def _settings_snapshot(self):
+        # Editing one field fills missing defaults in older profiles. Compare
+        # effective values, without list selection or temporary item IDs.
+        profiles = []
+        for cfg in self.get_configs():
+            profile = {**self.DEFAULT_CONFIG, 'api_base': '', 'model': '', 'name': '',
+                       'for_git': False, 'for_completion': False, **cfg}
+            if cfg.get('cli'):
+                profile['cli_timeout'] = local_ai_cli.cli_timeout(cfg)
+            profile['cli_options'] = {
+                cli: {k: v for k, v in options.items() if v}
+                for cli, options in cfg.get('cli_options', {}).items() if any(options.values())
+            }
+            profiles.append(profile)
+        return profiles, self.get_default_index(), self.window_proxy
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Cancel):
+            event.accept()
+            if not event.isAutoRepeat():
+                self.close()
+            return
+        super().keyPressEvent(event)
+
+    def closeEvent(self, event):
+        # The explicit Cancel button calls reject() directly and skips this prompt.
+        if self._settings_snapshot() != self._initial_settings:
+            buttons = QMessageBox.StandardButton
+            choice = QMessageBox.question(
+                self, t('llm.config_title'), t('llm.save_changes'),
+                buttons.Save | buttons.Discard | buttons.Cancel, buttons.Cancel)
+            if choice == buttons.Save:
+                self.accept()
+                # Proxy validation can keep the editor open.
+                event.setAccepted(self.result() == QDialog.DialogCode.Accepted)
+                return
+            if choice != buttons.Discard:
+                event.ignore()
+                return
+        super().closeEvent(event)
 
     def _next_config_id(self):
         """生成下一个唯一 ID"""

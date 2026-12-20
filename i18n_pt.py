@@ -380,6 +380,7 @@ TRANSLATIONS = {
     "preset.json_entry_error": "Predefinição inválida #{n}O nome deve ser uma string e os comandos devem ser um conjunto de cordas.",
     "preset.json_import_error": "Não é possível importar JSON",
     "preset.json_imported": "Importaram {n} predefinições, pularam {skipped} duplicatas. Clique em OK para salvar.",
+    "llm.save_changes": "Salvar as alterações nas configurações dos modelos de IA?",
     "llm.config_title": "Configurações de modelo de IA",
     "llm.source": "Provedor",
     "llm.cli_test": "Teste de conexão",

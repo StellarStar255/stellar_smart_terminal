@@ -380,6 +380,7 @@ TRANSLATIONS = {
     "preset.json_entry_error": "第 {n} 條快捷命令格式錯誤：name 必須是字串，commands 必須是字串陣列。",
     "preset.json_import_error": "無法匯入 JSON",
     "preset.json_imported": "已匯入 {n} 條，跳過 {skipped} 條重複項。點 OK 儲存。",
+    "llm.save_changes": "要儲存對 AI 模型設定的變更嗎？",
     "llm.config_title": "AI 模型設定",
     "llm.source": "模型來源",
     "llm.cli_test": "測試連線",

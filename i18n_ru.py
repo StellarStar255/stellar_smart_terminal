@@ -380,6 +380,7 @@ TRANSLATIONS = {
     "preset.json_entry_error": "Некорректный профиль №{n}: name должен быть строкой, а commands — массивом строк.",
     "preset.json_import_error": "Не удалось импортировать JSON",
     "preset.json_imported": "Импортировано профилей: {n}. Пропущено дубликатов: {skipped}. Нажмите ОК для сохранения.",
+    "llm.save_changes": "Сохранить изменения настроек моделей ИИ?",
     "llm.config_title": "Настройки моделей ИИ",
     "llm.source": "Поставщик",
     "llm.cli_test": "Проверить подключение",

@@ -402,6 +402,7 @@ TRANSLATIONS = {
     "preset.json_import_error": "No se puede importar el JSON",
     "preset.json_imported": "Preajustes importados: {n}. Duplicados omitidos: {skipped}. Pulse «Aceptar» para guardar.",
 
+    "llm.save_changes": "¿Guardar los cambios en la configuración de los modelos de IA?",
     "llm.config_title": "Configuración de modelos de IA",
     "llm.source": "Proveedor",
     "llm.cli_test": "Probar conexión",

@@ -380,6 +380,7 @@ TRANSLATIONS = {
     "preset.json_entry_error": "Geçersiz ön ayar #{n}: name bir metin, commands ise metin dizisi olmalıdır.",
     "preset.json_import_error": "JSON içe aktarılamıyor",
     "preset.json_imported": "{n} ön ayar içe aktarıldı, {skipped} yinelenen öğe atlandı. Kaydetmek için Tamam'a tıklayın.",
+    "llm.save_changes": "Yapay zekâ modeli ayarlarındaki değişiklikler kaydedilsin mi?",
     "llm.config_title": "Yapay zekâ modeli ayarları",
     "llm.source": "Sağlayıcı",
     "llm.cli_test": "Bağlantıyı sına",

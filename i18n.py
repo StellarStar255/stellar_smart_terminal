@@ -438,6 +438,7 @@ TRANSLATIONS = {
     "preset.json_imported": {"zh": "已导入 {n} 条，跳过 {skipped} 条重复项。点 OK 保存。", "en": "Imported {n} presets; skipped {skipped} duplicates. Click OK to save.", "fr": "{n} préréglages importés ; {skipped} doublons ignorés. Cliquez sur OK pour enregistrer."},
 
     # ===== LLM 配置对话框 =====
+    "llm.save_changes": {"zh": "是否保存对 AI 模型配置的修改？", "en": "Save changes to AI model settings?", "fr": "Enregistrer les modifications des réglages des modèles IA ?"},
     "llm.config_title": {"zh": "AI 模型配置", "en": "AI Model Settings", "fr": "Réglages des modèles IA"},
     "llm.source": {"zh": "模型来源", "en": "Provider", "fr": "Fournisseur"},
     "llm.cli_test": {"zh": "测试连接", "en": "Test connection", "fr": "Tester la connexion"},

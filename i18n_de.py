@@ -380,6 +380,7 @@ TRANSLATIONS = {
     "preset.json_entry_error": "Invalid Preset #{n}: Name muss ein String sein und Befehle müssen ein Array von Strings sein.",
     "preset.json_import_error": "Kann JSON nicht importieren",
     "preset.json_imported": "Importierte {n} Presets; übersprungene {skipped} Duplikate. Klicken Sie auf OK zum Speichern.",
+    "llm.save_changes": "Änderungen an den KI-Modelleinstellungen speichern?",
     "llm.config_title": "KI-Modelleinstellungen",
     "llm.source": "Anbieter",
     "llm.cli_test": "Prüfanschluss",

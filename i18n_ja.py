@@ -402,6 +402,7 @@ TRANSLATIONS = {
     "preset.json_import_error": "JSONをインポートできません",
     "preset.json_imported": "{n} 件をインポートし、重複 {skipped} 件をスキップしました。「OK」で保存します。",
 
+    "llm.save_changes": "AI モデル設定の変更を保存しますか？",
     "llm.config_title": "AI モデル設定",
     "llm.source": "プロバイダー",
     "llm.cli_test": "接続テスト",

@@ -380,6 +380,7 @@ TRANSLATIONS = {
     "preset.json_entry_error": "Invalid preset #{n}: il nome deve essere una stringa e i comandi devono essere una serie di stringhe.",
     "preset.json_import_error": "Non importa JSON",
     "preset.json_imported": "Importato {n} preset; saltato {skipped} duplicati. Fare clic su OK per salvare.",
+    "llm.save_changes": "Salvare le modifiche alle impostazioni dei modelli IA?",
     "llm.config_title": "Impostazioni modello IA",
     "llm.source": "Fornitore",
     "llm.cli_test": "Collegamento di prova",
