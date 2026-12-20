@@ -7,10 +7,12 @@ import UserNotifications
 
 struct Invite: Codable {
     let v: Int
-    let host: String
+    var host: String
     let port: UInt16
     let pin: String
     let secret: String
+    var name: String?
+    var magicDNS: String?
 
     var address: String { "\(host):\(port)" }
 
@@ -27,7 +29,7 @@ struct Invite: Codable {
 
 // Trust only the certificate carried by this invitation. Never
 // send an invitation on a redirected URL or a connection without a pin check.
-private final class CertificatePin: @unchecked Sendable {
+final class CertificatePin: @unchecked Sendable {
     private let lock = NSLock()
     private var result: Bool?
     var matched: Bool? { lock.withLock { result } }
@@ -230,12 +232,17 @@ final class Link: ObservableObject {
     @Published var error = ""
     @Published private(set) var computers = PairedComputer.read() ?? []
     var saved: Invite? { computers.first }
+    @Published private(set) var online: [String: Invite] = [:]
+    @Published private(set) var searching = false
+    private var discovery: ComputerDiscovery?
+    private var choosing = false
     private var draftComputer = ""
     private var current: Invite?
     var connectionHost: String? {
         guard let computer = current ?? saved else { return nil }
         return computers.count > 1 ? computer.address : computer.host
     }
+    var activeName: String? { (current ?? saved)?.name }
     var activePin: String? { current?.pin ?? saved?.pin }
     private var retry: Task<Void, Never>?
     private var attempts = 0
@@ -271,7 +278,7 @@ final class Link: ObservableObject {
     func startOnce() {
         guard !didStart else { return }
         didStart = true
-        reconnect()
+        discover(.automatic)
     }
 
     private var socket: NWConnection?
@@ -289,14 +296,70 @@ final class Link: ObservableObject {
         start(invite, savedConnection: false)
     }
 
+    private enum Search { case automatic, selected, refresh }
+
+    func refreshComputers() {
+        guard !choosing else { return }
+        discover(.refresh)
+    }
+
+    func computerStatus(_ computer: Invite) -> String {
+        if screen != nil && current?.pin == computer.pin { return "已连接" }
+        if online[computer.pin] != nil { return "在线" }
+        return searching ? "检测中" : "未发现"
+    }
+
+    private func stopDiscovery() {
+        discovery?.cancel()
+        discovery = nil
+        searching = false
+        choosing = false
+    }
+
+    private func discover(_ mode: Search) {
+        guard let saved else { return }
+        stopDiscovery()
+        let records = mode == .selected ? [saved] : computers
+        let candidates = records.filter { screen == nil || $0.pin != current?.pin }
+        guard !candidates.isEmpty else { return }
+        searching = true
+        choosing = mode != .refresh
+        if choosing {
+            autoRetry = true
+            retry?.cancel()
+            retryAt = nil
+            status = "正在查找已配对的电脑…"
+        }
+        if mode != .selected { online.removeAll() } else { online[saved.pin] = nil }
+        discovery = ComputerDiscovery(candidates) { [weak self] found, done in
+            guard let self else { return }
+            self.online.merge(found) { _, new in new }
+            // Give the most recently selected computer first refusal, even if
+            // another machine responds earlier. Never roam during a session.
+            guard done || (self.choosing && found[saved.pin] != nil) else { return }
+            self.stopDiscovery()
+            guard mode != .refresh, !self.connected else { return }
+            let chosen = records.compactMap { found[$0.pin] }.first
+            if let chosen {
+                self.start(chosen, savedConnection: true)
+            } else if mode == .selected {
+                self.start(saved, savedConnection: true)
+            } else {
+                self.lost("未发现在线电脑，请确认电脑已开启共享。", automatic: true)
+            }
+        }
+        discovery?.begin()
+    }
+
     func reconnect() {
-        guard let saved, !connected else { return }
+        guard saved != nil, !connected else { return }
         attempts = 0
-        start(saved, savedConnection: true)
+        discover(.selected)
     }
 
     func switchComputer(_ pin: String) {
         guard !sending, !switching, let computer = computers.first(where: { $0.pin == pin }) else { return }
+        if current?.pin == pin && screen != nil { return }
         guard let records = PairedComputer.edit(computer) else {
             error = "无法更新钥匙串中的配对"
             status = error
@@ -305,6 +368,36 @@ final class Link: ObservableObject {
         disconnect()
         computers = records
         reconnect()
+    }
+
+    func connectManually(_ address: String) {
+        guard !connected, let candidate = saved?.moved(to: address.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            status = "请输入原配对网络类型的 IPv4 地址"
+            return
+        }
+        disconnect()
+        start(candidate, savedConnection: true)
+    }
+
+    private func rememberEndpoint(_ reply: [String: Any]) {
+        guard autoRetry, let current,
+              let savedRecord = computers.first(where: { $0.pin == current.pin }) else { return }
+        var record = savedRecord
+        record.host = current.host
+        if let name = reply["computer"] as? String, !name.isEmpty {
+            record.name = String(name.prefix(80))
+        }
+        if record.isTailscale, let dns = reply["magicDNS"] as? String, ComputerDiscovery.validDNS(dns) {
+            record.magicDNS = dns
+        }
+        guard saved?.pin != record.pin || savedRecord.host != record.host ||
+              savedRecord.name != record.name || savedRecord.magicDNS != record.magicDNS else { return }
+        if let records = PairedComputer.edit(record) {
+            computers = records
+            self.current = record
+        } else {
+            error = "无法保存更新后的电脑地址"
+        }
     }
 
     func forget() {
@@ -320,7 +413,7 @@ final class Link: ObservableObject {
 
     func background() {
         let shouldResume = resumeOnActive || (autoRetry && !sending)
-        if connected || retry != nil { disconnect("回到前台后可继续连接") }
+        if connected || retry != nil || searching { disconnect("回到前台后可继续连接") }
         resumeOnActive = shouldResume
     }
 
@@ -330,6 +423,7 @@ final class Link: ObservableObject {
 
     private func start(_ invite: Invite, savedConnection: Bool) {
         guard let url = invite.endpoint else { return }
+        stopDiscovery()
         retry?.cancel()
         retry = nil
         retryAt = nil
@@ -431,12 +525,14 @@ final class Link: ObservableObject {
                     let record = Invite(v: 1, host: invite.host, port: invite.port, pin: invite.pin, secret: credential)
                     if let records = PairedComputer.edit(record) {
                         self.computers = records
+                        self.current = record
                         self.autoRetry = true
                     } else {
                         self.error = "未能保存配对。请在电脑上撤销后重新扫码。"
                     }
                 }
                 if let text = reply["screen"] as? String {
+                    self.rememberEndpoint(reply)
                     if let items = reply["panes"] as? [[String: String]], let id = reply["target"] as? String {
                         self.panes = items.compactMap { row in
                             guard let key = row["id"], let name = row["name"] else { return nil }
@@ -621,7 +717,7 @@ final class Link: ObservableObject {
         send(values, on: ws)
     }
 
-    private func lost(_ reason: String, retryable: Bool = true) {
+    private func lost(_ reason: String, retryable: Bool = true, automatic: Bool = false) {
         let again = retryable && autoRetry && !sending
         disconnect(reason)
         guard again else { return }
@@ -631,12 +727,14 @@ final class Link: ObservableObject {
         retryAt = Date().addingTimeInterval(TimeInterval(delay))
         retry = Task {
             try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let saved, !connected else { return }
-            start(saved, savedConnection: true)
+            guard !Task.isCancelled, !connected else { return }
+            discover(automatic ? .automatic : .selected)
         }
     }
 
     func disconnect(_ reason: String = "已断开连接") {
+        stopDiscovery()
+        if let current { online[current.pin] = nil }
         pathMonitor?.cancel()
         pathMonitor = nil
         pathChanged?.cancel()

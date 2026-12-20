@@ -14,10 +14,11 @@ targets:
         SWIFT_VERSION: 5.0
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Discovery.plist
         INFOPLIST_KEY_CFBundleDisplayName: Stellar Terminal
         INFOPLIST_KEY_NSCameraUsageDescription: 扫描电脑上的一次性配对码
         INFOPLIST_KEY_NSMicrophoneUsageDescription: 按下听写后将语音转换为终端输入草稿
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: 仅在本机识别语音，确认后发送文字
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: 连接你选择共享的终端
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: 发现已配对的电脑，连接你选择共享的终端
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES

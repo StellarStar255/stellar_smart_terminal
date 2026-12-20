@@ -10,12 +10,14 @@
 		015776485EBDE94BCC00EB91 /* Link.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC65EAEEA011A09BD2F90DF2 /* Link.swift */; };
 		09BD193886416054454220ED /* TerminalPhone.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */; };
 		47C2E67C514B3BCCE94A6526 /* PhoneInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 998D9815E655318DD8758AF6 /* PhoneInput.swift */; };
+		84F69AAE6BC427D2EB2B8259 /* ComputerDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01BE067FA6102EC300C2F420 /* ComputerDiscovery.swift */; };
 		A34E67A3B45172C6F32F4305 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DC0513017BC8C7BBE4DE4316 /* Assets.xcassets */; };
 		A62A62FF42A7E829E8D5735F /* TerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEF1C05CF39C388346D5F464 /* TerminalSurface.swift */; };
 		CE85CE6B49A05E9AF5EB008A /* TerminalReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65AFC668C0194930D17ECBE /* TerminalReader.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		01BE067FA6102EC300C2F420 /* ComputerDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputerDiscovery.swift; sourceTree = "<group>"; };
 		083FBC946EF77FEA69B478CB /* TerminalPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TerminalPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		998D9815E655318DD8758AF6 /* PhoneInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneInput.swift; sourceTree = "<group>"; };
 		D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPhone.swift; sourceTree = "<group>"; };
@@ -30,6 +32,7 @@
 			isa = PBXGroup;
 			children = (
 				DC0513017BC8C7BBE4DE4316 /* Assets.xcassets */,
+				01BE067FA6102EC300C2F420 /* ComputerDiscovery.swift */,
 				DC65EAEEA011A09BD2F90DF2 /* Link.swift */,
 				998D9815E655318DD8758AF6 /* PhoneInput.swift */,
 				D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */,
@@ -122,6 +125,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				84F69AAE6BC427D2EB2B8259 /* ComputerDiscovery.swift in Sources */,
 				015776485EBDE94BCC00EB91 /* Link.swift in Sources */,
 				47C2E67C514B3BCCE94A6526 /* PhoneInput.swift in Sources */,
 				09BD193886416054454220ED /* TerminalPhone.swift in Sources */,
@@ -258,9 +262,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Discovery.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Stellar Terminal";
 				INFOPLIST_KEY_NSCameraUsageDescription = "扫描电脑上的一次性配对码";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接你选择共享的终端";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "发现已配对的电脑，连接你选择共享的终端";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "按下听写后将语音转换为终端输入草稿";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "仅在本机识别语音，确认后发送文字";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -282,9 +287,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Discovery.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Stellar Terminal";
 				INFOPLIST_KEY_NSCameraUsageDescription = "扫描电脑上的一次性配对码";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接你选择共享的终端";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "发现已配对的电脑，连接你选择共享的终端";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "按下听写后将语音转换为终端输入草稿";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "仅在本机识别语音，确认后发送文字";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

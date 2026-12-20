@@ -10,6 +10,7 @@ PyInstaller spec for Stellar Smart Terminal.
 import os
 import sys
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_submodules
 
 PROJ = Path(SPECPATH)  # noqa: F821 — SPECPATH 由 PyInstaller 注入
 APP_DISPLAY_NAME = "Stellar Smart Terminal"
@@ -58,7 +59,7 @@ a = Analysis(
     datas=datas,
     # PyQt6 / pyte / paramiko 能被自动发现；requests 与 QtNetwork（单实例
     # IPC 用，仅函数内延迟导入）显式声明保险
-    hiddenimports=["requests", "PyQt6.QtNetwork"],
+    hiddenimports=["requests", "PyQt6.QtNetwork", "ifaddr"] + collect_submodules("zeroconf"),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -161,6 +162,7 @@ if sys.platform == "darwin":
             "NSLocationAlwaysAndWhenInUseUsageDescription": "A program you run in Stellar Smart Terminal is requesting location access.",
             "NSBluetoothAlwaysUsageDescription": "A program you run in Stellar Smart Terminal is requesting Bluetooth access.",
             "NSBluetoothPeripheralUsageDescription": "A program you run in Stellar Smart Terminal is requesting Bluetooth access.",
+            "NSBonjourServices": ["_stellar-term._tcp"],
             "NSLocalNetworkUsageDescription": "A program you run in Stellar Smart Terminal is requesting local network access.",
             "NSSystemAdministrationUsageDescription": "A program you run in Stellar Smart Terminal is requesting system administration access.",
             # macOS 14+ 把日历/提醒拆成完整/只写访问；照 Add-only 照片一并声明

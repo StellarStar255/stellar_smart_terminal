@@ -692,3 +692,98 @@ def test_address_preference_does_not_change_paired_endpoint(share, monkeypatch):
     restored = mobile.Pairing(owner, term)
     assert restored.host.currentText() == other
     restored.reject()
+
+
+def test_auto_address_requires_unambiguous_matching_network():
+    old = "192.168.50.30"
+    lan = "192.168.50.31"
+    vpn = "100.95.8.1"
+    assert mobile.matching_address(old, [lan, old], lan) == old
+    assert mobile.matching_address(old, [lan, vpn]) == lan
+    assert mobile.matching_address(vpn, [lan], lan) is None
+    assert mobile.matching_address(old, [lan, "10.0.0.9"]) is None
+    assert mobile.matching_address(old, [lan, "10.0.0.9"], lan) == lan
+
+
+def test_changed_address_restores_same_pairing_and_settings(share):
+    dialog, _ = share
+    owner, term = dialog.parent(), dialog.terminal
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: any("credential" in m for m in frames))
+    token = next(m["credential"] for m in frames if "credential" in m)
+    dialog.control.click()
+    path = dialog.device_file
+    record = json.loads(path.read_text())
+    dialog.reject()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    mobile.save_device(path, dict(record, host="127.0.0.2"))
+    restored = mobile.Pairing(owner, term)
+    restored.open_saved()
+    assert restored.persistent and json.loads(path.read_text()) == record
+    phone, frames = connect(restored, {"resume": token})
+    wait_for(lambda: any(m.get("control") for m in frames))
+    restored.reject()
+
+
+def test_network_loss_pauses_and_recovers_listener_without_new_invite(share, monkeypatch):
+    dialog, _ = share
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    assert dialog.advertisement is None
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: any("screen" in m for m in frames))
+    token = next(m["credential"] for m in frames if "credential" in m)
+    assert frames[-1]["computer"] == dialog.computer_name
+    previous = dialog.advertisement
+    port = dialog.server.serverPort()
+    phone.abort()
+    wait_for(lambda: dialog.phone is None)
+    monkeypatch.setattr(mobile, "addresses", lambda: [])
+    dialog.check_address()
+    assert not dialog.server.isListening() and previous.closed.is_set()
+    monkeypatch.setattr(mobile, "addresses", lambda: ["127.0.0.1"])
+    dialog.check_address()
+    assert dialog.server.serverPort() == port and dialog.persistent
+    phone, frames = connect(dialog, {"resume": token})
+    wait_for(lambda: any("screen" in m for m in frames))
+    current = dialog.advertisement
+    dialog.reject()
+    assert current.closed.is_set() and not dialog.network_timer.isActive()
+
+
+def test_tailscale_name_only_for_selected_local_node(monkeypatch):
+    import mobile_discovery as discovery
+    monkeypatch.setattr(discovery.Path, "is_file", lambda path: True)
+    host = "100.72.3.8"
+    node = {"DNSName": "Garden.example.ts.net.", "TailscaleIPs": [host]}
+
+    def status(args, **options):
+        assert args[1:] == ["status", "--json", "--peers=false"]
+        return json.dumps({"Self": node}).encode()
+
+    monkeypatch.setattr(discovery.subprocess, "check_output", status)
+    assert discovery.tailscale_dns(host) == "garden.example.ts.net"
+    assert not discovery.tailscale_dns("100.72.3.9")
+    node["DNSName"] = "garden.example.invalid"
+    assert not discovery.tailscale_dns(host)
+
+
+def test_recent_phone_preferred_until_removed(share):
+    dialog, _ = share
+    owner, term = dialog.parent(), dialog.terminal
+    dialog.reject()
+    first = mobile.pairing_file()
+    second = mobile.new_device_file()
+    for path, name in ((first, "Oak"), (second, "Birch")):
+        mobile.save_device(path, {"name": name, "hash": "b" * 64, "host": "127.0.0.1", "port": 51000})
+    recent = mobile.Pairing(owner, term, second)
+    recent.remember_device()
+    recent.reject()
+    restored = mobile.Pairing(owner, term)
+    assert restored.nickname.text() == "Birch"
+    restored.forget()
+    assert mobile.preferred_device_file() == first

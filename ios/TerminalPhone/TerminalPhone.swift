@@ -67,6 +67,11 @@ struct Console: View {
     @StateObject private var link = Link()
     @State private var creating = false
     @State private var scanning = false
+    @State private var choosingComputer = false
+    @State private var choosingPane = false
+    @State private var lastOverview: String?
+    @State private var manualAddress = ""
+    @State private var enteringAddress = false
     @StateObject private var voice = Dictation()
     @State private var picking = false
     @State private var photo: PhotosPickerItem?
@@ -113,10 +118,10 @@ struct Console: View {
     private var connectionDetails: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let host = link.connectionHost {
-                Text(host)
-                    .font(.system(.title2, design: .monospaced, weight: .medium))
+                Text(link.activeName ?? host)
+                    .font(.title2.weight(.medium))
                     .lineLimit(1).minimumScaleFactor(0.6)
-                    .accessibilityLabel("电脑地址 " + host)
+                    .accessibilityLabel((link.activeName ?? "电脑地址") + " " + host)
             } else {
                 Text("连接电脑").font(.title2.bold())
             }
@@ -130,7 +135,7 @@ struct Console: View {
             }
 
             HStack(alignment: .center, spacing: 10) {
-                if link.connected && link.code.isEmpty {
+                if (link.connected || link.searching) && link.code.isEmpty {
                     ProgressView().controlSize(.small)
                 }
                 Text(link.status == Link.initialStatus
@@ -150,19 +155,91 @@ struct Console: View {
     }
 
     private var computerMenu: some View {
-        Menu("切换电脑", systemImage: "desktopcomputer") {
-            ForEach(link.computers, id: \.pin) { computer in
-                Button {
-                    link.switchComputer(computer.pin)
-                } label: {
-                    if link.activePin == computer.pin {
-                        Label(computer.address, systemImage: "checkmark")
-                    } else {
-                        Text(computer.address)
+        Button("切换电脑", systemImage: "desktopcomputer") {
+            typing = false
+            choosingComputer = true
+        }.disabled(busy)
+    }
+
+    private var computerRows: some View {
+        ForEach(link.computers, id: \.pin) { computer in
+            Button {
+                choosingComputer = false
+                link.switchComputer(computer.pin)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "desktopcomputer").foregroundStyle(Ink.muted)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(computer.title).foregroundStyle(.white).lineLimit(1)
+                        Text((link.online[computer.pin] ?? computer).address)
+                            .font(.caption.monospaced()).foregroundStyle(Ink.muted)
+                    }
+                    Spacer()
+                    Text(link.computerStatus(computer)).font(.subheadline)
+                        .foregroundStyle(link.online[computer.pin] != nil || (link.activePin == computer.pin && link.screen != nil)
+                                         ? Ink.live : Ink.muted)
+                }.frame(minHeight: 48).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(busy)
+        }
+    }
+
+    private var computerPicker: some View {
+        NavigationStack {
+            List { computerRows }
+                .navigationTitle("已配对的电脑").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { choosingComputer = false }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("刷新", systemImage: "arrow.clockwise", action: link.refreshComputers)
+                            .disabled(link.searching)
+                    }
+                }
+                .onAppear { link.refreshComputers() }
+        }.presentationDetents([.medium, .large])
+    }
+
+    private var sharedItems: some View {
+        NavigationStack {
+            List {
+                Section("共享终端") {
+                    ForEach(link.panes) { pane in
+                        Button {
+                            choosingPane = false
+                            if pane.id != link.target { link.select(pane.id) }
+                        } label: {
+                            HStack {
+                                Image(systemName: pane.id == link.target ? "checkmark" : "terminal")
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(pane.name).foregroundStyle(.white)
+                                    if let activity = pane.activity { Text(activity).font(.caption).foregroundStyle(Ink.muted) }
+                                }
+                            }
+                        }.disabled(busy)
+                    }
+                }
+                if !link.projects.isEmpty {
+                    Section("可启动的项目") {
+                        ForEach(link.projects) { project in
+                            Menu {
+                                Button("新建终端", systemImage: "terminal") {
+                                    choosingPane = false
+                                    link.create("shell", project: project.id)
+                                }
+                                Button("启动 Codex", systemImage: "play.circle") {
+                                    choosingPane = false
+                                    link.create("codex", project: project.id)
+                                }
+                            } label: { Label(project.name, systemImage: "folder") }
+                            .disabled(busy)
+                        }
                     }
                 }
             }
-        }.disabled(busy)
+            .navigationTitle(link.activeName ?? "项目与终端").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { choosingPane = false } }
+        }.presentationDetents([.medium, .large])
     }
 
     private var connectionPage: some View {
@@ -176,9 +253,6 @@ struct Console: View {
                         }.accessibilityHidden(true)
                         Text("Stellar Terminal").font(.headline)
                         Spacer(minLength: 0)
-                        if link.computers.count > 1 {
-                            computerMenu.labelStyle(.iconOnly).frame(width: 44, height: 44)
-                        }
                         if link.connected || link.autoRetry {
                             Button("取消") { link.disconnect() }.frame(minWidth: 44, minHeight: 44)
                         } else if link.saved != nil {
@@ -189,7 +263,19 @@ struct Console: View {
                         }
                     }.frame(minHeight: 44)
 
-                    connectionDetails.padding(.top, landscape ? 0 : proxy.size.height * 0.19)
+                    connectionDetails.padding(.top, landscape || link.saved != nil ? 0 : proxy.size.height * 0.19)
+                    if !link.computers.isEmpty && link.code.isEmpty {
+                        VStack(spacing: 10) {
+                            HStack {
+                                Text("已配对的电脑").font(.subheadline).foregroundStyle(Ink.muted)
+                                Spacer()
+                                Button("刷新", systemImage: "arrow.clockwise", action: link.refreshComputers)
+                                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                                    .disabled(link.searching || link.connected)
+                            }
+                            computerRows
+                        }
+                    }
                     if !link.connected {
                         if !link.draft.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
@@ -209,6 +295,11 @@ struct Console: View {
                                     .foregroundStyle(Ink.canvas)
                             }.buttonStyle(.plain)
                             if link.saved != nil {
+                                Button("手动输入电脑地址", systemImage: "network") {
+                                    link.disconnect()
+                                    manualAddress = link.saved?.host ?? ""
+                                    enteringAddress = true
+                                }.frame(minHeight: 44)
                                 Button("扫码配对另一台电脑", systemImage: "qrcode.viewfinder", action: scan)
                                     .frame(minHeight: 44)
                             }
@@ -253,31 +344,23 @@ struct Console: View {
 
     private var header: some View {
         HStack(spacing: 0) {
-            Menu {
-                ForEach(link.panes) { pane in
-                    Button {
-                        typing = false
-                        link.select(pane.id)
-                    } label: {
-                        Label {
-                            Text(pane.name)
-                            if let activity = pane.activity { Text(activity) }
-                        } icon: {
-                            Image(systemName: pane.id == link.target ? "checkmark" : "terminal")
-                        }
-                    }
-                }
+            Button {
+                typing = false
+                choosingPane = true
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(terminalTitle).font(.headline).lineLimit(1).truncationMode(.middle)
-                        if link.panes.count > 1 {
+                        if link.panes.count > 1 || !link.projects.isEmpty {
                             Image(systemName: "chevron.up.chevron.down").font(.caption2.bold())
                         }
                     }
                     if !landscape {
                         HStack(spacing: 6) {
                             Circle().fill(Ink.live).frame(width: 7, height: 7)
+                            if link.computers.count > 1, let name = link.activeName {
+                                Text(name).lineLimit(1).truncationMode(.middle)
+                            }
                             Text(link.switching ? "正在切换" : (link.control ? "可输入" : "只读"))
                             if let activity = link.panes.first(where: { $0.id == link.target })?.activity { Text("·  " + activity) }
                         }.font(.caption).foregroundStyle(Ink.muted)
@@ -285,7 +368,7 @@ struct Console: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
-            }.disabled(link.panes.count < 2).allowsHitTesting(!busy)
+            }.allowsHitTesting(!busy)
             reminders
             Menu {
                 Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
@@ -487,6 +570,13 @@ struct Console: View {
         .preferredColorScheme(.dark)
         .tint(Ink.amber)
         .onAppear { link.startOnce() }
+        .sheet(isPresented: $choosingComputer) { computerPicker }
+        .sheet(isPresented: $choosingPane) { sharedItems }
+        .alert("手动连接已配对的电脑", isPresented: $enteringAddress) {
+            TextField("IPv4 地址", text: $manualAddress).keyboardType(.decimalPad)
+            Button("连接") { link.connectManually(manualAddress) }
+            Button("取消", role: .cancel) {}
+        } message: { Text("请输入 " + (link.saved?.title ?? "电脑") + " 的新地址。") }
         .confirmationDialog("断开后电脑上的任务仍会继续运行", isPresented: $leaving, titleVisibility: .visible) {
             Button("断开连接", role: .destructive) { link.disconnect() }
         }
@@ -563,7 +653,13 @@ struct Console: View {
             if !enabled { confirmingInterrupt = false; endEditing(); clearInputTools() }
         }
         .onChange(of: link.screen == nil) { _, disconnected in
-            if disconnected { copying = false; snapshot = ""; creating = false; leaving = false; typing = false }
+            if disconnected {
+                copying = false; snapshot = ""; creating = false; leaving = false; typing = false
+                choosingPane = false; choosingComputer = false
+            } else if let pin = link.activePin, lastOverview != pin {
+                lastOverview = pin
+                choosingPane = link.panes.count > 1 || !link.projects.isEmpty || link.computers.count > 1
+            }
         }
         .privacySensitive()
         .overlay { if phase != .active { Color.black.ignoresSafeArea() } }

@@ -12,7 +12,7 @@ import time
 import unicodedata
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer, QSysInfo
 from PyQt6.QtGui import QPainter, QPixmap
 from PyQt6.QtNetwork import (QHostAddress, QNetworkInterface, QSslCertificate,
                              QSslConfiguration, QSslKey, QSsl, QSslSocket)
@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileD
                              QPushButton, QVBoxLayout)
 
 from app_logging import get_logger
+from mobile_discovery import Advertisement
 from i18n import get_language, t
 
 logger = get_logger(__name__)
@@ -52,6 +53,34 @@ def pairing_file():
 def paired_files():
     legacy = pairing_file()
     return ([legacy] if legacy.is_file() else []) + sorted(legacy.parent.glob("phone-*.json"))
+
+
+def preferred_device_file():
+    files = paired_files()
+    try:
+        name = json.loads(pairing_file().with_name("last-device.json").read_text())["file"]
+        for path in files:
+            if path.name == name:
+                return path
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return next(iter(files), pairing_file())
+
+
+def network_kind(host):
+    ip = ipaddress.IPv4Address(host)
+    if ip.is_loopback:
+        return "loopback"
+    return "tailscale" if ip in ipaddress.ip_network("100.64.0.0/10") else "lan"
+
+
+def matching_address(original, available, preferred=None):
+    if original in available:
+        return original
+    choices = list(dict.fromkeys(ip for ip in available if network_kind(ip) == network_kind(original)))
+    if preferred in choices:
+        return preferred
+    return choices[0] if len(choices) == 1 else None
 
 
 def new_device_file():
@@ -262,6 +291,10 @@ class Pairing(QDialog):
         self.target_label.setMaximumWidth(480)
         self.update_label()
         self.server = QWebSocketServer("Stellar", QWebSocketServer.SslMode.SecureMode, self)
+        self.advertisement = None
+        self.computer_name = QSysInfo.machineHostName()[:80]
+        self.network_timer = QTimer(self)
+        self.network_timer.timeout.connect(self.check_address)
         self.server.setHandshakeTimeout(5000)
         self.server.setMaxPendingConnections(4)
         self.server.newConnection.connect(self.accept_phone)
@@ -269,7 +302,7 @@ class Pairing(QDialog):
         self.clients = set()
         self.approved = False
         self.secret = ""
-        self.device_file = device_file or next(iter(paired_files()), pairing_file())
+        self.device_file = device_file or preferred_device_file()
         self.devices = QPushButton()
         self.devices.setAutoDefault(False)
         self.device_menu = QMenu(self.devices)
@@ -329,12 +362,15 @@ class Pairing(QDialog):
         self.settings_warning.setWordWrap(True)
         self.settings_warning.hide()
         self.restore_settings()
-        # The QR address is a desktop preference, independent of each phone's
-        # fixed reconnect endpoint. Only a user selection changes it.
+        # The QR preference is a hint when the original interface goes away.
+        # An explicit choice in this window can also move an existing share.
+        self.selected_host = None
+        self.preferred_host = None
         self.address_file = pairing_file().with_name("preferred-address.json")
         try:
             preferred = json.loads(self.address_file.read_text())["host"]
             if isinstance(preferred, str) and self.host.findText(preferred) >= 0:
+                self.preferred_host = preferred
                 self.host.setCurrentText(preferred)
         except (OSError, ValueError, KeyError, TypeError):
             pass
@@ -356,6 +392,7 @@ class Pairing(QDialog):
             self.status.setText(label("未找到局域网地址，请连接 Wi-Fi 后重试。", "No private address found. Connect to Wi-Fi and retry."))
 
     def remember_address(self, host):
+        self.selected_host = self.preferred_host = host
         try:
             save_device(self.address_file, {"host": host})
         except OSError:
@@ -688,23 +725,39 @@ class Pairing(QDialog):
             return
         self.reject()
 
+    def remember_device(self):
+        try:
+            save_device(self.device_file.with_name("last-device.json"), {"file": self.device_file.name})
+        except OSError:
+            logger.warning("Could not remember last shared phone")
+
     def open_saved(self):
         if not self.valid():
             self.reject()
             return
         try:
             record = json.loads(self.device_file.read_text())
-            host = record["host"]
-            if host not in list(addresses()):
-                raise ValueError("Address unavailable")
-            configure_tls(self.server, host, record)
-            if not self.server.listen(QHostAddress(host), record["port"]):
-                raise OSError("Port unavailable")
+            available = list(dict.fromkeys(addresses()))
+            host = matching_address(record["host"], available, self.preferred_host)
+            if self.selected_host in available and network_kind(self.selected_host) == network_kind(record["host"]):
+                host = self.selected_host
+            if not host:
+                self.host.clear()
+                self.host.addItems(available)
+                self.status.setText(label("请选择与原配对同类的网络地址，再点共享。",
+                                          "Select an address on the original network type, then share again."))
+                return
             digest = record["hash"]
             if not isinstance(digest, str) or len(digest) != 64 or not digest.isascii():
                 raise ValueError("Invalid pairing record")
             if digest != self.settings_hash:
                 raise ValueError("Pairing changed")
+            configure_tls(self.server, host, record)
+            if not self.server.listen(QHostAddress(host), record["port"]):
+                raise OSError("Port unavailable")
+            if host != record["host"]:
+                record["host"] = host
+                save_device(self.device_file, record)
             self.device_hash = digest
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
             self.server.close()
@@ -713,14 +766,63 @@ class Pairing(QDialog):
         # Refresh the list at share time, after the scope and permissions were previewed.
         self.rebuild_scope(self.multiple.isChecked())
         self.persistent = True
+        self.remember_device()
+        self.update_device_label()
+        if self.host.findText(host) < 0:
+            self.host.addItem(host)
         self.host.setCurrentText(host)
         self.host.setEnabled(False)
         self.start.hide()
         self.resume.hide()
         self.remember.hide()
         self.sync_watches()
+        self.advertise()
         self.wait_for_phone()
         self.timer.start(500)
+
+    def advertise(self):
+        if self.advertisement:
+            self.advertisement.close()
+        host = self.server.serverAddress().toString()
+        cert = self.server.sslConfiguration().localCertificate()
+        pin = hashlib.sha256(bytes(cert.toDer())).hexdigest()
+        self.advertisement = Advertisement(host, self.server.serverPort(), pin, network_kind(host))
+        self.network_timer.start(8000)
+
+    def check_address(self):
+        if not self.persistent or self.phone is not None or not self.valid():
+            return
+        available = list(addresses())
+        old = self.host.currentText()
+        if self.server.isListening() and old in available:
+            return
+        host = matching_address(old, available, self.preferred_host)
+        if self.server.isListening():
+            self.server.close()
+            self.advertisement.close()
+        if not host:
+            self.status.setText(label("等待原网络恢复，或停止共享后手动选择地址。",
+                                      "Waiting for the original network. Stop sharing to choose another address."))
+            return
+        try:
+            record = json.loads(self.device_file.read_text())
+            if record["hash"] != self.device_hash:
+                self.reject()
+                return
+            if not self.server.listen(QHostAddress(host), record["port"]):
+                raise OSError("Port unavailable")
+            record["host"] = host
+            save_device(self.device_file, record)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            self.server.close()
+            self.status.setText(label("恢复共享失败，将重试。", "Cannot restore sharing. Retrying."))
+            return
+        if self.host.findText(host) < 0:
+            self.host.addItem(host)
+        self.host.setCurrentText(host)
+        self.update_device_label()
+        self.advertise()
+        self.wait_for_phone()
 
     def wait_for_phone(self):
         self.hide_button.show()
@@ -971,6 +1073,8 @@ class Pairing(QDialog):
                 return
             self.persistent = True
             self.settings_hash = self.device_hash
+            self.remember_device()
+            self.advertise()
             self.revoke.show()
             self.phone.sendTextMessage(json.dumps({"credential": token}))
         if not self.persistent:
@@ -1019,6 +1123,9 @@ class Pairing(QDialog):
             term._screen_lock.release()
         frame = {"screen": screen, "control": self.control.isChecked()}
         if self.modern:
+            frame["computer"] = self.computer_name
+            if self.advertisement and self.advertisement.dns:
+                frame["magicDNS"] = self.advertisement.dns
             frame["cursor"] = cursor
             frame["events"] = list(self.events)
             frame["images"] = not bool(getattr(term, "_ssh_recovery", None))
@@ -1034,6 +1141,10 @@ class Pairing(QDialog):
             self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
 
     def stop(self):
+        self.network_timer.stop()
+        if self.advertisement:
+            self.advertisement.close()
+            self.advertisement = None
         self.hide_button.hide()
         if self.sharing_badge is not None:
             self.sharing_badge.hide()
