@@ -361,7 +361,7 @@ struct Console: View {
                             if link.computers.count > 1, let name = link.activeName {
                                 Text(name).lineLimit(1).truncationMode(.middle)
                             }
-                            Text(link.switching ? "正在切换" : (link.control ? "可输入" : "只读"))
+                            Text(link.waitingForTerminal ? "已连接电脑" : link.switching ? "正在切换" : (link.control ? "可输入" : "只读"))
                             if let activity = link.panes.first(where: { $0.id == link.target })?.activity { Text("·  " + activity) }
                         }.font(.caption).foregroundStyle(Ink.muted)
                     }
@@ -533,33 +533,51 @@ struct Console: View {
     private func terminal(_ screen: String) -> some View {
         VStack(spacing: 0) {
             header
-            let destination = link.target
-            TerminalReader(screen: screen, cursor: link.cursor,
-                           enabled: link.control && !link.switching && !editingDraft && !preparingImage && imageData == nil,
-                           typing: $typing, composing: $composing,
-                           sendText: { link.type($0, to: destination) },
-                           sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap)
-                .id(link.target)
-            if !link.error.isEmpty {
-                Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
-            } else if link.sentImage {
-                Label("图片已粘贴，请核对终端后再回车", systemImage: "checkmark.circle")
-                    .font(.footnote).foregroundStyle(Ink.live).padding(8)
-            }
-            VStack(spacing: 4) {
-                if link.control {
-                    if preparingImage || imageData != nil { attachment }
-                    if editingDraft { composer }
-                    else if imageData == nil && !preparingImage { keys }
+            if link.waitingForTerminal {
+                Spacer()
+                if link.projects.isEmpty {
+                    Text("请在电脑上启动当前终端，或允许从手机新建终端并选择项目目录。")
+                        .multilineTextAlignment(.center).foregroundStyle(Ink.muted).padding(24)
                 } else {
-                    Label("当前只读，可在电脑上允许输入", systemImage: "lock")
-                        .font(.footnote).foregroundStyle(Ink.muted).padding(.vertical, 10)
+                    Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
+                        creating = true
+                    }.disabled(busy)
                 }
+                Spacer()
+            } else {
+                terminalContent(screen)
             }
-            .padding(.horizontal, 12).padding(.top, 5).padding(.bottom, 7)
-            .frame(maxWidth: .infinity).background(Ink.panel.ignoresSafeArea(edges: .bottom))
-            .overlay(alignment: .top) { Divider() }
         }
+    }
+
+    @ViewBuilder
+    private func terminalContent(_ screen: String) -> some View {
+        let destination = link.target
+        TerminalReader(screen: screen, cursor: link.cursor,
+                       enabled: link.control && !link.switching && !editingDraft && !preparingImage && imageData == nil,
+                       typing: $typing, composing: $composing,
+                       sendText: { link.type($0, to: destination) },
+                       sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap)
+            .id(link.target)
+        if !link.error.isEmpty {
+            Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
+        } else if link.sentImage {
+            Label("图片已粘贴，请核对终端后再回车", systemImage: "checkmark.circle")
+                .font(.footnote).foregroundStyle(Ink.live).padding(8)
+        }
+        VStack(spacing: 4) {
+            if link.control {
+                if preparingImage || imageData != nil { attachment }
+                if editingDraft { composer }
+                else if imageData == nil && !preparingImage { keys }
+            } else {
+                Label("当前只读，可在电脑上允许输入", systemImage: "lock")
+                    .font(.footnote).foregroundStyle(Ink.muted).padding(.vertical, 10)
+            }
+        }
+        .padding(.horizontal, 12).padding(.top, 5).padding(.bottom, 7)
+        .frame(maxWidth: .infinity).background(Ink.panel.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) { Divider() }
     }
 
     var body: some View {

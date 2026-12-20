@@ -154,6 +154,7 @@ final class Link: ObservableObject {
     private var lastTyped: ContinuousClock.Instant?
     private var typingTarget: String?
     var streaming: Bool { typingTarget != nil }
+    @Published var waitingForTerminal = false
     @Published var control = false
     @Published var connected = false
     @Published var draft = ""
@@ -207,10 +208,13 @@ final class Link: ObservableObject {
     private var drafts: [String: String] = [:]
     private var requested: String?
     private var commandStarted: ContinuousClock.Instant?
-    var selectedName: String { panes.first(where: { $0.id == target })?.name ?? "当前终端" }
+    var selectedName: String {
+        if waitingForTerminal { return "等待终端启动" }
+        return panes.first(where: { $0.id == target })?.name ?? "当前终端"
+    }
 
     func create(_ kind: String, project: String) {
-        guard let ws = socket, control, !sending, !switching, !target.isEmpty,
+        guard let ws = socket, control || waitingForTerminal, !sending, !switching, !target.isEmpty,
               projects.contains(where: { $0.id == project }) else { return }
         commandStarted = .now
         sending = true
@@ -559,7 +563,8 @@ final class Link: ObservableObject {
                     if self.screen == nil { self.attempts = 0 }
                     self.cursor = reply["cursor"] as? Int
                     self.screen = text
-                    self.control = reply["control"] as? Bool == true
+                    self.waitingForTerminal = reply["waiting"] as? Bool == true
+                    self.control = !self.waitingForTerminal && reply["control"] as? Bool == true
                     self.acceptsPhotos = reply["images"] as? Bool == true
                     if !self.control {
                         self.keystrokes.removeAll()
@@ -765,6 +770,7 @@ final class Link: ObservableObject {
         keystrokes.removeAll()
         typingTarget = nil
         screen = nil
+        waitingForTerminal = false
         code = ""
         connected = false
         control = false

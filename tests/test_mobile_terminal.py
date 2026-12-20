@@ -787,3 +787,100 @@ def test_recent_phone_preferred_until_removed(share):
     assert restored.nickname.text() == "Birch"
     restored.forget()
     assert mobile.preferred_device_file() == first
+
+
+def idle_share(share, empty=False):
+    original, writes = share
+    owner, term = original.parent(), original.terminal
+    original.reject()
+    term._backend = None
+    term.is_running = lambda: term._backend is not None
+    owner._current_active_terminal = lambda: None if empty else term
+    owner.terminal = None if empty else term
+    owner.tab_terminals = {}
+    owner.show()
+    term.show()
+    mobile.show_pairing(owner)
+    dialog = next(w for w in QApplication.topLevelWidgets()
+                  if isinstance(w, mobile.Pairing) and w.isVisible() and w.parent() is owner)
+    assert not dialog.targets and not dialog.server.isListening()
+    dialog.start.click()
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.click()
+    dialog.approve()
+    wait_for(lambda: any(m.get("waiting") for m in frames))
+    assert not frames[-1]["panes"] and not frames[-1]["images"] and not frames[-1]["control"]
+    assert "Orchard" not in frames[-1]["screen"]
+    return dialog, term, phone, frames, writes
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_start_phone_service_before_terminal_and_attach_once(share, empty):
+    dialog, term, phone, frames, writes = idle_share(share, empty)
+    waiting = dialog.selected
+    dialog.control.click()
+    dialog.close()
+    phone.sendTextMessage(json.dumps({"target": waiting, "text": "before"}))
+    wait_for(lambda: {"accepted": False} in frames)
+    assert not writes and dialog.persistent
+    term._backend = object()
+    if empty:
+        dialog.parent().tab_terminals = {0: [term]}
+        dialog.parent().tab_widget = SimpleNamespace(tabText=lambda idx: "Apple")
+        term.get_split_label = lambda: None
+    dialog.refresh()
+    wait_for(lambda: any(m.get("panes") for m in frames))
+    assert dialog.selected != waiting and frames[-1]["control"]
+    frames.clear()
+    phone.sendTextMessage(json.dumps({"target": waiting, "text": "late"}))
+    wait_for(lambda: {"accepted": False} in frames)
+    phone.sendTextMessage(json.dumps({"target": dialog.selected, "text": "now"}))
+    wait_for(lambda: writes == [b"now"])
+    term._backend = object()
+    dialog.refresh()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+
+
+def test_launch_from_idle_requires_authorized_project(share, tmp_path, monkeypatch):
+    dialog, term, phone, frames, writes = idle_share(share)
+    owner = dialog.parent()
+    owner._window_cwd = str(tmp_path)
+    launched = []
+    owner.active_terminal = None
+    owner.tab_widget = SimpleNamespace(currentWidget=lambda: None, tabText=lambda i: "Garden")
+    child = QWidget(owner)
+    child._cleaned_up = False
+    child._backend = None
+    child._screen_lock = threading.Lock()
+    child.screen = SimpleNamespace(display=["Fern"])
+    child.get_split_label = lambda: None
+    child.is_running = lambda: child._backend is not None
+    child.is_starting = lambda: False
+    owner._owns_terminal = lambda item: item in (term, child)
+
+    def add_tab(**kwargs):
+        owner.tab_terminals[1] = [child]
+        return 1
+
+    def start(command, cwd):
+        launched.append((command, cwd))
+        child._backend = object()
+
+    owner._add_new_tab = add_tab
+    child.start_process = start
+    monkeypatch.setattr("dialogs.get_terminal_shell", lambda: "test-shell")
+    request = {"target": dialog.selected, "launch": "shell", "project": str(tmp_path)}
+    phone.sendTextMessage(json.dumps(request))
+    wait_for(lambda: {"accepted": False} in frames)
+    dialog.control.click()
+    dialog.launch.click()
+    wait_for(lambda: any(f.get("projects") for f in frames))
+    assert not launched and not writes
+    request["project"] = frames[-1]["projects"][0]["id"]
+    phone.sendTextMessage(json.dumps(request))
+    wait_for(lambda: any(f.get("created") for f in frames))
+    assert launched == [(["test-shell"], str(tmp_path.resolve()))]
+    assert dialog.terminal is child and dialog.selected == dialog.primary
+    assert any(f.get("screen") == "Fern" and f["control"] for f in frames)
+    dialog.reject()

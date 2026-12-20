@@ -17,7 +17,7 @@ from PyQt6.QtGui import QPainter, QPixmap
 from PyQt6.QtNetwork import (QHostAddress, QNetworkInterface, QSslCertificate,
                              QSslConfiguration, QSslKey, QSsl, QSslSocket)
 from PyQt6.QtWebSockets import QWebSocketServer
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QLineEdit, QMenu, QMessageBox,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QLineEdit, QMenu,
                              QPushButton, QVBoxLayout)
 
 from app_logging import get_logger
@@ -260,12 +260,14 @@ class Pairing(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(t("menu.mobile_terminal"))
         self.terminal = terminal
-        self.backend = terminal._backend
+        self.await_first_pane = terminal is None and not getattr(owner, "tab_terminals", {})
         self.events = []
         self.watches = {}
         self.primary = secrets.token_hex(12)
         self.selected = self.primary
-        self.targets = {self.primary: (owner, terminal, self.backend)}
+        self.targets = {}
+        if terminal is not None and terminal.is_running():
+            self.targets[self.primary] = (owner, terminal, terminal._backend)
         self.multiple = QCheckBox(label("同时共享当前已运行的所有窗口和窗格（含 SSH）",
                                         "Include all currently running windows and panes (including SSH)"))
         self.multiple.toggled.connect(self.change_scope)
@@ -499,7 +501,32 @@ class Pairing(QDialog):
                 and term.is_running() and not term._cleaned_up)
 
     def valid(self):
-        return self.target_valid(self.targets[self.primary])
+        if self.primary in self.targets:
+            return self.target_valid(self.targets[self.primary])
+        # Before the first process starts, bind only to the chosen empty pane.
+        # Never follow focus into a different tab or a replacement backend.
+        term = self.terminal
+        return term is None or (not sip.isdeleted(term) and not term._cleaned_up
+                                and self.parent()._owns_terminal(term))
+
+    def attach_started_terminal(self):
+        if self.primary in self.targets or self.pending_launch:
+            return
+        if self.terminal is None and self.await_first_pane:
+            panes = [term for group in getattr(self.parent(), "tab_terminals", {}).values() for term in group]
+            if len(panes) == 1 and self.parent()._owns_terminal(panes[0]):
+                self.terminal = panes[0]
+                self.await_first_pane = False
+        term = self.terminal
+        if term is None or not term.is_running():
+            return
+        previous = self.primary
+        self.primary = secrets.token_hex(12)
+        self.targets[self.primary] = (self.parent(), term, term._backend)
+        if self.selected == previous:
+            self.selected = self.primary
+        self.sync_watches()
+        self.update_label()
 
     def name(self, key):
         owner, term, _ = self.targets[key]
@@ -512,7 +539,11 @@ class Pairing(QDialog):
         return label("当前终端", "Current terminal")
 
     def update_label(self):
-        text = label("共享目标  ", "Phone target  ") + self.name(self.selected)
+        if self.selected in self.targets:
+            text = label("共享目标  ", "Phone target  ") + self.name(self.selected)
+        else:
+            text = label("可先连接手机，再在此窗格启动终端，或从手机新建终端。",
+                         "Connect now. Start this pane later or create a terminal from your phone.")
         if self.target_label.text() != text:
             self.target_label.setText(text)
 
@@ -556,7 +587,10 @@ class Pairing(QDialog):
         self.project_names.setVisible(enabled)
         self.project_names.clear()
         if enabled and self.valid() and not getattr(self.terminal, "_ssh_recovery", None):
-            cwd = self.terminal.get_cwd() or getattr(self.terminal, "_working_dir", None)
+            cwd = (self.terminal.get_cwd() or getattr(self.terminal, "_working_dir", None)
+                   if self.terminal is not None else None)
+            if not cwd and self.primary not in self.targets:
+                cwd = getattr(self.parent(), "_window_cwd", None)
             if cwd:
                 self.add_project(cwd)
         if not enabled and self.pending_launch:
@@ -583,7 +617,7 @@ class Pairing(QDialog):
         from dialogs import get_terminal_shell
         from local_ai_cli import executable
         key, kind, project = (message.get(k) for k in ("target", "launch", "project"))
-        if (not self.modern or not self.permits(socket, key) or not self.launch.isChecked()
+        if (not self.modern or not self.permits_launch(socket, key)
                 or not isinstance(project, str) or project not in self.projects
                 or set(message) != {"launch", "target", "project"} or kind not in ("shell", "codex")
                 or self.pending_launch or self.image_job):
@@ -621,7 +655,7 @@ class Pairing(QDialog):
         if not self.pending_launch:
             return
         socket, key, term, limit = self.pending_launch
-        if (not self.permits(socket, key) or not self.launch.isChecked() or sip.isdeleted(term)
+        if (not self.permits_launch(socket, key) or sip.isdeleted(term)
                 or not self.parent()._owns_terminal(term) or time.monotonic() > limit):
             self.finish_launch(False)
         elif term.is_starting():
@@ -637,6 +671,9 @@ class Pairing(QDialog):
             return
         if ok:
             self.selected = secrets.token_hex(12)
+            if not self.targets:
+                self.terminal = term
+                self.primary = self.selected
             self.targets[self.selected] = (self.parent(), term, term._backend)
             self.sync_watches()
             self.refresh_if_active()
@@ -653,7 +690,7 @@ class Pairing(QDialog):
 
     def rebuild_scope(self, enabled):
         self.selected = self.primary
-        self.targets = {self.primary: self.targets[self.primary]}
+        self.targets = {k: v for k, v in self.targets.items() if k == self.primary}
         if enabled:
             for owner in QApplication.topLevelWidgets():
                 if not isinstance(owner, type(self.parent())):
@@ -665,6 +702,8 @@ class Pairing(QDialog):
                         candidate = (owner, term, term._backend)
                         if self.target_valid(candidate):
                             self.targets[secrets.token_hex(12)] = candidate
+        if self.targets and self.selected not in self.targets:
+            self.selected = next(iter(self.targets))
         self.update_label()
         if self.approved or self.persistent:
             self.sync_watches()
@@ -684,8 +723,8 @@ class Pairing(QDialog):
             if key != self.primary and not self.target_valid(target):
                 self.unwatch(key)
                 del self.targets[key]
-        if self.selected not in self.targets:
-            self.selected = self.primary
+        if self.selected not in self.targets and self.selected != self.primary:
+            self.selected = next(iter(self.targets), self.primary)
             self.control.setChecked(False)
             self.update_label()
 
@@ -899,10 +938,18 @@ class Pairing(QDialog):
             else:
                 self.reject()
 
-    def permits(self, socket, key):
+    def can_control(self, socket, key):
         return (self.approved and self.control.isChecked() and socket is self.phone
                 and socket in self.clients and self.valid() and time.monotonic() < self.deadline
-                and self.selected == key and self.target_valid(self.targets[key]))
+                and self.selected == key)
+
+    def permits(self, socket, key):
+        return (self.can_control(socket, key) and key in self.targets
+                and self.target_valid(self.targets[key]))
+
+    def permits_launch(self, socket, key):
+        return (self.launch.isChecked() and self.can_control(socket, key)
+                and (not self.targets or (key in self.targets and self.target_valid(self.targets[key]))))
 
     def cancel_image(self):
         if self.image_job is None:
@@ -1040,6 +1087,9 @@ class Pairing(QDialog):
             self.refresh_if_active()
             return
         target = message.pop("target", None) if self.modern else self.primary
+        if self.selected not in self.targets:
+            socket.sendTextMessage('{"accepted":false}')
+            return
         term = self.targets[self.selected][1]
         if self.modern and set(message) == {"paste"}:
             ok = self.permits(socket, target) and phone_paste(term, message["paste"])
@@ -1111,24 +1161,32 @@ class Pairing(QDialog):
         if not self.valid() or time.monotonic() >= self.deadline:
             self.reject()
             return
+        self.attach_started_terminal()
         if not self.approved or self.phone is None or self.phone.bytesToWrite() > 65536:
             return
         self.prune()
-        term = self.targets[self.selected][1]
-        if not term._screen_lock.acquire(blocking=False):
-            return
-        try:
-            screen, cursor = phone_screen(term.screen, self.modern)
-        finally:
-            term._screen_lock.release()
-        frame = {"screen": screen, "control": self.control.isChecked()}
+        waiting = self.selected not in self.targets
+        if waiting:
+            screen = label("已连接电脑，等待终端启动。", "Connected. Waiting for a terminal to start.")
+            cursor = None
+        else:
+            term = self.targets[self.selected][1]
+            if not term._screen_lock.acquire(blocking=False):
+                return
+            try:
+                screen, cursor = phone_screen(term.screen, self.modern)
+            finally:
+                term._screen_lock.release()
+        frame = {"screen": screen, "control": self.control.isChecked() and not waiting}
         if self.modern:
             frame["computer"] = self.computer_name
             if self.advertisement and self.advertisement.dns:
                 frame["magicDNS"] = self.advertisement.dns
             frame["cursor"] = cursor
             frame["events"] = list(self.events)
-            frame["images"] = not bool(getattr(term, "_ssh_recovery", None))
+            frame["images"] = not waiting and not getattr(term, "_ssh_recovery", None)
+            if waiting:
+                frame["waiting"] = True
             frame["target"] = self.selected
             frame["panes"] = [{"id": key, "name": self.name(key), "state": self.pane_state(key)}
                               for key in self.targets]
@@ -1173,7 +1231,8 @@ def show_pairing(owner):
             window.restore_window()
             return
     term = owner._current_active_terminal()
-    if term is None or not term.isVisible() or not term.is_running():
-        QMessageBox.information(owner, t("menu.mobile_terminal"), label("请先选择运行中的终端。", "Select a running terminal first."))
-        return
+    if term is None or not term.isVisible():
+        term = getattr(owner, "terminal", None)
+    if term is not None and (sip.isdeleted(term) or not owner._owns_terminal(term)):
+        term = None
     Pairing(owner, term).show()
