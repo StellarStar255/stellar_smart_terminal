@@ -56,6 +56,30 @@ extension Console {
         linesVisible = false
         guard await wait(until: { snapshot.isEmpty }) else { return }
         immersive = false
+        stage("full editor")
+        link.draft = "Maple"
+        fullEditor = link.composerDestination
+        func editor(in root: UIView) -> UITextView? {
+            if let text = root as? UITextView, text.isEditable, text.text == "Maple" { return text }
+            for child in root.subviews {
+                if let result = editor(in: child) { return result }
+            }
+            return nil
+        }
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        guard await wait(until: { scene.windows.contains { editor(in: $0) != nil } }),
+              let view = scene.windows.compactMap({ editor(in: $0) }).first else { return }
+        try? await Task.sleep(for: .milliseconds(500))
+        view.selectedRange = NSRange(location: 5, length: 0)
+        view.insertText(" Leaf")
+        guard await wait(until: { link.draft == "Maple Leaf" }) else { return }
+        stage("undo")
+        view.undoManager?.undo()
+        guard await wait(until: { link.draft == "Maple" }) else { return }
+        stage("redo")
+        view.undoManager?.redo()
+        guard await wait(until: { link.draft == "Maple Leaf" }) else { return }
+        fullEditor = nil
         stage("PASS")
     }
 }

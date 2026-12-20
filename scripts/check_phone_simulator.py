@@ -79,8 +79,8 @@ def peer(folder, *, stress=False):
             return True
 
         panes[0]._write_to_backend = consume
-    # Reject the first synthetic attachment and acknowledge only a manual retry.
-    replies = [False, True]
+    # Reject the first attachment and interrupt a second pane mid-batch.
+    replies = [False, True, False, True, True, True]
 
     def image_reply(socket, payload):
         if not replies or bytes(payload) != dialog.selected.encode() + b"Maple":

@@ -42,6 +42,8 @@ final class ComputerDiscovery {
     var activeProbeCount: Int { probes.count }
     private var alternates: [String: Task<Void, Never>] = [:]
     private var canResolve = false
+    enum Remedy { case settings, identity, network }
+    private(set) var remedy: Remedy = .network
     private(set) var failureHint: String?
     private var queued: [Invite] = []
     private var seen = Set<String>()
@@ -170,8 +172,10 @@ final class ComputerDiscovery {
                 Task { @MainActor in
                     guard let self, let ws, self.probes[key] === ws else { return }
                     if pin.matched == false {
+                        self.remedy = .identity
                         self.failureHint = "证书与配对记录不符，请核对地址和电脑身份"
                     } else if ws.currentPath?.unsatisfiedReason == .localNetworkDenied {
+                        self.remedy = .settings
                         self.failureHint = "请在 iPhone 设置中允许访问本地网络"
                     } else if case .waiting(.posix(.ECONNREFUSED)) = state {
                         self.failureHint = "连接被拒绝，请检查共享开关和端口"

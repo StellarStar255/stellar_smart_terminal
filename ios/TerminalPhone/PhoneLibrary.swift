@@ -181,6 +181,7 @@ struct DraftBox: View {
                 } footer: {
                     Text(link.autosaveDrafts ? "仅保存在本机。恢复只会填入编辑框。" : "已停止自动保存，原有草稿仍可查看或手动删除。")
                 }
+                RecoveryItems(link: link, computer: computer, query: query)
                 if skipped > 0 {
                     Text("有 \(skipped) 条草稿暂时无法读取，原文件仍保留。").foregroundStyle(.orange)
                 }
@@ -519,5 +520,128 @@ private struct CommandParameters: View {
                 Button("取消", role: .cancel) {}
             }
         }
+    }
+}
+
+private struct RecoveryItems: View {
+    @ObservedObject var link: Link
+    let computer: String
+    let query: String
+    @State private var removal: UUID?
+    @State private var copied = false
+
+    var body: some View {
+        let texts = link.pastes.filter { $0.key.computer == computer }.map(\.value)
+            .filter { query.isEmpty || $0.title.localizedStandardContains(query) || $0.text.localizedStandardContains(query) }
+        let photos = link.batches.filter { $0.key.computer == computer }.map(\.value)
+            .filter { query.isEmpty || $0.title.localizedStandardContains(query) }
+        if !texts.isEmpty || !photos.isEmpty {
+            Section {
+                ForEach(texts.sorted { $0.title < $1.title }) { item in
+                    VStack(alignment: .leading) {
+                        Text(item.title).font(.caption)
+                        Text(item.text).lineLimit(4).textSelection(.enabled)
+                        HStack {
+                            Button("复制全文") { copy(["public.utf8-plain-text": item.text]) }
+                            Spacer()
+                            Button("移除", role: .destructive) { removal = item.id }
+                        }.buttonStyle(.borderless)
+                    }
+                }
+                ForEach(photos.sorted { $0.title < $1.title }) { batch in
+                    VStack(alignment: .leading) {
+                        Text(batch.title).font(.caption)
+                        Text("已确认 \(batch.completed)/\(batch.total) · 点图片复制").font(.footnote)
+                        ScrollView(.horizontal) {
+                            HStack {
+                                ForEach(batch.remaining.indices, id: \.self) { i in
+                                    let data = batch.remaining[i]
+                                    Button { copy(["public.jpeg": data]) } label: {
+                                        if let image = UIImage(data: data) {
+                                            Image(uiImage: image).resizable().scaledToFit().frame(width: 76, height: 64)
+                                        }
+                                    }.buttonStyle(.borderless).accessibilityLabel("复制第 \(batch.completed + i + 1) 张")
+                                }
+                            }
+                        }
+                        Button("移除剩余图片", role: .destructive) { removal = batch.id }.buttonStyle(.borderless)
+                    }
+                }
+                if copied { Text("已复制到本机剪贴板").font(.caption) }
+            } header: { Text("临时暂存") } footer: {
+                Text("仅留在内存中。可在原终端取回或重试，原进程结束后仍可复制。退出 App 后清除。")
+            }
+            .confirmationDialog("移除这份暂存？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+                                titleVisibility: .visible, presenting: removal) { id in
+                Button("移除", role: .destructive) { link.discardRecovery(id) }
+            }
+        }
+    }
+
+    private func copy(_ item: [String: Any]) {
+        UIPasteboard.general.setItems([item], options: [.localOnly: true])
+        copied = true
+    }
+}
+
+// Retain UIKit's native editing and undo stack while the destination is unchanged.
+struct DraftEditor: View {
+    @ObservedObject var link: Link
+    let key: DraftKey
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var editor = UITextView()
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading) {
+                Text(link.destinationLabel).font(.caption).lineLimit(2).padding(.horizontal)
+                EditorField(editor: editor, initial: link.draft) { value in
+                    if link.composerDestination == key { link.draft = value }
+                }
+                Text("\(link.draft.utf8.count) / 32768 字节").font(.caption).padding(.horizontal)
+            }
+            .navigationTitle("编辑草稿").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button("撤销", systemImage: "arrow.uturn.backward") { editor.undoManager?.undo() }
+                    Button("重做", systemImage: "arrow.uturn.forward") { editor.undoManager?.redo() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        editor.unmarkText()
+                        if link.composerDestination == key { link.draft = editor.text; link.flushDraft() }
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .onChange(of: link.composerDestination, initial: true) { _, current in if current != key { dismiss() } }
+        .privacySensitive().overlay { if phase != .active { Color.black.ignoresSafeArea() } }
+    }
+
+    private struct EditorField: UIViewRepresentable {
+        let editor: UITextView
+        let initial: String
+        let change: (String) -> Void
+        final class Delegate: NSObject, UITextViewDelegate {
+            var change: (String) -> Void = { _ in }
+            func textViewDidChange(_ view: UITextView) {
+                if view.markedTextRange == nil { change(view.text) }
+            }
+        }
+        func makeCoordinator() -> Delegate { Delegate() }
+        func makeUIView(context: Context) -> UITextView {
+            editor.text = initial
+            editor.autocorrectionType = .no
+            editor.autocapitalizationType = .none
+            editor.smartDashesType = .no
+            editor.smartQuotesType = .no
+            editor.font = .monospacedSystemFont(ofSize: 16, weight: .regular)
+            editor.delegate = context.coordinator
+            DispatchQueue.main.async { editor.becomeFirstResponder() }
+            return editor
+        }
+        func updateUIView(_ view: UITextView, context: Context) { context.coordinator.change = change }
     }
 }

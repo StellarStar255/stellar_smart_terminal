@@ -1143,11 +1143,11 @@ def test_quick_menu_launch_permission_and_stop(share, tmp_path):
     term.get_cwd = lambda: str(tmp_path)
     dialog.hide_sharing()
     menu = mobile.phone_menu(owner)
-    control, launch = [a for a in menu.actions() if a.isCheckable()]
+    control, launch = [a for a in menu.actions() if a.objectName() in ("phoneControlPermission", "phoneLaunchPermission")]
     assert not launch.isEnabled()
     control.trigger()
     menu = mobile.phone_menu(owner)
-    control, launch = [a for a in menu.actions() if a.isCheckable()]
+    control, launch = [a for a in menu.actions() if a.objectName() in ("phoneControlPermission", "phoneLaunchPermission")]
     launch.trigger()
     wait_for(lambda: frames[-1].get("projects"))
     control.trigger()
@@ -1429,6 +1429,7 @@ def test_live_latency_and_pane_counts_clear_after_disconnect(share):
     dialog.remember.click()
     dialog.approve()
     wait_for(lambda: dialog.latency_ms is not None)
+    assert owner.phone_btn.property("connectedPhones") == 1
     assert dialog.summary() in owner.phone_btn.toolTip()
     assert " ms" in owner.phone_btn.toolTip() and dialog.probe_timer.isActive()
     dialog.measure_latency()
@@ -1442,6 +1443,7 @@ def test_live_latency_and_pane_counts_clear_after_disconnect(share):
     phone.abort()
     wait_for(lambda: dialog.phone is None)
     assert " ms" not in owner.phone_btn.toolTip()
+    assert owner.phone_btn.property("connectedPhones") == 0
     assert not dialog.probe_timer.isActive()
 
 
@@ -2086,9 +2088,23 @@ def test_two_phones_cannot_interleave_text_and_return(share, monkeypatch):
             wait_for(lambda: any("accepted" in m for m in frames))
             return next(m for m in frames if "accepted" in m)
 
+        owner = first.parent()
+        owner.phone_btn = QPushButton(owner)
+        mobile.update_phone_button(owner.phone_btn)
+        assert owner.phone_btn.property("connectedPhones") == 2
+        menu = mobile.phone_menu(owner)
+        notice = next(action for action in menu.actions() if action.objectName() == "phoneInputNotice")
+        assert not notice.isChecked()
+        notice.trigger()
+        assert mobile.safety_store().value("showInputNotice", type=bool)
         first.nickname.setText("Orchard phone")
         first_reply = send(0, text="orchard")
         assert first_reply["accepted"]
+        assert "Orchard phone" in owner.statusBar().currentMessage()
+        overview = mobile.ShareOverview(owner)
+        overview.refresh()
+        assert any("Orchard phone" in overview.table.item(i, 9).text() for i in range(2))
+        overview.close()
         conflict = send(1, text="garden")
         assert not conflict["accepted"], writes
         assert conflict["inputBusy"]

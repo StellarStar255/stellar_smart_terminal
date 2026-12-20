@@ -235,9 +235,33 @@ extension Link {
         precondition(PaneFilter.running.includes("output") && !PaneFilter.failed.includes("waiting"))
         stage("rejected photo")
         let photo = Data("Maple".utf8)
-        sendImage(photo, to: target)
+        sendPhotos([photo], to: target, key: composerDestination!)
         await until { !self.sending }
         precondition(!sentImage && retryPhoto == photo)
+        type("Maple\nNotes", to: target)
+        let originKey = draftKey!
+        choose(other)
+        await until { self.target == other.id && !self.switching }
+        draft = "existing"
+        type("Cedar\nNotes", to: target)
+        sendPhotos([photo, photo, photo], to: target, key: composerDestination!)
+        await until { !self.sending }
+        precondition(currentBatch?.completed == 1 && currentBatch?.remaining.count == 2)
+        precondition(batches[originKey]?.remaining == [photo] && batches.count == 2 && pastes.count == 2)
+        recoverPaste()
+        precondition(draft == "existing")
+        draft = ""
+        recoverPaste()
+        precondition(draft == "Cedar\nNotes")
+        draft = ""
+        sendPhotos(currentBatch!.remaining, to: target, key: composerDestination!)
+        await until { !self.sending }
+        precondition(sentImage && batches[originKey] != nil && batches.count == 1)
+        select(original)
+        await until { self.target == original && !self.switching }
+        precondition(canRecoverPaste && draft == "unfinished")
+        discardPaste()
+        sentImage = false
         stage("reading")
         frozen = snapshot
         let point = UnitPoint(x: 0, y: 0.4)
@@ -253,6 +277,10 @@ extension Link {
         choose(other)
         await until { self.target == other.id && !self.switching }
         precondition(frozen == nil && draft.isEmpty && retryPhoto == nil)
+        let previousPane = panes.first { $0.id == original }!
+        precondition(outputMatch(previousPane, query: "Birch") != nil)
+        precondition(outputMatch(previousPane, query: "Maple") == nil)
+        precondition(matchingPanes("Birch").contains { $0.id == original })
         select(original)
         await until { self.target == original && !self.switching }
         precondition(frozen == snapshot && readingAnchor == point && draft == "unfinished")
@@ -273,7 +301,7 @@ extension Link {
             frozen = nil
         }
         precondition(retryPhoto == photo && !sentImage)
-        sendImage(photo, to: target)
+        sendPhotos([photo], to: target, key: composerDestination!)
         await until { self.sentImage && !self.sending }
         precondition(retryPhoto == nil)
         stage("lost heartbeat and route change")
@@ -377,6 +405,9 @@ extension Link {
         precondition(computerGroups[pin] == nil)
         stage("offline summary and recovery")
         let cached = summaryDates[pin]
+        precondition(!staleSummary(pin, at: cached!.addingTimeInterval(74)))
+        precondition(staleSummary(pin, at: cached!.addingTimeInterval(75)))
+        precondition(summaryAge(cached!, now: cached!.addingTimeInterval(122)) == "2 分钟前")
         online[pin] = nil
         for _ in 0..<5 { updateSummary(pin, counts: nil) }
         precondition(staleSummary(pin) && summaryDates[pin] == cached && refreshMisses[pin] == 4)

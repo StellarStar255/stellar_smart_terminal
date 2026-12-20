@@ -51,6 +51,13 @@ struct Scanner: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: DataScannerViewController, context: Context) {}
 }
 
+// Evaluate large SwiftUI subtrees in separate body calls. Building the entire
+// console, header menus and composer inline exhausts the device stack in Debug.
+private struct ConsoleLayer<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
+}
+
 private enum Ink {
     static let canvas = Color(red: 0.043, green: 0.050, blue: 0.067)
     static let panel = Color(red: 0.079, green: 0.090, blue: 0.115)
@@ -179,6 +186,8 @@ struct Console: View {
 
     private func watchComputers() async {
         guard phase == .active else { return }
+        let monitor = link.monitorPeers()
+        defer { monitor.cancel() }
         var initial = true
         while !Task.isCancelled {
             if !link.searching && (choosingComputer || (!link.connected && !scanning && !enteringAddress && !showingIncidents)) {
@@ -194,6 +203,8 @@ struct Console: View {
     @State private var renamePane: Pane?
     @State private var paneAlias = ""
     @State private var paneQuery = ""
+    @AppStorage("phone.hand") private var hand = "none"
+    @State private var fullEditor: DraftKey?
     @State private var filter: Link.PaneFilter = .all
     @AppStorage("phone.pinnedBar") private var pinnedBar = false
     @State private var editingKeys = false
@@ -203,8 +214,9 @@ struct Console: View {
     @State private var enteringAddress = false
     @StateObject private var voice = Dictation()
     @State private var picking = false
-    @State private var photo: PhotosPickerItem?
-    @State private var imageData: Data?
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var previews: [Data] = []
+    private var imageData: Data? { previews.first }
     @State private var imageTarget = ""
     @State private var imageKey: DraftKey?
     @State private var preparingImage = false
@@ -420,7 +432,9 @@ struct Console: View {
                                 .font(.caption.monospaced()).foregroundStyle(Ink.muted)
                         }
                         if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                        Text(link.computerStatus(computer)).font(.caption).fixedSize()
+                        TimelineView(.periodic(from: .now, by: 15)) { tick in
+                            Text(link.computerStatus(computer, now: tick.date)).font(.caption).lineLimit(2)
+                        }
                             .foregroundStyle(link.online[computer.pin] != nil || (link.activePin == computer.pin && link.screen != nil)
                                              ? Ink.live : Ink.muted)
                     }.frame(minHeight: 48).contentShape(Rectangle())
@@ -459,9 +473,10 @@ struct Console: View {
                         Text("实时")
                     } else if let date = link.summaryDates[computer.pin] {
                         HStack(spacing: 4) {
-                            Text(link.staleSummary(computer.pin) ? "已过期 · 上次更新" : "上次更新")
-                            if !Calendar.current.isDateInToday(date) { Text(date, style: .date) }
-                            Text(date, format: .dateTime.hour().minute().second())
+                            TimelineView(.periodic(from: .now, by: 15)) { tick in
+                                Text((link.staleSummary(computer.pin, at: tick.date) ? "已过期 · " : "") +
+                                     link.summaryAge(date, now: tick.date))
+                            }
                         }
                     }
                 }.font(.caption).foregroundStyle(Ink.muted).padding(.leading, 36)
@@ -565,6 +580,10 @@ struct Console: View {
                         if link.panes.contains(where: { $0.id != pane.id && $0.name == pane.name }) {
                             Text(link.paneContext(pane)).font(.caption).foregroundStyle(Ink.muted)
                         }
+                        if let excerpt = link.outputMatch(pane, query: paneQuery) {
+                            Text((pane.id == link.target ? "当前画面 · " : "上次查看 · ") + excerpt)
+                                .font(.caption.monospaced()).lineLimit(2).foregroundStyle(Ink.muted)
+                        }
                         if let status = pane.inputStatus {
                             Label(status, systemImage: "keyboard").font(.caption).foregroundStyle(Ink.amber)
                         }
@@ -626,6 +645,10 @@ struct Console: View {
                                     if link.panes.contains(where: { $0.id != pane.id && $0.name == pane.name }) {
                             Text(link.paneContext(pane)).font(.caption).foregroundStyle(Ink.muted)
                         }
+                        if let excerpt = link.outputMatch(pane, query: paneQuery) {
+                            Text((pane.id == link.target ? "当前画面 · " : "上次查看 · ") + excerpt)
+                                .font(.caption.monospaced()).lineLimit(2).foregroundStyle(Ink.muted)
+                        }
                         if let status = pane.inputStatus {
                                         Text(status).font(.caption).foregroundStyle(Ink.amber)
                                     }
@@ -675,7 +698,7 @@ struct Console: View {
                     }
                 }
             }
-            .searchable(text: $paneQuery, prompt: "搜索备注、窗口、项目或分屏")
+            .searchable(text: $paneQuery, prompt: "搜索终端、项目或已看过的输出")
             .alert("终端备注", isPresented: Binding(get: { renamePane != nil }, set: { if !$0 { renamePane = nil } }), presenting: renamePane) { pane in
                 TextField("留空恢复原名", text: $paneAlias)
                 Button("保存") { link.rename(pane, to: paneAlias) }
@@ -696,6 +719,21 @@ struct Console: View {
                         }.disabled(link.checking)
                         if !link.checkResult.isEmpty {
                             Text(link.checkResult).font(.subheadline)
+                            switch link.checkRemedy {
+                            case .settings:
+                                Button("打开本地网络设置") {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                                }
+                            case .identity, .network:
+                                Button("重新检查共享", action: link.checkConnection)
+                                if !link.connected && !link.autoRetry {
+                                    Button("核对地址后手动连接") { showingIncidents = false; enteringAddress = true }
+                                }
+                            case nil:
+                                if !link.connected && !link.autoRetry {
+                                    Button("连接此电脑") { showingIncidents = false; link.reconnect() }
+                                }
+                            }
                         }
                     }
                 }
@@ -893,6 +931,8 @@ struct Console: View {
             }
             .task(id: phase) {
                 guard phase == .active, link.computers.count > 1 else { return }
+                let monitor = link.monitorPeers()
+                defer { monitor.cancel() }
                 if !link.searching { link.refreshComputers() }
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(30)) } catch { return }
@@ -1048,6 +1088,11 @@ struct Console: View {
                     Button("清除当前草稿", systemImage: "eraser", role: .destructive) { confirmingClear = link.clearRequest }
                         .disabled(busy)
                 }
+                Picker("单手操作", selection: $hand) {
+                    Text("关闭").tag("none")
+                    Text("左手").tag("left")
+                    Text("右手").tag("right")
+                }
                 Button("自定义按键栏", systemImage: "keyboard") {
                     typing = false
                     editingKeys = true
@@ -1127,7 +1172,9 @@ struct Console: View {
             let shortcuts = ShortcutKey.decode(shortcutLayout)
             ViewThatFits(in: .horizontal) {
                 shortcutRow(shortcuts)
-                ScrollView(.horizontal, showsIndicators: false) { shortcutRow(shortcuts) }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    shortcutRow(shortcuts).scrollTargetLayout()
+                }.scrollTargetBehavior(.viewAligned)
             }
             Button { typing.toggle() } label: {
                 Image(systemName: typing ? "keyboard.chevron.compact.down" : "keyboard")
@@ -1163,9 +1210,9 @@ struct Console: View {
 
     private func clearInputTools() {
         voice.stop()
-        photo = nil
+        photos = []
         preparingImage = false
-        imageData = nil
+        previews = []
         imageTarget = ""
         imageKey = nil
     }
@@ -1184,10 +1231,10 @@ struct Console: View {
         HStack {
             if let imageData, let preview = UIImage(data: imageData) {
                 Image(uiImage: preview).resizable().scaledToFit().frame(width: 68, height: 52)
-                Text("图片将发送到 " + link.destinationLabel).font(.caption).lineLimit(2)
+                Text("\(previews.count) 张图片 → " + link.destinationLabel).font(.caption).lineLimit(2)
                 Spacer()
                 Button("移除") { link.discardPhoto(); clearInputTools() }
-                Button(link.retryPhoto == imageData ? "确认重发" : "发送图片") { link.sendImage(imageData, to: imageTarget) }
+                Button(link.retryPhoto == imageData ? "确认重发" : "发送图片") { if let imageKey { link.sendPhotos(previews, to: imageTarget, key: imageKey) } }
                     .buttonStyle(.bordered).disabled(imageKey == nil || imageKey != link.composerDestination || !link.acceptsPhotos || link.inputBusy || link.frozen != nil)
             } else if preparingImage {
                 ProgressView()
@@ -1211,6 +1258,12 @@ struct Console: View {
             let actions = typeSize.isAccessibilitySize && !landscape ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
             actions {
                 Button("收起") { voice.stop(); editingDraft = false }
+                if !voice.active {
+                    Button("全屏编辑", systemImage: "arrow.up.left.and.arrow.down.right") {
+                        draftFocused = false
+                        fullEditor = link.composerDestination
+                    }.labelStyle(.iconOnly)
+                }
                 if !typeSize.isAccessibilitySize || landscape { Spacer() }
                 if voice.active {
                     Button("停止听写") { voice.stop() }.foregroundStyle(.red)
@@ -1234,7 +1287,7 @@ struct Console: View {
 
     private func terminal(_ screen: String) -> some View {
         VStack(spacing: 0) {
-            header
+            ConsoleLayer { header }
             if pinnedBar && !landscape && link.panes.contains(where: link.pinned) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -1312,7 +1365,7 @@ struct Console: View {
     @ViewBuilder
     private func terminalContent(_ screen: String) -> some View {
         reader(screen)
-        feedbackAndInput
+        ConsoleLayer { feedbackAndInput }
     }
 
     private func reader(_ screen: String) -> some View {
@@ -1375,13 +1428,29 @@ struct Console: View {
                                 typing = false
                                 imageTarget = link.target
                                 imageKey = link.composerDestination
-                                imageData = retry
+                                previews = link.currentBatch?.remaining ?? [retry]
                             }
                             Button("移除") { link.discardPhoto() }
                         }
                     }.font(.footnote)
                 }
-                if preparingImage || imageData != nil { attachment }
+                if preparingImage || imageData != nil {
+                    if previews.count > 1 {
+                        ScrollView(.horizontal) {
+                            HStack {
+                                ForEach(previews.indices, id: \.self) { index in
+                                    if let image = UIImage(data: previews[index]) {
+                                        Image(uiImage: image).resizable().scaledToFit().frame(width: 54, height: 42)
+                                            .overlay(alignment: .bottomTrailing) {
+                                                Text(String(index + 1)).font(.caption2).background(.black)
+                                            }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    attachment
+                }
                 if editingDraft { composer }
                 else if imageData == nil && !preparingImage {
                     if !link.draft.isEmpty {
@@ -1395,6 +1464,8 @@ struct Console: View {
                         ReplyBar(link: link) { editingDraft = true; draftFocused = true }.disabled(busy)
                     }
                     keys.disabled(link.inputBusy || link.frozen != nil)
+                        .frame(maxWidth: hand == "none" ? .infinity : 286)
+                        .frame(maxWidth: .infinity, alignment: hand == "left" ? .leading : .trailing)
                 }
             } else {
                 Label(readOnlyHint, systemImage: "lock")
@@ -1414,7 +1485,11 @@ struct Console: View {
                     Button("退出全屏", systemImage: "arrow.down.right.and.arrow.up.left") { immersive = false }
                         .labelStyle(.iconOnly).buttonStyle(.borderedProminent).padding(8)
                 }
-            } else if let screen = link.screen { terminal(screen) } else { connectionPage }
+            } else if let screen = link.screen {
+                ConsoleLayer { terminal(screen) }
+            } else {
+                ConsoleLayer { connectionPage }
+            }
         }
         .safeAreaInset(edge: .top) {
             if link.canUndoClear {
@@ -1465,6 +1540,9 @@ struct Console: View {
         }
         .sheet(isPresented: $showingDrafts) {
             DraftBox(link: link) { editingDraft = true; draftFocused = true }
+        }
+        .fullScreenCover(isPresented: Binding(get: { fullEditor != nil }, set: { if !$0 { fullEditor = nil } })) {
+            if let key = fullEditor { DraftEditor(link: link, key: key) }
         }
         .sheet(isPresented: $editingKeys) { ShortcutEditor(layout: $shortcutLayout) }
         .alert(changingInput?.take == true ? "接管输入？" : "释放输入权？", isPresented: Binding(
@@ -1572,9 +1650,9 @@ struct Console: View {
         } message: {
             Text(link.destinationLabel)
         }
-        .photosPicker(isPresented: $picking, selection: $photo, matching: .images)
-        .task(id: photo) {
-            guard let photo, let origin = link.composerDestination else { return }
+        .photosPicker(isPresented: $picking, selection: $photos, maxSelectionCount: 6, selectionBehavior: .ordered, matching: .images)
+        .task(id: photos) {
+            guard !photos.isEmpty, let origin = link.composerDestination else { return }
             imageKey = origin
             preparingImage = true
             imageTarget = link.target
@@ -1582,17 +1660,24 @@ struct Console: View {
             link.error = ""
             defer { if !Task.isCancelled { preparingImage = false } }
             do {
-                guard let data = try await photo.loadTransferable(type: Data.self) else {
-                    throw CocoaError(.fileReadCorruptFile)
+                var prepared = [Data]()
+                for photo in photos {
+                    guard let data = try await photo.loadTransferable(type: Data.self) else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    let encoded = try await Task.detached(priority: .userInitiated) {
+                        try PhotoEncoder.encode(data)
+                    }.value
+                    guard !Task.isCancelled, link.target == imageTarget, link.composerDestination == origin else { return }
+                    prepared.append(encoded)
                 }
-                let encoded = try await Task.detached(priority: .userInitiated) {
-                    try PhotoEncoder.encode(data)
-                }.value
-                guard !Task.isCancelled, link.target == imageTarget, link.composerDestination == origin else { return }
-                imageData = encoded
+                previews = prepared
             } catch {
                 if !Task.isCancelled { link.error = "无法读取或压缩图片，请选择较小的照片"; clearInputTools() }
             }
+        }
+        .onChange(of: link.sending) { wasSending, sending in
+            if wasSending && !sending && imageData != nil, let batch = link.currentBatch { previews = batch.remaining }
         }
         .onChange(of: link.sentImage) { _, sent in if sent { clearInputTools() } }
         .task(id: link.screen == nil ? "" : (link.activePin ?? "") + link.target) {

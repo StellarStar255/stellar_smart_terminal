@@ -16,7 +16,7 @@ import unicodedata
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer, QSysInfo, QSettings
-from PyQt6.QtGui import QPainter, QPixmap
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtNetwork import (QHostAddress, QNetworkInterface, QSslCertificate,
                              QSslConfiguration, QSslKey, QSsl, QSslSocket)
 from PyQt6.QtWebSockets import QWebSocketServer
@@ -1758,7 +1758,19 @@ class Pairing(QDialog):
         ticket = secrets.token_hex(12) if text else None
         pending = text or bool(previous and previous.pending)
         term._phone_input = None if released else InputTurn(term._backend, self.input_owner, pending, ticket)
+        if not previous or previous.owner is not self.input_owner or released:
+            self.notify_input(term)
         return ticket
+
+    def notify_input(self, term):
+        if not safety_store().value("showInputNotice", False, type=bool):
+            return
+        for key, (owner, pane, _) in self.targets.items():
+            if pane is term and not sip.isdeleted(owner):
+                name = self.phone_name()[:60]
+                notice = label(f"手机操作 · {name}", f"Phone activity · {name}")
+                owner.statusBar().showMessage(notice + " · " + self.name(key), 2500)
+                break
 
     def release_turn(self, term):
         if sip.isdeleted(term):
@@ -1786,6 +1798,7 @@ class Pairing(QDialog):
         elif (message["inputAction"] == "take" and turn.owner is not self.input_owner
               and time.monotonic() >= turn.protected_until):
             term._phone_input = InputTurn(term._backend, self.input_owner, True)
+            self.notify_input(term)
         else:
             return False
         self.note_action()
@@ -2422,7 +2435,29 @@ def update_phone_button(button, active=None):
     colors = {"offline": "#ef4444", "connected": "#22c55e", "waiting": "#f59e0b"}
     states = {w.connection_state() for w in active}
     color = next((value for key, value in colors.items() if key in states), "#959ba6")
-    button.setIcon(_make_git_tool_icon("phone", color, 16))
+    count = sum(w.connection_state() == "connected" for w in active)
+    button.setProperty("connectedPhones", count)
+    icon = _make_git_tool_icon("phone", color, 16)
+    if count:
+        # Keep the toolbar footprint fixed, including when the button is hidden.
+        canvas = QPixmap(44, 40)
+        canvas.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(canvas)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.drawPixmap(0, 4, icon.pixmap(32, 32))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#7ee7ba"))
+        painter.drawRoundedRect(19, 0, 25, 22, 10, 10)
+        font = painter.font()
+        font.setBold(True)
+        font.setPixelSize(17 if count < 10 else 14)
+        painter.setFont(font)
+        painter.setPen(QColor("#10241d"))
+        painter.drawText(19, 0, 25, 22, Qt.AlignmentFlag.AlignCenter, str(count) if count < 100 else "99+")
+        painter.end()
+        canvas.setDevicePixelRatio(2)
+        icon = QIcon(canvas)
+    button.setIcon(icon)
     set_phone_tip(button, active)
 
 
@@ -2430,6 +2465,8 @@ def set_phone_tip(button, active):
     if active:
         count = len(active)
         title = label(f"手机共享 · {count} 台设备", f"Phone sharing · {count} device" if count == 1 else f"Phone sharing · {count} devices")
+        connected = sum(w.connection_state() == "connected" for w in active)
+        title += label(f" · {connected} 台已连接", f" · {connected} connected")
         tip = title + "\n\n" + "\n\n".join(sorted(w.summary() for w in active))
     else:
         tip = t("toolbar.phone_share")
@@ -2461,6 +2498,7 @@ def add_phone_actions(menu, window, owner):
                        (window.launch, label("允许新建终端和 Codex", "Allow terminals and Codex"))):
         action = menu.addAction(title)
         action.setCheckable(True)
+        action.setObjectName("phoneControlPermission" if box is window.control else "phoneLaunchPermission")
         action.setChecked(box.isChecked())
         action.setEnabled(box.isEnabled())
         action.triggered.connect(lambda enabled, option=box: set_permission(option, enabled))
@@ -2626,7 +2664,13 @@ class ShareOverview(QDialog):
                     if turn.owner is DESKTOP:
                         state = label("电脑输入", "Desktop")
                     else:
-                        state = label("等待接管", "Unclaimed") if turn.owner is None else label("其他手机", "Other phone")
+                        holder = next((w.phone_name() for w in sharing_windows() if w.input_owner is turn.owner), None)
+                        if turn.owner is None:
+                            state = label("等待接管", "Unclaimed")
+                        elif holder:
+                            state = label(f"由 {holder} 输入", f"Held by {holder}")
+                        else:
+                            state = label("其他手机", "Other phone")
             elapsed = (str(dt.timedelta(seconds=int(time.monotonic() - window.connected_at)))
                        if window.approved and window.phone is not None else "—")
             values = (window.phone_name(), window.state_label(), window.permission_text(),
@@ -2787,6 +2831,11 @@ def fill_phone_menu(menu, owner):
                    lambda: show_overview(owner)).setObjectName("phoneOverview")
     menu.addAction(label("共享操作记录…", "Sharing history…"),
                    lambda: show_share_history(owner)).setObjectName("phoneHistory")
+    notice = menu.addAction(label("手机操作时在状态栏提示", "Show phone activity in status bar"))
+    notice.setObjectName("phoneInputNotice")
+    notice.setCheckable(True)
+    notice.setChecked(safety_store().value("showInputNotice", False, type=bool))
+    notice.triggered.connect(lambda checked: safety_store().setValue("showInputNotice", checked))
     policy = menu.addMenu(label("电脑锁屏时", "When computer locks"))
     policy.setObjectName("phoneLockPolicy")
     monitor = lock_monitor()
