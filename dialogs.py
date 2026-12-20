@@ -851,8 +851,6 @@ class LLMConfigDialog(QDialog):
                 cfg['cli_options'] = self._sanitize_cli_options(cfg['cli_options'])
         self.default_index = default_index if 0 <= default_index < len(configs) else 0
         self.setWindowTitle(t("llm.config_title"))
-        # Let Qt raise the minimum height when advanced fields wrap.
-        self.setMinimumWidth(680)
         self.resize(760, 500)
 
         # 使用唯一 ID 来稳定关联 item 和 config
@@ -931,6 +929,10 @@ class LLMConfigDialog(QDialog):
         # 主布局
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(16, 14, 16, 12)
+        # A fixed widget minimum overrides Qt's layout minimum. Keep the
+        # original width floor but let translated controls demand more space.
+        margins = main_layout.contentsMargins()
+        main_layout.addStrut(680 - margins.left() - margins.right())
         main_layout.setSpacing(10)
 
         # 内容区域（水平布局）

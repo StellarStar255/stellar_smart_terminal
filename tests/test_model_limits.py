@@ -276,7 +276,7 @@ def test_cancel_during_stream_never_emits_final_result(caplog):
     assert reply.close.called
 
 
-@pytest.mark.parametrize('language', ['en', 'fr', 'ar'])
+@pytest.mark.parametrize('language', ['en', 'fr', 'ar', 'es', 'ja'])
 def test_wrapped_token_limits_fit_after_resize_and_profile_switch(model_app, language):
     from dialogs import LLMConfigDialog
     from i18n import get_language, set_language
