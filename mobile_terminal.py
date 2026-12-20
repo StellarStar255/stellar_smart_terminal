@@ -12,7 +12,7 @@ import time
 import unicodedata
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QTimer, QSysInfo
+from PyQt6.QtCore import Qt, QTimer, QSysInfo, QSettings
 from PyQt6.QtGui import QPainter, QPixmap
 from PyQt6.QtNetwork import (QHostAddress, QNetworkInterface, QSslCertificate,
                              QSslConfiguration, QSslKey, QSsl, QSslSocket)
@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileD
 
 from app_logging import get_logger
 from mobile_discovery import Advertisement
+from mobile_lock import LockMonitor
 from i18n import get_language, t
 
 logger = get_logger(__name__)
@@ -98,6 +99,41 @@ def saved_phone_label(path):
         return f"{name} · {record['host']}:{record['port']}"
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return label("无法读取配对 ", "Unreadable pairing ") + path.stem[-6:]
+
+
+# An independent deny flag survives failures of the pairing file. Never store
+# credentials or permission grants here. A storage error must not enable access.
+_pending_reviews = set()
+
+
+def safety_store():
+    return QSettings("StellarTerminal", "PhoneSharingSafety")
+
+
+def review_key(path):
+    return "review/" + hashlib.sha256(os.fsencode(path.absolute())).hexdigest()
+
+
+def requires_review(path):
+    key = review_key(path)
+    store = safety_store()
+    return key in _pending_reviews or store.contains(key) or store.status() != QSettings.Status.NoError
+
+
+def mark_review(path, required):
+    key = review_key(path)
+    store = safety_store()
+    if required:
+        _pending_reviews.add(key)
+        store.setValue(key, True)
+    else:
+        store.remove(key)
+    store.sync()
+    if store.status() != QSettings.Status.NoError:
+        return False
+    if not required:
+        _pending_reviews.discard(key)
+    return True
 
 
 def save_device(path, record):
@@ -267,6 +303,7 @@ class Pairing(QDialog):
         self.await_first_pane = terminal is None and not getattr(owner, "tab_terminals", {})
         self.events = []
         self.watches = {}
+        self.project_group_key = secrets.token_bytes(16)
         self.primary = secrets.token_hex(12)
         self.selected = self.primary
         self.targets = {}
@@ -383,6 +420,13 @@ class Pairing(QDialog):
         self.settings_warning = QLabel()
         self.settings_warning.setWordWrap(True)
         self.settings_warning.hide()
+        self.retry_save = QPushButton(label("重试保存设置", "Retry saving settings"))
+        self.retry_save.setAutoDefault(False)
+        self.retry_save.hide()
+        self.retry_save.clicked.connect(self.save_settings)
+        self.retry_timer = QTimer(self, singleShot=True)
+        self.retry_timer.timeout.connect(self.save_settings)
+        self.save_attempts = 0
         self.autostart = QCheckBox(label("启动应用时自动向此手机共享", "Share with this phone when the app starts"))
         self.autostart.setToolTip(label("使用启动时的主窗口及此手机保存的权限。", "Uses the first window and this phone’s saved permissions."))
         self.restore_settings()
@@ -458,9 +502,14 @@ class Pairing(QDialog):
         self.overview.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.overview.itemActivated.connect(lambda item: self.open_phone(Path(item.data(Qt.ItemDataRole.UserRole))))
         devices.addWidget(self.overview)
+        self.all_devices = QPushButton(label("全部手机操作", "All phone controls"))
+        self.all_devices.setAutoDefault(False)
+        self.all_devices.setMenu(management_menu(self.all_devices, self))
+        devices.addWidget(self.all_devices)
         devices.addWidget(self.revoke)
         self.pages.currentChanged.connect(self.update_overview)
         layout.addWidget(self.settings_warning)
+        layout.addWidget(self.retry_save)
         buttons = QHBoxLayout()
         buttons.addWidget(self.hide_button)
         buttons.addWidget(self.close_button)
@@ -555,11 +604,20 @@ class Pairing(QDialog):
         except (OSError, ValueError, KeyError, TypeError):
             return
         self.settings_hash = digest
+        if isinstance(record.get("name"), str):
+            self.nickname.setText(record["name"])
+        if requires_review(self.device_file):
+            self.control.setEnabled(True)
+            self.saved_projects = []
+            self.settings_warning.setText(label(
+                "上次保存失败，已禁用自动共享。请重新核对权限并保存。",
+                "Previous save failed. Automatic sharing is blocked. Review permissions and save."))
+            self.settings_warning.show()
+            self.retry_save.show()
+            return
         self.autostart.setChecked(record.get("autostart") is True)
         if isinstance(record.get("host"), str):
             self.host.setCurrentText(record["host"])
-        if isinstance(record.get("name"), str):
-            self.nickname.setText(record["name"])
         saved = record.get("settings")
         if not isinstance(saved, dict):
             saved = {}
@@ -588,6 +646,7 @@ class Pairing(QDialog):
     def save_settings(self):
         if not self.settings_hash:
             return
+        self.retry_timer.stop()
         try:
             record = json.loads(self.device_file.read_text())
             if record["hash"] != self.settings_hash:
@@ -602,12 +661,27 @@ class Pairing(QDialog):
                 record.update(updated)
                 save_device(self.device_file, record)
                 self.update_device_label()
+            if requires_review(self.device_file) and not mark_review(self.device_file, False):
+                raise OSError("Cannot clear permission review flag")
         except (OSError, ValueError, KeyError, TypeError):
-            self.settings_warning.setText(label(
-                "设置未保存。下次共享前请核对权限。", "Settings not saved. Check permissions before sharing again."))
+            marked = mark_review(self.device_file, True)
+            self.save_attempts += 1
+            if self.save_attempts <= 3:
+                self.retry_timer.start(1000 * 2 ** (self.save_attempts - 1))
+            message = (label("权限未保存，已阻止自动共享。", "Settings not saved. Automatic sharing blocked.")
+                       if marked else label("设置与保护标记均未保存，重启前请检查旧授权！",
+                                            "Settings and safety flag could not be saved. Check old grants before restarting!"))
+            if self.retry_timer.isActive():
+                message += label(" 正在重试…", " Retrying…")
+            self.settings_warning.setText(message)
             self.settings_warning.show()
-            self.parent().statusBar().showMessage(self.settings_warning.text(), 8000)
+            self.retry_save.show()
+            self.parent().statusBar().showMessage(message, 8000)
         else:
+            if self.save_attempts:
+                self.parent().statusBar().showMessage(label("手机共享设置已保存", "Phone sharing settings saved"), 4000)
+            self.save_attempts = 0
+            self.retry_save.hide()
             self.settings_warning.hide()
 
     @staticmethod
@@ -663,6 +737,18 @@ class Pairing(QDialog):
         if self.approved or self.persistent:
             self.sync_watches()
         self.update_label()
+
+    def pane_info(self, key):
+        owner, term, _ = self.targets[key]
+        if not hasattr(owner, "_phone_window_id"):
+            owner._phone_window_id = secrets.token_hex(12)
+        cwd = getattr(term, "_working_dir", None) or getattr(owner, "_window_cwd", None)
+        project = Path(cwd).name if cwd else ""
+        # Distinguish equally named directories without exposing absolute paths.
+        project_id = hashlib.blake2s(os.fsencode(cwd), key=self.project_group_key, digest_size=12).hexdigest() if cwd else ""
+        return {"id": key, "name": self.name(key), "state": self.pane_state(key),
+                "session": self.session_id(key), "window": owner.windowTitle()[:60],
+                "windowID": owner._phone_window_id, "project": project, "projectID": project_id}
 
     def name(self, key):
         owner, term, _ = self.targets[key]
@@ -1055,8 +1141,10 @@ class Pairing(QDialog):
                 if json.loads(self.device_file.read_text())["hash"] != expected:
                     raise ValueError("Pairing changed")
             self.device_file.unlink(missing_ok=True)
+            mark_review(self.device_file, False)
             update_phone_buttons()
         except (OSError, ValueError, KeyError, TypeError):
+            mark_review(self.device_file, True)
             self.revoke.setEnabled(False)
             self.status.setText(label("已停止共享，移除失败。请重新打开窗口核对配对。", "Sharing stopped. Reopen to check the pairing."))
             return
@@ -1068,7 +1156,18 @@ class Pairing(QDialog):
         except OSError:
             logger.warning("Could not remember last shared phone")
 
+    def lock_blocks_sharing(self):
+        if lock_stops_sharing():
+            self.status.setText(label("锁屏策略已阻止共享，请解锁并检查系统状态。",
+                                      "Lock policy blocked sharing. Unlock and check session status."))
+            return True
+        return False
+
     def open_saved(self, *, startup=False):
+        if self.lock_blocks_sharing():
+            return
+        if requires_review(self.device_file):
+            return
         if not self.valid():
             self.reject()
             return
@@ -1213,6 +1312,8 @@ class Pairing(QDialog):
         self.publish_state()
 
     def listen(self):
+        if self.lock_blocks_sharing():
+            return
         if not self.valid():
             self.reject()
             return
@@ -1238,6 +1339,10 @@ class Pairing(QDialog):
         # A new QR invitation must never inherit another device's permissions.
         if self.device_file.exists() or self.settings_hash:
             self.settings_hash = None
+            self.retry_timer.stop()
+            self.save_attempts = 0
+            self.settings_warning.hide()
+            self.retry_save.hide()
             self.device_file = new_device_file()
             self.saved_projects = None
             self.autostart.setChecked(False)
@@ -1603,9 +1708,7 @@ class Pairing(QDialog):
             else:
                 frame["session"] = self.session_id(self.selected)
             frame["target"] = self.selected
-            frame["panes"] = [{"id": key, "name": self.name(key), "state": self.pane_state(key),
-                               "session": self.session_id(key)}
-                              for key in self.targets]
+            frame["panes"] = [self.pane_info(key) for key in self.targets]
             frame["projects"] = ([{"id": key, "name": str(path)} for key, path in self.projects.items()]
                                  if self.launch.isChecked() and allowed else [])
             self.update_label()
@@ -1615,6 +1718,7 @@ class Pairing(QDialog):
             self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
 
     def stop(self):
+        self.retry_timer.stop()
         self.probe_timer.stop()
         self.probe = self.latency_ms = None
         self.network_timer.stop()
@@ -1733,13 +1837,57 @@ def add_phone_actions(menu, window, owner):
     menu.addAction(label("停止共享", "Stop sharing"), window.reject)
 
 
+def lock_monitor():
+    app = QApplication.instance()
+    if not hasattr(app, "_phone_lock"):
+        monitor = app._phone_lock = LockMonitor(app)
+        monitor.changed.connect(apply_lock_policy)
+        mode = safety_store().value("lockPolicy", "keep")
+        if mode in ("pause", "stop"):
+            monitor.configure(mode)
+    return app._phone_lock
+
+
+def lock_stops_sharing():
+    monitor = lock_monitor()
+    return monitor.mode == "stop" and monitor.locked is not False
+
+
+def apply_lock_policy():
+    monitor = lock_monitor()
+    if monitor.locked is None and not monitor.pending:
+        for window in QApplication.topLevelWidgets():
+            if hasattr(window, "statusBar"):
+                window.statusBar().showMessage(label("无法判断锁屏状态，已按锁屏处理。",
+                                                     "Lock state unavailable. Treating session as locked."), 10000)
+    if lock_stops_sharing() and not monitor.pending:
+        stop_all_shares()
+    refresh_control()
+
+
+def set_lock_policy(owner, mode):
+    store = safety_store()
+    store.setValue("lockPolicy", mode)
+    store.sync()
+    if store.status() != QSettings.Status.NoError:
+        owner.statusBar().showMessage(label("锁屏设置未保存，当前策略不变。",
+                                            "Lock setting not saved. Current policy unchanged."), 8000)
+        return
+    lock_monitor().configure(mode)
+
+
 def controls_paused():
-    return bool(QApplication.instance().property("phoneControlPaused"))
+    return bool(QApplication.instance().property("phoneControlPaused")) or lock_monitor().locked is not False
 
 
 def pause_phone_control(paused):
     # A runtime override, independent of each paired device's saved permissions.
     QApplication.instance().setProperty("phoneControlPaused", paused)
+    refresh_control()
+
+
+def refresh_control():
+    paused = controls_paused()
     for window in QApplication.topLevelWidgets():
         if not isinstance(window, Pairing):
             continue
@@ -1757,8 +1905,24 @@ def stop_all_shares():
             window.reject()
 
 
+def management_menu(parent, owner):
+    menu = QMenu(label("手机共享管理", "Phone sharing controls"), parent)
+    menu.setObjectName("phoneManagement")
+    menu.aboutToShow.connect(lambda: fill_phone_menu(menu, owner.parent() if isinstance(owner, Pairing) else owner))
+    return menu
+
+
 def phone_menu(owner):
     menu = QMenu(owner)
+    fill_phone_menu(menu, owner)
+    return menu
+
+
+def fill_phone_menu(menu, owner):
+    for action in menu.actions():
+        if action.menu():
+            action.menu().deleteLater()
+    menu.clear()
     active = sorted(sharing_windows(), key=lambda w: w.phone_name())
     for window in active:
         title = (window.phone_name() + " · " + window.state_label()).replace("&", "&&")
@@ -1767,14 +1931,16 @@ def phone_menu(owner):
             add_phone_actions(menu, window, owner)
         else:
             add_phone_actions(menu.addMenu(title), window, owner)
-    if active or controls_paused():
+    invitations = any(isinstance(w, Pairing) and (w.secret or w.phone) for w in QApplication.topLevelWidgets())
+    if active or invitations or controls_paused():
         menu.addSeparator()
         paused = controls_paused()
         toggle = menu.addAction(label("恢复全部手机控制", "Resume all phone control") if paused else
                                 label("暂停全部手机控制", "Pause all phone control"))
         toggle.setObjectName("phonePauseAll")
+        toggle.setEnabled(lock_monitor().locked is False)
         toggle.triggered.connect(lambda: pause_phone_control(not paused))
-        if active:
+        if active or invitations:
             menu.addAction(label("停止全部共享", "Stop all sharing"), stop_all_shares).setObjectName("phoneStopAll")
         menu.addSeparator()
     if len(active) != 1:
@@ -1792,7 +1958,21 @@ def phone_menu(owner):
                 title += " · " + current.state_label()
             action = devices.addAction(title.replace("&", "&&"))
             action.triggered.connect(lambda _, chosen=path: show_pairing(owner, device=chosen))
-    return menu
+
+    policy = menu.addMenu(label("电脑锁屏时", "When computer locks"))
+    policy.setObjectName("phoneLockPolicy")
+    monitor = lock_monitor()
+    for mode, title in (("keep", label("保持共享", "Keep sharing")),
+                        ("pause", label("暂停控制，解锁后恢复", "Pause control until unlocked")),
+                        ("stop", label("停止全部共享", "Stop all sharing"))):
+        action = policy.addAction(title)
+        action.setObjectName("phoneLock_" + mode)
+        action.setCheckable(True)
+        action.setChecked(monitor.mode == mode)
+        action.triggered.connect(lambda _, choice=mode: set_lock_policy(owner, choice))
+    if monitor.locked is None and not monitor.pending:
+        policy.addAction(label("无法判断锁屏状态，已按锁屏处理",
+                               "Lock state unavailable. Treating as locked.")).setEnabled(False)
 
 
 def popup_phone_menu(owner, point):
@@ -1804,7 +1984,15 @@ def popup_phone_menu(owner, point):
 def start_saved_shares(owner):
     if sip.isdeleted(owner) or getattr(owner, "_batch_closing", False):
         return
+    monitor = lock_monitor()
+    if monitor.pending:
+        monitor.ready.connect(lambda: start_saved_shares(owner), Qt.ConnectionType.SingleShotConnection)
+        return
+    if lock_stops_sharing():
+        return
     for path in paired_files():
+        if requires_review(path):
+            continue
         try:
             record = json.loads(path.read_text())
             if not isinstance(record, dict) or record.get("autostart") is not True:

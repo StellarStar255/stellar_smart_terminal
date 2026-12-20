@@ -158,6 +158,8 @@ struct Console: View {
     @State private var confirmingInterrupt = false
     @State private var forgetting = false
     @State private var clearingDrafts = false
+    @State private var showingCommands = false
+    @State private var showingDrafts = false
     @State private var leaving = false
     @State private var typing = false
     @State private var composing = false
@@ -291,35 +293,44 @@ struct Console: View {
         .accessibilityLabel(pinned ? "取消收藏" : "收藏项目")
     }
 
+    @AppStorage("phone.grouping") private var grouping = "window"
+
     private var sharedItems: some View {
         NavigationStack {
             List {
-                Section("共享终端") {
-                    let matches = link.matchingPanes(paneQuery)
-                    if matches.isEmpty {
-                        Text(paneQuery.isEmpty ? "暂无共享终端" : "没有匹配的终端").foregroundStyle(Ink.muted)
-                    }
-                    ForEach(matches) { pane in
-                        HStack {
-                            Button {
-                                choosingPane = false
-                                if pane.id != link.target { link.select(pane.id) }
-                            } label: {
-                                HStack {
-                                    Image(systemName: pane.id == link.target ? "checkmark" : "terminal")
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(pane.name).foregroundStyle(.white)
-                                        if let activity = pane.activity { Text(activity).font(.caption).foregroundStyle(Ink.muted) }
-                                    }
-                                    Spacer()
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.borderless).disabled(busy)
-                            Button { link.togglePin(pane) } label: {
-                                Image(systemName: link.pinned(pane) ? "star.fill" : "star")
-                                    .foregroundStyle(link.pinned(pane) ? Ink.amber : Ink.muted)
-                                    .frame(width: 44, height: 44)
-                            }.buttonStyle(.borderless)
-                            .accessibilityLabel(link.pinned(pane) ? "取消收藏终端" : "收藏终端")
+                Picker("分组", selection: $grouping) {
+                    Text("窗口").tag("window")
+                    Text("项目").tag("project")
+                    Text("全部").tag("all")
+                }.pickerStyle(.segmented)
+                let groups = link.paneGroups(paneQuery, by: grouping)
+                if groups.isEmpty {
+                    Text(paneQuery.isEmpty ? "暂无共享终端" : "没有匹配的终端").foregroundStyle(Ink.muted)
+                }
+                ForEach(groups) { group in
+                    Section(group.title) {
+                        ForEach(group.panes) { pane in
+                            HStack {
+                                Button {
+                                    choosingPane = false
+                                    if pane.id != link.target { link.select(pane.id) }
+                                } label: {
+                                    HStack {
+                                        Image(systemName: pane.id == link.target ? "checkmark" : "terminal")
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(pane.name).foregroundStyle(.white)
+                                            if let activity = pane.activity { Text(activity).font(.caption).foregroundStyle(Ink.muted) }
+                                        }
+                                        Spacer()
+                                    }.contentShape(Rectangle())
+                                }.buttonStyle(.borderless).disabled(busy)
+                                Button { link.togglePin(pane) } label: {
+                                    Image(systemName: link.pinned(pane) ? "star.fill" : "star")
+                                        .foregroundStyle(link.pinned(pane) ? Ink.amber : Ink.muted)
+                                        .frame(width: 44, height: 44)
+                                }.buttonStyle(.borderless)
+                                .accessibilityLabel(link.pinned(pane) ? "取消收藏终端" : "收藏终端")
+                            }
                         }
                     }
                 }
@@ -366,6 +377,7 @@ struct Console: View {
                             Button("取消") { link.disconnect() }.frame(minWidth: 44, minHeight: 44)
                         } else if link.saved != nil {
                             Menu {
+                                Button("草稿箱", systemImage: "tray") { showingDrafts = true }
                                 Button("清除此电脑的全部草稿", systemImage: "eraser", role: .destructive) { clearingDrafts = true }
                                 Button("移除本机配对", systemImage: "trash", role: .destructive) { forgetting = true }
                             } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
@@ -499,6 +511,14 @@ struct Console: View {
                     snapshot = link.screen ?? ""
                     copying = true
                 }
+                Button("常用命令", systemImage: "star.square") {
+                    typing = false
+                    showingCommands = true
+                }.disabled(busy || link.composerDestination?.persistent != true)
+                Button("草稿箱", systemImage: "tray") {
+                    typing = false
+                    showingDrafts = true
+                }.disabled(busy)
                 if !link.draft.isEmpty {
                     Button("清除当前草稿", systemImage: "eraser", role: .destructive) { link.draft = "" }
                         .disabled(busy)
@@ -554,6 +574,10 @@ struct Console: View {
     private var keys: some View {
         HStack(spacing: 4) {
             Menu {
+                Button("常用命令", systemImage: "star.square") {
+                    typing = false
+                    showingCommands = true
+                }.disabled(busy || link.composerDestination?.persistent != true)
                 Button("编辑多行文字", systemImage: "square.and.pencil") {
                     typing = false
                     editingDraft = true
@@ -752,6 +776,12 @@ struct Console: View {
         .onAppear { link.startOnce() }
         .sheet(isPresented: $choosingComputer) { computerPicker }
         .sheet(isPresented: $choosingPane, onDismiss: { paneQuery = "" }) { sharedItems }
+        .sheet(isPresented: $showingCommands) {
+            CommandBox(link: link) { editingDraft = true; draftFocused = true }
+        }
+        .sheet(isPresented: $showingDrafts) {
+            DraftBox(link: link) { editingDraft = true; draftFocused = true }
+        }
         .sheet(isPresented: $editingKeys) { ShortcutEditor(layout: $shortcutLayout) }
         .alert("手动连接已配对的电脑", isPresented: $enteringAddress) {
             TextField("IPv4 地址", text: $manualAddress).keyboardType(.decimalPad)
@@ -767,7 +797,7 @@ struct Console: View {
         }
         .confirmationDialog("移除这台电脑的配对？", isPresented: $forgetting, titleVisibility: .visible) {
             Button("移除本机配对", role: .destructive) { link.forget() }
-        } message: { Text((link.saved?.address ?? "") + " · 如需撤销授权，请在电脑上移除设备。") }
+        } message: { Text((link.saved?.address ?? "") + " · 本机上这台电脑的草稿和常用命令也会删除。如需撤销授权，请在电脑上移除设备。") }
         .sheet(isPresented: $copying, onDismiss: { snapshot = "" }) {
             NavigationStack {
                 TextEditor(text: .constant(snapshot))

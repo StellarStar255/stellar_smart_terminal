@@ -30,6 +30,9 @@ _app = None
 @pytest.fixture
 def share(monkeypatch, tmp_path):
     monkeypatch.setattr(mobile, "pairing_file", lambda: tmp_path / "phone.json")
+    monkeypatch.setattr(mobile, "safety_store", lambda: mobile.QSettings(
+        str(tmp_path / "review.ini"), mobile.QSettings.Format.IniFormat))
+    monkeypatch.setattr(mobile, "_pending_reviews", set())
     global _app
     _app = QApplication.instance() or QApplication([])
     owner = QMainWindow()
@@ -1422,3 +1425,226 @@ def test_live_latency_and_pane_counts_clear_after_disconnect(share):
     wait_for(lambda: dialog.phone is None)
     assert " ms" not in owner.phone_btn.toolTip()
     assert not dialog.probe_timer.isActive()
+
+
+def test_global_controls_without_toolbar_and_in_management_window(share):
+    dialog, _ = share
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    dialog.control.click()
+    terminal_menu = mobile.management_menu(dialog.parent(), dialog.parent())
+    try:
+        for menu, paused in [(terminal_menu, True), (dialog.all_devices.menu(), False)]:
+            menu.aboutToShow.emit()
+            next(a for a in menu.actions() if a.objectName() == "phonePauseAll").trigger()
+            assert mobile.controls_paused() is paused
+        next(a for a in menu.actions() if a.objectName() == "phoneStopAll").trigger()
+        assert not mobile.sharing_windows()
+    finally:
+        mobile.pause_phone_control(False)
+
+
+def test_failed_revocation_never_silently_reopens_old_grants(share, monkeypatch):
+    dialog, term, phone, frames, _ = idle_share(share)
+    owner = dialog.parent()
+    dialog.autostart.click()
+    dialog.control.click()
+    with monkeypatch.context() as context:
+        def denied(*args):
+            raise OSError("Temporary storage failure")
+
+        context.setattr(mobile, "save_device", denied)
+        dialog.control.click()
+        assert not dialog.control.isChecked()
+        dialog.reject()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    mobile._pending_reviews.clear()  # Simulate a fresh process.
+    mobile.start_saved_shares(owner)
+    assert not mobile.sharing_windows()
+    mobile.show_pairing(owner, quick_start=True)
+    again = next(w for w in owner.findChildren(mobile.Pairing) if w.isVisible())
+    assert not again.server.isListening() and not again.control.isChecked()
+    assert not again.autostart.isChecked()
+    again.retry_save.click()
+    assert not json.loads(again.device_file.read_text())["settings"]["control"]
+    again.reject()
+
+
+def test_transient_permission_failure_retries_latest_settings(share, monkeypatch):
+    dialog, term, phone, frames, _ = idle_share(share)
+    dialog.control.click()
+    original = mobile.save_device
+    calls = []
+
+    def flaky(path, record):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError("Busy")
+        original(path, record)
+
+    monkeypatch.setattr(mobile, "save_device", flaky)
+    dialog.control.click()
+    assert dialog.retry_timer.isActive() and mobile.requires_review(dialog.device_file)
+    wait_for(lambda: dialog.settings_warning.isHidden())
+    assert not mobile.requires_review(dialog.device_file)
+    assert not json.loads(dialog.device_file.read_text())["settings"]["control"]
+    dialog.reject()
+
+
+def test_pane_grouping_distinguishes_same_named_projects(share, tmp_path):
+    dialog, _ = share
+    term = dialog.terminal
+    term._working_dir = tmp_path / "North" / "Orchard"
+    first = dialog.pane_info(dialog.primary)
+    term._working_dir = tmp_path / "South" / "Orchard"
+    second = dialog.pane_info(dialog.primary)
+    assert first["project"] == second["project"] == "Orchard"
+    assert first["windowID"] == second["windowID"]
+    assert first["projectID"] != second["projectID"]
+    assert str(tmp_path) not in json.dumps(first)
+
+
+def test_lock_policy_independent_of_manual_pause_and_stop(share, monkeypatch):
+    dialog, _ = share
+    owner = dialog.parent()
+    monitor = mobile.lock_monitor()
+    monkeypatch.setattr(monitor, "poll", lambda: monitor.update(False))
+    assert monitor.mode == "keep" and not monitor.timer.isActive()
+    menu = mobile.phone_menu(owner)
+    policy = menu.findChild(mobile.QMenu, "phoneLockPolicy")
+    try:
+        assert policy.actions()[0].isChecked()
+        policy.actions()[1].trigger()
+        assert mobile.safety_store().value("lockPolicy") == "pause"
+        assert not mobile.controls_paused()
+        monitor.update(True)
+        assert mobile.controls_paused() and dialog.server.isListening()
+        monitor.update(False)
+        assert not mobile.controls_paused()
+        mobile.pause_phone_control(True)
+        monitor.update(True)
+        monitor.update(False)
+        assert mobile.controls_paused()
+        mobile.pause_phone_control(False)
+        monitor.update(None)
+        assert mobile.controls_paused()
+        monitor.update(False)
+        policy.actions()[2].trigger()
+        monitor.update(True)
+        assert not dialog.server.isListening()
+        monitor.update(False)
+        assert not dialog.server.isListening()
+    finally:
+        mobile.set_lock_policy(owner, "keep")
+        mobile.pause_phone_control(False)
+
+
+def test_locked_phone_read_only_then_stop_blocks_startup(share, monkeypatch):
+    dialog, writes = share
+    owner = dialog.parent()
+    owner._current_active_terminal = lambda: dialog.terminal
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.click()
+    dialog.approve()
+    dialog.control.click()
+    dialog.autostart.click()
+    wait_for(lambda: frames[-1].get("control"))
+    monitor = mobile.lock_monitor()
+    monkeypatch.setattr(monitor, "poll", lambda: monitor.update(True))
+    try:
+        mobile.set_lock_policy(owner, "pause")
+        wait_for(lambda: frames[-1].get("paused"))
+        assert not frames[-1]["control"] and "Orchard" in frames[-1]["screen"]
+        phone.sendTextMessage(json.dumps({"text": "blocked", "target": dialog.selected}))
+        wait_for(lambda: any(f.get("accepted") is False for f in frames))
+        assert not writes
+        monitor.update(False)
+        wait_for(lambda: frames[-1].get("control"))
+        mobile.set_lock_policy(owner, "stop")
+        wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+        mobile.start_saved_shares(owner)
+        assert not mobile.sharing_windows()
+        monitor.update(False)
+        assert not mobile.sharing_windows()
+    finally:
+        mobile.set_lock_policy(owner, "keep")
+
+
+def test_failed_forget_cannot_autostart(share, monkeypatch):
+    dialog, term, phone, frames, _ = idle_share(share)
+    dialog.autostart.click()
+    owner, path = dialog.parent(), dialog.device_file
+    with monkeypatch.context() as context:
+        def deny(*args, **kwargs):
+            raise PermissionError("Read only")
+
+        context.setattr(mobile.Path, "unlink", deny)
+        dialog.forget()
+    assert path.exists() and mobile.requires_review(path)
+    mobile.start_saved_shares(owner)
+    assert not mobile.sharing_windows()
+
+
+def test_dual_storage_failure_warns_and_blocks_in_process(share, monkeypatch):
+    dialog, term, phone, frames, _ = idle_share(share)
+    dialog.control.click()
+
+    def denied(*args):
+        raise OSError("Read only")
+
+    store = mobile.safety_store()
+    monkeypatch.setattr(store, "status", lambda: mobile.QSettings.Status.AccessError)
+    monkeypatch.setattr(store, "setValue", lambda *args: None)
+    monkeypatch.setattr(mobile, "safety_store", lambda: store)
+    monkeypatch.setattr(mobile, "save_device", denied)
+    dialog.control.click()
+    assert mobile.label("重启前", "before restarting") in dialog.settings_warning.text()
+    assert mobile.review_key(dialog.device_file) in mobile._pending_reviews
+    for _ in range(3):
+        dialog.save_settings()
+    assert not dialog.retry_timer.isActive() and not dialog.retry_save.isHidden()
+    dialog.reject()
+
+
+def test_windows_desktop_probe_closes_handles_and_detects_secure_desktop(share, monkeypatch):
+    import ctypes
+    import mobile_lock
+
+    closed = []
+    name = "Default"
+
+    def read_name(handle, kind, buffer, size, count):
+        buffer.value = name
+        return True
+
+    api = SimpleNamespace(OpenInputDesktop=lambda *_: 123, CloseDesktop=lambda h: closed.append(h.value),
+                          GetUserObjectInformationW=read_name)
+    monkeypatch.setattr(mobile_lock, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: api, raising=False)
+    assert mobile_lock.native_locked() is False
+    name = "Winlogon"
+    assert mobile_lock.native_locked() is True
+    api.GetUserObjectInformationW = lambda *_: False
+    assert mobile_lock.native_locked() is None
+    assert closed == [123] * 3
+
+
+@pytest.mark.parametrize(("hint", "locked"), [("yes", True), ("no", False), ("unknown", None)])
+@pytest.mark.skipif(os.name == "nt", reason="requires a POSIX shell fixture")
+def test_linux_lock_probe_async(share, monkeypatch, tmp_path, hint, locked):
+    import mobile_lock
+
+    command = tmp_path / "loginctl"
+    command.write_text("#!/bin/sh\necho " + hint + "\n")
+    command.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(mobile_lock, "sys", SimpleNamespace(platform="linux"))
+    monitor = mobile.LockMonitor(share[0])
+    monitor.configure("pause")
+    assert monitor.pending and monitor.locked is None
+    wait_for(lambda: not monitor.pending)
+    assert monitor.locked is locked
+    monitor.configure("keep")
+    assert not monitor.timer.isActive() and monitor.locked is False

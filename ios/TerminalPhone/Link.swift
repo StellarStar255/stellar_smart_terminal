@@ -101,57 +101,6 @@ private enum PairedComputer {
     }
 }
 
-// Only explicit composer drafts are persisted. Direct terminal keystrokes never enter this store.
-private struct DraftKey: Hashable {
-    let computer: String
-    let pane: String
-    let persistent: Bool
-}
-
-private enum DraftStore {
-    private static func directory() throws -> URL {
-        var url = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                             appropriateFor: nil, create: true).appendingPathComponent("Drafts", isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try url.setResourceValues(values)
-        return url
-    }
-
-    private static func digest(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
-    }
-
-    private static func file(_ key: DraftKey) throws -> URL {
-        let name = digest(key.computer) + "-" + digest(key.pane)
-        return try directory().appendingPathComponent(name)
-    }
-
-    static func clear(_ pin: String) throws {
-        let prefix = digest(pin) + "-"
-        for file in try FileManager.default.contentsOfDirectory(at: directory(), includingPropertiesForKeys: nil)
-            where file.lastPathComponent.hasPrefix(prefix) {
-            try FileManager.default.removeItem(at: file)
-        }
-    }
-
-    static func read(_ key: DraftKey) throws -> String {
-        let url = try file(key)
-        guard FileManager.default.fileExists(atPath: url.path) else { return "" }
-        return try String(contentsOf: url, encoding: .utf8)
-    }
-
-    static func write(_ text: String, key: DraftKey) throws {
-        let url = try file(key)
-        if text.isEmpty {
-            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-        } else {
-            try Data(text.utf8).write(to: url, options: [.atomic, .completeFileProtection])
-        }
-    }
-}
-
 struct PhoneEvent: Identifiable {
     let id: String
     let target: String
@@ -193,6 +142,16 @@ struct Pane: Identifiable {
     }
     let id: String
     let name: String
+    var window = ""
+    var windowID = ""
+    var project = ""
+    var projectID = ""
+}
+
+struct PaneGroup: Identifiable {
+    let id: String
+    let title: String
+    var panes: [Pane]
 }
 
 @MainActor
@@ -211,6 +170,25 @@ final class Link: ObservableObject {
     @Published var control = false
     @Published var controlPaused = false
     @Published var connected = false
+    @Published var autosaveDrafts = UserDefaults.standard.object(forKey: "autosaveDrafts") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autosaveDrafts, forKey: "autosaveDrafts")
+            if autosaveDrafts, !draft.isEmpty, let draftKey { saveDraft(draft, key: draftKey) }
+        }
+    }
+
+    func deleteDraft(_ saved: SavedDraft) throws {
+        try DraftStore.delete(saved)
+        for key in drafts.keys.filter({ DraftStore.identifier($0) == saved.id && drafts[$0] == saved.text }) {
+            drafts[key] = nil
+        }
+        if let draftKey, DraftStore.identifier(draftKey) == saved.id && draft == saved.text {
+            loadingDraft = true
+            draft = ""
+            loadingDraft = false
+        }
+    }
+
     @Published var draft = "" {
         didSet {
             guard let draftKey, !loadingDraft else { return }
@@ -220,6 +198,9 @@ final class Link: ObservableObject {
     @Published private(set) var draftWarning = ""
     @Published private(set) var delivery = ""
     private var draftKey: DraftKey?
+    var composerDestination: DraftKey? {
+        connected && control && !waitingForTerminal && !switching && !sending ? draftKey : nil
+    }
     private var loadingDraft = false
     private var deliveryTimer: Task<Void, Never>?
     private var awaitingReturn = false
@@ -237,9 +218,10 @@ final class Link: ObservableObject {
 
     private func saveDraft(_ text: String, key: DraftKey) {
         drafts[key] = text
-        guard key.persistent else { return }
+        guard key.persistent && autosaveDrafts else { return }
         do {
-            try DraftStore.write(text, key: key)
+            try DraftStore.write(text, key: key, project: [panes.first { $0.id == target }?.project ?? "", selectedName]
+                .filter { !$0.isEmpty }.joined(separator: " · "))
             draftWarning = ""
         } catch {
             draftWarning = "未能更新本机草稿，请先复制重要内容"
@@ -256,7 +238,7 @@ final class Link: ObservableObject {
         draftWarning = ""
         do {
             if let cached = drafts[key] { draft = cached }
-            else { draft = key.persistent ? try DraftStore.read(key) : "" }
+            else { draft = key.persistent && autosaveDrafts ? try DraftStore.read(key) : "" }
         } catch {
             draft = ""
             draftWarning = "无法读取本机草稿"
@@ -323,8 +305,26 @@ final class Link: ObservableObject {
 
     func matchingPanes(_ query: String) -> [Pane] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = panes.filter { text.isEmpty || $0.name.localizedStandardContains(text) }
+        let matches = panes.filter { text.isEmpty || $0.name.localizedStandardContains(text) || $0.project.localizedStandardContains(text) }
         return matches.filter(pinned) + matches.filter { !pinned($0) }
+    }
+
+    func paneGroups(_ query: String, by mode: String) -> [PaneGroup] {
+        var groups: [PaneGroup] = []
+        var indices: [String: Int] = [:]
+        for pane in matchingPanes(query) {
+            let (id, title): (String, String)
+            if pinned(pane) { (id, title) = ("favorites", "收藏") }
+            else if mode == "project" { (id, title) = (pane.projectID, pane.project.isEmpty ? "未指定项目" : pane.project) }
+            else if mode == "window" && !pane.windowID.isEmpty { (id, title) = (pane.windowID, pane.window.isEmpty ? "窗口" : pane.window) }
+            else { (id, title) = ("all", "共享终端") }
+            if let i = indices[id] { groups[i].panes.append(pane) }
+            else {
+                indices[id] = groups.count
+                groups.append(PaneGroup(id: id, title: title, panes: [pane]))
+            }
+        }
+        return groups
     }
 
     @Published var events: [PhoneEvent] = []
@@ -615,6 +615,8 @@ final class Link: ObservableObject {
         }
         computers = records
         clearDrafts(for: saved.pin)
+        do { try DraftStore.saveCommands([], for: saved.pin) }
+        catch { self.error = "未能清除本机常用命令" }
         UserDefaults.standard.removeObject(forKey: "lastPane." + saved.pin)
         UserDefaults.standard.removeObject(forKey: "favoriteProjects." + saved.pin)
         UserDefaults.standard.removeObject(forKey: "pinnedPanes." + saved.pin)
@@ -763,7 +765,9 @@ final class Link: ObservableObject {
                     if let items = reply["panes"] as? [[String: String]], let id = reply["target"] as? String {
                         self.panes = items.compactMap { row in
                             guard let key = row["id"], let name = row["name"] else { return nil }
-                            return Pane(session: row["session"] ?? key, state: row["state"] ?? "idle", id: key, name: name)
+                            return Pane(session: row["session"] ?? key, state: row["state"] ?? "idle", id: key, name: name,
+                                        window: row["window"] ?? "", windowID: row["windowID"] ?? "",
+                                        project: row["project"] ?? "", projectID: row["projectID"] ?? "")
                         }
                         self.projects = (reply["projects"] as? [[String: String]] ?? []).compactMap { row in
                             guard let key = row["id"], let path = row["name"] else { return nil }
