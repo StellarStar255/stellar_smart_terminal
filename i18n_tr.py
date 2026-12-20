@@ -436,6 +436,7 @@ TRANSLATIONS = {
     "llm.name_placeholder": "Yapılandırma adı",
     "llm.model_label": "Model:",
     "llm.timeout_label": "Zaman aşımı (sn):",
+    "llm.token_limits": "Çıktı sınırları (token)  ·  Git iletileri {git}  ·  Tamamlama {completion}",
     "llm.max_tokens_label": "En fazla belirteç:",
     "llm.temperature_label": "Sıcaklık:",
     "llm.temperature_placeholder": "1,0 (aralık 0-2)",

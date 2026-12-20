@@ -436,6 +436,7 @@ TRANSLATIONS = {
     "llm.name_placeholder": "Nome di configurazione",
     "llm.model_label": "Modello:",
     "llm.timeout_label": "Timeout (s):",
+    "llm.token_limits": "Limiti in token  ·  Commit Git {git}  ·  Completamento {completion}",
     "llm.max_tokens_label": "Token massimi:",
     "llm.temperature_label": "Temperatura:",
     "llm.temperature_placeholder": "1,0 (linea 0-2)",

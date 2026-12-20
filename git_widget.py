@@ -30,6 +30,7 @@ from PyQt6.QtGui import (
 )
 
 import proxy_settings
+import model_limits
 import local_ai_cli
 from transfer_progress import ElidedLabel
 
@@ -774,6 +775,7 @@ class _CommitMessageWorker(QThread):
     def run(self):
         try:
             self._http_status = None
+            self._token_summary = ''
             self._generate()
         except Exception as exc:
             self._fail(str(exc), type(exc).__name__)
@@ -828,10 +830,10 @@ class _CommitMessageWorker(QThread):
 
         try:
             endpoint = _model_api_endpoint(cfg.get('api_base') or 'https://api.openai.com/v1')
-            host = endpoint.hostname
+            host = endpoint.hostname.rstrip('.')
             self._provider = {
                 'api.minimax.io': 'MiniMax', 'api.minimaxi.com': 'MiniMax',
-                'api.deepseek.com': 'DeepSeek', 'api.openai.com': 'OpenAI',
+                model_limits.DEEPSEEK_HOST: 'DeepSeek', 'api.openai.com': 'OpenAI',
             }.get(host, 'OpenAI-compatible')
             self._model = (cfg.get('model') or '').strip() or 'gpt-4'
         except ValueError:
@@ -856,10 +858,12 @@ class _CommitMessageWorker(QThread):
             'temperature': 0.3,
             'stream': False,
         }
-        mt = cfg.get('max_tokens')
-        if isinstance(mt, int) and mt > 0:
-            payload['max_tokens'] = min(mt, 1024)  # 提交信息不需要太长
-        self._configure_minimax_request(host, payload, mt)
+        if self._provider == 'DeepSeek':
+            payload['thinking'] = {'type': 'disabled'}
+        limit = model_limits.git_limit(host, self._model, cfg.get('max_tokens'))
+        payload['max_tokens'] = limit
+        self._token_summary = model_limits.token_summary(limit)
+        self._configure_minimax_request(host, payload)
 
         proxies = proxy_settings.http_proxies(cfg)
 
@@ -885,6 +889,8 @@ class _CommitMessageWorker(QThread):
         except ValueError:
             data = None
         self._http_status = resp.status_code
+        if isinstance(data, dict):
+            self._token_summary = model_limits.token_summary(limit, data.get('usage'))
         code, detail = self._provider_error(data)
         if resp.status_code != 200 or code or detail:
             reason = self._error_reason(code, detail)
@@ -916,6 +922,8 @@ class _CommitMessageWorker(QThread):
         elif not cleaned:
             self._fail(t("git.generate_empty_response"), 'empty response')
         else:
+            logger.info("Git commit message generated provider=%s model=%s %s",
+                        self._provider, self._log_identifier(self._model), self._token_summary)
             self.succeeded.emit(cleaned)
 
     @staticmethod
@@ -967,25 +975,25 @@ class _CommitMessageWorker(QThread):
             return 'rate_limit'
         return ''
 
+    def _log_identifier(self, value):
+        if not value:
+            return '-'
+        if (isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:/-]{1,96}', value)
+                and self._redact_error(value) == value):
+            return value
+        return '[redacted]'
+
     def _fail(self, message, reason, code=''):
         if self.isInterruptionRequested():
             return
-        # Only log bounded identifiers and a local reason, never a response
-        # body, URL, diff, or exception message (even after redaction).
-        def identifier(value):
-            if not value:
-                return '-'
-            if (isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:/-]{1,96}', value)
-                    and self._redact_error(value) == value):
-                return value
-            return '[redacted]'
-
-        model = identifier(self._model)
+        # Never log response bodies, URLs, diffs, or exception messages.
+        model = self._log_identifier(self._model)
         # Some gateways put free-form text in the code field.
         if code and not re.fullmatch(r'[0-9]{1,9}', code) and code.lower() not in self._ERROR_CODES:
             code = '[redacted]'
-        logger.warning("Git commit message generation failed: %s provider=%s model=%s http=%s api_code=%s",
-                       reason, self._provider, model, self._http_status or '-', identifier(code))
+        logger.warning("Git commit message generation failed: %s provider=%s model=%s http=%s api_code=%s %s",
+                       reason, self._provider, model, self._http_status or '-', self._log_identifier(code),
+                       self._token_summary)
         message = self._redact_error(message)[:320]
         if self._provider != 'unknown':
             message = f'{self._provider} · {model}\n{message}'
@@ -1026,22 +1034,19 @@ class _CommitMessageWorker(QThread):
         return message
 
     @staticmethod
-    def _configure_minimax_request(host, payload, max_tokens):
+    def _configure_minimax_request(host, payload):
         model = payload['model'].lower()
         if model not in ('minimax-m3', 'minimax-m3.1-flash'):
             return
-        if host not in ('api.minimax.io', 'api.minimaxi.com'):
+        if host not in model_limits.MINIMAX_HOSTS:
             return
         payload.pop('temperature', None)
         payload['reasoning_split'] = True
+        payload['max_completion_tokens'] = payload.pop('max_tokens')
         if model == 'minimax-m3':
             payload['thinking'] = {'type': 'disabled'}
-            payload['max_completion_tokens'] = payload.pop('max_tokens', 1024)
         else:
             payload['reasoning_effort'] = 'low'
-            payload.pop('max_tokens', None)
-            payload['max_completion_tokens'] = (
-                min(max_tokens, 4096) if isinstance(max_tokens, int) and max_tokens > 0 else 4096)
 
     @staticmethod
     def _clean(text: str) -> str:

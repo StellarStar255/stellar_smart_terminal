@@ -494,6 +494,7 @@ TRANSLATIONS = {
     "llm.name_placeholder": {"zh": "配置名称", "en": "Config name", "fr": "Nom de la configuration"},
     "llm.model_label": {"zh": "模型:", "en": "Model:", "fr": "Modèle :"},
     "llm.timeout_label": {"zh": "超时(秒):", "en": "Timeout(s):", "fr": "Délai (s) :"},
+    "llm.token_limits": {"zh": "实际输出上限（Token）  Git 提交说明 {git} · 自动补全 {completion}", "en": "Output limits in tokens  ·  Git commits {git}  ·  Completion {completion}", "fr": "Limites en jetons  ·  Commits Git {git}  ·  Complétion {completion}"},
     "llm.max_tokens_label": {"zh": "最大 Tokens:", "en": "Max Tokens:", "fr": "Jetons max. :"},
     "llm.temperature_label": {"zh": "温度:", "en": "Temperature:", "fr": "Température :"},
     "llm.temperature_placeholder": {"zh": "1.0 (范围 0-2)", "en": "1.0 (range 0-2)", "fr": "1.0 (plage 0-2)"},

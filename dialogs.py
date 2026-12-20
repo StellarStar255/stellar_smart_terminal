@@ -24,6 +24,7 @@ from config_schema import DEFAULT_NUMBER_MODIFIER, NUMBER_MODIFIERS
 from i18n import t
 from local_command_categories import category_name, category_names
 import local_ai_cli
+import model_limits
 import proxy_settings
 import themes
 
@@ -1120,6 +1121,9 @@ class LLMConfigDialog(QDialog):
         adv_grid.addWidget(self.top_p_edit, 1, 3)
         adv_grid.addWidget(QLabel(t("llm.window_proxy" if self.window_scope else "llm.proxy_label")), 2, 0)
         adv_grid.addWidget(self.proxy_combo, 2, 1, 1, 3)
+        self.token_limits = QLabel()
+        self.token_limits.setWordWrap(True)
+        adv_grid.addWidget(self.token_limits, 3, 0, 1, 4)
         adv_grid.setColumnStretch(1, 1)
         adv_grid.setColumnStretch(3, 1)
         self.adv_widget.setVisible(False)
@@ -1143,6 +1147,7 @@ class LLMConfigDialog(QDialog):
         self._populate_list()
         if not self.configs:
             self._update_source_fields(None)
+            self.token_limits.hide()
             self.editor_panel.setEnabled(False)
 
     def _source_changed(self):
@@ -1163,6 +1168,7 @@ class LLMConfigDialog(QDialog):
         self.timeout_edit.blockSignals(False)
         self._restore_number_edits(config)
         self._update_source_fields(cli)
+        self._update_token_limits()
 
     def _pick_proxy(self, index):
         value = self.proxy_combo.itemData(index) or ''
@@ -1230,6 +1236,22 @@ class LLMConfigDialog(QDialog):
             config['cli_options'] = {**config.get('cli_options', {}), cli: {
                 'model': self.cli_model.text().strip(), 'effort': self.cli_effort.currentData() or ''}}
             self._update_source_fields(cli, load_options=False)
+
+    def _update_token_limits(self):
+        config = self._current_config()
+        if not config or config.get('cli'):
+            self.token_limits.hide()
+            return
+        self.token_limits.show()
+        if (config['_id'], 'max_tokens') in self._invalid_numbers:
+            self.token_limits.setText(t('llm.positive_integer'))
+            return
+        host = model_limits.api_host(self.api_base_edit.text())
+        model = self.model_edit.text()
+        limit = config.get('max_tokens')
+        self.token_limits.setText(t(
+            'llm.token_limits', git=model_limits.git_limit(host, model, limit),
+            completion=model_limits.completion_limit(host, model, limit)))
 
     def _update_source_fields(self, cli, load_options=True):
         self.source_form.setRowVisible(self.cli_model_combo, bool(cli))
@@ -1511,6 +1533,7 @@ class LLMConfigDialog(QDialog):
                 self.temperature_edit.setText(str(config.get('temperature', 1.0)))
                 self.top_p_edit.setText(str(config.get('top_p', 1.0)))
                 self._restore_number_edits(config)
+                self._update_token_limits()
                 self.proxy_edit.setText(self._profile_proxy(config) or '')
                 # 同步角色胶囊状态（chips 只连 clicked，setChecked 不会触发回调）
                 idx = self.configs.index(config)
@@ -1525,6 +1548,7 @@ class LLMConfigDialog(QDialog):
         self._clear_edit_fields()
         self._block_signals(False)
         self._update_source_fields(None)
+        self.token_limits.hide()
         self.editor_panel.setEnabled(False)
 
     def _block_signals(self, block):
@@ -1621,6 +1645,7 @@ class LLMConfigDialog(QDialog):
                     config[key] = value
             if not self.window_scope:
                 config['proxy'] = self.proxy_edit.text()
+            self._update_token_limits()
 
     def _toggle_api_key_visibility(self):
         """切换 API Key 的显示/隐藏"""

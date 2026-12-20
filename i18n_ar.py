@@ -436,6 +436,7 @@ TRANSLATIONS = {
     "llm.name_placeholder": "اسم الإعداد",
     "llm.model_label": "النموذج:",
     "llm.timeout_label": "المهلة (بالثواني):",
+    "llm.token_limits": "حدود الإخراج بالرموز  ·  رسائل Git ‏{git}  ·  الإكمال {completion}",
     "llm.max_tokens_label": "الحد الأقصى للرموز:",
     "llm.temperature_label": "درجة الحرارة:",
     "llm.temperature_placeholder": "1.0 (النطاق 0–2)",

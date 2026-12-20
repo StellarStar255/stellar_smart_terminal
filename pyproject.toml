@@ -54,6 +54,7 @@ addopts = "-p no:pytest-qt"
 [tool.setuptools]
 py-modules = [
     "ai_completion",
+    "model_limits",
     "local_ai_cli",
     "proxy_settings",
     "app",

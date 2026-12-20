@@ -436,6 +436,7 @@ TRANSLATIONS = {
     "llm.name_placeholder": "設定名稱",
     "llm.model_label": "模型:",
     "llm.timeout_label": "超時(秒):",
+    "llm.token_limits": "實際輸出上限（Token）  Git 提交訊息 {git} · 自動補全 {completion}",
     "llm.max_tokens_label": "最大 Tokens:",
     "llm.temperature_label": "溫度:",
     "llm.temperature_placeholder": "1.0 (範圍 0-2)",

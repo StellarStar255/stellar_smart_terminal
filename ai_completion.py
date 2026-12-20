@@ -15,6 +15,7 @@ from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QTextCursor
 
 import proxy_settings
+import model_limits
 import local_ai_cli
 from app_logging import get_logger
 
@@ -71,6 +72,8 @@ class CompletionWorker(QThread):
         except Exception as e:  # requests 不可用
             self.failed.emit(self._gen, f'requests unavailable: {e}')
             return
+        requested_limit = None
+        usage = None
         try:
             cfg = self._cfg
             if cfg.get('cli'):
@@ -91,27 +94,21 @@ class CompletionWorker(QThread):
             if key:
                 headers['Authorization'] = f'Bearer {key}'
 
-            mt = cfg.get('max_tokens')
-            try:
-                mt = int(mt) if mt else 0
-            except (TypeError, ValueError):
-                mt = 0
-
-            api_l = api_base.lower()
-            model_l = (cfg.get('model') or '').lower()
-
-            if 'deepseek' in api_l:
+            host = model_limits.api_host(api_base)
+            model = (cfg.get('model') or '').strip()
+            limit = model_limits.completion_limit(host, model, cfg.get('max_tokens'))
+            if host == model_limits.DEEPSEEK_HOST:
                 # DeepSeek 原生 FIM（fill-in-the-middle）：专为补全、非思考模式、最准最快。
                 # 端点固定在 /beta/completions（不在 /v1 下），用 prompt+suffix，不走 chat。
                 root = re.match(r'(https?://[^/]+)', api_base)
                 base_root = root.group(1) if root else api_base
                 url = base_root + '/beta/completions'
                 payload = {
-                    'model': cfg.get('model') or 'deepseek-chat',
+                    'model': model or 'deepseek-chat',
                     'prompt': self._prefix,
                     'suffix': self._suffix,
+                    'stream_options': {'include_usage': True},
                     'temperature': 0.1,
-                    'max_tokens': min(mt, 256) if mt > 0 else 256,  # FIM 上限 4K，补全压短
                     'stream': True,
                 }
             else:
@@ -150,20 +147,17 @@ class CompletionWorker(QThread):
                     {'role': 'user', 'content': context},
                 ]
                 payload = {
-                    'model': cfg.get('model') or 'gpt-4',
+                    'model': model or 'gpt-4',
                     'messages': messages,
                     'temperature': 0.1,
                     'stream': True,
                 }
-                if 'minimax' in api_l:
-                    if 'm3' in model_l:
+                if host in model_limits.MINIMAX_HOSTS:
+                    if 'm3' in model.lower():
                         payload['thinking'] = {'type': 'disabled'}
-                        payload['max_tokens'] = min(mt, 120) if mt > 0 else 120
                     else:
                         payload['reasoning_split'] = True
-                        payload['max_tokens'] = min(mt, 1024) if mt > 0 else 1024
-                else:
-                    payload['max_tokens'] = min(mt, 120) if mt > 0 else 120
+            payload['max_tokens'] = limit
 
             proxies = proxy_settings.http_proxies(cfg)
             timeout = cfg.get('timeout') or 30
@@ -173,6 +167,7 @@ class CompletionWorker(QThread):
 
             if self._cancelled:
                 return
+            requested_limit = limit
             resp = requests.post(url, json=payload, headers=headers,
                                  timeout=timeout, proxies=proxies, stream=True)
             self._resp = resp  # 暴露给 cancel()，可从主线程关闭底层连接
@@ -212,6 +207,8 @@ class CompletionWorker(QThread):
                         obj = json.loads(data)
                     except Exception:
                         continue
+                    if isinstance(obj.get('usage'), dict):
+                        usage = obj['usage']
                     ch = (obj.get('choices') or [{}])[0]
                     delta = ch.get('delta') or {}
                     # chat 流式在 delta.content；FIM/completions 流式在 choices[].text
@@ -231,6 +228,7 @@ class CompletionWorker(QThread):
             if not got_delta and raw_lines:
                 try:
                     obj = json.loads('\n'.join(raw_lines))
+                    usage = obj.get('usage')
                     ch0 = (obj.get('choices') or [{}])[0]
                     acc = (ch0.get('text')
                            or ch0.get('message', {}).get('content', '') or '')
@@ -246,6 +244,9 @@ class CompletionWorker(QThread):
                 self.failed.emit(self._gen, str(e))
         finally:
             resp = self._resp
+            if requested_limit is not None and not self._cancelled:
+                logger.info("Inline completion http=%s %s", resp.status_code if resp is not None else '-',
+                            model_limits.token_summary(requested_limit, usage))
             self._resp = None
             if resp is not None:
                 try:
@@ -509,7 +510,7 @@ class InlineCompletionController(QObject):
 
     def _on_failed(self, gen: int, msg: str):
         # 静默失败（不打扰编辑），但记一行日志，否则配置错误无从排查
-        logger.debug(f"[AICompletion] request failed (gen={gen}): {msg}")
+        logger.debug("Inline completion request failed (gen=%s)", gen)
 
     def _on_chunk(self, gen: int, acc: str):
         """流式过程中边收边显示，灰字尽快出现、逐步变长。"""

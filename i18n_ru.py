@@ -436,6 +436,7 @@ TRANSLATIONS = {
     "llm.name_placeholder": "Название конфигурации",
     "llm.model_label": "Модель:",
     "llm.timeout_label": "Тайм-аут (с):",
+    "llm.token_limits": "Лимиты в токенах  ·  Коммиты Git {git}  ·  Автодополнение {completion}",
     "llm.max_tokens_label": "Макс. число токенов:",
     "llm.temperature_label": "Температура:",
     "llm.temperature_placeholder": "1.0 (диапазон 0–2)",

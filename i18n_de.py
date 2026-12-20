@@ -436,6 +436,7 @@ TRANSLATIONS = {
     "llm.name_placeholder": "Name des Konfidenten",
     "llm.model_label": "Muster:",
     "llm.timeout_label": "Zeitlimit (s):",
+    "llm.token_limits": "Token-Limits  ·  Git-Commits {git}  ·  Vervollständigung {completion}",
     "llm.max_tokens_label": "Max. Tokens:",
     "llm.temperature_label": "Temperatur:",
     "llm.temperature_placeholder": "1.0 (Bereich 0-2)",
