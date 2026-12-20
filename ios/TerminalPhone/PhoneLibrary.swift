@@ -15,12 +15,14 @@ struct SavedDraft: Identifiable {
     let text: String
     let modified: Date
     var unsaved = false
+    var uncertain = false
 }
 
 enum DraftStore {
-    private struct Record: Codable {
+    struct Record: Codable {
         let project: String
         let text: String
+        var uncertain: Bool?
     }
 
     private static func record(_ url: URL) throws -> Record {
@@ -44,7 +46,7 @@ enum DraftStore {
                 let saved = try record(url)
                 let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
                 entries.append(SavedDraft(id: url.lastPathComponent, computer: computer, project: saved.project,
-                                          text: saved.text, modified: date))
+                                          text: saved.text, modified: date, uncertain: saved.uncertain == true))
             } catch { skipped += 1 }
         }
         return (entries.sorted { $0.modified > $1.modified }, skipped)
@@ -91,18 +93,22 @@ enum DraftStore {
         return failed
     }
 
-    static func read(_ key: DraftKey) throws -> String {
+    static func load(_ key: DraftKey) throws -> Record? {
         let url = try file(key)
-        guard FileManager.default.fileExists(atPath: url.path) else { return "" }
-        return try record(url).text
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try record(url)
     }
 
-    static func write(_ text: String, key: DraftKey, project: String) throws {
+    static func read(_ key: DraftKey) throws -> String {
+        try load(key)?.text ?? ""
+    }
+
+    static func write(_ text: String, key: DraftKey, project: String, uncertain: Bool = false) throws {
         let url = try file(key)
         if text.isEmpty {
             if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
         } else {
-            let data = try PropertyListEncoder().encode(Record(project: project, text: text))
+            let data = try PropertyListEncoder().encode(Record(project: project, text: text, uncertain: uncertain ? true : nil))
             try data.write(to: url, options: [.atomic, .completeFileProtection])
         }
     }
@@ -154,7 +160,7 @@ struct DraftBox: View {
 
     private func restore(_ entry: SavedDraft) {
         guard canRestore, entry.computer == computer, filtered.contains(where: { $0.id == entry.id && $0.text == entry.text }) else { return }
-        link.draft = entry.text
+        link.restoreDraft(entry)
         dismiss()
         edit()
     }
@@ -207,6 +213,7 @@ struct DraftBox: View {
                         }
                     } header: {
                         VStack(alignment: .leading) {
+                            if entry.uncertain { Label("发送未确认，重发前请核对", systemImage: "exclamationmark.circle").foregroundStyle(.orange) }
                             if entry.unsaved { Label("尚未保存 · 仅在内存中", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                             Text(entry.project).textCase(nil)
                             Text(entry.modified.formatted(date: .abbreviated, time: .shortened))

@@ -162,6 +162,7 @@ struct Console: View {
     @State private var imageTarget = ""
     @State private var preparingImage = false
     @State private var confirmingInterrupt = false
+    @State private var changingInput: Link.InputAction?
     @State private var forgetting: Invite?
     @State private var clearingDrafts: Invite?
     @State private var recovering: DraftKey?
@@ -660,6 +661,11 @@ struct Console: View {
                     typing = false
                     showingDrafts = true
                 }.disabled(busy)
+                if let action = link.inputAction, !action.take {
+                    Button("释放输入权", systemImage: "keyboard.chevron.compact.down") {
+                        changingInput = action
+                    }.disabled(busy)
+                }
                 if let key = link.recoveryKey {
                     Button("恢复上次未确认的文字", systemImage: "arrow.counterclockwise") {
                         recovering = key
@@ -833,7 +839,7 @@ struct Console: View {
                     Button("停止听写") { voice.stop() }.foregroundStyle(.red)
                 } else {
                     Button("只输入") { link.submit(execute: false) }.disabled(link.draft.isEmpty || link.inputBusy)
-                    Button("发送") { link.submit() }.disabled(link.draft.isEmpty || link.inputBusy).buttonStyle(.borderedProminent)
+                    Button(link.canRetryReturn ? "仅补回车" : "发送") { link.submit() }.disabled(link.draft.isEmpty || link.inputBusy).buttonStyle(.borderedProminent)
                 }
             }.disabled(link.sending)
         }
@@ -861,8 +867,14 @@ struct Console: View {
                 }
             }
             if link.inputBusy {
-                Label("另一部手机正在输入，请稍候", systemImage: "keyboard")
-                    .font(.footnote).foregroundStyle(Ink.amber).padding(6)
+                HStack {
+                    if let action = link.inputAction, action.take {
+                        Text("另一部手机可能有未完成的输入")
+                        Button("接管输入") { changingInput = action }.disabled(busy)
+                    } else {
+                        Label("另一部手机正在输入，请稍候", systemImage: "keyboard")
+                    }
+                }.font(.footnote).foregroundStyle(Ink.amber).padding(6)
             }
             if link.slowResponse {
                 Label("网络响应较慢，请等待确认，避免重复发送", systemImage: "wifi.exclamationmark")
@@ -983,15 +995,25 @@ struct Console: View {
             DraftBox(link: link) { editingDraft = true; draftFocused = true }
         }
         .sheet(isPresented: $editingKeys) { ShortcutEditor(layout: $shortcutLayout) }
-        .alert("上次发送可能已生效", isPresented: Binding(
+        .alert(changingInput?.take == true ? "接管输入？" : "释放输入权？", isPresented: Binding(
+            get: { changingInput != nil }, set: { if !$0 { changingInput = nil } }),
+            presenting: changingInput) { action in
+            Button("取消", role: .cancel) {}
+            Button(action.take ? "确认接管" : "确认释放") { link.changeInput(action) }
+        } message: { _ in
+            Text(link.destinationLabel + "\n当前输入行会保留。请先核对已有文字，避免拼接或执行未完成的命令。")
+        }
+        .alert(link.resendRequest?.returnTicket == nil ? "上次发送可能已生效" : "仅补发回车？", isPresented: Binding(
             get: { link.resendRequest != nil }, set: { if !$0 { link.resendRequest = nil } }),
             presenting: link.resendRequest) { request in
             Button("取消", role: .cancel) {}
-            Button(request.execute ? "再次发送并回车" : "再次输入文字", role: .destructive) {
+            Button(request.returnTicket != nil ? "仅补发回车" : (request.execute ? "再次发送并回车" : "再次输入文字"), role: .destructive) {
                 link.confirmResend(request)
             }
-        } message: { _ in
-            Text(link.destinationLabel + "\n请先核对终端。重复发送可能导致命令执行两次。")
+        } message: { request in
+            Text(link.destinationLabel + (request.returnTicket != nil
+                ? "\n文字已输入。请核对当前输入行，确认后只发送一次回车。"
+                : "\n请先核对终端。重复发送可能导致命令执行两次。"))
         }
         .alert("手动连接已配对的电脑", isPresented: $enteringAddress) {
             TextField("IPv4 地址", text: $manualAddress).keyboardType(.decimalPad)

@@ -1342,7 +1342,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self._pty_retry_timer.start(delays[self._pty_retries])
             self._pty_retries += 1
 
-    def _write_to_backend(self, data: bytes) -> bool:
+    def _write_to_backend(self, data: bytes, *, terminal_reply=False) -> bool:
         """写入数据到终端后端"""
         recovery = getattr(self, "_ssh_recovery", None)
         if recovery is not None and recovery.block_input:
@@ -1366,6 +1366,13 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         except Exception:
             logger.warning("_write_to_backend: write failed", exc_info=True)
             return False
+        # A later local write invalidates a phone's delayed Return. Phone
+        # writes install their new ticket only after this method succeeds.
+        turn = getattr(self, "_phone_input", None)
+        if ok and not terminal_reply and turn is not None:
+            turn.ticket = None
+            if data in (b'\r', b'\x03') or turn.backend is not self._backend:
+                self._phone_input = None
         # 用户提交了命令（回车/换行）→ 此后第一次输出停顿才视为"执行完毕"。
         # 自动应答（设备属性、光标位置上报等）不含换行，不会误触发；
         # 这样 claude code 等 TUI 闲置时的周期性重绘不会再点亮导航绿点。
@@ -1387,7 +1394,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
         _write_to_backend 只写 pty/ssh 通道，不碰 _screen_lock，不会自锁。
         """
-        self._write_to_backend(data.encode())
+        self._write_to_backend(data.encode(), terminal_reply=True)
 
     def resizeEvent(self, event: QResizeEvent):
         """窗口大小变化 - 使用防抖机制避免频繁重绘导致闪烁"""

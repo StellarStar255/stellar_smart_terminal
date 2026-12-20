@@ -2082,15 +2082,58 @@ def test_two_phones_cannot_interleave_text_and_return(share, monkeypatch):
         assert not send(0, key="return", afterText=first_reply["inputTicket"])["accepted"]
         assert writes == [b"orchard", b"\r", b"garden", b"\r"]
         pending = send(0, text="cedar")
+        second.refresh_if_active()
+        wait_for(lambda: any(row.get("inputBusy") for row in peers[1][2]))
+        assert not any(row.get("inputAction") == "take" for row in peers[1][2])
+        revision = first.input_turn(first.terminal).revision
+        assert not send(1, inputAction="take", revision=revision)["accepted"]
         with monkeypatch.context() as clock:
             later = time.monotonic() + 4
             clock.setattr(mobile, "time", SimpleNamespace(monotonic=lambda: later, time=time.time))
-            assert not second.input_busy(first.terminal)
+            assert second.input_busy(first.terminal)
+            assert not send(1, text="birch")["accepted"]
+            second.refresh()
+            wait_for(lambda: any(m.get("inputAction") == "take" for m in peers[1][2]))
+            assert not send(1, inputAction="take", revision="obsolete")["accepted"]
+            assert not send(1, inputAction="release", revision=revision)["accepted"]
+            assert send(1, inputAction="take", revision=revision)["accepted"]
+            assert not send(0, key="return", afterText=pending["inputTicket"])["accepted"]
+            assert writes[-1] == b"cedar"
             assert send(1, text="birch")["accepted"]
             assert send(1, key="interrupt")["accepted"]
             assert not send(0, key="return", afterText=pending["inputTicket"])["accepted"]
             assert writes[-3:] == [b"cedar", b"birch", b"\x03"]
+        assert send(0, text="herb")["accepted"]
+        first.refresh()
+        wait_for(lambda: any(row.get("inputAction") == "release" for row in peers[0][2]))
+        revision = next(row["inputRevision"] for row in peers[0][2] if row.get("inputAction") == "release")
+        assert send(0, text="s")["accepted"]
+        assert not send(0, inputAction="release", revision=revision)["accepted"]
+        revision = first.input_turn(first.terminal).revision
+        assert send(0, inputAction="release", revision=revision)["accepted"]
+        assert not second.input_busy(first.terminal)
+        assert writes[-2:] == [b"herb", b"s"]
     finally:
         first.reject()
         second.reject()
         wait_for(lambda: all(c.state() == QAbstractSocket.SocketState.UnconnectedState for _, c, _ in peers))
+
+
+def test_only_user_writes_invalidate_delayed_phone_return(share):
+    from terminal_widget import TerminalWidget
+
+    dialog, writes = share
+    term = dialog.terminal
+    term._backend = SimpleNamespace(write=lambda data: writes.append(data) is None)
+    term._paste_thumbnails = []
+    term._write_to_backend = TerminalWidget._write_to_backend.__get__(term)
+    ticket = dialog.note_input(term)
+    TerminalWidget._forward_process_input(term, "\x1b[1;1R")
+    assert dialog.input_turn(term).ticket == ticket
+    assert term._write_to_backend(b"local")
+    assert dialog.input_turn(term).ticket is None
+    assert term._write_to_backend(b"\r")
+    assert dialog.input_turn(term) is None
+    dialog.note_input(term)
+    term._backend = object()
+    assert dialog.input_turn(term) is None

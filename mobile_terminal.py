@@ -1,5 +1,6 @@
 """Explicitly enabled, pinned mobile access to shared terminals."""
 from collections import deque
+from dataclasses import dataclass, field
 import datetime as dt
 import hashlib
 import ipaddress
@@ -335,6 +336,16 @@ def phone_screen(screen, include_cursor):
     before = "\n".join(rows[:row] + [prefix])
     content = "\n".join(rows).rstrip()
     return (content if len(content) >= len(before) else before), len(before.encode("utf-16-le")) // 2
+
+
+@dataclass
+class InputTurn:
+    backend: object
+    owner: object
+    pending: bool
+    ticket: str | None = None
+    revision: str = field(default_factory=lambda: secrets.token_hex(12))
+    protected_until: float = field(default_factory=lambda: time.monotonic() + 3)
 
 
 class Pairing(QDialog):
@@ -1656,18 +1667,38 @@ class Pairing(QDialog):
     def note_action(self):
         self.last_action = dt.datetime.now().strftime("%H:%M:%S")
 
-    def input_busy(self, term):
-        # Target IDs differ across phones. Bind the guard to the shared PTY
-        # and its live backend, without retaining the phone or any input.
-        state = getattr(term, "_phone_input", None)
-        return bool(state and state[0] is term._backend and state[1] is not self.input_owner
-                    and time.monotonic() < state[2])
+    @staticmethod
+    def input_turn(term):
+        turn = getattr(term, "_phone_input", None)
+        if turn and turn.backend is term._backend and (turn.pending or time.monotonic() < turn.protected_until):
+            return turn
+        return None
 
-    def note_input(self, term, *, released=False):
+    def input_busy(self, term):
+        turn = self.input_turn(term)
+        return bool(turn and turn.owner is not self.input_owner)
+
+    def note_input(self, term, *, released=False, text=True):
         self.note_action()
-        ticket = None if released else secrets.token_hex(12)
-        term._phone_input = (term._backend, self.input_owner, time.monotonic() + 3, ticket) if ticket else None
+        previous = self.input_turn(term)
+        ticket = secrets.token_hex(12) if text else None
+        pending = text or bool(previous and previous.pending)
+        term._phone_input = None if released else InputTurn(term._backend, self.input_owner, pending, ticket)
         return ticket
+
+    def change_input_owner(self, term, message):
+        turn = self.input_turn(term)
+        if not turn or not turn.pending or message.get("revision") != turn.revision:
+            return False
+        if message["inputAction"] == "release" and turn.owner is self.input_owner:
+            term._phone_input = None
+        elif (message["inputAction"] == "take" and turn.owner is not self.input_owner
+              and time.monotonic() >= turn.protected_until):
+            term._phone_input = InputTurn(term._backend, self.input_owner, True)
+        else:
+            return False
+        self.note_action()
+        return True
 
     @staticmethod
     def busy_reply():
@@ -1886,15 +1917,20 @@ class Pairing(QDialog):
         if not self.permits(socket, target):
             socket.sendTextMessage('{"accepted":false}')
             return
+        if self.modern and set(message) == {"inputAction", "revision"}:
+            ok = self.change_input_owner(term, message)
+            socket.sendTextMessage(json.dumps({"accepted": ok, "reason": "输入状态已变化，请重新核对终端"}))
+            self.refresh_if_active()
+            return
         if self.input_busy(term):
             socket.sendTextMessage(json.dumps(self.busy_reply()))
             return
         if "afterText" in message:
-            state = getattr(term, "_phone_input", None)
+            state = self.input_turn(term)
             if not (self.modern and message.get("key") == "return" and state
-                    and state[0] is term._backend and state[1] is self.input_owner
-                    and message.pop("afterText") == state[3]):
-                socket.sendTextMessage(json.dumps({"accepted": False, "reason": "终端输入已变化，未发送回车"}))
+                    and state.owner is self.input_owner and state.ticket
+                    and message.pop("afterText") == state.ticket):
+                socket.sendTextMessage(json.dumps({"accepted": False, "staleInput": True, "reason": "终端输入已变化，未发送回车"}))
                 return
         reply = {}
         if self.modern and set(message) == {"paste"}:
@@ -1905,9 +1941,15 @@ class Pairing(QDialog):
             data = input_bytes(message, getattr(term.screen, "_decckm", False))
             ok = bool(data and term._write_to_backend(data))
         if ok:
-            ticket = self.note_input(term, released=message.get("key") in ("return", "interrupt"))
-            if self.modern and ticket and "key" not in message:
-                reply["inputTicket"] = ticket
+            ticket = self.note_input(term, released=message.get("key") in ("return", "interrupt"),
+                                     text="key" not in message)
+            if self.modern:
+                # A release immediately after typing must use the new revision,
+                # even before the next coalesced screen frame arrives.
+                turn = self.input_turn(term)
+                reply["inputRevision"] = turn.revision if turn and turn.pending else ""
+                if ticket:
+                    reply["inputTicket"] = ticket
             if self.modern and not self.echo_timer.isActive():
                 self.echo_timer.start(55)
         socket.sendTextMessage(json.dumps(dict(reply, accepted=ok)))
@@ -2024,8 +2066,13 @@ class Pairing(QDialog):
         if self.modern:
             if self.expires_at is not None:
                 frame["shareDeadline"] = self.expires_at
-            if not waiting and allowed and self.input_busy(term):
-                frame["inputBusy"] = True
+            if not waiting and allowed and (turn := self.input_turn(term)):
+                mine = turn.owner is self.input_owner
+                if not mine:
+                    frame["inputBusy"] = True
+                if turn.pending and (mine or time.monotonic() >= turn.protected_until):
+                    frame["inputAction"] = "release" if mine else "take"
+                    frame["inputRevision"] = turn.revision
             frame["computer"] = self.computer_name
             frame["canLocate"] = allowed and not waiting
             if self.advertisement and self.advertisement.dns:

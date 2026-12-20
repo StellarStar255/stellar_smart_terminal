@@ -177,7 +177,26 @@ final class Link: ObservableObject {
     var streaming: Bool { typingTarget != nil }
     @Published var waitingForTerminal = false
     private(set) var restoredPane = false
+    struct InputAction: Equatable {
+        let take: Bool
+        let revision: String
+        let target: String
+    }
+
+    @Published private(set) var inputAction: InputAction?
     @Published private(set) var inputBusy = false
+
+    func changeInput(_ action: InputAction) {
+        guard action == inputAction, action.target == target, action.take == inputBusy,
+              let ws = socket, control, !sending, !switching else {
+            error = "输入状态已变化，请重新核对终端"
+            return
+        }
+        sending = true
+        commandStarted = .now
+        send(["inputAction": action.take ? "take" : "release", "revision": action.revision,
+              "target": target], on: ws)
+    }
     @Published var control = false
     @Published var controlPaused = false
     @Published var temporaryReadOnly = false
@@ -205,9 +224,9 @@ final class Link: ObservableObject {
         }), item.date == entry.modified, item.text == entry.text, pendingDraft?.key != key,
               drafts[key] == entry.text else { throw CocoaError(.fileWriteFileExists) }
         if save {
-            try DraftStore.write(item.text, key: key, project: item.project)
+            try DraftStore.write(item.text, key: key, project: item.project, uncertain: isUncertain(item.text, key))
         } else {
-            let previous = try DraftStore.read(key)
+            let previous = try storedDraft(key)
             drafts[key] = previous
             if draftKey == key {
                 loadingDraft = true
@@ -244,6 +263,7 @@ final class Link: ObservableObject {
         didSet {
             if draft != oldValue {
                 clearedDraft = nil
+                returnRetry = nil
                 resendRequest = nil
             }
             guard let draftKey, !loadingDraft else { return }
@@ -319,7 +339,7 @@ final class Link: ObservableObject {
             // A failed deletion must also mask the old disk copy.
             if !item.text.isEmpty {
                 entries.append(SavedDraft(id: id, computer: pin, project: item.project,
-                                          text: item.text, modified: item.date, unsaved: true))
+                                          text: item.text, modified: item.date, unsaved: true, uncertain: isUncertain(item.text, key)))
             }
         }
         return entries.sorted { $0.modified > $1.modified }
@@ -327,7 +347,7 @@ final class Link: ObservableObject {
 
     private func persistDraft(_ key: DraftKey, text: String, project: String) {
         do {
-            try DraftStore.write(text, key: key, project: project)
+            try DraftStore.write(text, key: key, project: project, uncertain: isUncertain(text, key))
             failedDrafts[key] = nil
             if key == draftKey { draftWarning = "" }
         } catch {
@@ -369,6 +389,7 @@ final class Link: ObservableObject {
         guard draftKey != key else { return }
         flushDraft()
         clearedDraft = nil
+        returnRetry = nil
         resendRequest = nil
         draftKey = key
         loadingDraft = true
@@ -376,7 +397,7 @@ final class Link: ObservableObject {
         draftWarning = ""
         do {
             if let cached = drafts[key] { draft = cached }
-            else { draft = key.persistent && autosaveDrafts ? try DraftStore.read(key) : "" }
+            else { draft = key.persistent && autosaveDrafts ? try storedDraft(key) : "" }
         } catch {
             draft = ""
             draftWarning = "无法读取本机草稿"
@@ -736,7 +757,16 @@ final class Link: ObservableObject {
         let execute: Bool
         let content: String
         var interrupted = false
+        var ticket: String?
+        var wasUncertain = false
     }
+    @Published private var returnRetry: Submission?
+    var canRetryReturn: Bool {
+        guard let item = returnRetry else { return false }
+        return item.key == composerDestination && item.target == target && item.content == draft
+            && item.ticket != nil && !inputBusy
+    }
+
     private var pendingText: Submission?
     private var awaitingSubmission: Submission?
     // Keep only the last unconfirmed composer submission in memory. A direct
@@ -785,11 +815,35 @@ final class Link: ObservableObject {
         let destination: String
         let content: String
         let execute: Bool
+        let returnTicket: String?
     }
     @Published var resendRequest: ResendRequest?
     // Keep only fingerprints of uncertain submissions, scoped to the original process.
     private var uncertainInputs: [DraftKey: Set<Data>] = [:]
     private func fingerprint(_ text: String) -> Data { Data(SHA256.hash(data: Data(text.utf8))) }
+
+    private func isUncertain(_ text: String, _ key: DraftKey) -> Bool {
+        uncertainInputs[key]?.contains(fingerprint(text)) == true
+    }
+
+    private func storedDraft(_ key: DraftKey) throws -> String {
+        guard let entry = try DraftStore.load(key) else { return "" }
+        if entry.uncertain == true { uncertainInputs[key, default: []].insert(fingerprint(entry.text)) }
+        return entry.text
+    }
+
+    func restoreDraft(_ entry: SavedDraft) {
+        guard let key = composerDestination, key.computer == entry.computer else { return }
+        if entry.uncertain { uncertainInputs[key, default: []].insert(fingerprint(entry.text)) }
+        draft = entry.text
+    }
+
+    private func rejectText(_ item: Submission) {
+        guard !item.wasUncertain, let key = item.key else { return }
+        uncertainInputs[key]?.remove(fingerprint(item.content))
+        unconfirmed = nil
+        if key == draftKey, draft == item.content, autosaveDrafts { saveDraft(draft, key: key) }
+    }
 
     private func markUncertain(_ item: Submission?) {
         guard let item, let key = item.key else { return }
@@ -800,7 +854,22 @@ final class Link: ObservableObject {
         guard request.key == composerDestination, request.destination == target,
               request.content == draft else { return }
         resendRequest = nil
-        submit(execute: request.execute, confirmed: true)
+        if let ticket = request.returnTicket {
+            guard canRetryReturn, let ws = socket, let item = returnRetry, item.ticket == ticket else {
+                error = "输入状态已变化，未补发回车"
+                return
+            }
+            returnRetry = nil
+            awaitingSubmission = item
+            awaitingReturn = true
+            sending = true
+            error = ""
+            commandStarted = .now
+            showDelivery("正在补发回车…")
+            send(["key": "return", "target": target, "afterText": ticket], on: ws)
+        } else {
+            submit(execute: request.execute, confirmed: true)
+        }
     }
 
     private func finishSubmission(_ item: Submission) {
@@ -1266,10 +1335,15 @@ final class Link: ObservableObject {
                     self.canLocate = reply["canLocate"] as? Bool == true
                     self.temporaryReadOnly = reply["temporaryReadOnly"] as? Bool == true
                     self.inputBusy = reply["inputBusy"] as? Bool == true
+                    if let action = reply["inputAction"] as? String, ["take", "release"].contains(action),
+                       let revision = reply["inputRevision"] as? String {
+                        self.inputAction = InputAction(take: action == "take", revision: revision, target: self.target)
+                    } else { self.inputAction = nil }
                     self.controlPaused = reply["paused"] as? Bool == true
                     self.issue = nil
                     self.control = !self.waitingForTerminal && reply["control"] as? Bool == true
                     self.acceptsPhotos = reply["images"] as? Bool == true
+                    if self.inputBusy { self.returnRetry = nil }
                     if !self.control || self.inputBusy {
                         self.keystrokes.removeAll()
                         self.pendingReturn?.cancel()
@@ -1279,9 +1353,14 @@ final class Link: ObservableObject {
                     }
                 }
                 if let ok = reply["accepted"] as? Bool {
+                    if ok, let revision = reply["inputRevision"] as? String {
+                        self.inputAction = revision.isEmpty ? nil :
+                            InputAction(take: false, revision: revision, target: self.target)
+                    }
                     let returnRejected = self.awaitingReturn && !ok
-                    if let text = self.pendingText {
+                    if var text = self.pendingText {
                         self.pendingText = nil
+                        text.ticket = reply["inputTicket"] as? String
                         if ok {
                             if !text.execute {
                                 self.finishSubmission(text)
@@ -1297,10 +1376,19 @@ final class Link: ObservableObject {
                                 self.receive(on: ws)
                                 return
                             }
-                        } else { self.showDelivery("") }
+                        } else {
+                            self.rejectText(text)
+                            self.showDelivery("")
+                        }
                     } else if self.awaitingReturn {
                         if ok, let item = self.awaitingSubmission { self.finishSubmission(item) }
-                        else { self.markUncertain(self.awaitingSubmission) }
+                        else {
+                            self.markUncertain(self.awaitingSubmission)
+                            if reply["staleInput"] as? Bool != true && reply["inputBusy"] as? Bool != true,
+                               self.awaitingSubmission?.key == self.draftKey {
+                                self.returnRetry = self.awaitingSubmission
+                            }
+                        }
                         self.awaitingSubmission = nil
                         self.awaitingReturn = false
                         self.showDelivery(ok ? "已发送回车" : "", temporary: true)
@@ -1428,6 +1516,9 @@ final class Link: ObservableObject {
                 self.keystrokes.removeAll()
                 self.awaitingReturn = false
                 self.markUncertain(self.awaitingSubmission)
+                if !self.inputBusy, self.awaitingSubmission?.key == self.draftKey {
+                    self.returnRetry = self.awaitingSubmission
+                }
                 self.awaitingSubmission = nil
                 self.showDelivery("")
                 self.error = "文字已输入，未发送回车，请先核对终端"
@@ -1451,19 +1542,33 @@ final class Link: ObservableObject {
             return
         }
         guard draft.utf8.count <= 32768 else { error = "文字太长，请分段发送（每次最多 32 KB）"; return }
-        if !confirmed, let key = draftKey, uncertainInputs[key]?.contains(fingerprint(draft)) == true {
-            resendRequest = ResendRequest(key: key, destination: target, content: draft, execute: execute)
+        guard let key = draftKey else { return }
+        let wasUncertain = isUncertain(draft, key)
+        if !confirmed, wasUncertain {
+            resendRequest = ResendRequest(key: key, destination: target, content: draft, execute: execute,
+                                          returnTicket: execute && canRetryReturn ? returnRetry?.ticket : nil)
             return
         }
+        returnRetry = nil
         let paste = draft.contains(where: { $0.isNewline }) || draft.unicodeScalars.count > 1024
         let values = [(paste ? "paste" : "text"): draft, "target": target]
+        let item = Submission(target: target, key: key, execute: execute, content: draft, wasUncertain: wasUncertain)
+        // Commit the marker with the existing draft before any bytes leave the phone.
+        markUncertain(item)
+        if key.persistent && autosaveDrafts {
+            saveDraft(draft, key: key)
+            if failedDrafts[key] != nil {
+                if !wasUncertain { uncertainInputs[key]?.remove(fingerprint(draft)) }
+                error = "无法保存发送状态，文字尚未发送。请解锁或检查本机存储后重试。"
+                return
+            }
+        }
         commandStarted = .now
         sending = true
         error = ""
         showDelivery("正在发送文字…")
-        flushDraft()
-        pendingText = Submission(target: target, key: draftKey, execute: execute, content: draft)
-        unconfirmed = pendingText
+        pendingText = item
+        unconfirmed = item
         send(values, on: ws)
     }
 
@@ -1503,6 +1608,8 @@ final class Link: ObservableObject {
         markUncertain(pendingText ?? awaitingSubmission)
         resendRequest = nil
         inputBusy = false
+        inputAction = nil
+        returnRetry = nil
         pendingText = nil
         awaitingSubmission = nil
         commandStarted = nil
