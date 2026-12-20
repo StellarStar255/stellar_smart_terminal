@@ -2351,6 +2351,24 @@ def test_slow_reader_coalesces_output_and_prioritizes_access(share):
     phone.abort()
 
 
+def test_idle_poll_recovers_on_output_and_permission_change(share):
+    dialog, _ = share
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    for change in (lambda: setattr(dialog.terminal.screen, "display", ["Maple"]),
+                   lambda: dialog.control.toggle()):
+        dialog.refresh()
+        dialog._unchanged_since = time.monotonic() - 31
+        dialog.refresh()
+        assert dialog.timer.interval() == 1000
+        change()
+        dialog.refresh()
+        assert dialog.timer.interval() == 500
+    wait_for(lambda: frames[-1].get("screen") == "Maple")
+    phone.abort()
+
+
 def test_older_reader_needs_no_frame_ack(share):
     dialog, _ = share
     phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})

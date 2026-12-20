@@ -399,7 +399,19 @@ final class Link: ObservableObject {
         send(["inputAction": action.take ? "take" : "release", "revision": action.revision,
               "target": target], on: ws)
     }
-    @Published var control = false
+    @Published private var remoteControl = false
+    @Published var readOnly = UserDefaults.standard.bool(forKey: "phone.readOnly") {
+        didSet {
+            UserDefaults.standard.set(readOnly, forKey: "phone.readOnly")
+            if readOnly {
+                keystrokes.removeAll()
+                pendingText?.interrupted = true
+                pendingReturn?.cancel()
+                resendRequest = nil
+            }
+        }
+    }
+    var control: Bool { remoteControl && !readOnly }
     @Published var controlPaused = false
     @Published var temporaryReadOnly = false
     @Published var connected = false
@@ -426,7 +438,7 @@ final class Link: ObservableObject {
         }), item.date == entry.modified, item.text == entry.text, pendingDraft?.key != key,
               drafts[key] == entry.text else { throw CocoaError(.fileWriteFileExists) }
         if save {
-            try DraftStore.write(item.text, key: key, project: item.project, uncertain: isUncertain(item.text, key))
+            try DraftStore.write(item.text, key: key, project: item.project, uncertain: isUncertain(item.text, key), stage: stage(for: key, text: item.text)?.rawValue)
         } else {
             let previous = try storedDraft(key)
             drafts[key] = previous
@@ -567,7 +579,7 @@ final class Link: ObservableObject {
 
     private func persistDraft(_ key: DraftKey, text: String, project: String) {
         do {
-            try DraftStore.write(text, key: key, project: project, uncertain: isUncertain(text, key))
+            try DraftStore.write(text, key: key, project: project, uncertain: isUncertain(text, key), stage: stage(for: key, text: text)?.rawValue)
             failedDrafts[key] = nil
             if key == draftKey { draftWarning = "" }
         } catch {
@@ -808,10 +820,34 @@ final class Link: ObservableObject {
         return favorites + matches.filter { !pinned($0) }
     }
 
-    func paneGroups(_ query: String, by mode: String) -> [PaneGroup] {
+    enum PaneFilter: String, CaseIterable {
+        case all = "全部状态", waiting = "待操作", running = "运行中", failed = "失败", idle = "空闲"
+        func includes(_ state: String) -> Bool {
+            switch self {
+            case .all: true
+            case .waiting: state == "waiting"
+            case .running: ["running", "submitted", "output"].contains(state)
+            case .failed: state == "failed"
+            case .idle: ["idle", "done", "ended"].contains(state)
+            }
+        }
+    }
+
+    @Published private var folded = Set(UserDefaults.standard.stringArray(forKey: "phone.folded") ?? [])
+    func foldedGroup(_ id: String, mode: String) -> Bool {
+        folded.contains((activePin ?? "") + "." + mode + "." + id)
+    }
+    func toggleGroup(_ id: String, mode: String) {
+        guard let pin = activePin, computers.contains(where: { $0.pin == pin }) else { return }
+        let key = pin + "." + mode + "." + id
+        if !folded.insert(key).inserted { folded.remove(key) }
+        UserDefaults.standard.set(Array(folded), forKey: "phone.folded")
+    }
+
+    func paneGroups(_ query: String, by mode: String, filter: PaneFilter = .all) -> [PaneGroup] {
         var groups: [PaneGroup] = []
         var indices: [String: Int] = [:]
-        for pane in matchingPanes(query) {
+        for pane in matchingPanes(query) where filter.includes(pane.state) {
             let (id, title): (String, String)
             if pinned(pane) { (id, title) = ("favorites", "收藏") }
             else if mode == "project" { (id, title) = (pane.projectID, pane.project.isEmpty ? "未指定项目" : pane.project) }
@@ -823,7 +859,13 @@ final class Link: ObservableObject {
                 groups.append(PaneGroup(id: id, title: title, panes: [pane]))
             }
         }
-        return groups
+        let totals = Dictionary(grouping: groups, by: \.title)
+        return groups.map { group in
+            guard (totals[group.title]?.count ?? 0) > 1 else { return group }
+            let suffix = group.panes.first?.window ?? ""
+            let title = group.title + (suffix.isEmpty || group.title == suffix ? "" : " · " + suffix)
+            return PaneGroup(id: group.id, title: title + " · " + String(group.id.prefix(5)), panes: group.panes)
+        }
     }
 
     @Published var events: [PhoneEvent] = []
@@ -883,7 +925,7 @@ final class Link: ObservableObject {
 
     func create(_ kind: String, project: String) {
         guard frozen == nil else { return }
-        guard let ws = socket, control || waitingForTerminal, !sending, !switching, !target.isEmpty,
+        guard !readOnly, let ws = socket, control || waitingForTerminal, !sending, !switching, !target.isEmpty,
               projects.contains(where: { $0.id == project }) else { return }
         commandStarted = .now
         sending = true
@@ -984,7 +1026,11 @@ final class Link: ObservableObject {
     }
     @Published private var computerAliases = UserDefaults.standard.dictionary(forKey: "computerAliases") as? [String: String] ?? [:]
 
-    func computerName(_ record: Invite) -> String { computerAliases[record.pin] ?? record.title }
+    func computerName(_ record: Invite) -> String {
+        let name = computerAliases[record.pin] ?? record.title
+        let duplicate = computers.contains { $0.pin != record.pin && (computerAliases[$0.pin] ?? $0.title) == name }
+        return duplicate ? name + " · " + record.address : name
+    }
     func computerAlias(_ record: Invite) -> String { computerAliases[record.pin] ?? "" }
 
     func renameComputer(_ record: Invite, to value: String) {
@@ -1077,6 +1123,8 @@ final class Link: ObservableObject {
 
     private weak var connectionPin: CertificatePin?
     private var socket: NWConnection?
+    private(set) var txBytes = 0
+    private(set) var rxBytes = 0
     private var heartbeat: Task<Void, Never>?
     private var lastResponse = ContinuousClock.now
     private var pingStarted: ContinuousClock.Instant?
@@ -1125,11 +1173,32 @@ final class Link: ObservableObject {
         case entered = "文字已输入，回车未发送"
         case returned = "文字已输入，回车未确认"
     }
+    private var stages: [DraftKey: (digest: Data, stage: PendingStage)] = [:]
+    private func stage(for key: DraftKey, text: String) -> PendingStage? {
+        guard let item = stages[key], item.digest == fingerprint(text) else { return nil }
+        return item.stage
+    }
+    private func recordStage(_ value: PendingStage, for item: Submission) {
+        guard let key = item.key else { return }
+        pendingStage = value
+        stages[key] = (fingerprint(item.content), value)
+        if key == draftKey && draft == item.content && key.persistent && autosaveDrafts {
+            saveDraft(draft, key: key)
+        }
+    }
+    private func prepareReturn(_ item: Submission) -> Bool {
+        recordStage(.returned, for: item)
+        guard let key = item.key, key.persistent, autosaveDrafts, failedDrafts[key] != nil else { return true }
+        // The disk copy may still say no Return was sent. Keep that true.
+        recordStage(.entered, for: item)
+        return false
+    }
+
     @Published private var pendingStage: PendingStage = .text
     var uncertainNotice: String? {
         guard !sending, !draft.isEmpty, let key = draftKey, isUncertain(draft, key) else { return nil }
-        guard unconfirmed?.key == key, unconfirmed?.content == draft else { return "上次发送结果未知，请先核对终端" }
-        return pendingStage.rawValue + "，请先核对终端"
+        guard let stage = stage(for: key, text: draft) else { return "上次发送结果未知，请先核对终端" }
+        return stage.rawValue + "，请先核对终端"
     }
 
     private var pendingText: Submission?
@@ -1181,6 +1250,12 @@ final class Link: ObservableObject {
         let content: String
         let execute: Bool
         let returnTicket: String?
+        let uncertain: Bool
+        var preview: String {
+            let count = content.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline }).count
+            let summary = content.count <= 320 ? content : String(content.prefix(200)) + "\n…\n" + String(content.suffix(100))
+            return "\(count) 行 · \(content.utf8.count) 字节\n" + summary
+        }
     }
     @Published var resendRequest: ResendRequest?
     // Keep only fingerprints of uncertain submissions, scoped to the original process.
@@ -1194,6 +1269,9 @@ final class Link: ObservableObject {
     private func storedDraft(_ key: DraftKey) throws -> String {
         guard let entry = try DraftStore.load(key) else { return "" }
         draftDates[key] = entry.modified
+        if let raw = entry.stage, let value = PendingStage(rawValue: raw), entry.uncertain == true {
+            stages[key] = (fingerprint(entry.text), value)
+        }
         if entry.uncertain == true { uncertainInputs[key, default: []].insert(fingerprint(entry.text)) }
         return entry.text
     }
@@ -1207,6 +1285,7 @@ final class Link: ObservableObject {
     private func rejectText(_ item: Submission) {
         guard !item.wasUncertain, let key = item.key else { return }
         uncertainInputs[key]?.remove(fingerprint(item.content))
+        stages[key] = nil
         unconfirmed = nil
         if key == draftKey, draft == item.content, autosaveDrafts { saveDraft(draft, key: key) }
     }
@@ -1218,12 +1297,16 @@ final class Link: ObservableObject {
 
     func confirmResend(_ request: ResendRequest) {
         guard frozen == nil else { return }
-        guard request.key == composerDestination, request.destination == target,
+        guard control, !inputBusy, !sending, !switching, request.key == composerDestination, request.destination == target,
               request.content == draft else { return }
         resendRequest = nil
         if let ticket = request.returnTicket {
             guard canRetryReturn, let ws = socket, let item = returnRetry, item.ticket == ticket else {
                 error = "输入状态已变化，未补发回车"
+                return
+            }
+            guard prepareReturn(item) else {
+                error = "无法保存发送状态，未补发回车，请先核对终端"
                 return
             }
             returnRetry = nil
@@ -1232,7 +1315,6 @@ final class Link: ObservableObject {
             sending = true
             error = ""
             commandStarted = .now
-            pendingStage = .returned
             showDelivery("正在补发回车…")
             send(["key": "return", "target": target, "afterText": ticket], on: ws)
         } else {
@@ -1244,6 +1326,7 @@ final class Link: ObservableObject {
         unconfirmed = nil
         guard let key = item.key else { return }
         uncertainInputs[key]?.remove(fingerprint(item.content))
+        stages[key] = nil
         if key == draftKey {
             if draft == item.content { draft = "" }
         } else if drafts[key] == item.content {
@@ -1340,7 +1423,7 @@ final class Link: ObservableObject {
             incidents[index].retries += 1
             trace("第 \(incidents[index].retries) 次重试")
         }
-        let records = mode == .selected ? [saved] : computers
+        let records = mode == .selected ? [saved] : [saved] + computers.filter { $0.pin != saved.pin }
         let candidates = records.filter { record in
             if screen != nil && record.pin == current?.pin { return false }
             if scheduled, let due = nextProbe[record.pin], due > .now { return false }
@@ -1484,12 +1567,15 @@ final class Link: ObservableObject {
         computers = records
         pendingCleanup.append(saved.pin)
         UserDefaults.standard.set(pendingCleanup, forKey: "pendingPhoneCleanup")
+        stages = stages.filter { $0.key.computer != saved.pin }
         uncertainInputs = uncertainInputs.filter { $0.key.computer != saved.pin }
         cleanupFailures[saved.pin] = nil
         discardDraftCache(for: saved.pin)
         retryCleanup()
         summaries[saved.pin] = nil
         summaryDates[saved.pin] = nil
+        folded = folded.filter { !$0.hasPrefix(saved.pin + ".") }
+        UserDefaults.standard.set(Array(folded), forKey: "phone.folded")
         computerOrder.removeAll { $0 == saved.pin }
         sizes[saved.pin] = nil
         nextProbe[saved.pin] = nil
@@ -1600,6 +1686,8 @@ final class Link: ObservableObject {
 
     private func start(_ invite: Invite, savedConnection: Bool) {
         guard let url = invite.endpoint else { return }
+        txBytes = 0
+        rxBytes = 0
         stopDiscovery()
         retry?.cancel()
         retry = nil
@@ -1728,6 +1816,7 @@ final class Link: ObservableObject {
                           as? NWProtocolWebSocket.Metadata)?.opcode
             Task { @MainActor in
                 guard let self, let ws, self.socket === ws else { return }
+                self.rxBytes += data?.count ?? 0
                 // A transport EOF can arrive without a WebSocket close frame or NWError.
                 if error != nil || opcode == .close || (opcode == nil && data?.isEmpty != false) {
                     self.lost("连接已中断，请确认电脑仍在共享")
@@ -1858,7 +1947,7 @@ final class Link: ObservableObject {
                     self.updateInputState(self.missingSession ? [:] : reply)
                     self.controlPaused = reply["paused"] as? Bool == true
                     self.issue = nil
-                    self.control = !self.waitingForTerminal && reply["control"] as? Bool == true
+                    self.remoteControl = !self.waitingForTerminal && reply["control"] as? Bool == true
                     self.acceptsPhotos = reply["images"] as? Bool == true
                     if let pane = self.locateAfterSelection, !self.switching {
                         self.locateAfterSelection = nil
@@ -1887,7 +1976,7 @@ final class Link: ObservableObject {
                     let returnRejected = self.awaitingReturn && !ok
                     if var text = self.pendingText {
                         self.pendingText = nil
-                        if ok { self.pendingStage = .entered }
+                        if ok && text.execute { self.recordStage(.entered, for: text) }
                         text.ticket = reply["inputTicket"] as? String
                         if ok {
                             if !text.execute {
@@ -2069,6 +2158,7 @@ final class Link: ObservableObject {
     }
 
     private func transmit(_ data: Data, on ws: NWConnection, binary: Bool) {
+        txBytes += data.count
         let metadata = NWProtocolWebSocket.Metadata(opcode: binary ? .binary : .text)
         let context = NWConnection.ContentContext(identifier: "terminal", metadata: [metadata])
         ws.send(content: data, contentContext: context, isComplete: true,
@@ -2084,6 +2174,16 @@ final class Link: ObservableObject {
     // Only one outstanding write. Never replay buffered keys on a new connection.
     func type(_ value: String, to destination: String) {
         guard !value.isEmpty else { return }
+        if value.count > 300 || (value.count > 1 && value.contains(where: { $0.isNewline })) {
+            guard destination == target, control, frozen == nil, !inputBusy, !switching, !sending else { return }
+            guard draft.isEmpty, value.utf8.count <= 32768 else {
+                error = "长文本未粘贴，请先检查已有草稿或分段输入（每次最多 32 KB）"
+                return
+            }
+            draft = value
+            submit(execute: false)
+            return
+        }
         let paste = value.contains(where: { $0.isNewline }) || value.unicodeScalars.count > 1024
         enqueue([paste ? "paste" : "text": value], to: destination)
     }
@@ -2137,7 +2237,8 @@ final class Link: ObservableObject {
             guard let self, let ws, self.socket === ws else { return }
             self.pendingReturn = nil
             guard !Task.isCancelled, self.frozen == nil, self.control, !self.inputBusy, self.target == destination, !self.switching,
-                  self.awaitingSubmission == nil || self.awaitingSubmission?.key == self.draftKey else {
+                  self.awaitingSubmission == nil || self.awaitingSubmission?.key == self.draftKey,
+                  self.awaitingSubmission.map(self.prepareReturn) ?? true else {
                 self.commandStarted = nil
                 self.sending = false
                 self.typingTarget = nil
@@ -2155,7 +2256,6 @@ final class Link: ObservableObject {
             self.commandStarted = .now
             var message = ["key": "return", "target": destination]
             message["afterText"] = ticket
-            if self.awaitingSubmission != nil { self.pendingStage = .returned }
             self.send(message, on: ws)
         }
     }
@@ -2174,9 +2274,9 @@ final class Link: ObservableObject {
         guard draft.utf8.count <= 32768 else { error = "文字太长，请分段发送（每次最多 32 KB）"; return }
         guard let key = draftKey else { return }
         let wasUncertain = isUncertain(draft, key)
-        if !confirmed, wasUncertain {
+        if !confirmed, wasUncertain || draft.contains(where: { $0.isNewline }) || draft.count > 300 {
             resendRequest = ResendRequest(key: key, destination: target, content: draft, execute: execute,
-                                          returnTicket: execute && canRetryReturn ? returnRetry?.ticket : nil)
+                                          returnTicket: execute && canRetryReturn ? returnRetry?.ticket : nil, uncertain: wasUncertain)
             return
         }
         returnRetry = nil
@@ -2185,8 +2285,8 @@ final class Link: ObservableObject {
         let item = Submission(target: target, key: key, execute: execute, content: draft, wasUncertain: wasUncertain)
         // Commit the marker with the existing draft before any bytes leave the phone.
         markUncertain(item)
+        recordStage(execute ? .text : .input, for: item)
         if key.persistent && autosaveDrafts {
-            saveDraft(draft, key: key)
             if failedDrafts[key] != nil {
                 if !wasUncertain { uncertainInputs[key]?.remove(fingerprint(draft)) }
                 error = "无法保存发送状态，文字尚未发送。请解锁或检查本机存储后重试。"
@@ -2197,7 +2297,6 @@ final class Link: ObservableObject {
         sending = true
         error = ""
         showDelivery("正在发送文字…")
-        pendingStage = execute ? .text : .input
         pendingText = item
         unconfirmed = item
         send(values, on: ws)
@@ -2311,7 +2410,7 @@ final class Link: ObservableObject {
         expectedSession = nil
         code = ""
         connected = false
-        control = false
+        remoteControl = false
         temporaryReadOnly = false
         controlPaused = false
         acceptsPhotos = false

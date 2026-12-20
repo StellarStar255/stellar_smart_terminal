@@ -17,6 +17,7 @@ struct TerminalReader: View {
     let swipe: (CGSize) -> Void
     @Binding var frozen: String?
     let restoredAnchor: UnitPoint?
+    let inspect: (String, Int) -> Void
     let remember: (UnitPoint) -> Void
     @State private var initialSize: Double?
     @State private var bottom: CGFloat = 0
@@ -47,7 +48,7 @@ struct TerminalReader: View {
                                     size: size, wrap: wrap, availableWidth: area.size.width - 28,
                                     enabled: enabled && frozen == nil,
                                     typing: $typing, composing: $composing, caret: $caret,
-                                    sendText: sendText, sendKey: sendKey)
+                                    sendText: sendText, sendKey: sendKey, inspect: inspect)
                         .overlay(alignment: .topLeading) {
                             // ScrollViewReader uses the layout frame, before visual offsets.
                             // Include nearby text so the caret isn't pinned to an edge.
@@ -67,8 +68,11 @@ struct TerminalReader: View {
                                 value: content.frame(in: .named(viewport)))
                         })
                         .contentShape(Rectangle())
-                        .simultaneousGesture(TapGesture().onEnded {
-                            if enabled && frozen == nil { typing = true }
+                        .simultaneousGesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { result in
+                            switch result {
+                            case .first: size = size <= 12 ? 17 : 11
+                            case .second: if enabled && frozen == nil { typing = true }
+                            }
                         })
                         .id("screen")
                 }

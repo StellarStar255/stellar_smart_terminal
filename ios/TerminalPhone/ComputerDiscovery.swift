@@ -38,6 +38,11 @@ struct PaneCounts: Decodable {
 @MainActor
 final class ComputerDiscovery {
     private var browser: NWBrowser?
+    private static let maxConcurrent = 4
+    var activeProbeCount: Int { probes.count }
+    private var queued: [Invite] = []
+    private var seen = Set<String>()
+    private var limits: [String: Task<Void, Never>] = [:]
     private var probes: [String: NWConnection] = [:]
     private var timeout: Task<Void, Never>?
     private var online: [String: Invite] = [:]
@@ -81,8 +86,9 @@ final class ComputerDiscovery {
                 }
             }
         }
+        let waves = max(1, (records.count + Self.maxConcurrent - 1) / Self.maxConcurrent)
         timeout = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(2600))
+            try? await Task.sleep(for: .milliseconds(2600 * waves))
             guard !Task.isCancelled else { return }
             self?.finish()
         }
@@ -107,19 +113,52 @@ final class ComputerDiscovery {
 
     private func probe(_ record: Invite) {
         let key = record.pin + record.host
-        guard !finished, online[record.pin] == nil, probes[key] == nil,
-              probes.count < records.count * 2, let url = record.endpoint else { return }
+        guard !finished, online[record.pin] == nil, seen.count < records.count * 2,
+              record.endpoint != nil, seen.insert(key).inserted else { return }
+        queued.append(record)
+        drain()
+    }
+
+    private func drain() {
+        while !finished && probes.count < Self.maxConcurrent && !queued.isEmpty {
+            let record = queued.removeFirst()
+            if online[record.pin] == nil { connect(record) }
+        }
+    }
+
+    private func release(_ key: String, _ ws: NWConnection) {
+        guard !finished, probes[key] === ws else { return }
+        probes[key] = nil
+        limits.removeValue(forKey: key)?.cancel()
+        ws.cancel()
+        drain()
+        if pending.remove(key) != nil { publish() }
+    }
+
+    private func connect(_ record: Invite) {
+        guard let url = record.endpoint else { return }
+        let key = record.pin + record.host
         let pin = CertificatePin()
         let ws = pin.connection(to: url, fingerprint: record.pin)
         probes[key] = ws
+        limits[key] = Task { [weak self, weak ws] in
+            do { try await Task.sleep(for: .milliseconds(2500)) } catch { return }
+            if let ws { self?.release(key, ws) }
+        }
         ws.stateUpdateHandler = { [weak self, weak ws] state in
-            guard case .ready = state, pin.matched == true else { return }
+            switch state {
+            case .failed, .cancelled:
+                Task { @MainActor in if let ws { self?.release(key, ws) } }
+                return
+            case .ready where pin.matched == true: break
+            default: return
+            }
             Task { @MainActor in
                 guard let self, !self.finished, let ws, self.probes[key] === ws else { return }
                 guard self.online[record.pin] == nil else { ws.cancel(); return }
                 self.online[record.pin] = record
                 if self.report != nil { self.query(record, on: ws) }
-                else { ws.cancel() }
+                else { self.release(key, ws) }
                 self.publish()
             }
         }
@@ -133,19 +172,18 @@ final class ComputerDiscovery {
 
     private func query(_ record: Invite, on ws: NWConnection) {
         guard let data = try? JSONEncoder().encode(["overview": record.secret]) else { return }
-        pending.insert(record.pin)
+        let key = record.pin + record.host
+        pending.insert(key)
         let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "overview", metadata: [metadata])
         ws.send(content: data, contentContext: context, isComplete: true, completion: .idempotent)
         ws.receiveMessage { [weak self, weak ws] data, _, _, _ in
             Task { @MainActor in
-                guard let self, !self.finished else { return }
-                ws?.cancel()
-                self.pending.remove(record.pin)
+                guard let self, !self.finished, let ws, self.probes[key] === ws else { return }
                 if let data, let counts = try? JSONDecoder().decode([String: PaneCounts].self, from: data)["overview"] {
                     self.report?(record.pin, counts)
                 }
-                self.publish()
+                self.release(key, ws)
             }
         }
     }
@@ -162,5 +200,9 @@ final class ComputerDiscovery {
         browser?.cancel()
         for probe in probes.values { probe.cancel() }
         probes.removeAll()
+        for limit in limits.values { limit.cancel() }
+        limits.removeAll()
+        queued.removeAll()
+        pending.removeAll()
     }
 }

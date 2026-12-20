@@ -23,6 +23,7 @@ enum DraftStore {
         let project: String
         let text: String
         var uncertain: Bool?
+        var stage: String?
         var modified: Date?
     }
 
@@ -106,12 +107,12 @@ enum DraftStore {
         try load(key)?.text ?? ""
     }
 
-    static func write(_ text: String, key: DraftKey, project: String, uncertain: Bool = false) throws {
+    static func write(_ text: String, key: DraftKey, project: String, uncertain: Bool = false, stage: String? = nil) throws {
         let url = try file(key)
         if text.isEmpty {
             if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
         } else {
-            let data = try PropertyListEncoder().encode(Record(project: project, text: text, uncertain: uncertain ? true : nil))
+            let data = try PropertyListEncoder().encode(Record(project: project, text: text, uncertain: uncertain ? true : nil, stage: uncertain ? stage : nil))
             try data.write(to: url, options: [.atomic, .completeFileProtection])
         }
     }
@@ -196,7 +197,7 @@ struct DraftBox: View {
                             }
                             Spacer()
                             Button("恢复到当前终端") {
-                                if link.draft.isEmpty || link.draft == entry.text { restore(entry) }
+                                if let destination, DraftStore.identifier(destination) == entry.id, link.draft.isEmpty || link.draft == entry.text { restore(entry) }
                                 else { replacement = entry }
                             }.disabled(!canRestore)
                             Spacer()
@@ -233,9 +234,12 @@ struct DraftBox: View {
                 if new < old { entries = []; reloadID = UUID() }
             }
             .onChange(of: link.autosaveDrafts) { _, _ in reloadID = UUID() }
-            .alert("替换当前未发送的草稿？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { entry in
-                Button("替换", role: .destructive) { restore(entry) }
+            .alert("确认恢复草稿？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { entry in
+                Button("恢复到当前终端") { restore(entry) }
                 Button("取消", role: .cancel) {}
+            } message: { entry in
+                Text("来源 · " + entry.project + "\n目标 · " + link.destinationLabel +
+                     (link.draft.isEmpty ? "" : "\n会替换当前草稿。") + "\n仅填入编辑框，不会发送。")
             }
             .alert(deleting?.unsaved == true ? "放弃未保存的修改？已保存的版本将保留。" : "删除这条草稿？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { entry in
                 Button(entry.unsaved ? "放弃修改" : "删除", role: .destructive) {

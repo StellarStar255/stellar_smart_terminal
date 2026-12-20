@@ -41,6 +41,21 @@ extension Console {
         openAttention(origin)
         guard await wait(until: { link.activePin == origin && link.control && showingAttention }),
               !choosingPane && !choosingComputer else { return }
+        guard await wait(until: { link.summaryDates[current] != nil }) else { return }
+        stage("attention switch")
+        attentionPin = current
+        showingAttention = false
+        guard await wait(until: { link.activePin == current && link.control && showingAttention }) else { return }
+        showingAttention = false
+        try? await Task.sleep(for: .milliseconds(700))
+        immersive = true
+        snapshot = link.screen ?? ""
+        linesVisible = true
+        try? await Task.sleep(for: .milliseconds(800))
+        guard immersive && linesVisible && !snapshot.isEmpty else { return }
+        linesVisible = false
+        guard await wait(until: { snapshot.isEmpty }) else { return }
+        immersive = false
         stage("PASS")
     }
 }

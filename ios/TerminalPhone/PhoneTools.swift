@@ -117,6 +117,7 @@ struct ScreenSearch: View {
     @State private var preview = false
     @State private var searchError = ""
     @State private var searchTask: Task<Void, Never>?
+    @State private var selectingLines = false
     @State private var readingCommands = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -230,6 +231,8 @@ struct ScreenSearch: View {
 
     private var searchOptions: some View {
         Menu {
+            Button("第一处匹配") { index = 0; navigate(0) }.disabled(ranges.isEmpty)
+            Button("最后一处匹配") { index = ranges.count - 1; navigate(0) }.disabled(ranges.isEmpty)
             Toggle("区分大小写", isOn: $matchCase)
             Toggle("正则表达式", isOn: $regex)
             Toggle("预览上下文", isOn: $preview)
@@ -418,7 +421,13 @@ struct ScreenSearch: View {
             .sheet(isPresented: $readingCommands) { commandReader }
             .onDisappear { searchingOlder = false; searchTask?.cancel() }
             .navigationTitle(historyMode ? "终端回滚历史" : "搜索与选取文字").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { dismiss() } }
+            .toolbar {
+                Button("按行复制") { selectingLines = true }.disabled(snapshot.isEmpty)
+                Button("完成") { dismiss() }
+            }
+            .sheet(isPresented: $selectingLines) {
+                if !historyMode || link.canReadHistory { OutputLines(snapshot) }
+            }
             .onChange(of: [query, String(matchCase), String(regex)]) { _, _ in
                 jumpNotice = ""
                 index = 0
@@ -517,5 +526,75 @@ private struct HighlightedSnapshot: UIViewRepresentable {
             let offset = max(first, min(last, line.midY - view.bounds.height / 2))
             view.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
         }
+    }
+}
+
+struct OutputLines: View {
+    private let rows: [String]
+    @State private var selected = Set<Int>()
+    @State private var copied = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    private let focus: Int?
+    init(_ text: String, focus: Int? = nil) {
+        rows = text.components(separatedBy: "\n")
+        self.focus = focus
+    }
+
+    private func copy(_ value: String) {
+        UIPasteboard.general.setItems([["public.utf8-plain-text": value]], options: [.localOnly: true])
+        copied = true
+    }
+
+    @ViewBuilder private func actions(_ i: Int) -> some View {
+        let row = rows[i]
+        Button("复制此行") { copy(row) }
+        if let match = row.range(of: #"https?://[^\s<>"']+"#, options: .regularExpression),
+           let url = URL(string: String(row[match])) {
+            SwiftUI.Link("打开 \(url.host ?? "网页")", destination: url)
+            Button("复制链接") { copy(url.absoluteString) }
+        }
+        if let match = row.range(of: #"(?<!\S)(?:[A-Za-z]:\\|/|~/|\.\.?/)[^\s"']+"#, options: .regularExpression) {
+            Button("复制路径") { copy(String(row[match])) }
+        }
+        if row.range(of: #"(?i)\b(error|failed|fatal|exception|traceback|panic)\b|错误|失败|异常"#,
+                     options: .regularExpression) != nil {
+            Button("复制错误及上下两行") {
+                copy(rows[max(0, i-2)...min(rows.count-1, i+2)].joined(separator: "\n"))
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let focus, rows.indices.contains(focus) {
+                    Section("所选行") {
+                        Text(rows[focus]).font(.system(.footnote, design: .monospaced))
+                        actions(focus)
+                    }
+                }
+                ForEach(rows.indices, id: \.self) { i in
+                    Button {
+                        copied = false
+                        if !selected.insert(i).inserted { selected.remove(i) }
+                    } label: {
+                        HStack(alignment: .top) {
+                            Image(systemName: selected.contains(i) ? "checkmark.circle.fill" : "circle")
+                            Text(rows[i].isEmpty ? " " : rows[i]).font(.system(.footnote, design: .monospaced))
+                                .foregroundStyle(.primary)
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.contextMenu { actions(i) }
+                }
+            }
+            .navigationTitle(copied ? "已复制" : "点选多行，长按查看操作")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                Button("完成") { dismiss() }
+                Button("复制 \(selected.count) 行") {
+                    copy(selected.sorted().map { rows[$0] }.joined(separator: "\n"))
+                }.disabled(selected.isEmpty)
+            }
+        }.privacySensitive().overlay { if phase != .active { Color.black.ignoresSafeArea() } }
     }
 }

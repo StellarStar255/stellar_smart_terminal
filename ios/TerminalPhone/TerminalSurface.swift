@@ -104,11 +104,14 @@ struct TerminalSurface: UIViewRepresentable {
     let sendText: (String) -> Void
     let sendKey: (String) -> Void
 
+    let inspect: (String, Int) -> Void
+
     func makeUIView(context: Context) -> Surface { Surface() }
 
     func updateUIView(_ view: Surface, context: Context) {
         view.render(screen, colors: colors, cursor: cursor, size: size, holdCaret: holdCaret,
                     width: wrap ? availableWidth : nil)
+        view.inspect = inspect
         view.input.sendText = enabled ? sendText : { _ in }
         view.input.sendKey = enabled ? sendKey : { _ in }
         view.input.focusChanged = { focused in
@@ -141,6 +144,21 @@ struct TerminalSurface: UIViewRepresentable {
     final class Surface: UIView {
         // Reuse TextKit 1 layout across measurements of the same snapshot.
         let output = UITextView(usingTextLayoutManager: false)
+        var inspect: (String, Int) -> Void = { _, _ in }
+
+        // TextKit wraps visually and may adjust column padding. Newlines
+        // still map one-to-one to rows of the unmodified source snapshot.
+        func sourceRow(at point: CGPoint) -> Int? {
+            guard let position = output.closestPosition(to: point) else { return nil }
+            let index = output.offset(from: output.beginningOfDocument, to: position)
+            return output.text.utf16.prefix(index).filter { $0 == 10 }.count
+        }
+
+        @objc private func inspectRow(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began, let row = sourceRow(at: gesture.location(in: output)) else { return }
+            inspect(content, row)
+        }
+
         private var measurement: (width: CGFloat, size: CGSize)?
 
         func measure(width: CGFloat) -> CGSize {
@@ -184,6 +202,7 @@ struct TerminalSurface: UIViewRepresentable {
             output.textContainer.lineFragmentPadding = 0
             output.accessibilityIdentifier = "terminal.output"
             addSubview(output)
+            addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(inspectRow(_:))))
             bar.backgroundColor = .systemOrange
             bar.isUserInteractionEnabled = false
             addSubview(bar)

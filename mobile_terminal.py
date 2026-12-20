@@ -444,6 +444,7 @@ class Pairing(QDialog):
         self.image_timer = QTimer(self)
         self.image_timer.timeout.connect(self.finish_image)
         self.timer = QTimer(self)
+        self._unchanged_since = time.monotonic()
         self.timer.timeout.connect(self.refresh)
         self.echo_timer = QTimer(self)
         self.echo_timer.setSingleShot(True)
@@ -2282,34 +2283,41 @@ class Pairing(QDialog):
                                  if self.launch.isChecked() and allowed else [])
             self.update_label()
         state = frame
-        if state != self.last:
-            if self.modern and self.frame_ack:
-                # Coalesce output only. Permission, selection and input changes
-                # must still reach a slow reader without waiting on old output.
-                now = time.monotonic()
-                # Keep the normal 500 ms poll and fast input echo on healthy links.
-                # On slow routes coalesce output for up to 1.5 s, without delaying
-                # controls, deadlines, or the first frame after reconnect.
-                rtt = self.latency_ms or 0
-                interval = min(1.5, rtt / 500) if rtt >= 300 else 0
-                waiting_ack = self.inflight and now < self.inflight[1]
-                if (self.last and (waiting_ack or now - self.last_frame_at < interval)
-                        and all(state.get(k) == self.last.get(k) for k in (
-                            "target", "session", "waiting", "control", "paused", "temporaryReadOnly",
-                            "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects", "scrollback"))):
-                    self.deferred = True
-                    return
-                serial = secrets.token_hex(8)
-                self.last_frame_at = now
-                self.inflight = (serial, now + 2)
-                self.deferred = False
-                frame = dict(frame, frameID=serial)
-            self.last = state
-            if self.modern and self.expires_at is not None:
-                # Remaining time is relative to the desktop. Keep the changing
-                # value out of the snapshot comparison to avoid idle traffic.
-                frame = dict(frame, remaining=max(0, self.remaining_seconds()))
-            self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
+        if state == self.last:
+            if (self.timer.isActive() and self.timer.interval() == 500
+                    and time.monotonic() - self._unchanged_since >= 30):
+                self.timer.setInterval(1000)
+            return
+        self._unchanged_since = time.monotonic()
+        if self.timer.isActive() and self.timer.interval() != 500:
+            self.timer.setInterval(500)
+        if self.modern and self.frame_ack:
+            # Coalesce output only. Permission, selection and input changes
+            # must still reach a slow reader without waiting on old output.
+            now = time.monotonic()
+            # Keep the normal 500 ms poll and fast input echo on healthy links.
+            # On slow routes coalesce output for up to 1.5 s, without delaying
+            # controls, deadlines, or the first frame after reconnect.
+            rtt = self.latency_ms or 0
+            interval = min(1.5, rtt / 500) if rtt >= 300 else 0
+            waiting_ack = self.inflight and now < self.inflight[1]
+            if (self.last and (waiting_ack or now - self.last_frame_at < interval)
+                    and all(state.get(k) == self.last.get(k) for k in (
+                        "target", "session", "waiting", "control", "paused", "temporaryReadOnly",
+                        "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects", "scrollback"))):
+                self.deferred = True
+                return
+            serial = secrets.token_hex(8)
+            self.last_frame_at = now
+            self.inflight = (serial, now + 2)
+            self.deferred = False
+            frame = dict(frame, frameID=serial)
+        self.last = state
+        if self.modern and self.expires_at is not None:
+            # Remaining time is relative to the desktop. Keep the changing
+            # value out of the snapshot comparison to avoid idle traffic.
+            frame = dict(frame, remaining=max(0, self.remaining_seconds()))
+        self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
 
     def finish_phone(self):
         socket = self.phone

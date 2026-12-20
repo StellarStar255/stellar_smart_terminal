@@ -192,6 +192,8 @@ struct Console: View {
     @State private var renamePane: Pane?
     @State private var paneAlias = ""
     @State private var paneQuery = ""
+    @State private var filter: Link.PaneFilter = .all
+    @AppStorage("phone.pinnedBar") private var pinnedBar = false
     @State private var editingKeys = false
     @AppStorage("phone.shortcutLayout") private var shortcutLayout = ShortcutKey.defaults
     @State private var lastOverview: String?
@@ -217,6 +219,9 @@ struct Console: View {
     @State private var composing = false
     @State private var editingDraft = false
     @State private var copying = false
+    @State private var immersive = false
+    @State private var pressedRow: Int?
+    @State private var linesVisible = false
     @State private var browsingHistory = false
     @State private var snapshot = ""
     @FocusState private var draftFocused: Bool
@@ -346,7 +351,7 @@ struct Console: View {
                         } label: {
                             Label {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.name).lineLimit(1)
+                                    Text(item.name + (link.projectLinks.contains { $0.name == item.name && $0.pin == item.pin && $0.id != item.id } ? " · " + String(item.project.prefix(5)) : "")).lineLimit(1)
                                     Text(link.computerName(computer)).font(.caption).foregroundStyle(Ink.muted)
                                 }
                             } icon: { Image(systemName: "folder") }
@@ -571,7 +576,10 @@ struct Console: View {
                     Text("项目").tag("project")
                     Text("全部").tag("all")
                 }.pickerStyle(.segmented)
-                if link.projectFilter == nil && paneQuery.isEmpty && !link.recentPanes.isEmpty {
+                Picker("状态", selection: $filter) {
+                    ForEach(Link.PaneFilter.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
+                }
+                if filter == .all && link.projectFilter == nil && paneQuery.isEmpty && !link.recentPanes.isEmpty {
                     Section("最近使用") {
                         ForEach(link.recentPanes.prefix(allRecents ? 8 : 3)) { pane in
                             Button {
@@ -595,18 +603,23 @@ struct Console: View {
                         }
                     }
                 }
-                let groups = link.paneGroups(paneQuery, by: grouping)
+                let groups = link.paneGroups(paneQuery, by: grouping, filter: filter)
                 if groups.isEmpty {
-                    Text(paneQuery.isEmpty ? (link.projectFilter == nil ? "暂无共享终端" : "该项目暂无共享终端") : "没有匹配的终端").foregroundStyle(Ink.muted)
+                    Text(paneQuery.isEmpty && filter == .all ? (link.projectFilter == nil ? "暂无共享终端" : "该项目暂无共享终端") : "没有匹配的终端").foregroundStyle(Ink.muted)
                 }
                 ForEach(groups) { group in
-                    Section(group.title) {
-                        ForEach(group.panes) { pane in
-                            paneRow(pane)
-                        }
+                    let searching = !paneQuery.isEmpty || filter != .all
+                    let folded = !searching && link.foldedGroup(group.id, mode: grouping)
+                    Section {
+                        if !folded { ForEach(group.panes) { paneRow($0) } }
+                    } header: {
+                        Button { link.toggleGroup(group.id, mode: grouping) } label: {
+                            Label(group.title + " · " + String(group.panes.count), systemImage: folded ? "chevron.right" : "chevron.down")
+                                .textCase(nil).lineLimit(2).truncationMode(.middle)
+                        }.disabled(searching || !link.computers.contains { $0.pin == link.activePin })
                     }
                 }
-                if link.projectFilter == nil && !link.projects.isEmpty && paneQuery.isEmpty {
+                if filter == .all && !link.readOnly && link.projectFilter == nil && !link.projects.isEmpty && paneQuery.isEmpty {
                     Section("可启动的项目") {
                         ForEach(link.orderedProjects) { project in
                             HStack {
@@ -642,6 +655,13 @@ struct Console: View {
     private var incidentLog: some View {
         NavigationStack {
             List {
+                Section("最近一次连接 · 应用数据量") {
+                    TimelineView(.periodic(from: .now, by: 2)) { _ in
+                        let up = ByteCountFormatter.string(fromByteCount: Int64(link.txBytes), countStyle: .file)
+                        let down = ByteCountFormatter.string(fromByteCount: Int64(link.rxBytes), countStyle: .file)
+                        Text("发送 \(up) · 接收 \(down)").monospacedDigit()
+                    }
+                }
                 Section {
                     ForEach(link.incidents) { incident in
                         VStack(alignment: .leading, spacing: 5) {
@@ -799,8 +819,42 @@ struct Console: View {
                         }
                     }.disabled(busy)
                 }
+                if link.computers.count > 1 {
+                    Section("其他电脑 · 待操作与失败") {
+                        ForEach(link.orderedComputers.filter { $0.pin != link.activePin }, id: \.pin) { record in
+                            if let counts = link.summary(for: record) {
+                                Button {
+                                    showingAttention = false
+                                    attentionPin = record.pin
+                                } label: {
+                                    VStack(alignment: .leading) {
+                                        Text(link.computerName(record)).foregroundStyle(.primary)
+                                        Text((link.staleSummary(record.pin) ? "已过期 · " : "") +
+                                             (counts.waiting + counts.failed > 0 ? counts.label : "暂无待操作或失败"))
+                                            .font(.caption)
+                                    }
+                                }.disabled(busy)
+                            } else {
+                                Text(link.computerName(record) + " · " + (link.searching ? "查询中" : "暂无统计")).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
             }
-            .navigationTitle("待处理 · " + (link.activeName ?? "当前电脑")).navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .top) {
+                if link.computers.count > 1 {
+                    Text("当前 · " + (link.activeName ?? "")).font(.caption).padding(6)
+                }
+            }
+            .task(id: phase) {
+                guard phase == .active, link.computers.count > 1 else { return }
+                if !link.searching { link.refreshComputers() }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                    link.pollComputers()
+                }
+            }.onDisappear { link.stopPolling() }
+            .navigationTitle("所有电脑的待处理事项").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { showingAttention = false } }
         }.presentationDetents([.medium, .large])
     }
@@ -813,7 +867,7 @@ struct Console: View {
 
     private var reminders: some View {
         Menu {
-            Button("待处理终端 · \(link.attentionPanes.count)", systemImage: "list.bullet") {
+            Button("所有电脑的待处理事项", systemImage: "list.bullet") {
                 typing = false
                 showingAttention = true
             }
@@ -840,6 +894,7 @@ struct Console: View {
     }
 
     private var accessLabel: String {
+        if link.readOnly { return "本机只读 · 在「…」中关闭" }
         if link.controlPaused { return "电脑已暂停控制" }
         if link.waitingForTerminal { return "已连接电脑" }
         if link.switching { return "正在切换" }
@@ -893,6 +948,8 @@ struct Console: View {
             }
             reminders
             Menu {
+                Toggle("显示收藏终端栏", isOn: $pinnedBar)
+                Toggle("本机只读", isOn: $link.readOnly).disabled(busy)
                 if let previous = link.recentPanes.first {
                     Button("切回 " + link.paneLabel(previous), systemImage: "arrow.uturn.backward") {
                         typing = false
@@ -902,7 +959,7 @@ struct Console: View {
                 Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
                     typing = false
                     creating = true
-                }.disabled(busy || link.frozen != nil)
+                }.disabled(busy || link.frozen != nil || link.readOnly)
                 if link.canLocate && link.control {
                     Button("在电脑上定位", systemImage: "scope", action: link.locate).disabled(busy)
                 }
@@ -914,6 +971,10 @@ struct Console: View {
                         copying = true
                     }.disabled(busy)
                 }
+                Button("全屏阅读", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    endEditing()
+                    immersive = true
+                }.disabled(busy)
                 Button("搜索与选取终端文字", systemImage: "text.viewfinder") {
                     typing = false
                     browsingHistory = false
@@ -1118,6 +1179,7 @@ struct Console: View {
     }
 
     private var readOnlyHint: String {
+        if link.readOnly { return "本机只读" }
         if link.controlPaused { return "控制已暂停，请在电脑端检查暂停或锁屏设置" }
         if link.temporaryReadOnly { return "临时只读，可在电脑端「共享状态总览」恢复" }
         return "当前只读，请在电脑端「共享与权限」允许输入"
@@ -1126,6 +1188,18 @@ struct Console: View {
     private func terminal(_ screen: String) -> some View {
         VStack(spacing: 0) {
             header
+            if pinnedBar && link.panes.contains(where: link.pinned) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(link.matchingPanes("").filter(link.pinned)) { pane in
+                            Button { typing = false; link.choose(pane) } label: {
+                                Label(link.paneLabel(pane), systemImage: pane.id == link.target ? "checkmark" : "star")
+                                    .lineLimit(1).frame(maxWidth: 240)
+                            }.buttonStyle(.bordered).disabled(busy || pane.id == link.target)
+                        }
+                    }.font(.caption).padding(.horizontal, 12)
+                }
+            }
             if let end = link.shareEndsAt {
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
                     let seconds = max(0, Int(ceil(end.timeIntervalSince(tick.date))))
@@ -1173,7 +1247,7 @@ struct Console: View {
                     Button("选择共享终端", systemImage: "rectangle.split.2x1") {
                         choosingPane = true
                     }.disabled(busy)
-                } else if link.projects.isEmpty {
+                } else if link.readOnly { Text("本机只读，等待电脑启动终端") } else if link.projects.isEmpty {
                     Text("请在电脑上启动当前终端，或允许从手机新建终端并选择项目目录。")
                         .multilineTextAlignment(.center).foregroundStyle(Ink.muted).padding(24)
                 } else {
@@ -1190,15 +1264,30 @@ struct Console: View {
 
     @ViewBuilder
     private func terminalContent(_ screen: String) -> some View {
+        reader(screen)
+        feedbackAndInput
+    }
+
+    private func reader(_ screen: String) -> some View {
         let destination = link.target
-        TerminalReader(screen: screen, colors: link.visibleColors, cursor: link.cursor,
-                       enabled: link.control && !link.inputBusy && !link.switching && !editingDraft && !preparingImage && imageData == nil,
+        return TerminalReader(screen: screen, colors: link.visibleColors, cursor: link.cursor,
+                       enabled: !immersive && link.control && !link.inputBusy && !link.switching && !editingDraft && !preparingImage && imageData == nil,
                        typing: $typing, composing: $composing,
                        sendText: { link.type($0, to: destination) },
-                       sendKey: { link.typeKey($0, to: destination) }, size: Binding(get: { textSize }, set: { textSize = $0 }), wrap: wrap, swipe: swipe, frozen: $link.frozen,
+                       sendKey: { link.typeKey($0, to: destination) }, size: Binding(get: { textSize }, set: { textSize = $0 }), wrap: wrap, swipe: { if !immersive { swipe($0) } }, frozen: $link.frozen,
                        restoredAnchor: link.readingAnchor,
+                       inspect: { content, row in
+                           guard !busy, link.target == destination else { return }
+                           endEditing()
+                           snapshot = content
+                           pressedRow = row
+                           linesVisible = true
+                       },
                        remember: { link.scrolled(to: $0, target: destination) })
             .id(link.target)
+    }
+
+    @ViewBuilder private var feedbackAndInput: some View {
         if !link.error.isEmpty {
             Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
         } else if !link.delivery.isEmpty {
@@ -1247,7 +1336,12 @@ struct Console: View {
     var body: some View {
         ZStack {
             Ink.canvas.ignoresSafeArea()
-            if let screen = link.screen { terminal(screen) } else { connectionPage }
+            if let screen = link.screen, immersive {
+                reader(screen).overlay(alignment: .topTrailing) {
+                    Button("退出全屏", systemImage: "arrow.down.right.and.arrow.up.left") { immersive = false }
+                        .labelStyle(.iconOnly).buttonStyle(.borderedProminent).padding(8)
+                }
+            } else if let screen = link.screen { terminal(screen) } else { connectionPage }
         }
         .safeAreaInset(edge: .top) {
             if link.canUndoClear {
@@ -1284,13 +1378,15 @@ struct Console: View {
         .preferredColorScheme(.dark)
         .tint(Ink.amber)
         .onAppear { link.startOnce() }
-        .sheet(isPresented: $showingAttention) { attention }
+        .sheet(isPresented: $showingAttention, onDismiss: {
+            if let pin = attentionPin, pin != link.activePin { openAttention(pin) }
+        }) { attention }
         .sheet(isPresented: $choosingComputer, onDismiss: {
             if let pin = attentionPin { openAttention(pin) }
             else if link.projectFilter != nil { choosingPane = true }
         }) { computerPicker }
         .sheet(isPresented: $showingIncidents) { incidentLog }
-        .sheet(isPresented: $choosingPane, onDismiss: { paneQuery = ""; link.clearProjectFilter() }) { sharedItems }
+        .sheet(isPresented: $choosingPane, onDismiss: { paneQuery = ""; filter = .all; link.clearProjectFilter() }) { sharedItems }
         .sheet(isPresented: $showingCommands) {
             CommandBox(link: link) { editingDraft = true; draftFocused = true }
         }
@@ -1306,15 +1402,15 @@ struct Console: View {
         } message: { _ in
             Text(link.destinationLabel + "\n当前输入行会保留。请先核对已有文字，避免拼接或执行未完成的命令。")
         }
-        .alert(link.resendRequest?.returnTicket == nil ? "上次发送可能已生效" : "仅补发回车？", isPresented: Binding(
+        .alert(link.resendRequest?.uncertain == false ? "发送前确认" : (link.resendRequest?.returnTicket == nil ? "上次发送可能已生效" : "仅补发回车？"), isPresented: Binding(
             get: { link.resendRequest != nil }, set: { if !$0 { link.resendRequest = nil } }),
             presenting: link.resendRequest) { request in
             Button("取消", role: .cancel) {}
-            Button(request.returnTicket != nil ? "仅补发回车" : (request.execute ? "再次发送并回车" : "再次输入文字"), role: .destructive) {
+            Button(request.returnTicket != nil ? "仅补发回车" : (request.execute ? "确认发送并回车" : "确认只输入"), role: request.uncertain ? .destructive : nil) {
                 link.confirmResend(request)
             }
         } message: { request in
-            Text(link.destinationLabel + (request.returnTicket != nil
+            Text(link.destinationLabel + "\n" + request.preview + (!request.uncertain ? "" : request.returnTicket != nil
                 ? "\n文字已输入。请核对当前输入行，确认后只发送一次回车。"
                 : "\n请先核对终端。重复发送可能导致命令执行两次。"))
         }
@@ -1358,6 +1454,8 @@ struct Console: View {
         } message: { record in
             Text(link.computerName(record) + " · " + record.address + "\n同时删除该电脑的本机草稿和常用命令。如需撤销授权，请在电脑上移除设备。")
         }
+        .statusBarHidden(immersive)
+        .sheet(isPresented: $linesVisible, onDismiss: { snapshot = ""; pressedRow = nil }) { OutputLines(snapshot, focus: pressedRow) }
         .sheet(isPresented: $copying, onDismiss: { snapshot = ""; link.resetHistory() }) {
             ScreenSearch(snapshot: snapshot, link: link, historyMode: browsingHistory, size: textSize)
         }
@@ -1430,6 +1528,8 @@ struct Console: View {
             highlightTarget = false
         }
         .onChange(of: link.target) { _, _ in
+            immersive = false
+            linesVisible = false
             copying = false
             snapshot = ""
             confirmingInterrupt = false
@@ -1461,7 +1561,7 @@ struct Console: View {
         }
         .onChange(of: link.screen == nil) { _, disconnected in
             if disconnected {
-                showingAttention = false; link.frozen = nil; copying = false; snapshot = ""; creating = false; leaving = false; typing = false
+                immersive = false; linesVisible = false; showingAttention = false; link.frozen = nil; copying = false; snapshot = ""; creating = false; leaving = false; typing = false
                 choosingPane = false; choosingComputer = false
             } else if let pin = attentionPin, pin == link.activePin {
                 lastOverview = pin

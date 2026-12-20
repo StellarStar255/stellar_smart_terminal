@@ -137,6 +137,42 @@ extension Link {
         let output = NSMutableAttributedString(string: "树🌳\nABC")
         TerminalColors.apply([[5, 3, 0xf03030, -1], [Int.max, 9, 0, 0]], source: "树🌳  ABC", to: output)
         precondition(output.attribute(.foregroundColor, at: 4, effectiveRange: nil) != nil)
+        stage("wrapped source rows")
+        let surface = TerminalSurface.Surface()
+        surface.frame = CGRect(x: 0, y: 0, width: 110, height: 420)
+        surface.render("树🌳换行测试 Maple Grove\nError /tmp/book.txt", cursor: nil,
+                       size: 14, holdCaret: false, width: 110)
+        surface.layoutIfNeeded()
+        let line = surface.output.position(from: surface.output.beginningOfDocument,
+                                           offset: "树🌳换行测试 Maple Grove\n".utf16.count)!
+        let caret = surface.output.caretRect(for: line)
+        precondition(surface.sourceRow(at: CGPoint(x: 3, y: caret.midY)) == 1)
+        stage("read only and preview")
+        readOnly = true
+        key("return")
+        type("blocked", to: target)
+        submit()
+        precondition(!control && !sending && keystrokes.isEmpty)
+        precondition(Link().readOnly)
+        readOnly = false
+        precondition(rxBytes > 0 && txBytes > 0)
+        draft = ""
+        type(String(repeating: "a", count: 301), to: target)
+        precondition(resendRequest?.execute == false && !sending)
+        type("one\ntwo", to: target)
+        precondition(draft.count == 301)
+        draft = "one\ntwo"
+        submit()
+        precondition(resendRequest?.uncertain == false && !sending)
+        precondition(resendRequest!.preview.hasPrefix("2 行"))
+        let stalePreview = resendRequest!
+        draft = "unfinished"
+        confirmResend(stalePreview)
+        precondition(resendRequest == nil && !sending)
+        toggleGroup("all", mode: "all")
+        precondition(foldedGroup("all", mode: "all"))
+        toggleGroup("all", mode: "all")
+        precondition(PaneFilter.running.includes("output") && !PaneFilter.failed.includes("waiting"))
         stage("reading")
         frozen = snapshot
         let point = UnitPoint(x: 0, y: 0.4)
@@ -231,6 +267,19 @@ extension Link {
         precondition(summary(for: computers.first { $0.pin == pin }!)?.total == 2)
         precondition(socket === secondSocket && control && summary(for: second)?.total == 2)
         precondition(summaryDates[pin] != nil && summaryDates[second.pin] == nil)
+        stage("bounded discovery")
+        let offline = (1...5).map { n in
+            Invite(v: 1, host: "127.0.0.1", port: 1, pin: String(repeating: String(n), count: 64),
+                   secret: String(repeating: "x", count: 43))
+        }
+        let reachable = computers.first { $0.pin == pin }!
+        var discovered = false
+        let scan = ComputerDiscovery(offline + [reachable]) { found, _ in discovered = found[pin] != nil }
+        scan.begin()
+        precondition(scan.activeProbeCount == 4)
+        await until { discovered }
+        scan.cancel()
+        precondition(scan.activeProbeCount == 0 && socket === secondSocket)
         stage("offline summary and recovery")
         let cached = summaryDates[pin]
         online[pin] = nil
@@ -284,6 +333,11 @@ extension Link {
             reconnect()
             await until { self.control }
             precondition(draft == sample)
+            let savedStage = try! DraftStore.load(draftKey!)?.stage
+            precondition(savedStage == (sample == "first sample" ? PendingStage.text.rawValue : PendingStage.returned.rawValue))
+            stages.removeAll()
+            unconfirmed = nil
+            _ = try! storedDraft(draftKey!)
             precondition(uncertainNotice?.contains(sample == "first sample" ? "文字未确认" : "回车未确认") == true)
             submit()
             precondition(resendRequest != nil && !sending)
