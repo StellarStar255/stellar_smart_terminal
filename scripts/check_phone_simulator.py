@@ -100,7 +100,7 @@ def sim(*args):
     return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=35).strip()
 
 
-def check(folder, *, scene=False):
+def check(folder, *, scene=False, overview=False):
     devices = json.loads(sim("list", "devices", "booted", "-j"))["devices"]
     phones = [dev["udid"] for group in devices.values() for dev in group
               if "iPhone" in dev.get("deviceTypeIdentifier", "")]
@@ -113,7 +113,10 @@ def check(folder, *, scene=False):
     source = project / "TerminalPhone"
     entry = source / "TerminalPhone.swift"
     text = entry.read_text()
-    if scene:
+    if overview:
+        assert text.count("link.startOnce()") == 1
+        entry.write_text(text.replace("link.startOnce()", "Task { await checkOverview() }"))
+    elif scene:
         assert text.count("link.startOnce()") == 1
         entry.write_text(text.replace("link.startOnce()", "link.startSceneCheck()"))
     else:
@@ -123,7 +126,7 @@ def check(folder, *, scene=False):
     peers = (folder / "north", folder / "south")
     services = []
     try:
-        suite = (ROOT / "tests/PhoneChecks.swift").read_text()
+        suite = (ROOT / "tests" / ("PhoneOverviewChecks.swift" if overview else "PhoneChecks.swift")).read_text()
         for path, key in zip(peers, ("TEST_INVITATION", "OTHER_INVITATION")):
             path.mkdir()
             service = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--peer", str(path)])
@@ -133,7 +136,7 @@ def check(folder, *, scene=False):
                     break
                 time.sleep(.1)
             suite = suite.replace(key, (path / "invite").read_text())
-        with (source / "Link.swift").open("a") as link:
+        with (entry if overview else source / "Link.swift").open("a") as link:
             link.write("\n" + suite)
         build = folder / "build"
         subprocess.run(["xcodebuild", "-quiet", "-project", str(project / "TerminalPhone.xcodeproj"),
@@ -143,17 +146,17 @@ def check(folder, *, scene=False):
         sim("install", device, str(build / "Build/Products/Debug-iphonesimulator/TerminalPhone.app"))
         try:
             result = Path(sim("get_app_container", device, bundle, "data")) / "Documents/result"
-            stages = [f"cycle{i}" for i in range(8)] if scene else ["paired"]
+            stages = [f"cycle{i}" for i in range(8)] if scene else ([] if overview else ["paired"])
             for stage in [*stages, "PASS"]:
                 sim("launch", device, bundle)
-                for _ in range(300):
+                for _ in range(1100 if overview else 300):
                     if result.exists() and result.read_text() == stage:
                         break
                     time.sleep(.1)
                 else:
                     raise RuntimeError("Failed after " + (result.read_text() if result.exists() else "launch"))
                 assert not any((path / "unexpected-write").exists() for path in peers)
-                if stage == "PASS" and not scene:
+                if stage == "PASS" and not scene and not overview:
                     assert (peers[1] / "consumed").exists()
                 print(stage, flush=True)
                 if scene and stage != "PASS":
@@ -174,4 +177,4 @@ if __name__ == "__main__":
         peer(Path(sys.argv[2]))
     else:
         with tempfile.TemporaryDirectory(prefix="terminal-check-") as temp:
-            check(Path(temp), scene="--scene" in sys.argv[1:])
+            check(Path(temp), scene="--scene" in sys.argv[1:], overview="--overview" in sys.argv[1:])

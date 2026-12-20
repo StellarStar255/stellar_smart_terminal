@@ -112,6 +112,14 @@ struct ScreenSearch: View {
     @State private var generation: UUID?
     @State private var focus = 0
 
+    @State private var matchCase = false
+    @State private var regex = false
+    @State private var preview = false
+    @State private var searchError = ""
+    @State private var searchTask: Task<Void, Never>?
+    @State private var readingCommands = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     private func navigate(_ step: Int) {
         searchingOlder = false
         jumpRange = nil
@@ -129,6 +137,8 @@ struct ScreenSearch: View {
 
     private func updatePage() {
         guard let page = link.history else {
+            searchTask?.cancel()
+            searchTask = nil
             snapshot = ""
             ranges = []
             jumpRange = nil
@@ -140,17 +150,41 @@ struct ScreenSearch: View {
         let previous = prepend && ranges.indices.contains(index) ? ranges[index].location + shift : nil
         generation = page.generation
         snapshot = page.text
-        ranges = Self.matches(snapshot, query: query)
-        index = previous.flatMap { location in ranges.firstIndex { $0.location == location } } ?? 0
         if prepend, let old = jumpRange {
             jumpRange = NSRange(location: old.location + shift, length: old.length)
         } else { jumpRange = nil; jumpNotice = "" }
-        if searchingOlder {
+        search(previous: previous, shift: shift, hasMore: !page.before.isEmpty)
+    }
+
+    private func search(previous: Int? = nil, shift: Int = 0, hasMore: Bool = false) {
+        searchTask?.cancel()
+        searchTask = nil
+        ranges = []
+        index = 0
+        searchError = ""
+        guard !query.isEmpty else { return }
+        let text = snapshot, term = query, exact = matchCase, pattern = regex
+        searchTask = Task {
+            if shift == 0 {
+                do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
+            }
+            let worker = Task.detached(priority: .userInitiated) {
+                Self.scan(text, query: term, matchCase: exact, regex: pattern)
+            }
+            let result = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+            guard !Task.isCancelled else { return }
+            searchTask = nil
+            searchError = result.error
+            ranges = result.hits
+            index = previous.flatMap { location in ranges.firstIndex { $0.location == location } } ?? 0
+            if shift == 0 { focus += 1 }
+            if !searchError.isEmpty { searchingOlder = false }
+            guard searchingOlder else { return }
             if let found = ranges.lastIndex(where: { $0.location < shift }) {
                 index = found
                 searchingOlder = false
                 focus += 1
-            } else if page.before.isEmpty || shift <= 0 {
+            } else if !hasMore || shift <= 0 {
                 searchingOlder = false
                 jumpNotice = "更早的已加载内容中无匹配"
             } else { link.loadHistory() }
@@ -162,19 +196,82 @@ struct ScreenSearch: View {
     @State private var index = 0
     @Environment(\.dismiss) private var dismiss
 
-    static func matches(_ text: String, query: String) -> [NSRange] {
-        guard !query.isEmpty else { return [] }
+    nonisolated static func scan(_ text: String, query: String, matchCase: Bool, regex: Bool) -> (hits: [NSRange], error: String) {
+        guard !query.isEmpty else { return ([], "") }
         let source = text as NSString
         var result: [NSRange] = []
+        if regex {
+            guard query.utf8.count <= 1024 else { return ([], "正则表达式过长") }
+            let options: NSRegularExpression.Options = matchCase ? [.anchorsMatchLines] : [.anchorsMatchLines, .caseInsensitive]
+            guard let expression = try? NSRegularExpression(pattern: query, options: options) else {
+                return ([], "正则表达式格式有误")
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            var timedOut = false
+            expression.enumerateMatches(in: text, options: [.reportProgress],
+                                        range: NSRange(location: 0, length: source.length)) { hit, _, stop in
+                if Task.isCancelled || ContinuousClock.now > deadline {
+                    timedOut = true
+                    stop.pointee = true
+                } else if let hit, hit.range.length > 0 { result.append(hit.range) }
+            }
+            return timedOut ? ([], "搜索超时，请简化正则表达式") : (result, "")
+        }
         var offset = 0
-        while offset < source.length {
-            let range = source.range(of: query, options: .caseInsensitive,
+        while offset < source.length && !Task.isCancelled {
+            let range = source.range(of: query, options: matchCase ? [] : .caseInsensitive,
                                      range: NSRange(location: offset, length: source.length - offset))
             guard range.location != NSNotFound, range.length > 0 else { break }
             result.append(range)
             offset = NSMaxRange(range)
         }
-        return result
+        return (result, "")
+    }
+
+    private var searchOptions: some View {
+        Menu {
+            Toggle("区分大小写", isOn: $matchCase)
+            Toggle("正则表达式", isOn: $regex)
+            Toggle("预览上下文", isOn: $preview)
+        } label: {
+            Image(systemName: matchCase || regex || preview ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                .frame(width: 36, height: 44)
+        }.accessibilityLabel("搜索选项")
+    }
+
+    private var contextText: String {
+        guard ranges.indices.contains(index) else { return "" }
+        let hit = ranges[index]
+        let source = snapshot as NSString
+        let start = max(0, hit.location - 60)
+        let end = min(source.length, hit.location + min(hit.length, 100) + 60)
+        return source.substring(with: source.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: end - start)))
+    }
+
+    private func copyOutput(_ output: String) {
+        guard link.canReadHistory else { return }
+        guard !output.isEmpty else { jumpNotice = "命令标记后没有输出"; return }
+        UIPasteboard.general.setItems([["public.utf8-plain-text": output]], options: [.localOnly: true])
+        jumpNotice = "已复制标记后的输出，可能包含提示符"
+    }
+
+    @ViewBuilder private var commandReader: some View {
+        NavigationStack {
+            if let page = link.history, link.canReadHistory {
+                List(page.commands.reversed(), id: \.self) { row in
+                    NavigationLink {
+                        ScrollView {
+                            Text(page.output(after: row)).font(.system(.body, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading).padding().textSelection(.enabled)
+                        }
+                        .navigationTitle(page.rows[row]).navigationBarTitleDisplayMode(.inline)
+                        .toolbar { Button("复制输出") { copyOutput(page.output(after: row)); readingCommands = false } }
+                    } label: { Text(page.rows[row]).font(.system(.body, design: .monospaced)).lineLimit(3) }
+                }
+                .navigationTitle("已加载的命令段").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("完成") { readingCommands = false } }
+            }
+        }
     }
 
     enum Destination: String, CaseIterable {
@@ -210,6 +307,14 @@ struct ScreenSearch: View {
     }
 
     @ViewBuilder private var historyControls: some View {
+        ViewThatFits(in: .horizontal) {
+            historyActions
+            ScrollView(.horizontal) { historyActions.fixedSize(horizontal: true, vertical: false) }
+        }
+        historyDetails
+    }
+
+    private var historyActions: some View {
         HStack {
             if link.loadingHistory { ProgressView() }
             if searchingOlder {
@@ -219,6 +324,13 @@ struct ScreenSearch: View {
                     Button("加载更早内容") { link.loadHistory() }.disabled(link.loadingHistory)
                 }
                 Spacer()
+                Menu("命令") {
+                    Button("分段阅读") { readingCommands = true }.disabled(page.commands.isEmpty)
+                    Button("复制最近命令输出") {
+                        if let row = page.commands.last { copyOutput(page.output(after: row)) }
+                        else { jumpNotice = "没有命令标记，请先加载更早内容" }
+                    }
+                }
                 Menu("跳转") {
                     ForEach(Destination.allCases, id: \.self) { kind in
                         Button(kind.rawValue) { jump(kind) }
@@ -228,12 +340,15 @@ struct ScreenSearch: View {
             Spacer()
             Button("刷新") { link.loadHistory(refresh: true) }.disabled(link.loadingHistory)
         }.font(.subheadline)
+    }
+
+    @ViewBuilder private var historyDetails: some View {
         if let page = link.history {
             HStack {
                 Text("已加载 \(page.rows.count) 行" + (page.limited ? " · 已达阅读上限" : page.before.isEmpty ? " · 已到开头" : ""))
                 Spacer()
                 if !query.isEmpty && !page.before.isEmpty && !searchingOlder {
-                    Button("查找更早匹配", action: findEarlier).disabled(link.loadingHistory)
+                    Button("查找更早匹配", action: findEarlier).disabled(link.loadingHistory || searchTask != nil || !searchError.isEmpty)
                 }
             }.font(.caption)
         }
@@ -247,20 +362,29 @@ struct ScreenSearch: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 4) {
-                HStack {
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+                layout {
                     TextField(historyMode ? "搜索已加载的历史" : "搜索当前屏幕", text: $query)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { navigate(1) }
-                    if !query.isEmpty {
-                        Text(ranges.isEmpty ? "无匹配" : "\(index + 1)/\(ranges.count)").monospacedDigit().font(.caption)
-                        Button { navigate(-1) } label: {
-                            Image(systemName: "chevron.up").frame(width: 34, height: 44)
-                        }.disabled(ranges.isEmpty).accessibilityLabel("上一处")
-                        Button { navigate(1) } label: {
-                            Image(systemName: "chevron.down").frame(width: 34, height: 44)
-                        }.disabled(ranges.isEmpty).accessibilityLabel("下一处")
+                    HStack(spacing: 4) {
+                        searchOptions
+                        if searchTask != nil { ProgressView() } else if !query.isEmpty {
+                            Text(ranges.isEmpty ? "无匹配" : "\(index + 1)/\(ranges.count)").monospacedDigit().font(.caption)
+                            Button { navigate(-1) } label: {
+                                Image(systemName: "chevron.up").frame(width: 34, height: 44)
+                            }.disabled(ranges.isEmpty).accessibilityLabel("上一处")
+                            Button { navigate(1) } label: {
+                                Image(systemName: "chevron.down").frame(width: 34, height: 44)
+                            }.disabled(ranges.isEmpty).accessibilityLabel("下一处")
+                        }
                     }
+                }
+                if !searchError.isEmpty { Text(searchError).font(.caption).foregroundStyle(.orange) }
+                if preview && !contextText.isEmpty {
+                    Text(contextText).font(.caption.monospaced()).lineLimit(4).truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(6).background(.thinMaterial)
                 }
                 if historyMode {
                     historyControls
@@ -270,8 +394,8 @@ struct ScreenSearch: View {
                             Button("有新输出，搜索最新内容") {
                                 guard let current = link.latestScreen else { return }
                                 index = 0
-                                ranges = Self.matches(current, query: query)
                                 snapshot = current
+                                search()
                             }.font(.footnote)
                         }
                     }
@@ -291,16 +415,17 @@ struct ScreenSearch: View {
             .onChange(of: link.historyError) { _, error in
                 if !error.isEmpty { searchingOlder = false }
             }
-            .onDisappear { searchingOlder = false }
+            .sheet(isPresented: $readingCommands) { commandReader }
+            .onDisappear { searchingOlder = false; searchTask?.cancel() }
             .navigationTitle(historyMode ? "终端回滚历史" : "搜索与选取文字").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { dismiss() } }
-            .onChange(of: query) { _, value in
+            .onChange(of: [query, String(matchCase), String(regex)]) { _, _ in
                 jumpNotice = ""
                 index = 0
                 searchingOlder = false
                 jumpRange = nil
                 focus += 1
-                ranges = Self.matches(snapshot, query: value)
+                search()
             }
         }
     }
@@ -337,7 +462,8 @@ private struct HighlightedSnapshot: UIViewRepresentable {
         let cache = context.coordinator
         let changed = cache.text != text
         guard changed || cache.ranges != ranges || cache.index != index || cache.focus != focus else { return }
-        let preserve = changed && cache.focus == focus && !cache.text.isEmpty && text.hasSuffix(cache.text)
+        let shouldFocus = cache.focus != focus
+        let preserve = changed && !shouldFocus && !cache.text.isEmpty && text.hasSuffix(cache.text)
         if changed {
             let shift = text.utf16.count - cache.text.utf16.count
             let selection = view.selectedRange
@@ -378,7 +504,7 @@ private struct HighlightedSnapshot: UIViewRepresentable {
         storage.endEditing()
         cache.ranges = ranges
         cache.index = index
-        guard !preserve, ranges.indices.contains(index) else { return }
+        guard shouldFocus, ranges.indices.contains(index) else { return }
         let target = ranges[index]
         DispatchQueue.main.async { [weak view] in
             guard let view, view.window != nil, cache.index == index,

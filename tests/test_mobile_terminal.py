@@ -2605,3 +2605,23 @@ def test_repeated_revoke_releases_connections_and_timers(share):
         if step % 10 == 9:
             gc.collect()
             assert all(ref() is None or mobile.sip.isdeleted(ref()) for ref in refs)
+
+
+def test_pane_path_requires_exact_visible_launch_folder(share, tmp_path):
+    dialog, _ = share
+    folder = tmp_path / "North" / "Garden"
+    folder.mkdir(parents=True)
+    dialog.terminal._working_dir = str(folder)
+    dialog.control.setChecked(True)
+    dialog.launch.setChecked(True)
+    key = next(iter(dialog.projects))
+    assert dialog.pane_info(dialog.primary, include_input=True)["launchFolder"] == key
+    assert "launchFolder" not in dialog.pane_info(dialog.primary)
+    dialog.terminal._working_dir = str(tmp_path / "South" / "Garden")
+    assert "launchFolder" not in dialog.pane_info(dialog.primary, include_input=True)
+    dialog.terminal._working_dir = str(folder)
+    dialog.terminal._ssh_recovery = True
+    assert "launchFolder" not in dialog.pane_info(dialog.primary, include_input=True)
+    dialog.terminal._ssh_recovery = None
+    dialog.launch.setChecked(False)
+    assert "launchFolder" not in dialog.pane_info(dialog.primary, include_input=True)

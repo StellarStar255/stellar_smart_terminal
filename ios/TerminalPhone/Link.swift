@@ -34,10 +34,11 @@ final class CertificatePin: @unchecked Sendable {
     private var result: Bool?
     var matched: Bool? { lock.withLock { result } }
 
-    func connection(to url: URL, fingerprint: String) -> NWConnection {
+    func connection(to url: URL, fingerprint: String, verifying: (() -> Void)? = nil) -> NWConnection {
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
         sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { [self] _, trust, complete in
+            verifying?()
             let reference = sec_trust_copy_ref(trust).takeRetainedValue()
             let leaf = (SecTrustCopyCertificateChain(reference) as? [SecCertificate])?.first
             let valid = leaf.map {
@@ -151,6 +152,7 @@ struct Pane: Identifiable {
     var windowID = ""
     var project = ""
     var projectID = ""
+    var launchFolder: String?
     var inputStatus: String?
     static func ownership(_ row: [String: String]) -> String? {
         switch row["inputState"] {
@@ -462,6 +464,7 @@ final class Link: ObservableObject {
     @Published var draft = "" {
         didSet {
             if draft != oldValue {
+                restoredDraftInfo = nil
                 clearedDraft = nil
                 returnRetry = nil
                 resendRequest = nil
@@ -470,6 +473,22 @@ final class Link: ObservableObject {
             saveDraft(draft, key: draftKey, deferWrite: !draft.isEmpty)
         }
     }
+    @Published private(set) var restoredDraftInfo: String?
+    private var draftDates: [DraftKey: Date] = [:]
+
+    struct ClearRequest {
+        let key: DraftKey
+        let text: String
+    }
+    var clearRequest: ClearRequest? {
+        guard let draftKey, !draft.isEmpty else { return nil }
+        return ClearRequest(key: draftKey, text: draft)
+    }
+    func confirmDiscard(_ request: ClearRequest) {
+        guard request.key == draftKey, request.text == draft else { return }
+        discardCurrentDraft()
+    }
+
     @Published private(set) var draftWarning = ""
     @Published private(set) var delivery = ""
     private var draftKey: DraftKey?
@@ -503,6 +522,7 @@ final class Link: ObservableObject {
     private func saveDraft(_ text: String, key: DraftKey, deferWrite: Bool = false) {
         if cleanupFailures[key.computer] != nil { excludeFromCleanup(key.computer, id: DraftStore.identifier(key)) }
         drafts[key] = text
+        draftDates[key] = text.isEmpty ? nil : Date()
         guard key.persistent else { return }
         if pendingDraft?.key != key { flushDraft() }
         cancelDraftWrite()
@@ -595,9 +615,14 @@ final class Link: ObservableObject {
         loadingDraft = true
         defer { loadingDraft = false }
         draftWarning = ""
+        restoredDraftInfo = nil
         do {
             if let cached = drafts[key] { draft = cached }
             else { draft = key.persistent && autosaveDrafts ? try storedDraft(key) : "" }
+            if !draft.isEmpty {
+                let when = draftDates[key].map { " · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
+                restoredDraftInfo = (memoryOnly[key] != nil || failedDrafts[key] != nil || !key.persistent ? "恢复未保存草稿" : "恢复草稿") + " · " + destinationLabel + when
+            }
         } catch {
             draft = ""
             draftWarning = "无法读取本机草稿"
@@ -625,6 +650,7 @@ final class Link: ObservableObject {
         if let key = pendingDraft?.key, removed(key) { cancelDraftWrite() }
         if let key = unconfirmed?.key, removed(key) { unconfirmed = nil }
         if let key = clearedDraft?.key, removed(key) { clearedDraft = nil }
+        draftDates = draftDates.filter { !removed($0.key) }
         drafts = drafts.filter { !removed($0.key) }
         if let draftKey, removed(draftKey) {
             loadingDraft = true
@@ -901,6 +927,49 @@ final class Link: ObservableObject {
     @Published var sentImage = false
     private var sendingImage = false
     @Published var error = ""
+    @Published private var computerOrder = UserDefaults.standard.stringArray(forKey: "phone.computerOrder") ?? [] {
+        didSet { UserDefaults.standard.set(computerOrder, forKey: "phone.computerOrder") }
+    }
+
+    // Display order must never change the selected record in Keychain.
+    var orderedComputers: [Invite] {
+        guard !computerOrder.isEmpty else { return computers }
+        let pins = Set(computerOrder)
+        return computerOrder.compactMap { pin in computers.first { $0.pin == pin } }
+            + computers.filter { !pins.contains($0.pin) }
+    }
+
+    func moveComputers(from offsets: IndexSet, to end: Int) {
+        var pins = orderedComputers.map(\.pin)
+        pins.move(fromOffsets: offsets, toOffset: end)
+        computerOrder = pins
+    }
+
+    func moveProjects(from offsets: IndexSet, to end: Int) {
+        projectLinks.move(fromOffsets: offsets, toOffset: end)
+    }
+
+    @Published private var sizes = UserDefaults.standard.dictionary(forKey: "phone.computerSizes") as? [String: Double] ?? [:] {
+        didSet { UserDefaults.standard.set(sizes, forKey: "phone.computerSizes") }
+    }
+
+    func fontSize(default fallback: Double) -> Double {
+        guard let pin = activePin else { return fallback }
+        return sizes[pin] ?? fallback
+    }
+
+    func setFontSize(_ value: Double) {
+        guard let pin = activePin, computers.contains(where: { $0.pin == pin }) else { return }
+        sizes[pin] = min(24, max(10, value))
+    }
+
+    func projectPath(_ pane: Pane) -> String? {
+        guard control, !switching, let key = pane.launchFolder,
+              panes.contains(where: { $0.session == pane.session && $0.id == pane.id && $0.launchFolder == key })
+        else { return nil }
+        return projects.first { $0.id == key }?.name
+    }
+
     @Published private(set) var computers = PairedComputer.read() ?? []
     var saved: Invite? { computers.first }
     @Published private(set) var online: [String: Invite] = [:]
@@ -1006,6 +1075,7 @@ final class Link: ObservableObject {
         }
     }
 
+    private weak var connectionPin: CertificatePin?
     private var socket: NWConnection?
     private var heartbeat: Task<Void, Never>?
     private var lastResponse = ContinuousClock.now
@@ -1047,6 +1117,19 @@ final class Link: ObservableObject {
         guard let item = returnRetry else { return false }
         return item.key == composerDestination && item.target == target && item.content == draft
             && item.ticket != nil && !inputBusy && control && !switching && !sending
+    }
+
+    enum PendingStage: String {
+        case text = "文字未确认，回车未发送"
+        case input = "文字未确认"
+        case entered = "文字已输入，回车未发送"
+        case returned = "文字已输入，回车未确认"
+    }
+    @Published private var pendingStage: PendingStage = .text
+    var uncertainNotice: String? {
+        guard !sending, !draft.isEmpty, let key = draftKey, isUncertain(draft, key) else { return nil }
+        guard unconfirmed?.key == key, unconfirmed?.content == draft else { return "上次发送结果未知，请先核对终端" }
+        return pendingStage.rawValue + "，请先核对终端"
     }
 
     private var pendingText: Submission?
@@ -1110,6 +1193,7 @@ final class Link: ObservableObject {
 
     private func storedDraft(_ key: DraftKey) throws -> String {
         guard let entry = try DraftStore.load(key) else { return "" }
+        draftDates[key] = entry.modified
         if entry.uncertain == true { uncertainInputs[key, default: []].insert(fingerprint(entry.text)) }
         return entry.text
     }
@@ -1148,6 +1232,7 @@ final class Link: ObservableObject {
             sending = true
             error = ""
             commandStarted = .now
+            pendingStage = .returned
             showDelivery("正在补发回车…")
             send(["key": "return", "target": target, "afterText": ticket], on: ws)
         } else {
@@ -1196,7 +1281,37 @@ final class Link: ObservableObject {
                               running: panes.filter { ["running", "submitted", "output"].contains($0.state) }.count,
                               failed: panes.filter { $0.state == "failed" }.count)
         }
-        return online[computer.pin] != nil ? summaries[computer.pin] : nil
+        return summaries[computer.pin]
+    }
+
+    private var refreshMisses: [String: Int] = [:]
+    private var nextProbe: [String: ContinuousClock.Instant] = [:]
+
+    func staleSummary(_ pin: String) -> Bool {
+        refreshMisses[pin] != nil || online[pin] == nil
+    }
+
+    private func updateSummary(_ pin: String, counts: PaneCounts?) {
+        if let counts {
+            summaries[pin] = counts
+            summaryDates[pin] = Date()
+            refreshMisses[pin] = nil
+            nextProbe[pin] = nil
+        } else {
+            let misses = min(4, (refreshMisses[pin] ?? 0) + 1)
+            refreshMisses[pin] = misses
+            // Back off this peer only. Leave room for the discovery deadline.
+            nextProbe[pin] = .now.advanced(by: .seconds((30 << (misses - 1)) - 4))
+        }
+    }
+
+    func pollComputers() {
+        guard !searching else { return }
+        discover(.refresh, scheduled: true)
+    }
+
+    func stopPolling() {
+        if searching && !choosing { stopDiscovery() }
     }
 
     func refreshComputers() {
@@ -1217,7 +1332,7 @@ final class Link: ObservableObject {
         choosing = false
     }
 
-    private func discover(_ mode: Search) {
+    private func discover(_ mode: Search, scheduled: Bool = false) {
         guard let saved else { return }
         stopDiscovery()
         if mode != .refresh, attempts > 0,
@@ -1226,7 +1341,11 @@ final class Link: ObservableObject {
             trace("第 \(incidents[index].retries) 次重试")
         }
         let records = mode == .selected ? [saved] : computers
-        let candidates = records.filter { screen == nil || $0.pin != current?.pin }
+        let candidates = records.filter { record in
+            if screen != nil && record.pin == current?.pin { return false }
+            if scheduled, let due = nextProbe[record.pin], due > .now { return false }
+            return true
+        }
         guard !candidates.isEmpty else { return }
         searching = true
         choosing = mode != .refresh
@@ -1242,17 +1361,18 @@ final class Link: ObservableObject {
         }
         if mode == .automatic { online.removeAll() }
         if mode == .selected { online[saved.pin] = nil }
-        var updated = Set<String>()
+        var updated: [String: PaneCounts] = [:]
         discovery = ComputerDiscovery(candidates) { [weak self] found, done in
             guard let self else { return }
-            self.online.merge(found) { _, new in new }
+            if mode != .refresh { self.online.merge(found) { _, new in new } }
             // Give the most recently selected computer first refusal, even if
             // another machine responds earlier. Never roam during a session.
             guard done || (self.choosing && found[saved.pin] != nil) else { return }
             if mode == .refresh {
-                self.online = found
-                self.summaries = self.summaries.filter { updated.contains($0.key) }
-                self.summaryDates = self.summaryDates.filter { updated.contains($0.key) }
+                for record in candidates {
+                    self.online[record.pin] = found[record.pin]
+                    self.updateSummary(record.pin, counts: updated[record.pin])
+                }
             }
             self.stopDiscovery()
             guard mode != .refresh, !self.connected else { return }
@@ -1266,11 +1386,7 @@ final class Link: ObservableObject {
             }
         }
         if mode == .refresh {
-            discovery?.report = { [weak self] pin, counts in
-                updated.insert(pin)
-                self?.summaries[pin] = counts
-                self?.summaryDates[pin] = Date()
-            }
+            discovery?.report = { pin, counts in updated[pin] = counts }
         }
         discovery?.begin()
     }
@@ -1374,6 +1490,10 @@ final class Link: ObservableObject {
         retryCleanup()
         summaries[saved.pin] = nil
         summaryDates[saved.pin] = nil
+        computerOrder.removeAll { $0 == saved.pin }
+        sizes[saved.pin] = nil
+        nextProbe[saved.pin] = nil
+        refreshMisses[saved.pin] = nil
         projectLinks.removeAll { $0.pin == saved.pin }
         bookmarks.removeAll { $0.key.computer == saved.pin }
         incidents.removeAll { $0.pin == saved.pin }
@@ -1504,7 +1624,14 @@ final class Link: ObservableObject {
         favorites = Set(UserDefaults.standard.stringArray(forKey: "favoriteProjects." + invite.pin) ?? [])
         autoRetry = savedConnection
         let pin = CertificatePin()
-        let ws = pin.connection(to: url, fingerprint: invite.pin)
+        let ws = pin.connection(to: url, fingerprint: invite.pin) { [weak self, weak pin] in
+            Task { @MainActor in
+                guard let self, let pin, self.connectionPin === pin, self.screen == nil,
+                      self.status == "正在连接电脑…" else { return }
+                self.status = "正在核对电脑身份…"
+            }
+        }
+        connectionPin = pin
         socket = ws
         connected = true
         error = ""
@@ -1520,7 +1647,7 @@ final class Link: ObservableObject {
                         self.disconnect("无法核对电脑证书，已停止连接")
                         return
                     }
-                    self.status = savedConnection ? "正在恢复共享…" : "正在配对…"
+                    self.status = savedConnection ? "正在获取共享终端…" : "正在配对…"
                     self.receive(on: ws)
                     if savedConnection {
                         var login = ["resume": invite.secret, "diagnose": "1", "frameAck": "1", "colors": "1"]
@@ -1638,6 +1765,7 @@ final class Link: ObservableObject {
                 }
                 if let credential = reply["credential"] as? String, credential.count == 43,
                    let invite = self.current, !self.code.isEmpty {
+                    self.status = "正在获取共享终端…"
                     let record = Invite(v: 1, host: invite.host, port: invite.port, pin: invite.pin, secret: credential)
                     if let records = PairedComputer.edit(record) {
                         self.computers = records
@@ -1687,7 +1815,7 @@ final class Link: ObservableObject {
                             guard let key = row["id"], let name = row["name"] else { return nil }
                             return Pane(session: row["session"] ?? key, state: row["state"] ?? "idle", unread: row["unread"] == "1", id: key, name: name,
                                         window: row["window"] ?? "", windowID: row["windowID"] ?? "",
-                                        project: row["project"] ?? "", projectID: row["projectID"] ?? "", inputStatus: Pane.ownership(row))
+                                        project: row["project"] ?? "", projectID: row["projectID"] ?? "", launchFolder: row["launchFolder"], inputStatus: Pane.ownership(row))
                         }
                         self.projects = (reply["projects"] as? [[String: String]] ?? []).compactMap { row in
                             guard let key = row["id"], let path = row["name"] else { return nil }
@@ -1759,6 +1887,7 @@ final class Link: ObservableObject {
                     let returnRejected = self.awaitingReturn && !ok
                     if var text = self.pendingText {
                         self.pendingText = nil
+                        if ok { self.pendingStage = .entered }
                         text.ticket = reply["inputTicket"] as? String
                         if ok {
                             if !text.execute {
@@ -1832,9 +1961,15 @@ final class Link: ObservableObject {
         let text: String
         init(rows: [String], commands: [Int], before: String) {
             self.rows = rows
-            self.commands = commands
+            self.commands = Array(Set(commands.filter { rows.indices.contains($0) })).sorted()
             self.before = before
             text = rows.joined(separator: "\n")
+        }
+
+        func output(after mark: Int) -> String {
+            guard commands.contains(mark) else { return "" }
+            let end = commands.first(where: { $0 > mark }) ?? rows.count
+            return rows[(mark + 1)..<end].joined(separator: "\n").trimmingCharacters(in: .newlines)
         }
     }
     @Published private(set) var canReadHistory = false
@@ -2020,6 +2155,7 @@ final class Link: ObservableObject {
             self.commandStarted = .now
             var message = ["key": "return", "target": destination]
             message["afterText"] = ticket
+            if self.awaitingSubmission != nil { self.pendingStage = .returned }
             self.send(message, on: ws)
         }
     }
@@ -2061,6 +2197,7 @@ final class Link: ObservableObject {
         sending = true
         error = ""
         showDelivery("正在发送文字…")
+        pendingStage = execute ? .text : .input
         pendingText = item
         unconfirmed = item
         send(values, on: ws)
@@ -2084,6 +2221,7 @@ final class Link: ObservableObject {
         autoRetry = true
         attempts = min(5, attempts + 1)
         let delay = cause == .route ? 0 : min(30, 1 << attempts)
+        waitingForRoute = cause == .network && attempts == 1
         retryAt = Date().addingTimeInterval(TimeInterval(delay))
         // During backoff, recover promptly when a disconnected route comes back.
         let monitor = NWPathMonitor()
@@ -2127,6 +2265,7 @@ final class Link: ObservableObject {
         current = nil
         pendingReturn?.cancel()
         pendingReturn = nil
+        let outstanding = sending && (pendingText != nil || awaitingSubmission != nil)
         markUncertain(pendingText ?? awaitingSubmission)
         resendRequest = nil
         inputBusy = false
@@ -2149,6 +2288,7 @@ final class Link: ObservableObject {
         socket?.stateUpdateHandler = nil
         socket?.cancel()
         socket = nil
+        connectionPin = nil
         switching = false
         locateAfterSelection = nil
         requested = nil
@@ -2177,7 +2317,7 @@ final class Link: ObservableObject {
         acceptsPhotos = false
         sentImage = false
         sendingImage = false
-        status = awaitingReturn ? "文字已输入，回车结果未知，草稿已保留，请先核对终端" :
+        status = outstanding ? pendingStage.rawValue + "，草稿已保留，请先核对终端" : awaitingReturn ? "文字已输入，回车结果未知，草稿已保留，请先核对终端" :
             (sending ? "发送结果未知，请核对终端后再操作" : reason)
         awaitingReturn = false
         showDelivery("")

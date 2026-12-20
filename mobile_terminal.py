@@ -878,6 +878,13 @@ class Pairing(QDialog):
         if key == self.selected or key not in self.seen_output:
             self.seen_output[key] = revision
         ownership = {}
+        # Only associate a pane with an already visible launch folder. Never
+        # send a new path, infer from a basename, or resolve links on the GUI thread.
+        if include_input and self.launch.isChecked() and cwd and not getattr(term, "_ssh_recovery", None):
+            for folder_id, folder in self.projects.items():
+                if Path(cwd) == folder:
+                    ownership["launchFolder"] = folder_id
+                    break
         if include_input and (turn := self.input_turn(term)):
             if turn.owner is None:
                 ownership["inputState"] = "released"

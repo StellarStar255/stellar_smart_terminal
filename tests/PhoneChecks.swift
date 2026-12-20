@@ -55,6 +55,16 @@ extension Link {
         startOnce()
         await until { self.control && self.panes.count == 2 }
         precondition(draft == "unfinished" && restoredPane)
+        precondition(restoredDraftInfo != nil)
+        let clear = clearRequest!
+        draft = "new text"
+        confirmDiscard(clear)
+        precondition(draft == "new text")
+        confirmDiscard(clearRequest!)
+        precondition(canUndoClear && draft.isEmpty)
+        undoClear()
+        precondition(draft == "new text")
+        draft = "unfinished"
         let original = target
         let other = panes.first { $0.id != original }!
         let snapshot = screen!
@@ -105,7 +115,12 @@ extension Link {
         precondition(ScreenSearch.destination(.command, in: all) == 200)
         precondition(ScreenSearch.destination(.error, in: all) == 245)
         precondition(ScreenSearch.destination(.prompt, in: all) == 246)
-        precondition(ScreenSearch.matches(all.text, query: "Birch row").count == 245)
+        precondition(ScreenSearch.scan(all.text, query: "Birch row", matchCase: false, regex: false).hits.count == 245)
+        precondition(all.output(after: 30).hasPrefix("Birch row 31") && all.output(after: 30).hasSuffix("Birch row 199"))
+        precondition(all.output(after: 200).contains("Continue [y/n]"))
+        precondition(ScreenSearch.scan(all.text, query: "birch", matchCase: true, regex: false).hits.isEmpty)
+        precondition(ScreenSearch.scan(all.text, query: "^birch row [0-9]$", matchCase: false, regex: true).hits.count == 10)
+        precondition(!ScreenSearch.scan(all.text, query: "[", matchCase: false, regex: true).error.isEmpty)
         loadHistory(refresh: true)
         precondition(history?.generation == all.generation)
         receiveHistory(["error": "busy"], ticket: historyTicket!)
@@ -202,12 +217,33 @@ extension Link {
         await until { self.control && self.computers.count == 2 }
         let second = saved!
         precondition(second.pin != pin && draft.isEmpty)
+        moveComputers(from: IndexSet(integer: 0), to: 2)
+        precondition(orderedComputers.first?.pin == pin && saved?.pin == second.pin && preferredPin == pin)
+        setFontSize(21)
+        let secondShortcut = self.shortcut(for: panes.first!)!
+        toggleShortcut(secondShortcut)
+        moveProjects(from: IndexSet(integer: 0), to: 2)
+        precondition(projectLinks == [shortcut, secondShortcut])
+        toggleShortcut(secondShortcut)
         let secondSocket = socket
         refreshComputers()
         await until { !self.searching }
         precondition(summary(for: computers.first { $0.pin == pin }!)?.total == 2)
         precondition(socket === secondSocket && control && summary(for: second)?.total == 2)
         precondition(summaryDates[pin] != nil && summaryDates[second.pin] == nil)
+        stage("offline summary and recovery")
+        let cached = summaryDates[pin]
+        online[pin] = nil
+        for _ in 0..<5 { updateSummary(pin, counts: nil) }
+        precondition(staleSummary(pin) && summaryDates[pin] == cached && refreshMisses[pin] == 4)
+        precondition(summary(for: computers.first { $0.pin == pin }!)?.total == 2)
+        pollComputers()
+        precondition(!searching)
+        for _ in 0..<5 {
+            refreshComputers()
+            await until { !self.searching }
+            precondition(!staleSummary(pin) && nextProbe[pin] == nil && socket === secondSocket)
+        }
         let secondSnapshot = screen!
         frozen = secondSnapshot
         scrolled(to: point, target: target)
@@ -215,6 +251,8 @@ extension Link {
         await until { self.control && self.projectFilter == shortcut }
         precondition(activePin == pin && target == original && draft == "unfinished")
         precondition(matchingPanes("").map(\.id) == [original])
+        precondition(fontSize(default: 14) == 14)
+        setFontSize(15)
         clearProjectFilter()
         toggleShortcut(shortcut)
         precondition(projectLinks.isEmpty && matchingPanes("").count == 2)
@@ -227,6 +265,7 @@ extension Link {
             for id in [pin, second.pin] {
                 switchComputer(id)
                 await until { self.activePin == id && self.control }
+                precondition(fontSize(default: 14) == (id == pin ? 15 : 21))
                 let previous = target
                 let otherPane = panes.first { $0.id != previous }!
                 choose(otherPane)
@@ -245,6 +284,7 @@ extension Link {
             reconnect()
             await until { self.control }
             precondition(draft == sample)
+            precondition(uncertainNotice?.contains(sample == "first sample" ? "文字未确认" : "回车未确认") == true)
             submit()
             precondition(resendRequest != nil && !sending)
             resendRequest = nil

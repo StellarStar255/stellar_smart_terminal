@@ -177,11 +177,14 @@ struct Console: View {
 
     private func watchComputers() async {
         guard phase == .active else { return }
+        var initial = true
         while !Task.isCancelled {
             if !link.searching && (choosingComputer || (!link.connected && !scanning && !enteringAddress && !showingIncidents)) {
-                link.refreshComputers()
+                if initial { link.refreshComputers() } else { link.pollComputers() }
+                initial = false
             }
-            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            do { try await Task.sleep(for: .seconds(30), tolerance: .milliseconds(200)) }
+            catch { return }
         }
     }
     @State private var showingIncidents = false
@@ -202,6 +205,8 @@ struct Console: View {
     @State private var preparingImage = false
     @State private var confirmingInterrupt = false
     @State private var changingInput: Link.InputAction?
+    @State private var confirmingClear: Link.ClearRequest?
+    @State private var highlightTarget = false
     @State private var forgetting: Invite?
     @State private var clearingDrafts: Invite?
     @State private var recovering: DraftKey?
@@ -215,7 +220,15 @@ struct Console: View {
     @State private var browsingHistory = false
     @State private var snapshot = ""
     @FocusState private var draftFocused: Bool
-    @AppStorage("phone.textSize") private var textSize = 14.0
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage("phone.textSize") private var fallbackSize = 14.0
+    private var textSize: Double {
+        get { link.fontSize(default: fallbackSize) }
+        nonmutating set {
+            if link.computers.contains(where: { $0.pin == link.activePin }) { link.setFontSize(newValue) }
+            else { fallbackSize = newValue }
+        }
+    }
     @AppStorage("phone.wrap") private var wrap = true
 
     private var busy: Bool { link.sending || link.switching || voice.active || preparingImage || composing }
@@ -344,34 +357,38 @@ struct Console: View {
                         }.buttonStyle(.borderless).accessibilityLabel("取消收藏项目")
                     }
                 }
-            }
+            }.onMove(perform: link.moveProjects)
         }
     }
 
     @ViewBuilder private var computerRows: some View {
+        if !choosingComputer && (link.computers.count > 1 || link.projectLinks.count > 1) {
+            Button("调整电脑与项目顺序", systemImage: "arrow.up.arrow.down") { choosingComputer = true }
+        }
         projectShortcuts
         Text(link.preferredPin == nil ? "点星标固定启动时连接的电脑" : "启动时只连接星标电脑。离线时可点选其他电脑。")
             .font(.caption).foregroundStyle(Ink.muted)
-        ForEach(link.computers, id: \.pin) { computer in
+        ForEach(link.orderedComputers, id: \.pin) { computer in
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Button {
                         choosingComputer = false
                         link.switchComputer(computer.pin)
                     } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "desktopcomputer").foregroundStyle(Ink.muted)
+                        let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
+                        row {
+                            if !typeSize.isAccessibilitySize { Image(systemName: "desktopcomputer").foregroundStyle(Ink.muted) }
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(link.computerName(computer)).foregroundStyle(.white).lineLimit(1)
                                 Text((link.online[computer.pin] ?? computer).address)
                                     .font(.caption.monospaced()).foregroundStyle(Ink.muted)
                             }
-                            Spacer()
-                            Text(link.computerStatus(computer)).font(.subheadline)
+                            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                            Text(link.computerStatus(computer)).font(.caption).fixedSize()
                                 .foregroundStyle(link.online[computer.pin] != nil || (link.activePin == computer.pin && link.screen != nil)
                                                  ? Ink.live : Ink.muted)
                         }.frame(minHeight: 48).contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(busy)
+                    }.buttonStyle(.plain).disabled(busy).layoutPriority(1)
                     Button {
                         link.prefer(link.preferredPin == computer.pin ? nil : computer.pin)
                     } label: {
@@ -397,14 +414,15 @@ struct Console: View {
                             Text("实时")
                         } else if let date = link.summaryDates[computer.pin] {
                             HStack(spacing: 4) {
-                                Text("上次更新")
+                                Text(link.staleSummary(computer.pin) ? "已过期 · 上次更新" : "上次更新")
+                                if !Calendar.current.isDateInToday(date) { Text(date, style: .date) }
                                 Text(date, format: .dateTime.hour().minute().second())
                             }
                         }
                     }.font(.caption).foregroundStyle(Ink.muted).padding(.leading, 36)
                 }
             }
-        }
+        }.onMove(perform: link.moveComputers)
         .alert("电脑备注", isPresented: Binding(get: { renamingComputer != nil }, set: { if !$0 { renamingComputer = nil } }), presenting: renamingComputer) { record in
             TextField("留空恢复电脑原名", text: $computerAlias)
             Button("保存") { link.renameComputer(record, to: computerAlias) }
@@ -418,14 +436,17 @@ struct Console: View {
                 .navigationTitle("已配对的电脑").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { choosingComputer = false }
+                        Button("关闭") { choosingComputer = false }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        EditButton().accessibilityLabel("调整电脑和项目顺序")
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button("刷新", systemImage: "arrow.clockwise", action: link.refreshComputers)
                             .disabled(link.searching)
                     }
                 }
-                .task(id: phase) { await watchComputers() }
+                .task(id: phase) { await watchComputers() }.onDisappear { link.stopPolling() }
         }.presentationDetents(link.projectLinks.isEmpty && link.computers.count < 3 ? [.medium, .large] : [.large])
     }
 
@@ -445,7 +466,23 @@ struct Console: View {
     @State private var allRecents = false
     @AppStorage("phone.grouping") private var grouping = "window"
 
+    @ViewBuilder private func copyActions(_ pane: Pane) -> some View {
+        if !pane.project.isEmpty {
+            Button("复制项目名称", systemImage: "doc.on.doc") {
+                guard link.panes.contains(where: { $0.id == pane.id && $0.session == pane.session }) else { return }
+                UIPasteboard.general.setItems([["public.utf8-plain-text": pane.project]], options: [.localOnly: true])
+            }
+        }
+        if link.projectPath(pane) != nil {
+            Button("复制已授权的项目路径", systemImage: "folder") {
+                guard let path = link.projectPath(pane) else { return }
+                UIPasteboard.general.setItems([["public.utf8-plain-text": path]], options: [.localOnly: true])
+            }
+        }
+    }
+
     @ViewBuilder private func paneActions(_ pane: Pane) -> some View {
+        copyActions(pane)
         Button(link.pinned(pane) ? "取消收藏" : "收藏置顶", systemImage: link.pinned(pane) ? "star.slash" : "star") {
             link.togglePin(pane)
         }
@@ -697,14 +734,14 @@ struct Console: View {
                                     .disabled(link.searching || link.connected)
                             }
                             computerRows
-                        }.task(id: phase) { await watchComputers() }
+                        }.task(id: phase) { await watchComputers() }.onDisappear { link.stopPolling() }
                     }
                     if !link.connected {
                         if !link.draft.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("保留的草稿").foregroundStyle(Ink.muted)
                                 Text(link.draft).lineLimit(3).textSelection(.enabled)
-                                Button("清除草稿", role: .destructive) { link.discardCurrentDraft() }
+                                Button("清除草稿", role: .destructive) { confirmingClear = link.clearRequest }
                             }.font(.callout)
                         }
                         VStack(spacing: 6) {
@@ -825,7 +862,7 @@ struct Console: View {
                             Image(systemName: "chevron.up.chevron.down").font(.caption2.bold())
                         }
                     }
-                    if !landscape {
+                    if !landscape && !typeSize.isAccessibilitySize {
                         HStack(spacing: 6) {
                             Circle().fill(link.inputBusy ? Ink.amber : Ink.live).frame(width: 7, height: 7)
                             if link.computers.count > 1, let name = link.activeName {
@@ -839,8 +876,16 @@ struct Console: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }.allowsHitTesting(!busy)
+            .contextMenu {
+                if let pane = link.panes.first(where: { $0.id == link.target }) { copyActions(pane) }
+            }
             .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { swipe($0.translation) })
-            if let ms = link.latency, !landscape || link.slowResponse {
+            if let previous = link.recentPanes.first {
+                Button { typing = false; link.choose(previous) } label: {
+                    Image(systemName: "arrow.uturn.backward").frame(width: 40, height: 44)
+                }.disabled(busy).accessibilityLabel("切回 " + link.paneLabel(previous))
+            }
+            if let ms = link.latency, !typeSize.isAccessibilitySize && (!landscape || link.slowResponse) {
                 Text("\(ms) ms")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(link.slowResponse ? Ink.amber : Ink.muted)
@@ -894,7 +939,7 @@ struct Console: View {
                     }.disabled(busy)
                 }
                 if !link.draft.isEmpty {
-                    Button("清除当前草稿", systemImage: "eraser", role: .destructive) { link.discardCurrentDraft() }
+                    Button("清除当前草稿", systemImage: "eraser", role: .destructive) { confirmingClear = link.clearRequest }
                         .disabled(busy)
                 }
                 Button("自定义按键栏", systemImage: "keyboard") {
@@ -1048,16 +1093,17 @@ struct Console: View {
     private var composer: some View {
         VStack(spacing: 8) {
             Label(link.destinationLabel, systemImage: "arrow.up.right.square")
-                .font(.caption).foregroundStyle(Ink.muted).lineLimit(2).truncationMode(.middle)
+                .font(.caption).foregroundStyle(highlightTarget ? Ink.amber : Ink.muted).lineLimit(2).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
             TextField("编辑文字", text: $link.draft, axis: .vertical)
-                .lineLimit(1...5).disabled(voice.active || link.sending)
+                .lineLimit(1...(landscape ? 2 : 5)).disabled(voice.active || link.sending)
                 .focused($draftFocused).autocorrectionDisabled().textInputAutocapitalization(.never)
                 .font(.system(.body, design: .monospaced)).padding(10)
                 .background(Ink.canvas, in: RoundedRectangle(cornerRadius: 10))
-            HStack {
+            let actions = typeSize.isAccessibilitySize && !landscape ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+            actions {
                 Button("收起") { voice.stop(); editingDraft = false }
-                Spacer()
+                if !typeSize.isAccessibilitySize || landscape { Spacer() }
                 if voice.active {
                     Button("停止听写") { voice.stop() }.foregroundStyle(.red)
                 } else {
@@ -1149,7 +1195,7 @@ struct Console: View {
                        enabled: link.control && !link.inputBusy && !link.switching && !editingDraft && !preparingImage && imageData == nil,
                        typing: $typing, composing: $composing,
                        sendText: { link.type($0, to: destination) },
-                       sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap, swipe: swipe, frozen: $link.frozen,
+                       sendKey: { link.typeKey($0, to: destination) }, size: Binding(get: { textSize }, set: { textSize = $0 }), wrap: wrap, swipe: swipe, frozen: $link.frozen,
                        restoredAnchor: link.readingAnchor,
                        remember: { link.scrolled(to: $0, target: destination) })
             .id(link.target)
@@ -1163,6 +1209,16 @@ struct Console: View {
         }
         VStack(spacing: 4) {
             if link.control {
+                if let notice = link.uncertainNotice {
+                    Text(notice).font(.footnote).foregroundStyle(Ink.amber)
+                }
+                if let info = link.restoredDraftInfo, !link.draft.isEmpty {
+                    Text(info).font(.caption).foregroundStyle(highlightTarget ? Ink.amber : Ink.muted).lineLimit(2).truncationMode(.middle)
+                }
+                if highlightTarget && !editingDraft && !link.waitingForTerminal && link.restoredDraftInfo == nil {
+                    Label(link.destinationLabel, systemImage: "arrow.up.right.square")
+                        .font(.caption.bold()).foregroundStyle(Ink.amber).lineLimit(2).truncationMode(.middle)
+                }
                 if preparingImage || imageData != nil { attachment }
                 if editingDraft { composer }
                 else if imageData == nil && !preparingImage {
@@ -1280,6 +1336,12 @@ struct Console: View {
             }
             Button("取消", role: .cancel) {}
         } message: { _ in Text("文字可能已输入电脑，请先核对终端。恢复只填入编辑框。") }
+        .confirmationDialog("清除当前草稿？", isPresented: Binding(
+            get: { confirmingClear != nil }, set: { if !$0 { confirmingClear = nil } }),
+            titleVisibility: .visible, presenting: confirmingClear) { request in
+            Button("清除草稿", role: .destructive) { link.confirmDiscard(request) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("仅清除当前终端的草稿，可在 8 秒内撤销。") }
         .confirmationDialog("清除这台电脑的全部草稿？", isPresented: Binding(
             get: { clearingDrafts != nil }, set: { if !$0 { clearingDrafts = nil } }),
             titleVisibility: .visible, presenting: clearingDrafts) { record in
@@ -1361,6 +1423,12 @@ struct Console: View {
             }
         }
         .onChange(of: link.sentImage) { _, sent in if sent { clearInputTools() } }
+        .task(id: link.screen == nil ? "" : (link.activePin ?? "") + link.target) {
+            guard link.composerDestination != nil else { highlightTarget = false; return }
+            highlightTarget = true
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            highlightTarget = false
+        }
         .onChange(of: link.target) { _, _ in
             copying = false
             snapshot = ""

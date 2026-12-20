@@ -23,6 +23,7 @@ enum DraftStore {
         let project: String
         let text: String
         var uncertain: Bool?
+        var modified: Date?
     }
 
     private static func record(_ url: URL) throws -> Record {
@@ -96,7 +97,9 @@ enum DraftStore {
     static func load(_ key: DraftKey) throws -> Record? {
         let url = try file(key)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try record(url)
+        var saved = try record(url)
+        saved.modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        return saved
     }
 
     static func read(_ key: DraftKey) throws -> String {
