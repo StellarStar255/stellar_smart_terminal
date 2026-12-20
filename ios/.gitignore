@@ -1,3 +1,6 @@
 xcuserdata/
 DerivedData/
 *.xcuserstate
+!TerminalPhone/Assets.xcassets/Contents.json
+!TerminalPhone/Assets.xcassets/AppIcon.appiconset/Contents.json
+!TerminalPhone/Assets.xcassets/AppIcon.appiconset/AppIcon.png

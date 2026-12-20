@@ -214,6 +214,7 @@ final class Link: ObservableObject {
     @Published var error = ""
     @Published private(set) var saved = PairedComputer.read()
     private var current: Invite?
+    var connectionHost: String? { current?.host ?? saved?.host }
     private var retry: Task<Void, Never>?
     private var attempts = 0
     private var resumeOnActive = false

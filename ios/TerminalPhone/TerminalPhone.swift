@@ -61,73 +61,6 @@ private enum Ink {
     static let live = Color(red: 0.38, green: 0.85, blue: 0.66)
 }
 
-private struct PairingArt: View {
-    let verifying: Bool
-
-    var body: some View {
-        ZStack {
-            Rectangle().fill(RadialGradient(colors: [Ink.amber.opacity(0.18), .clear],
-                                           center: .center, startRadius: 5, endRadius: 130))
-                .frame(maxWidth: 340, minHeight: 260)
-            Canvas { context, size in
-                for x in stride(from: 4, to: Int(size.width), by: 16) {
-                    for y in stride(from: 4, to: Int(size.height), by: 16) {
-                        let dot = CGRect(x: CGFloat(x), y: CGFloat(y), width: 1.8, height: 1.8)
-                        context.fill(Path(ellipseIn: dot), with: .color(Ink.amber.opacity(0.42)))
-                    }
-                }
-            }
-            .mask(RadialGradient(colors: [.white, .clear], center: .center, startRadius: 66, endRadius: 167))
-            VStack(spacing: 4) {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 5) {
-                        ForEach(0..<3, id: \.self) { _ in
-                            Circle().fill(Color.white.opacity(0.3)).frame(width: 5, height: 5)
-                        }
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 20, weight: .heavy))
-                        .overlay(alignment: .bottomTrailing) {
-                            Capsule().frame(width: 16, height: 3).offset(x: 21, y: -1)
-                        }
-                        .foregroundStyle(Ink.amber).padding(.leading, 3)
-                    ForEach([94, 64], id: \.self) { width in
-                        Capsule().fill(Color.white.opacity(0.14)).frame(width: CGFloat(width), height: 3)
-                    }
-                }
-                .frame(width: 137, height: 87, alignment: .topLeading)
-                .padding(15)
-                .background(LinearGradient(colors: [Ink.raised, Ink.canvas], startPoint: .topLeading, endPoint: .bottomTrailing),
-                            in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.33), lineWidth: 1.4))
-                Capsule().fill(LinearGradient(colors: [.gray, .white.opacity(0.78), .gray],
-                                               startPoint: .leading, endPoint: .trailing))
-                    .frame(width: 196, height: 5)
-            }.offset(x: -18, y: -4)
-
-            RoundedRectangle(cornerRadius: 14).fill(Ink.canvas)
-                .frame(width: 58, height: 105)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 11)
-                        .fill(LinearGradient(colors: [Ink.amber.opacity(0.29), Ink.amber.opacity(0.055)],
-                                             startPoint: .topTrailing, endPoint: .bottomLeading)).padding(4)
-                    VStack {
-                        Capsule().frame(width: 18, height: 4).padding(.top, 9)
-                        Spacer()
-                        Image(systemName: verifying ? "checkmark.shield.fill" : "qrcode.viewfinder")
-                            .font(.system(size: 29, weight: .medium))
-                        Spacer()
-                        Capsule().frame(width: 19, height: 2).padding(.bottom, 8)
-                    }.foregroundStyle(Ink.amber)
-                    RoundedRectangle(cornerRadius: 14).stroke(Ink.amber, lineWidth: 1.6)
-                }.shadow(color: .black.opacity(0.65), radius: 9, x: -4, y: 3)
-                .offset(x: 68, y: 28)
-        }
-        .frame(height: 210)
-        .accessibilityHidden(true)
-    }
-}
-
 struct Console: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.verticalSizeClass) private var verticalSize
@@ -177,93 +110,99 @@ struct Console: View {
         }
     }
 
+    private var connectionDetails: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let host = link.connectionHost {
+                Text(host)
+                    .font(.system(.title2, design: .monospaced, weight: .medium))
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                    .accessibilityLabel("电脑地址 " + host)
+            } else {
+                Text("连接电脑").font(.title2.bold())
+            }
+
+            if !link.code.isEmpty {
+                Text(link.code.prefix(3) + " " + link.code.dropFirst(3))
+                    .font(.system(.largeTitle, design: .monospaced, weight: .semibold))
+                    .tracking(5).foregroundStyle(Ink.amber)
+                    .lineLimit(1).minimumScaleFactor(0.5)
+                    .accessibilityLabel(link.code.map(String.init).joined(separator: " "))
+            }
+
+            HStack(alignment: .center, spacing: 10) {
+                if link.connected && link.code.isEmpty {
+                    ProgressView().controlSize(.small)
+                }
+                Text(link.status == Link.initialStatus
+                     ? "在电脑端打开「终端」菜单，选择「手机连接当前终端」，生成二维码。"
+                     : link.status)
+                    .foregroundStyle(Ink.muted).lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let retryAt = link.retryAt {
+                TimelineView(.periodic(from: .now, by: 1)) { tick in
+                    let left = max(0, Int(ceil(retryAt.timeIntervalSince(tick.date))))
+                    Text("\(left) 秒后自动重试").monospacedDigit()
+                        .font(.subheadline).foregroundStyle(Ink.amber)
+                }
+            }
+        }
+    }
+
     private var connectionPage: some View {
         GeometryReader { proxy in
             ScrollView {
-                VStack(spacing: 0) {
-                    HStack(spacing: 9) {
-                        Image(systemName: "terminal.fill").foregroundStyle(Ink.amber).font(.title2)
+                VStack(alignment: .leading, spacing: 24) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 2) {
+                            Image(systemName: "chevron.right").font(.headline.bold())
+                            Capsule().fill(Ink.amber).frame(width: 13, height: 3).offset(y: 7)
+                        }.accessibilityHidden(true)
                         Text("Stellar Terminal").font(.headline)
-                        Spacer()
+                        Spacer(minLength: 0)
                         if link.connected || link.autoRetry {
-                            Button("取消") { link.disconnect() }.foregroundStyle(Ink.muted)
+                            Button("取消") { link.disconnect() }.frame(minWidth: 44, minHeight: 44)
                         } else if link.saved != nil {
                             Menu {
                                 Button("移除本机配对", systemImage: "trash", role: .destructive) { forgetting = true }
                             } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
                                 .accessibilityLabel("配对设置")
                         }
-                    }.frame(minHeight: 48)
+                    }.frame(minHeight: 44)
 
-                    Spacer(minLength: 16)
-                    if !landscape { PairingArt(verifying: !link.code.isEmpty) }
-                    VStack(spacing: 14) {
-                        Text(link.retryAt != nil ? "等待重新连接" :
-                             link.connected ? (link.code.isEmpty ? "正在连接" : "核对配对码") :
-                                (link.saved == nil ? "连接电脑终端" : "连接已配对的电脑"))
-                            .font(.system(.title, design: .rounded, weight: .bold)).foregroundStyle(.white)
-                        if !link.code.isEmpty {
-                            HStack(spacing: 6) {
-                                ForEach(Array(link.code.enumerated()), id: \.offset) { position, digit in
-                                    Text(String(digit)).font(.system(.title, design: .monospaced, weight: .semibold))
-                                        .foregroundStyle(Ink.amber)
-                                        .frame(maxWidth: 44, minHeight: 54)
-                                        .background(Ink.raised, in: RoundedRectangle(cornerRadius: 10))
-                                        .padding(.leading, position == 3 ? 6 : 0)
-                                }
-                            }.accessibilityElement(children: .ignore).accessibilityLabel(link.code)
-                        } else if link.connected {
-                            ProgressView().tint(Ink.amber)
-                        } else if let saved = link.saved {
-                            Label(saved.host, systemImage: "desktopcomputer")
-                                .font(.system(.body, design: .monospaced)).foregroundStyle(Ink.amber)
+                    connectionDetails.padding(.top, landscape ? 0 : proxy.size.height * 0.19)
+                    if !link.connected {
+                        if !link.draft.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("保留的草稿").foregroundStyle(Ink.muted)
+                                Text(link.draft).lineLimit(3).textSelection(.enabled)
+                                Button("清除草稿", role: .destructive) { link.draft = "" }
+                            }.font(.callout)
                         }
-                        if link.status == Link.initialStatus {
-                            Text("在电脑的「终端」菜单中选择\n「手机连接当前终端」，生成二维码。")
-                        } else {
-                            Text(link.status)
-                        }
-                        if let retryAt = link.retryAt {
-                            TimelineView(.periodic(from: .now, by: 1)) { tick in
-                                let left = max(0, Int(ceil(retryAt.timeIntervalSince(tick.date))))
-                                Text("\(left) 秒后自动重试").monospacedDigit()
-                                    .font(.subheadline).foregroundStyle(Ink.amber)
+                        VStack(spacing: 6) {
+                            Button {
+                                if link.saved == nil { scan() } else { link.reconnect() }
+                            } label: {
+                                Label(link.saved == nil ? "扫码连接" : (link.retryAt == nil ? "重新连接" : "立即重试"),
+                                      systemImage: link.saved == nil ? "qrcode.viewfinder" : "arrow.clockwise")
+                                    .font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                                    .background(Ink.amber, in: RoundedRectangle(cornerRadius: 12))
+                                    .foregroundStyle(Ink.canvas)
+                            }.buttonStyle(.plain)
+                            if link.saved != nil {
+                                Button("扫描新二维码", systemImage: "qrcode.viewfinder", action: scan)
+                                    .frame(minHeight: 44)
                             }
                         }
-                    }
-                    .multilineTextAlignment(.center).lineSpacing(5)
-                    .foregroundStyle(Ink.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 12)
-                    if !link.connected && !link.draft.isEmpty {
-                        VStack(spacing: 6) {
-                            Text("保留的草稿").foregroundStyle(Ink.muted)
-                            Text(link.draft).lineLimit(3).textSelection(.enabled)
-                            Button("清除草稿", role: .destructive) { link.draft = "" }
-                        }.font(.callout).padding(.top, 14)
-                    }
-                    Spacer(minLength: 36)
-                    if !link.connected {
-                        Button {
-                            if link.saved == nil { scan() } else { link.reconnect() }
-                        } label: {
-                            Label(link.saved == nil ? "扫码连接" : (link.retryAt == nil ? "重新连接" : "立即重试"),
-                                  systemImage: link.saved == nil ? "qrcode.viewfinder" : "arrow.clockwise")
-                                .font(.headline).frame(maxWidth: .infinity, minHeight: 54)
-                                .background(Ink.amber, in: RoundedRectangle(cornerRadius: 16))
-                                .foregroundStyle(Ink.canvas)
-                        }.buttonStyle(.plain)
-                        if link.saved != nil {
-                            Button("扫描新二维码", systemImage: "qrcode.viewfinder", action: scan)
-                                .frame(minHeight: 44).padding(.top, 6)
+                        if link.saved == nil {
+                            Text("手机和电脑需在同一局域网内，或通过 Tailscale 互联。")
+                                .font(.footnote).foregroundStyle(Ink.muted)
                         }
                     }
-                    Label("加密直连 · 局域网或 Tailscale", systemImage: "lock.fill")
-                        .font(.footnote).foregroundStyle(Ink.muted).padding(.vertical, 20)
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 24).padding(.vertical, 12)
                 .frame(maxWidth: 510)
-                .frame(minHeight: proxy.size.height)
+                .frame(maxWidth: .infinity, alignment: .top)
             }
             .scrollBounceBehavior(.basedOnSize)
         }
