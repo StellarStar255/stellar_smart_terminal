@@ -16,6 +16,7 @@ struct SavedDraft: Identifiable {
     let modified: Date
     var unsaved = false
     var uncertain = false
+    var stage: String?
 }
 
 enum DraftStore {
@@ -48,7 +49,7 @@ enum DraftStore {
                 let saved = try record(url)
                 let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
                 entries.append(SavedDraft(id: url.lastPathComponent, computer: computer, project: saved.project,
-                                          text: saved.text, modified: date, uncertain: saved.uncertain == true))
+                                          text: saved.text, modified: date, uncertain: saved.uncertain == true, stage: saved.stage))
             } catch { skipped += 1 }
         }
         return (entries.sorted { $0.modified > $1.modified }, skipped)
@@ -56,7 +57,11 @@ enum DraftStore {
 
     static func delete(_ draft: SavedDraft) throws {
         let url = try directory().appendingPathComponent(draft.id)
-        guard try record(url).text == draft.text else { throw CocoaError(.fileWriteFileExists) }
+        let current = try record(url)
+        let modified = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        guard !draft.unsaved, modified == draft.modified, current.project == draft.project,
+              current.text == draft.text, (current.uncertain == true) == draft.uncertain,
+              current.stage == draft.stage else { throw CocoaError(.fileWriteFileExists) }
         try FileManager.default.removeItem(at: url)
     }
 

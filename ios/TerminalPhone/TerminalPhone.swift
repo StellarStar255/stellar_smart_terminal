@@ -1292,13 +1292,14 @@ struct Console: View {
                     Button("只输入") { link.submit(execute: false) }.disabled(link.draft.isEmpty || link.inputBusy || link.frozen != nil)
                     let destination = link.composerDestination
                     let content = link.draft
+                    let revision = link.draftRevision
                     let retry = link.canRetryReturn
                     Button(retry ? "仅补回车" : "发送") { link.submit() }
                         .buttonStyle(.borderedProminent)
                         .contextMenu {
-                            Button("只输入") { link.submitMenu(content, to: destination, execute: false, retry: retry) }
+                            Button("只输入") { link.submitMenu(content, to: destination, revision: revision, execute: false, retry: retry) }
                             Button(retry ? "仅补回车" : "输入并回车") {
-                                link.submitMenu(content, to: destination, execute: true, retry: retry)
+                                link.submitMenu(content, to: destination, revision: revision, execute: true, retry: retry)
                             }
                         }
                         .disabled(content.isEmpty || link.inputBusy || link.frozen != nil)
@@ -1456,7 +1457,7 @@ struct Console: View {
                     Button("撤销移除暂存") { link.undoRemoval(on: pin) }.font(.footnote)
                 }
                 if link.uploadingPhotos {
-                    if (link.currentBatch?.remaining.count ?? 0) > 1 {
+                    if link.canPausePhotos {
                         if link.pauseAfterPhoto {
                             Text("等待当前图片确认…").font(.footnote)
                         } else {

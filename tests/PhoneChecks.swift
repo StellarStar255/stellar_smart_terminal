@@ -267,6 +267,16 @@ extension Link {
         precondition(resendRequest?.uncertain == false && !sending)
         precondition(resendRequest!.preview.hasPrefix("2 行"))
         let stalePreview = resendRequest!
+        let staleRemoval = clearRequest!
+        draft = "edited"
+        draft = stalePreview.content
+        confirmDiscard(staleRemoval)
+        precondition(draft == stalePreview.content)
+        confirmResend(stalePreview)
+        submitMenu(draft, to: composerDestination, revision: staleRemoval.revision, execute: true, retry: false)
+        precondition(!sending && resendRequest == nil)
+        submitMenu(draft, to: composerDestination, revision: draftRevision, execute: false, retry: false)
+        precondition(!sending && resendRequest?.execute == false)
         draft = "unfinished"
         confirmResend(stalePreview)
         precondition(resendRequest == nil && !sending)
@@ -274,6 +284,19 @@ extension Link {
         precondition(foldedGroup("all", mode: "all"))
         toggleGroup("all", mode: "all")
         precondition(PaneFilter.running.includes("output") && !PaneFilter.failed.includes("waiting"))
+        stage("stale deletion")
+        let revisionKey = DraftKey(computer: "Orchard", pane: "calendar", persistent: true)
+        try! DraftStore.write("peach", key: revisionKey, project: "Garden")
+        let oldRevision = try! DraftStore.list(revisionKey.computer).entries.first!
+        try! DraftStore.write("peach", key: revisionKey, project: "Garden", uncertain: true,
+                              stage: PendingStage.returned.rawValue)
+        let rejectedStaleDelete = (try? DraftStore.delete(oldRevision)) == nil
+        let latestRevision = try! DraftStore.load(revisionKey)
+        precondition(rejectedStaleDelete && latestRevision?.stage == PendingStage.returned.rawValue)
+        let updated = try! DraftStore.list(revisionKey.computer).entries.first!
+        try! DraftStore.delete(updated)
+        let deleted = try! DraftStore.load(revisionKey)
+        precondition(deleted == nil)
         stage("rejected photo")
         let photo = Data("Maple".utf8)
         sendPhotos([photo], to: target, key: composerDestination!)
@@ -307,7 +330,7 @@ extension Link {
         precondition(paneTitle(firstPane) != paneTitle(other))
         rename(firstPane, to: "")
         rename(other, to: "")
-        submitMenu("stale", to: originKey, execute: true, retry: false)
+        submitMenu("stale", to: originKey, revision: draftRevision, execute: true, retry: false)
         precondition(!sending)
         let retryToken = currentBatch!.tokens[1]
         discardPhoto()
@@ -321,13 +344,18 @@ extension Link {
         await until { !self.sending }
         precondition(sentImage && batches[originKey] != nil && batches.count == 1)
         sendPhotos([photo, photo, photo], to: target, key: composerDestination!)
+        stage("photo controls while sending")
+        precondition(canPausePhotos && composerDestination == nil && currentBatch?.remaining.count == 3)
+        discardPhoto()
+        precondition(canPausePhotos)
         pausePhotos()
         await until { !self.sending }
         precondition(currentBatch?.completed == 1)
         sendPhotos(currentBatch!.remaining, to: target, key: composerDestination!)
+        precondition(canPausePhotos && currentBatch?.remaining.count == 2)
         pausePhotos(cancelRemaining: true)
         await until { !self.sending }
-        precondition(currentBatch == nil && !sentImage)
+        precondition(currentBatch == nil && !sentImage && !canPausePhotos)
         undoRemoval(on: composerDestination!.computer)
         precondition(currentBatch?.completed == 2 && currentBatch?.remaining == [photo])
         discardPhoto()
@@ -529,11 +557,13 @@ extension Link {
         stage("lost text and return confirmations")
         for sample in ["first sample", "second sample"] {
             draft = sample
+            let beforeDisconnect = clearRequest!
             submit()
             await until { self.screen == nil }
             precondition(!autoRetry && !sending)
             reconnect()
             await until { self.control }
+            confirmDiscard(beforeDisconnect)
             precondition(draft == sample)
             let savedStage = try! DraftStore.load(draftKey!)?.stage
             precondition(savedStage == (sample == "first sample" ? PendingStage.text.rawValue : PendingStage.returned.rawValue))

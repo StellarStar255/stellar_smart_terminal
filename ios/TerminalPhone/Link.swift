@@ -405,6 +405,7 @@ final class Link: ObservableObject {
         didSet {
             UserDefaults.standard.set(readOnly, forKey: "phone.readOnly")
             if readOnly {
+                draftRevision &+= 1
                 keystrokes.removeAll()
                 pendingText?.interrupted = true
                 pendingReturn?.cancel()
@@ -457,7 +458,8 @@ final class Link: ObservableObject {
 
     func deleteDraft(_ saved: SavedDraft) throws {
         flushDraft()
-        guard !failedDrafts.keys.contains(where: { DraftStore.identifier($0) == saved.id }) else {
+        guard !memoryOnly.keys.contains(where: { DraftStore.identifier($0) == saved.id }),
+              !failedDrafts.keys.contains(where: { DraftStore.identifier($0) == saved.id }) else {
             throw CocoaError(.fileWriteFileExists)
         }
         try DraftStore.delete(saved)
@@ -474,9 +476,13 @@ final class Link: ObservableObject {
         }
     }
 
+    // Two identical strings can belong to different editing or connection
+    // sessions. A pending confirmation must not apply to the newer one.
+    private(set) var draftRevision = 0
     @Published var draft = "" {
         didSet {
             if draft != oldValue {
+                draftRevision &+= 1
                 restoredDraftInfo = nil
                 clearedDraft = nil
                 returnRetry = nil
@@ -490,15 +496,16 @@ final class Link: ObservableObject {
     private var draftDates: [DraftKey: Date] = [:]
 
     struct ClearRequest {
+        let revision: Int
         let key: DraftKey
         let text: String
     }
     var clearRequest: ClearRequest? {
         guard let draftKey, !draft.isEmpty else { return nil }
-        return ClearRequest(key: draftKey, text: draft)
+        return ClearRequest(revision: draftRevision, key: draftKey, text: draft)
     }
     func confirmDiscard(_ request: ClearRequest) {
-        guard request.key == draftKey, request.text == draft else { return }
+        guard request.revision == draftRevision, request.key == draftKey, request.text == draft else { return }
         discardCurrentDraft()
     }
 
@@ -620,6 +627,7 @@ final class Link: ObservableObject {
         let key = DraftKey(computer: draftComputer, pane: session ?? target,
                            persistent: session != nil && computers.contains(where: { $0.pin == draftComputer }))
         guard draftKey != key else { return }
+        draftRevision &+= 1
         flushDraft()
         clearedDraft = nil
         returnRetry = nil
@@ -1029,7 +1037,13 @@ final class Link: ObservableObject {
     private var photoKey: DraftKey?
     private var photoTarget = ""
     var retryPhoto: Data? { currentBatch?.remaining.first }
-    var currentBatch: PhotoBatch? { composerDestination.flatMap { batches[$0] } }
+    var currentBatch: PhotoBatch? {
+        // The composer is disabled during a send. Keep the active queue visible
+        // without enabling input or showing it on a different terminal.
+        if let key = photoKey, key == draftKey, target == photoTarget { return batches[key] }
+        return composerDestination.flatMap { batches[$0] }
+    }
+    var canPausePhotos: Bool { uploadingPhotos && (currentBatch?.remaining.count ?? 0) > 1 }
     func discardPhoto() {
         if let item = currentBatch { discardRecovery(item.id) }
     }
@@ -1362,6 +1376,7 @@ final class Link: ObservableObject {
     }
 
     struct ResendRequest: Identifiable {
+        let revision: Int
         let id = UUID()
         let key: DraftKey
         let destination: String
@@ -1414,7 +1429,7 @@ final class Link: ObservableObject {
     }
 
     func confirmResend(_ request: ResendRequest) {
-        guard frozen == nil else { return }
+        guard frozen == nil, request.revision == draftRevision else { return }
         guard control, !inputBusy, !sending, !switching, request.key == composerDestination, request.destination == target,
               request.content == draft else { return }
         resendRequest = nil
@@ -2589,8 +2604,8 @@ final class Link: ObservableObject {
         }
     }
 
-    func submitMenu(_ content: String, to key: DraftKey?, execute: Bool, retry: Bool) {
-        guard let key, key == composerDestination, !content.isEmpty, content == draft,
+    func submitMenu(_ content: String, to key: DraftKey?, revision: Int, execute: Bool, retry: Bool) {
+        guard revision == draftRevision, let key, key == composerDestination, !content.isEmpty, content == draft,
               retry == canRetryReturn else { return }
         submit(execute: execute)
     }
@@ -2610,7 +2625,7 @@ final class Link: ObservableObject {
         guard let key = draftKey else { return }
         let wasUncertain = isUncertain(draft, key)
         if !confirmed, wasUncertain || draft.contains(where: { $0.isNewline }) || draft.count > 300 {
-            resendRequest = ResendRequest(key: key, destination: target, content: draft, execute: execute,
+            resendRequest = ResendRequest(revision: draftRevision, key: key, destination: target, content: draft, execute: execute,
                                           returnTicket: execute && canRetryReturn ? returnRetry?.ticket : nil, uncertain: wasUncertain)
             return
         }
@@ -2680,6 +2695,7 @@ final class Link: ObservableObject {
            let counts = summary(for: current) {
             updateSummary(current.pin, counts: counts)
         }
+        draftRevision &+= 1
         visitedOrder.removeAll()
         visitedScreens.removeAll()
         photoKey = nil
