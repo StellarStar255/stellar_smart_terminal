@@ -18,7 +18,7 @@ extension Invite {
     }
 }
 
-struct PaneCounts: Decodable {
+struct PaneCounts: Codable {
     let total: Int
     let waiting: Int
     let running: Int
@@ -40,6 +40,9 @@ final class ComputerDiscovery {
     private var browser: NWBrowser?
     private static let maxConcurrent = 4
     var activeProbeCount: Int { probes.count }
+    private var alternates: [String: Task<Void, Never>] = [:]
+    private var canResolve = false
+    private(set) var failureHint: String?
     private var queued: [Invite] = []
     private var seen = Set<String>()
     private var limits: [String: Task<Void, Never>] = [:]
@@ -59,6 +62,7 @@ final class ComputerDiscovery {
 
     func begin() {
         let lan = records.filter { !$0.isTailscale && $0.host != "127.0.0.1" }
+        canResolve = !lan.isEmpty || records.contains { $0.isTailscale && $0.magicDNS.map(Self.validDNS) == true }
         if !lan.isEmpty {
             let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_stellar-term._tcp", domain: "local."), using: .tcp)
             self.browser = browser
@@ -71,7 +75,7 @@ final class ComputerDiscovery {
                               let record = lan.first(where: { "st-" + $0.pin.prefix(20) == name }),
                               txt.dictionary["port"] == String(record.port),
                               let candidate = record.moved(to: ip) else { continue }
-                        self?.probe(candidate)
+                        self?.alternate(candidate)
                     }
                 }
             }
@@ -82,13 +86,13 @@ final class ComputerDiscovery {
             if record.isTailscale, let dns = record.magicDNS, Self.validDNS(dns) {
                 Task { [weak self] in
                     let ip = await Task.detached { Self.resolve(dns) }.value
-                    if let ip, let candidate = record.moved(to: ip) { self?.probe(candidate) }
+                    if let ip, let candidate = record.moved(to: ip) { self?.alternate(candidate) }
                 }
             }
         }
         let waves = max(1, (records.count + Self.maxConcurrent - 1) / Self.maxConcurrent)
         timeout = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(2600 * waves))
+            try? await Task.sleep(for: .milliseconds(2600 + (waves - 1) * 1700))
             guard !Task.isCancelled else { return }
             self?.finish()
         }
@@ -109,6 +113,19 @@ final class ComputerDiscovery {
         guard getnameinfo(list.pointee.ai_addr, list.pointee.ai_addrlen, &buffer, socklen_t(buffer.count),
                           nil, 0, NI_NUMERICHOST) == 0 else { return nil }
         return String(cString: buffer)
+    }
+
+    // Give the last authenticated address a head start over discovery hints.
+    private func alternate(_ record: Invite) {
+        guard !finished, online[record.pin] == nil, let original = records.first(where: { $0.pin == record.pin }),
+              original.host != record.host else { return }
+        if probes[record.pin + original.host] == nil { probe(record); return }
+        guard alternates[record.pin] == nil else { return }
+        alternates[record.pin] = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            self?.alternates[record.pin] = nil
+            self?.probe(record)
+        }
     }
 
     private func probe(_ record: Invite) {
@@ -133,6 +150,7 @@ final class ComputerDiscovery {
         ws.cancel()
         drain()
         if pending.remove(key) != nil { publish() }
+        if !canResolve && probes.isEmpty && queued.isEmpty { finish() }
     }
 
     private func connect(_ record: Invite) {
@@ -141,14 +159,30 @@ final class ComputerDiscovery {
         let pin = CertificatePin()
         let ws = pin.connection(to: url, fingerprint: record.pin)
         probes[key] = ws
+        let budget = records.count > Self.maxConcurrent && record.pin != records.first?.pin ? 1600 : 2500
         limits[key] = Task { [weak self, weak ws] in
-            do { try await Task.sleep(for: .milliseconds(2500)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(budget)) } catch { return }
             if let ws { self?.release(key, ws) }
         }
         ws.stateUpdateHandler = { [weak self, weak ws] state in
             switch state {
-            case .failed, .cancelled:
-                Task { @MainActor in if let ws { self?.release(key, ws) } }
+            case .failed, .waiting, .cancelled:
+                Task { @MainActor in
+                    guard let self, let ws, self.probes[key] === ws else { return }
+                    if pin.matched == false {
+                        self.failureHint = "证书与配对记录不符，请核对地址和电脑身份"
+                    } else if ws.currentPath?.unsatisfiedReason == .localNetworkDenied {
+                        self.failureHint = "请在 iPhone 设置中允许访问本地网络"
+                    } else if case .waiting(.posix(.ECONNREFUSED)) = state {
+                        self.failureHint = "连接被拒绝，请检查共享开关和端口"
+                    } else if case .failed(.posix(.ECONNREFUSED)) = state {
+                        self.failureHint = "连接被拒绝，请检查共享开关和端口"
+                    } else if case .waiting = state {
+                        self.failureHint = "网络暂不可达，请检查 Wi-Fi 或 Tailscale"
+                        return
+                    }
+                    self.release(key, ws)
+                }
                 return
             case .ready where pin.matched == true: break
             default: return
@@ -197,6 +231,8 @@ final class ComputerDiscovery {
     func cancel() {
         finished = true
         timeout?.cancel()
+        for task in alternates.values { task.cancel() }
+        alternates.removeAll()
         browser?.cancel()
         for probe in probes.values { probe.cancel() }
         probes.removeAll()

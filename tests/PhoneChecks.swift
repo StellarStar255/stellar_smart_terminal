@@ -6,6 +6,36 @@ extension Link {
         Task { await runChecks(scene: true) }
     }
 
+    func runStress() async {
+        let result = URL.documentsDirectory.appending(path: "result")
+        func stage(_ text: String) { try! text.write(to: result, atomically: true, encoding: .utf8) }
+        func wait(_ ready: () -> Bool) async {
+            for _ in 0..<1000 {
+                if ready() { return }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            preconditionFailure("stress timeout")
+        }
+        stage("pair")
+        connect(#"TEST_INVITATION"#)
+        await wait { self.control && self.panes.count == 2 }
+        let first = target
+        let second = panes.first { $0.id != first }!.id
+        let ws = socket
+        for index in 0..<120 {
+            let destination = index.isMultiple(of: 2) ? first : second
+            stage("write \(index)")
+            if target != destination { select(destination) }
+            await wait { self.target == destination && !self.switching && self.control }
+            for char in String(format: "leaf%04d", index) { type(String(char), to: destination) }
+            typeKey("return", to: destination)
+            await wait { !self.sending && self.keystrokes.isEmpty }
+            precondition(socket === ws && target == destination && error.isEmpty)
+        }
+        disconnect()
+        stage("PASS")
+    }
+
     func runChecks(scene: Bool = false) async {
         let url = URL.documentsDirectory.appending(path: "result")
         func stage(_ value: String) { try! value.write(to: url, atomically: true, encoding: .utf8) }
@@ -38,6 +68,7 @@ extension Link {
                 return
             }
             prefer(saved!.pin)
+            groupComputer(saved!, name: "Reading Room")
             draft = "unfinished"
             flushDraft()
             // Validate the original single-record Keychain format after relaunch.
@@ -52,6 +83,9 @@ extension Link {
         }
         stage("resume")
         precondition(preferredPin == saved!.pin)
+        precondition(computerGroups[saved!.pin] == "Reading Room")
+        precondition(lastConnected[saved!.pin] != nil && staleSummary(saved!.pin))
+        precondition(summary(for: saved!)?.total == 2)
         startOnce()
         await until { self.control && self.panes.count == 2 }
         precondition(draft == "unfinished" && restoredPane)
@@ -137,6 +171,14 @@ extension Link {
         let output = NSMutableAttributedString(string: "树🌳\nABC")
         TerminalColors.apply([[5, 3, 0xf03030, -1], [Int.max, 9, 0, 0]], source: "树🌳  ABC", to: output)
         precondition(output.attribute(.foregroundColor, at: 4, effectiveRange: nil) != nil)
+        stage("output actions")
+        let links = "https://example.invalid/a, https://example.invalid/b."
+        precondition(OutputTargets.links(links).map(\.lastPathComponent) == ["a", "b"])
+        precondition(OutputTargets.paths(links).isEmpty)
+        let paths = #""C:\Maple Books\Index.txt" '/tmp/Green Apple' ~/Red\ Apple ./src"#
+        precondition(OutputTargets.paths(paths) == [#"C:\Maple Books\Index.txt"#, "/tmp/Green Apple", "~/Red Apple", "./src"])
+        precondition(ShortcutKey.decode("tab,escape,tab,invalid") == [.tab, .escape])
+        precondition(ShortcutKey.decode("").isEmpty)
         stage("wrapped source rows")
         let surface = TerminalSurface.Surface()
         surface.frame = CGRect(x: 0, y: 0, width: 110, height: 420)
@@ -157,10 +199,28 @@ extension Link {
         readOnly = false
         precondition(rxBytes > 0 && txBytes > 0)
         draft = ""
+        stage("paste during busy input")
+        let keyboard = TerminalKeyboard()
+        var keys: [String] = []
+        keyboard.sendKey = { keys.append($0) }
+        keyboard.sendText = { self.type($0, to: self.target) }
+        keyboard.text = "\n"
+        keyboard.textViewDidChange(keyboard)
+        precondition(keys.isEmpty && !sending && draft.isEmpty)
+        keyboard.insertText("\n")
+        precondition(keys == ["return"])
+        sending = true
+        type("first\nsecond", to: target)
+        sending = false
+        precondition(canRecoverPaste && draft.isEmpty && keystrokes.isEmpty)
+        recoverPaste()
+        precondition(draft == "first\nsecond" && !sending && resendRequest == nil)
+        draft = ""
         type(String(repeating: "a", count: 301), to: target)
         precondition(resendRequest?.execute == false && !sending)
         type("one\ntwo", to: target)
-        precondition(draft.count == 301)
+        precondition(draft.count == 301 && canRecoverPaste)
+        discardPaste()
         draft = "one\ntwo"
         submit()
         precondition(resendRequest?.uncertain == false && !sending)
@@ -173,6 +233,11 @@ extension Link {
         precondition(foldedGroup("all", mode: "all"))
         toggleGroup("all", mode: "all")
         precondition(PaneFilter.running.includes("output") && !PaneFilter.failed.includes("waiting"))
+        stage("rejected photo")
+        let photo = Data("Maple".utf8)
+        sendImage(photo, to: target)
+        await until { !self.sending }
+        precondition(!sentImage && retryPhoto == photo)
         stage("reading")
         frozen = snapshot
         let point = UnitPoint(x: 0, y: 0.4)
@@ -187,7 +252,7 @@ extension Link {
         precondition(frozen == snapshot && latestScreen != snapshot)
         choose(other)
         await until { self.target == other.id && !self.switching }
-        precondition(frozen == nil && draft.isEmpty)
+        precondition(frozen == nil && draft.isEmpty && retryPhoto == nil)
         select(original)
         await until { self.target == original && !self.switching }
         precondition(frozen == snapshot && readingAnchor == point && draft == "unfinished")
@@ -207,6 +272,10 @@ extension Link {
             precondition(draft == "unfinished" && restoredPane && frozen == pause && readingAnchor == point)
             frozen = nil
         }
+        precondition(retryPhoto == photo && !sentImage)
+        sendImage(photo, to: target)
+        await until { self.sentImage && !self.sending }
+        precondition(retryPhoto == nil)
         stage("lost heartbeat and route change")
         let ws = socket!
         pingStarted = ContinuousClock.now.advanced(by: .seconds(-6))
@@ -267,6 +336,13 @@ extension Link {
         precondition(summary(for: computers.first { $0.pin == pin }!)?.total == 2)
         precondition(socket === secondSocket && control && summary(for: second)?.total == 2)
         precondition(summaryDates[pin] != nil && summaryDates[second.pin] == nil)
+        stage("diagnose without replacement")
+        checkConnection()
+        await until { !self.checking }
+        precondition(checkResult.contains("授权正常") && socket === secondSocket && control)
+        checkConnection()
+        cancelCheck()
+        precondition(!checking && checkResult.isEmpty)
         stage("bounded discovery")
         let offline = (1...5).map { n in
             Invite(v: 1, host: "127.0.0.1", port: 1, pin: String(repeating: String(n), count: 64),
@@ -280,6 +356,25 @@ extension Link {
         await until { discovered }
         scan.cancel()
         precondition(scan.activeProbeCount == 0 && socket === secondSocket)
+        stage("attention ranking")
+        let ranking = Link()
+        ranking.computers = [second] + offline
+        for index in 0..<4 {
+            let peer = offline[index]
+            if index != 0 { ranking.online[peer.pin] = peer }
+            let counts = PaneCounts(total: 2, waiting: index == 0 || index == 3 ? 1 : 0,
+                                    running: 0, failed: index == 2 ? 1 : 0)
+            ranking.updateSummary(peer.pin, counts: counts)
+        }
+        precondition(ranking.attentionComputers.map(\.pin) == [3, 2, 1, 0, 4].map { offline[$0].pin })
+        for item in offline { ranking.snapshots[item.pin] = nil }
+        stage("stored computer information")
+        groupComputer(reachable, name: "  Library  ")
+        let restored = Link()
+        precondition(restored.computerGroups[pin] == "Library" && restored.lastConnected[pin] != nil)
+        precondition(restored.staleSummary(pin) && restored.summary(for: reachable)?.total == 2)
+        groupComputer(reachable, name: "")
+        precondition(computerGroups[pin] == nil)
         stage("offline summary and recovery")
         let cached = summaryDates[pin]
         online[pin] = nil

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def peer(folder):
+def peer(folder, *, stress=False):
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     sys.path.insert(0, str(ROOT))
     from PyQt6.QtCore import QSettings, QTimer
@@ -48,7 +48,22 @@ def peer(folder):
     panes[0]._command_marks = [30, 200]
     stream.feed("Error: book not found\r\nContinue [y/n]\r\n")
     dialog = mobile.Pairing(owner, panes[0])
-    if folder.name == "south":
+    if stress:
+        # Each write must reach its original synthetic pane, in order, exactly once.
+        expected = [(index % 2, bytes([byte])) for index in range(120)
+                    for byte in f"leaf{index:04d}\r".encode()]
+
+        def consume_at(index, data):
+            if not expected or (index, data) != expected.pop(0):
+                (folder / "unexpected-write").touch()
+                return False
+            if not expected:
+                (folder / "consumed").touch()
+            return True
+
+        for index, pane in enumerate(panes):
+            pane._write_to_backend = lambda data, i=index: consume_at(i, data)
+    elif folder.name == "south":
         # Drop the transport after the synthetic backend consumes the bytes
         # but before the peer can deliver either acknowledgement.
         expected = [b"first sample", b"second sample", b"\r"]
@@ -64,6 +79,16 @@ def peer(folder):
             return True
 
         panes[0]._write_to_backend = consume
+    # Reject the first synthetic attachment and acknowledge only a manual retry.
+    replies = [False, True]
+
+    def image_reply(socket, payload):
+        if not replies or bytes(payload) != dialog.selected.encode() + b"Maple":
+            (folder / "unexpected-write").touch()
+            return
+        socket.sendTextMessage(json.dumps({"accepted": replies.pop(0)}))
+
+    dialog.receive_image = image_reply
     dialog.scrollback.setChecked(True)
     dialog.targets[secrets.token_hex(12)] = (owner, panes[1], panes[1]._backend)
     dialog.show()
@@ -86,12 +111,16 @@ def peer(folder):
             dialog.hide()
         if dialog.approved:
             counter += 1
-            stream.feed(f"\rBirch {counter}")
+            if stress:
+                stream.feed((f"Birch {counter} " + "leaf " * 9 + "\r\n") * 8)
+                panes[1].screen.display = [f"Maple {counter} " * 8] * 60
+            else:
+                stream.feed(f"\rBirch {counter}")
             dialog.refresh()
 
     timer = QTimer()
     timer.timeout.connect(tick)
-    timer.start(100)
+    timer.start(30 if stress else 100)
     QTimer.singleShot(240000, app.quit)
     app.exec()
 
@@ -100,7 +129,9 @@ def sim(*args):
     return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=35).strip()
 
 
-def check(folder, *, scene=False, overview=False):
+def check(folder, *, scene=False, overview=False, stress=False):
+    if sum((scene, overview, stress)) > 1:
+        raise SystemExit("Choose one of --scene, --overview or --stress")
     devices = json.loads(sim("list", "devices", "booted", "-j"))["devices"]
     phones = [dev["udid"] for group in devices.values() for dev in group
               if "iPhone" in dev.get("deviceTypeIdentifier", "")]
@@ -121,15 +152,17 @@ def check(folder, *, scene=False, overview=False):
         entry.write_text(text.replace("link.startOnce()", "link.startSceneCheck()"))
     else:
         assert text.count("WindowGroup { Console() }") == 1
+        method = "runStress" if stress else "runChecks"
         entry.write_text(text.replace("WindowGroup { Console() }",
-                                      'WindowGroup { Text("Checking").task { await Link().runChecks() } }'))
+                                      'WindowGroup { Text("Checking").task { await Link().' + method + '() } }'))
     peers = (folder / "north", folder / "south")
     services = []
     try:
         suite = (ROOT / "tests" / ("PhoneOverviewChecks.swift" if overview else "PhoneChecks.swift")).read_text()
         for path, key in zip(peers, ("TEST_INVITATION", "OTHER_INVITATION")):
             path.mkdir()
-            service = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--peer", str(path)])
+            command = [sys.executable, str(Path(__file__).resolve()), "--peer", str(path)]
+            service = subprocess.Popen(command + (["--stress"] if stress else []))
             services.append(service)
             for _ in range(100):
                 if (path / "invite").exists() or service.poll() is not None:
@@ -146,10 +179,10 @@ def check(folder, *, scene=False, overview=False):
         sim("install", device, str(build / "Build/Products/Debug-iphonesimulator/TerminalPhone.app"))
         try:
             result = Path(sim("get_app_container", device, bundle, "data")) / "Documents/result"
-            stages = [f"cycle{i}" for i in range(8)] if scene else ([] if overview else ["paired"])
+            stages = [f"cycle{i}" for i in range(8)] if scene else ([] if overview or stress else ["paired"])
             for stage in [*stages, "PASS"]:
                 sim("launch", device, bundle)
-                for _ in range(1100 if overview else 300):
+                for _ in range(1100 if overview or stress else 300):
                     if result.exists() and result.read_text() == stage:
                         break
                     time.sleep(.1)
@@ -157,7 +190,7 @@ def check(folder, *, scene=False, overview=False):
                     raise RuntimeError("Failed after " + (result.read_text() if result.exists() else "launch"))
                 assert not any((path / "unexpected-write").exists() for path in peers)
                 if stage == "PASS" and not scene and not overview:
-                    assert (peers[1] / "consumed").exists()
+                    assert (peers[0 if stress else 1] / "consumed").exists()
                 print(stage, flush=True)
                 if scene and stage != "PASS":
                     sim("launch", device, "com.apple.Preferences")
@@ -174,7 +207,8 @@ def check(folder, *, scene=False, overview=False):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--peer"]:
-        peer(Path(sys.argv[2]))
+        peer(Path(sys.argv[2]), stress="--stress" in sys.argv)
     else:
         with tempfile.TemporaryDirectory(prefix="terminal-check-") as temp:
-            check(Path(temp), scene="--scene" in sys.argv[1:], overview="--overview" in sys.argv[1:])
+            check(Path(temp), scene="--scene" in sys.argv[1:], overview="--overview" in sys.argv[1:],
+                  stress="--stress" in sys.argv[1:])

@@ -968,6 +968,29 @@ final class Link: ObservableObject {
     @Published var acceptsPhotos = false
     @Published var sentImage = false
     private var sendingImage = false
+    // Never replay on reconnect. Retain one failed attachment only in memory.
+    @Published private var pendingPhoto: (key: DraftKey, data: Data)?
+    var retryPhoto: Data? {
+        guard let pendingPhoto, pendingPhoto.key == composerDestination else { return nil }
+        return pendingPhoto.data
+    }
+    func discardPhoto() {
+        if !sendingImage, pendingPhoto?.key == draftKey { pendingPhoto = nil }
+    }
+
+    @Published private var heldPaste: (key: DraftKey, text: String)?
+    var canRecoverPaste: Bool {
+        guard let heldPaste else { return false }
+        return heldPaste.key == composerDestination
+    }
+    func recoverPaste() {
+        guard canRecoverPaste, let heldPaste, draft.isEmpty else { return }
+        draft = heldPaste.text
+        self.heldPaste = nil
+    }
+    func discardPaste() {
+        if canRecoverPaste { heldPaste = nil }
+    }
     @Published var error = ""
     @Published private var computerOrder = UserDefaults.standard.stringArray(forKey: "phone.computerOrder") ?? [] {
         didSet { UserDefaults.standard.set(computerOrder, forKey: "phone.computerOrder") }
@@ -1346,8 +1369,37 @@ final class Link: ObservableObject {
 
     private enum Search { case automatic, selected, refresh }
 
-    @Published private var summaries: [String: PaneCounts] = [:]
-    @Published private(set) var summaryDates: [String: Date] = [:]
+    private struct Snapshot: Codable {
+        let counts: PaneCounts
+        let date: Date
+    }
+    @Published private var snapshots: [String: Snapshot] = {
+        guard let data = UserDefaults.standard.data(forKey: "phone.counts") else { return [:] }
+        return (try? PropertyListDecoder().decode([String: Snapshot].self, from: data)) ?? [:]
+    }() {
+        didSet { UserDefaults.standard.set(try? PropertyListEncoder().encode(snapshots), forKey: "phone.counts") }
+    }
+    var summaryDates: [String: Date] { snapshots.mapValues(\.date) }
+    @Published private(set) var lastConnected = UserDefaults.standard.dictionary(forKey: "phone.lastConnected") as? [String: Date] ?? [:] {
+        didSet { UserDefaults.standard.set(lastConnected, forKey: "phone.lastConnected") }
+    }
+    @Published private(set) var computerGroups = UserDefaults.standard.dictionary(forKey: "phone.groups") as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(computerGroups, forKey: "phone.groups") }
+    }
+    func groupComputer(_ record: Invite, name: String) {
+        guard computers.contains(where: { $0.pin == record.pin }) else { return }
+        let group = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
+        computerGroups[record.pin] = group.isEmpty ? nil : group
+    }
+
+    var attentionComputers: [Invite] {
+        func rank(_ computer: Invite) -> Int {
+            guard let counts = summary(for: computer) else { return 6 }
+            let priority = counts.waiting > 0 ? 0 : counts.failed > 0 ? 1 : 2
+            return priority + (staleSummary(computer.pin) ? 3 : 0)
+        }
+        return orderedComputers.filter { $0.pin != activePin }.sorted { rank($0) < rank($1) }
+    }
 
     func paneContext(_ pane: Pane) -> String {
         let matches = panes.filter { $0.name == pane.name }
@@ -1364,7 +1416,7 @@ final class Link: ObservableObject {
                               running: panes.filter { ["running", "submitted", "output"].contains($0.state) }.count,
                               failed: panes.filter { $0.state == "failed" }.count)
         }
-        return summaries[computer.pin]
+        return snapshots[computer.pin]?.counts
     }
 
     private var refreshMisses: [String: Int] = [:]
@@ -1376,8 +1428,7 @@ final class Link: ObservableObject {
 
     private func updateSummary(_ pin: String, counts: PaneCounts?) {
         if let counts {
-            summaries[pin] = counts
-            summaryDates[pin] = Date()
+            snapshots[pin] = Snapshot(counts: counts, date: Date())
             refreshMisses[pin] = nil
             nextProbe[pin] = nil
         } else {
@@ -1406,6 +1457,40 @@ final class Link: ObservableObject {
         if screen != nil && current?.pin == computer.pin { return "已连接" }
         if online[computer.pin] != nil { return "在线" }
         return searching ? "检测中" : "未发现"
+    }
+
+    @Published private(set) var checkResult = ""
+    @Published private var checkProbe: ComputerDiscovery?
+    var checking: Bool { checkProbe != nil }
+
+    func cancelCheck() {
+        checkProbe?.cancel()
+        checkProbe = nil
+        checkResult = ""
+    }
+
+    func checkConnection() {
+        cancelCheck()
+        guard let record = saved, record.pin == activePin, record.endpoint != nil else {
+            checkResult = "请先选择一台已配对的电脑"
+            return
+        }
+        // An overview query never resumes, replaces or writes to a terminal.
+        let probe = ComputerDiscovery([record]) { [weak self] found, done in
+            guard done, let self, let probe = self.checkProbe else { return }
+            self.checkProbe = nil
+            if self.activePin != record.pin { self.checkResult = ""; return }
+            if found[record.pin] == nil {
+                self.checkResult = probe.failureHint ?? "电脑未响应。请检查电脑是否休眠、共享是否开启，以及网络是否可达。"
+            } else if self.checkResult.isEmpty {
+                self.checkResult = "已核对电脑身份，未收到授权统计。请检查配对和桌面版本。"
+            }
+        }
+        probe.report = { [weak self] _, counts in
+            self?.checkResult = "网络、电脑身份和共享授权正常 · " + counts.label
+        }
+        checkProbe = probe
+        probe.begin()
     }
 
     private func stopDiscovery() {
@@ -1562,6 +1647,8 @@ final class Link: ObservableObject {
             status = "无法移除钥匙串中的配对"
             return
         }
+        if pendingPhoto?.key.computer == saved.pin { pendingPhoto = nil }
+        if heldPaste?.key.computer == saved.pin { heldPaste = nil }
         if preferredPin == saved.pin { prefer(nil) }
         renameComputer(saved, to: "")
         computers = records
@@ -1572,8 +1659,9 @@ final class Link: ObservableObject {
         cleanupFailures[saved.pin] = nil
         discardDraftCache(for: saved.pin)
         retryCleanup()
-        summaries[saved.pin] = nil
-        summaryDates[saved.pin] = nil
+        snapshots[saved.pin] = nil
+        lastConnected[saved.pin] = nil
+        computerGroups[saved.pin] = nil
         folded = folded.filter { !$0.hasPrefix(saved.pin + ".") }
         UserDefaults.standard.set(Array(folded), forKey: "phone.folded")
         computerOrder.removeAll { $0 == saved.pin }
@@ -1880,7 +1968,10 @@ final class Link: ObservableObject {
                             self.connectionID = id
                             self.trace("已连接")
                         }
-                        if let pin = self.current?.pin { self.recovered(on: pin) }
+                        if let pin = self.current?.pin {
+                            self.recovered(on: pin)
+                            if self.computers.contains(where: { $0.pin == pin }) { self.lastConnected[pin] = Date() }
+                        }
                         self.missingSession = reply["missingSession"] as? Bool == true ||
                             (self.expectedSession != nil && self.expectedSession != sessionID)
                     }
@@ -2026,6 +2117,7 @@ final class Link: ObservableObject {
                     }
                     self.sending = false
                     self.sentImage = self.sendingImage && ok
+                    if self.sentImage { self.pendingPhoto = nil }
                     self.sendingImage = false
                     if returnRejected {
                         self.error = "文字已输入，回车未被接受，草稿已保留，请先核对终端"
@@ -2150,6 +2242,8 @@ final class Link: ObservableObject {
             error = "目标已变化，请重新选择图片"
             return
         }
+        guard let key = composerDestination else { return }
+        pendingPhoto = (key, jpeg)
         sentImage = false
         sendingImage = true
         sending = true
@@ -2174,10 +2268,26 @@ final class Link: ObservableObject {
     // Only one outstanding write. Never replay buffered keys on a new connection.
     func type(_ value: String, to destination: String) {
         guard !value.isEmpty else { return }
-        if value.count > 300 || (value.count > 1 && value.contains(where: { $0.isNewline })) {
-            guard destination == target, control, frozen == nil, !inputBusy, !switching, !sending else { return }
-            guard draft.isEmpty, value.utf8.count <= 32768 else {
-                error = "长文本未粘贴，请先检查已有草稿或分段输入（每次最多 32 KB）"
+        if value.count > 300 || value.contains(where: { $0.isNewline }) {
+            guard destination == target, control, frozen == nil, !switching, let key = draftKey else {
+                error = "目标或权限已变化，未粘贴"
+                return
+            }
+            guard value.utf8.count <= 32768 else {
+                error = "请分段粘贴，每次最多 32 KB"
+                return
+            }
+            guard value.contains(where: { !$0.isNewline }) else {
+                error = "未发送空行。如需执行，请按回车键"
+                return
+            }
+            guard draft.isEmpty, !sending, !inputBusy else {
+                if heldPaste == nil {
+                    heldPaste = (key, value)
+                    error = "粘贴内容已暂存，未发送。请在原终端取回"
+                } else {
+                    error = "已有暂存内容，本次未粘贴，请稍后重新粘贴"
+                }
                 return
             }
             draft = value
@@ -2340,6 +2450,13 @@ final class Link: ObservableObject {
     }
 
     func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false, keepReading: Bool = false) {
+        cancelCheck()
+        if let current, screen != nil, computers.contains(where: { $0.pin == current.pin }),
+           let counts = summary(for: current) {
+            updateSummary(current.pin, counts: counts)
+        }
+        if pendingPhoto?.key.persistent == false { pendingPhoto = nil }
+        if heldPaste?.key.persistent == false { heldPaste = nil }
         if connectionID != nil { trace("连接结束"); connectionID = nil }
         if (keepReading || retainExpiry), draftKey?.persistent == true { saveReading() }
         else { bookmarks.removeAll { $0.key.computer == draftComputer } }

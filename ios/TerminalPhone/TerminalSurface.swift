@@ -48,6 +48,12 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
         else { super.deleteBackward() }
     }
 
+    override func paste(_ sender: Any?) {
+        guard markedTextRange == nil else { return }
+        // UIKit may otherwise deliver a one-line paste as insertText("\n").
+        if let value = UIPasteboard.general.string { sendText(value) }
+    }
+
     override func insertText(_ text: String) {
         if markedTextRange == nil && (text == "\n" || text == "\r") {
             sendKey("return")
@@ -84,8 +90,7 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
         }
         guard !marked, let value = text, !value.isEmpty else { return }
         text = ""
-        if value == "\n" || value == "\r" { sendKey("return") }
-        else { sendText(value) }
+        sendText(value)
     }
 }
 

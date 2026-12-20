@@ -529,9 +529,51 @@ private struct HighlightedSnapshot: UIViewRepresentable {
     }
 }
 
+enum OutputTargets {
+    private static let web = try? NSRegularExpression(pattern: #"(?i)https?://[^\s<>"']+"#)
+    // Quoted filenames, escaped spaces, drive letters and UNC shares.
+    private static let path = try? NSRegularExpression(pattern: #"""
+    (?x)
+    "(?:[A-Za-z]:[\\/]|\\\\|/|~/|\.\.?/)[^"]+" |
+    '(?:[A-Za-z]:[\\/]|\\\\|/|~/|\.\.?/)[^']+' |
+    (?<![\w:/\\])(?:[A-Za-z]:[\\/]|\\\\|/|~/|\.\.?/)(?:\\\x20|[^\s"'<>,;])+
+    """#)
+
+    static func links(_ row: String) -> [URL] {
+        guard row.utf8.count <= 16384, let web else { return [] }
+        let text = row as NSString
+        var seen = Set<URL>()
+        return web.matches(in: row, range: NSRange(location: 0, length: text.length)).compactMap { match in
+            var raw = text.substring(with: match.range)
+            var extra = raw.filter { $0 == ")" }.count - raw.filter { $0 == "(" }.count
+            while let last = raw.last, ".,;!?。，；！".contains(last) || (last == ")" && extra > 0) {
+                if raw.removeLast() == ")" { extra -= 1 }
+            }
+            guard let url = URL(string: raw), url.host != nil, seen.insert(url).inserted else { return nil }
+            return url
+        }
+    }
+
+    static func paths(_ row: String) -> [String] {
+        let text = row as NSString
+        guard row.utf8.count <= 16384, let web, let path else { return [] }
+        let range = NSRange(location: 0, length: text.length)
+        let urls = web.matches(in: row, range: range)
+        var seen = Set<String>()
+        return path.matches(in: row, range: range).compactMap { match in
+            guard !urls.contains(where: { NSIntersectionRange($0.range, match.range).length > 0 }) else { return nil }
+            var value = text.substring(with: match.range)
+            if value.first == "\"" || value.first == "'" { value = String(value.dropFirst().dropLast()) }
+            else { value = value.replacingOccurrences(of: "\\ ", with: " ") }
+            return seen.insert(value).inserted ? value : nil
+        }
+    }
+}
+
 struct OutputLines: View {
     private let rows: [String]
     @State private var selected = Set<Int>()
+    @State private var anchor: Int?
     @State private var copied = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -549,13 +591,17 @@ struct OutputLines: View {
     @ViewBuilder private func actions(_ i: Int) -> some View {
         let row = rows[i]
         Button("复制此行") { copy(row) }
-        if let match = row.range(of: #"https?://[^\s<>"']+"#, options: .regularExpression),
-           let url = URL(string: String(row[match])) {
-            SwiftUI.Link("打开 \(url.host ?? "网页")", destination: url)
-            Button("复制链接") { copy(url.absoluteString) }
+        Button("从此行开始选择") {
+            selected = [i]
+            anchor = i
+            copied = false
         }
-        if let match = row.range(of: #"(?<!\S)(?:[A-Za-z]:\\|/|~/|\.\.?/)[^\s"']+"#, options: .regularExpression) {
-            Button("复制路径") { copy(String(row[match])) }
+        ForEach(OutputTargets.links(row), id: \.self) { url in
+            SwiftUI.Link("打开 " + url.absoluteString, destination: url)
+            Button("复制链接 " + url.absoluteString) { copy(url.absoluteString) }
+        }
+        ForEach(OutputTargets.paths(row), id: \.self) { path in
+            Button("复制路径 " + path) { copy(path) }
         }
         if row.range(of: #"(?i)\b(error|failed|fatal|exception|traceback|panic)\b|错误|失败|异常"#,
                      options: .regularExpression) != nil {
@@ -577,7 +623,10 @@ struct OutputLines: View {
                 ForEach(rows.indices, id: \.self) { i in
                     Button {
                         copied = false
-                        if !selected.insert(i).inserted { selected.remove(i) }
+                        if let anchor {
+                            selected = Set(min(anchor, i)...max(anchor, i))
+                            self.anchor = nil
+                        } else if !selected.insert(i).inserted { selected.remove(i) }
                     } label: {
                         HStack(alignment: .top) {
                             Image(systemName: selected.contains(i) ? "checkmark.circle.fill" : "circle")
@@ -587,11 +636,15 @@ struct OutputLines: View {
                     }.contextMenu { actions(i) }
                 }
             }
-            .navigationTitle(copied ? "已复制" : "点选多行，长按查看操作")
+            .navigationTitle(anchor != nil ? "点选结束行" : copied ? "已复制" : "点选多行，长按查看操作")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 Button("完成") { dismiss() }
+                if !selected.isEmpty {
+                    Button("清空选择") { anchor = nil; selected.removeAll(); copied = false }
+                }
                 Button("复制 \(selected.count) 行") {
+                    anchor = nil
                     copy(selected.sorted().map { rows[$0] }.joined(separator: "\n"))
                 }.disabled(selected.isEmpty)
             }

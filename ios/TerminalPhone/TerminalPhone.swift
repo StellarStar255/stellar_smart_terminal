@@ -157,6 +157,8 @@ struct Console: View {
     @State private var scanning = false
     @State private var renamingComputer: Invite?
     @State private var computerAlias = ""
+    @State private var computerGroup = ""
+    @State private var groupFilter = ""
     @State private var choosingComputer = false
     @AppStorage("phone.landscapeReplies") private var landscapeReplies = false
     @AppStorage("phone.showReplies") private var showReplies = true
@@ -204,6 +206,7 @@ struct Console: View {
     @State private var photo: PhotosPickerItem?
     @State private var imageData: Data?
     @State private var imageTarget = ""
+    @State private var imageKey: DraftKey?
     @State private var preparingImage = false
     @State private var confirmingInterrupt = false
     @State private var changingInput: Link.InputAction?
@@ -373,66 +376,97 @@ struct Console: View {
         projectShortcuts
         Text(link.preferredPin == nil ? "点星标固定启动时连接的电脑" : "启动时只连接星标电脑。离线时可点选其他电脑。")
             .font(.caption).foregroundStyle(Ink.muted)
-        ForEach(link.orderedComputers, id: \.pin) { computer in
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Button {
-                        choosingComputer = false
-                        link.switchComputer(computer.pin)
-                    } label: {
-                        let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
-                        row {
-                            if !typeSize.isAccessibilitySize { Image(systemName: "desktopcomputer").foregroundStyle(Ink.muted) }
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(link.computerName(computer)).foregroundStyle(.white).lineLimit(1)
-                                Text((link.online[computer.pin] ?? computer).address)
-                                    .font(.caption.monospaced()).foregroundStyle(Ink.muted)
-                            }
-                            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                            Text(link.computerStatus(computer)).font(.caption).fixedSize()
-                                .foregroundStyle(link.online[computer.pin] != nil || (link.activePin == computer.pin && link.screen != nil)
-                                                 ? Ink.live : Ink.muted)
-                        }.frame(minHeight: 48).contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(busy).layoutPriority(1)
-                    Button {
-                        link.prefer(link.preferredPin == computer.pin ? nil : computer.pin)
-                    } label: {
-                        Image(systemName: link.preferredPin == computer.pin ? "star.fill" : "star")
-                            .frame(width: 36, height: 44)
-                    }.buttonStyle(.borderless)
-                        .accessibilityLabel(link.preferredPin == computer.pin ? "取消首选电脑" : "设为首选电脑")
-                    Button {
-                        computerAlias = link.computerAlias(computer)
-                        renamingComputer = computer
-                    } label: { Image(systemName: "pencil").frame(width: 40, height: 44) }
-                    .buttonStyle(.borderless).accessibilityLabel("电脑备注")
-                }
-                if let summary = link.summary(for: computer) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        if summary.waiting + summary.failed > 0 {
-                            Button { openAttention(computer.pin) } label: {
-                                Label(summary.label, systemImage: "chevron.right.circle")
-                                    .frame(minHeight: 34).contentShape(Rectangle())
-                            }.buttonStyle(.borderless).foregroundStyle(Ink.amber).disabled(busy)
-                        } else { Text(summary.label) }
-                        if computer.pin == link.activePin && link.screen != nil {
-                            Text("实时")
-                        } else if let date = link.summaryDates[computer.pin] {
-                            HStack(spacing: 4) {
-                                Text(link.staleSummary(computer.pin) ? "已过期 · 上次更新" : "上次更新")
-                                if !Calendar.current.isDateInToday(date) { Text(date, style: .date) }
-                                Text(date, format: .dateTime.hour().minute().second())
-                            }
-                        }
-                    }.font(.caption).foregroundStyle(Ink.muted).padding(.leading, 36)
-                }
+        let groups: [String] = Array(Set<String>(link.computerGroups.values)).sorted()
+        let selected = groups.contains(groupFilter) ? groupFilter : ""
+        if !groups.isEmpty {
+            Picker("电脑分组", selection: $groupFilter) {
+                Text("全部电脑").tag("")
+                ForEach(groups, id: \.self) { Text($0).tag($0) }
+            }.onChange(of: groups, initial: true) { _, values in
+                if !values.contains(groupFilter) { groupFilter = "" }
             }
-        }.onMove(perform: link.moveComputers)
+        }
+        let records: [Invite] = link.orderedComputers.filter { selected.isEmpty || link.computerGroups[$0.pin] == selected }
+        ForEach(records, id: \.pin) { computer in
+            computerRow(computer).moveDisabled(!selected.isEmpty)
+        }.onMove { offsets, end in
+            if selected.isEmpty { link.moveComputers(from: offsets, to: end) }
+        }
         .alert("电脑备注", isPresented: Binding(get: { renamingComputer != nil }, set: { if !$0 { renamingComputer = nil } }), presenting: renamingComputer) { record in
             TextField("留空恢复电脑原名", text: $computerAlias)
-            Button("保存") { link.renameComputer(record, to: computerAlias) }
+            TextField("分组名，留空移出分组", text: $computerGroup)
+            Button("保存") {
+                link.renameComputer(record, to: computerAlias)
+                link.groupComputer(record, name: computerGroup)
+                if !groupFilter.isEmpty { groupFilter = link.computerGroups[record.pin] ?? "" }
+            }
             Button("取消", role: .cancel) {}
         } message: { record in Text(record.title + " · " + record.address + "，仅在本机显示。") }
+    }
+
+    private func computerRow(_ computer: Invite) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Button {
+                    choosingComputer = false
+                    link.switchComputer(computer.pin)
+                } label: {
+                    let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
+                    row {
+                        if !typeSize.isAccessibilitySize { Image(systemName: "desktopcomputer").foregroundStyle(Ink.muted) }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(link.computerName(computer)).foregroundStyle(.white).lineLimit(1)
+                            Text((link.online[computer.pin] ?? computer).address)
+                                .font(.caption.monospaced()).foregroundStyle(Ink.muted)
+                        }
+                        if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                        Text(link.computerStatus(computer)).font(.caption).fixedSize()
+                            .foregroundStyle(link.online[computer.pin] != nil || (link.activePin == computer.pin && link.screen != nil)
+                                             ? Ink.live : Ink.muted)
+                    }.frame(minHeight: 48).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(busy).layoutPriority(1)
+                Button {
+                    link.prefer(link.preferredPin == computer.pin ? nil : computer.pin)
+                } label: {
+                    Image(systemName: link.preferredPin == computer.pin ? "star.fill" : "star")
+                        .frame(width: 36, height: 44)
+                }.buttonStyle(.borderless)
+                    .accessibilityLabel(link.preferredPin == computer.pin ? "取消首选电脑" : "设为首选电脑")
+                Button {
+                    computerGroup = link.computerGroups[computer.pin] ?? ""
+                    computerAlias = link.computerAlias(computer)
+                    renamingComputer = computer
+                } label: { Image(systemName: "pencil").frame(width: 40, height: 44) }
+                .buttonStyle(.borderless).accessibilityLabel("电脑备注")
+            }
+            if let date = link.lastConnected[computer.pin] {
+                let prefix = link.computerGroups[computer.pin].map { $0 + " · " } ?? ""
+                let time = date.formatted(date: .abbreviated, time: .shortened)
+                Text(prefix + "上次连接 " + time)
+                    .font(.caption).foregroundStyle(Ink.muted).padding(.leading, 36)
+            } else if let group = link.computerGroups[computer.pin] {
+                Text(group).font(.caption).foregroundStyle(Ink.muted).padding(.leading, 36)
+            }
+            if let summary = link.summary(for: computer) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if summary.waiting + summary.failed > 0 {
+                        Button { openAttention(computer.pin) } label: {
+                            Label(summary.label, systemImage: "chevron.right.circle")
+                                .frame(minHeight: 34).contentShape(Rectangle())
+                        }.buttonStyle(.borderless).foregroundStyle(Ink.amber).disabled(busy)
+                    } else { Text(summary.label) }
+                    if computer.pin == link.activePin && link.screen != nil {
+                        Text("实时")
+                    } else if let date = link.summaryDates[computer.pin] {
+                        HStack(spacing: 4) {
+                            Text(link.staleSummary(computer.pin) ? "已过期 · 上次更新" : "上次更新")
+                            if !Calendar.current.isDateInToday(date) { Text(date, style: .date) }
+                            Text(date, format: .dateTime.hour().minute().second())
+                        }
+                    }
+                }.font(.caption).foregroundStyle(Ink.muted).padding(.leading, 36)
+            }
+        }
     }
 
     private var computerPicker: some View {
@@ -655,6 +689,16 @@ struct Console: View {
     private var incidentLog: some View {
         NavigationStack {
             List {
+                if let record = link.saved, record.pin == link.activePin {
+                    Section(link.computerName(record)) {
+                        Button(link.checking ? "正在检查…" : "一键连接自检", systemImage: "checkmark.shield") {
+                            link.checkConnection()
+                        }.disabled(link.checking)
+                        if !link.checkResult.isEmpty {
+                            Text(link.checkResult).font(.subheadline)
+                        }
+                    }
+                }
                 Section("最近一次连接 · 应用数据量") {
                     TimelineView(.periodic(from: .now, by: 2)) { _ in
                         let up = ByteCountFormatter.string(fromByteCount: Int64(link.txBytes), countStyle: .file)
@@ -712,6 +756,7 @@ struct Console: View {
                     }
                 }
             }
+            .onDisappear { link.cancelCheck() }
             .navigationTitle("连接诊断").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { showingIncidents = false } }
         }
@@ -741,7 +786,7 @@ struct Console: View {
                     }.frame(minHeight: 44)
 
                     connectionDetails.padding(.top, landscape || link.saved != nil ? 0 : proxy.size.height * 0.19)
-                    if !link.incidents.isEmpty || !link.connectionEvents.isEmpty {
+                    if link.saved != nil || !link.incidents.isEmpty || !link.connectionEvents.isEmpty {
                         Button("连接诊断", systemImage: "waveform.path.ecg") { showingIncidents = true }
                     }
                     if !link.computers.isEmpty && link.code.isEmpty {
@@ -821,7 +866,7 @@ struct Console: View {
                 }
                 if link.computers.count > 1 {
                     Section("其他电脑 · 待操作与失败") {
-                        ForEach(link.orderedComputers.filter { $0.pin != link.activePin }, id: \.pin) { record in
+                        ForEach(link.attentionComputers, id: \.pin) { record in
                             if let counts = link.summary(for: record) {
                                 Button {
                                     showingAttention = false
@@ -935,7 +980,7 @@ struct Console: View {
                 if let pane = link.panes.first(where: { $0.id == link.target }) { copyActions(pane) }
             }
             .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { swipe($0.translation) })
-            if let previous = link.recentPanes.first {
+            if !landscape, let previous = link.recentPanes.first {
                 Button { typing = false; link.choose(previous) } label: {
                     Image(systemName: "arrow.uturn.backward").frame(width: 40, height: 44)
                 }.disabled(busy).accessibilityLabel("切回 " + link.paneLabel(previous))
@@ -1072,12 +1117,12 @@ struct Console: View {
                 Button("照片或截图", systemImage: "photo") {
                     typing = false
                     picking = true
-                }.disabled(!link.acceptsPhotos)
+                }.disabled(!link.acceptsPhotos || link.retryPhoto != nil)
                 Divider()
                 Button("Shift + Tab") { shortcut("backtab") }
                 Button("Ctrl+C · 中断任务", role: .destructive) { confirmingInterrupt = true }
             } label: {
-                Image(systemName: "plus.circle").font(.title3).frame(width: 32, height: 42)
+                Image(systemName: "plus.circle").font(.title3).frame(width: 32, height: landscape ? 36 : 42)
             }.buttonStyle(.plain).accessibilityLabel("更多输入方式").allowsHitTesting(!busy)
             let shortcuts = ShortcutKey.decode(shortcutLayout)
             ViewThatFits(in: .horizontal) {
@@ -1089,22 +1134,23 @@ struct Console: View {
                     .foregroundStyle(Ink.amber)
             }.frame(width: 36).accessibilityLabel(typing ? "收起键盘" : "打开键盘")
         }
-        .buttonStyle(Keycap())
+        .buttonStyle(Keycap(compact: landscape && !typeSize.isAccessibilitySize))
         .disabled((link.sending && !link.streaming) || link.switching || link.target.isEmpty)
         .allowsHitTesting(!composing)
         .font(.system(.subheadline, design: .monospaced, weight: .medium))
         .foregroundStyle(Color.white.opacity(0.92))
-        .frame(minHeight: 42)
+        .frame(minHeight: landscape ? 36 : 42)
     }
 
     private struct Keycap: ButtonStyle {
+        let compact: Bool
         func makeBody(configuration: Configuration) -> some View {
             configuration.label
                 .lineLimit(1).minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity, minHeight: 34)
+                .frame(maxWidth: .infinity, minHeight: compact ? 30 : 34)
                 .background(configuration.isPressed ? Ink.amber.opacity(0.45) : Ink.raised,
                             in: RoundedRectangle(cornerRadius: 8))
-                .frame(minHeight: 42).contentShape(Rectangle())
+                .frame(minHeight: compact ? 36 : 42).contentShape(Rectangle())
         }
     }
 
@@ -1121,6 +1167,7 @@ struct Console: View {
         preparingImage = false
         imageData = nil
         imageTarget = ""
+        imageKey = nil
     }
 
     private func dictate() {
@@ -1139,9 +1186,9 @@ struct Console: View {
                 Image(uiImage: preview).resizable().scaledToFit().frame(width: 68, height: 52)
                 Text("图片将发送到 " + link.destinationLabel).font(.caption).lineLimit(2)
                 Spacer()
-                Button("移除") { clearInputTools() }
-                Button("发送图片") { link.sendImage(imageData, to: imageTarget) }
-                    .buttonStyle(.bordered).disabled(!link.acceptsPhotos || link.inputBusy || link.frozen != nil)
+                Button("移除") { link.discardPhoto(); clearInputTools() }
+                Button(link.retryPhoto == imageData ? "确认重发" : "发送图片") { link.sendImage(imageData, to: imageTarget) }
+                    .buttonStyle(.bordered).disabled(imageKey == nil || imageKey != link.composerDestination || !link.acceptsPhotos || link.inputBusy || link.frozen != nil)
             } else if preparingImage {
                 ProgressView()
                 Text("正在准备图片…").font(.caption)
@@ -1188,7 +1235,7 @@ struct Console: View {
     private func terminal(_ screen: String) -> some View {
         VStack(spacing: 0) {
             header
-            if pinnedBar && link.panes.contains(where: link.pinned) {
+            if pinnedBar && !landscape && link.panes.contains(where: link.pinned) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
                         ForEach(link.matchingPanes("").filter(link.pinned)) { pane in
@@ -1307,6 +1354,32 @@ struct Console: View {
                 if highlightTarget && !editingDraft && !link.waitingForTerminal && link.restoredDraftInfo == nil {
                     Label(link.destinationLabel, systemImage: "arrow.up.right.square")
                         .font(.caption.bold()).foregroundStyle(Ink.amber).lineLimit(2).truncationMode(.middle)
+                }
+                if link.canRecoverPaste {
+                    HStack {
+                        Text(link.draft.isEmpty ? "暂存文字未发送" : "先处理草稿再取回暂存文字")
+                        Button("取回") {
+                            link.recoverPaste()
+                            typing = false
+                            editingDraft = true
+                            draftFocused = true
+                        }.disabled(!link.draft.isEmpty || busy)
+                        Button("丢弃", role: .destructive) { link.discardPaste() }
+                    }.font(.footnote)
+                }
+                if let retry = link.retryPhoto, !preparingImage {
+                    HStack {
+                        Text("图片未确认，请先核对终端").foregroundStyle(Ink.amber)
+                        if imageData == nil {
+                            Button("查看并重试") {
+                                typing = false
+                                imageTarget = link.target
+                                imageKey = link.composerDestination
+                                imageData = retry
+                            }
+                            Button("移除") { link.discardPhoto() }
+                        }
+                    }.font(.footnote)
                 }
                 if preparingImage || imageData != nil { attachment }
                 if editingDraft { composer }
@@ -1501,7 +1574,8 @@ struct Console: View {
         }
         .photosPicker(isPresented: $picking, selection: $photo, matching: .images)
         .task(id: photo) {
-            guard let photo else { return }
+            guard let photo, let origin = link.composerDestination else { return }
+            imageKey = origin
             preparingImage = true
             imageTarget = link.target
             link.sentImage = false
@@ -1514,7 +1588,7 @@ struct Console: View {
                 let encoded = try await Task.detached(priority: .userInitiated) {
                     try PhotoEncoder.encode(data)
                 }.value
-                guard !Task.isCancelled, link.target == imageTarget, link.control else { return }
+                guard !Task.isCancelled, link.target == imageTarget, link.composerDestination == origin else { return }
                 imageData = encoded
             } catch {
                 if !Task.isCancelled { link.error = "无法读取或压缩图片，请选择较小的照片"; clearInputTools() }
