@@ -205,3 +205,66 @@ def test_inactive_cli_draft_does_not_trigger_prompt_after_reverting_provider(edi
         editor.close()
         question.assert_not_called()
     assert not editor.isVisible()
+
+
+@pytest.mark.parametrize('upgrade', [False, True])
+def test_model_settings_save_and_restart(app, tmp_path, monkeypatch, upgrade):
+    """Open the real editor, save with Escape, then reload from disk in a new window."""
+    import app_config
+    from i18n import t
+    from main_window import MainWindow
+
+    monkeypatch.setattr(app_config, 'get_config_path', lambda: tmp_path / 'settings.json')
+    if upgrade:
+        assert app_config.update_config({'llm_configs': [
+            {'name': 'Garden', 'model': 'oak', 'max_tokens': -1},
+            {'name': 'Meadow', 'model': 'elm', 'for_completion': True}]})
+    observed = []
+
+    def save():
+        box = app.activeModalWidget()
+        if isinstance(box, QMessageBox):
+            observed.append(box.defaultButton() is box.button(B.Cancel))
+            box.button(B.Save).click()
+
+    def edit():
+        dialog = app.activeModalWidget()
+        if not isinstance(dialog, LLMConfigDialog):
+            return
+        observed.append(dialog.max_tokens_edit.text() == '4096')
+        dialog.api_base_edit.setText('https://api.deepseek.com/v1')
+        dialog.model_edit.setText('deepseek-flash')
+        dialog.adv_toggle.click()
+        dialog.max_tokens_edit.selectAll()
+        QTest.keyClicks(dialog.max_tokens_edit, '512')
+        dialog.git_chip.click()
+        observed.append(dialog.token_limits.text() == t('llm.token_limits', git=512, completion=256))
+        QTimer.singleShot(0, save)
+        QTest.keyClick(dialog.max_tokens_edit, Qt.Key.Key_Escape)
+        if dialog.isVisible():
+            dialog.reject()
+
+    def close_window(window):
+        from PyQt6.QtCore import QEvent
+        window._force_closing = True
+        window.close()
+        window.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    win = MainWindow()
+    try:
+        QTimer.singleShot(0, edit)
+        win._show_llm_config()
+        assert observed == [True, True, True]
+        assert win.get_git_llm_config()['max_tokens'] == 512
+    finally:
+        close_window(win)
+    reopened = MainWindow()
+    try:
+        profile = reopened.get_git_llm_config()
+        assert profile['model'] == 'deepseek-flash' and profile['max_tokens'] == 512
+        assert profile['for_git']
+        if upgrade:
+            assert reopened.get_completion_llm_config()['model'] == 'elm'
+    finally:
+        close_window(reopened)

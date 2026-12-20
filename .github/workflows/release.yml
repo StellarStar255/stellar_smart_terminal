@@ -212,6 +212,7 @@ jobs:
           # Exercise the Dock before other tests minimize windows on this desktop.
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_navigator_terminal_focus.py -k maximize_all_restores
           python -m pytest -q --timeout=60 --timeout-method=thread tests/test_mobile_terminal.py
+          python -m pytest -v --timeout=60 --timeout-method=thread tests/test_llm_settings_close.py tests/test_model_limits.py tests/test_shared_proxy.py
           python -m pytest -q --timeout=60 --timeout-method=thread tests/test_editor_path_sync.py tests/test_recording_safety.py tests/test_local_transfer_safety.py
           python -m pytest -q --timeout=60 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py
           python -m pytest -q --timeout=60 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_gui_font_performance.py tests/test_workspace_restore.py tests/test_navigator_output.py -k "background_handle_tracks_rows or navigator_hover_updates_only_changed_rows or independent_font_size_in_tab or restore_terminal_click_forwarding or output_dot_actions_on_tab_and_split_headers"
@@ -264,6 +265,7 @@ jobs:
         shell: cmd
         run: |
           python -m pytest -q --timeout=60 --timeout-method=thread tests/test_mobile_terminal.py || exit /b 1
+          python -m pytest -v --timeout=60 --timeout-method=thread tests/test_llm_settings_close.py tests/test_model_limits.py tests/test_shared_proxy.py || exit /b 1
           python -m pytest -q --timeout=60 --timeout-method=thread tests/test_editor_path_sync.py tests/test_recording_safety.py tests/test_local_transfer_safety.py || exit /b 1
           python -m pytest -q --timeout=60 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py || exit /b 1
           python -m pytest -q --timeout=60 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_gui_font_performance.py tests/test_workspace_restore.py tests/test_navigator_output.py -k "background_handle_tracks_rows or navigator_hover_updates_only_changed_rows or independent_font_size_in_tab or restore_terminal_click_forwarding or output_dot_actions_on_tab_and_split_headers" || exit /b 1
@@ -320,6 +322,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec '
             openbox --sm-disable &
             python -m pytest -q --timeout=60 --timeout-method=thread tests/test_mobile_terminal.py
+            python -m pytest -v --timeout=60 --timeout-method=thread tests/test_llm_settings_close.py tests/test_model_limits.py tests/test_shared_proxy.py
             python -m pytest -q --timeout=60 --timeout-method=thread tests/test_editor_path_sync.py tests/test_recording_safety.py tests/test_local_transfer_safety.py
             python -m pytest -q --timeout=60 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py
             python -m pytest -q --timeout=60 --timeout-method=thread tests/test_navigator_terminal_focus.py tests/test_gui_font_performance.py tests/test_workspace_restore.py tests/test_navigator_output.py -k "background_handle_tracks_rows or navigator_hover_updates_only_changed_rows or independent_font_size_in_tab or restore_terminal_click_forwarding or output_dot_actions_on_tab_and_split_headers"
