@@ -131,22 +131,37 @@ class DirectoryNewWindowTest(unittest.TestCase):
         panel.set_project_filters(['trees'])
         self.assertFalse(panel.file_index_in_tree(str(target)).isValid())
 
+    def wait_for_directory_layout(self):
+        w = self.win
+        # When the toolbar wraps, a temporary scrollbar can take width
+        # until the parent layout grants the new row its natural height.
+        scroll = w._toolbar_scroll
+        for _ in range(100):
+            QTest.qWait(10)
+            if (not scroll.verticalScrollBar().isVisible()
+                    and scroll.height() == w._toolbar_host.sizeHint().height()
+                    and w.dir_toolbar.width() == scroll.viewport().width()):
+                break
+        else:
+            self.fail((scroll.size(), w._toolbar_host.sizeHint(), w.dir_toolbar.size()))
+
     def test_directory_label_reflows_without_resizing_toolbar(self):
         w = self.win
         w.resize(1500, 780)
         label = w.current_dir_label
         label.setText("/oak")
-        self.app.processEvents()
+        self.wait_for_directory_layout()
         self.assertTrue(label.isVisible())
         width = w.dir_toolbar.width()
         for _ in range(2):
             label.setText("/archive" * 80)
-            self.app.processEvents()
+            self.wait_for_directory_layout()
             self.assertEqual(w.dir_toolbar.width(), width)
             self.assertFalse(label.isVisible())
             self.assertTrue(w.dir_toolbar._extension.isVisible())
             label.setText("/oak")
-            self.app.processEvents()
+            self.wait_for_directory_layout()
+            self.assertEqual(w.dir_toolbar.width(), width)
             self.assertTrue(label.isVisible())
 
     def test_directory_width_tracks_available_space_only(self):
@@ -156,17 +171,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
         long_path = '/archive/' + 'illustrations/' * 20 + 'index'
 
         def geometry():
-            # When the toolbar wraps, a temporary scrollbar can take width
-            # until the parent layout grants the new row its natural height.
-            scroll = w._toolbar_scroll
-            for _ in range(100):
-                QTest.qWait(10)
-                if (not scroll.verticalScrollBar().isVisible()
-                        and scroll.height() == w._toolbar_host.sizeHint().height()
-                        and w.dir_toolbar.width() == scroll.viewport().width()):
-                    break
-            else:
-                self.fail((scroll.size(), w._toolbar_host.sizeHint(), w.dir_toolbar.size()))
+            self.wait_for_directory_layout()
             controls = (w.dir_label, combo, w.dir_dropdown_btn, w.dir_back_btn,
                         w.browse_btn, w.open_dir_window_btn, w.dir_toolbar._extension)
             visible = [control for control in controls if control.isVisible()]
