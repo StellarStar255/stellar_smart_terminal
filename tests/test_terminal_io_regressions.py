@@ -242,6 +242,7 @@ def test_terminal_queries_reply_once_at_every_split(app, sequence):
             widget._process_output_text('before' + sequence[:split])
             widget._process_output_text(sequence[split:] + 'after')
             assert len(sent) == 1, (sequence, split, sent)
+            assert getattr(widget, "_phone_input", None) is None
             assert 'beforeafter' in ''.join(widget.screen.display)
         finally:
             widget._backend = None

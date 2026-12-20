@@ -2067,6 +2067,7 @@ def test_two_phones_cannot_interleave_text_and_return(share, monkeypatch):
             wait_for(lambda: any("accepted" in m for m in frames))
             return next(m for m in frames if "accepted" in m)
 
+        first.nickname.setText("Orchard phone")
         first_reply = send(0, text="orchard")
         assert first_reply["accepted"]
         conflict = send(1, text="garden")
@@ -2076,6 +2077,9 @@ def test_two_phones_cannot_interleave_text_and_return(share, monkeypatch):
         assert not send(1, paste="line\nline")["accepted"]
         second.refresh()
         wait_for(lambda: any(m.get("inputBusy") for m in peers[1][2]))
+        wait_for(lambda: any(m.get("inputOwner") == "Orchard phone" and m.get("takeIn") in (1, 2, 3)
+                             for m in peers[1][2]))
+        assert not any("returnTicket" in m for m in peers[1][2])
         assert send(0, key="return", afterText=first_reply["inputTicket"])["accepted"]
         assert send(1, text="garden")["accepted"]
         assert send(1, key="return")["accepted"]
@@ -2165,7 +2169,7 @@ def test_desktop_releases_disconnected_owner_and_rechecks_turn(share, monkeypatc
     first = dialog.input_turn(dialog.terminal)
     dialog.refresh_if_active()
     wait_for(lambda: any(m.get("returnTicket") == first.ticket for m in frames))
-    first.invalidate_ticket()
+    dialog.note_input(dialog.terminal, text=False)
     dialog.refresh()
     wait_for(lambda: frames[-1].get("inputState") == "mine" and "returnTicket" not in frames[-1])
     phone.abort()
@@ -2194,6 +2198,21 @@ def test_desktop_releases_disconnected_owner_and_rechecks_turn(share, monkeypatc
         overview.release.click()
         assert dialog.held_turns()
         monkeypatch.setattr(mobile.QMessageBox, "question", lambda *_: buttons.Yes)
+        assert overview.release_pane.isEnabled()
+
+        def edit_during_selection(menu, *_):
+            dialog.note_input(extra)
+            return menu.actions()[-1]
+
+        monkeypatch.setattr(mobile.QMenu, "exec", edit_during_selection)
+        overview.release_pane.click()
+        assert len(dialog.held_turns()) == 2
+        monkeypatch.setattr(mobile.QMenu, "exec", lambda menu, *_: menu.actions()[-1])
+        overview.release_pane.click()
+        assert dialog.input_turn(extra).owner is None
+        assert list(dialog.held_turns()) == [dialog.selected]
+        assert not overview.release_pane.isEnabled()
+        dialog.note_input(extra)
         overview.release.click()
         assert not dialog.held_turns() and not overview.release.isEnabled()
         assert dialog.input_turn(dialog.terminal).owner is None
@@ -2201,3 +2220,44 @@ def test_desktop_releases_disconnected_owner_and_rechecks_turn(share, monkeypatc
         assert dialog.persistent and writes == [b"partial"]
     finally:
         overview.close()
+
+
+def test_desktop_edit_requires_fresh_phone_takeover(share):
+    from terminal_widget import TerminalWidget
+
+    dialog, writes = share
+    term = dialog.terminal
+    term._backend = SimpleNamespace(write=lambda data: writes.append(data) is None)
+    dialog.targets[dialog.primary] = (dialog.parent(), term, term._backend)
+    term._paste_thumbnails = []
+    term._write_to_backend = TerminalWidget._write_to_backend.__get__(term)
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    dialog.control.click()
+
+    def send(**fields):
+        frames.clear()
+        phone.sendTextMessage(json.dumps(dict(fields, target=dialog.selected)))
+        wait_for(lambda: any("accepted" in f for f in frames))
+        return next(f for f in frames if "accepted" in f)
+
+    assert term._write_to_backend(b"draft")
+    dialog.refresh()
+    wait_for(lambda: any(f.get("inputOwner") == "电脑" and 1 <= f.get("takeIn", 0) <= 3 for f in frames))
+    assert not send(text="append")["accepted"]
+    earlier = dialog.input_turn(term)
+    earlier.protected_until = 0
+    assert term._write_to_backend(b"x")
+    assert not send(inputAction="take", revision=earlier.revision)["accepted"]
+    turn = dialog.input_turn(term)
+    turn.protected_until = 0
+    assert send(inputAction="take", revision=turn.revision)["accepted"]
+    ticket = send(text="ok")["inputTicket"]
+    assert term._write_to_backend(b"local")
+    assert not send(key="return", afterText=ticket)["accepted"]
+    assert not send(key="return")["accepted"]
+    assert writes == [b"draft", b"x", b"ok", b"local"]
+    assert term._write_to_backend(b"\x03")
+    assert send(text="new")["accepted"]
+    phone.abort()

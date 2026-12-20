@@ -1,6 +1,7 @@
 """Explicitly enabled, pinned mobile access to shared terminals."""
 from collections import deque
-from dataclasses import dataclass, field
+import math
+from terminal_turn import DESKTOP, InputTurn, phone_write
 import datetime as dt
 import hashlib
 import ipaddress
@@ -336,20 +337,6 @@ def phone_screen(screen, include_cursor):
     before = "\n".join(rows[:row] + [prefix])
     content = "\n".join(rows).rstrip()
     return (content if len(content) >= len(before) else before), len(before.encode("utf-16-le")) // 2
-
-
-@dataclass
-class InputTurn:
-    backend: object
-    owner: object | None
-    pending: bool
-    ticket: str | None = None
-    revision: str = field(default_factory=lambda: secrets.token_hex(12))
-    protected_until: float = field(default_factory=lambda: time.monotonic() + 3)
-
-    def invalidate_ticket(self):
-        self.ticket = None
-        self.revision = secrets.token_hex(12)
 
 
 class Pairing(QDialog):
@@ -1729,6 +1716,8 @@ class Pairing(QDialog):
 
     def busy_reply(self, term):
         turn = self.input_turn(term)
+        if turn and turn.owner is DESKTOP:
+            return {"accepted": False, "inputBusy": True, "reason": "电脑已输入内容，请先核对终端并确认接管"}
         if turn and turn.owner is None:
             return {"accepted": False, "inputBusy": True, "reason": "输入行已保留，请核对终端并确认接管输入"}
         return {"accepted": False, "inputBusy": True, "reason": "另一部手机正在输入，请核对终端后再试"}
@@ -1805,7 +1794,8 @@ class Pairing(QDialog):
             elif getattr(term, "_native_paste_queue", None):
                 reply["reason"] = "电脑仍在粘贴，请稍后重试"
             else:
-                reply["accepted"] = term._type_media_path(path, "", " ", path)
+                with phone_write(term):
+                    reply["accepted"] = term._type_media_path(path, "", " ", path)
                 if reply["accepted"]:
                     self.note_input(term)
         elif not path:
@@ -1963,12 +1953,14 @@ class Pairing(QDialog):
                 return
         reply = {}
         if self.modern and set(message) == {"paste"}:
-            ok = phone_paste(term, message["paste"])
+            with phone_write(term):
+                ok = phone_paste(term, message["paste"])
             if not ok:
                 reply["reason"] = "需要支持整段粘贴的终端，且文字不能含控制字符"
         else:
             data = input_bytes(message, getattr(term.screen, "_decckm", False))
-            ok = bool(data and term._write_to_backend(data))
+            with phone_write(term):
+                ok = bool(data and term._write_to_backend(data))
         if ok:
             ticket = self.note_input(term, released=message.get("key") in ("return", "interrupt"),
                                      text="key" not in message)
@@ -2101,6 +2093,13 @@ class Pairing(QDialog):
                 if not mine:
                     frame["inputBusy"] = True
                     frame["inputState"] = "busy"
+                    if turn.owner is DESKTOP:
+                        frame["inputOwner"] = "电脑"
+                    elif turn.owner is not None:
+                        frame["inputOwner"] = next((w.phone_name()[:60] for w in sharing_windows()
+                                                    if w.input_owner is turn.owner), "其他设备")
+                    if turn.pending and turn.protected_until > time.monotonic():
+                        frame["takeIn"] = max(1, math.ceil(turn.protected_until - time.monotonic()))
                 elif turn.pending:
                     frame["inputState"] = "mine"
                     if turn.ticket:
@@ -2316,6 +2315,10 @@ class ShareOverview(QDialog):
         self.release = QPushButton(label("释放输入权…", "Release input…"))
         self.release.setAutoDefault(False)
         self.release.clicked.connect(self.release_selected)
+        self.release_pane = QPushButton(label("按窗格释放…", "Release by pane…"))
+        self.release_pane.setAutoDefault(False)
+        self.release_pane.clicked.connect(self.choose_pane)
+        buttons.addWidget(self.release_pane)
         buttons.addWidget(self.release)
         layout.addLayout(buttons)
         self.windows = []
@@ -2338,30 +2341,62 @@ class ShareOverview(QDialog):
 
     def buttons(self):
         window = self.selected()
-        self.release.setEnabled(bool(window and window.held_turns()))
+        held = window.held_turns() if window else {}
+        self.release.setEnabled(bool(held))
+        self.release_pane.setEnabled(len(held) > 1)
         self.manage.setEnabled(window is not None)
         self.toggle.setEnabled(window is not None)
         self.toggle.setText(Pairing.read_only_action(window is not None and window.temporary_read_only))
+
+    def choose_pane(self):
+        window = self.selected()
+        if not window:
+            return
+        menu = QMenu(self)
+        choices = {}
+        for number, (key, revision) in enumerate(window.held_turns().items(), 1):
+            title = window.name(key).replace("&", "&&")
+            choices[menu.addAction(f"{number}. {title}")] = (key, revision)
+        action = menu.exec(self.release_pane.mapToGlobal(self.release_pane.rect().bottomLeft()))
+        if sip.isdeleted(self):
+            return
+        menu.deleteLater()
+        if action in choices and self.selected() is window:
+            key, revision = choices[action]
+            if window.held_turns().get(key) == revision:
+                self.confirm_release(window, {key: revision})
+            else:
+                self.release_changed()
+
+    def release_changed(self):
+        self.parent().statusBar().showMessage(label("输入状态已变化，未释放。", "Input changed. Nothing released."), 5000)
 
     def release_selected(self):
         window = self.selected()
         if not window or not (held := window.held_turns()):
             return
+        self.confirm_release(window, held, all_panes=True)
+
+    def confirm_release(self, window, held, *, all_panes=False):
         message = label(
             f"释放「{window.phone_name()}」在 {len(held)} 个终端的输入权？输入行会保留，手机需确认接管。",
             f"Release input for {window.phone_name()} in {len(held)} terminal(s)? Input stays on screen. Phones must confirm takeover.")
+        if not all_panes:
+            message += "\n" + window.name(next(iter(held)))
         answer = QMessageBox.question(self, self.windowTitle(), message,
                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                       QMessageBox.StandardButton.No)
         if sip.isdeleted(self) or answer != QMessageBox.StandardButton.Yes:
             return
-        if self.selected() is window and window.held_turns() == held:
+        current = window.held_turns() if self.selected() is window else {}
+        unchanged = current == held if all_panes else held.items() <= current.items()
+        if unchanged:
             for key in held:
                 window.release_turn(window.targets[key][1])
             window.record_share(label("电脑释放输入权", "Input released on desktop"))
             window.refresh_if_active()
         else:
-            self.parent().statusBar().showMessage(label("输入状态已变化，未释放。", "Input changed. Nothing released."), 5000)
+            self.release_changed()
         self.refresh()
 
     def toggle_selected(self):
@@ -2401,7 +2436,10 @@ class ShareOverview(QDialog):
             if not held and target and window.target_valid(target):
                 turn = window.input_turn(target[1])
                 if turn and turn.pending:
-                    state = label("等待接管", "Unclaimed") if turn.owner is None else label("其他手机", "Other phone")
+                    if turn.owner is DESKTOP:
+                        state = label("电脑输入", "Desktop")
+                    else:
+                        state = label("等待接管", "Unclaimed") if turn.owner is None else label("其他手机", "Other phone")
             values = (window.phone_name(), window.state_label(), window.permission_text(),
                       latency, remaining, str(len(window.targets)), project, terminal, window.last_action or "—", state)
             for column, value in enumerate(values):

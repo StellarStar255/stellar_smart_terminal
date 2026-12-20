@@ -163,9 +163,11 @@ struct PaneGroup: Identifiable {
 final class Link: ObservableObject {
     static let initialStatus = "在电脑上打开「终端 → 手机连接当前终端」"
     enum ConnectionIssue {
-        case localAccess, pairing, service, network
+        case localAccess, pairing, service, network, timeout
     }
     @Published private(set) var issue: ConnectionIssue?
+    private(set) var attemptedAddress = ""
+    private(set) var attemptedTailscale = false
     @Published var status = Link.initialStatus
     @Published var code = ""
     @Published var screen: String?
@@ -196,8 +198,13 @@ final class Link: ObservableObject {
         error = "输入行或输入权已变化，已取消补回车。草稿已保留，请先核对终端。"
     }
 
+    @Published private(set) var inputOwner = ""
+    @Published private(set) var takeIn = 0
+
     private func updateInputState(_ reply: [String: Any]) {
         inputBusy = reply["inputBusy"] as? Bool == true
+        inputOwner = String((reply["inputOwner"] as? String ?? "其他设备").prefix(60))
+        takeIn = reply["takeIn"] as? Int ?? 0
         if let action = reply["inputAction"] as? String, ["take", "release"].contains(action),
            let revision = reply["inputRevision"] as? String {
             inputAction = InputAction(take: action == "take", revision: revision, target: target)
@@ -540,10 +547,15 @@ final class Link: ObservableObject {
         return [activeName ?? connectionHost ?? "电脑", project, selectedName].filter { !$0.isEmpty }.joined(separator: " › ")
     }
 
+    func paneLabel(_ pane: Pane) -> String {
+        let title = alias(pane).isEmpty ? pane.name : alias(pane)
+        return [pane.project, title].filter { !$0.isEmpty }.joined(separator: " › ")
+    }
+
     func pinned(_ pane: Pane) -> Bool { pinnedPanes.contains(pane.session) }
 
     func togglePin(_ pane: Pane) {
-        guard let pin = current?.pin, panes.contains(where: { $0.id == pane.id }) else { return }
+        guard let pin = current?.pin, panes.contains(where: { $0.id == pane.id && $0.session == pane.session }) else { return }
         if pinned(pane) {
             pinnedPanes.removeAll { $0 == pane.session }
         } else {
@@ -561,7 +573,8 @@ final class Link: ObservableObject {
             text.isEmpty || $0.name.localizedStandardContains(text) ||
                 $0.project.localizedStandardContains(text) || alias($0).localizedStandardContains(text)
         }
-        return matches.filter(pinned) + matches.filter { !pinned($0) }
+        let favorites = pinnedPanes.compactMap { session in matches.first { $0.session == session } }
+        return favorites + matches.filter { !pinned($0) }
     }
 
     func paneGroups(_ query: String, by mode: String) -> [PaneGroup] {
@@ -703,30 +716,37 @@ final class Link: ObservableObject {
     }
     private var resumeOnActive: Search?
     private var reconnectMode: Search = .selected
+    private var waitingForRoute = false
     private var pathMonitor: NWPathMonitor?
     private var pathChanged: Task<Void, Never>?
 
     private func observeRoute(_ ws: NWConnection) {
+        pathMonitor?.cancel()
         let monitor = NWPathMonitor()
         pathMonitor = monitor
         monitor.pathUpdateHandler = { [weak self, weak ws] path in
             Task { @MainActor in
                 guard let self, let ws, self.socket === ws, self.autoRetry else { return }
-                self.pathChanged?.cancel()
-                guard path.status == .satisfied, self.screen != nil else { return }
-                // Keep working connections intact, including Tailscale roaming.
-                let observed = self.lastResponse
-                self.pathChanged = Task {
-                    try? await Task.sleep(for: .seconds(3))
-                    guard !Task.isCancelled, self.socket === ws, self.lastResponse == observed,
-                          !self.sending, !self.switching else { return }
-                    self.lost("网络已切换，正在恢复连接")
-                }
-                self.ping(ws)
+                self.routeChanged(ws, reachable: path.status == .satisfied)
             }
         }
         monitor.start(queue: .main)
     }
+    private func routeChanged(_ ws: NWConnection, reachable: Bool) {
+        pathChanged?.cancel()
+        guard reachable, screen != nil else { return }
+        // Keep working connections intact, including Tailscale roaming.
+        let observed = lastResponse
+        pathChanged = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, socket === ws, lastResponse == observed,
+                  !sending, !switching else { return }
+            lost("网络已切换，正在恢复原电脑连接")
+            issue = .network
+        }
+        ping(ws)
+    }
+
     @Published private(set) var autoRetry = false
     @Published private(set) var retryAt: Date?
     private var didStart = false
@@ -953,6 +973,9 @@ final class Link: ObservableObject {
         searching = true
         choosing = mode != .refresh
         if choosing {
+            pathMonitor?.cancel()
+            pathMonitor = nil
+            waitingForRoute = false
             reconnectMode = mode
             autoRetry = true
             retry?.cancel()
@@ -1189,6 +1212,8 @@ final class Link: ObservableObject {
         }
         if expiryPin != invite.pin { clearExpiry() }
         current = invite
+        attemptedAddress = invite.address
+        attemptedTailscale = invite.isTailscale
         issue = nil
         restoredPane = false
         aliases = UserDefaults.standard.dictionary(forKey: "paneAliases." + invite.pin) as? [String: String] ?? [:]
@@ -1228,6 +1253,8 @@ final class Link: ObservableObject {
                     if pin.matched == false {
                         self.disconnect("电脑身份与配对记录不符，连接已停止。请先核对电脑和地址。")
                         self.issue = .pairing
+                    } else if case .posix(.ETIMEDOUT) = problem {
+                        self.connectionTimeout()
                     } else if case .posix(.ECONNREFUSED) = problem {
                         self.lost("电脑拒绝了连接。请在电脑端「终端 → 手机共享管理」开启共享，并核对端口。")
                         self.issue = .service
@@ -1257,12 +1284,22 @@ final class Link: ObservableObject {
                     return
                 }
                 if lastResponse.duration(to: .now) >= .seconds(20) {
-                    lost(failure(pin, host: invite.host), retryable: pin.matched != false)
+                    if pin.matched == false {
+                        disconnect(failure(pin, host: invite.host))
+                        issue = .pairing
+                    } else {
+                        connectionTimeout()
+                    }
                     return
                 }
                 if !code.isEmpty || screen != nil { ping(ws) }
             }
         }
+    }
+
+    private func connectionTimeout() {
+        lost("电脑未响应。请检查电脑是否休眠、共享是否仍开启，以及网络是否可达。")
+        issue = .timeout
     }
 
     private func failure(_ pin: CertificatePin, host: String) -> String {
@@ -1601,6 +1638,15 @@ final class Link: ObservableObject {
         send(values, on: ws)
     }
 
+    private func retryRouteChanged(reachable: Bool) {
+        guard autoRetry, !connected, retryAt != nil else { return }
+        if !reachable {
+            waitingForRoute = true
+        } else if waitingForRoute {
+            discover(reconnectMode)
+        }
+    }
+
     private func lost(_ reason: String, retryable: Bool = true, automatic: Bool = false) {
         let again = retryable && autoRetry && !sending
         disconnect(reason, retainExpiry: again)
@@ -1610,6 +1656,16 @@ final class Link: ObservableObject {
         attempts = min(5, attempts + 1)
         let delay = min(30, 1 << attempts)
         retryAt = Date().addingTimeInterval(TimeInterval(delay))
+        // During backoff, recover promptly when a disconnected route comes back.
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            Task { @MainActor in
+                guard let self, let monitor, self.pathMonitor === monitor else { return }
+                self.retryRouteChanged(reachable: path.status == .satisfied)
+            }
+        }
+        monitor.start(queue: .main)
         retry = Task {
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, !connected else { return }
@@ -1625,6 +1681,7 @@ final class Link: ObservableObject {
         if let current { online[current.pin] = nil }
         pathMonitor?.cancel()
         pathMonitor = nil
+        waitingForRoute = false
         pathChanged?.cancel()
         pathChanged = nil
         retryAt = nil
@@ -1637,6 +1694,8 @@ final class Link: ObservableObject {
         markUncertain(pendingText ?? awaitingSubmission)
         resendRequest = nil
         inputBusy = false
+        inputOwner = ""
+        takeIn = 0
         inputState = .idle
         inputAction = nil
         returnRetry = nil

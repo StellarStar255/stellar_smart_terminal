@@ -14,6 +14,7 @@ import threading
 from contextlib import contextmanager
 from collections import OrderedDict, deque
 from terminal_sequences import TerminalSequenceBuffer
+from terminal_turn import local_input
 from typing import Optional, List
 from pathlib import Path
 import unicodedata
@@ -1366,13 +1367,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         except Exception:
             logger.warning("_write_to_backend: write failed", exc_info=True)
             return False
-        # A later local write invalidates a phone's delayed Return. Phone
-        # writes install their new ticket only after this method succeeds.
-        turn = getattr(self, "_phone_input", None)
-        if ok and not terminal_reply and turn is not None:
-            turn.invalidate_ticket()
-            if data in (b'\r', b'\x03') or turn.backend is not self._backend:
-                self._phone_input = None
+        if ok and not terminal_reply:
+            local_input(self, data)
         # 用户提交了命令（回车/换行）→ 此后第一次输出停顿才视为"执行完毕"。
         # 自动应答（设备属性、光标位置上报等）不含换行，不会误触发；
         # 这样 claude code 等 TUI 闲置时的周期性重绘不会再点亮导航绿点。
@@ -1535,6 +1531,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         # 创建后端
         try:
             self._backend = create_backend()
+            self._phone_input = None
         except OSError as exc:
             self._report_start_failure(request, str(exc))
             return
@@ -1758,20 +1755,20 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             # （pyte 会忽略 '>' 把它当主 DA，无法在钩子里区分，仍用子串扫描）
             if self._RE_DA2_QUERY.search(text):
                 # 回复为 VT520 兼容 (65), 版本 100
-                self._write_to_backend(b'\x1b[>65;100;0c')
+                self._write_to_backend(b'\x1b[>65;100;0c', terminal_reply=True)
 
             # 响应 XTVERSION 查询 (\x1b[>q 或 \x1b[>0q)
             # XTVERSION 标准允许省略参数（默认 0），codex 用的 ratatui/crossterm
             # 走的就是裸 \x1b[>q 形式。Pp 任意数字都视为 XTVERSION 请求。
             # 不回复 → 上层 TUI 超时 → 降级渲染（box-drawing 边框丢失等症状）
             if self._RE_XTVERSION_QUERY.search(text):
-                self._write_to_backend(b'\x1bP>|SmartTerminal(1.0)\x1b\\')
+                self._write_to_backend(b'\x1bP>|SmartTerminal(1.0)\x1b\\', terminal_reply=True)
 
             # 响应 OSC 10/11/12 前景/背景/光标色查询：不回复时 Claude Code 等
             # 会默认按深色终端渲染，浅色主题下用户消息成了一条条黑底高亮块。
             # 查询本身随后被 _RE_OSC_OTHER 剥掉，不进 pyte。
             for _m in self._RE_OSC_COLOR_QUERY.finditer(text):
-                self._write_to_backend(self._osc_color_reply(_m.group(1), _m.group(2)))
+                self._write_to_backend(self._osc_color_reply(_m.group(1), _m.group(2)), terminal_reply=True)
 
             # 只过滤pyte完全不支持且会导致问题的序列（使用预编译正则）
             text = self._RE_SYNC_OUTPUT.sub('', text)      # Sync output (不支持)
@@ -2545,6 +2542,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self._backend.on_exit = None
             self._backend.stop()
             self._backend = None
+        self._phone_input = None
         self._sync_process_input()
 
     def cleanup(self):

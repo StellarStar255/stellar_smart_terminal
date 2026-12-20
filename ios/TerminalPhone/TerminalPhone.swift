@@ -106,6 +106,20 @@ private struct ShortcutEditor: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("按键栏预览") {
+                    if keys.isEmpty {
+                        Text("已隐藏全部快捷键，可在下方添加").foregroundStyle(.secondary)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack {
+                                ForEach(keys) { key in
+                                    Text(key.title).font(.caption.monospaced()).padding(7)
+                                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                                }
+                            }
+                        }
+                    }
+                }
                 Section("按住右侧手柄调整顺序") {
                     ForEach(keys) { key in
                         Text(key.title)
@@ -240,9 +254,9 @@ struct Console: View {
                 }
             case .pairing:
                 Button("核对后重新扫码", systemImage: "qrcode.viewfinder", action: scan)
-            case .network, .service:
-                if let record = link.saved {
-                    Label(record.address, systemImage: record.isTailscale ? "network" : "wifi")
+            case .network, .service, .timeout:
+                if !link.attemptedAddress.isEmpty {
+                    Label(link.attemptedAddress, systemImage: link.attemptedTailscale ? "network" : "wifi")
                         .font(.caption.monospaced()).textSelection(.enabled)
                 }
             case nil: EmptyView()
@@ -355,6 +369,7 @@ struct Console: View {
         .accessibilityLabel(pinned ? "取消收藏" : "收藏项目")
     }
 
+    @State private var allRecents = false
     @AppStorage("phone.grouping") private var grouping = "window"
 
     private func paneRow(_ pane: Pane) -> some View {
@@ -405,14 +420,17 @@ struct Console: View {
                 }.pickerStyle(.segmented)
                 if paneQuery.isEmpty && !link.recentPanes.isEmpty {
                     Section("最近使用") {
-                        ForEach(link.recentPanes.prefix(3)) { pane in
+                        ForEach(link.recentPanes.prefix(allRecents ? 8 : 3)) { pane in
                             Button {
                                 choosingPane = false
                                 link.select(pane.id)
                             } label: {
-                                Label(link.alias(pane).isEmpty ? pane.name : link.alias(pane), systemImage: "clock.arrow.circlepath")
+                                Label(link.paneLabel(pane), systemImage: "clock.arrow.circlepath")
                                     .lineLimit(1).truncationMode(.middle)
                             }.disabled(busy)
+                        }
+                        if link.recentPanes.count > 3 {
+                            Button(allRecents ? "收起" : "显示更多最近使用的终端") { allRecents.toggle() }
                         }
                     }
                 }
@@ -457,7 +475,7 @@ struct Console: View {
             } message: { _ in Text("仅在本机显示，最多 60 个字。") }
             .navigationTitle(link.activeName ?? "项目与终端").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { choosingPane = false } }
-        }.presentationDetents([.medium, .large])
+        }.presentationDetents(link.recentPanes.count > 3 ? [.large] : [.medium, .large])
     }
 
     private var connectionPage: some View {
@@ -599,6 +617,15 @@ struct Console: View {
         }.allowsHitTesting(!busy).accessibilityLabel(link.notice == nil && link.attentionPanes.isEmpty ? "提醒" : "有新提醒")
     }
 
+    private var accessLabel: String {
+        if link.controlPaused { return "电脑已暂停控制" }
+        if link.waitingForTerminal { return "已连接电脑" }
+        if link.switching { return "正在切换" }
+        if !link.control { return "只读" }
+        if link.inputBusy { return link.inputAction == nil ? "暂不可输入" : "等待接管" }
+        return "可输入"
+    }
+
     private var header: some View {
         HStack(spacing: 0) {
             Button {
@@ -614,11 +641,11 @@ struct Console: View {
                     }
                     if !landscape {
                         HStack(spacing: 6) {
-                            Circle().fill(Ink.live).frame(width: 7, height: 7)
+                            Circle().fill(link.inputBusy ? Ink.amber : Ink.live).frame(width: 7, height: 7)
                             if link.computers.count > 1, let name = link.activeName {
                                 Text(name).lineLimit(1).truncationMode(.middle)
                             }
-                            Text(link.controlPaused ? "电脑已暂停控制" : link.waitingForTerminal ? "已连接电脑" : link.switching ? "正在切换" : (link.control ? "可输入" : "只读"))
+                            Text(accessLabel)
                             if let activity = link.panes.first(where: { $0.id == link.target })?.activity { Text("·  " + activity) }
                         }.font(.caption).foregroundStyle(Ink.muted)
                     }
@@ -636,7 +663,7 @@ struct Console: View {
             reminders
             Menu {
                 if let previous = link.recentPanes.first {
-                    Button("切回上一个终端", systemImage: "arrow.uturn.backward") {
+                    Button("切回 " + link.paneLabel(previous), systemImage: "arrow.uturn.backward") {
                         typing = false
                         link.select(previous.id)
                     }.disabled(busy)
@@ -870,14 +897,16 @@ struct Console: View {
                 HStack {
                     switch link.inputState {
                     case .mine: Label("本机输入中", systemImage: "keyboard")
-                    case .busy: Text("其他设备输入中，请稍候")
-                    case .available: Text("其他设备输入中")
+                    case .busy:
+                        Text(link.inputOwner + (link.takeIn > 0 ? " 输入中 · 约\(link.takeIn)秒后可接管" : " 输入中，请稍候"))
+                            .lineLimit(2)
+                    case .available: Text(link.inputOwner + " 有未完成输入").lineLimit(2)
                     case .released: Text("等待接管 · 已保留输入行")
                     case .idle: EmptyView()
                     }
                     if let action = link.inputAction {
                         Button(action.take ? "接管输入" : "释放输入权") { changingInput = action }
-                            .disabled(busy || !link.control)
+                            .fixedSize().buttonStyle(.bordered).disabled(busy || !link.control)
                     }
                 }.font(.footnote).foregroundStyle(link.inputBusy ? Ink.amber : Ink.muted).padding(6)
             }
