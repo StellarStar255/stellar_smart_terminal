@@ -143,6 +143,8 @@ struct Console: View {
     @State private var scanning = false
     @State private var choosingComputer = false
     @State private var choosingPane = false
+    @State private var renamePane: Pane?
+    @State private var paneAlias = ""
     @State private var paneQuery = ""
     @State private var editingKeys = false
     @AppStorage("phone.shortcutLayout") private var shortcutLayout = ShortcutKey.defaults
@@ -158,6 +160,7 @@ struct Console: View {
     @State private var confirmingInterrupt = false
     @State private var forgetting = false
     @State private var clearingDrafts = false
+    @State private var recovering: DraftKey?
     @State private var showingCommands = false
     @State private var showingDrafts = false
     @State private var leaving = false
@@ -295,6 +298,39 @@ struct Console: View {
 
     @AppStorage("phone.grouping") private var grouping = "window"
 
+    private func paneRow(_ pane: Pane) -> some View {
+        HStack {
+            Button {
+                choosingPane = false
+                if pane.id != link.target { link.select(pane.id) }
+            } label: {
+                HStack {
+                    Image(systemName: pane.id == link.target ? "checkmark" : "terminal")
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !link.alias(pane).isEmpty {
+                            Text(link.alias(pane)).font(.headline)
+                        }
+                        Text(pane.name).foregroundStyle(link.alias(pane).isEmpty ? Color.white : Ink.muted)
+                        if let activity = pane.activity { Text(activity).font(.caption).foregroundStyle(Ink.muted) }
+                    }
+                    Spacer()
+                }.contentShape(Rectangle())
+            }.buttonStyle(.borderless).disabled(busy)
+            Button {
+                paneAlias = link.alias(pane)
+                renamePane = pane
+            } label: {
+                Image(systemName: "pencil").frame(width: 36, height: 44)
+            }.buttonStyle(.borderless).accessibilityLabel("终端备注")
+            Button { link.togglePin(pane) } label: {
+                Image(systemName: link.pinned(pane) ? "star.fill" : "star")
+                    .foregroundStyle(link.pinned(pane) ? Ink.amber : Ink.muted)
+                    .frame(width: 44, height: 44)
+            }.buttonStyle(.borderless)
+            .accessibilityLabel(link.pinned(pane) ? "取消收藏终端" : "收藏终端")
+        }
+    }
+
     private var sharedItems: some View {
         NavigationStack {
             List {
@@ -303,6 +339,19 @@ struct Console: View {
                     Text("项目").tag("project")
                     Text("全部").tag("all")
                 }.pickerStyle(.segmented)
+                if paneQuery.isEmpty && !link.recentPanes.isEmpty {
+                    Section("最近使用") {
+                        ForEach(link.recentPanes.prefix(3)) { pane in
+                            Button {
+                                choosingPane = false
+                                link.select(pane.id)
+                            } label: {
+                                Label(link.alias(pane).isEmpty ? pane.name : link.alias(pane), systemImage: "clock.arrow.circlepath")
+                                    .lineLimit(1).truncationMode(.middle)
+                            }.disabled(busy)
+                        }
+                    }
+                }
                 let groups = link.paneGroups(paneQuery, by: grouping)
                 if groups.isEmpty {
                     Text(paneQuery.isEmpty ? "暂无共享终端" : "没有匹配的终端").foregroundStyle(Ink.muted)
@@ -310,27 +359,7 @@ struct Console: View {
                 ForEach(groups) { group in
                     Section(group.title) {
                         ForEach(group.panes) { pane in
-                            HStack {
-                                Button {
-                                    choosingPane = false
-                                    if pane.id != link.target { link.select(pane.id) }
-                                } label: {
-                                    HStack {
-                                        Image(systemName: pane.id == link.target ? "checkmark" : "terminal")
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(pane.name).foregroundStyle(.white)
-                                            if let activity = pane.activity { Text(activity).font(.caption).foregroundStyle(Ink.muted) }
-                                        }
-                                        Spacer()
-                                    }.contentShape(Rectangle())
-                                }.buttonStyle(.borderless).disabled(busy)
-                                Button { link.togglePin(pane) } label: {
-                                    Image(systemName: link.pinned(pane) ? "star.fill" : "star")
-                                        .foregroundStyle(link.pinned(pane) ? Ink.amber : Ink.muted)
-                                        .frame(width: 44, height: 44)
-                                }.buttonStyle(.borderless)
-                                .accessibilityLabel(link.pinned(pane) ? "取消收藏终端" : "收藏终端")
-                            }
+                            paneRow(pane)
                         }
                     }
                 }
@@ -356,7 +385,12 @@ struct Console: View {
                     }
                 }
             }
-            .searchable(text: $paneQuery, prompt: "搜索窗口、项目或分屏")
+            .searchable(text: $paneQuery, prompt: "搜索备注、窗口、项目或分屏")
+            .alert("终端备注", isPresented: Binding(get: { renamePane != nil }, set: { if !$0 { renamePane = nil } }), presenting: renamePane) { pane in
+                TextField("留空恢复原名", text: $paneAlias)
+                Button("保存") { link.rename(pane, to: paneAlias) }
+                Button("取消", role: .cancel) {}
+            } message: { _ in Text("仅在本机显示，最多 60 个字。") }
             .navigationTitle(link.activeName ?? "项目与终端").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { choosingPane = false } }
         }.presentationDetents([.medium, .large])
@@ -403,7 +437,7 @@ struct Console: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("保留的草稿").foregroundStyle(Ink.muted)
                                 Text(link.draft).lineLimit(3).textSelection(.enabled)
-                                Button("清除草稿", role: .destructive) { link.draft = "" }
+                                Button("清除草稿", role: .destructive) { link.discardCurrentDraft() }
                             }.font(.callout)
                         }
                         VStack(spacing: 6) {
@@ -499,6 +533,12 @@ struct Console: View {
             }
             reminders
             Menu {
+                if let previous = link.recentPanes.first {
+                    Button("切回上一个终端", systemImage: "arrow.uturn.backward") {
+                        typing = false
+                        link.select(previous.id)
+                    }.disabled(busy)
+                }
                 Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
                     typing = false
                     creating = true
@@ -519,8 +559,13 @@ struct Console: View {
                     typing = false
                     showingDrafts = true
                 }.disabled(busy)
+                if let key = link.recoveryKey {
+                    Button("恢复上次未确认的文字", systemImage: "arrow.counterclockwise") {
+                        recovering = key
+                    }.disabled(busy)
+                }
                 if !link.draft.isEmpty {
-                    Button("清除当前草稿", systemImage: "eraser", role: .destructive) { link.draft = "" }
+                    Button("清除当前草稿", systemImage: "eraser", role: .destructive) { link.discardCurrentDraft() }
                         .disabled(busy)
                 }
                 Button("自定义按键栏", systemImage: "keyboard") {
@@ -655,7 +700,7 @@ struct Console: View {
         HStack {
             if let imageData, let preview = UIImage(data: imageData) {
                 Image(uiImage: preview).resizable().scaledToFit().frame(width: 68, height: 52)
-                Text("图片将发送到 " + link.selectedName).font(.caption).lineLimit(2)
+                Text("图片将发送到 " + link.destinationLabel).font(.caption).lineLimit(2)
                 Spacer()
                 Button("移除") { clearInputTools() }
                 Button("发送图片") { link.sendImage(imageData, to: imageTarget) }
@@ -671,6 +716,9 @@ struct Console: View {
 
     private var composer: some View {
         VStack(spacing: 8) {
+            Label(link.destinationLabel, systemImage: "arrow.up.right.square")
+                .font(.caption).foregroundStyle(Ink.muted).lineLimit(2).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
             TextField("编辑文字", text: $link.draft, axis: .vertical)
                 .lineLimit(1...5).disabled(voice.active || link.sending)
                 .focused($draftFocused).autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -767,6 +815,12 @@ struct Console: View {
             if let screen = link.screen { terminal(screen) } else { connectionPage }
         }
         .safeAreaInset(edge: .top) {
+            if !link.pendingCleanup.isEmpty {
+                HStack {
+                    Text("已移除配对，部分本机数据尚未清除")
+                    Button("重试清理") { link.retryCleanup() }
+                }.font(.footnote).foregroundStyle(Ink.amber).padding(8)
+            }
             if !link.draftWarning.isEmpty {
                 Text(link.draftWarning).font(.footnote).foregroundStyle(Ink.amber)
             }
@@ -791,6 +845,16 @@ struct Console: View {
         .confirmationDialog("断开后电脑上的任务仍会继续运行", isPresented: $leaving, titleVisibility: .visible) {
             Button("断开连接", role: .destructive) { link.disconnect() }
         }
+        .confirmationDialog("恢复上次未确认的文字？", isPresented: Binding(get: { recovering != nil }, set: { if !$0 { recovering = nil } }), titleVisibility: .visible, presenting: recovering) { key in
+            Button("替换当前草稿") {
+                if link.restoreSubmission(for: key) {
+                    typing = false
+                    editingDraft = true
+                    draftFocused = true
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("文字可能已输入电脑，请先核对终端。恢复只填入编辑框。") }
         .confirmationDialog("清除这台电脑的全部草稿？", isPresented: $clearingDrafts, titleVisibility: .visible) {
             Button("清除草稿", role: .destructive) { if let pin = link.saved?.pin { link.clearDrafts(for: pin) } }
             Button("取消", role: .cancel) {}
@@ -845,7 +909,7 @@ struct Console: View {
         .confirmationDialog("中断当前任务？", isPresented: $confirmingInterrupt, titleVisibility: .visible) {
             Button("发送 Ctrl+C", role: .destructive) { link.key("interrupt") }
         } message: {
-            Text(link.selectedName)
+            Text(link.destinationLabel)
         }
         .photosPicker(isPresented: $picking, selection: $photo, matching: .images)
         .task(id: photo) {
@@ -888,6 +952,7 @@ struct Console: View {
         .privacySensitive()
         .overlay { if phase != .active { Color.black.ignoresSafeArea() } }
         .onChange(of: phase) { _, new in
+            if new == .inactive { link.flushDraft() }
             if new == .background {
                 voice.stop()
                 link.background()

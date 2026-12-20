@@ -1156,7 +1156,21 @@ class Pairing(QDialog):
         except OSError:
             logger.warning("Could not remember last shared phone")
 
-    def lock_blocks_sharing(self):
+    def lock_blocks_sharing(self, resume):
+        monitor = lock_monitor()
+        monitor.begin()
+        if monitor.pending:
+            self.status.setText(label("正在检查锁屏状态…", "Checking lock state…"))
+            if not getattr(self, "_checking_lock", False):
+                self._checking_lock = True
+
+                def checked():
+                    if not sip.isdeleted(self) and self._checking_lock:
+                        self._checking_lock = False
+                        resume()
+
+                monitor.ready.connect(checked, Qt.ConnectionType.SingleShotConnection)
+            return True
         if lock_stops_sharing():
             self.status.setText(label("锁屏策略已阻止共享，请解锁并检查系统状态。",
                                       "Lock policy blocked sharing. Unlock and check session status."))
@@ -1164,7 +1178,7 @@ class Pairing(QDialog):
         return False
 
     def open_saved(self, *, startup=False):
-        if self.lock_blocks_sharing():
+        if self.lock_blocks_sharing(lambda: self.open_saved(startup=startup)):
             return
         if requires_review(self.device_file):
             return
@@ -1312,7 +1326,7 @@ class Pairing(QDialog):
         self.publish_state()
 
     def listen(self):
-        if self.lock_blocks_sharing():
+        if self.lock_blocks_sharing(self.listen):
             return
         if not self.valid():
             self.reject()
@@ -1718,6 +1732,7 @@ class Pairing(QDialog):
             self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
 
     def stop(self):
+        self._checking_lock = False
         self.retry_timer.stop()
         self.probe_timer.stop()
         self.probe = self.latency_ms = None
@@ -1837,10 +1852,15 @@ def add_phone_actions(menu, window, owner):
     menu.addAction(label("停止共享", "Stop sharing"), window.reject)
 
 
+def needs_lock_check():
+    return any(isinstance(w, Pairing) and (w.approved or w.persistent or w.secret or w.phone)
+               for w in QApplication.topLevelWidgets())
+
+
 def lock_monitor():
     app = QApplication.instance()
     if not hasattr(app, "_phone_lock"):
-        monitor = app._phone_lock = LockMonitor(app)
+        monitor = app._phone_lock = LockMonitor(app, needs_lock_check)
         monitor.changed.connect(apply_lock_policy)
         mode = safety_store().value("lockPolicy", "keep")
         if mode in ("pause", "stop"):
@@ -1900,8 +1920,10 @@ def refresh_control():
 
 
 def stop_all_shares():
+    lock_monitor().generation += 1
     for window in QApplication.topLevelWidgets():
-        if isinstance(window, Pairing) and (window.approved or window.persistent or window.secret or window.phone):
+        if isinstance(window, Pairing) and (window.approved or window.persistent or window.secret or window.phone
+                                            or getattr(window, "_checking_lock", False)):
             window.reject()
 
 
@@ -1931,7 +1953,7 @@ def fill_phone_menu(menu, owner):
             add_phone_actions(menu, window, owner)
         else:
             add_phone_actions(menu.addMenu(title), window, owner)
-    invitations = any(isinstance(w, Pairing) and (w.secret or w.phone) for w in QApplication.topLevelWidgets())
+    invitations = lock_monitor().pending or any(isinstance(w, Pairing) and (w.secret or w.phone) for w in QApplication.topLevelWidgets())
     if active or invitations or controls_paused():
         menu.addSeparator()
         paused = controls_paused()
@@ -1984,12 +2006,6 @@ def popup_phone_menu(owner, point):
 def start_saved_shares(owner):
     if sip.isdeleted(owner) or getattr(owner, "_batch_closing", False):
         return
-    monitor = lock_monitor()
-    if monitor.pending:
-        monitor.ready.connect(lambda: start_saved_shares(owner), Qt.ConnectionType.SingleShotConnection)
-        return
-    if lock_stops_sharing():
-        return
     for path in paired_files():
         if requires_review(path):
             continue
@@ -2008,6 +2024,19 @@ def show_pairing(owner, *, quick_start=False, device=None, startup=False):
                 and (window.isVisible() or window.approved or window.persistent)):
             if not startup:
                 window.restore_window()
+            return
+    if quick_start:
+        monitor = lock_monitor()
+        monitor.begin()
+        if monitor.pending:
+            generation = monitor.generation
+
+            def checked():
+                if generation == monitor.generation and not sip.isdeleted(owner) and not getattr(owner, "_batch_closing", False):
+                    show_pairing(owner, quick_start=True, device=device, startup=startup)
+            monitor.ready.connect(checked, Qt.ConnectionType.SingleShotConnection)
+            return
+        if startup and lock_stops_sharing():
             return
     term = owner._current_active_terminal()
     if term is None or not term.isVisible():

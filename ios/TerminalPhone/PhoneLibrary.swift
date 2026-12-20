@@ -24,21 +24,29 @@ enum DraftStore {
 
     private static func record(_ url: URL) throws -> Record {
         let data = try Data(contentsOf: url)
-        if data.starts(with: Data("bplist00".utf8)),
-           let saved = try? PropertyListDecoder().decode(Record.self, from: data) { return saved }
+        if data.starts(with: Data("bplist00".utf8)) {
+            return try PropertyListDecoder().decode(Record.self, from: data)
+        }
         // Earlier versions wrote UTF-8 text with no terminal metadata.
         guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadCorruptFile) }
         return Record(project: "旧版草稿", text: text)
     }
 
-    static func list(_ computer: String) throws -> [SavedDraft] {
+    static func list(_ computer: String) throws -> (entries: [SavedDraft], skipped: Int) {
         let prefix = digest(computer) + "-"
         let urls = try FileManager.default.contentsOfDirectory(at: directory(), includingPropertiesForKeys: [.contentModificationDateKey])
-        return try urls.filter { $0.lastPathComponent.hasPrefix(prefix) }.map { url in
-            let saved = try record(url)
-            let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
-            return SavedDraft(id: url.lastPathComponent, computer: computer, project: saved.project, text: saved.text, modified: date)
-        }.sorted { $0.modified > $1.modified }
+        var entries: [SavedDraft] = []
+        var skipped = 0
+        for url in urls where url.lastPathComponent.hasPrefix(prefix) {
+            try Task.checkCancellation()
+            do {
+                let saved = try record(url)
+                let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
+                entries.append(SavedDraft(id: url.lastPathComponent, computer: computer, project: saved.project,
+                                          text: saved.text, modified: date))
+            } catch { skipped += 1 }
+        }
+        return (entries.sorted { $0.modified > $1.modified }, skipped)
     }
 
     static func delete(_ draft: SavedDraft) throws {
@@ -101,15 +109,33 @@ struct DraftBox: View {
     @State private var destination: DraftKey?
     @State private var computer = ""
     @State private var entries: [SavedDraft] = []
+    @State private var skipped = 0
     @State private var query = ""
     @State private var message = ""
     @State private var replacement: SavedDraft?
     @State private var deleting: SavedDraft?
 
-    private func reload() {
+    @State private var reloadID = UUID()
+    @State private var loading = false
+
+    private func reload() async {
+        let pin = computer
+        let request = reloadID
         entries = []
-        do { entries = try DraftStore.list(computer); message = "" }
-        catch { message = "无法读取草稿，请解锁后重试" }
+        skipped = 0
+        message = ""
+        loading = true
+        link.flushDraft()
+        let worker = Task.detached(priority: .userInitiated) { try DraftStore.list(pin) }
+        let result = await withTaskCancellationHandler {
+            await worker.result
+        } onCancel: { worker.cancel() }
+        guard !Task.isCancelled, computer == pin, request == reloadID else { return }
+        loading = false
+        switch result {
+        case .success(let list): (entries, skipped) = list
+        case .failure: message = "无法读取草稿，请解锁后重试"
+        }
     }
 
     private var filtered: [SavedDraft] {
@@ -139,8 +165,12 @@ struct DraftBox: View {
                 } footer: {
                     Text(link.autosaveDrafts ? "仅保存在本机。恢复只会填入编辑框。" : "已停止自动保存，原有草稿仍可查看或手动删除。")
                 }
+                if skipped > 0 {
+                    Text("有 \(skipped) 条草稿暂时无法读取，原文件仍保留。").foregroundStyle(.orange)
+                }
                 if !message.isEmpty { Text(message).foregroundStyle(.orange) }
-                if filtered.isEmpty { Text(query.isEmpty ? "暂无已保存的草稿" : "没有匹配的草稿").foregroundStyle(.secondary) }
+                if loading { ProgressView("正在读取草稿…") }
+                else if filtered.isEmpty && skipped == 0 && message.isEmpty { Text(query.isEmpty ? "暂无已保存的草稿" : "没有匹配的草稿").foregroundStyle(.secondary) }
                 ForEach(filtered) { entry in
                     Section {
                         Text(entry.text).textSelection(.enabled)
@@ -168,15 +198,16 @@ struct DraftBox: View {
             .navigationTitle("草稿箱").navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "搜索项目、终端或草稿")
             .toolbar { Button("完成") { dismiss() } }
-            .onAppear { destination = link.composerDestination; computer = link.activePin ?? ""; reload() }
-            .onChange(of: computer) { _, _ in reload() }
+            .onAppear { destination = link.composerDestination; computer = link.activePin ?? "" }
+            .task(id: computer + reloadID.uuidString) { await reload() }
+            .onChange(of: link.autosaveDrafts) { _, _ in reloadID = UUID() }
             .alert("替换当前未发送的草稿？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { entry in
                 Button("替换", role: .destructive) { restore(entry) }
                 Button("取消", role: .cancel) {}
             }
             .alert("删除这条草稿？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { entry in
                 Button("删除", role: .destructive) {
-                    do { try link.deleteDraft(entry); reload() }
+                    do { try link.deleteDraft(entry); reloadID = UUID() }
                     catch { message = "删除失败，草稿可能已变化，请重新打开草稿箱" }
                 }
                 Button("取消", role: .cancel) {}
@@ -189,6 +220,11 @@ struct SavedCommand: Codable, Identifiable {
     var id = UUID()
     var title = ""
     var text = ""
+    var favorite: Bool?
+
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || title.localizedStandardContains(query) || text.localizedStandardContains(query)
+    }
 }
 
 extension DraftStore {
@@ -218,6 +254,8 @@ struct CommandBox: View {
     @Environment(\.dismiss) private var dismiss
     @State private var destination: DraftKey?
     @State private var entries: [SavedCommand] = []
+    @State private var query = ""
+    @State private var copied: UUID?
     @State private var editing: SavedCommand?
     @State private var replacement: SavedCommand?
     @State private var deleting: SavedCommand?
@@ -242,6 +280,49 @@ struct CommandBox: View {
         edit()
     }
 
+    @ViewBuilder private func commandSection(_ stars: Bool) -> some View {
+        let group = entries.filter { ($0.favorite == true) == stars && $0.matches(query) }
+        if !group.isEmpty {
+            Section(stars ? "收藏" : "命令") {
+                ForEach(group) { entry in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(entry.title).font(.headline)
+                            Spacer()
+                            Button {
+                                var next = entries
+                                guard let i = next.firstIndex(where: { $0.id == entry.id }) else { return }
+                                next[i].favorite = !stars
+                                save(next)
+                            } label: { Image(systemName: stars ? "star.fill" : "star") }
+                            .accessibilityLabel(stars ? "取消收藏" : "收藏")
+                        }
+                        Text(entry.text).font(.system(.body, design: .monospaced))
+                        HStack {
+                            Button("填入编辑框") {
+                                if link.draft.isEmpty || link.draft == entry.text { fill(entry) }
+                                else { replacement = entry }
+                            }
+                            Spacer()
+                            Button(copied == entry.id ? "已复制" : "复制") {
+                                UIPasteboard.general.setItems([["public.utf8-plain-text": entry.text]], options: [.localOnly: true])
+                                copied = entry.id
+                            }
+                            Button("编辑") { editing = entry }
+                            Button("删除", role: .destructive) { deleting = entry }
+                        }
+                    }.buttonStyle(.borderless).moveDisabled(!query.isEmpty)
+                }.onMove { from, to in
+                    guard query.isEmpty else { return }
+                    var moved = group
+                    moved.move(fromOffsets: from, toOffset: to)
+                    let other = entries.filter { ($0.favorite == true) != stars }
+                    save(stars ? moved + other : other + moved)
+                }
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -252,25 +333,19 @@ struct CommandBox: View {
                         Button("从当前草稿添加", systemImage: "doc.on.doc") { editing = SavedCommand(text: link.draft) }
                     }
                 } footer: { Text("仅在本机为这台电脑保存。填入后需手动发送，请勿保存密码。") }
-                ForEach(entries) { entry in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(entry.title).font(.headline)
-                        Text(entry.text).font(.system(.body, design: .monospaced))
-                        HStack {
-                            Button("填入编辑框") {
-                                if link.draft.isEmpty || link.draft == entry.text { fill(entry) }
-                                else { replacement = entry }
-                            }
-                            Spacer()
-                            Button("编辑") { editing = entry }
-                            Button("删除", role: .destructive) { deleting = entry }
-                        }.buttonStyle(.borderless)
-                    }
+                commandSection(true)
+                commandSection(false)
+                if !query.isEmpty && !entries.contains(where: { $0.matches(query) }) {
+                    Text("没有匹配的命令").foregroundStyle(.secondary)
                 }
             }
             .disabled(!available)
             .navigationTitle("常用命令").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { dismiss() } }
+            .searchable(text: $query, prompt: "搜索名称或命令内容")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { EditButton().disabled(!query.isEmpty || entries.count < 2) }
+                ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } }
+            }
             .onAppear {
                 guard let key = link.composerDestination, key.persistent else { error = "请连接已配对的电脑"; return }
                 do { entries = try DraftStore.commands(key.computer); destination = key }

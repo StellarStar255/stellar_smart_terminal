@@ -35,13 +35,15 @@ class LockMonitor(QObject):
     changed = pyqtSignal()
     ready = pyqtSignal()
 
-    def __init__(self, parent):
+    def __init__(self, parent, needed=lambda: True):
         super().__init__(parent)
+        self.needed = needed
+        self.generation = 0
         self.mode = "keep"
         self.locked = False
         self.pending = False
         self.timer = QTimer(self, interval=1000)
-        self.timer.timeout.connect(self.poll)
+        self.timer.timeout.connect(self.tick)
         self.process = None
 
     def configure(self, mode):
@@ -52,8 +54,21 @@ class LockMonitor(QObject):
         if self.process:
             process, self.process = self.process, None
             process.kill()
-        if mode == "keep":
+        if mode == "keep" or not self.needed():
             self.update(False)
+            return
+        self.begin()
+
+    def tick(self):
+        if self.pending or self.process or self.needed():
+            self.poll()
+        else:
+            self.timer.stop()
+            self.update(False)
+
+    def begin(self):
+        # A new listener must sample again, even if the last one ended unlocked.
+        if self.mode == "keep" or self.timer.isActive():
             return
         self.locked = None
         self.pending = True

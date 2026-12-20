@@ -1648,3 +1648,69 @@ def test_linux_lock_probe_async(share, monkeypatch, tmp_path, hint, locked):
     assert monitor.locked is locked
     monitor.configure("keep")
     assert not monitor.timer.isActive() and monitor.locked is False
+
+
+def test_lock_probe_runs_only_while_sharing_and_resamples(share, monkeypatch):
+    dialog, _ = share
+    owner, term = dialog.parent(), dialog.terminal
+    monitor = mobile.lock_monitor()
+    calls = []
+
+    def sample():
+        calls.append(True)
+        monitor.update(len(calls) > 1)
+
+    monkeypatch.setattr(monitor, "poll", sample)
+    dialog.reject()
+    try:
+        mobile.set_lock_policy(owner, "stop")
+        mobile.start_saved_shares(owner)
+        assert not monitor.timer.isActive() and not calls
+        first = mobile.Pairing(owner, term)
+        first.listen()
+        assert first.server.isListening() and len(calls) == 1
+        first.reject()
+        wait_for(lambda: not monitor.timer.isActive())
+        assert len(calls) == 1
+        second = mobile.Pairing(owner, term)
+        second.listen()
+        assert not second.server.isListening() and len(calls) == 2
+        second.reject()
+    finally:
+        mobile.set_lock_policy(owner, "keep")
+
+
+def test_async_lock_check_cannot_start_cancelled_invitation(share, monkeypatch):
+    dialog, _ = share
+    owner, term = dialog.parent(), dialog.terminal
+    monitor = mobile.lock_monitor()
+    dialog.reject()
+    monkeypatch.setattr(monitor, "poll", lambda: None)
+    try:
+        mobile.set_lock_policy(owner, "stop")
+        pending = mobile.Pairing(owner, term)
+        pending.listen()
+        assert monitor.pending and not pending.server.isListening()
+        pending.reject()
+        monitor.update(False)
+        assert not pending.server.isListening()
+    finally:
+        mobile.set_lock_policy(owner, "keep")
+
+
+def test_stop_all_cancels_queued_quick_start(share, monkeypatch):
+    dialog, _ = share
+    owner = dialog.parent()
+    monitor = mobile.lock_monitor()
+    dialog.reject()
+    monkeypatch.setattr(monitor, "poll", lambda: None)
+    try:
+        mobile.set_lock_policy(owner, "pause")
+        mobile.show_pairing(owner, quick_start=True)
+        assert monitor.pending
+        mobile.stop_all_shares()
+        monitor.update(False)
+        assert not mobile.sharing_windows()
+        assert not any(w.isVisible() for w in owner.findChildren(mobile.Pairing))
+    finally:
+        mobile.set_lock_policy(owner, "keep")
