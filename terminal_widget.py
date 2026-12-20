@@ -1370,7 +1370,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         # writes install their new ticket only after this method succeeds.
         turn = getattr(self, "_phone_input", None)
         if ok and not terminal_reply and turn is not None:
-            turn.ticket = None
+            turn.invalidate_ticket()
             if data in (b'\r', b'\x03') or turn.backend is not self._backend:
                 self._phone_input = None
         # 用户提交了命令（回车/换行）→ 此后第一次输出停顿才视为"执行完毕"。

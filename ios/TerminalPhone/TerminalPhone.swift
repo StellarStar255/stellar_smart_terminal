@@ -866,15 +866,20 @@ struct Console: View {
                         .padding(.vertical, 4)
                 }
             }
-            if link.inputBusy {
+            if link.inputState != .idle {
                 HStack {
-                    if let action = link.inputAction, action.take {
-                        Text("另一部手机可能有未完成的输入")
-                        Button("接管输入") { changingInput = action }.disabled(busy)
-                    } else {
-                        Label("另一部手机正在输入，请稍候", systemImage: "keyboard")
+                    switch link.inputState {
+                    case .mine: Label("本机输入中", systemImage: "keyboard")
+                    case .busy: Text("其他设备输入中，请稍候")
+                    case .available: Text("其他设备输入中")
+                    case .released: Text("等待接管 · 已保留输入行")
+                    case .idle: EmptyView()
                     }
-                }.font(.footnote).foregroundStyle(Ink.amber).padding(6)
+                    if let action = link.inputAction {
+                        Button(action.take ? "接管输入" : "释放输入权") { changingInput = action }
+                            .disabled(busy || !link.control)
+                    }
+                }.font(.footnote).foregroundStyle(link.inputBusy ? Ink.amber : Ink.muted).padding(6)
             }
             if link.slowResponse {
                 Label("网络响应较慢，请等待确认，避免重复发送", systemImage: "wifi.exclamationmark")

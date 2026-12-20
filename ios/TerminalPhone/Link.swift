@@ -186,6 +186,37 @@ final class Link: ObservableObject {
     @Published private(set) var inputAction: InputAction?
     @Published private(set) var inputBusy = false
 
+    enum InputState: String { case idle, mine, busy, available, released }
+    @Published private(set) var inputState: InputState = .idle
+
+    private func invalidateRetry() {
+        guard returnRetry != nil else { return }
+        returnRetry = nil
+        if resendRequest?.returnTicket != nil { resendRequest = nil }
+        error = "输入行或输入权已变化，已取消补回车。草稿已保留，请先核对终端。"
+    }
+
+    private func updateInputState(_ reply: [String: Any]) {
+        inputBusy = reply["inputBusy"] as? Bool == true
+        if let action = reply["inputAction"] as? String, ["take", "release"].contains(action),
+           let revision = reply["inputRevision"] as? String {
+            inputAction = InputAction(take: action == "take", revision: revision, target: target)
+        } else { inputAction = nil }
+        let state = (reply["inputState"] as? String).flatMap(InputState.init(rawValue:))
+        inputState = state ?? (inputBusy ? (inputAction == nil ? .busy : .available)
+                                        : (inputAction == nil ? .idle : .mine))
+        // Older desktops validate the ticket only when Return is sent.
+        func stale(_ item: Submission) -> Bool {
+            inputBusy || item.target != target || (state != nil && item.ticket != nil &&
+                (state != .mine || reply["returnTicket"] as? String != item.ticket))
+        }
+        if let item = returnRetry, stale(item) { invalidateRetry() }
+        if let item = awaitingSubmission, stale(item) {
+            awaitingSubmission?.ticket = nil
+            pendingReturn?.cancel()
+        }
+    }
+
     func changeInput(_ action: InputAction) {
         guard action == inputAction, action.target == target, action.take == inputBusy,
               let ws = socket, control, !sending, !switching else {
@@ -764,7 +795,7 @@ final class Link: ObservableObject {
     var canRetryReturn: Bool {
         guard let item = returnRetry else { return false }
         return item.key == composerDestination && item.target == target && item.content == draft
-            && item.ticket != nil && !inputBusy
+            && item.ticket != nil && !inputBusy && control && !switching && !sending
     }
 
     private var pendingText: Submission?
@@ -1334,16 +1365,11 @@ final class Link: ObservableObject {
                     self.waitingForTerminal = reply["waiting"] as? Bool == true
                     self.canLocate = reply["canLocate"] as? Bool == true
                     self.temporaryReadOnly = reply["temporaryReadOnly"] as? Bool == true
-                    self.inputBusy = reply["inputBusy"] as? Bool == true
-                    if let action = reply["inputAction"] as? String, ["take", "release"].contains(action),
-                       let revision = reply["inputRevision"] as? String {
-                        self.inputAction = InputAction(take: action == "take", revision: revision, target: self.target)
-                    } else { self.inputAction = nil }
+                    self.updateInputState(reply)
                     self.controlPaused = reply["paused"] as? Bool == true
                     self.issue = nil
                     self.control = !self.waitingForTerminal && reply["control"] as? Bool == true
                     self.acceptsPhotos = reply["images"] as? Bool == true
-                    if self.inputBusy { self.returnRetry = nil }
                     if !self.control || self.inputBusy {
                         self.keystrokes.removeAll()
                         self.pendingReturn?.cancel()
@@ -1353,7 +1379,9 @@ final class Link: ObservableObject {
                     }
                 }
                 if let ok = reply["accepted"] as? Bool {
+                    let changedLine = ok && reply["inputRevision"] != nil && self.returnRetry != nil
                     if ok, let revision = reply["inputRevision"] as? String {
+                        self.inputState = revision.isEmpty ? .idle : .mine
                         self.inputAction = revision.isEmpty ? nil :
                             InputAction(take: false, revision: revision, target: self.target)
                     }
@@ -1415,6 +1443,7 @@ final class Link: ObservableObject {
                     } else {
                         self.error = ok ? "" : (reply["reason"] as? String ?? "输入未被接受，请检查电脑端授权")
                     }
+                    if changedLine { self.invalidateRetry() }
                     self.flushKeystrokes()
                 }
                 self.receive(on: ws)
@@ -1608,6 +1637,7 @@ final class Link: ObservableObject {
         markUncertain(pendingText ?? awaitingSubmission)
         resendRequest = nil
         inputBusy = false
+        inputState = .idle
         inputAction = nil
         returnRetry = nil
         pendingText = nil

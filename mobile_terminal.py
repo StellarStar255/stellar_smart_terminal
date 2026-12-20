@@ -19,7 +19,7 @@ from PyQt6.QtGui import QPainter, QPixmap
 from PyQt6.QtNetwork import (QHostAddress, QNetworkInterface, QSslCertificate,
                              QSslConfiguration, QSslKey, QSsl, QSslSocket)
 from PyQt6.QtWebSockets import QWebSocketServer
-from PyQt6.QtWidgets import (QAbstractItemView, QHeaderView, QTableWidget, QTableWidgetItem, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QLineEdit, QMenu,
+from PyQt6.QtWidgets import (QAbstractItemView, QHeaderView, QTableWidget, QTableWidgetItem, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QLineEdit, QMenu, QMessageBox,
                              QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
 from app_logging import get_logger
@@ -341,11 +341,15 @@ def phone_screen(screen, include_cursor):
 @dataclass
 class InputTurn:
     backend: object
-    owner: object
+    owner: object | None
     pending: bool
     ticket: str | None = None
     revision: str = field(default_factory=lambda: secrets.token_hex(12))
     protected_until: float = field(default_factory=lambda: time.monotonic() + 3)
+
+    def invalidate_ticket(self):
+        self.ticket = None
+        self.revision = secrets.token_hex(12)
 
 
 class Pairing(QDialog):
@@ -1095,7 +1099,8 @@ class Pairing(QDialog):
         self.prune()
         self.attach_started_terminal()
         self.selected = self.primary
-        self.targets = {k: v for k, v in self.targets.items() if k == self.primary}
+        previous = self.targets
+        self.targets = {k: v for k, v in previous.items() if k == self.primary}
         if enabled:
             for owner in QApplication.topLevelWidgets():
                 if not isinstance(owner, type(self.parent())):
@@ -1107,6 +1112,10 @@ class Pairing(QDialog):
                         candidate = (owner, term, term._backend)
                         if self.target_valid(candidate):
                             self.targets[secrets.token_hex(12)] = candidate
+        retained = {t[1] for t in self.targets.values()}
+        for _, term, _ in previous.values():
+            if term not in retained:
+                self.release_turn(term)
         if self.targets and self.selected not in self.targets:
             self.selected = next(iter(self.targets))
         self.update_label()
@@ -1124,6 +1133,7 @@ class Pairing(QDialog):
             self.refresh()
 
     def remove_target(self, key):
+        self.release_turn(self.targets[key][1])
         self.unwatch(key)
         del self.targets[key]
         if key == self.primary:
@@ -1686,12 +1696,29 @@ class Pairing(QDialog):
         term._phone_input = None if released else InputTurn(term._backend, self.input_owner, pending, ticket)
         return ticket
 
+    def release_turn(self, term):
+        if sip.isdeleted(term):
+            return
+        turn = self.input_turn(term)
+        if turn and turn.pending and turn.owner is self.input_owner:
+            # Releasing ownership never clears the actual terminal input line.
+            term._phone_input = InputTurn(term._backend, None, True, protected_until=0)
+
+    def held_turns(self):
+        held = {}
+        for key, target in self.targets.items():
+            if self.target_valid(target):
+                turn = self.input_turn(target[1])
+                if turn and turn.pending and turn.owner is self.input_owner:
+                    held[key] = turn.revision
+        return held
+
     def change_input_owner(self, term, message):
         turn = self.input_turn(term)
         if not turn or not turn.pending or message.get("revision") != turn.revision:
             return False
         if message["inputAction"] == "release" and turn.owner is self.input_owner:
-            term._phone_input = None
+            self.release_turn(term)
         elif (message["inputAction"] == "take" and turn.owner is not self.input_owner
               and time.monotonic() >= turn.protected_until):
             term._phone_input = InputTurn(term._backend, self.input_owner, True)
@@ -1700,8 +1727,10 @@ class Pairing(QDialog):
         self.note_action()
         return True
 
-    @staticmethod
-    def busy_reply():
+    def busy_reply(self, term):
+        turn = self.input_turn(term)
+        if turn and turn.owner is None:
+            return {"accepted": False, "inputBusy": True, "reason": "输入行已保留，请核对终端并确认接管输入"}
         return {"accepted": False, "inputBusy": True, "reason": "另一部手机正在输入，请核对终端后再试"}
 
     def can_control(self, socket, key):
@@ -1746,7 +1775,7 @@ class Pairing(QDialog):
             return
         term = self.targets[key][1]
         if self.input_busy(term):
-            socket.sendTextMessage(json.dumps(self.busy_reply()))
+            socket.sendTextMessage(json.dumps(self.busy_reply(term)))
             return
         if not self.image_target_is_local(key):
             socket.sendTextMessage(json.dumps({"accepted": False, "reason": "图片仅支持本地终端"}))
@@ -1770,7 +1799,7 @@ class Pairing(QDialog):
             term = self.targets[key][1]
             # SSH can start inside the original PTY while the worker is encoding.
             if self.input_busy(term):
-                reply = self.busy_reply()
+                reply = self.busy_reply(term)
             elif not self.image_target_is_local(key):
                 reply["reason"] = "图片仅支持本地终端"
             elif getattr(term, "_native_paste_queue", None):
@@ -1923,7 +1952,7 @@ class Pairing(QDialog):
             self.refresh_if_active()
             return
         if self.input_busy(term):
-            socket.sendTextMessage(json.dumps(self.busy_reply()))
+            socket.sendTextMessage(json.dumps(self.busy_reply(term)))
             return
         if "afterText" in message:
             state = self.input_turn(term)
@@ -2066,11 +2095,19 @@ class Pairing(QDialog):
         if self.modern:
             if self.expires_at is not None:
                 frame["shareDeadline"] = self.expires_at
+            frame["inputState"] = "idle"
             if not waiting and allowed and (turn := self.input_turn(term)):
                 mine = turn.owner is self.input_owner
                 if not mine:
                     frame["inputBusy"] = True
+                    frame["inputState"] = "busy"
+                elif turn.pending:
+                    frame["inputState"] = "mine"
+                    if turn.ticket:
+                        frame["returnTicket"] = turn.ticket
                 if turn.pending and (mine or time.monotonic() >= turn.protected_until):
+                    if not mine:
+                        frame["inputState"] = "released" if turn.owner is None else "available"
                     frame["inputAction"] = "release" if mine else "take"
                     frame["inputRevision"] = turn.revision
             frame["computer"] = self.computer_name
@@ -2117,6 +2154,8 @@ class Pairing(QDialog):
         QTimer.singleShot(1500, socket.deleteLater)
 
     def stop(self):
+        for _, term, _ in self.targets.values():
+            self.release_turn(term)
         self.finish_phone()
         self.temporary_read_only = False
         if self.persistent or self.approved:
@@ -2252,12 +2291,12 @@ class ShareOverview(QDialog):
         self.setWindowTitle(label("共享状态总览", "Sharing overview"))
         self.resize(1120, 360)
         layout = QVBoxLayout(self)
-        self.table = QTableWidget(0, 9)
+        self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels([label("手机", "Phone"), label("状态", "Status"),
                                               label("权限", "Access"), label("延迟", "Latency"),
                                               label("剩余时间", "Remaining"), label("窗格", "Panes"),
                                               label("项目", "Project"), label("终端", "Terminal"),
-                                              label("最近操作", "Last action")])
+                                              label("最近操作", "Last action"), label("输入权", "Input ownership")])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -2274,6 +2313,10 @@ class ShareOverview(QDialog):
         self.toggle = QPushButton()
         buttons.addWidget(self.manage)
         buttons.addWidget(self.toggle)
+        self.release = QPushButton(label("释放输入权…", "Release input…"))
+        self.release.setAutoDefault(False)
+        self.release.clicked.connect(self.release_selected)
+        buttons.addWidget(self.release)
         layout.addLayout(buttons)
         self.windows = []
         self.table.currentCellChanged.connect(self.buttons)
@@ -2295,9 +2338,31 @@ class ShareOverview(QDialog):
 
     def buttons(self):
         window = self.selected()
+        self.release.setEnabled(bool(window and window.held_turns()))
         self.manage.setEnabled(window is not None)
         self.toggle.setEnabled(window is not None)
         self.toggle.setText(Pairing.read_only_action(window is not None and window.temporary_read_only))
+
+    def release_selected(self):
+        window = self.selected()
+        if not window or not (held := window.held_turns()):
+            return
+        message = label(
+            f"释放「{window.phone_name()}」在 {len(held)} 个终端的输入权？输入行会保留，手机需确认接管。",
+            f"Release input for {window.phone_name()} in {len(held)} terminal(s)? Input stays on screen. Phones must confirm takeover.")
+        answer = QMessageBox.question(self, self.windowTitle(), message,
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                      QMessageBox.StandardButton.No)
+        if sip.isdeleted(self) or answer != QMessageBox.StandardButton.Yes:
+            return
+        if self.selected() is window and window.held_turns() == held:
+            for key in held:
+                window.release_turn(window.targets[key][1])
+            window.record_share(label("电脑释放输入权", "Input released on desktop"))
+            window.refresh_if_active()
+        else:
+            self.parent().statusBar().showMessage(label("输入状态已变化，未释放。", "Input changed. Nothing released."), 5000)
+        self.refresh()
 
     def toggle_selected(self):
         window = self.selected()
@@ -2331,8 +2396,14 @@ class ShareOverview(QDialog):
                 cwd = getattr(term, "_working_dir", None) or getattr(owner, "_window_cwd", None)
                 project = Path(cwd).name if cwd else "—"
                 terminal = window.name(window.selected)
+            held = window.held_turns()
+            state = label(f"持有 · {len(held)}", f"Held · {len(held)}") if held else "—"
+            if not held and target and window.target_valid(target):
+                turn = window.input_turn(target[1])
+                if turn and turn.pending:
+                    state = label("等待接管", "Unclaimed") if turn.owner is None else label("其他手机", "Other phone")
             values = (window.phone_name(), window.state_label(), window.permission_text(),
-                      latency, remaining, str(len(window.targets)), project, terminal, window.last_action or "—")
+                      latency, remaining, str(len(window.targets)), project, terminal, window.last_action or "—", state)
             for column, value in enumerate(values):
                 item = self.table.item(row, column)
                 if item is None:
@@ -2340,7 +2411,10 @@ class ShareOverview(QDialog):
                     self.table.setItem(row, column, item)
                 if item.text() != value:
                     item.setText(value)
-                item.setToolTip(value if column in (6, 7) else window.summary())
+                if column == 9:
+                    item.setToolTip("\n".join(window.name(key) for key in held) or state)
+                else:
+                    item.setToolTip(value if column in (6, 7) else window.summary())
         self.buttons()
 
 

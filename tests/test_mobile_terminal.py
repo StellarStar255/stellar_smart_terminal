@@ -2111,8 +2111,22 @@ def test_two_phones_cannot_interleave_text_and_return(share, monkeypatch):
         assert not send(0, inputAction="release", revision=revision)["accepted"]
         revision = first.input_turn(first.terminal).revision
         assert send(0, inputAction="release", revision=revision)["accepted"]
+        assert second.input_busy(first.terminal) and first.input_busy(first.terminal)
+        assert not send(0, key="return")["accepted"]
+        blocked = send(1, text="auto")
+        assert not blocked["accepted"] and "接管" in blocked["reason"]
+        assert not send(1, inputAction="take", revision=revision)["accepted"]
+        second.refresh_if_active()
+        wait_for(lambda: any(m.get("inputState") == "released" for m in peers[1][2]))
+        claim = next(m["inputRevision"] for m in peers[1][2] if m.get("inputState") == "released")
+        assert send(1, inputAction="take", revision=claim)["accepted"]
+        assert not send(0, inputAction="take", revision=claim)["accepted"]
         assert not second.input_busy(first.terminal)
         assert writes[-2:] == [b"herb", b"s"]
+        first.stop()
+        assert second.held_turns()
+        second.stop()
+        assert first.input_turn(first.terminal).owner is None
     finally:
         first.reject()
         second.reject()
@@ -2137,3 +2151,53 @@ def test_only_user_writes_invalidate_delayed_phone_return(share):
     dialog.note_input(term)
     term._backend = object()
     assert dialog.input_turn(term) is None
+
+
+def test_desktop_releases_disconnected_owner_and_rechecks_turn(share, monkeypatch):
+    dialog, writes = share
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.click()
+    dialog.approve()
+    dialog.control.click()
+    phone.sendTextMessage(json.dumps({"target": dialog.selected, "text": "partial"}))
+    wait_for(lambda: writes)
+    first = dialog.input_turn(dialog.terminal)
+    dialog.refresh_if_active()
+    wait_for(lambda: any(m.get("returnTicket") == first.ticket for m in frames))
+    first.invalidate_ticket()
+    dialog.refresh()
+    wait_for(lambda: frames[-1].get("inputState") == "mine" and "returnTicket" not in frames[-1])
+    phone.abort()
+    wait_for(lambda: dialog.phone is None)
+    owner = dialog.parent()
+    extra = QWidget(owner)
+    extra._backend = object()
+    extra._cleaned_up = False
+    extra.is_running = lambda: True
+    owner._owns_terminal = lambda term: term in (dialog.terminal, extra)
+    dialog.targets["extra"] = (owner, extra, extra._backend)
+    dialog.note_input(extra)
+    overview = mobile.ShareOverview(owner)
+    try:
+        assert overview.release.isEnabled() and "2" in overview.table.item(0, 9).text()
+        buttons = mobile.QMessageBox.StandardButton
+        monkeypatch.setattr(mobile.QMessageBox, "question", lambda *_: buttons.No)
+        overview.release.click()
+        assert dialog.held_turns()
+
+        def changed(*_):
+            dialog.note_input(dialog.terminal)
+            return buttons.Yes
+
+        monkeypatch.setattr(mobile.QMessageBox, "question", changed)
+        overview.release.click()
+        assert dialog.held_turns()
+        monkeypatch.setattr(mobile.QMessageBox, "question", lambda *_: buttons.Yes)
+        overview.release.click()
+        assert not dialog.held_turns() and not overview.release.isEnabled()
+        assert dialog.input_turn(dialog.terminal).owner is None
+        assert dialog.input_turn(extra).owner is None
+        assert dialog.persistent and writes == [b"partial"]
+    finally:
+        overview.close()
