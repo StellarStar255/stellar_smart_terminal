@@ -161,6 +161,29 @@ struct Console: View {
     @AppStorage("phone.landscapeReplies") private var landscapeReplies = false
     @AppStorage("phone.showReplies") private var showReplies = true
     @State private var showingAttention = false
+    @State private var attentionPin: String?
+
+    private func openAttention(_ pin: String) {
+        attentionPin = pin
+        if choosingComputer { choosingComputer = false; return }
+        if link.activePin == pin && link.screen != nil {
+            attentionPin = nil
+            showingAttention = true
+        } else {
+            link.switchComputer(pin)
+            if link.saved?.pin != pin { attentionPin = nil }
+        }
+    }
+
+    private func watchComputers() async {
+        guard phase == .active else { return }
+        while !Task.isCancelled {
+            if !link.searching && (choosingComputer || (!link.connected && !scanning && !enteringAddress && !showingIncidents)) {
+                link.refreshComputers()
+            }
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+        }
+    }
     @State private var showingIncidents = false
     @State private var choosingPane = false
     @State private var renamePane: Pane?
@@ -363,8 +386,22 @@ struct Console: View {
                     .buttonStyle(.borderless).accessibilityLabel("电脑备注")
                 }
                 if let summary = link.summary(for: computer) {
-                    Text(summary.label).font(.caption).padding(.leading, 36)
-                        .foregroundStyle(summary.waiting + summary.failed > 0 ? Ink.amber : Ink.muted)
+                    VStack(alignment: .leading, spacing: 3) {
+                        if summary.waiting + summary.failed > 0 {
+                            Button { openAttention(computer.pin) } label: {
+                                Label(summary.label, systemImage: "chevron.right.circle")
+                                    .frame(minHeight: 34).contentShape(Rectangle())
+                            }.buttonStyle(.borderless).foregroundStyle(Ink.amber).disabled(busy)
+                        } else { Text(summary.label) }
+                        if computer.pin == link.activePin && link.screen != nil {
+                            Text("实时")
+                        } else if let date = link.summaryDates[computer.pin] {
+                            HStack(spacing: 4) {
+                                Text("上次更新")
+                                Text(date, format: .dateTime.hour().minute().second())
+                            }
+                        }
+                    }.font(.caption).foregroundStyle(Ink.muted).padding(.leading, 36)
                 }
             }
         }
@@ -388,7 +425,7 @@ struct Console: View {
                             .disabled(link.searching)
                     }
                 }
-                .onAppear { link.refreshComputers() }
+                .task(id: phase) { await watchComputers() }
         }.presentationDetents(link.projectLinks.isEmpty && link.computers.count < 3 ? [.medium, .large] : [.large])
     }
 
@@ -449,6 +486,9 @@ struct Console: View {
                             Text(link.alias(pane)).font(.headline)
                         }
                         Text(pane.name).foregroundStyle(link.alias(pane).isEmpty ? Color.white : Ink.muted)
+                        if link.panes.contains(where: { $0.id != pane.id && $0.name == pane.name }) {
+                            Text(link.paneContext(pane)).font(.caption).foregroundStyle(Ink.muted)
+                        }
                         if let status = pane.inputStatus {
                             Label(status, systemImage: "keyboard").font(.caption).foregroundStyle(Ink.amber)
                         }
@@ -504,7 +544,10 @@ struct Console: View {
                                 VStack(alignment: .leading) {
                                     Label(link.paneLabel(pane), systemImage: "clock.arrow.circlepath")
                                         .lineLimit(1).truncationMode(.middle)
-                                    if let status = pane.inputStatus {
+                                    if link.panes.contains(where: { $0.id != pane.id && $0.name == pane.name }) {
+                            Text(link.paneContext(pane)).font(.caption).foregroundStyle(Ink.muted)
+                        }
+                        if let status = pane.inputStatus {
                                         Text(status).font(.caption).foregroundStyle(Ink.amber)
                                     }
                                 }
@@ -566,6 +609,7 @@ struct Console: View {
                     ForEach(link.incidents) { incident in
                         VStack(alignment: .leading, spacing: 5) {
                             Text(incident.cause.rawValue).font(.headline)
+                            if let id = incident.connectionID { Text(id).font(.caption.monospaced()) }
                             HStack {
                                 if let ms = incident.lastLatency { Text("上次心跳 \(ms) ms") }
                                 Text("重试 \(incident.retries) 次")
@@ -590,6 +634,7 @@ struct Console: View {
                         ForEach(link.connectionEvents) { event in
                             VStack(alignment: .leading) {
                                 Text(event.detail)
+                                if let id = event.connectionID { Text(id).font(.caption.monospaced()) }
                                 HStack {
                                     if let computer = link.computers.first(where: { $0.pin == event.pin }) {
                                         Text(link.computerName(computer)).lineLimit(1)
@@ -600,7 +645,14 @@ struct Console: View {
                             }
                         }
                     }
-                    Button("清空记录", role: .destructive) { link.clearIncidents() }
+                    Section {
+                        ShareLink(item: link.connectionReport) {
+                            Label("导出脱敏连接诊断", systemImage: "square.and.arrow.up")
+                        }
+                        Button("清空记录", role: .destructive) { link.clearIncidents() }
+                    } footer: {
+                        Text("可用连接编号核对电脑端记录。导出不含设备名、地址、配对信息或终端内容。")
+                    }
                 }
             }
             .navigationTitle("连接诊断").navigationBarTitleDisplayMode(.inline)
@@ -645,7 +697,7 @@ struct Console: View {
                                     .disabled(link.searching || link.connected)
                             }
                             computerRows
-                        }
+                        }.task(id: phase) { await watchComputers() }
                     }
                     if !link.connected {
                         if !link.draft.isEmpty {
@@ -702,7 +754,7 @@ struct Console: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(link.alias(pane).isEmpty ? pane.name : link.alias(pane)).foregroundStyle(.primary)
-                            if !pane.project.isEmpty { Text(pane.project).foregroundStyle(Ink.muted).font(.caption) }
+                            if !link.paneContext(pane).isEmpty { Text(link.paneContext(pane)).foregroundStyle(Ink.muted).font(.caption) }
                             HStack {
                                 if let activity = pane.activity { Text(activity) }
                                 if pane.unread { Text("新输出") }
@@ -1178,7 +1230,8 @@ struct Console: View {
         .onAppear { link.startOnce() }
         .sheet(isPresented: $showingAttention) { attention }
         .sheet(isPresented: $choosingComputer, onDismiss: {
-            if link.projectFilter != nil { choosingPane = true }
+            if let pin = attentionPin { openAttention(pin) }
+            else if link.projectFilter != nil { choosingPane = true }
         }) { computerPicker }
         .sheet(isPresented: $showingIncidents) { incidentLog }
         .sheet(isPresented: $choosingPane, onDismiss: { paneQuery = ""; link.clearProjectFilter() }) { sharedItems }
@@ -1333,13 +1386,21 @@ struct Console: View {
             if item != nil && !choosingComputer && link.screen != nil { choosingPane = true }
         }
         .onChange(of: link.waitingForTerminal && !link.panes.isEmpty) { _, needsSelection in
-            if needsSelection { choosingPane = true }
+            if needsSelection && attentionPin == nil && !showingAttention { choosingPane = true }
+        }
+        .onChange(of: link.activePin) { _, pin in
+            if pin != attentionPin && !choosingComputer { attentionPin = nil }
         }
         .onChange(of: link.screen == nil) { _, disconnected in
             if disconnected {
                 showingAttention = false; link.frozen = nil; copying = false; snapshot = ""; creating = false; leaving = false; typing = false
                 choosingPane = false; choosingComputer = false
+            } else if let pin = attentionPin, pin == link.activePin {
+                lastOverview = pin
+                attentionPin = nil
+                showingAttention = true
             } else if let pin = link.activePin, lastOverview != pin {
+                attentionPin = nil
                 lastOverview = pin
                 choosingPane = link.projectFilter != nil || (!link.restoredPane && (link.panes.count > 1 || !link.projects.isEmpty || link.computers.count > 1))
             }

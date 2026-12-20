@@ -107,7 +107,55 @@ struct ScreenSearch: View {
     @ObservedObject var link: Link
     let historyMode: Bool
     @State private var jumpNotice = ""
-    private var displayed: String { historyMode ? (link.history?.text ?? "") : snapshot }
+    @State private var jumpRange: NSRange?
+    @State private var searchingOlder = false
+    @State private var generation: UUID?
+    @State private var focus = 0
+
+    private func navigate(_ step: Int) {
+        searchingOlder = false
+        jumpRange = nil
+        jumpNotice = ""
+        if !ranges.isEmpty { index = (index + step + ranges.count) % ranges.count }
+        focus += 1
+    }
+
+    private func findEarlier() {
+        jumpRange = nil
+        jumpNotice = ""
+        searchingOlder = true
+        link.loadHistory()
+    }
+
+    private func updatePage() {
+        guard let page = link.history else {
+            snapshot = ""
+            ranges = []
+            jumpRange = nil
+            searchingOlder = false
+            return
+        }
+        let prepend = generation == page.generation
+        let shift = page.text.utf16.count - snapshot.utf16.count
+        let previous = prepend && ranges.indices.contains(index) ? ranges[index].location + shift : nil
+        generation = page.generation
+        snapshot = page.text
+        ranges = Self.matches(snapshot, query: query)
+        index = previous.flatMap { location in ranges.firstIndex { $0.location == location } } ?? 0
+        if prepend, let old = jumpRange {
+            jumpRange = NSRange(location: old.location + shift, length: old.length)
+        } else { jumpRange = nil; jumpNotice = "" }
+        if searchingOlder {
+            if let found = ranges.lastIndex(where: { $0.location < shift }) {
+                index = found
+                searchingOlder = false
+                focus += 1
+            } else if page.before.isEmpty || shift <= 0 {
+                searchingOlder = false
+                jumpNotice = "更早的已加载内容中无匹配"
+            } else { link.loadHistory() }
+        }
+    }
     let size: Double
     @State private var query = ""
     @State private var ranges: [NSRange] = []
@@ -155,17 +203,21 @@ struct ScreenSearch: View {
             return
         }
         jumpNotice = kind == .command ? "按电脑端命令标记定位" : "按行内文字匹配，可能不准确"
-        index = 0
+        searchingOlder = false
+        focus += 1
         let offset = page.rows.prefix(row).reduce(0) { $0 + $1.utf16.count + 1 }
-        ranges = [NSRange(location: offset, length: page.rows[row].utf16.count)]
+        jumpRange = NSRange(location: offset, length: page.rows[row].utf16.count)
     }
 
     @ViewBuilder private var historyControls: some View {
         HStack {
             if link.loadingHistory { ProgressView() }
-            else if let page = link.history {
-                Button(page.before.isEmpty ? "没有更早内容" : "加载更早内容") { link.loadHistory() }
-                    .disabled(page.before.isEmpty)
+            if searchingOlder {
+                Button("停止查找") { searchingOlder = false }
+            } else if let page = link.history {
+                if !page.before.isEmpty {
+                    Button("加载更早内容") { link.loadHistory() }.disabled(link.loadingHistory)
+                }
                 Spacer()
                 Menu("跳转") {
                     ForEach(Destination.allCases, id: \.self) { kind in
@@ -174,8 +226,17 @@ struct ScreenSearch: View {
                 }
             }
             Spacer()
-            Button("刷新") { link.resetHistory(); link.loadHistory() }.disabled(link.loadingHistory)
+            Button("刷新") { link.loadHistory(refresh: true) }.disabled(link.loadingHistory)
         }.font(.subheadline)
+        if let page = link.history {
+            HStack {
+                Text("已加载 \(page.rows.count) 行" + (page.limited ? " · 已达阅读上限" : page.before.isEmpty ? " · 已到开头" : ""))
+                Spacer()
+                if !query.isEmpty && !page.before.isEmpty && !searchingOlder {
+                    Button("查找更早匹配", action: findEarlier).disabled(link.loadingHistory)
+                }
+            }.font(.caption)
+        }
         if !link.historyError.isEmpty {
             Text(link.historyError).font(.caption).foregroundStyle(.secondary)
         } else if !jumpNotice.isEmpty {
@@ -190,13 +251,13 @@ struct ScreenSearch: View {
                     TextField(historyMode ? "搜索已加载的历史" : "搜索当前屏幕", text: $query)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                         .textFieldStyle(.roundedBorder)
-                        .onSubmit { if !ranges.isEmpty { index = (index + 1) % ranges.count } }
+                        .onSubmit { navigate(1) }
                     if !query.isEmpty {
                         Text(ranges.isEmpty ? "无匹配" : "\(index + 1)/\(ranges.count)").monospacedDigit().font(.caption)
-                        Button { index = (index + ranges.count - 1) % ranges.count } label: {
+                        Button { navigate(-1) } label: {
                             Image(systemName: "chevron.up").frame(width: 34, height: 44)
                         }.disabled(ranges.isEmpty).accessibilityLabel("上一处")
-                        Button { index = (index + 1) % ranges.count } label: {
+                        Button { navigate(1) } label: {
                             Image(systemName: "chevron.down").frame(width: 34, height: 44)
                         }.disabled(ranges.isEmpty).accessibilityLabel("下一处")
                     }
@@ -215,26 +276,31 @@ struct ScreenSearch: View {
                         }
                     }
                 }
-                HighlightedSnapshot(text: displayed, size: size, ranges: ranges, index: index)
-                    .id(displayed)
+                HighlightedSnapshot(text: snapshot, size: size, ranges: jumpRange.map { [$0] } ?? ranges,
+                                    index: jumpRange == nil ? index : 0, focus: focus)
+                    .id(generation)
             }
             .padding(.horizontal)
             .onAppear { if historyMode && link.history == nil { link.loadHistory() } }
             .onChange(of: link.canReadHistory) { _, allowed in
                 if historyMode && !allowed { snapshot = ""; dismiss() }
             }
-            .onChange(of: displayed) { _, text in
-                guard historyMode else { return }
-                jumpNotice = ""
-                index = 0
-                ranges = Self.matches(text, query: query)
+            .onChange(of: link.history?.revision, initial: true) { _, _ in
+                if historyMode { updatePage() }
             }
+            .onChange(of: link.historyError) { _, error in
+                if !error.isEmpty { searchingOlder = false }
+            }
+            .onDisappear { searchingOlder = false }
             .navigationTitle(historyMode ? "终端回滚历史" : "搜索与选取文字").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { dismiss() } }
             .onChange(of: query) { _, value in
                 jumpNotice = ""
                 index = 0
-                ranges = Self.matches(displayed, query: value)
+                searchingOlder = false
+                jumpRange = nil
+                focus += 1
+                ranges = Self.matches(snapshot, query: value)
             }
         }
     }
@@ -245,29 +311,53 @@ private struct HighlightedSnapshot: UIViewRepresentable {
     let size: Double
     let ranges: [NSRange]
     let index: Int
+    let focus: Int
 
     final class Coordinator {
         var ranges: [NSRange]?
         var index = -1
+        var focus = -1
+        var text = ""
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        // TextKit 2 estimates unlaid paragraphs. A prepended page can
+        // otherwise move by several rows when UIKit refines the estimate.
+        let view = UITextView(usingTextLayoutManager: false)
         view.isEditable = false
         view.isSelectable = true
         view.backgroundColor = .clear
         view.keyboardDismissMode = .interactive
         view.font = .monospacedSystemFont(ofSize: size, weight: .regular)
         view.textColor = .label
-        view.text = text
         return view
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
         let cache = context.coordinator
-        guard cache.ranges != ranges || cache.index != index else { return }
-        // A new page can be rendered one update before its search ranges.
-        if let last = ranges.last, NSMaxRange(last) > view.textStorage.length { return }
+        let changed = cache.text != text
+        guard changed || cache.ranges != ranges || cache.index != index || cache.focus != focus else { return }
+        let preserve = changed && cache.focus == focus && !cache.text.isEmpty && text.hasSuffix(cache.text)
+        if changed {
+            let shift = text.utf16.count - cache.text.utf16.count
+            let selection = view.selectedRange
+            let offset = view.contentOffset
+            let anchor = view.closestPosition(to: CGPoint(x: view.textContainerInset.left + 6, y: offset.y + 10))
+            let row = anchor.map { view.offset(from: view.beginningOfDocument, to: $0) }
+            let y = anchor.map { view.caretRect(for: $0).minY } ?? 0
+            view.text = text
+            if preserve, let row, let pos = view.position(from: view.beginningOfDocument, offset: row + shift) {
+                if selection.length > 0 {
+                    view.selectedRange = NSRange(location: selection.location + shift, length: selection.length)
+                }
+                view.layoutManager.ensureLayout(for: view.textContainer)
+                view.layoutIfNeeded()
+                view.setContentOffset(CGPoint(x: offset.x, y: offset.y + view.caretRect(for: pos).minY - y), animated: false)
+            }
+            cache.text = text
+            cache.ranges = nil
+        }
+        cache.focus = focus
         let storage = view.textStorage
         storage.beginEditing()
         if cache.ranges != ranges {
@@ -288,7 +378,7 @@ private struct HighlightedSnapshot: UIViewRepresentable {
         storage.endEditing()
         cache.ranges = ranges
         cache.index = index
-        guard ranges.indices.contains(index) else { return }
+        guard !preserve, ranges.indices.contains(index) else { return }
         let target = ranges[index]
         DispatchQueue.main.async { [weak view] in
             guard let view, view.window != nil, cache.index == index,

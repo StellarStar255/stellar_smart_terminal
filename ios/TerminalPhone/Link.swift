@@ -283,7 +283,9 @@ final class Link: ObservableObject {
         case permission = "本地网络权限关闭", confirmation = "操作确认超时"
         case stopped = "电脑停止共享", expired = "共享到期", discovery = "未发现在线电脑"
     }
+    private(set) var connectionID: String?
     struct Incident: Identifiable {
+        let connectionID: String?
         let id = UUID()
         let date = Date()
         let started = ContinuousClock.now
@@ -295,6 +297,7 @@ final class Link: ObservableObject {
     }
     @Published private(set) var incidents: [Incident] = []
     struct ConnectionEvent: Identifiable {
+        let connectionID: String?
         let id = UUID()
         let date = Date()
         let pin: String
@@ -303,9 +306,22 @@ final class Link: ObservableObject {
     @Published private(set) var connectionEvents: [ConnectionEvent] = []
     private func trace(_ detail: String) {
         guard let pin = activePin else { return }
-        connectionEvents.insert(ConnectionEvent(pin: pin, detail: detail), at: 0)
+        connectionEvents.insert(ConnectionEvent(connectionID: connectionID, pin: pin, detail: detail), at: 0)
         connectionEvents = Array(connectionEvents.prefix(24))
     }
+    // Only locally generated event descriptions and validated ephemeral IDs.
+    var connectionReport: String {
+        let events = connectionEvents.map { ($0.date, $0.connectionID, $0.detail) }
+        let failures = incidents.map { item in
+            let latency = item.lastLatency.map { " · \($0) ms" } ?? ""
+            let recovery = item.seconds.map { String(format: " · %.1f s", $0) } ?? ""
+            return (item.date, item.connectionID, item.cause.rawValue + " · 重试 \(item.retries)" + latency + recovery)
+        }
+        return (["Stellar Terminal · UTC"] + (events + failures).sorted { $0.0 > $1.0 }.map {
+            $0.0.ISO8601Format() + "  " + ($0.1 ?? "-") + "  " + $0.2
+        }).joined(separator: "\n")
+    }
+
     func clearIncidents() {
         incidents.removeAll()
         connectionEvents.removeAll()
@@ -313,7 +329,7 @@ final class Link: ObservableObject {
     private func record(_ cause: DisconnectCause) {
         guard let pin = current?.pin ?? saved?.pin else { return }
         if attempts > 0, let last = incidents.first, last.pin == pin, last.seconds == nil { return }
-        incidents.insert(Incident(pin: pin, cause: cause, lastLatency: latency), at: 0)
+        incidents.insert(Incident(connectionID: connectionID, pin: pin, cause: cause, lastLatency: latency), at: 0)
         incidents = Array(incidents.prefix(8))
     }
     private func recovered(on pin: String) {
@@ -1163,6 +1179,16 @@ final class Link: ObservableObject {
     private enum Search { case automatic, selected, refresh }
 
     @Published private var summaries: [String: PaneCounts] = [:]
+    @Published private(set) var summaryDates: [String: Date] = [:]
+
+    func paneContext(_ pane: Pane) -> String {
+        let matches = panes.filter { $0.name == pane.name }
+        guard matches.count > 1, let position = matches.firstIndex(where: { $0.id == pane.id }) else {
+            return pane.project
+        }
+        return [activeName ?? "", pane.project, pane.window, "#\(position + 1)"]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 
     func summary(for computer: Invite) -> PaneCounts? {
         if current?.pin == computer.pin && screen != nil {
@@ -1214,13 +1240,20 @@ final class Link: ObservableObject {
             retryAt = nil
             status = "正在查找已配对的电脑…"
         }
-        if mode != .selected { online.removeAll() } else { online[saved.pin] = nil }
+        if mode == .automatic { online.removeAll() }
+        if mode == .selected { online[saved.pin] = nil }
+        var updated = Set<String>()
         discovery = ComputerDiscovery(candidates) { [weak self] found, done in
             guard let self else { return }
             self.online.merge(found) { _, new in new }
             // Give the most recently selected computer first refusal, even if
             // another machine responds earlier. Never roam during a session.
             guard done || (self.choosing && found[saved.pin] != nil) else { return }
+            if mode == .refresh {
+                self.online = found
+                self.summaries = self.summaries.filter { updated.contains($0.key) }
+                self.summaryDates = self.summaryDates.filter { updated.contains($0.key) }
+            }
             self.stopDiscovery()
             guard mode != .refresh, !self.connected else { return }
             let chosen = records.compactMap { found[$0.pin] }.first
@@ -1233,8 +1266,11 @@ final class Link: ObservableObject {
             }
         }
         if mode == .refresh {
-            summaries.removeAll()
-            discovery?.report = { [weak self] pin, counts in self?.summaries[pin] = counts }
+            discovery?.report = { [weak self] pin, counts in
+                updated.insert(pin)
+                self?.summaries[pin] = counts
+                self?.summaryDates[pin] = Date()
+            }
         }
         discovery?.begin()
     }
@@ -1337,6 +1373,7 @@ final class Link: ObservableObject {
         discardDraftCache(for: saved.pin)
         retryCleanup()
         summaries[saved.pin] = nil
+        summaryDates[saved.pin] = nil
         projectLinks.removeAll { $0.pin == saved.pin }
         bookmarks.removeAll { $0.key.computer == saved.pin }
         incidents.removeAll { $0.pin == saved.pin }
@@ -1621,6 +1658,11 @@ final class Link: ObservableObject {
                     self.updateExpiry(reply)
                     let sessionID = reply["session"] as? String
                     if self.screen == nil {
+                        if let id = reply["connectionID"] as? String, id.utf8.count == 12,
+                           id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) {
+                            self.connectionID = id
+                            self.trace("已连接")
+                        }
                         if let pin = self.current?.pin { self.recovered(on: pin) }
                         self.missingSession = reply["missingSession"] as? Bool == true ||
                             (self.expectedSession != nil && self.expectedSession != sessionID)
@@ -1784,6 +1826,9 @@ final class Link: ObservableObject {
         var rows: [String]
         var commands: [Int]
         var before: String
+        var limited = false
+        let revision = UUID()
+        var generation = UUID()
         let text: String
         init(rows: [String], commands: [Int], before: String) {
             self.rows = rows
@@ -1797,6 +1842,7 @@ final class Link: ObservableObject {
     @Published private(set) var historyError = ""
     @Published private(set) var loadingHistory = false
     private var historyTicket: String?
+    private var replacingHistory = false
     private var historyTimeout: Task<Void, Never>?
 
     func resetHistory() {
@@ -1807,14 +1853,15 @@ final class Link: ObservableObject {
         loadingHistory = false
     }
 
-    func loadHistory() {
+    func loadHistory(refresh: Bool = false) {
         guard let ws = socket, canReadHistory, !loadingHistory, !switching, !missingSession,
-              history?.before != "", let session = panes.first(where: { $0.id == target })?.session else { return }
+              refresh || history?.before != "", let session = panes.first(where: { $0.id == target })?.session else { return }
         let ticket = UUID().uuidString
+        replacingHistory = refresh
         historyTicket = ticket
         historyError = ""
         loadingHistory = true
-        send(["history": ticket, "target": target, "session": session, "before": history?.before ?? ""], on: ws)
+        send(["history": ticket, "target": target, "session": session, "before": refresh ? "" : (history?.before ?? "")], on: ws)
         historyTimeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
             self?.receiveHistory(["error": "busy"], ticket: ticket)
@@ -1829,22 +1876,38 @@ final class Link: ObservableObject {
         guard let rows = reply["rows"] as? [String], let before = reply["before"] as? String else {
             switch reply["error"] as? String {
             case "alternate": historyError = "全屏程序未提供回滚历史"
-            case "busy": historyError = "电脑忙或网络超时，请重试"
+            case "busy": historyError = history == nil ? "电脑忙或网络超时，请重试" : "电脑忙或网络超时，仍显示上次内容，请重试"
             case "size": historyError = "画面过大，请缩小电脑端终端窗口"
             default: historyError = "历史或权限已变化，请刷新"
             }
             return
         }
-        let old = history
+        let old = replacingHistory ? nil : history
         let commands = (reply["commands"] as? [Int] ?? []).filter { rows.indices.contains($0) }
         var page = History(rows: rows + (old?.rows ?? []),
                            commands: commands + (old?.commands ?? []).map { $0 + rows.count }, before: before)
-        if page.rows.count > 2000 || page.text.utf8.count > 1024 * 1024 {
-            history?.before = ""
-            historyError = "已达到本次阅读上限"
-            return
+        if let old { page.generation = old.generation }
+        let bytes = page.text.utf8.count
+        if page.rows.count > 2000 || bytes > 1024 * 1024 {
+            // Retain the newest complete lines, including the part of the
+            // last page that still fits. Account for the joining newlines.
+            var remaining = 1024 * 1024
+            var count = 0
+            for row in page.rows.reversed().prefix(2000) {
+                remaining -= row.utf8.count + (count == 0 ? 0 : 1)
+                if remaining < 0 { break }
+                count += 1
+            }
+            let skip = page.rows.count - count
+            let generation = page.generation
+            page = History(rows: Array(page.rows.suffix(count)),
+                           commands: page.commands.filter { $0 >= skip }.map { $0 - skip }, before: "")
+            page.generation = generation
+            page.limited = true
+        } else if page.rows.count == 2000 || bytes == 1024 * 1024 {
+            page.limited = !before.isEmpty
+            page.before = ""
         }
-        if page.rows.count == 2000 { page.before = "" }
         history = page
     }
 
@@ -2040,6 +2103,7 @@ final class Link: ObservableObject {
     }
 
     func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false, keepReading: Bool = false) {
+        if connectionID != nil { trace("连接结束"); connectionID = nil }
         if (keepReading || retainExpiry), draftKey?.persistent == true { saveReading() }
         else { bookmarks.removeAll { $0.key.computer == draftComputer } }
         if !retainExpiry { pendingProject = nil }

@@ -34,6 +34,7 @@ def share(monkeypatch, tmp_path):
         str(tmp_path / "review.ini"), mobile.QSettings.Format.IniFormat))
     monkeypatch.setattr(mobile, "_pending_reviews", set())
     monkeypatch.setattr(mobile, "_share_history", mobile.deque(maxlen=100))
+    monkeypatch.setattr(mobile, "_connection_events", mobile.deque(maxlen=100))
     global _app
     _app = QApplication.instance() or QApplication([])
     owner = QMainWindow()
@@ -188,6 +189,10 @@ def test_remember_reconnect_reopen_and_revoke(share):
     wait_for(lambda: any("credential" in m for m in replies))
     token = next(m["credential"] for m in replies if "credential" in m)
     assert token not in dialog.device_file.read_text()
+    wait_for(lambda: any("connectionID" in m for m in replies))
+    trace = next(m["connectionID"] for m in replies if "connectionID" in m)
+    assert len(trace) == 12 and trace == dialog.connection_id
+    assert trace in mobile.connection_report() and token not in mobile.connection_report()
     port = dialog.server.serverPort()
     dialog.control.setChecked(True)
     client.abort()
@@ -197,6 +202,8 @@ def test_remember_reconnect_reopen_and_revoke(share):
     assert not bad_replies
     resumed, replies = connect(dialog, {"resume": token})
     wait_for(lambda: any(m.get("control") for m in replies))
+    assert replies[-1]["connectionID"] != trace
+    assert trace + "  disconnected" in mobile.connection_report()
     owner, term = dialog.parent(), dialog.terminal
     dialog.reject()
     wait_for(lambda: resumed.state() == QAbstractSocket.SocketState.UnconnectedState)
@@ -1807,12 +1814,15 @@ def test_history_has_no_terminal_content_and_can_be_cleared(share):
     wait_for(lambda: writes)
     assert any(dialog.control.text() in row for row in mobile._share_history)
     assert all("note-73" not in row and "Orchard" not in row for row in mobile._share_history)
+    report = mobile.connection_report()
+    assert dialog.connection_id in report and "connected" in report
+    assert all(value not in report for value in ("note-73", "Orchard", "127.0.0.1", dialog.phone_name()))
     for i in range(101):
         dialog.control.toggle()
     history = mobile.show_share_history(dialog.parent())
     assert history.findChild(mobile.QListWidget).count() == 100
     history.findChild(QPushButton).click()
-    assert not mobile._share_history
+    assert not mobile._share_history and not mobile._connection_events
     history.close()
     # The permission toggles queue a burst of TLS frames. Keep the simulated
     # phone alive until Qt finishes reading the final frame and closing.
@@ -2559,3 +2569,39 @@ def test_history_permission_stays_visible_while_control_is_paused(share):
     assert mobile.label("含回滚历史", "Scrollback") in dialog.permission_text()
     dialog.scrollback.click()
     assert mobile.label("含回滚历史", "Scrollback") not in dialog.permission_text()
+
+
+@pytest.mark.skipif(not os.getenv("STELLAR_PHONE_SOAK"), reason="Repeated pairing and teardown")
+def test_repeated_revoke_releases_connections_and_timers(share):
+    import gc
+    import weakref
+
+    first, writes = share
+    owner, term = first.parent(), first.terminal
+    first.stop()
+    refs = []
+    for step in range(40):
+        dialog = mobile.Pairing(owner, term)
+        dialog.show()
+        dialog.start.click()
+        phone, replies = connect(dialog, {"secret": dialog.secret, "v": 2, "frameAck": "1"})
+        wait_for(lambda: replies)
+        dialog.remember.setChecked(True)
+        dialog.approve()
+        wait_for(lambda: any("credential" in frame for frame in replies))
+        refs.append(weakref.ref(dialog.phone))
+        for row in range(50):
+            term.screen.display = [f"Sample {step} {row} " + "树" * 120] * 64
+            dialog.refresh()
+        path = dialog.device_file
+        dialog.forget()
+        assert not path.exists() and not writes
+        assert not dialog.clients and not dialog.watches and dialog.connection_id is None
+        assert not dialog.server.isListening() and not dialog.probe_timer.isActive()
+        wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+        phone.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert mobile.sip.isdeleted(dialog)
+        if step % 10 == 9:
+            gc.collect()
+            assert all(ref() is None or mobile.sip.isdeleted(ref()) for ref in refs)

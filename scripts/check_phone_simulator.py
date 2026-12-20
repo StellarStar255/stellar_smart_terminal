@@ -48,6 +48,22 @@ def peer(folder):
     panes[0]._command_marks = [30, 200]
     stream.feed("Error: book not found\r\nContinue [y/n]\r\n")
     dialog = mobile.Pairing(owner, panes[0])
+    if folder.name == "south":
+        # Drop the transport after the synthetic backend consumes the bytes
+        # but before the peer can deliver either acknowledgement.
+        expected = [b"first sample", b"second sample", b"\r"]
+
+        def consume(data):
+            if not expected or data != expected.pop(0):
+                (folder / "unexpected-write").touch()
+                return False
+            if len(expected) != 1:
+                dialog.phone.abort()
+            if not expected:
+                (folder / "consumed").touch()
+            return True
+
+        panes[0]._write_to_backend = consume
     dialog.scrollback.setChecked(True)
     dialog.targets[secrets.token_hex(12)] = (owner, panes[1], panes[1]._backend)
     dialog.show()
@@ -137,6 +153,8 @@ def check(folder, *, scene=False):
                 else:
                     raise RuntimeError("Failed after " + (result.read_text() if result.exists() else "launch"))
                 assert not any((path / "unexpected-write").exists() for path in peers)
+                if stage == "PASS" and not scene:
+                    assert (peers[1] / "consumed").exists()
                 print(stage, flush=True)
                 if scene and stage != "PASS":
                     sim("launch", device, "com.apple.Preferences")

@@ -63,9 +63,41 @@ extension Link {
         loadHistory()
         await until { self.history != nil }
         precondition(history?.rows.count == 126)
+        stage("history viewport")
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        let window = UIWindow(windowScene: scene)
+        let reader = UIHostingController(rootView: ScreenSearch(snapshot: "", link: self, historyMode: true, size: 14))
+        window.rootViewController = reader
+        window.isHidden = false
+        func findText(_ view: UIView) -> UITextView? {
+            if let text = view as? UITextView { return text }
+            for child in view.subviews {
+                if let text = findText(child) { return text }
+            }
+            return nil
+        }
+        await until { findText(reader.view)?.text == self.history?.text }
+        let text = findText(reader.view)!
+        try? await Task.sleep(for: .milliseconds(200))
+        text.setContentOffset(CGPoint(x: 0, y: 320), animated: false)
+        func visibleRow() -> String {
+            let pos = text.closestPosition(to: CGPoint(x: 12, y: text.contentOffset.y + 20))!
+            let location = text.offset(from: text.beginningOfDocument, to: pos)
+            let source = text.text as NSString
+            return source.substring(with: source.lineRange(for: NSRange(location: location, length: 0)))
+        }
+        let row = visibleRow()
+        precondition(row.contains("Birch row"))
         loadHistory()
         await until { !self.loadingHistory }
         precondition(history!.rows.count == 246)
+        await until { text.text == self.history?.text }
+        try? await Task.sleep(for: .milliseconds(200))
+        stage("viewport " + row + " vs " + visibleRow())
+        precondition(row == visibleRow())
+        window.isHidden = true
+        window.rootViewController = nil
+        stage("history limits")
         loadHistory()
         await until { !self.loadingHistory }
         let all = history!
@@ -74,6 +106,18 @@ extension Link {
         precondition(ScreenSearch.destination(.error, in: all) == 245)
         precondition(ScreenSearch.destination(.prompt, in: all) == 246)
         precondition(ScreenSearch.matches(all.text, query: "Birch row").count == 245)
+        loadHistory(refresh: true)
+        precondition(history?.generation == all.generation)
+        receiveHistory(["error": "busy"], ticket: historyTicket!)
+        precondition(history?.text == all.text && !historyError.isEmpty)
+        loadHistory(refresh: true)
+        await until { !self.loadingHistory }
+        precondition(history?.rows.count == 126 && history?.generation != all.generation)
+        historyTicket = "limit"
+        replacingHistory = false
+        receiveHistory(["rows": Array(repeating: "树🌳", count: 1900), "before": "more",
+                        "commands": [0, 26]], ticket: "limit")
+        precondition(history?.limited == true && history?.rows.count == 2000 && history?.commands.first == 0)
         resetHistory()
         let output = NSMutableAttributedString(string: "树🌳\nABC")
         TerminalColors.apply([[5, 3, 0xf03030, -1], [Int.max, 9, 0, 0]], source: "树🌳  ABC", to: output)
@@ -123,6 +167,8 @@ extension Link {
         await until { self.pingStarted == nil }
         precondition(socket === ws && connectionEvents.contains { $0.detail == "进入后台" })
         stage("connection log")
+        let traceID = connectionID!
+        precondition(connectionReport.contains(traceID))
         connectionTimeout()
         precondition(incidents.first?.cause == .timeout)
         retryRouteChanged(reachable: false)
@@ -130,6 +176,11 @@ extension Link {
         await until { self.control && self.incidents.first?.seconds != nil }
         precondition(draft == "unfinished")
         precondition(incidents.first?.retries == 1)
+        precondition(incidents.first?.connectionID == traceID && connectionID != traceID)
+        let report = connectionReport
+        for value in [saved!.pin, saved!.secret, saved!.host, "unfinished", "Birch", original] {
+            precondition(!report.contains(value))
+        }
         let pin = saved!.pin
         disconnect()
         stage("missing process")
@@ -156,6 +207,7 @@ extension Link {
         await until { !self.searching }
         precondition(summary(for: computers.first { $0.pin == pin }!)?.total == 2)
         precondition(socket === secondSocket && control && summary(for: second)?.total == 2)
+        precondition(summaryDates[pin] != nil && summaryDates[second.pin] == nil)
         let secondSnapshot = screen!
         frozen = secondSnapshot
         scrolled(to: point, target: target)
@@ -170,6 +222,33 @@ extension Link {
         await until { self.control && self.activePin == second.pin }
         precondition(frozen == secondSnapshot && readingAnchor == point && draft.isEmpty)
         frozen = nil
+        stage("rapid switching")
+        for _ in 0..<4 {
+            for id in [pin, second.pin] {
+                switchComputer(id)
+                await until { self.activePin == id && self.control }
+                let previous = target
+                let otherPane = panes.first { $0.id != previous }!
+                choose(otherPane)
+                await until { self.target == otherPane.id && !self.switching }
+                select(previous)
+                await until { self.target == previous && !self.switching }
+                precondition(draft == (id == pin ? "unfinished" : ""))
+            }
+        }
+        stage("lost text and return confirmations")
+        for sample in ["first sample", "second sample"] {
+            draft = sample
+            submit()
+            await until { self.screen == nil }
+            precondition(!autoRetry && !sending)
+            reconnect()
+            await until { self.control }
+            precondition(draft == sample)
+            submit()
+            precondition(resendRequest != nil && !sending)
+            resendRequest = nil
+        }
         for _ in 0..<10 { record(.network) }
         precondition(incidents.count == 8)
         clearIncidents()

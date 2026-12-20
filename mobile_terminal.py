@@ -39,6 +39,12 @@ def label(zh, en):
 # Session-only activity, shared across windows. Only UI-generated event
 # descriptions and the local phone label enter this bounded list.
 _share_history = deque(maxlen=100)
+# Separate allowlisted data. The activity list also contains user-chosen names.
+_connection_events = deque(maxlen=100)
+
+
+def connection_report():
+    return "Stellar Terminal · UTC\n" + "\n".join(_connection_events)
 
 
 def show_share_history(owner):
@@ -53,9 +59,13 @@ def show_share_history(owner):
     layout.addWidget(rows)
     clear = QPushButton(label("清空记录", "Clear history"))
     layout.addWidget(clear)
+    copy = QPushButton(label("复制脱敏连接诊断", "Copy anonymized connection diagnostics"))
+    layout.addWidget(copy)
+    copy.clicked.connect(lambda: QApplication.clipboard().setText(connection_report()))
     last = None
 
     def refresh():
+        copy.setEnabled(bool(_connection_events))
         nonlocal last
         current = tuple(_share_history)
         if current == last:
@@ -67,6 +77,7 @@ def show_share_history(owner):
 
     def clear_history():
         _share_history.clear()
+        _connection_events.clear()
         refresh()
 
     clear.clicked.connect(clear_history)
@@ -405,6 +416,7 @@ class Pairing(QDialog):
         self.server.setHandshakeTimeout(5000)
         self.server.setMaxPendingConnections(4)
         self.server.newConnection.connect(self.accept_phone)
+        self.connection_id = None
         self.phone = None
         self.clients = set()
         self.approved = False
@@ -1313,8 +1325,18 @@ class Pairing(QDialog):
         self.reject()
         return True
 
+    def log_connection(self, event):
+        if self.connection_id:
+            stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            _connection_events.appendleft(f"{stamp}  {self.connection_id}  {event}")
+            if event != "connected":
+                self.connection_id = None
+
     def notify_connection(self, connected):
         message = label("手机已连接", "Phone connected") if connected else label("手机已断开", "Phone disconnected")
+        if self.connection_id:
+            message += " · " + self.connection_id
+            self.log_connection("connected" if connected else "disconnected")
         self.record_share(message)
         self.parent().statusBar().showMessage(message + " · " + self.phone_name(), 3500)
 
@@ -1962,6 +1984,7 @@ class Pairing(QDialog):
                 socket.close()
                 return
             previous = self.phone
+            self.log_connection("replaced")
             self.cancel_image()
             self.phone = socket
             self.deadline = time.monotonic() + 30
@@ -2128,6 +2151,7 @@ class Pairing(QDialog):
         self.probe = self.latency_ms = None
         self.measure_latency()
         self.probe_timer.start()
+        self.connection_id = secrets.token_hex(6)
         self.notify_connection(True)
         self.saved_port = self.server.serverPort() or getattr(self, "saved_port", 0)
         self.update_device_label()
@@ -2231,6 +2255,7 @@ class Pairing(QDialog):
             if not waiting and self.scrollback.isChecked():
                 frame["scrollback"] = True
             frame["computer"] = self.computer_name
+            frame["connectionID"] = self.connection_id
             frame["canLocate"] = allowed and not waiting
             if self.advertisement and self.advertisement.dns:
                 frame["magicDNS"] = self.advertisement.dns
@@ -2300,6 +2325,7 @@ class Pairing(QDialog):
     def stop(self):
         for _, term, _ in self.targets.values():
             self.release_turn(term)
+        self.log_connection("stopped")
         self.finish_phone()
         self.temporary_read_only = False
         if self.persistent or self.approved:
