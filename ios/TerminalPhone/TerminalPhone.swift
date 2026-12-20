@@ -158,8 +158,10 @@ struct Console: View {
     @State private var renamingComputer: Invite?
     @State private var computerAlias = ""
     @State private var choosingComputer = false
+    @AppStorage("phone.landscapeReplies") private var landscapeReplies = false
     @AppStorage("phone.showReplies") private var showReplies = true
     @State private var showingAttention = false
+    @State private var showingIncidents = false
     @State private var choosingPane = false
     @State private var renamePane: Pane?
     @State private var paneAlias = ""
@@ -400,7 +402,7 @@ struct Console: View {
                 link.choose(pane)
             } label: {
                 HStack {
-                    Image(systemName: pane.id == link.target ? "checkmark" : "terminal")
+                    Image(systemName: pane.id == link.target && !link.missingSession ? "checkmark" : "terminal")
                     VStack(alignment: .leading, spacing: 4) {
                         if !link.alias(pane).isEmpty {
                             Text(link.alias(pane)).font(.headline)
@@ -438,6 +440,9 @@ struct Console: View {
     private var sharedItems: some View {
         NavigationStack {
             List {
+                if link.missingSession {
+                    Text("上次的终端已结束或不再共享，请重新选择。同名终端也需要确认。").foregroundStyle(Ink.amber)
+                }
                 Picker("分组", selection: $grouping) {
                     Text("窗口").tag("window")
                     Text("项目").tag("project")
@@ -508,6 +513,37 @@ struct Console: View {
         }.presentationDetents(link.recentPanes.count > 3 ? [.large] : [.medium, .large])
     }
 
+    private var incidentLog: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(link.incidents) { incident in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(incident.cause.rawValue).font(.headline)
+                            if let record = link.computers.first(where: { $0.pin == incident.pin }) {
+                                Text(link.computerName(record)).lineLimit(1).truncationMode(.middle)
+                            }
+                            HStack {
+                                Text(incident.date, style: .time)
+                                Spacer()
+                                if let duration = incident.seconds {
+                                    Text(String(format: "%.1f 秒后恢复", duration))
+                                } else { Text("尚未重连") }
+                            }.font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } footer: {
+                    Text("仅在本次运行中保留最近 8 次异常，不记录命令和终端内容。")
+                }
+                if !link.incidents.isEmpty {
+                    Button("清空记录", role: .destructive) { link.clearIncidents() }
+                }
+            }
+            .navigationTitle("连接诊断").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { showingIncidents = false } }
+        }
+    }
+
     private var connectionPage: some View {
         GeometryReader { proxy in
             ScrollView {
@@ -532,6 +568,9 @@ struct Console: View {
                     }.frame(minHeight: 44)
 
                     connectionDetails.padding(.top, landscape || link.saved != nil ? 0 : proxy.size.height * 0.19)
+                    if !link.incidents.isEmpty {
+                        Button("连接诊断", systemImage: "waveform.path.ecg") { showingIncidents = true }
+                    }
                     if !link.computers.isEmpty && link.code.isEmpty {
                         VStack(spacing: 10) {
                             HStack {
@@ -685,7 +724,7 @@ struct Console: View {
                 .contentShape(Rectangle())
             }.allowsHitTesting(!busy)
             .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { swipe($0.translation) })
-            if let ms = link.latency {
+            if let ms = link.latency, !landscape || link.slowResponse {
                 Text("\(ms) ms")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(link.slowResponse ? Ink.amber : Ink.muted)
@@ -737,6 +776,7 @@ struct Console: View {
                     typing = false
                     editingKeys = true
                 }
+                Button("连接诊断", systemImage: "waveform.path.ecg") { showingIncidents = true }
                 Section("终端显示") {
                     Toggle("适应屏幕宽度", isOn: $wrap)
                     ControlGroup {
@@ -788,7 +828,7 @@ struct Console: View {
                     typing = false
                     showingCommands = true
                 }.disabled(busy || link.composerDestination?.persistent != true)
-                Toggle("显示快捷回复栏", isOn: $showReplies)
+                Toggle(landscape ? "横屏显示快捷回复栏" : "显示快捷回复栏", isOn: landscape ? $landscapeReplies : $showReplies)
                 Button("编辑多行文字", systemImage: "square.and.pencil") {
                     typing = false
                     editingDraft = true
@@ -918,14 +958,16 @@ struct Console: View {
             if let end = link.shareEndsAt {
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
                     let seconds = max(0, Int(ceil(end.timeIntervalSince(tick.date))))
-                    Label((seconds <= 300 ? "共享即将结束 · " : "共享剩余 ") + String(format: "%d:%02d", seconds / 60, seconds % 60),
-                          systemImage: seconds <= 300 ? "exclamationmark.triangle" : "timer")
-                        .font(.caption.monospacedDigit()).foregroundStyle(seconds <= 300 ? Ink.amber : Ink.muted)
-                        .padding(.vertical, 4)
+                    if !landscape || seconds <= 300 {
+                        Label((seconds <= 300 ? "共享即将结束 · " : "共享剩余 ") + String(format: "%d:%02d", seconds / 60, seconds % 60),
+                              systemImage: seconds <= 300 ? "exclamationmark.triangle" : "timer")
+                            .font(.caption.monospacedDigit()).foregroundStyle(seconds <= 300 ? Ink.amber : Ink.muted)
+                            .padding(.vertical, 4)
+                    }
                 }
             }
             if link.frozen != nil {
-                Text("正在阅读历史画面，点「回到最新」后可发送和接管").font(.footnote).foregroundStyle(Ink.amber).padding(6)
+                Text(link.newOutput ? "有新内容 · 点「回到最新」查看" : "正在阅读历史画面，点「回到最新」后可发送和接管").font(.footnote).foregroundStyle(Ink.amber).padding(6)
             } else if link.inputState != .idle {
                 HStack {
                     switch link.inputState {
@@ -953,6 +995,9 @@ struct Console: View {
             }
             if link.waitingForTerminal {
                 Spacer()
+                if link.missingSession {
+                    Text("上次的终端已结束或不再共享，请重新选择。").foregroundStyle(Ink.amber).padding()
+                }
                 if !link.panes.isEmpty {
                     Button("选择共享终端", systemImage: "rectangle.split.2x1") {
                         choosingPane = true
@@ -979,7 +1024,9 @@ struct Console: View {
                        enabled: link.control && !link.inputBusy && !link.switching && !editingDraft && !preparingImage && imageData == nil,
                        typing: $typing, composing: $composing,
                        sendText: { link.type($0, to: destination) },
-                       sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap, swipe: swipe, frozen: $link.frozen)
+                       sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap, swipe: swipe, frozen: $link.frozen,
+                       restoredAnchor: link.readingAnchor,
+                       remember: { link.scrolled(to: $0, target: destination) })
             .id(link.target)
         if !link.error.isEmpty {
             Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
@@ -1001,7 +1048,7 @@ struct Console: View {
                             draftFocused = true
                         }.font(.footnote).disabled(busy)
                     }
-                    if showReplies && !typing {
+                    if (landscape ? landscapeReplies : showReplies) && !typing {
                         ReplyBar(link: link) { editingDraft = true; draftFocused = true }.disabled(busy)
                     }
                     keys.disabled(link.inputBusy || link.frozen != nil)
@@ -1011,7 +1058,7 @@ struct Console: View {
                     .font(.footnote).foregroundStyle(Ink.muted).padding(.vertical, 10)
             }
         }
-        .padding(.horizontal, 12).padding(.top, 5).padding(.bottom, 7)
+        .padding(.horizontal, 12).padding(.top, landscape ? 1 : 5).padding(.bottom, landscape ? 1 : 7)
         .frame(maxWidth: .infinity).background(Ink.panel.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) { Divider() }
     }
@@ -1058,6 +1105,7 @@ struct Console: View {
         .onAppear { link.startOnce() }
         .sheet(isPresented: $showingAttention) { attention }
         .sheet(isPresented: $choosingComputer) { computerPicker }
+        .sheet(isPresented: $showingIncidents) { incidentLog }
         .sheet(isPresented: $choosingPane, onDismiss: { paneQuery = "" }) { sharedItems }
         .sheet(isPresented: $showingCommands) {
             CommandBox(link: link) { editingDraft = true; draftFocused = true }
@@ -1121,7 +1169,7 @@ struct Console: View {
             Text(link.computerName(record) + " · " + record.address + "\n同时删除该电脑的本机草稿和常用命令。如需撤销授权，请在电脑上移除设备。")
         }
         .sheet(isPresented: $copying, onDismiss: { snapshot = "" }) {
-            ScreenSearch(snapshot: snapshot, latest: link.screen, size: textSize)
+            ScreenSearch(snapshot: snapshot, latest: { link.latestScreen }, size: textSize)
         }
         .sheet(isPresented: $creating) {
             NavigationStack {
@@ -1186,7 +1234,6 @@ struct Console: View {
         }
         .onChange(of: link.sentImage) { _, sent in if sent { clearInputTools() } }
         .onChange(of: link.target) { _, _ in
-            link.frozen = nil
             copying = false
             snapshot = ""
             confirmingInterrupt = false

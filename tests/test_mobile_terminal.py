@@ -1277,9 +1277,11 @@ def test_resume_matches_only_live_authorized_process_after_listener_restart(shar
         assert frames[-1]["target"] != old
         if replacement:
             assert frames[-1]["waiting"] and "Orchard" not in frames[-1]["screen"]
+            assert frames[-1]["missingSession"]
             phone.sendTextMessage(json.dumps({"select": again.primary}))
             wait_for(lambda: frames[-1].get("session"))
             assert frames[-1]["session"] != login["lastPane"]
+            assert "missingSession" not in frames[-1]
         else:
             assert frames[-1]["session"] == login["lastPane"]
         again.reject()
@@ -2301,3 +2303,46 @@ def test_pane_list_ownership_and_read_only_privacy(share):
     assert all(isinstance(value, str) for value in info.values())
     assert not {"inputRevision", "returnTicket", "inputTicket"}.intersection(info)
     assert not {"inputOwner", "inputState"}.intersection(dialog.pane_info(dialog.selected))
+
+
+def test_slow_reader_coalesces_output_and_prioritizes_access(share):
+    dialog, writes = share
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2, "frameAck": "1"})
+    wait_for(lambda: frames)
+    dialog.approve()
+    wait_for(lambda: frames[-1].get("frameID"))
+    first = frames[-1]["frameID"]
+    for i in range(40):
+        dialog.terminal.screen.display = [f"line {i}"]
+        dialog.refresh()
+    assert dialog.deferred
+    phone.sendTextMessage(json.dumps({"seenFrame": "stale"}))
+    phone.sendTextMessage(json.dumps({"ping": True}))
+    wait_for(lambda: frames[-1].get("pong"))
+    assert len([f for f in frames if "frameID" in f]) == 1
+    phone.sendTextMessage(json.dumps({"seenFrame": first}))
+    wait_for(lambda: frames[-1].get("screen") == "line 39")
+    second = frames[-1]["frameID"]
+    dialog.control.click()
+    wait_for(lambda: frames[-1].get("control"))
+    assert frames[-1]["frameID"] != second
+    dialog.terminal.screen.display = ["last"]
+    dialog.inflight = (frames[-1]["frameID"], time.monotonic() - 1)
+    dialog.refresh()
+    wait_for(lambda: frames[-1].get("screen") == "last")
+    assert not writes
+    phone.abort()
+
+
+def test_older_reader_needs_no_frame_ack(share):
+    dialog, _ = share
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    for line in ("first", "next", "last"):
+        dialog.terminal.screen.display = [line]
+        dialog.refresh()
+    wait_for(lambda: frames[-1].get("screen") == "last")
+    assert not any("frameID" in f for f in frames)
+    assert [f["screen"] for f in frames if "screen" in f][-3:] == ["first", "next", "last"]
+    phone.abort()

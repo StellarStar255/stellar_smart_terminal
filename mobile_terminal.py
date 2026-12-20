@@ -418,6 +418,7 @@ class Pairing(QDialog):
         self.settings_hash = None
         self.device_hash = ""
         self.modern = False
+        self.reset_stream({})
         self.identity = None
         self.last = None
         self.deadline = 0.0
@@ -832,13 +833,16 @@ class Pairing(QDialog):
             self.sync_watches()
         self.update_label()
 
-    def input_owner_name(self, turn):
+    def input_owner_name(self, turn, names=None):
         if turn.owner is DESKTOP:
             return "电脑"
-        return next((w.phone_name()[:60] for w in sharing_windows()
-                     if w.input_owner is turn.owner), "其他设备")
+        if names is None:
+            names = {}
+        if not names:
+            names.update((w.input_owner, w.phone_name()[:60]) for w in sharing_windows())
+        return names.get(turn.owner, "其他设备")
 
-    def pane_info(self, key, *, include_input=False):
+    def pane_info(self, key, *, include_input=False, names=None):
         owner, term, _ = self.targets[key]
         if not hasattr(owner, "_phone_window_id"):
             owner._phone_window_id = secrets.token_hex(12)
@@ -858,7 +862,7 @@ class Pairing(QDialog):
                     ownership["inputState"] = "mine"
             else:
                 ownership["inputState"] = "busy"
-                ownership["inputOwner"] = self.input_owner_name(turn)
+                ownership["inputOwner"] = self.input_owner_name(turn, names)
         return {**ownership, "id": key, "unread": "1" if self.seen_output[key] != revision else "0", "name": self.name(key), "state": self.pane_state(key),
                 "session": self.session_id(key), "window": owner.windowTitle()[:60],
                 "windowID": owner._phone_window_id, "project": project, "projectID": project_id}
@@ -1850,6 +1854,12 @@ class Pairing(QDialog):
         QTimer.singleShot(1500, marker.deleteLater)
         return True
 
+    def reset_stream(self, login):
+        self.frame_ack = login.get("frameAck") == "1"
+        self.inflight = None
+        self.deferred = False
+        self.missing_session = False
+
     def receive(self, socket, raw):
         if self.expire_if_due():
             return
@@ -1888,11 +1898,13 @@ class Pairing(QDialog):
             if previous is not None:
                 previous.abort()
             self.modern = True
+            self.reset_stream(message)
             previous_pane = message.get("lastPane")
             if isinstance(previous_pane, str) and previous_pane:
                 self.prune()
                 self.selected = next((key for key in self.targets if self.session_id(key) == previous_pane),
                                      secrets.token_hex(12))
+                self.missing_session = self.selected not in self.targets
             self.last = None
             self.approve()
             return
@@ -1904,6 +1916,7 @@ class Pairing(QDialog):
             self.secret = ""
             self.phone = socket
             self.modern = message.get("v") == 2
+            self.reset_stream(message)
             if not self.modern:
                 self.server.close()
                 self.remember.setChecked(False)
@@ -1918,6 +1931,13 @@ class Pairing(QDialog):
             return
         if socket is not self.phone:
             socket.abort()
+            return
+        if self.approved and self.frame_ack and set(message) == {"seenFrame"}:
+            if self.inflight and message["seenFrame"] == self.inflight[0]:
+                self.inflight = None
+                if self.deferred:
+                    self.deferred = False
+                    self.refresh_if_connected()
             return
         if message == {"ping": True}:
             if self.approved:
@@ -2097,6 +2117,7 @@ class Pairing(QDialog):
             finally:
                 term._screen_lock.release()
         allowed = self.control.isChecked() and not self.temporary_read_only and not controls_paused()
+        names = {}
         frame = {"screen": screen, "control": allowed and not waiting}
         if self.temporary_read_only and self.modern:
             frame["temporaryReadOnly"] = True
@@ -2112,7 +2133,7 @@ class Pairing(QDialog):
                     frame["inputBusy"] = True
                     frame["inputState"] = "busy"
                     if turn.owner is not None:
-                        frame["inputOwner"] = self.input_owner_name(turn)
+                        frame["inputOwner"] = self.input_owner_name(turn, names)
                     remaining = turn.protected_until - time.monotonic()
                     if remaining > 0:
                         frame["takeIn" if turn.pending else "resumeIn"] = math.ceil(remaining)
@@ -2134,15 +2155,31 @@ class Pairing(QDialog):
             frame["images"] = allowed and not waiting and not getattr(term, "_ssh_recovery", None)
             if waiting:
                 frame["waiting"] = True
+                if self.missing_session:
+                    frame["missingSession"] = True
             else:
+                self.missing_session = False
                 frame["session"] = self.session_id(self.selected)
             frame["target"] = self.selected
-            frame["panes"] = [self.pane_info(key, include_input=allowed) for key in self.targets]
+            frame["panes"] = [self.pane_info(key, include_input=allowed, names=names) for key in self.targets]
             frame["projects"] = ([{"id": key, "name": str(path)} for key, path in self.projects.items()]
                                  if self.launch.isChecked() and allowed else [])
             self.update_label()
         state = frame
         if state != self.last:
+            if self.modern and self.frame_ack:
+                # Coalesce output only. Permission, selection and input changes
+                # must still reach a slow reader without waiting on old output.
+                if (self.inflight and self.last and time.monotonic() < self.inflight[1]
+                        and all(state.get(k) == self.last.get(k) for k in (
+                            "target", "session", "waiting", "control", "paused", "temporaryReadOnly",
+                            "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects"))):
+                    self.deferred = True
+                    return
+                serial = secrets.token_hex(8)
+                self.inflight = (serial, time.monotonic() + 2)
+                self.deferred = False
+                frame = dict(frame, frameID=serial)
             self.last = state
             if self.modern and self.expires_at is not None:
                 # Remaining time is relative to the desktop. Keep the changing

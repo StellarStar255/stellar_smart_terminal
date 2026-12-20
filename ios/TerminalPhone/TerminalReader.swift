@@ -15,6 +15,8 @@ struct TerminalReader: View {
     let wrap: Bool
     let swipe: (CGSize) -> Void
     @Binding var frozen: String?
+    let restoredAnchor: UnitPoint?
+    let remember: (UnitPoint) -> Void
     @State private var initialSize: Double?
     @State private var bottom: CGFloat = 0
     @State private var dragging = false
@@ -22,8 +24,8 @@ struct TerminalReader: View {
     @Namespace private var viewport
 
     private struct End: PreferenceKey {
-        static var defaultValue: CGFloat = 0
-        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+        static var defaultValue = CGRect.zero
+        static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
     }
 
     private func follow(_ reader: ScrollViewProxy) {
@@ -61,7 +63,7 @@ struct TerminalReader: View {
                         .frame(minWidth: area.size.width, minHeight: area.size.height, alignment: .topLeading)
                         .background(GeometryReader { content in
                             Color.clear.preference(key: End.self,
-                                value: content.frame(in: .named(viewport)).maxY - area.size.height)
+                                value: content.frame(in: .named(viewport)))
                         })
                         .contentShape(Rectangle())
                         .simultaneousGesture(TapGesture().onEnded {
@@ -72,10 +74,23 @@ struct TerminalReader: View {
                 .coordinateSpace(name: viewport)
                 .defaultScrollAnchor(typing ? .topLeading : .bottomLeading)
                 .scrollDismissesKeyboard(.interactively)
-                .onPreferenceChange(End.self) { distance in
+                .task {
+                    if let restoredAnchor, frozen != nil {
+                        await Task.yield()
+                        guard !Task.isCancelled, frozen != nil, !dragging else { return }
+                        reader.scrollTo("screen", anchor: restoredAnchor)
+                    }
+                }
+                .onPreferenceChange(End.self) { frame in
+                    let distance = frame.maxY - area.size.height
                     bottom = distance
                     if dragging && distance > 10 && frozen == nil { frozen = screen }
                     if distance <= 1 && dragging && initialSize == nil { frozen = nil }
+                    if frozen != nil && frame.height > area.size.height {
+                        let x = -frame.minX / max(1, frame.width - area.size.width)
+                        let y = -frame.minY / (frame.height - area.size.height)
+                        remember(UnitPoint(x: min(1, max(0, x)), y: min(1, max(0, y))))
+                    }
                 }
                 .simultaneousGesture(DragGesture(minimumDistance: 4)
                     .onChanged { value in

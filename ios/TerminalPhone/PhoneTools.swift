@@ -104,7 +104,7 @@ private struct ReplyEditor: View {
 
 struct ScreenSearch: View {
     @State var snapshot: String
-    let latest: String?
+    let latest: () -> String?
     let size: Double
     @State private var query = ""
     @State private var ranges: [NSRange] = []
@@ -144,12 +144,16 @@ struct ScreenSearch: View {
                         }.disabled(ranges.isEmpty).accessibilityLabel("下一处")
                     }
                 }
-                if let latest, latest != snapshot {
-                    Button("有新输出，搜索最新内容") {
-                        index = 0
-                        ranges = Self.matches(latest, query: query)
-                        snapshot = latest
-                    }.font(.footnote)
+                // Frozen output does not invalidate the entire console for each frame.
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    if let text = latest(), text != snapshot {
+                        Button("有新输出，搜索最新内容") {
+                            guard let current = latest() else { return }
+                            index = 0
+                            ranges = Self.matches(current, query: query)
+                            snapshot = current
+                        }.font(.footnote)
+                    }
                 }
                 HighlightedSnapshot(text: snapshot, size: size, ranges: ranges, index: index)
                     .id(snapshot)

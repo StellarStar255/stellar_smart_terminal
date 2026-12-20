@@ -180,9 +180,62 @@ final class Link: ObservableObject {
     @Published var status = Link.initialStatus
     @Published var code = ""
     @Published var screen: String?
+    @Published private(set) var newOutput = false
+    private var liveFrame: (text: String, cursor: Int?)?
+    private var readingMetadata: NSDictionary?
+    private struct Bookmark {
+        let key: DraftKey
+        let text: String
+        let anchor: UnitPoint
+    }
+    private var bookmarks: [Bookmark] = []
+    private(set) var readingAnchor: UnitPoint?
+    var latestScreen: String? { liveFrame?.text ?? screen }
+
+    func scrolled(to anchor: UnitPoint, target id: String) {
+        if id == target && frozen != nil { readingAnchor = anchor }
+    }
+
+    // Keep only a few in-memory snapshots from this connection. Never match
+    // by pane title or directory, which may outlive the actual process.
+    private func switchReading(to session: String?, id: String) {
+        if let key = draftKey, let text = frozen, text.utf8.count <= 512 * 1024 {
+            bookmarks.removeAll { $0.key == key }
+            bookmarks.insert(Bookmark(key: key, text: text, anchor: readingAnchor ?? .topLeading), at: 0)
+            bookmarks = Array(bookmarks.prefix(6))
+        }
+        frozen = nil
+        bookmarks.removeAll { item in !panes.contains { $0.session == item.key.pane } }
+        guard let session, let index = bookmarks.firstIndex(where: {
+            $0.key.computer == draftComputer && $0.key.pane == session
+        }), panes.contains(where: { $0.id == id && $0.session == session }) else { return }
+        let item = bookmarks.remove(at: index)
+        frozen = item.text
+        readingAnchor = item.anchor
+    }
+
+    private func holdFrame(_ text: String, reply: [String: Any]) -> Bool {
+        guard let frozen else { return false }
+        liveFrame = (text, reply["cursor"] as? Int)
+        if !newOutput && text != frozen { newOutput = true }
+        var metadata = reply
+        for key in ["screen", "cursor", "frameID", "remaining"] { metadata[key] = nil }
+        let next = metadata as NSDictionary
+        if readingMetadata == next { return true }
+        readingMetadata = next
+        return false
+    }
+
     @Published var frozen: String? {
         didSet {
-            guard frozen != nil else { return }
+            guard frozen != nil else {
+                if let frame = liveFrame { screen = frame.text; cursor = frame.cursor }
+                readingMetadata = nil
+                liveFrame = nil
+                newOutput = false
+                readingAnchor = nil
+                return
+            }
             keystrokes.removeAll()
             pendingText?.interrupted = true
             pendingReturn?.cancel()
@@ -197,6 +250,38 @@ final class Link: ObservableObject {
     var streaming: Bool { typingTarget != nil }
     @Published var waitingForTerminal = false
     private(set) var restoredPane = false
+    @Published private(set) var missingSession = false
+    private var expectedSession: String?
+    private var requestedSession: String?
+
+    enum DisconnectCause: String {
+        case transport = "连接中断", timeout = "电脑响应超时", route = "网络切换"
+        case network = "网络不可达", service = "连接被拒绝", pairing = "授权或身份不匹配"
+        case permission = "本地网络权限关闭", confirmation = "操作确认超时"
+        case stopped = "电脑停止共享", expired = "共享到期", discovery = "未发现在线电脑"
+    }
+    struct Incident: Identifiable {
+        let id = UUID()
+        let date = Date()
+        let started = ContinuousClock.now
+        let pin: String
+        let cause: DisconnectCause
+        var seconds: Double?
+    }
+    @Published private(set) var incidents: [Incident] = []
+    func clearIncidents() { incidents.removeAll() }
+    private func record(_ cause: DisconnectCause) {
+        guard let pin = current?.pin ?? saved?.pin else { return }
+        if attempts > 0, let last = incidents.first, last.pin == pin, last.seconds == nil { return }
+        incidents.insert(Incident(pin: pin, cause: cause), at: 0)
+        incidents = Array(incidents.prefix(8))
+    }
+    private func recovered(on pin: String) {
+        guard let index = incidents.firstIndex(where: { $0.pin == pin }), incidents[index].seconds == nil else { return }
+        let elapsed = incidents[index].started.duration(to: .now).components
+        incidents[index].seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+    }
+
     struct InputAction: Equatable {
         let take: Bool
         let revision: String
@@ -703,9 +788,10 @@ final class Link: ObservableObject {
     }
 
     func select(_ id: String) {
-        guard let ws = socket, !sending, !switching, target != id else { return }
+        guard let ws = socket, !sending, !switching, target != id || missingSession else { return }
         flushDraft()
         requested = id
+        requestedSession = panes.first { $0.id == id }?.session
         commandStarted = .now
         switching = true
         send(["select": id], on: ws)
@@ -776,7 +862,7 @@ final class Link: ObservableObject {
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled, socket === ws, lastResponse == observed,
                   !sending, !switching else { return }
-            lost("网络已切换，正在恢复原电脑连接")
+            lost("网络已切换，正在恢复原电脑连接", cause: .route)
             issue = .network
         }
         ping(ws)
@@ -1033,7 +1119,7 @@ final class Link: ObservableObject {
             } else if mode == .selected {
                 self.start(saved, savedConnection: true)
             } else {
-                self.lost("未发现在线电脑。请在电脑的「终端 → 手机共享管理」检查共享，并确认网络互通。", automatic: true)
+                self.lost("未发现在线电脑。请在电脑的「终端 → 手机共享管理」检查共享，并确认网络互通。", cause: .discovery, automatic: true)
             }
         }
         discovery?.begin()
@@ -1136,6 +1222,7 @@ final class Link: ObservableObject {
         cleanupFailures[saved.pin] = nil
         discardDraftCache(for: saved.pin)
         retryCleanup()
+        incidents.removeAll { $0.pin == saved.pin }
         UserDefaults.standard.removeObject(forKey: "lastPane." + saved.pin)
         UserDefaults.standard.removeObject(forKey: "favoriteProjects." + saved.pin)
         UserDefaults.standard.removeObject(forKey: "pinnedPanes." + saved.pin)
@@ -1199,6 +1286,7 @@ final class Link: ObservableObject {
         default: message = "电脑已停止共享。请在电脑上重新开启共享后再连接。"
         }
         let uncertain = sending
+        record(reason == "expired" ? .expired : reason == "revoked" ? .pairing : .stopped)
         disconnect(message)
         issue = reason == "revoked" ? .pairing : .service
         if uncertain { status = message + " " + status }
@@ -1252,6 +1340,7 @@ final class Link: ObservableObject {
         attemptedTailscale = invite.isTailscale
         issue = nil
         restoredPane = false
+        expectedSession = savedConnection ? UserDefaults.standard.string(forKey: "lastPane." + invite.pin) : nil
         aliases = UserDefaults.standard.dictionary(forKey: "paneAliases." + invite.pin) as? [String: String] ?? [:]
         recentSessions = UserDefaults.standard.stringArray(forKey: "recentSessions." + invite.pin) ?? []
         pinnedPanes = UserDefaults.standard.stringArray(forKey: "pinnedPanes." + invite.pin) ?? []
@@ -1270,33 +1359,36 @@ final class Link: ObservableObject {
                 switch state {
                 case .ready:
                     guard pin.matched == true else {
+                        self.record(.pairing)
                         self.disconnect("无法核对电脑证书，已停止连接")
                         return
                     }
                     self.status = savedConnection ? "正在恢复共享…" : "正在配对…"
                     self.receive(on: ws)
                     if savedConnection {
-                        var login = ["resume": invite.secret, "diagnose": "1"]
-                        login["lastPane"] = UserDefaults.standard.string(forKey: "lastPane." + invite.pin)
+                        var login = ["resume": invite.secret, "diagnose": "1", "frameAck": "1"]
+                        login["lastPane"] = self.expectedSession
                         self.send(login, on: ws)
                     } else {
-                        self.send(["secret": invite.secret, "v": 2] as [String: Any], on: ws)
+                        self.send(["secret": invite.secret, "v": 2, "frameAck": "1"] as [String: Any], on: ws)
                     }
                 case .waiting where ws.currentPath?.unsatisfiedReason == .localNetworkDenied:
+                    self.record(.permission)
                     self.disconnect("本地网络访问已关闭，请允许 Stellar Terminal 访问本地网络。")
                     self.issue = .localAccess
                 case .failed(let problem), .waiting(let problem):
                     if pin.matched == false {
+                        self.record(.pairing)
                         self.disconnect("电脑身份与配对记录不符，连接已停止。请先核对电脑和地址。")
                         self.issue = .pairing
                     } else if case .posix(.ETIMEDOUT) = problem {
                         self.connectionTimeout()
                     } else if case .posix(.ECONNREFUSED) = problem {
-                        self.lost("电脑拒绝了连接。请在电脑端「终端 → 手机共享管理」开启共享，并核对端口。")
+                        self.lost("电脑拒绝了连接。请在电脑端「终端 → 手机共享管理」开启共享，并核对端口。", cause: .service)
                         self.issue = .service
                     } else if case .posix(let code) = problem, [.ENETDOWN, .ENETUNREACH, .EHOSTUNREACH].contains(code) {
                         self.lost(invite.isTailscale ? "网络不可达。请确认手机与电脑的 Tailscale 均在线且允许互访。" :
-                                  "网络不可达。请检查两端是否连接同一局域网，并确认 Wi-Fi 未开启设备隔离。")
+                                  "网络不可达。请检查两端是否连接同一局域网，并确认 Wi-Fi 未开启设备隔离。", cause: .network)
                         self.issue = .network
                     } else if case .failed = state {
                         self.lost(self.failure(pin, host: invite.host))
@@ -1316,7 +1408,7 @@ final class Link: ObservableObject {
                 // Heartbeats can arrive even if an individual request has no reply.
                 // Reconnect to read the authoritative target, never replay input.
                 if let commandStarted, commandStarted.duration(to: .now) >= .seconds(15) {
-                    lost("操作确认超时，请检查电脑端")
+                    lost("操作确认超时，请检查电脑端", cause: .confirmation)
                     return
                 }
                 if lastResponse.duration(to: .now) >= .seconds(20) {
@@ -1334,7 +1426,7 @@ final class Link: ObservableObject {
     }
 
     private func connectionTimeout() {
-        lost("电脑未响应。请检查电脑是否休眠、共享是否仍开启，以及网络是否可达。")
+        lost("电脑未响应。请检查电脑是否休眠、共享是否仍开启，以及网络是否可达。", cause: .timeout)
         issue = .timeout
     }
 
@@ -1373,6 +1465,7 @@ final class Link: ObservableObject {
                     return
                 }
                 if reply["pairingRejected"] as? Bool == true {
+                    self.record(.pairing)
                     self.disconnect("电脑未接受原配对。请核对共享端口，确认是原电脑后重新扫码。")
                     self.issue = .pairing
                     return
@@ -1393,8 +1486,26 @@ final class Link: ObservableObject {
                     }
                 }
                 if let text = reply["screen"] as? String {
+                    if let frame = reply["frameID"] as? String {
+                        self.send(["seenFrame": frame], on: ws)
+                    }
+                    if self.holdFrame(text, reply: reply) {
+                        self.receive(on: ws)
+                        return
+                    }
                     self.updateExpiry(reply)
-                    if let session = reply["session"] as? String, let pin = self.current?.pin,
+                    let sessionID = reply["session"] as? String
+                    if self.screen == nil {
+                        if let pin = self.current?.pin { self.recovered(on: pin) }
+                        self.missingSession = reply["missingSession"] as? Bool == true ||
+                            (self.expectedSession != nil && self.expectedSession != sessionID)
+                    }
+                    if self.missingSession, let requested = self.requested,
+                       requested == reply["target"] as? String, let sessionID,
+                       self.requestedSession == nil || self.requestedSession == sessionID {
+                        self.missingSession = false
+                    }
+                    if !self.missingSession, let session = sessionID, let pin = self.current?.pin,
                        self.computers.contains(where: { $0.pin == pin }) {
                         self.rememberPane(session, on: pin)
                         let key = "lastPane." + pin
@@ -1416,7 +1527,7 @@ final class Link: ObservableObject {
                             return Project(id: key, name: path)
                         }
                         if self.target != id {
-                            self.frozen = nil
+                            self.switchReading(to: reply["session"] as? String, id: id)
                             self.lastTyped = nil
                             self.typingTicket = nil
                             self.keystrokes.removeAll()
@@ -1424,11 +1535,12 @@ final class Link: ObservableObject {
                             self.showDelivery("")
                             self.target = id
                         }
-                        self.loadDraft(session: reply["session"] as? String, target: id)
+                        if !self.missingSession { self.loadDraft(session: sessionID, target: id) }
                         if self.requested == id || !self.panes.contains(where: { $0.id == self.requested }) {
                             if self.switching { self.commandStarted = nil }
                             self.switching = false
                             self.requested = nil
+                            self.requestedSession = nil
                         }
                     }
                     self.updateEvents(reply["events"] as? [[String: String]] ?? [])
@@ -1436,10 +1548,11 @@ final class Link: ObservableObject {
                     self.cursor = reply["cursor"] as? Int
                     self.previousPin = nil
                     self.screen = text
-                    self.waitingForTerminal = reply["waiting"] as? Bool == true
+                    if let frozen = self.frozen, frozen != text { self.newOutput = true }
+                    self.waitingForTerminal = self.missingSession || reply["waiting"] as? Bool == true
                     self.canLocate = reply["canLocate"] as? Bool == true
                     self.temporaryReadOnly = reply["temporaryReadOnly"] as? Bool == true
-                    self.updateInputState(reply)
+                    self.updateInputState(self.missingSession ? [:] : reply)
                     self.controlPaused = reply["paused"] as? Bool == true
                     self.issue = nil
                     self.control = !self.waitingForTerminal && reply["control"] as? Bool == true
@@ -1698,7 +1811,8 @@ final class Link: ObservableObject {
         }
     }
 
-    private func lost(_ reason: String, retryable: Bool = true, automatic: Bool = false) {
+    private func lost(_ reason: String, cause: DisconnectCause = .transport, retryable: Bool = true, automatic: Bool = false) {
+        record(cause)
         let again = retryable && autoRetry && !sending
         disconnect(reason, retainExpiry: again)
         guard again else { return }
@@ -1771,14 +1885,19 @@ final class Link: ObservableObject {
         notice = nil
         projects = []
         panes = []
-        cursor = nil
         lastTyped = nil
         typingTicket = nil
         keystrokes.removeAll()
         typingTarget = nil
+        bookmarks.removeAll()
+        liveFrame = nil
         frozen = nil
+        cursor = nil
         screen = nil
         waitingForTerminal = false
+        missingSession = false
+        requestedSession = nil
+        expectedSession = nil
         code = ""
         connected = false
         control = false
