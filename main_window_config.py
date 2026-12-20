@@ -162,6 +162,7 @@ class ConfigMixin:
                 # 加载固定第二排工具栏设置
                 self._full_height_sidebar = config.get('full_height_sidebar', False) is True
                 self._toolbar_window_switcher = config.get('toolbar_window_switcher', True) is True
+                self._show_phone_button = config.get("show_phone_button") is True
                 self._pin_toolbar_row2 = config.get('pin_toolbar_row2', True)
                 # 加载窗口透明度
                 self._window_opacity = config.get('window_opacity', 100)

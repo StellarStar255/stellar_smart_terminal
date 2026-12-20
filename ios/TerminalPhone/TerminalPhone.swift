@@ -61,6 +61,80 @@ private enum Ink {
     static let live = Color(red: 0.38, green: 0.85, blue: 0.66)
 }
 
+enum ShortcutKey: String, CaseIterable, Identifiable {
+    case escape, tab, left, up, down, right, backspace, enter = "return", backtab, interrupt
+    var id: String { rawValue }
+    static let defaults = "escape,tab,left,up,down,right,backspace,return"
+
+    static func decode(_ value: String) -> [ShortcutKey] {
+        var seen = Set<ShortcutKey>()
+        return value.split(separator: ",").compactMap { ShortcutKey(rawValue: String($0)) }
+            .filter { seen.insert($0).inserted }
+    }
+
+    var title: String {
+        switch self {
+        case .escape: "Esc"
+        case .tab: "Tab"
+        case .backtab: "Shift+Tab"
+        case .interrupt: "Ctrl+C"
+        case .left: "向左"
+        case .right: "向右"
+        case .up: "向上"
+        case .down: "向下"
+        case .enter: "回车"
+        case .backspace: "退格"
+        }
+    }
+
+    var symbol: String? {
+        switch self {
+        case .left, .right, .up, .down: "arrow." + rawValue
+        case .backspace: "delete.left"
+        case .enter: "return"
+        default: nil
+        }
+    }
+}
+
+private struct ShortcutEditor: View {
+    @Binding var layout: String
+    @Environment(\.dismiss) private var dismiss
+    private var keys: [ShortcutKey] { ShortcutKey.decode(layout) }
+    private func save(_ items: [ShortcutKey]) { layout = items.map(\.rawValue).joined(separator: ",") }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("按住右侧手柄调整顺序") {
+                    ForEach(keys) { key in
+                        Text(key.title)
+                    }
+                    .onMove { source, destination in
+                        var items = keys
+                        items.move(fromOffsets: source, toOffset: destination)
+                        save(items)
+                    }
+                    .onDelete { offsets in
+                        var items = keys
+                        items.remove(atOffsets: offsets)
+                        save(items)
+                    }
+                }
+                Section("添加按键") {
+                    ForEach(ShortcutKey.allCases.filter { !keys.contains($0) }) { key in
+                        Button { save(keys + [key]) } label: { Label(key.title, systemImage: "plus.circle") }
+                    }
+                }
+                Button("恢复默认布局") { layout = ShortcutKey.defaults }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("自定义按键栏").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { dismiss() } }
+        }
+    }
+}
+
 struct Console: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.verticalSizeClass) private var verticalSize
@@ -69,6 +143,9 @@ struct Console: View {
     @State private var scanning = false
     @State private var choosingComputer = false
     @State private var choosingPane = false
+    @State private var paneQuery = ""
+    @State private var editingKeys = false
+    @AppStorage("phone.shortcutLayout") private var shortcutLayout = ShortcutKey.defaults
     @State private var lastOverview: String?
     @State private var manualAddress = ""
     @State private var enteringAddress = false
@@ -80,6 +157,7 @@ struct Console: View {
     @State private var preparingImage = false
     @State private var confirmingInterrupt = false
     @State private var forgetting = false
+    @State private var clearingDrafts = false
     @State private var leaving = false
     @State private var typing = false
     @State private var composing = false
@@ -217,22 +295,35 @@ struct Console: View {
         NavigationStack {
             List {
                 Section("共享终端") {
-                    ForEach(link.panes) { pane in
-                        Button {
-                            choosingPane = false
-                            if pane.id != link.target { link.select(pane.id) }
-                        } label: {
-                            HStack {
-                                Image(systemName: pane.id == link.target ? "checkmark" : "terminal")
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(pane.name).foregroundStyle(.white)
-                                    if let activity = pane.activity { Text(activity).font(.caption).foregroundStyle(Ink.muted) }
-                                }
-                            }
-                        }.disabled(busy)
+                    let matches = link.matchingPanes(paneQuery)
+                    if matches.isEmpty {
+                        Text(paneQuery.isEmpty ? "暂无共享终端" : "没有匹配的终端").foregroundStyle(Ink.muted)
+                    }
+                    ForEach(matches) { pane in
+                        HStack {
+                            Button {
+                                choosingPane = false
+                                if pane.id != link.target { link.select(pane.id) }
+                            } label: {
+                                HStack {
+                                    Image(systemName: pane.id == link.target ? "checkmark" : "terminal")
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(pane.name).foregroundStyle(.white)
+                                        if let activity = pane.activity { Text(activity).font(.caption).foregroundStyle(Ink.muted) }
+                                    }
+                                    Spacer()
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.borderless).disabled(busy)
+                            Button { link.togglePin(pane) } label: {
+                                Image(systemName: link.pinned(pane) ? "star.fill" : "star")
+                                    .foregroundStyle(link.pinned(pane) ? Ink.amber : Ink.muted)
+                                    .frame(width: 44, height: 44)
+                            }.buttonStyle(.borderless)
+                            .accessibilityLabel(link.pinned(pane) ? "取消收藏终端" : "收藏终端")
+                        }
                     }
                 }
-                if !link.projects.isEmpty {
+                if !link.projects.isEmpty && paneQuery.isEmpty {
                     Section("可启动的项目") {
                         ForEach(link.orderedProjects) { project in
                             HStack {
@@ -254,6 +345,7 @@ struct Console: View {
                     }
                 }
             }
+            .searchable(text: $paneQuery, prompt: "搜索窗口、项目或分屏")
             .navigationTitle(link.activeName ?? "项目与终端").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { choosingPane = false } }
         }.presentationDetents([.medium, .large])
@@ -274,6 +366,7 @@ struct Console: View {
                             Button("取消") { link.disconnect() }.frame(minWidth: 44, minHeight: 44)
                         } else if link.saved != nil {
                             Menu {
+                                Button("清除此电脑的全部草稿", systemImage: "eraser", role: .destructive) { clearingDrafts = true }
                                 Button("移除本机配对", systemImage: "trash", role: .destructive) { forgetting = true }
                             } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
                                 .accessibilityLabel("配对设置")
@@ -386,16 +479,33 @@ struct Console: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }.allowsHitTesting(!busy)
+            if let ms = link.latency {
+                Text("\(ms) ms")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(link.slowResponse ? Ink.amber : Ink.muted)
+                    .fixedSize().accessibilityLabel("往返延迟 \(ms) 毫秒")
+            }
             reminders
             Menu {
                 Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
                     typing = false
                     creating = true
                 }.disabled(busy)
+                if link.canLocate && link.control {
+                    Button("在电脑上定位", systemImage: "scope", action: link.locate).disabled(busy)
+                }
                 Button("选取终端文字", systemImage: "text.viewfinder") {
                     typing = false
                     snapshot = link.screen ?? ""
                     copying = true
+                }
+                if !link.draft.isEmpty {
+                    Button("清除当前草稿", systemImage: "eraser", role: .destructive) { link.draft = "" }
+                        .disabled(busy)
+                }
+                Button("自定义按键栏", systemImage: "keyboard") {
+                    typing = false
+                    editingKeys = true
                 }
                 Section("终端显示") {
                     Toggle("适应屏幕宽度", isOn: $wrap)
@@ -425,6 +535,22 @@ struct Console: View {
         link.typeKey(name, to: link.target)
     }
 
+    private func shortcutRow(_ shortcuts: [ShortcutKey]) -> some View {
+        HStack(spacing: 4) {
+            ForEach(shortcuts) { key in
+                Button {
+                    if key == .interrupt { confirmingInterrupt = true }
+                    else { shortcut(key.rawValue) }
+                } label: {
+                    Group {
+                        if let symbol = key.symbol { Image(systemName: symbol) }
+                        else { Text(key.title) }
+                    }.frame(minWidth: key == .backtab ? 80 : key == .interrupt ? 60 : 32)
+                }.accessibilityLabel(key.title)
+            }
+        }
+    }
+
     private var keys: some View {
         HStack(spacing: 4) {
             Menu {
@@ -447,20 +573,15 @@ struct Console: View {
             } label: {
                 Image(systemName: "plus.circle").font(.title3).frame(width: 32, height: 42)
             }.buttonStyle(.plain).accessibilityLabel("更多输入方式").allowsHitTesting(!busy)
-            Button("Esc") { shortcut("escape") }
-            Button("Tab") { shortcut("tab") }
-            ForEach(["left", "up", "down", "right"], id: \.self) { key in
-                Button { shortcut(key) } label: { Image(systemName: "arrow." + key) }
-                    .accessibilityLabel(["left":"向左", "up":"向上", "down":"向下", "right":"向右"][key] ?? key)
+            let shortcuts = ShortcutKey.decode(shortcutLayout)
+            ViewThatFits(in: .horizontal) {
+                shortcutRow(shortcuts)
+                ScrollView(.horizontal, showsIndicators: false) { shortcutRow(shortcuts) }
             }
-            Button { shortcut("backspace") } label: { Image(systemName: "delete.left") }
-                .accessibilityLabel("退格")
-            Button { shortcut("return") } label: { Image(systemName: "return") }
-                .accessibilityLabel("回车")
             Button { typing.toggle() } label: {
                 Image(systemName: typing ? "keyboard.chevron.compact.down" : "keyboard")
                     .foregroundStyle(Ink.amber)
-            }.accessibilityLabel(typing ? "收起键盘" : "打开键盘")
+            }.frame(width: 36).accessibilityLabel(typing ? "收起键盘" : "打开键盘")
         }
         .buttonStyle(Keycap())
         .disabled((link.sending && !link.streaming) || link.switching || link.target.isEmpty)
@@ -550,6 +671,10 @@ struct Console: View {
     private func terminal(_ screen: String) -> some View {
         VStack(spacing: 0) {
             header
+            if link.slowResponse {
+                Label("网络响应较慢，请等待确认，避免重复发送", systemImage: "wifi.exclamationmark")
+                    .font(.caption).foregroundStyle(Ink.amber).padding(.vertical, 5)
+            }
             if link.waitingForTerminal {
                 Spacer()
                 if !link.panes.isEmpty {
@@ -582,6 +707,8 @@ struct Console: View {
             .id(link.target)
         if !link.error.isEmpty {
             Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
+        } else if !link.delivery.isEmpty {
+            Text(link.delivery).font(.footnote).foregroundStyle(Ink.live).padding(6)
         } else if link.sentImage {
             Label("图片已粘贴，请核对终端后再回车", systemImage: "checkmark.circle")
                 .font(.footnote).foregroundStyle(Ink.live).padding(8)
@@ -590,7 +717,16 @@ struct Console: View {
             if link.control {
                 if preparingImage || imageData != nil { attachment }
                 if editingDraft { composer }
-                else if imageData == nil && !preparingImage { keys }
+                else if imageData == nil && !preparingImage {
+                    if !link.draft.isEmpty {
+                        Button("继续编辑草稿", systemImage: "square.and.pencil") {
+                            typing = false
+                            editingDraft = true
+                            draftFocused = true
+                        }.font(.footnote).disabled(busy)
+                    }
+                    keys
+                }
             } else {
                 Label("当前只读，可在电脑上允许输入", systemImage: "lock")
                     .font(.footnote).foregroundStyle(Ink.muted).padding(.vertical, 10)
@@ -606,11 +742,17 @@ struct Console: View {
             Ink.canvas.ignoresSafeArea()
             if let screen = link.screen { terminal(screen) } else { connectionPage }
         }
+        .safeAreaInset(edge: .top) {
+            if !link.draftWarning.isEmpty {
+                Text(link.draftWarning).font(.footnote).foregroundStyle(Ink.amber)
+            }
+        }
         .preferredColorScheme(.dark)
         .tint(Ink.amber)
         .onAppear { link.startOnce() }
         .sheet(isPresented: $choosingComputer) { computerPicker }
-        .sheet(isPresented: $choosingPane) { sharedItems }
+        .sheet(isPresented: $choosingPane, onDismiss: { paneQuery = "" }) { sharedItems }
+        .sheet(isPresented: $editingKeys) { ShortcutEditor(layout: $shortcutLayout) }
         .alert("手动连接已配对的电脑", isPresented: $enteringAddress) {
             TextField("IPv4 地址", text: $manualAddress).keyboardType(.decimalPad)
             Button("连接") { link.connectManually(manualAddress) }
@@ -618,6 +760,10 @@ struct Console: View {
         } message: { Text("请输入 " + (link.saved?.title ?? "电脑") + " 的新地址。") }
         .confirmationDialog("断开后电脑上的任务仍会继续运行", isPresented: $leaving, titleVisibility: .visible) {
             Button("断开连接", role: .destructive) { link.disconnect() }
+        }
+        .confirmationDialog("清除这台电脑的全部草稿？", isPresented: $clearingDrafts, titleVisibility: .visible) {
+            Button("清除草稿", role: .destructive) { if let pin = link.saved?.pin { link.clearDrafts(for: pin) } }
+            Button("取消", role: .cancel) {}
         }
         .confirmationDialog("移除这台电脑的配对？", isPresented: $forgetting, titleVisibility: .visible) {
             Button("移除本机配对", role: .destructive) { link.forget() }

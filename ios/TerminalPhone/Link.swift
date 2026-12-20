@@ -101,6 +101,57 @@ private enum PairedComputer {
     }
 }
 
+// Only explicit composer drafts are persisted. Direct terminal keystrokes never enter this store.
+private struct DraftKey: Hashable {
+    let computer: String
+    let pane: String
+    let persistent: Bool
+}
+
+private enum DraftStore {
+    private static func directory() throws -> URL {
+        var url = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                             appropriateFor: nil, create: true).appendingPathComponent("Drafts", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+        return url
+    }
+
+    private static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func file(_ key: DraftKey) throws -> URL {
+        let name = digest(key.computer) + "-" + digest(key.pane)
+        return try directory().appendingPathComponent(name)
+    }
+
+    static func clear(_ pin: String) throws {
+        let prefix = digest(pin) + "-"
+        for file in try FileManager.default.contentsOfDirectory(at: directory(), includingPropertiesForKeys: nil)
+            where file.lastPathComponent.hasPrefix(prefix) {
+            try FileManager.default.removeItem(at: file)
+        }
+    }
+
+    static func read(_ key: DraftKey) throws -> String {
+        let url = try file(key)
+        guard FileManager.default.fileExists(atPath: url.path) else { return "" }
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    static func write(_ text: String, key: DraftKey) throws {
+        let url = try file(key)
+        if text.isEmpty {
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        } else {
+            try Data(text.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+        }
+    }
+}
+
 struct PhoneEvent: Identifiable {
     let id: String
     let target: String
@@ -130,6 +181,7 @@ struct Project: Identifiable {
 }
 
 struct Pane: Identifiable {
+    let session: String
     var state: String = "idle"
     var activity: String? {
         switch state {
@@ -159,7 +211,74 @@ final class Link: ObservableObject {
     @Published var control = false
     @Published var controlPaused = false
     @Published var connected = false
-    @Published var draft = ""
+    @Published var draft = "" {
+        didSet {
+            guard let draftKey, !loadingDraft else { return }
+            saveDraft(draft, key: draftKey)
+        }
+    }
+    @Published private(set) var draftWarning = ""
+    @Published private(set) var delivery = ""
+    private var draftKey: DraftKey?
+    private var loadingDraft = false
+    private var deliveryTimer: Task<Void, Never>?
+    private var awaitingReturn = false
+
+    private func showDelivery(_ message: String, temporary: Bool = false) {
+        deliveryTimer?.cancel()
+        delivery = message
+        if temporary {
+            deliveryTimer = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                if !Task.isCancelled { self?.delivery = "" }
+            }
+        }
+    }
+
+    private func saveDraft(_ text: String, key: DraftKey) {
+        drafts[key] = text
+        guard key.persistent else { return }
+        do {
+            try DraftStore.write(text, key: key)
+            draftWarning = ""
+        } catch {
+            draftWarning = "未能更新本机草稿，请先复制重要内容"
+        }
+    }
+
+    private func loadDraft(session: String?, target: String) {
+        let key = DraftKey(computer: draftComputer, pane: session ?? target,
+                           persistent: session != nil && computers.contains(where: { $0.pin == draftComputer }))
+        guard draftKey != key else { return }
+        draftKey = key
+        loadingDraft = true
+        defer { loadingDraft = false }
+        draftWarning = ""
+        do {
+            if let cached = drafts[key] { draft = cached }
+            else { draft = key.persistent ? try DraftStore.read(key) : "" }
+        } catch {
+            draft = ""
+            draftWarning = "无法读取本机草稿"
+        }
+    }
+
+    func clearDrafts(for pin: String) {
+        for key in drafts.keys.filter({ $0.computer == pin }) {
+            drafts[key] = nil
+        }
+        if draftComputer == pin {
+            loadingDraft = true
+            draft = ""
+            loadingDraft = false
+        }
+        do {
+            try DraftStore.clear(pin)
+            draftWarning = ""
+        } catch {
+            draftWarning = "未能清除全部草稿，请重试"
+        }
+    }
     @Published var projects: [Project] = []
     @Published private var favorites: Set<String> = []
 
@@ -185,6 +304,29 @@ final class Link: ObservableObject {
     }
 
     @Published var panes: [Pane] = []
+    @Published private var pinnedPanes: [String] = []
+
+    func pinned(_ pane: Pane) -> Bool { pinnedPanes.contains(pane.session) }
+
+    func togglePin(_ pane: Pane) {
+        guard let pin = current?.pin, panes.contains(where: { $0.id == pane.id }) else { return }
+        if pinned(pane) {
+            pinnedPanes.removeAll { $0 == pane.session }
+        } else {
+            pinnedPanes.insert(pane.session, at: 0)
+            pinnedPanes = Array(pinnedPanes.prefix(128))
+        }
+        if computers.contains(where: { $0.pin == pin }) {
+            UserDefaults.standard.set(pinnedPanes, forKey: "pinnedPanes." + pin)
+        }
+    }
+
+    func matchingPanes(_ query: String) -> [Pane] {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = panes.filter { text.isEmpty || $0.name.localizedStandardContains(text) }
+        return matches.filter(pinned) + matches.filter { !pinned($0) }
+    }
+
     @Published var events: [PhoneEvent] = []
     @Published var notice: PhoneEvent?
     @Published var notifications = UserDefaults.standard.bool(forKey: "localNotifications")
@@ -230,7 +372,7 @@ final class Link: ObservableObject {
 
     @Published var target = ""
     @Published var switching = false
-    private var drafts: [String: String] = [:]
+    private var drafts: [DraftKey: String] = [:]
     private var requested: String?
     private var commandStarted: ContinuousClock.Instant?
     var selectedName: String {
@@ -244,6 +386,15 @@ final class Link: ObservableObject {
         commandStarted = .now
         sending = true
         send(["launch": kind, "project": project, "target": target], on: ws)
+    }
+
+    @Published private(set) var canLocate = false
+
+    func locate() {
+        guard let ws = socket, canLocate, control, !sending, !switching, !target.isEmpty else { return }
+        commandStarted = .now
+        sending = true
+        send(["locate": target], on: ws)
     }
 
     func select(_ id: String) {
@@ -296,7 +447,7 @@ final class Link: ObservableObject {
                           !self.sending, !self.switching else { return }
                     self.lost("网络已切换，正在恢复连接")
                 }
-                self.send(["ping": true], on: ws)
+                self.ping(ws)
             }
         }
         monitor.start(queue: .main)
@@ -314,7 +465,31 @@ final class Link: ObservableObject {
     private var socket: NWConnection?
     private var heartbeat: Task<Void, Never>?
     private var lastResponse = ContinuousClock.now
-    private var pendingText: (target: String, execute: Bool)?
+    private var pingStarted: ContinuousClock.Instant?
+    @Published private(set) var latency: Int?
+    @Published private(set) var slowResponse = false
+
+    private func ping(_ ws: NWConnection) {
+        if let pingStarted {
+            if pingStarted.duration(to: .now) >= .seconds(3) {
+                latency = nil
+                slowResponse = true
+            }
+            return
+        }
+        pingStarted = .now
+        send(["ping": true], on: ws)
+    }
+
+    private func receivedPong() {
+        guard let pingStarted else { return }
+        let elapsed = pingStarted.duration(to: .now).components
+        let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+        self.pingStarted = nil
+        latency = max(1, ms)
+        slowResponse = ms >= 350
+    }
+    private var pendingText: (target: String, key: DraftKey?, execute: Bool)?
     private var pendingReturn: Task<Void, Never>?
 
     func connect(_ payload: String) {
@@ -439,8 +614,10 @@ final class Link: ObservableObject {
             return
         }
         computers = records
+        clearDrafts(for: saved.pin)
         UserDefaults.standard.removeObject(forKey: "lastPane." + saved.pin)
         UserDefaults.standard.removeObject(forKey: "favoriteProjects." + saved.pin)
+        UserDefaults.standard.removeObject(forKey: "pinnedPanes." + saved.pin)
         status = "已移除 " + saved.address + "。请在对应电脑上撤销授权。"
     }
 
@@ -464,13 +641,14 @@ final class Link: ObservableObject {
         retry = nil
         retryAt = nil
         if draftComputer != invite.pin {
-            if !target.isEmpty { drafts[draftComputer + target] = draft }
+            draftKey = nil
             draftComputer = invite.pin
             target = ""
             draft = ""
         }
         current = invite
         restoredPane = false
+        pinnedPanes = UserDefaults.standard.stringArray(forKey: "pinnedPanes." + invite.pin) ?? []
         favorites = Set(UserDefaults.standard.stringArray(forKey: "favoriteProjects." + invite.pin) ?? [])
         autoRetry = savedConnection
         let pin = CertificatePin()
@@ -522,7 +700,7 @@ final class Link: ObservableObject {
                     lost(failure(pin, host: invite.host), retryable: pin.matched != false)
                     return
                 }
-                if !code.isEmpty || screen != nil { send(["ping": true], on: ws) }
+                if !code.isEmpty || screen != nil { ping(ws) }
             }
         }
     }
@@ -556,6 +734,7 @@ final class Link: ObservableObject {
                     return
                 }
                 self.lastResponse = .now
+                if reply["pong"] as? Bool == true { self.receivedPong() }
                 if let value = reply["code"] as? String {
                     self.code = value
                     self.status = "请在电脑上核对数字并允许查看"
@@ -584,7 +763,7 @@ final class Link: ObservableObject {
                     if let items = reply["panes"] as? [[String: String]], let id = reply["target"] as? String {
                         self.panes = items.compactMap { row in
                             guard let key = row["id"], let name = row["name"] else { return nil }
-                            return Pane(state: row["state"] ?? "idle", id: key, name: name)
+                            return Pane(session: row["session"] ?? key, state: row["state"] ?? "idle", id: key, name: name)
                         }
                         self.projects = (reply["projects"] as? [[String: String]] ?? []).compactMap { row in
                             guard let key = row["id"], let path = row["name"] else { return nil }
@@ -593,10 +772,10 @@ final class Link: ObservableObject {
                         if self.target != id {
                             self.keystrokes.removeAll()
                             self.pendingReturn?.cancel()
-                            if !self.target.isEmpty { self.drafts[self.draftComputer + self.target] = self.draft }
+                            self.showDelivery("")
                             self.target = id
-                            self.draft = self.drafts[self.draftComputer + id] ?? ""
                         }
+                        self.loadDraft(session: reply["session"] as? String, target: id)
                         if self.requested == id || !self.panes.contains(where: { $0.id == self.requested }) {
                             if self.switching { self.commandStarted = nil }
                             self.switching = false
@@ -604,10 +783,11 @@ final class Link: ObservableObject {
                         }
                     }
                     self.updateEvents(reply["events"] as? [[String: String]] ?? [])
-                    if self.screen == nil { self.attempts = 0 }
+                    if self.screen == nil { self.attempts = 0; self.ping(ws) }
                     self.cursor = reply["cursor"] as? Int
                     self.screen = text
                     self.waitingForTerminal = reply["waiting"] as? Bool == true
+                    self.canLocate = reply["canLocate"] as? Bool == true
                     self.controlPaused = reply["paused"] as? Bool == true
                     self.control = !self.waitingForTerminal && reply["control"] as? Bool == true
                     self.acceptsPhotos = reply["images"] as? Bool == true
@@ -620,19 +800,28 @@ final class Link: ObservableObject {
                     }
                 }
                 if let ok = reply["accepted"] as? Bool {
+                    let returnRejected = self.awaitingReturn && !ok
                     if let text = self.pendingText {
                         self.pendingText = nil
                         if ok {
-                            if text.target == self.target { self.draft = "" }
-                            else { self.drafts[self.draftComputer + text.target] = nil }
+                            if text.key == self.draftKey { self.draft = "" }
+                            else if let key = text.key { self.saveDraft("", key: key) }
+                            self.showDelivery(text.execute ? "已输入，正在发送回车…" : "文字已输入", temporary: !text.execute)
                             if text.execute {
+                                self.awaitingReturn = true
                                 self.returnAfterText(on: ws, to: text.target)
                                 self.receive(on: ws)
                                 return
                             }
-                        }
+                        } else { self.showDelivery("") }
+                    } else if self.awaitingReturn {
+                        self.awaitingReturn = false
+                        self.showDelivery(ok ? "已发送回车" : "", temporary: true)
                     }
                     self.commandStarted = nil
+                    if ok, reply["located"] as? Bool == true {
+                        self.showDelivery("已在电脑上定位", temporary: true)
+                    }
                     if ok, let created = reply["created"] as? String, created != self.target {
                         self.switching = true
                         self.requested = created
@@ -645,7 +834,11 @@ final class Link: ObservableObject {
                     self.sending = false
                     self.sentImage = self.sendingImage && ok
                     self.sendingImage = false
-                    self.error = ok ? "" : (reply["reason"] as? String ?? "输入未被接受，请检查电脑端授权")
+                    if returnRejected {
+                        self.error = "文字已输入，回车未被接受，请核对终端"
+                    } else {
+                        self.error = ok ? "" : (reply["reason"] as? String ?? "输入未被接受，请检查电脑端授权")
+                    }
                     self.flushKeystrokes()
                 }
                 self.receive(on: ws)
@@ -744,6 +937,8 @@ final class Link: ObservableObject {
                 self.sending = false
                 self.typingTarget = nil
                 self.keystrokes.removeAll()
+                self.awaitingReturn = false
+                self.showDelivery("")
                 self.error = "文字已输入，未发送回车，请核对终端"
                 return
             }
@@ -763,7 +958,9 @@ final class Link: ObservableObject {
         let values = [(paste ? "paste" : "text"): draft, "target": target]
         commandStarted = .now
         sending = true
-        pendingText = (target, execute)
+        error = ""
+        showDelivery("正在发送文字…")
+        pendingText = (target, draftKey, execute)
         send(values, on: ws)
     }
 
@@ -803,6 +1000,9 @@ final class Link: ObservableObject {
         retry = nil
         heartbeat?.cancel()
         heartbeat = nil
+        pingStarted = nil
+        latency = nil
+        slowResponse = false
         socket?.stateUpdateHandler = nil
         socket?.cancel()
         socket = nil
@@ -824,7 +1024,10 @@ final class Link: ObservableObject {
         acceptsPhotos = false
         sentImage = false
         sendingImage = false
-        status = sending ? "发送结果未知，请核对终端后再操作" : reason
+        status = awaitingReturn ? "文字已输入，回车结果未知，请核对终端" :
+            (sending ? "发送结果未知，请核对终端后再操作" : reason)
+        awaitingReturn = false
+        showDelivery("")
         sending = false
     }
 }

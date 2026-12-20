@@ -320,6 +320,13 @@ TRANSLATIONS = {
     "menu.open_file_title": {"zh": "在编辑器中打开文件", "en": "Open File in Editor", "fr": "Ouvrir un fichier dans l’éditeur"},
     "menu.recent_dirs": {"zh": "最近的文件夹", "en": "Recent Folders", "fr": "Dossiers récents"},
     "menu.recent_dirs_empty": {"zh": "（暂无）", "en": "(none yet)", "fr": "(aucun pour le moment)"},
+    "toolbar.show_phone_button": {
+        "zh": "显示手机共享按钮", "zh-TW": "顯示手機共享按鈕", "en": "Show phone sharing button",
+        "fr": "Afficher le bouton de partage avec le téléphone", "de": "Schaltfläche für Smartphone-Freigabe anzeigen",
+        "ja": "スマートフォン共有ボタンを表示", "ko": "휴대폰 공유 버튼 표시",
+        "es": "Mostrar botón para compartir con el teléfono", "it": "Mostra pulsante di condivisione con il telefono",
+        "ar": "إظهار زر المشاركة مع الهاتف", "pt": "Mostrar botão de compartilhamento com o celular",
+        "ru": "Показывать кнопку доступа с телефона", "tr": "Telefonla paylaşım düğmesini göster"},
     "toolbar.phone_share": {
         "zh": "按上次设置向手机共享 · 右键管理",
         "zh-TW": "依上次設定與手機共享 · 右鍵管理",

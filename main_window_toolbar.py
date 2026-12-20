@@ -406,6 +406,28 @@ class ToolbarMixin:
         menu.aboutToShow.connect(lambda: action.setChecked(self._toolbar_window_switcher))
         action.triggered.connect(self._set_toolbar_window_switcher)
 
+    def _add_phone_button_action(self, menu):
+        action = menu.addAction(t("toolbar.show_phone_button"))
+        action.setCheckable(True)
+        action.setChecked(self._show_phone_button)
+        action.triggered.connect(self._set_phone_button_visible)
+
+    def _set_phone_button_visible(self, enabled):
+        if not app_config.update_config({"show_phone_button": enabled}, description="phone toolbar button"):
+            self.statusbar.showMessage(t("status.config_save_failed"), 5000)
+            return
+        for window in QApplication.topLevelWidgets():
+            if isinstance(window, host_class(self)) and window._show_phone_button != enabled:
+                window._show_phone_button = enabled
+                window._relayout_toolbars()
+
+    def _toolbar_end_buttons(self):
+        if self._show_phone_button:
+            return self.phone_btn, self.toolbar_settings_btn
+        self.phone_btn.hide()
+        self.phone_btn.setParent(self)
+        return (self.toolbar_settings_btn,)
+
     def _set_toolbar_window_switcher(self, enabled):
         if not app_config.update_config({'toolbar_window_switcher': enabled}, description='toolbar window switcher'):
             self.statusbar.showMessage(t('status.config_save_failed'), 5000)
@@ -1075,7 +1097,8 @@ class ToolbarMixin:
         """)
         self.toolbar_settings_btn.clicked.connect(self._show_settings_popup_menu)
 
-        self.phone_btn = QPushButton()
+        self.phone_btn = QPushButton(self)
+        self.phone_btn.hide()
         self.phone_btn.setObjectName("toolbarPhoneBtn")
         self.phone_btn.setFixedSize(self.toolbar_settings_btn.size())
         self.phone_btn.setStyleSheet(self.toolbar_settings_btn.styleSheet())
@@ -1207,8 +1230,9 @@ class ToolbarMixin:
         # Pin、手机和设置按钮（非固定模式直接加到 main_toolbar）
         if not is_double_row:
             toolbar.addWidget(self.pin_row2_checkbox)
-            toolbar.addWidget(self.phone_btn)
-            toolbar.addWidget(self.toolbar_settings_btn)
+            for button in self._toolbar_end_buttons():
+                toolbar.addWidget(button)
+                button.show()
 
         button_widgets = {
             "preset_combo": self._preset_combo_container,
@@ -1555,7 +1579,7 @@ class ToolbarMixin:
             # 5. Pin、手机和设置放最后
             pin_action = self.main_toolbar.addWidget(self.pin_row2_checkbox)
             self.pin_row2_checkbox.show()
-            for button in (self.phone_btn, self.toolbar_settings_btn):
+            for button in self._toolbar_end_buttons():
                 self.main_toolbar.addWidget(button)
                 button.show()
             self._cleanup_toolbar_separators(self.main_toolbar, pin_action)
@@ -1662,7 +1686,7 @@ class ToolbarMixin:
         self.pin_row2_checkbox.show()
         sep2 = self._create_flow_separator()
         self._flow_layout.addWidget(sep2)
-        for button in (self.phone_btn, self.toolbar_settings_btn):
+        for button in self._toolbar_end_buttons():
             button.setParent(self._pinned_flow_widget)
             self._flow_layout.addWidget(button)
             button.show()

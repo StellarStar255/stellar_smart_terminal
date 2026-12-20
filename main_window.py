@@ -354,6 +354,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._original_widget_styles = {}  # {id(widget): (weakref, original_stylesheet)}
         self._full_height_sidebar = False
         self._toolbar_window_switcher = True
+        self._show_phone_button = False
         self._pin_toolbar_row2 = True  # 是否固定显示第二排工具栏（默认开启）
         self._window_opacity = 100  # 窗口透明度百分比（10-100）
 
@@ -5726,6 +5727,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         toolbar_act.triggered.connect(self._show_toolbar_manager)
         self._add_full_height_sidebar_action(menu)
         self._add_toolbar_switcher_action(menu)
+        self._add_phone_button_action(menu)
         shortcuts_act = menu.addAction(t("shortcuts.menu_item"))
         shortcuts_act.triggered.connect(self._show_shortcut_settings)
         cheatsheet_act = menu.addAction(t("shortcuts.cheatsheet_menu_item"))

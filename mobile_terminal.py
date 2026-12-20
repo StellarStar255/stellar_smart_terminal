@@ -375,6 +375,11 @@ class Pairing(QDialog):
         self.control.toggled.connect(self.refresh_if_active)
         self.control.toggled.connect(self.cancel_image)
         self.control.toggled.connect(self.input_permission)
+        self.last_location = None
+        self.latency_ms = None
+        self.probe = None
+        self.probe_timer = QTimer(self, interval=5000)
+        self.probe_timer.timeout.connect(self.measure_latency)
         self.settings_warning = QLabel()
         self.settings_warning.setWordWrap(True)
         self.settings_warning.hide()
@@ -601,6 +606,7 @@ class Pairing(QDialog):
             self.settings_warning.setText(label(
                 "设置未保存。下次共享前请核对权限。", "Settings not saved. Check permissions before sharing again."))
             self.settings_warning.show()
+            self.parent().statusBar().showMessage(self.settings_warning.text(), 8000)
         else:
             self.settings_warning.hide()
 
@@ -683,7 +689,8 @@ class Pairing(QDialog):
             self.target_label.setText(text)
 
     def sync_watches(self):
-        for key in set(self.watches) - set(self.targets):
+        old_keys = set(self.watches)
+        for key in old_keys - set(self.targets):
             self.unwatch(key)
         for key, (_, term, _) in self.targets.items():
             if key in self.watches:
@@ -696,6 +703,9 @@ class Pairing(QDialog):
                     def capture(*_, target=key, category=kind):
                         self.record_event(target, category)
                     self.watches[key].append(source.connect(capture))
+
+        if old_keys != self.targets.keys():
+            self.publish_state()
 
     def unwatch(self, key):
         for connection in self.watches.pop(key, []):
@@ -930,6 +940,7 @@ class Pairing(QDialog):
             if self.pending_launch:
                 self.finish_launch(False)
             self.update_label()
+        self.publish_state()
 
     def prune(self):
         for key, target in list(self.targets.items()):
@@ -999,7 +1010,12 @@ class Pairing(QDialog):
     def summary(self):
         port = self.server.serverPort() or getattr(self, "saved_port", "")
         address = self.host.currentText() + (f":{port}" if port else "")
-        return " · ".join([self.phone_name(), self.state_label(), address, self.permission_text()])
+        count = len(self.targets)
+        panes = label(f"{count} 个窗格", f"{count} pane" if count == 1 else f"{count} panes")
+        details = [address, panes]
+        if self.approved and self.latency_ms is not None:
+            details.append(f"{self.latency_ms} ms")
+        return " · ".join([self.phone_name(), self.state_label(), self.permission_text()]) + "\n    " + " · ".join(details)
 
     def publish_state(self):
         self.permission_note.setText(self.permission_text())
@@ -1162,7 +1178,33 @@ class Pairing(QDialog):
         self.advertise()
         self.wait_for_phone()
 
+    def measure_latency(self):
+        if not self.approved or self.phone is None:
+            return
+        if self.probe is not None:
+            self.latency_ms = None
+            self.update_latency_tip()
+        self.probe = secrets.token_bytes(8)
+        self.phone.ping(self.probe)
+
+    def receive_pong(self, socket, elapsed, payload):
+        if self.approved and socket is self.phone and self.probe == bytes(payload):
+            self.probe = None
+            self.latency_ms = max(1, elapsed)
+            self.update_latency_tip()
+
+    def update_latency_tip(self):
+        if self.sharing_badge is not None:
+            self.sharing_badge.setToolTip(self.summary())
+        active = sharing_windows()
+        for window in QApplication.topLevelWidgets():
+            button = getattr(window, "phone_btn", None)
+            if button is not None and not sip.isdeleted(button):
+                set_phone_tip(button, active)
+
     def wait_for_phone(self):
+        self.probe_timer.stop()
+        self.probe = self.latency_ms = None
         self.hide_button.show()
         self.deadline = float("inf")
         self.last = None
@@ -1226,6 +1268,7 @@ class Pairing(QDialog):
         socket.setMaxAllowedIncomingFrameSize(8192)
         socket.setMaxAllowedIncomingMessageSize(8192)
         socket.disconnected.connect(lambda: self.drop(socket))
+        socket.pong.connect(lambda elapsed, payload: self.receive_pong(socket, elapsed, payload))
         socket.textMessageReceived.connect(lambda raw: self.receive(socket, raw))
         socket.binaryMessageReceived.connect(lambda payload: self.receive_image(socket, payload))
         timeout = QTimer(socket)
@@ -1320,6 +1363,33 @@ class Pairing(QDialog):
         if socket is self.phone and socket in self.clients:
             socket.sendTextMessage(json.dumps(reply))
 
+    def locate(self, socket, key):
+        if (not self.modern or not self.permits(socket, key) or QApplication.activeModalWidget()
+                or (self.last_location is not None and time.monotonic() - self.last_location < 1)):
+            return False
+        owner, term, _ = self.targets[key]
+        index = next((i for i, group in owner.tab_terminals.items() if term in group), None)
+        if index is None:
+            return False
+        import drag_feedback
+        from window_navigator import WindowNavigatorPanel
+        self.last_location = time.monotonic()
+        drag_feedback.restore_zoom(owner)
+        owner._focus_terminal_tab(index, preferred=term)
+        WindowNavigatorPanel._activate_window(owner)
+        if not self.permits(socket, key) or not term.isVisibleTo(owner):
+            return False
+        term.setFocus()
+        marker = QWidget(term)
+        marker.setObjectName("phoneLocation")
+        marker.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        marker.setStyleSheet("QWidget#phoneLocation { border: 3px solid #ffae50; background: transparent; }")
+        marker.setGeometry(term.rect())
+        marker.show()
+        marker.raise_()
+        QTimer.singleShot(1500, marker.deleteLater)
+        return True
+
     def receive(self, socket, raw):
         # A sleeping host can wake after the previous phone's heartbeat
         # deadline. Only that old connection is stale, not a fresh login.
@@ -1394,6 +1464,11 @@ class Pairing(QDialog):
         if self.image_job is not None or self.pending_launch:
             socket.sendTextMessage('{"accepted":false}')
             return
+        if set(message) == {"locate"}:
+            ok = self.locate(socket, message["locate"])
+            socket.sendTextMessage(json.dumps({"accepted": ok, "located": ok,
+                                               "reason": "暂时无法定位，请检查控制权限和电脑窗口"}))
+            return
         if self.approved and self.modern and "select" in message:
             choice = message.get("select")
             if isinstance(choice, str) and choice in self.targets:
@@ -1448,6 +1523,9 @@ class Pairing(QDialog):
         self.identity = None
         self.remember.hide()
         self.approved = True
+        self.probe = self.latency_ms = None
+        self.measure_latency()
+        self.probe_timer.start()
         self.notify_connection(True)
         self.saved_port = self.server.serverPort() or getattr(self, "saved_port", 0)
         self.update_device_label()
@@ -1514,6 +1592,7 @@ class Pairing(QDialog):
             frame["paused"] = True
         if self.modern:
             frame["computer"] = self.computer_name
+            frame["canLocate"] = allowed and not waiting
             if self.advertisement and self.advertisement.dns:
                 frame["magicDNS"] = self.advertisement.dns
             frame["cursor"] = cursor
@@ -1524,7 +1603,8 @@ class Pairing(QDialog):
             else:
                 frame["session"] = self.session_id(self.selected)
             frame["target"] = self.selected
-            frame["panes"] = [{"id": key, "name": self.name(key), "state": self.pane_state(key)}
+            frame["panes"] = [{"id": key, "name": self.name(key), "state": self.pane_state(key),
+                               "session": self.session_id(key)}
                               for key in self.targets]
             frame["projects"] = ([{"id": key, "name": str(path)} for key, path in self.projects.items()]
                                  if self.launch.isChecked() and allowed else [])
@@ -1535,6 +1615,8 @@ class Pairing(QDialog):
             self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
 
     def stop(self):
+        self.probe_timer.stop()
+        self.probe = self.latency_ms = None
         self.network_timer.stop()
         if self.advertisement:
             self.advertisement.close()
@@ -1607,7 +1689,16 @@ def update_phone_button(button, active=None):
     states = {w.connection_state() for w in active}
     color = next((value for key, value in colors.items() if key in states), "#959ba6")
     button.setIcon(_make_git_tool_icon("phone", color, 16))
-    tip = "\n".join(sorted(w.summary() for w in active)) or t("toolbar.phone_share")
+    set_phone_tip(button, active)
+
+
+def set_phone_tip(button, active):
+    if active:
+        count = len(active)
+        title = label(f"手机共享 · {count} 台设备", f"Phone sharing · {count} device" if count == 1 else f"Phone sharing · {count} devices")
+        tip = title + "\n\n" + "\n\n".join(sorted(w.summary() for w in active))
+    else:
+        tip = t("toolbar.phone_share")
     button.setToolTip(tip)
     button.setAccessibleName(tip)
 
@@ -1624,10 +1715,12 @@ def update_phone_buttons():
             update_phone_button(button, active)
 
 
-def add_phone_actions(menu, window):
+def add_phone_actions(menu, window, owner):
     def set_permission(box, enabled):
         if not sip.isdeleted(window) and window.connection_state() != "inactive" and box.isEnabled():
             box.setChecked(enabled)
+            if owner is not window.parent() and not window.settings_warning.isHidden():
+                owner.statusBar().showMessage(window.settings_warning.text(), 8000)
 
     menu.addAction(label("管理共享…", "Manage sharing…"), window.restore_window)
     for box, title in ((window.control, label("允许执行命令", "Allow commands")),
@@ -1671,9 +1764,9 @@ def phone_menu(owner):
         title = (window.phone_name() + " · " + window.state_label()).replace("&", "&&")
         if len(active) == 1:
             menu.addAction(title).setEnabled(False)
-            add_phone_actions(menu, window)
+            add_phone_actions(menu, window, owner)
         else:
-            add_phone_actions(menu.addMenu(title), window)
+            add_phone_actions(menu.addMenu(title), window, owner)
     if active or controls_paused():
         menu.addSeparator()
         paused = controls_paused()

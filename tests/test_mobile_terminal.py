@@ -1343,3 +1343,82 @@ def test_idle_pane_ssh_requires_opt_in_and_can_be_removed(share, include_ssh):
         dialog.follow_ssh.click()
         assert not dialog.targets
     dialog.reject()
+
+
+def test_permission_save_failure_visible_in_invoking_window(share, monkeypatch):
+    dialog, term, phone, frames, _ = idle_share(share)
+    dialog.hide_sharing()
+    other = QMainWindow()
+    try:
+        def denied(*args):
+            raise OSError("Read-only test storage")
+
+        monkeypatch.setattr(mobile, "save_device", denied)
+        menu = mobile.phone_menu(other)
+        next(a for a in menu.actions() if a.isCheckable()).trigger()
+        assert dialog.control.isChecked() and not dialog.isVisible()
+        assert other.statusBar().currentMessage() == dialog.settings_warning.text() != ""
+        assert dialog.parent().statusBar().currentMessage() == dialog.settings_warning.text()
+    finally:
+        dialog.reject()
+        other.deleteLater()
+
+
+def test_locate_requires_current_authorized_pane_and_does_not_type(share, monkeypatch):
+    from window_navigator import WindowNavigatorPanel
+    dialog, writes = share
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    owner, term = dialog.parent(), dialog.terminal
+    term.get_split_label = lambda: None
+    owner.tab_terminals = {1: [term]}
+    owner.tab_widget = SimpleNamespace(tabText=lambda _: "Nursery")
+    clicks = []
+    owner._focus_terminal_tab = lambda idx, preferred: clicks.append((idx, preferred))
+    monkeypatch.setattr(WindowNavigatorPanel, "_activate_window", lambda win: clicks.append(win))
+
+    def request(key, ok):
+        frames.clear()
+        phone.sendTextMessage(json.dumps({"locate": key}))
+        wait_for(lambda: any(f.get("located") is ok for f in frames))
+
+    request(dialog.selected, False)
+    dialog.control.click()
+    request("old", False)
+    try:
+        mobile.pause_phone_control(True)
+        request(dialog.selected, False)
+    finally:
+        mobile.pause_phone_control(False)
+    assert not clicks
+    request(dialog.selected, True)
+    assert clicks == [(1, term), owner] and not writes
+    assert term.findChild(QWidget, "phoneLocation") is not None
+    request(dialog.selected, False)
+    wait_for(lambda: term.findChild(QWidget, "phoneLocation") is None)
+
+
+def test_live_latency_and_pane_counts_clear_after_disconnect(share):
+    dialog, _ = share
+    owner = dialog.parent()
+    owner.phone_btn = QPushButton(owner)
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.click()
+    dialog.approve()
+    wait_for(lambda: dialog.latency_ms is not None)
+    assert dialog.summary() in owner.phone_btn.toolTip()
+    assert " ms" in owner.phone_btn.toolTip() and dialog.probe_timer.isActive()
+    dialog.measure_latency()
+    dialog.receive_pong(dialog.phone, 850, b"old-pong")
+    assert dialog.probe is not None
+    dialog.receive_pong(dialog.phone, 850, dialog.probe)
+    assert "850 ms" in owner.phone_btn.toolTip()
+    dialog.terminal._cleaned_up = True
+    dialog.refresh()
+    assert mobile.label("0 个窗格", "0 panes") in owner.phone_btn.toolTip()
+    phone.abort()
+    wait_for(lambda: dialog.phone is None)
+    assert " ms" not in owner.phone_btn.toolTip()
+    assert not dialog.probe_timer.isActive()

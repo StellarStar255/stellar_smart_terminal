@@ -266,6 +266,16 @@ class TestWorkspacePreferences(unittest.TestCase):
     def test_phone_shortcut_follows_pin_and_opens_current_window(self):
         from i18n import t
 
+        first = self.windows[0]
+        self.assertTrue(all(w.phone_btn.isHidden() for w in self.windows))
+        opened = []
+        with patch.object(QMenu, "exec", lambda menu, *_: opened.append(menu)):
+            first._show_settings_popup_menu()
+        action = next(a for a in opened[0].actions() if a.text() == t("toolbar.show_phone_button"))
+        self.assertFalse(action.isChecked())
+        self.assertEqual(action.text(), t("toolbar.show_phone_button"))
+        action.trigger()
+        self.assertTrue(app_config.read_config()["show_phone_button"])
         with patch("mobile_terminal.show_pairing") as show_pairing:
             for w in self.windows:
                 for pinned in (True, False, True):
@@ -296,6 +306,20 @@ class TestWorkspacePreferences(unittest.TestCase):
                     show_pairing.assert_called_once_with(w)
                     show_pairing.reset_mock()
                     w.main_toolbar.collapse()
+
+        restored = MainWindow()
+        self.windows.append(restored)
+        self.assertTrue(restored._show_phone_button)
+        with patch.object(app_config, "update_config", return_value=False):
+            first._set_phone_button_visible(False)
+        self.assertTrue(first._show_phone_button)
+        first._set_phone_button_visible(False)
+        self.assertFalse(app_config.read_config()["show_phone_button"])
+        for w in self.windows:
+            for pinned in (False, True):
+                w.pin_row2_checkbox.setChecked(pinned)
+                self.assertTrue(w.phone_btn.isHidden())
+                self.assertNotIn(w.phone_btn, [w.main_toolbar.widgetForAction(a) for a in w.main_toolbar.actions()])
 
     def test_pin_preference_survives_another_windows_save(self):
         first, peer = self.windows

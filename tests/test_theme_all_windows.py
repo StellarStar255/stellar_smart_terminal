@@ -136,6 +136,7 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
             return image.pixelColor(image.width() // 2, round(4 * image.devicePixelRatio())).name()
 
         try:
+            window._set_phone_button_visible(True)
             window.pin_row2_checkbox.setChecked(True)
             window.raise_()
             window.activateWindow()
