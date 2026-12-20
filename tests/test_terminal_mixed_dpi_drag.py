@@ -49,13 +49,23 @@ def check_detach():
     source.setGeometry(50, 50, 1100, 780)
     QTest.qWait(100)
     child = source._detach_tab(source._add_new_tab(tab_name="Orchid"))
+
+    def wait_for_placement():
+        # A busy event loop can consume a whole qWait before the DPI
+        # correction timer fires. Check the final geometry after it runs.
+        for _ in range(100):
+            QTest.qWait(10)
+            if getattr(child, "_pending_move_geometry", None) is None:
+                return
+        raise AssertionError((child.geometry(), child._pending_move_geometry))
+
     try:
         initial = source.geometry()
         assert child.geometry() == initial
         for cancel in (True, False):
             session = GroupMoveSession([child], initial.center())
             session.drag_to(left.geometry().center())
-            QTest.qWait(100)
+            wait_for_placement()
             assert child.screen() is left
             assert child.size() == initial.size(), (child.geometry(), initial, left.geometry())
             if cancel:
@@ -63,7 +73,7 @@ def check_detach():
             else:
                 session.drag_to(initial.center())
                 session.finish(initial.center())
-            QTest.qWait(150)
+            wait_for_placement()
             assert child.screen() is desk
             assert child.geometry() == initial, child.geometry()
         for drag in (False, True, True):
@@ -76,13 +86,13 @@ def check_detach():
                     session.finish(target.geometry().center())
                 else:
                     assert move_windows_to_screen([child], target) == 1
-                QTest.qWait(150)
+                wait_for_placement()
                 assert child.screen() is target
                 assert child.geometry() == expected, (child.geometry(), expected)
             assert child.geometry() == initial
         for target in (left, left, desk):
             child._move_window_to_drop(target.geometry().center())
-            QTest.qWait(100)
+            wait_for_placement()
             assert child.screen() is target, (child.geometry(), target.geometry(), child.screen().name())
             assert child.size() == initial.size(), (child.geometry(), initial)
             assert target.availableGeometry().contains(child.geometry()), (target.geometry(), child.geometry())
