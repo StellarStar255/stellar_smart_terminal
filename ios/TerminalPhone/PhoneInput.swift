@@ -4,18 +4,38 @@ import ImageIO
 import UIKit
 import SwiftUI
 
-enum PhotoEncoder {
-    static func encode(_ data: Data) throws -> Data {
-        guard data.count <= 64 * 1024 * 1024,
-              let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            throw CocoaError(.fileReadCorruptFile)
+// Decode the preview at display size, without rasterizing a full attachment.
+struct PhotoThumbnail: View {
+    let data: Data
+    @State private var image: UIImage?
+    var body: some View {
+        Group {
+            if let image { Image(uiImage: image).resizable().scaledToFit() }
+            else { Image(systemName: "photo") }
+        }.task(id: data) {
+            image = nil
+            let small = await Task.detached(priority: .utility) {
+                PhotoEncoder.thumbnail(data, pixels: 228)
+            }.value
+            if !Task.isCancelled, let small { image = UIImage(cgImage: small) }
         }
+    }
+}
+
+enum PhotoEncoder {
+    static func thumbnail(_ data: Data, pixels: Int) -> CGImage? {
+        guard data.count <= 64 * 1024 * 1024,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 2048
+            kCGImageSourceThumbnailMaxPixelSize: pixels
         ]
-        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    static func encode(_ data: Data) throws -> Data {
+        guard let thumbnail = thumbnail(data, pixels: 2048),
               let jpeg = UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.92),
               jpeg.count <= 4 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
         return jpeg

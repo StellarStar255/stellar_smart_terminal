@@ -153,6 +153,7 @@ struct Pane: Identifiable {
     var project = ""
     var projectID = ""
     var launchFolder: String?
+    var occupiedByOther = false
     var inputStatus: String?
     static func ownership(_ row: [String: String]) -> String? {
         switch row["inputState"] {
@@ -747,9 +748,15 @@ final class Link: ObservableObject {
         return [activeName ?? connectionHost ?? "电脑", project, selectedName].filter { !$0.isEmpty }.joined(separator: " › ")
     }
 
+    func paneTitle(_ pane: Pane) -> String {
+        let title = aliases[pane.session] ?? pane.name
+        let matches = panes.filter { (aliases[$0.session] ?? $0.name) == title }
+        guard matches.count > 1, let index = matches.firstIndex(where: { $0.session == pane.session }) else { return title }
+        return title + " #\(index + 1)"
+    }
+
     func paneLabel(_ pane: Pane) -> String {
-        let title = alias(pane).isEmpty ? pane.name : alias(pane)
-        return [pane.project, title].filter { !$0.isEmpty }.joined(separator: " › ")
+        return [pane.project, paneTitle(pane)].filter { !$0.isEmpty }.joined(separator: " › ")
     }
 
     func pinned(_ pane: Pane) -> Bool { pinnedPanes.contains(pane.session) }
@@ -944,7 +951,7 @@ final class Link: ObservableObject {
     var selectedName: String {
         if waitingForTerminal { return panes.isEmpty ? "等待终端启动" : "选择共享终端" }
         guard let pane = panes.first(where: { $0.id == target }) else { return "当前终端" }
-        return aliases[pane.session] ?? pane.name
+        return paneTitle(pane)
     }
 
     func create(_ kind: String, project: String) {
@@ -992,12 +999,25 @@ final class Link: ObservableObject {
     @Published var acceptsPhotos = false
     @Published var sentImage = false
     private var sendingImage = false
+    private var supportsReceipts = false
+    @Published private(set) var pauseAfterPhoto = false
+    var uploadingPhotos: Bool { sendingImage && photoKey != nil }
+    private var cancelAfterPhoto = false
+    func pausePhotos(cancelRemaining: Bool = false) {
+        guard uploadingPhotos else { return }
+        cancelAfterPhoto = cancelRemaining
+        pauseAfterPhoto = true
+    }
     struct PasteItem: Identifiable {
+        let created = Date()
         let id = UUID()
         let title: String
         let text: String
     }
     struct PhotoBatch: Identifiable {
+        let created = Date()
+        let tokens = (0..<6).map { _ in UUID() }
+        var bytes: Int { remaining.reduce(0) { $0 + $1.count } }
         let id = UUID()
         let title: String
         let total: Int
@@ -1011,11 +1031,43 @@ final class Link: ObservableObject {
     var retryPhoto: Data? { currentBatch?.remaining.first }
     var currentBatch: PhotoBatch? { composerDestination.flatMap { batches[$0] } }
     func discardPhoto() {
-        if let key = composerDestination { batches[key] = nil }
+        if let item = currentBatch { discardRecovery(item.id) }
+    }
+    private struct Removed {
+        let key: DraftKey
+        let paste: PasteItem?
+        let photos: PhotoBatch?
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+    }
+    @Published private var removed: Removed?
+    private var removalTimer: Task<Void, Never>?
+    func canUndoRemoval(on computer: String) -> Bool {
+        guard let item = removed, item.key.computer == computer, item.deadline > .now else { return false }
+        if let group = item.photos {
+            return batches[item.key] == nil && batches.count < 12 &&
+                batches.values.reduce(group.bytes) { $0 + $1.bytes } <= 32 * 1024 * 1024
+        }
+        return pastes[item.key] == nil && pastes.count < 16
+    }
+    func undoRemoval(on computer: String) {
+        guard canUndoRemoval(on: computer), let item = removed else { return }
+        if let photos = item.photos { batches[item.key] = photos }
+        if let paste = item.paste { pastes[item.key] = paste }
+        removed = nil
     }
     func discardRecovery(_ id: UUID) {
-        if let key = pastes.first(where: { $0.value.id == id })?.key { pastes[key] = nil }
-        if let key = batches.first(where: { $0.value.id == id })?.key, key != photoKey { batches[key] = nil }
+        if let (key, paste) = pastes.first(where: { $0.value.id == id }) {
+            removed = Removed(key: key, paste: paste, photos: nil)
+            pastes[key] = nil
+        } else if let (key, group) = batches.first(where: { $0.value.id == id }), key != photoKey {
+            removed = Removed(key: key, paste: nil, photos: group)
+            batches[key] = nil
+        } else { return }
+        removalTimer?.cancel()
+        removalTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.removed = nil
+        }
     }
     var canRecoverPaste: Bool { composerDestination.flatMap { pastes[$0] } != nil }
     func recoverPaste() {
@@ -1023,9 +1075,10 @@ final class Link: ObservableObject {
         draft = item.text
     }
     func discardPaste() {
-        if let key = composerDestination { pastes[key] = nil }
+        if let key = composerDestination, let item = pastes[key] { discardRecovery(item.id) }
     }
     private func clearRecovery(for pin: String? = nil) {
+        if let key = removed?.key, pin == nil ? !key.persistent : key.computer == pin { removed = nil }
         pastes = pastes.filter { pin == nil ? $0.key.persistent : $0.key.computer != pin }
         batches = batches.filter { pin == nil ? $0.key.persistent : $0.key.computer != pin }
     }
@@ -1089,8 +1142,12 @@ final class Link: ObservableObject {
 
     func computerName(_ record: Invite) -> String {
         let name = computerAliases[record.pin] ?? record.title
-        let duplicate = computers.contains { $0.pin != record.pin && (computerAliases[$0.pin] ?? $0.title) == name }
-        return duplicate ? name + " · " + record.address : name
+        let peers = computers.filter { (computerAliases[$0.pin] ?? $0.title) == name }
+        guard peers.count > 1 else { return name }
+        let address = name + " · " + record.address
+        let same = peers.filter { $0.address == record.address }.map(\.pin).sorted()
+        guard same.count > 1, let position = same.firstIndex(of: record.pin) else { return address }
+        return address + " #\(position + 1)"
     }
     func computerAlias(_ record: Invite) -> String { computerAliases[record.pin] ?? "" }
 
@@ -2040,7 +2097,12 @@ final class Link: ObservableObject {
                 }
                 if let text = reply["screen"] as? String {
                     if let frame = reply["frameID"] as? String {
-                        self.send(["seenFrame": frame], on: ws)
+                        var ack: [String: Any] = ["seenFrame": frame]
+                        if reply["adaptiveFrames"] as? Bool == true,
+                           self.frozen != nil || ProcessInfo.processInfo.isLowPowerModeEnabled {
+                            ack["economy"] = true
+                        }
+                        self.send(ack, on: ws)
                     }
                     // holdFrame updates liveFrame, so capture the outgoing session first.
                     if let next = reply["target"] as? String, next != self.target {
@@ -2085,7 +2147,8 @@ final class Link: ObservableObject {
                             guard let key = row["id"], let name = row["name"] else { return nil }
                             return Pane(session: row["session"] ?? key, state: row["state"] ?? "idle", unread: row["unread"] == "1", id: key, name: name,
                                         window: row["window"] ?? "", windowID: row["windowID"] ?? "",
-                                        project: row["project"] ?? "", projectID: row["projectID"] ?? "", launchFolder: row["launchFolder"], inputStatus: Pane.ownership(row))
+                                        project: row["project"] ?? "", projectID: row["projectID"] ?? "", launchFolder: row["launchFolder"],
+                                        occupiedByOther: row["inputState"] == "busy", inputStatus: Pane.ownership(row))
                         }
                         if !self.visitedOrder.isEmpty {
                             let live = Set(self.panes.map(\.session))
@@ -2134,6 +2197,7 @@ final class Link: ObservableObject {
                     self.controlPaused = reply["paused"] as? Bool == true
                     self.issue = nil
                     self.remoteControl = !self.waitingForTerminal && reply["control"] as? Bool == true
+                    self.supportsReceipts = reply["photoReceipts"] as? Bool == true
                     self.acceptsPhotos = reply["images"] as? Bool == true
                     if let pane = self.locateAfterSelection, !self.switching {
                         self.locateAfterSelection = nil
@@ -2143,6 +2207,9 @@ final class Link: ObservableObject {
                         } else {
                             self.error = "终端或权限已变化，未在电脑上定位"
                         }
+                    }
+                    if self.uploadingPhotos && (!self.control || self.inputBusy || !self.acceptsPhotos) {
+                        self.pauseAfterPhoto = true
                     }
                     if !self.control || self.inputBusy {
                         self.keystrokes.removeAll()
@@ -2215,17 +2282,27 @@ final class Link: ObservableObject {
                         if ok {
                             batch.remaining.removeFirst()
                             self.batches[key] = batch.remaining.isEmpty ? nil : batch
-                            if !batch.remaining.isEmpty {
+                            if !batch.remaining.isEmpty && !self.pauseAfterPhoto {
                                 self.sendNextPhoto()
                                 self.receive(on: ws)
                                 return
                             }
                         }
-                        self.showDelivery(ok ? "已确认全部 \(batch.total) 张图片，请核对终端后再回车" :
-                            "第 \(batch.completed + 1) 张未被接受，后续图片未发送", temporary: true)
                         self.photoKey = nil
+                        let message: String
+                        if !ok {
+                            message = "第 \(batch.completed + 1) 张未被接受，后续图片未发送"
+                        } else if batch.remaining.isEmpty {
+                            message = "已确认全部 \(batch.total) 张图片，请核对终端后再回车"
+                        } else if self.cancelAfterPhoto {
+                            self.discardRecovery(batch.id)
+                            message = "已取消剩余 \(batch.remaining.count) 张图片"
+                        } else {
+                            message = "已暂停 · 剩余 \(batch.remaining.count) 张"
+                        }
+                        self.showDelivery(message, temporary: true)
                     }
-                    self.sentImage = self.sendingImage && ok
+                    self.sentImage = self.sendingImage && ok && !self.cancelAfterPhoto && self.currentBatch == nil
                     self.sendingImage = false
                     if returnRejected {
                         self.error = "文字已输入，回车未被接受，草稿已保留，请先核对终端"
@@ -2343,8 +2420,8 @@ final class Link: ObservableObject {
         transmit(data, on: ws, binary: false)
     }
 
-    func sendPhotos(_ images: [Data], to destination: String, key: DraftKey) {
-        guard key == composerDestination, destination == target, frozen == nil, !inputBusy, acceptsPhotos,
+    func sendPhotos(_ images: [Data], to destination: String, key: DraftKey, oneOnly: Bool = false) {
+        guard !sending, key == composerDestination, destination == target, frozen == nil, !inputBusy, acceptsPhotos,
               target.utf8.count == 24, !images.isEmpty, images.count <= 6 else {
             error = "目标或权限已变化，请重新检查图片"
             return
@@ -2359,6 +2436,8 @@ final class Link: ObservableObject {
             }
             batches[key] = PhotoBatch(title: destinationLabel, total: images.count, remaining: images)
         }
+        cancelAfterPhoto = false
+        pauseAfterPhoto = oneOnly
         photoKey = key
         photoTarget = destination
         sentImage = false
@@ -2381,7 +2460,14 @@ final class Link: ObservableObject {
         sending = true
         commandStarted = .now
         showDelivery("已确认 \(batch.completed)/\(batch.total) · 正在发送第 \(batch.completed + 1) 张")
-        transmit(Data(target.utf8) + jpeg, on: ws, binary: true)
+        var packet = Data(target.utf8)
+        if supportsReceipts {
+            packet.append(contentsOf: "STI1".utf8)
+            var token = batch.tokens[batch.completed].uuid
+            withUnsafeBytes(of: &token) { packet.append(contentsOf: $0) }
+        }
+        packet.append(jpeg)
+        transmit(packet, on: ws, binary: true)
     }
 
     private func transmit(_ data: Data, on ws: NWConnection, binary: Bool) {
@@ -2501,6 +2587,12 @@ final class Link: ObservableObject {
             message["afterText"] = ticket
             self.send(message, on: ws)
         }
+    }
+
+    func submitMenu(_ content: String, to key: DraftKey?, execute: Bool, retry: Bool) {
+        guard let key, key == composerDestination, !content.isEmpty, content == draft,
+              retry == canRetryReturn else { return }
+        submit(execute: execute)
     }
 
     func submit(execute: Bool = true) {

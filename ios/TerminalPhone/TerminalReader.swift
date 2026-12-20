@@ -137,6 +137,9 @@ struct TerminalReader: View {
                 .onChange(of: screen) { _, _ in
                     if !typing || (cursor == nil && followOutput) { follow(reader) }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidChangeFrameNotification)) { _ in
+                    if typing { follow(reader) }
+                }
                 .onChange(of: area.size) { _, _ in follow(reader) }
                 .onChange(of: size) { _, _ in follow(reader) }
                 .onChange(of: wrap) { _, _ in follow(reader) }

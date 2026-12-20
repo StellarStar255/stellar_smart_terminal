@@ -80,12 +80,21 @@ def peer(folder, *, stress=False):
 
         panes[0]._write_to_backend = consume
     # Reject the first attachment and interrupt a second pane mid-batch.
-    replies = [False, True, False, True, True, True]
+    replies = [False, True, False, True, True, True, True, True]
+
+    tokens = []
 
     def image_reply(socket, payload):
-        if not replies or bytes(payload) != dialog.selected.encode() + b"Maple":
+        data = bytes(payload)
+        if not replies or data[:28] != dialog.selected.encode() + b"STI1" or data[44:] != b"Maple":
             (folder / "unexpected-write").touch()
             return
+        token = data[28:44]
+        # Same JPEG at distinct positions must get distinct IDs. Retries retain theirs.
+        repeat = {3: 2, 7: 0}.get(len(tokens))
+        if (token in tokens if repeat is None else token != tokens[repeat]):
+            (folder / "unexpected-write").touch()
+        tokens.append(token)
         socket.sendTextMessage(json.dumps({"accepted": replies.pop(0)}))
 
     dialog.receive_image = image_reply

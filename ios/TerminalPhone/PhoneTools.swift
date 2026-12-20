@@ -1,13 +1,29 @@
 import SwiftUI
 
 extension Link {
+    func attentionSummary(at date: Date) -> String {
+        var waiting = 0, failed = 0, unknown = 0
+        for peer in attentionComputers {
+            guard let counts = summary(for: peer), !staleSummary(peer.pin, at: date) else {
+                unknown += 1
+                continue
+            }
+            waiting += counts.waiting
+            failed += counts.failed
+        }
+        let suffix = unknown == 0 ? "" : " · \(unknown) 台待更新"
+        return "待操作 \(waiting) · 失败 \(failed)" + suffix
+    }
+
     var attentionPanes: [Pane] {
         panes.filter { $0.state == "waiting" } +
         panes.filter { $0.state == "failed" } +
         panes.filter { $0.unread && $0.state != "waiting" && $0.state != "failed" }
     }
 
-    func adjacentPane(_ movement: CGSize) -> String? {
+    func adjacentPane(_ movement: CGSize, recent: Bool = false) -> String? {
+        let visited = Set(recentPanes.map(\.id) + [target])
+        let panes = recent && visited.count > 1 ? self.panes.filter { visited.contains($0.id) } : self.panes
         guard panes.count > 1, abs(movement.width) >= 72, abs(movement.width) > 2 * abs(movement.height),
               let index = panes.firstIndex(where: { $0.id == target }) else { return nil }
         let delta = movement.width < 0 ? 1 : -1

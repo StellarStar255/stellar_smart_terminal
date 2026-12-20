@@ -323,7 +323,10 @@ def test_phone_jpeg_requires_live_permission(share, tmp_path):
     term = dialog.terminal
     client, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
     wait_for(lambda: frames)
+    dialog.remember.setChecked(True)
     dialog.approve()
+    wait_for(lambda: any("credential" in m for m in frames))
+    token = next(m["credential"] for m in frames if "credential" in m)
     term._image_save_candidates = lambda: [tmp_path]
     delivered = []
     term._type_media_path = lambda path, *_: delivered.append(path) is None
@@ -346,16 +349,43 @@ def test_phone_jpeg_requires_live_permission(share, tmp_path):
         send(dialog.primary.encode()+b"invalid", False)
         send(b"x"*24 + payload[24:], False)
         assert not delivered
-        send(payload, True)
+        tagged = payload[:24] + b"STI1" + bytes(range(16)) + payload[24:]
+        # Disconnect after the terminal accepts the path but before the ACK
+        # reaches the client. Retry on a new authenticated socket.
+        def drop_after_paste(path, *_):
+            delivered.append(path)
+            dialog.phone.abort()
+            return True
+
+        term._type_media_path = drop_after_paste
+        client.sendBinaryMessage(tagged)
+        wait_for(lambda: delivered and dialog.phone is None)
+        assert not any(m.get("accepted") for m in frames)
+        client, frames = connect(dialog, {"resume": token})
+        wait_for(lambda: any(m.get("control") for m in frames))
+        term._type_media_path = lambda path, *_: delivered.append(path) is None
+        send(tagged, True)
+        send(tagged + b"x", False)
         assert len(delivered) == 1
         assert QImage(delivered[0]).size() == image.size()
+        for index in range(6):
+            block = tagged[:28] + bytes([index]) * 16 + tagged[44:]
+            client.sendBinaryMessage(block)
+            wait_for(lambda: dialog.image_job is not None)
+            for line in range(30):
+                term.screen.display = [f"Page {index}-{line}"]
+                dialog.refresh()
+            wait_for(lambda: len(delivered) == index + 2)
+            send(block, True)
+            assert len(delivered) == index + 2
+        send(payload, True)  # Legacy client with no ID
         gate = threading.Event()
         pool.submit(gate.wait, 3)
         client.sendBinaryMessage(payload)
         wait_for(lambda: dialog.image_job is not None)
         dialog.control.click()
         gate.set()
-    assert len(delivered) == len(list(tmp_path.glob("*.png"))) == 1
+    assert len(delivered) == len(list(tmp_path.glob("*.png"))) == 8
 
 
 def test_phone_repeated_network_changes_and_sleep(share):
@@ -2018,7 +2048,7 @@ def test_status_bar_renewal_is_scoped_to_current_deadline(share, index, extra):
 @pytest.mark.skipif(not os.getenv("STELLAR_PHONE_SOAK"), reason="Five-minute phone sharing soak")
 def test_phone_sharing_soak(share):
     first, writes = share
-    duration = 1800 if os.getenv("STELLAR_PHONE_SOAK") == "long" else 300
+    duration = {"long": 1800, "extended": 7200}.get(os.getenv("STELLAR_PHONE_SOAK"), 300)
     second = mobile.Pairing(first.parent(), first.terminal, mobile.new_device_file())
     second.show()
     second.start.click()
@@ -2026,7 +2056,7 @@ def test_phone_sharing_soak(share):
     try:
         for window, name in ((first, "Linen"), (second, "Cotton")):
             window.nickname.setText(name)
-            window.duration.setCurrentIndex(2 if duration > 300 else 1)
+            window.duration.setCurrentIndex(3 if duration > 1800 else 2 if duration > 300 else 1)
             phone, frames = connect(window, {"secret": window.secret, "v": 2})
             wait_for(lambda: frames)
             window.remember.setChecked(True)
@@ -2353,12 +2383,16 @@ def test_slow_reader_coalesces_output_and_prioritizes_access(share):
     phone.sendTextMessage(json.dumps({"ping": True}))
     wait_for(lambda: frames[-1].get("pong"))
     assert len([f for f in frames if "frameID" in f]) == 1
-    phone.sendTextMessage(json.dumps({"seenFrame": first}))
+    phone.sendTextMessage(json.dumps({"seenFrame": first, "economy": True}))
     wait_for(lambda: frames[-1].get("screen") == "line 39")
     second = frames[-1]["frameID"]
+    assert dialog.timer.interval() == 1000
+    phone.sendTextMessage(json.dumps({"seenFrame": second}))
+    wait_for(lambda: dialog.inflight is None)
     dialog.control.click()
     wait_for(lambda: frames[-1].get("control"))
     assert frames[-1]["frameID"] != second
+    assert dialog.timer.interval() == 500
     dialog.terminal.screen.display = ["last"]
     dialog.inflight = (frames[-1]["frameID"], time.monotonic() - 1)
     dialog.refresh()

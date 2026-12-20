@@ -80,6 +80,12 @@ extension Console {
         view.undoManager?.redo()
         guard await wait(until: { link.draft == "Maple Leaf" }) else { return }
         fullEditor = nil
+        try? await Task.sleep(for: .milliseconds(800))
+        stage("offline drafts")
+        showingDrafts = true
+        try? await Task.sleep(for: .seconds(1))
+        guard showingDrafts, link.draft == "Maple Leaf", link.activePin == current else { return }
+        showingDrafts = false
         stage("PASS")
     }
 }

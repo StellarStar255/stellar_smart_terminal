@@ -141,6 +141,41 @@ extension Link {
         precondition(row == visibleRow())
         window.isHidden = true
         window.rootViewController = nil
+        stage("caret after keyboard resize")
+        let caretSample = String(repeating: "Orchard\n", count: 72)
+        let offset = 60 * "Orchard\n".utf16.count
+        let terminal = UIHostingController(rootView: TerminalReader(
+            screen: caretSample, colors: [], cursor: offset, enabled: false,
+            typing: .constant(true), composing: .constant(false), sendText: { _ in }, sendKey: { _ in },
+            size: .constant(14), wrap: true, swipe: { _ in }, frozen: .constant(nil),
+            restoredAnchor: nil, inspect: { _, _ in }, remember: { _ in }))
+        let container = UIViewController()
+        window.rootViewController = container
+        window.isHidden = false
+        container.addChild(terminal)
+        container.view.addSubview(terminal.view)
+        terminal.didMove(toParent: container)
+        func cursorVisible() -> Bool {
+            guard let view = findText(terminal.view), view.text == caretSample,
+                  let position = view.position(from: view.beginningOfDocument, offset: offset) else { return false }
+            let rect = view.convert(view.caretRect(for: position), to: terminal.view)
+            return rect.minY >= 0 && rect.maxY <= terminal.view.bounds.height
+        }
+        for height in [460, 172, 320] {
+            terminal.view.frame = CGRect(x: 0, y: 80, width: 320, height: height)
+            terminal.view.layoutIfNeeded()
+            NotificationCenter.default.post(name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
+            await until { cursorVisible() }
+        }
+        window.isHidden = true
+        window.rootViewController = nil
+        stage("thumbnail")
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 500, height: 250))
+        let source = renderer.jpegData(withCompressionQuality: 0.8) { context in
+            context.fill(CGRect(x: 0, y: 0, width: 500, height: 250))
+        }
+        let thumbnail = PhotoEncoder.thumbnail(source, pixels: 228)
+        precondition(thumbnail?.width == 228 && thumbnail?.height == 114)
         stage("history limits")
         loadHistory()
         await until { !self.loadingHistory }
@@ -221,6 +256,12 @@ extension Link {
         type("one\ntwo", to: target)
         precondition(draft.count == 301 && canRecoverPaste)
         discardPaste()
+        precondition(!canRecoverPaste && canUndoRemoval(on: composerDestination!.computer))
+        undoRemoval(on: "unknown")
+        precondition(!canRecoverPaste)
+        undoRemoval(on: composerDestination!.computer)
+        precondition(canRecoverPaste)
+        discardPaste()
         draft = "one\ntwo"
         submit()
         precondition(resendRequest?.uncertain == false && !sending)
@@ -254,9 +295,42 @@ extension Link {
         recoverPaste()
         precondition(draft == "Cedar\nNotes")
         draft = ""
+        precondition(recentPanes.first?.id == original)
+        precondition(adjacentPane(CGSize(width: 90, height: 2), recent: true) == original)
+        precondition(adjacentPane(CGSize(width: -90, height: 90), recent: true) == nil)
+        let firstPane = recentPanes.first!
+        togglePin(firstPane)
+        precondition(pinned(firstPane) && matchingPanes("").first?.id == original)
+        togglePin(firstPane)
+        rename(firstPane, to: "Mint")
+        rename(other, to: "Mint")
+        precondition(paneTitle(firstPane) != paneTitle(other))
+        rename(firstPane, to: "")
+        rename(other, to: "")
+        submitMenu("stale", to: originKey, execute: true, retry: false)
+        precondition(!sending)
+        let retryToken = currentBatch!.tokens[1]
+        discardPhoto()
+        precondition(currentBatch == nil)
+        undoRemoval(on: composerDestination!.computer)
+        precondition(currentBatch!.tokens[1] == retryToken)
+        sendPhotos(currentBatch!.remaining, to: target, key: composerDestination!, oneOnly: true)
+        await until { !self.sending }
+        precondition(!sentImage && currentBatch?.completed == 2)
         sendPhotos(currentBatch!.remaining, to: target, key: composerDestination!)
         await until { !self.sending }
         precondition(sentImage && batches[originKey] != nil && batches.count == 1)
+        sendPhotos([photo, photo, photo], to: target, key: composerDestination!)
+        pausePhotos()
+        await until { !self.sending }
+        precondition(currentBatch?.completed == 1)
+        sendPhotos(currentBatch!.remaining, to: target, key: composerDestination!)
+        pausePhotos(cancelRemaining: true)
+        await until { !self.sending }
+        precondition(currentBatch == nil && !sentImage)
+        undoRemoval(on: composerDestination!.computer)
+        precondition(currentBatch?.completed == 2 && currentBatch?.remaining == [photo])
+        discardPhoto()
         select(original)
         await until { self.target == original && !self.switching }
         precondition(canRecoverPaste && draft == "unfinished")
@@ -395,6 +469,8 @@ extension Link {
             ranking.updateSummary(peer.pin, counts: counts)
         }
         precondition(ranking.attentionComputers.map(\.pin) == [3, 2, 1, 0, 4].map { offline[$0].pin })
+        precondition(Set(offline.map(ranking.computerName)).count == offline.count)
+        precondition(ranking.attentionSummary(at: Date().addingTimeInterval(90)).contains("待操作 0 · 失败 0"))
         for item in offline { ranking.snapshots[item.pin] = nil }
         stage("stored computer information")
         groupComputer(reachable, name: "  Library  ")

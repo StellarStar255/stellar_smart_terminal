@@ -154,6 +154,89 @@ struct DraftBox: View {
         }
     }
 
+    private var showEmpty: Bool {
+        guard filtered.isEmpty, skipped == 0, message.isEmpty else { return false }
+        return !link.pastes.keys.contains { $0.computer == computer }
+            && !link.batches.keys.contains { $0.computer == computer }
+    }
+
+    private var draftRows: some View {
+        ForEach(filtered) { entry in
+            Section {
+                Text(entry.text).textSelection(.enabled)
+                HStack {
+                    Button("复制") {
+                        UIPasteboard.general.setItems([["public.utf8-plain-text": entry.text]], options: [.localOnly: true])
+                        message = "已复制"
+                    }
+                    Spacer()
+                    Button("恢复到当前终端") {
+                        if let destination, DraftStore.identifier(destination) == entry.id, link.draft.isEmpty || link.draft == entry.text { restore(entry) }
+                        else { replacement = entry }
+                    }.disabled(!canRestore)
+                    Spacer()
+                    if !entry.unsaved {
+                        Button("删除", role: .destructive) { deleting = entry }
+                    }
+                }.buttonStyle(.borderless)
+                if entry.unsaved {
+                    HStack {
+                        Button("保存到本机") {
+                            do { try link.resolveDraft(entry, save: true); reloadID = UUID() }
+                            catch { message = "保存失败，请检查草稿内容和设备存储后重试" }
+                        }
+                        Spacer()
+                        Button("放弃修改", role: .destructive) { deleting = entry }
+                    }.buttonStyle(.borderless)
+                }
+            } header: {
+                VStack(alignment: .leading) {
+                    if entry.uncertain { Label("发送未确认，重发前请核对", systemImage: "exclamationmark.circle").foregroundStyle(.orange) }
+                    if entry.unsaved { Label("尚未保存 · 仅在内存中", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                    Text(entry.project).textCase(nil)
+                    Text(entry.modified.formatted(date: .abbreviated, time: .shortened))
+                }
+            }
+        }
+    }
+
+    private var deviceOverview: some View {
+        DisclosureGroup("各电脑的本机草稿") {
+            ForEach(link.orderedComputers, id: \.pin) { peer in
+                Button {
+                    computer = peer.pin
+                    query = ""
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(link.computerName(peer))
+                        TimelineView(.periodic(from: .now, by: 15)) { tick in
+                            Text(link.computerStatus(peer, now: tick.date) + " · " + localSummary(peer.pin))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: reloadID) {
+            let pins = link.computers.map(\.pin)
+            for pin in pins {
+                let result = await Task.detached(priority: .utility) { try? DraftStore.list(pin) }.value
+                guard !Task.isCancelled else { return }
+                if let result {
+                    let count = link.visibleDrafts(result.entries, for: pin).count
+                    draftCounts[pin] = "\(count) 条草稿" + (result.skipped > 0 ? " · 部分不可读" : "")
+                } else { draftCounts[pin] = "无法读取" }
+            }
+        }
+    }
+
+    @State private var draftCounts: [String: String] = [:]
+    private func localSummary(_ pin: String) -> String {
+        let texts = link.pastes.keys.filter { $0.computer == pin }.count
+        let photos = link.batches.filter { $0.key.computer == pin }.values.reduce(0) { $0 + $1.remaining.count }
+        return (draftCounts[pin] ?? "读取中") + " · 暂存 \(texts) 条文字、\(photos) 张图片"
+    }
+
     private var filtered: [SavedDraft] {
         link.visibleDrafts(entries, for: computer).filter { query.isEmpty || $0.project.localizedStandardContains(query) || $0.text.localizedStandardContains(query) }
     }
@@ -173,6 +256,7 @@ struct DraftBox: View {
         NavigationStack {
             List {
                 Section {
+                    if link.computers.count > 1 { deviceOverview }
                     Toggle("自动保存多行草稿", isOn: $link.autosaveDrafts)
                     Picker("电脑", selection: $computer) {
                         Text("选择电脑").tag("")
@@ -187,44 +271,8 @@ struct DraftBox: View {
                 }
                 if !message.isEmpty { Text(message).foregroundStyle(.orange) }
                 if loading { ProgressView("正在读取草稿…") }
-                else if filtered.isEmpty && skipped == 0 && message.isEmpty { Text(query.isEmpty ? "暂无已保存的草稿" : "没有匹配的草稿").foregroundStyle(.secondary) }
-                ForEach(filtered) { entry in
-                    Section {
-                        Text(entry.text).textSelection(.enabled)
-                        HStack {
-                            Button("复制") {
-                                UIPasteboard.general.setItems([["public.utf8-plain-text": entry.text]], options: [.localOnly: true])
-                                message = "已复制"
-                            }
-                            Spacer()
-                            Button("恢复到当前终端") {
-                                if let destination, DraftStore.identifier(destination) == entry.id, link.draft.isEmpty || link.draft == entry.text { restore(entry) }
-                                else { replacement = entry }
-                            }.disabled(!canRestore)
-                            Spacer()
-                            if !entry.unsaved {
-                                Button("删除", role: .destructive) { deleting = entry }
-                            }
-                        }.buttonStyle(.borderless)
-                        if entry.unsaved {
-                            HStack {
-                                Button("保存到本机") {
-                                    do { try link.resolveDraft(entry, save: true); reloadID = UUID() }
-                                    catch { message = "保存失败，请检查草稿内容和设备存储后重试" }
-                                }
-                                Spacer()
-                                Button("放弃修改", role: .destructive) { deleting = entry }
-                            }.buttonStyle(.borderless)
-                        }
-                    } header: {
-                        VStack(alignment: .leading) {
-                            if entry.uncertain { Label("发送未确认，重发前请核对", systemImage: "exclamationmark.circle").foregroundStyle(.orange) }
-                            if entry.unsaved { Label("尚未保存 · 仅在内存中", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-                            Text(entry.project).textCase(nil)
-                            Text(entry.modified.formatted(date: .abbreviated, time: .shortened))
-                        }
-                    }
-                }
+                else if showEmpty { Text(query.isEmpty ? "暂无已保存的草稿" : "没有匹配的草稿").foregroundStyle(.secondary) }
+                draftRows
             }
             .navigationTitle("草稿箱").navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "搜索项目、终端或草稿")
@@ -244,6 +292,7 @@ struct DraftBox: View {
             }
             .alert(deleting?.unsaved == true ? "放弃未保存的修改？已保存的版本将保留。" : "删除这条草稿？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { entry in
                 Button(entry.unsaved ? "放弃修改" : "删除", role: .destructive) {
+                    guard entry.computer == computer else { return }
                     do {
                         if entry.unsaved { try link.resolveDraft(entry, save: false) }
                         else { try link.deleteDraft(entry) }
@@ -535,11 +584,17 @@ private struct RecoveryItems: View {
             .filter { query.isEmpty || $0.title.localizedStandardContains(query) || $0.text.localizedStandardContains(query) }
         let photos = link.batches.filter { $0.key.computer == computer }.map(\.value)
             .filter { query.isEmpty || $0.title.localizedStandardContains(query) }
+        if link.canUndoRemoval(on: computer) {
+            Button("撤销移除暂存", systemImage: "arrow.uturn.backward") { link.undoRemoval(on: computer) }
+        }
         if !texts.isEmpty || !photos.isEmpty {
             Section {
                 ForEach(texts.sorted { $0.title < $1.title }) { item in
                     VStack(alignment: .leading) {
                         Text(item.title).font(.caption)
+                        Text(item.created.formatted(date: .abbreviated, time: .shortened) + " · " +
+                             ByteCountFormatter.string(fromByteCount: Int64(item.text.utf8.count), countStyle: .file))
+                            .font(.caption2).foregroundStyle(.secondary)
                         Text(item.text).lineLimit(4).textSelection(.enabled)
                         HStack {
                             Button("复制全文") { copy(["public.utf8-plain-text": item.text]) }
@@ -551,15 +606,16 @@ private struct RecoveryItems: View {
                 ForEach(photos.sorted { $0.title < $1.title }) { batch in
                     VStack(alignment: .leading) {
                         Text(batch.title).font(.caption)
+                        Text(batch.created.formatted(date: .abbreviated, time: .shortened) + " · " +
+                             ByteCountFormatter.string(fromByteCount: Int64(batch.bytes), countStyle: .file))
+                            .font(.caption2).foregroundStyle(.secondary)
                         Text("已确认 \(batch.completed)/\(batch.total) · 点图片复制").font(.footnote)
                         ScrollView(.horizontal) {
                             HStack {
                                 ForEach(batch.remaining.indices, id: \.self) { i in
                                     let data = batch.remaining[i]
                                     Button { copy(["public.jpeg": data]) } label: {
-                                        if let image = UIImage(data: data) {
-                                            Image(uiImage: image).resizable().scaledToFit().frame(width: 76, height: 64)
-                                        }
+                                        PhotoThumbnail(data: data).frame(width: 76, height: 64)
                                     }.buttonStyle(.borderless).accessibilityLabel("复制第 \(batch.completed + i + 1) 张")
                                 }
                             }

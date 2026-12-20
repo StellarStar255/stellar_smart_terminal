@@ -292,6 +292,7 @@ def input_bytes(message, application_cursor=False):
 
 MAX_IMAGE = 4 * 1024 * 1024
 TARGET_BYTES = 24
+PHOTO_HEADER = 20  # STI1 and a per-delivery UUID
 
 
 def save_phone_image(jpeg, candidates):
@@ -1831,7 +1832,7 @@ class Pairing(QDialog):
     def cancel_image(self):
         if self.image_job is None:
             return
-        future, socket, _ = self.image_job
+        future, socket, _, _ = self.image_job
         self.image_timer.stop()
         self.image_job = None
         future.add_done_callback(discard_image)
@@ -1850,7 +1851,7 @@ class Pairing(QDialog):
             return
         key = self.selected
         if (not self.permits(socket, key) or self.image_job is not None or self.pending_launch
-                or not TARGET_BYTES < len(payload) <= MAX_IMAGE + TARGET_BYTES
+                or not TARGET_BYTES < len(payload) <= MAX_IMAGE + TARGET_BYTES + PHOTO_HEADER
                 or bytes(payload[:TARGET_BYTES]) != key.encode()):
             socket.sendTextMessage('{"accepted":false}')
             return
@@ -1861,15 +1862,33 @@ class Pairing(QDialog):
         if not self.image_target_is_local(key):
             socket.sendTextMessage(json.dumps({"accepted": False, "reason": "图片仅支持本地终端"}))
             return
+        jpeg = bytes(payload[TARGET_BYTES:])
+        receipt = None
+        if jpeg.startswith(b"STI1"):
+            token, jpeg = jpeg[4:PHOTO_HEADER], jpeg[PHOTO_HEADER:]
+            if len(token) != 16 or not 0 < len(jpeg) <= MAX_IMAGE:
+                socket.sendTextMessage('{"accepted":false}')
+                return
+            # Keep only receipts for this live process across websocket reconnects.
+            backend = self.targets[key][2]
+            previous, receipts = getattr(term, "_phone_receipts", (None, {}))
+            if previous is not backend:
+                receipts = {}
+                term._phone_receipts = backend, receipts
+            digest = hashlib.sha256(jpeg).digest()
+            if token in receipts:
+                socket.sendTextMessage(json.dumps({"accepted": receipts[token] == digest}))
+                return
+            receipt = receipts, token, digest
         future = term._get_clipboard_executor().submit(
-            save_phone_image, bytes(payload[TARGET_BYTES:]), term._image_save_candidates())
-        self.image_job = future, socket, key
+            save_phone_image, jpeg, term._image_save_candidates())
+        self.image_job = future, socket, key, receipt
         self.image_timer.start(40)
 
     def finish_image(self):
         if not self.image_job:
             return
-        future, socket, key = self.image_job
+        future, socket, key, receipt = self.image_job
         if not future.done():
             return
         self.image_job = None
@@ -1889,6 +1908,11 @@ class Pairing(QDialog):
                 with phone_write(term):
                     reply["accepted"] = term._type_media_path(path, "", " ", path)
                 if reply["accepted"]:
+                    if receipt:
+                        receipts, token, digest = receipt
+                        if len(receipts) >= 512:
+                            del receipts[next(iter(receipts))]
+                        receipts[token] = digest
                     self.note_input(term)
         elif not path:
             reply["reason"] = "电脑无法保存图片，请检查图片格式和磁盘空间"
@@ -1956,6 +1980,7 @@ class Pairing(QDialog):
         self.page_cursor = None
         self.colors_enabled = login.get("colors") == "1"
         self.last_frame_at = 0.0
+        self.economy_frames = False
         self.frame_ack = login.get("frameAck") == "1"
         self.inflight = None
         self.deferred = False
@@ -2046,8 +2071,9 @@ class Pairing(QDialog):
         if socket is not self.phone:
             socket.abort()
             return
-        if self.approved and self.frame_ack and set(message) == {"seenFrame"}:
+        if self.approved and self.frame_ack and "seenFrame" in message and set(message) <= {"seenFrame", "economy"}:
             if self.inflight and message["seenFrame"] == self.inflight[0]:
+                self.economy_frames = message.get("economy") is True
                 self.inflight = None
                 if self.deferred:
                     self.deferred = False
@@ -2178,8 +2204,8 @@ class Pairing(QDialog):
         self.update_device_label()
         self.hide_button.show()
         if self.modern:
-            self.phone.setMaxAllowedIncomingFrameSize(MAX_IMAGE + TARGET_BYTES)
-            self.phone.setMaxAllowedIncomingMessageSize(MAX_IMAGE + TARGET_BYTES)
+            self.phone.setMaxAllowedIncomingFrameSize(MAX_IMAGE + TARGET_BYTES + PHOTO_HEADER)
+            self.phone.setMaxAllowedIncomingMessageSize(MAX_IMAGE + TARGET_BYTES + PHOTO_HEADER)
         self.sync_watches()
         self.deadline = time.monotonic() + 30
         self.allow.hide()
@@ -2282,6 +2308,8 @@ class Pairing(QDialog):
                 frame["magicDNS"] = self.advertisement.dns
             frame["cursor"] = cursor
             frame["events"] = list(self.events)
+            frame["photoReceipts"] = True
+            frame["adaptiveFrames"] = True
             frame["images"] = allowed and not waiting and not getattr(term, "_ssh_recovery", None)
             if waiting:
                 frame["waiting"] = True
@@ -2302,8 +2330,9 @@ class Pairing(QDialog):
                 self.timer.setInterval(1000)
             return
         self._unchanged_since = time.monotonic()
-        if self.timer.isActive() and self.timer.interval() != 500:
-            self.timer.setInterval(500)
+        poll_ms = 1000 if self.modern and self.frame_ack and self.economy_frames else 500
+        if self.timer.isActive() and self.timer.interval() != poll_ms:
+            self.timer.setInterval(poll_ms)
         if self.modern and self.frame_ack:
             # Coalesce output only. Permission, selection and input changes
             # must still reach a slow reader without waiting on old output.

@@ -169,6 +169,7 @@ struct Console: View {
     @State private var choosingComputer = false
     @AppStorage("phone.landscapeReplies") private var landscapeReplies = false
     @AppStorage("phone.showReplies") private var showReplies = true
+    @AppStorage("phone.swipeRecents") private var swipeRecents = false
     @State private var showingAttention = false
     @State private var attentionPin: String?
 
@@ -574,9 +575,9 @@ struct Console: View {
                     Image(systemName: pane.id == link.target && !link.missingSession ? "checkmark" : "terminal")
                     VStack(alignment: .leading, spacing: 4) {
                         if !link.alias(pane).isEmpty {
-                            Text(link.alias(pane)).font(.headline)
+                            Text(link.paneTitle(pane)).font(.headline)
                         }
-                        Text(pane.name).foregroundStyle(link.alias(pane).isEmpty ? Color.white : Ink.muted)
+                        Text(link.alias(pane).isEmpty ? link.paneTitle(pane) : pane.name).foregroundStyle(link.alias(pane).isEmpty ? Color.white : Ink.muted)
                         if link.panes.contains(where: { $0.id != pane.id && $0.name == pane.name }) {
                             Text(link.paneContext(pane)).font(.caption).foregroundStyle(Ink.muted)
                         }
@@ -884,6 +885,22 @@ struct Console: View {
     private var attention: some View {
         NavigationStack {
             List {
+                let occupied = link.panes.filter { $0.occupiedByOther }
+                if !occupied.isEmpty {
+                    Section("其他设备正在操作") {
+                        ForEach(occupied) { pane in
+                            Button {
+                                showingAttention = false
+                                link.choose(pane)
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(link.paneLabel(pane)).foregroundStyle(.primary)
+                                    Text(pane.inputStatus ?? "").font(.caption)
+                                }
+                            }.disabled(busy)
+                        }
+                    }
+                }
                 if link.attentionPanes.isEmpty {
                     Text("这台电脑暂无等待操作、失败或有新输出的终端。").foregroundStyle(Ink.muted)
                 }
@@ -893,7 +910,7 @@ struct Console: View {
                         link.choose(pane)
                     } label: {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(link.alias(pane).isEmpty ? pane.name : link.alias(pane)).foregroundStyle(.primary)
+                            Text(link.paneTitle(pane)).foregroundStyle(.primary)
                             if !link.paneContext(pane).isEmpty { Text(link.paneContext(pane)).foregroundStyle(Ink.muted).font(.caption) }
                             HStack {
                                 if let activity = pane.activity { Text(activity) }
@@ -904,6 +921,9 @@ struct Console: View {
                 }
                 if link.computers.count > 1 {
                     Section("其他电脑 · 待操作与失败") {
+                        TimelineView(.periodic(from: .now, by: 15)) { tick in
+                            Text(link.attentionSummary(at: tick.date)).font(.footnote).foregroundStyle(.secondary)
+                        }
                         ForEach(link.attentionComputers, id: \.pin) { record in
                             if let counts = link.summary(for: record) {
                                 Button {
@@ -946,7 +966,7 @@ struct Console: View {
 
     private func swipe(_ movement: CGSize) {
         guard !busy, !editingDraft, !typing, imageData == nil,
-              let next = link.adjacentPane(movement) else { return }
+              let next = link.adjacentPane(movement, recent: swipeRecents) else { return }
         link.select(next)
     }
 
@@ -1033,6 +1053,7 @@ struct Console: View {
             }
             reminders
             Menu {
+                Toggle("左右滑动切换最近终端", isOn: $swipeRecents)
                 Toggle("显示收藏终端栏", isOn: $pinnedBar)
                 Toggle("本机只读", isOn: $link.readOnly).disabled(busy)
                 if let previous = link.recentPanes.first {
@@ -1229,8 +1250,8 @@ struct Console: View {
 
     private var attachment: some View {
         HStack {
-            if let imageData, let preview = UIImage(data: imageData) {
-                Image(uiImage: preview).resizable().scaledToFit().frame(width: 68, height: 52)
+            if let imageData {
+                PhotoThumbnail(data: imageData).frame(width: 68, height: 52)
                 Text("\(previews.count) 张图片 → " + link.destinationLabel).font(.caption).lineLimit(2)
                 Spacer()
                 Button("移除") { link.discardPhoto(); clearInputTools() }
@@ -1269,7 +1290,18 @@ struct Console: View {
                     Button("停止听写") { voice.stop() }.foregroundStyle(.red)
                 } else {
                     Button("只输入") { link.submit(execute: false) }.disabled(link.draft.isEmpty || link.inputBusy || link.frozen != nil)
-                    Button(link.canRetryReturn ? "仅补回车" : "发送") { link.submit() }.disabled(link.draft.isEmpty || link.inputBusy || link.frozen != nil).buttonStyle(.borderedProminent)
+                    let destination = link.composerDestination
+                    let content = link.draft
+                    let retry = link.canRetryReturn
+                    Button(retry ? "仅补回车" : "发送") { link.submit() }
+                        .buttonStyle(.borderedProminent)
+                        .contextMenu {
+                            Button("只输入") { link.submitMenu(content, to: destination, execute: false, retry: retry) }
+                            Button(retry ? "仅补回车" : "输入并回车") {
+                                link.submitMenu(content, to: destination, execute: true, retry: retry)
+                            }
+                        }
+                        .disabled(content.isEmpty || link.inputBusy || link.frozen != nil)
                 }
             }.disabled(link.sending)
         }
@@ -1420,7 +1452,21 @@ struct Console: View {
                         Button("丢弃", role: .destructive) { link.discardPaste() }
                     }.font(.footnote)
                 }
-                if let retry = link.retryPhoto, !preparingImage {
+                if let pin = link.composerDestination?.computer, link.canUndoRemoval(on: pin) {
+                    Button("撤销移除暂存") { link.undoRemoval(on: pin) }.font(.footnote)
+                }
+                if link.uploadingPhotos {
+                    if (link.currentBatch?.remaining.count ?? 0) > 1 {
+                        if link.pauseAfterPhoto {
+                            Text("等待当前图片确认…").font(.footnote)
+                        } else {
+                            HStack {
+                                Button("暂停后续图片") { link.pausePhotos() }
+                                Button("取消剩余", role: .destructive) { link.pausePhotos(cancelRemaining: true) }
+                            }.font(.footnote)
+                        }
+                    }
+                } else if let retry = link.retryPhoto, !preparingImage {
                     HStack {
                         Text("图片未确认，请先核对终端").foregroundStyle(Ink.amber)
                         if imageData == nil {
@@ -1430,21 +1476,23 @@ struct Console: View {
                                 imageKey = link.composerDestination
                                 previews = link.currentBatch?.remaining ?? [retry]
                             }
-                            Button("移除") { link.discardPhoto() }
+                            Button("取消剩余") { link.discardPhoto() }
+                        } else if previews.count > 1 {
+                            Button("仅重试首张") {
+                                if let imageKey { link.sendPhotos(previews, to: imageTarget, key: imageKey, oneOnly: true) }
+                            }.disabled(busy || !link.acceptsPhotos || link.inputBusy || link.frozen != nil)
                         }
                     }.font(.footnote)
                 }
-                if preparingImage || imageData != nil {
+                if !link.uploadingPhotos && (preparingImage || imageData != nil) {
                     if previews.count > 1 {
                         ScrollView(.horizontal) {
                             HStack {
                                 ForEach(previews.indices, id: \.self) { index in
-                                    if let image = UIImage(data: previews[index]) {
-                                        Image(uiImage: image).resizable().scaledToFit().frame(width: 54, height: 42)
-                                            .overlay(alignment: .bottomTrailing) {
-                                                Text(String(index + 1)).font(.caption2).background(.black)
-                                            }
-                                    }
+                                    PhotoThumbnail(data: previews[index]).frame(width: 54, height: 42)
+                                        .overlay(alignment: .bottomTrailing) {
+                                            Text(String(index + 1)).font(.caption2).background(.black)
+                                        }
                                 }
                             }
                         }
@@ -1477,7 +1525,7 @@ struct Console: View {
         .overlay(alignment: .top) { Divider() }
     }
 
-    var body: some View {
+    private var presentedConsole: some View {
         ZStack {
             Ink.canvas.ignoresSafeArea()
             if let screen = link.screen, immersive {
@@ -1650,6 +1698,10 @@ struct Console: View {
         } message: {
             Text(link.destinationLabel)
         }
+    }
+
+    private var consoleWithPhotos: some View {
+        presentedConsole
         .photosPicker(isPresented: $picking, selection: $photos, maxSelectionCount: 6, selectionBehavior: .ordered, matching: .images)
         .task(id: photos) {
             guard !photos.isEmpty, let origin = link.composerDestination else { return }
@@ -1679,8 +1731,20 @@ struct Console: View {
         .onChange(of: link.sending) { wasSending, sending in
             if wasSending && !sending && imageData != nil, let batch = link.currentBatch { previews = batch.remaining }
         }
+        .onChange(of: link.currentBatch?.id) { previous, current in
+            if previous != nil && current == nil { clearInputTools() }
+        }
         .onChange(of: link.sentImage) { _, sent in if sent { clearInputTools() } }
-        .task(id: link.screen == nil ? "" : (link.activePin ?? "") + link.target) {
+    }
+
+    private var activeDestination: String {
+        guard link.screen != nil else { return "" }
+        return (link.activePin ?? "") + link.target
+    }
+
+    var body: some View {
+        consoleWithPhotos
+        .task(id: activeDestination) {
             guard link.composerDestination != nil else { highlightTarget = false; return }
             highlightTarget = true
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
