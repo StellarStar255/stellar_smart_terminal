@@ -62,7 +62,7 @@ def test_task_prompt_keeps_identity_and_escapes_markup(app):
 
 
 @pytest.mark.parametrize('theme', THEMES.values(), ids=THEMES.keys())
-@pytest.mark.parametrize('key', [Qt.Key.Key_Return, Qt.Key.Key_Escape])
+@pytest.mark.parametrize('key', [Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Escape])
 @pytest.mark.parametrize('click_only', [False, True])
 def test_close_prompt_focus_border_follows_keyboard(app, theme, key, click_only):
     box = MessageBox()
@@ -88,19 +88,20 @@ def test_close_prompt_focus_border_follows_keyboard(app, theme, key, click_only)
     sizes = (cancel.size(), close.size())
     assert cancel.hasFocus() and has_ring(cancel) and not has_ring(close)
     direction = Qt.Key.Key_Right if close.x() > cancel.x() else Qt.Key.Key_Left
-    QTest.keyClick(cancel, direction)
+    QTest.keyClick(cancel, direction, Qt.KeyboardModifier.KeypadModifier)
     app.processEvents()
     assert close.hasFocus() and has_ring(close) and not has_ring(cancel)
     reverse = Qt.Key.Key_Left if direction == Qt.Key.Key_Right else Qt.Key.Key_Right
-    QTest.keyClick(close, reverse)
+    QTest.keyClick(close, reverse, Qt.KeyboardModifier.KeypadModifier)
     assert cancel.hasFocus() and cancel.isDefault()
     QTest.keyClick(cancel, direction)
     assert close.hasFocus() and close.isDefault()
     assert (cancel.size(), close.size()) == sizes
     finished = QSignalSpy(box.finished)
-    QTest.keyClick(close, key)
+    modifiers = Qt.KeyboardModifier.KeypadModifier if key == Qt.Key.Key_Enter else Qt.KeyboardModifier.NoModifier
+    QTest.keyClick(close, key, modifiers)
     assert finished or finished.wait(1000)
-    assert finished[0][0] == (B.Yes if key == Qt.Key.Key_Return else B.Cancel)
+    assert finished[0][0] == (B.Cancel if key == Qt.Key.Key_Escape else B.Yes)
 
 
 @pytest.mark.parametrize('key', [Qt.Key.Key_Return, Qt.Key.Key_Escape])

@@ -51,8 +51,9 @@ class MessageBox(QMessageBox):
     def eventFilter(self, obj, event):
         # macOS can omit buttons from Qt's keyboard traversal. Follow the
         # displayed order without changing the system's Tab preference.
+        # Cocoa also marks ordinary arrow keys with KeypadModifier.
         if (event.type() == QEvent.Type.KeyPress and isinstance(obj, QPushButton)
-                and obj.hasFocus() and not event.modifiers()
+                and obj.hasFocus() and not (event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier)
                 and event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right)):
             step = 1 if event.key() == Qt.Key.Key_Right else -1
             neighbors = [b for b in self.buttons() if b.isVisible() and b.isEnabled()
