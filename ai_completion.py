@@ -33,6 +33,30 @@ SUFFIX_LIMIT = 2000
 _CURSOR_MARKER = '<|CURSOR|>'
 
 
+def _completion_piece(obj):
+    """Read chat or FIM results. A usage-only frame has no choices."""
+    if not isinstance(obj, dict) or obj.get('error'):
+        raise ValueError('invalid completion response or provider error')
+    status = obj.get('base_resp')
+    if isinstance(status, dict) and status.get('status_code') not in (None, 0, '0'):
+        raise ValueError('provider error')
+    choices = obj.get('choices')
+    if not choices:
+        return None
+    choice = choices[0]
+    message = choice.get('message') or {}
+    if choice.get('finish_reason') in ('content_filter', 'tool_calls', 'function_call') or message.get('refusal'):
+        raise ValueError('completion unavailable')
+    piece = (choice.get('delta') or {}).get('content')
+    if piece is None:
+        piece = choice.get('text')
+    if piece is None:
+        piece = message.get('content')
+    if piece is not None and not isinstance(piece, str):
+        raise ValueError('invalid completion content')
+    return piece
+
+
 class CompletionWorker(QThread):
     """在后台线程里向 OpenAI 兼容接口请求一次补全（流式）。"""
 
@@ -74,6 +98,7 @@ class CompletionWorker(QThread):
             return
         requested_limit = None
         usage = None
+        outcome = 'failed'
         try:
             cfg = self._cfg
             if cfg.get('cli'):
@@ -85,7 +110,7 @@ class CompletionWorker(QThread):
                 if not self._cancelled:
                     self.done.emit(self._gen, answer)
                 return
-            api_base = (cfg.get('api_base') or '').strip().rstrip('/')
+            api_base = (cfg.get('api_base') or '').strip()
             if not api_base:
                 self.failed.emit(self._gen, 'no api_base')
                 return
@@ -94,15 +119,14 @@ class CompletionWorker(QThread):
             if key:
                 headers['Authorization'] = f'Bearer {key}'
 
-            host = model_limits.api_host(api_base)
+            endpoint = model_limits.api_endpoint(api_base)
+            host = endpoint.hostname.rstrip('.')
             model = (cfg.get('model') or '').strip()
             limit = model_limits.completion_limit(host, model, cfg.get('max_tokens'))
             if host == model_limits.DEEPSEEK_HOST:
                 # DeepSeek 原生 FIM（fill-in-the-middle）：专为补全、非思考模式、最准最快。
                 # 端点固定在 /beta/completions（不在 /v1 下），用 prompt+suffix，不走 chat。
-                root = re.match(r'(https?://[^/]+)', api_base)
-                base_root = root.group(1) if root else api_base
-                url = base_root + '/beta/completions'
+                url = model_limits.completion_url(endpoint, fim=True)
                 payload = {
                     'model': model or 'deepseek-chat',
                     'prompt': self._prefix,
@@ -113,7 +137,7 @@ class CompletionWorker(QThread):
                 }
             else:
                 # 其它厂商：用 chat 接口模拟 FIM —— 光标 marker + few-shot 示范。
-                url = api_base + '/chat/completions'
+                url = model_limits.completion_url(endpoint)
                 m = _CURSOR_MARKER
                 system = (
                     "You are an inline code autocomplete engine, like GitHub Copilot. "
@@ -172,71 +196,59 @@ class CompletionWorker(QThread):
                                  timeout=timeout, proxies=proxies, stream=True)
             self._resp = resp  # 暴露给 cancel()，可从主线程关闭底层连接
             if self._cancelled:
-                try:
-                    resp.close()
-                except Exception:
-                    logger.debug("run: suppressed exception", exc_info=True)
                 return
             if resp.status_code != 200:
-                body = ''
-                try:
-                    body = resp.text[:200]
-                except Exception:
-                    logger.debug("run: suppressed exception", exc_info=True)
-                self.failed.emit(self._gen, f'HTTP {resp.status_code}: {body}')
+                self.failed.emit(self._gen, f'HTTP {resp.status_code}')
                 return
 
             acc = ''
-            got_delta = False
+            received = False
             raw_lines = []
-            for line in resp.iter_lines(decode_unicode=True):
+            # Event streams are UTF-8. Requests otherwise assumes Latin-1 for
+            # text/event-stream without charset, or returns bytes with no MIME.
+            for line in resp.iter_lines(decode_unicode=False):
                 if self._cancelled:
-                    try:
-                        resp.close()
-                    except Exception:
-                        logger.debug("run: suppressed exception", exc_info=True)
                     return
-                if not line:
-                    continue
+                if isinstance(line, bytes):
+                    line = line.decode('utf-8-sig')
                 line = line.strip()
-                if line.startswith('data:'):
-                    data = line[5:].strip()
-                    if data == '[DONE]':
-                        break
-                    try:
-                        obj = json.loads(data)
-                    except Exception:
-                        continue
-                    if isinstance(obj.get('usage'), dict):
-                        usage = obj['usage']
-                    ch = (obj.get('choices') or [{}])[0]
-                    delta = ch.get('delta') or {}
-                    # chat 流式在 delta.content；FIM/completions 流式在 choices[].text
-                    piece = delta.get('content')
-                    if piece is None:
-                        piece = ch.get('text')
-                    if piece is None and ch.get('message'):
-                        piece = ch['message'].get('content')
+                if not line or line.startswith((':', 'event:', 'id:', 'retry:')):
+                    continue
+                if not line.startswith('data:'):
+                    # Some compatible servers send a single JSON response.
+                    raw_lines.append(line)
+                    continue
+                data = line[5:].strip()
+                if data == '[DONE]':
+                    break
+                if not data:
+                    continue
+                obj = json.loads(data)
+                if obj is None:
+                    continue
+                if isinstance(obj, dict) and isinstance(obj.get('usage'), dict) and obj['usage']:
+                    usage = obj['usage']
+                piece = _completion_piece(obj)
+                if piece is not None:
+                    received = True
                     if piece:
-                        got_delta = True
                         acc += piece
                         self.chunk.emit(self._gen, acc)
-                else:
-                    # 某些服务即使 stream=true 也回整段 JSON，先存着兜底
-                    raw_lines.append(line)
 
-            if not got_delta and raw_lines:
-                try:
-                    obj = json.loads('\n'.join(raw_lines))
+            if not received and raw_lines:
+                obj = json.loads('\n'.join(raw_lines))
+                if isinstance(obj, dict):
                     usage = obj.get('usage')
-                    ch0 = (obj.get('choices') or [{}])[0]
-                    acc = (ch0.get('text')
-                           or ch0.get('message', {}).get('content', '') or '')
-                except Exception:
-                    logger.debug("run: suppressed exception", exc_info=True)
+                piece = _completion_piece(obj)
+                if piece is not None:
+                    received = True
+                    acc = piece
+            if not received:
+                raise ValueError('missing completion choices')
 
             if self._cancelled:
                 return
+            outcome = 'success'
             self.done.emit(self._gen, acc)
         except Exception as e:
             # cancel() 关闭连接会让阻塞读抛错，这属于预期退出，静默即可
@@ -245,7 +257,7 @@ class CompletionWorker(QThread):
         finally:
             resp = self._resp
             if requested_limit is not None and not self._cancelled:
-                logger.info("Inline completion http=%s %s", resp.status_code if resp is not None else '-',
+                logger.info("Inline completion %s http=%s %s", outcome, resp.status_code if resp is not None else '-',
                             model_limits.token_summary(requested_limit, usage))
             self._resp = None
             if resp is not None:
@@ -511,6 +523,9 @@ class InlineCompletionController(QObject):
     def _on_failed(self, gen: int, msg: str):
         # 静默失败（不打扰编辑），但记一行日志，否则配置错误无从排查
         logger.debug("Inline completion request failed (gen=%s)", gen)
+        if gen == self._gen and self._suggestion:
+            self._suggestion = ''
+            self._editor.viewport().update()
 
     def _on_chunk(self, gen: int, acc: str):
         """流式过程中边收边显示，灰字尽快出现、逐步变长。"""

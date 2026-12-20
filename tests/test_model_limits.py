@@ -170,3 +170,107 @@ def test_unknown_or_malformed_usage_is_not_zero_or_provider_text(caplog):
         assert results
     assert caplog.text.count('max_tokens=4096 completion_tokens=- reasoning_tokens=-') == 3
     assert 'sample-secret' not in caplog.text
+
+
+@pytest.mark.parametrize('base,expected', [
+    ('HTTPS://api.deepseek.com/v1?tenant=a%2Fb#x', 'https://api.deepseek.com/beta/completions?tenant=a%2Fb'),
+    ('https://api.deepseek.com?tenant=demo', 'https://api.deepseek.com/beta/completions?tenant=demo'),
+    ('https://gateway.example.invalid/v1?tenant=a%2Fb', 'https://gateway.example.invalid/v1/chat/completions?tenant=a%2Fb'),
+    ('https://gateway.example.invalid/v1/chat/completions/?x=1&x=2',
+     'https://gateway.example.invalid/v1/chat/completions?x=1&x=2'),
+])
+def test_completion_url_preserves_gateway_parameters(base, expected):
+    url, _ = completion_request({'api_base': base})
+    assert url == expected
+
+
+def test_git_length_without_message_keeps_usage(caplog):
+    from i18n import t
+    _, errors, results = git_request(
+        {'api_base': 'https://api.deepseek.com/v1', 'model': 'deepseek-flash', 'max_tokens': 40},
+        {'choices': [{'finish_reason': 'length'}], 'usage': {'completion_tokens': 40, 'reasoning_tokens': 40}})
+    assert not results and t('git.generate_output_limit') in errors[0]
+    assert 'max_tokens=40 completion_tokens=40 reasoning_tokens=40' in caplog.text
+
+
+@pytest.mark.parametrize('mime', ['text/event-stream', 'text/event-stream; charset=UTF-8', None])
+def test_completion_utf8_chunks_and_empty_usage_frames(mime, caplog):
+    import io
+    import requests
+    from ai_completion import CompletionWorker
+    response = requests.Response()
+    response.status_code = 200
+    if mime:
+        response.headers['Content-Type'] = mime
+        response.encoding = requests.utils.get_encoding_from_headers(response.headers)
+    body = ('\ufeff: ping\r\ndata: null\r\n\r\n'
+            'data: {"choices":[{"delta":{"content":"红叶"}}]}\r\n\r\n'
+            'data: {"choices":[{"delta":{"content":"🍁"}}]}\r\n\r\n'
+            'data: {"choices":[],"usage":{"completion_tokens":3}}\r\n\r\n'
+            'data: {"choices":[],"usage":{}}\r\n\r\ndata: [DONE]\r\n\r\n')
+    response.raw = io.BytesIO(body.encode())
+    worker = CompletionWorker({'api_base': 'https://api.deepseek.com'}, 'seed', '', 'text', 5)
+    done = Mock()
+    worker.done.connect(done)
+    caplog.set_level('INFO', logger='ai_completion')
+    with patch('requests.post', return_value=response):
+        worker.run()
+    done.assert_called_once_with(5, '红叶🍁')
+    assert 'completion_tokens=3' in caplog.text
+    assert '红叶' not in caplog.text
+
+
+@pytest.mark.parametrize('ending', [
+    'data: {"error":{"message":"sample-secret"}}',
+    'data: {"base_resp":{"status_code":1008}}',
+    'data: {"choices":[{"finish_reason":"content_filter"}]}',
+    'data: {"choices":[{"message":{"refusal":"sample-secret"}}]}',
+    'data: {"choices":',
+])
+def test_partial_completion_with_failed_stream_is_withdrawn(model_app, ending, caplog):
+    from PyQt6.QtWidgets import QPlainTextEdit
+    from ai_completion import CompletionWorker, InlineCompletionController
+    editor = QPlainTextEdit()
+    controller = InlineCompletionController(editor)
+    controller.set_enabled(True)
+    controller._anchor_pos = 0
+    gen = controller._gen
+    worker = CompletionWorker({'api_base': 'https://api.deepseek.com'}, 'plant', '', 'text', gen)
+    worker.chunk.connect(controller._on_chunk)
+    worker.failed.connect(controller._on_failed)
+    done = Mock()
+    worker.done.connect(done)
+    response = Mock(status_code=200)
+    response.iter_lines.return_value = ['data: {"choices":[{"text":"leaf"}]}', ending, 'data: [DONE]']
+    caplog.set_level('INFO', logger='ai_completion')
+    try:
+        with patch('requests.post', return_value=response):
+            worker.run()
+        assert not controller.has_suggestion()
+        done.assert_not_called()
+        assert 'Inline completion failed http=200' in caplog.text
+        assert 'sample-secret' not in caplog.text
+        controller._on_chunk(gen, 'flower')
+        controller._on_failed(gen - 1, 'stale')
+        assert controller.current_suggestion() == 'flower'
+    finally:
+        controller.shutdown()
+        editor.deleteLater()
+
+
+def test_cancel_during_stream_never_emits_final_result(caplog):
+    from ai_completion import CompletionWorker
+    worker = CompletionWorker({'api_base': 'https://api.deepseek.com'}, 'seed', '', 'text', 1)
+    done, failed = Mock(), Mock()
+    worker.done.connect(done)
+    worker.failed.connect(failed)
+    worker.chunk.connect(lambda *_: worker.cancel())
+    reply = Mock(status_code=200)
+    reply.iter_lines.return_value = ['data: {"choices":[{"text":"leaf"}]}', 'data: [DONE]']
+    caplog.set_level('INFO', logger='ai_completion')
+    with patch('requests.post', return_value=reply):
+        worker.run()
+    done.assert_not_called()
+    failed.assert_not_called()
+    assert 'Inline completion success' not in caplog.text
+    assert reply.close.called

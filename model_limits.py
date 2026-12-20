@@ -5,12 +5,31 @@ DEEPSEEK_HOST = 'api.deepseek.com'
 MINIMAX_HOSTS = ('api.minimax.io', 'api.minimaxi.com')
 
 
+def api_endpoint(url):
+    endpoint = urlsplit((url or '').strip())
+    if endpoint.scheme not in ('http', 'https') or not endpoint.hostname or endpoint.port == 0:
+        raise ValueError('invalid API URL')
+    return endpoint
+
+
 def api_host(url):
     # The editor calls this while the URL is still being typed.
     try:
-        return (urlsplit((url or '').strip()).hostname or '').rstrip('.')
+        return api_endpoint(url).hostname.rstrip('.')
     except ValueError:
         return ''
+
+
+def completion_url(endpoint, *, fim=False):
+    # Append to the path only. Gateways can require query parameters and
+    # the configured URL can already point to the chat endpoint.
+    if fim:
+        path = '/beta/completions'
+    else:
+        path = endpoint.path.rstrip('/')
+        if not path.endswith('/chat/completions'):
+            path += '/chat/completions'
+    return endpoint._replace(path=path, fragment='').geturl()
 
 
 def _limit(configured, ceiling):

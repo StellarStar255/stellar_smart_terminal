@@ -9,7 +9,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from weakref import ref as weak_ref
-from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlsplit
 
 from PyQt6 import sip
 from PyQt6.QtWidgets import (
@@ -745,16 +745,6 @@ class GitChangesWidget(QScrollArea):
         self.stage_all_btn.setToolTip(t("git.stage_all_tooltip"))
 
 
-def _model_api_endpoint(url):
-    endpoint = urlsplit(url.strip())
-    if endpoint.scheme not in ('http', 'https') or not endpoint.hostname:
-        raise ValueError("invalid API URL")
-    # Accessing port validates both its syntax and range before collecting a diff.
-    if endpoint.port == 0:
-        raise ValueError("invalid API port")
-    return endpoint
-
-
 class _CommitMessageWorker(QThread):
     """后台线程：调用 OpenAI 兼容的 /chat/completions，根据 diff 生成提交信息。
 
@@ -829,7 +819,7 @@ class _CommitMessageWorker(QThread):
             return
 
         try:
-            endpoint = _model_api_endpoint(cfg.get('api_base') or 'https://api.openai.com/v1')
+            endpoint = model_limits.api_endpoint(cfg.get('api_base') or 'https://api.openai.com/v1')
             host = endpoint.hostname.rstrip('.')
             self._provider = {
                 'api.minimax.io': 'MiniMax', 'api.minimaxi.com': 'MiniMax',
@@ -839,10 +829,7 @@ class _CommitMessageWorker(QThread):
         except ValueError:
             self._fail(t("git.generate_invalid_url"), 'invalid API URL')
             return
-        path = endpoint.path.rstrip('/')
-        if not path.endswith('/chat/completions'):
-            path += '/chat/completions'
-        url = urlunsplit((endpoint.scheme, endpoint.netloc, path, endpoint.query, ''))
+        url = model_limits.completion_url(endpoint)
 
         headers = {'Content-Type': 'application/json'}
         key = (cfg.get('api_key') or '').strip()
@@ -905,9 +892,13 @@ class _CommitMessageWorker(QThread):
 
         try:
             choice = data['choices'][0]
+            finish_reason = choice.get('finish_reason')
+            # A provider can truncate before producing the first visible token.
+            if finish_reason == 'length':
+                self._fail(t("git.generate_output_limit"), 'output limit')
+                return
             message = choice['message']
             content = message.get('content')
-            finish_reason = choice.get('finish_reason')
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             self._fail(t("git.generate_invalid_response"), 'invalid response')
             return
@@ -915,8 +906,6 @@ class _CommitMessageWorker(QThread):
         cleaned = self._clean(content)
         if finish_reason == 'content_filter' or message.get('refusal'):
             self._fail(t("git.generate_filtered_response"), 'filtered or refused response')
-        elif finish_reason == 'length':
-            self._fail(t("git.generate_output_limit"), 'output limit')
         elif finish_reason in ('tool_calls', 'function_call'):
             self._fail(t("git.generate_unexpected_tool"), 'unexpected tool request')
         elif not cleaned:
@@ -4591,7 +4580,7 @@ class GitPanel(QWidget):
             problem = "git.generate_no_config_msg"
         else:
             try:
-                host = _model_api_endpoint(config['api_base']).hostname.rstrip('.')
+                host = model_limits.api_endpoint(config['api_base']).hostname.rstrip('.')
             except ValueError:
                 problem = "git.generate_invalid_url"
             else:
