@@ -370,15 +370,21 @@ def test_phone_jpeg_requires_live_permission(share, tmp_path):
         assert QImage(delivered[0]).size() == image.size()
         for index in range(6):
             block = tagged[:28] + bytes([index]) * 16 + tagged[44:]
+            frames.clear()
             client.sendBinaryMessage(block)
             wait_for(lambda: dialog.image_job is not None)
             for line in range(30):
                 term.screen.display = [f"Page {index}-{line}"]
                 dialog.refresh()
-            wait_for(lambda: len(delivered) == index + 2)
+            # The server can paste before the client receives its ACK. Drain
+            # that response before retrying, so it cannot acknowledge the retry.
+            wait_for(lambda: any(m.get("accepted") is True for m in frames))
+            assert len(delivered) == index + 2
             send(block, True)
             assert len(delivered) == index + 2
         send(payload, True)  # Legacy client with no ID
+        assert len(delivered) == len(set(delivered)) == 8
+        assert dialog.image_job is None
         gate = threading.Event()
         pool.submit(gate.wait, 3)
         client.sendBinaryMessage(payload)
