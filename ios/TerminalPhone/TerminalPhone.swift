@@ -189,6 +189,7 @@ struct Console: View {
     @State private var composing = false
     @State private var editingDraft = false
     @State private var copying = false
+    @State private var browsingHistory = false
     @State private var snapshot = ""
     @FocusState private var draftFocused: Bool
     @AppStorage("phone.textSize") private var textSize = 14.0
@@ -297,40 +298,74 @@ struct Console: View {
         }.disabled(busy)
     }
 
+    @ViewBuilder private var projectShortcuts: some View {
+        if !link.projectLinks.isEmpty {
+            Text("常用项目").font(.caption).foregroundStyle(Ink.muted)
+            ForEach(link.projectLinks) { item in
+                if let computer = link.computers.first(where: { $0.pin == item.pin }) {
+                    HStack {
+                        Button {
+                            choosingComputer = false
+                            link.openProject(item)
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.name).lineLimit(1)
+                                    Text(link.computerName(computer)).font(.caption).foregroundStyle(Ink.muted)
+                                }
+                            } icon: { Image(systemName: "folder") }
+                        }.buttonStyle(.plain).disabled(busy)
+                        Spacer()
+                        Button { link.toggleShortcut(item) } label: {
+                            Image(systemName: "star.fill").foregroundStyle(Ink.amber).frame(width: 44, height: 44)
+                        }.buttonStyle(.borderless).accessibilityLabel("取消收藏项目")
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var computerRows: some View {
+        projectShortcuts
         Text(link.preferredPin == nil ? "点星标固定启动时连接的电脑" : "启动时只连接星标电脑。离线时可点选其他电脑。")
             .font(.caption).foregroundStyle(Ink.muted)
         ForEach(link.computers, id: \.pin) { computer in
-            HStack {
-                Button {
-                    choosingComputer = false
-                    link.switchComputer(computer.pin)
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "desktopcomputer").foregroundStyle(Ink.muted)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(link.computerName(computer)).foregroundStyle(.white).lineLimit(1)
-                            Text((link.online[computer.pin] ?? computer).address)
-                                .font(.caption.monospaced()).foregroundStyle(Ink.muted)
-                        }
-                        Spacer()
-                        Text(link.computerStatus(computer)).font(.subheadline)
-                            .foregroundStyle(link.online[computer.pin] != nil || (link.activePin == computer.pin && link.screen != nil)
-                                             ? Ink.live : Ink.muted)
-                    }.frame(minHeight: 48).contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(busy)
-                Button {
-                    link.prefer(link.preferredPin == computer.pin ? nil : computer.pin)
-                } label: {
-                    Image(systemName: link.preferredPin == computer.pin ? "star.fill" : "star")
-                        .frame(width: 36, height: 44)
-                }.buttonStyle(.borderless)
-                    .accessibilityLabel(link.preferredPin == computer.pin ? "取消首选电脑" : "设为首选电脑")
-                Button {
-                    computerAlias = link.computerAlias(computer)
-                    renamingComputer = computer
-                } label: { Image(systemName: "pencil").frame(width: 40, height: 44) }
-                .buttonStyle(.borderless).accessibilityLabel("电脑备注")
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Button {
+                        choosingComputer = false
+                        link.switchComputer(computer.pin)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "desktopcomputer").foregroundStyle(Ink.muted)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(link.computerName(computer)).foregroundStyle(.white).lineLimit(1)
+                                Text((link.online[computer.pin] ?? computer).address)
+                                    .font(.caption.monospaced()).foregroundStyle(Ink.muted)
+                            }
+                            Spacer()
+                            Text(link.computerStatus(computer)).font(.subheadline)
+                                .foregroundStyle(link.online[computer.pin] != nil || (link.activePin == computer.pin && link.screen != nil)
+                                                 ? Ink.live : Ink.muted)
+                        }.frame(minHeight: 48).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(busy)
+                    Button {
+                        link.prefer(link.preferredPin == computer.pin ? nil : computer.pin)
+                    } label: {
+                        Image(systemName: link.preferredPin == computer.pin ? "star.fill" : "star")
+                            .frame(width: 36, height: 44)
+                    }.buttonStyle(.borderless)
+                        .accessibilityLabel(link.preferredPin == computer.pin ? "取消首选电脑" : "设为首选电脑")
+                    Button {
+                        computerAlias = link.computerAlias(computer)
+                        renamingComputer = computer
+                    } label: { Image(systemName: "pencil").frame(width: 40, height: 44) }
+                    .buttonStyle(.borderless).accessibilityLabel("电脑备注")
+                }
+                if let summary = link.summary(for: computer) {
+                    Text(summary.label).font(.caption).padding(.leading, 36)
+                        .foregroundStyle(summary.waiting + summary.failed > 0 ? Ink.amber : Ink.muted)
+                }
             }
         }
         .alert("电脑备注", isPresented: Binding(get: { renamingComputer != nil }, set: { if !$0 { renamingComputer = nil } }), presenting: renamingComputer) { record in
@@ -354,7 +389,7 @@ struct Console: View {
                     }
                 }
                 .onAppear { link.refreshComputers() }
-        }.presentationDetents([.medium, .large])
+        }.presentationDetents(link.projectLinks.isEmpty && link.computers.count < 3 ? [.medium, .large] : [.large])
     }
 
     private func favoriteButton(_ project: Project) -> some View {
@@ -376,6 +411,12 @@ struct Console: View {
     @ViewBuilder private func paneActions(_ pane: Pane) -> some View {
         Button(link.pinned(pane) ? "取消收藏" : "收藏置顶", systemImage: link.pinned(pane) ? "star.slash" : "star") {
             link.togglePin(pane)
+        }
+        if let shortcut = link.shortcut(for: pane) {
+            let saved = link.projectLinks.contains { $0.id == shortcut.id }
+            Button(saved ? "取消收藏此电脑的项目" : "收藏此电脑的项目", systemImage: "folder.badge.plus") {
+                link.toggleShortcut(shortcut)
+            }
         }
         Button("编辑终端备注", systemImage: "pencil") {
             paneAlias = link.alias(pane)
@@ -443,12 +484,17 @@ struct Console: View {
                 if link.missingSession {
                     Text("上次的终端已结束或不再共享，请重新选择。同名终端也需要确认。").foregroundStyle(Ink.amber)
                 }
+                if let filter = link.projectFilter {
+                    Button("项目 · " + filter.name + "（显示全部）", systemImage: "xmark.circle") {
+                        link.clearProjectFilter()
+                    }
+                }
                 Picker("分组", selection: $grouping) {
                     Text("窗口").tag("window")
                     Text("项目").tag("project")
                     Text("全部").tag("all")
                 }.pickerStyle(.segmented)
-                if paneQuery.isEmpty && !link.recentPanes.isEmpty {
+                if link.projectFilter == nil && paneQuery.isEmpty && !link.recentPanes.isEmpty {
                     Section("最近使用") {
                         ForEach(link.recentPanes.prefix(allRecents ? 8 : 3)) { pane in
                             Button {
@@ -471,7 +517,7 @@ struct Console: View {
                 }
                 let groups = link.paneGroups(paneQuery, by: grouping)
                 if groups.isEmpty {
-                    Text(paneQuery.isEmpty ? "暂无共享终端" : "没有匹配的终端").foregroundStyle(Ink.muted)
+                    Text(paneQuery.isEmpty ? (link.projectFilter == nil ? "暂无共享终端" : "该项目暂无共享终端") : "没有匹配的终端").foregroundStyle(Ink.muted)
                 }
                 ForEach(groups) { group in
                     Section(group.title) {
@@ -480,7 +526,7 @@ struct Console: View {
                         }
                     }
                 }
-                if !link.projects.isEmpty && paneQuery.isEmpty {
+                if link.projectFilter == nil && !link.projects.isEmpty && paneQuery.isEmpty {
                     Section("可启动的项目") {
                         ForEach(link.orderedProjects) { project in
                             HStack {
@@ -520,6 +566,10 @@ struct Console: View {
                     ForEach(link.incidents) { incident in
                         VStack(alignment: .leading, spacing: 5) {
                             Text(incident.cause.rawValue).font(.headline)
+                            HStack {
+                                if let ms = incident.lastLatency { Text("上次心跳 \(ms) ms") }
+                                Text("重试 \(incident.retries) 次")
+                            }.font(.caption).foregroundStyle(.secondary)
                             if let record = link.computers.first(where: { $0.pin == incident.pin }) {
                                 Text(link.computerName(record)).lineLimit(1).truncationMode(.middle)
                             }
@@ -535,7 +585,21 @@ struct Console: View {
                 } footer: {
                     Text("仅在本次运行中保留最近 8 次异常，不记录命令和终端内容。")
                 }
-                if !link.incidents.isEmpty {
+                if !link.incidents.isEmpty || !link.connectionEvents.isEmpty {
+                    Section("网络与应用状态 · 最近 24 条") {
+                        ForEach(link.connectionEvents) { event in
+                            VStack(alignment: .leading) {
+                                Text(event.detail)
+                                HStack {
+                                    if let computer = link.computers.first(where: { $0.pin == event.pin }) {
+                                        Text(link.computerName(computer)).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Text(event.date, format: .dateTime.hour().minute().second())
+                                }.font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     Button("清空记录", role: .destructive) { link.clearIncidents() }
                 }
             }
@@ -568,7 +632,7 @@ struct Console: View {
                     }.frame(minHeight: 44)
 
                     connectionDetails.padding(.top, landscape || link.saved != nil ? 0 : proxy.size.height * 0.19)
-                    if !link.incidents.isEmpty {
+                    if !link.incidents.isEmpty || !link.connectionEvents.isEmpty {
                         Button("连接诊断", systemImage: "waveform.path.ecg") { showingIncidents = true }
                     }
                     if !link.computers.isEmpty && link.code.isEmpty {
@@ -745,8 +809,17 @@ struct Console: View {
                 if link.canLocate && link.control {
                     Button("在电脑上定位", systemImage: "scope", action: link.locate).disabled(busy)
                 }
+                if link.canReadHistory {
+                    Button("回滚历史与跳转", systemImage: "clock.arrow.circlepath") {
+                        typing = false
+                        browsingHistory = true
+                        snapshot = ""
+                        copying = true
+                    }.disabled(busy)
+                }
                 Button("搜索与选取终端文字", systemImage: "text.viewfinder") {
                     typing = false
+                    browsingHistory = false
                     snapshot = link.frozen ?? link.screen ?? ""
                     copying = true
                 }
@@ -1020,7 +1093,7 @@ struct Console: View {
     @ViewBuilder
     private func terminalContent(_ screen: String) -> some View {
         let destination = link.target
-        TerminalReader(screen: screen, cursor: link.cursor,
+        TerminalReader(screen: screen, colors: link.visibleColors, cursor: link.cursor,
                        enabled: link.control && !link.inputBusy && !link.switching && !editingDraft && !preparingImage && imageData == nil,
                        typing: $typing, composing: $composing,
                        sendText: { link.type($0, to: destination) },
@@ -1104,9 +1177,11 @@ struct Console: View {
         .tint(Ink.amber)
         .onAppear { link.startOnce() }
         .sheet(isPresented: $showingAttention) { attention }
-        .sheet(isPresented: $choosingComputer) { computerPicker }
+        .sheet(isPresented: $choosingComputer, onDismiss: {
+            if link.projectFilter != nil { choosingPane = true }
+        }) { computerPicker }
         .sheet(isPresented: $showingIncidents) { incidentLog }
-        .sheet(isPresented: $choosingPane, onDismiss: { paneQuery = "" }) { sharedItems }
+        .sheet(isPresented: $choosingPane, onDismiss: { paneQuery = ""; link.clearProjectFilter() }) { sharedItems }
         .sheet(isPresented: $showingCommands) {
             CommandBox(link: link) { editingDraft = true; draftFocused = true }
         }
@@ -1168,8 +1243,8 @@ struct Console: View {
         } message: { record in
             Text(link.computerName(record) + " · " + record.address + "\n同时删除该电脑的本机草稿和常用命令。如需撤销授权，请在电脑上移除设备。")
         }
-        .sheet(isPresented: $copying, onDismiss: { snapshot = "" }) {
-            ScreenSearch(snapshot: snapshot, latest: { link.latestScreen }, size: textSize)
+        .sheet(isPresented: $copying, onDismiss: { snapshot = ""; link.resetHistory() }) {
+            ScreenSearch(snapshot: snapshot, link: link, historyMode: browsingHistory, size: textSize)
         }
         .sheet(isPresented: $creating) {
             NavigationStack {
@@ -1254,6 +1329,9 @@ struct Console: View {
         .onChange(of: link.control) { _, enabled in
             if !enabled { changingInput = nil; confirmingInterrupt = false; endEditing(); clearInputTools() }
         }
+        .onChange(of: link.projectFilter) { _, item in
+            if item != nil && !choosingComputer && link.screen != nil { choosingPane = true }
+        }
         .onChange(of: link.waitingForTerminal && !link.panes.isEmpty) { _, needsSelection in
             if needsSelection { choosingPane = true }
         }
@@ -1263,7 +1341,7 @@ struct Console: View {
                 choosingPane = false; choosingComputer = false
             } else if let pin = link.activePin, lastOverview != pin {
                 lastOverview = pin
-                choosingPane = !link.restoredPane && (link.panes.count > 1 || !link.projects.isEmpty || link.computers.count > 1)
+                choosingPane = link.projectFilter != nil || (!link.restoredPane && (link.panes.count > 1 || !link.projects.isEmpty || link.computers.count > 1))
             }
         }
         .privacySensitive()

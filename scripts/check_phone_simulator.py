@@ -1,4 +1,4 @@
-"""Run the phone client against a synthetic Qt peer on a booted iPhone simulator."""
+"""Run the phone client against two synthetic Qt peers on a booted iPhone simulator."""
 import hashlib
 import json
 import os
@@ -20,6 +20,8 @@ def peer(folder):
     sys.path.insert(0, str(ROOT))
     from PyQt6.QtCore import QSettings, QTimer
     from PyQt6.QtWidgets import QApplication, QMainWindow, QWidget
+    import pyte
+    from terminal_screen import CompatibleHistoryScreen
     import mobile_terminal as mobile
 
     app = QApplication([])
@@ -40,7 +42,13 @@ def peer(folder):
         pane._screen_lock = threading.Lock()
         pane._write_to_backend = lambda data: (folder / "unexpected-write").touch() is None
         panes.append(pane)
+    panes[0].screen = CompatibleHistoryScreen(60, 6, history=300)
+    stream = pyte.Stream(panes[0].screen)
+    stream.feed("".join(f"Birch row {i}\r\n" for i in range(245)))
+    panes[0]._command_marks = [30, 200]
+    stream.feed("Error: book not found\r\nContinue [y/n]\r\n")
     dialog = mobile.Pairing(owner, panes[0])
+    dialog.scrollback.setChecked(True)
     dialog.targets[secrets.token_hex(12)] = (owner, panes[1], panes[1]._backend)
     dialog.show()
     dialog.listen()
@@ -62,7 +70,7 @@ def peer(folder):
             dialog.hide()
         if dialog.approved:
             counter += 1
-            panes[0].screen.display = [f"Birch {counter}"]
+            stream.feed(f"\rBirch {counter}")
             dialog.refresh()
 
     timer = QTimer()
@@ -76,7 +84,7 @@ def sim(*args):
     return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=35).strip()
 
 
-def check(folder):
+def check(folder, *, scene=False):
     devices = json.loads(sim("list", "devices", "booted", "-j"))["devices"]
     phones = [dev["udid"] for group in devices.values() for dev in group
               if "iPhone" in dev.get("deviceTypeIdentifier", "")]
@@ -89,18 +97,28 @@ def check(folder):
     source = project / "TerminalPhone"
     entry = source / "TerminalPhone.swift"
     text = entry.read_text()
-    assert text.count("WindowGroup { Console() }") == 1
-    entry.write_text(text.replace("WindowGroup { Console() }",
-                                  'WindowGroup { Text("Checking").task { await Link().runChecks() } }'))
-    service = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--peer", str(folder)])
+    if scene:
+        assert text.count("link.startOnce()") == 1
+        entry.write_text(text.replace("link.startOnce()", "link.startSceneCheck()"))
+    else:
+        assert text.count("WindowGroup { Console() }") == 1
+        entry.write_text(text.replace("WindowGroup { Console() }",
+                                      'WindowGroup { Text("Checking").task { await Link().runChecks() } }'))
+    peers = (folder / "north", folder / "south")
+    services = []
     try:
-        for _ in range(100):
-            if (folder / "invite").exists() or service.poll() is not None:
-                break
-            time.sleep(.1)
         suite = (ROOT / "tests/PhoneChecks.swift").read_text()
+        for path, key in zip(peers, ("TEST_INVITATION", "OTHER_INVITATION")):
+            path.mkdir()
+            service = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--peer", str(path)])
+            services.append(service)
+            for _ in range(100):
+                if (path / "invite").exists() or service.poll() is not None:
+                    break
+                time.sleep(.1)
+            suite = suite.replace(key, (path / "invite").read_text())
         with (source / "Link.swift").open("a") as link:
-            link.write("\n" + suite.replace("TEST_INVITATION", (folder / "invite").read_text()))
+            link.write("\n" + suite)
         build = folder / "build"
         subprocess.run(["xcodebuild", "-quiet", "-project", str(project / "TerminalPhone.xcodeproj"),
                         "-scheme", "TerminalPhone", "-destination", "id=" + device,
@@ -109,7 +127,8 @@ def check(folder):
         sim("install", device, str(build / "Build/Products/Debug-iphonesimulator/TerminalPhone.app"))
         try:
             result = Path(sim("get_app_container", device, bundle, "data")) / "Documents/result"
-            for stage in ("paired", "PASS"):
+            stages = [f"cycle{i}" for i in range(8)] if scene else ["paired"]
+            for stage in [*stages, "PASS"]:
                 sim("launch", device, bundle)
                 for _ in range(300):
                     if result.exists() and result.read_text() == stage:
@@ -117,14 +136,19 @@ def check(folder):
                     time.sleep(.1)
                 else:
                     raise RuntimeError("Failed after " + (result.read_text() if result.exists() else "launch"))
-                assert not (folder / "unexpected-write").exists()
-                sim("terminate", device, bundle)
+                assert not any((path / "unexpected-write").exists() for path in peers)
                 print(stage, flush=True)
+                if scene and stage != "PASS":
+                    sim("launch", device, "com.apple.Preferences")
+                    time.sleep(1.3)
+                else:
+                    sim("terminate", device, bundle)
         finally:
             sim("uninstall", device, bundle)
     finally:
-        service.terminate()
-        service.wait(timeout=10)
+        for service in services:
+            service.terminate()
+            service.wait(timeout=10)
 
 
 if __name__ == "__main__":
@@ -132,4 +156,4 @@ if __name__ == "__main__":
         peer(Path(sys.argv[2]))
     else:
         with tempfile.TemporaryDirectory(prefix="terminal-check-") as temp:
-            check(Path(temp))
+            check(Path(temp), scene="--scene" in sys.argv[1:])

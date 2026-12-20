@@ -228,6 +228,19 @@ class FoldoutToolBar(QToolBar):
         super().hideEvent(event)
 
 
+class _DirectoryLabel(QLabel):
+    def setText(self, text):
+        if text == self.text():
+            return
+        super().setText(text)
+        # QToolBar may keep the action width from a short startup path.
+        # Recompute overflow even when the toolbar itself hasn't resized.
+        parent = self.parentWidget()
+        if isinstance(parent, QToolBar):
+            parent.layout().invalidate()
+            parent.layout().activate()
+
+
 class ToolbarMixin:
 
     _flow_height_event = QEvent.Type(QEvent.registerEventType())
@@ -1460,7 +1473,7 @@ class ToolbarMixin:
 
         # 当前目录显示
         self._dir_separator = self.dir_toolbar.addSeparator()
-        self.current_dir_label = QLabel(t("dir.current", cwd=self._window_cwd))
+        self.current_dir_label = _DirectoryLabel(t("dir.current", cwd=self._window_cwd))
         self.current_dir_label.setStyleSheet("color: #667eea; font-size: 11px;")
         self.current_dir_label.setToolTip(self._window_cwd)
         self.dir_toolbar.addWidget(self.current_dir_label)

@@ -104,7 +104,10 @@ private struct ReplyEditor: View {
 
 struct ScreenSearch: View {
     @State var snapshot: String
-    let latest: () -> String?
+    @ObservedObject var link: Link
+    let historyMode: Bool
+    @State private var jumpNotice = ""
+    private var displayed: String { historyMode ? (link.history?.text ?? "") : snapshot }
     let size: Double
     @State private var query = ""
     @State private var ranges: [NSRange] = []
@@ -126,11 +129,65 @@ struct ScreenSearch: View {
         return result
     }
 
+    enum Destination: String, CaseIterable {
+        case command = "最近命令", error = "最近错误", prompt = "等待输入"
+    }
+
+    static func destination(_ kind: Destination, in page: Link.History) -> Int? {
+        switch kind {
+        case .command: return page.commands.last
+        case .error:
+            return page.rows.lastIndex { row in
+                row.range(of: #"(?i)\b(error|failed|fatal|exception|traceback|panic)\b|错误|失败|异常"#,
+                          options: .regularExpression) != nil
+            }
+        case .prompt:
+            return page.rows.lastIndex { row in
+                row.range(of: #"(?i)\[y/n\]|\(y/n\)|password:|press (enter|return)|请输入|是否继续|确认继续"#,
+                          options: .regularExpression) != nil
+            }
+        }
+    }
+
+    private func jump(_ kind: Destination) {
+        guard let page = link.history, let row = Self.destination(kind, in: page) else {
+            jumpNotice = "已加载内容中未找到匹配行"
+            return
+        }
+        jumpNotice = kind == .command ? "按电脑端命令标记定位" : "按行内文字匹配，可能不准确"
+        index = 0
+        let offset = page.rows.prefix(row).reduce(0) { $0 + $1.utf16.count + 1 }
+        ranges = [NSRange(location: offset, length: page.rows[row].utf16.count)]
+    }
+
+    @ViewBuilder private var historyControls: some View {
+        HStack {
+            if link.loadingHistory { ProgressView() }
+            else if let page = link.history {
+                Button(page.before.isEmpty ? "没有更早内容" : "加载更早内容") { link.loadHistory() }
+                    .disabled(page.before.isEmpty)
+                Spacer()
+                Menu("跳转") {
+                    ForEach(Destination.allCases, id: \.self) { kind in
+                        Button(kind.rawValue) { jump(kind) }
+                    }
+                }
+            }
+            Spacer()
+            Button("刷新") { link.resetHistory(); link.loadHistory() }.disabled(link.loadingHistory)
+        }.font(.subheadline)
+        if !link.historyError.isEmpty {
+            Text(link.historyError).font(.caption).foregroundStyle(.secondary)
+        } else if !jumpNotice.isEmpty {
+            Text(jumpNotice).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 4) {
                 HStack {
-                    TextField("搜索当前屏幕", text: $query)
+                    TextField(historyMode ? "搜索已加载的历史" : "搜索当前屏幕", text: $query)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { if !ranges.isEmpty { index = (index + 1) % ranges.count } }
@@ -144,26 +201,40 @@ struct ScreenSearch: View {
                         }.disabled(ranges.isEmpty).accessibilityLabel("下一处")
                     }
                 }
-                // Frozen output does not invalidate the entire console for each frame.
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    if let text = latest(), text != snapshot {
-                        Button("有新输出，搜索最新内容") {
-                            guard let current = latest() else { return }
-                            index = 0
-                            ranges = Self.matches(current, query: query)
-                            snapshot = current
-                        }.font(.footnote)
+                if historyMode {
+                    historyControls
+                } else {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        if let text = link.latestScreen, text != snapshot {
+                            Button("有新输出，搜索最新内容") {
+                                guard let current = link.latestScreen else { return }
+                                index = 0
+                                ranges = Self.matches(current, query: query)
+                                snapshot = current
+                            }.font(.footnote)
+                        }
                     }
                 }
-                HighlightedSnapshot(text: snapshot, size: size, ranges: ranges, index: index)
-                    .id(snapshot)
+                HighlightedSnapshot(text: displayed, size: size, ranges: ranges, index: index)
+                    .id(displayed)
             }
             .padding(.horizontal)
-            .navigationTitle("搜索与选取文字").navigationBarTitleDisplayMode(.inline)
+            .onAppear { if historyMode && link.history == nil { link.loadHistory() } }
+            .onChange(of: link.canReadHistory) { _, allowed in
+                if historyMode && !allowed { snapshot = ""; dismiss() }
+            }
+            .onChange(of: displayed) { _, text in
+                guard historyMode else { return }
+                jumpNotice = ""
+                index = 0
+                ranges = Self.matches(text, query: query)
+            }
+            .navigationTitle(historyMode ? "终端回滚历史" : "搜索与选取文字").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { dismiss() } }
             .onChange(of: query) { _, value in
+                jumpNotice = ""
                 index = 0
-                ranges = Self.matches(snapshot, query: value)
+                ranges = Self.matches(displayed, query: value)
             }
         }
     }
@@ -195,13 +266,19 @@ private struct HighlightedSnapshot: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         let cache = context.coordinator
         guard cache.ranges != ranges || cache.index != index else { return }
+        // A new page can be rendered one update before its search ranges.
+        if let last = ranges.last, NSMaxRange(last) > view.textStorage.length { return }
         let storage = view.textStorage
         storage.beginEditing()
         if cache.ranges != ranges {
             storage.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: storage.length))
-            for range in ranges {
+            // Keep every result navigable without styling thousands of
+            // individual spaces when searching a large history snapshot.
+            for range in ranges.prefix(1000) {
                 storage.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.25), range: range)
             }
+        } else if ranges.indices.contains(cache.index), cache.index >= 1000 {
+            storage.removeAttribute(.backgroundColor, range: ranges[cache.index])
         } else if ranges.indices.contains(cache.index) {
             storage.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.25), range: ranges[cache.index])
         }
@@ -211,6 +288,18 @@ private struct HighlightedSnapshot: UIViewRepresentable {
         storage.endEditing()
         cache.ranges = ranges
         cache.index = index
-        if ranges.indices.contains(index) { view.scrollRangeToVisible(ranges[index]) }
+        guard ranges.indices.contains(index) else { return }
+        let target = ranges[index]
+        DispatchQueue.main.async { [weak view] in
+            guard let view, view.window != nil, cache.index == index,
+                  let current = cache.ranges, current.indices.contains(index), current[index] == target else { return }
+            view.layoutIfNeeded()
+            guard let position = view.position(from: view.beginningOfDocument, offset: target.location) else { return }
+            let line = view.caretRect(for: position)
+            let first = -view.adjustedContentInset.top
+            let last = view.contentSize.height - view.bounds.height + view.adjustedContentInset.bottom
+            let offset = max(first, min(last, line.midY - view.bounds.height / 2))
+            view.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+        }
     }
 }

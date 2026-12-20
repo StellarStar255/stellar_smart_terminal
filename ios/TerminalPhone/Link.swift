@@ -181,12 +181,27 @@ final class Link: ObservableObject {
     @Published var code = ""
     @Published var screen: String?
     @Published private(set) var newOutput = false
-    private var liveFrame: (text: String, cursor: Int?)?
+    private var liveFrame: (text: String, cursor: Int?, colors: [[Int]])?
+    private(set) var colors: [[Int]] = []
+    private var frozenColors: [[Int]] = []
+    var visibleColors: [[Int]] { frozen == nil ? colors : frozenColors }
     private var readingMetadata: NSDictionary?
     private struct Bookmark {
         let key: DraftKey
         let text: String
         let anchor: UnitPoint
+        let colors: [[Int]]
+        let expires = ContinuousClock.now.advanced(by: .seconds(600))
+    }
+    private var bookmarkExpiry: Task<Void, Never>?
+    private func purgeBookmarks() {
+        bookmarks.removeAll { $0.expires <= .now }
+        bookmarkExpiry?.cancel()
+        guard let deadline = bookmarks.last?.expires else { return }
+        bookmarkExpiry = Task { [weak self] in
+            do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+            self?.purgeBookmarks()
+        }
     }
     private var bookmarks: [Bookmark] = []
     private(set) var readingAnchor: UnitPoint?
@@ -196,30 +211,36 @@ final class Link: ObservableObject {
         if id == target && frozen != nil { readingAnchor = anchor }
     }
 
-    // Keep only a few in-memory snapshots from this connection. Never match
-    // by pane title or directory, which may outlive the actual process.
-    private func switchReading(to session: String?, id: String) {
+    private func saveReading() {
         if let key = draftKey, let text = frozen, text.utf8.count <= 512 * 1024 {
             bookmarks.removeAll { $0.key == key }
-            bookmarks.insert(Bookmark(key: key, text: text, anchor: readingAnchor ?? .topLeading), at: 0)
+            bookmarks.insert(Bookmark(key: key, text: text, anchor: readingAnchor ?? .topLeading, colors: frozenColors), at: 0)
             bookmarks = Array(bookmarks.prefix(6))
+            purgeBookmarks()
         }
+    }
+
+    private func switchReading(to session: String?, id: String) {
+        saveReading()
         frozen = nil
-        bookmarks.removeAll { item in !panes.contains { $0.session == item.key.pane } }
-        guard let session, let index = bookmarks.firstIndex(where: {
+        bookmarks.removeAll { item in
+            item.expires <= .now || (item.key.computer == draftComputer && !panes.contains { $0.session == item.key.pane })
+        }
+        guard !missingSession, let session, let index = bookmarks.firstIndex(where: {
             $0.key.computer == draftComputer && $0.key.pane == session
         }), panes.contains(where: { $0.id == id && $0.session == session }) else { return }
         let item = bookmarks.remove(at: index)
         frozen = item.text
+        frozenColors = item.colors
         readingAnchor = item.anchor
     }
 
     private func holdFrame(_ text: String, reply: [String: Any]) -> Bool {
         guard let frozen else { return false }
-        liveFrame = (text, reply["cursor"] as? Int)
+        liveFrame = (text, reply["cursor"] as? Int, reply["colors"] as? [[Int]] ?? [])
         if !newOutput && text != frozen { newOutput = true }
         var metadata = reply
-        for key in ["screen", "cursor", "frameID", "remaining"] { metadata[key] = nil }
+        for key in ["screen", "cursor", "colors", "frameID", "remaining"] { metadata[key] = nil }
         let next = metadata as NSDictionary
         if readingMetadata == next { return true }
         readingMetadata = next
@@ -229,13 +250,15 @@ final class Link: ObservableObject {
     @Published var frozen: String? {
         didSet {
             guard frozen != nil else {
-                if let frame = liveFrame { screen = frame.text; cursor = frame.cursor }
+                if let frame = liveFrame { screen = frame.text; cursor = frame.cursor; colors = frame.colors }
+                frozenColors = []
                 readingMetadata = nil
                 liveFrame = nil
                 newOutput = false
                 readingAnchor = nil
                 return
             }
+            frozenColors = colors
             keystrokes.removeAll()
             pendingText?.interrupted = true
             pendingReturn?.cancel()
@@ -267,13 +290,30 @@ final class Link: ObservableObject {
         let pin: String
         let cause: DisconnectCause
         var seconds: Double?
+        var retries = 0
+        var lastLatency: Int?
     }
     @Published private(set) var incidents: [Incident] = []
-    func clearIncidents() { incidents.removeAll() }
+    struct ConnectionEvent: Identifiable {
+        let id = UUID()
+        let date = Date()
+        let pin: String
+        let detail: String
+    }
+    @Published private(set) var connectionEvents: [ConnectionEvent] = []
+    private func trace(_ detail: String) {
+        guard let pin = activePin else { return }
+        connectionEvents.insert(ConnectionEvent(pin: pin, detail: detail), at: 0)
+        connectionEvents = Array(connectionEvents.prefix(24))
+    }
+    func clearIncidents() {
+        incidents.removeAll()
+        connectionEvents.removeAll()
+    }
     private func record(_ cause: DisconnectCause) {
         guard let pin = current?.pin ?? saved?.pin else { return }
         if attempts > 0, let last = incidents.first, last.pin == pin, last.seconds == nil { return }
-        incidents.insert(Incident(pin: pin, cause: cause), at: 0)
+        incidents.insert(Incident(pin: pin, cause: cause, lastLatency: latency), at: 0)
         incidents = Array(incidents.prefix(8))
     }
     private func recovered(on pin: String) {
@@ -673,11 +713,54 @@ final class Link: ObservableObject {
         }
     }
 
+    struct ProjectLink: Codable, Identifiable, Equatable {
+        let pin: String
+        let project: String
+        let name: String
+        var id: String { pin + "." + project }
+    }
+    @Published private(set) var projectLinks: [ProjectLink] = {
+        guard let data = UserDefaults.standard.data(forKey: "phone.projectLinks") else { return [] }
+        return (try? JSONDecoder().decode([ProjectLink].self, from: data)) ?? []
+    }() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(projectLinks), forKey: "phone.projectLinks") }
+    }
+    @Published private(set) var projectFilter: ProjectLink?
+    private var pendingProject: ProjectLink?
+
+    func shortcut(for pane: Pane) -> ProjectLink? {
+        guard let pin = current?.pin, !pane.project.isEmpty, !pane.projectID.isEmpty,
+              computers.contains(where: { $0.pin == pin }) else { return nil }
+        return ProjectLink(pin: pin, project: pane.projectID, name: pane.project)
+    }
+
+    func toggleShortcut(_ shortcut: ProjectLink) {
+        if projectLinks.contains(where: { $0.id == shortcut.id }) {
+            projectLinks.removeAll { $0.id == shortcut.id }
+        } else if panes.contains(where: { self.shortcut(for: $0) == shortcut }) {
+            projectLinks.insert(shortcut, at: 0)
+            projectLinks = Array(projectLinks.prefix(64))
+        }
+    }
+
+    func openProject(_ shortcut: ProjectLink) {
+        guard !sending, !switching, projectLinks.contains(shortcut),
+              computers.contains(where: { $0.pin == shortcut.pin }) else { return }
+        if current?.pin == shortcut.pin && screen != nil { projectFilter = shortcut }
+        else {
+            switchComputer(shortcut.pin)
+            if saved?.pin == shortcut.pin { pendingProject = shortcut }
+        }
+    }
+
+    func clearProjectFilter() { projectFilter = nil }
+
     func matchingPanes(_ query: String) -> [Pane] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = panes.filter {
-            text.isEmpty || $0.name.localizedStandardContains(text) ||
-                $0.project.localizedStandardContains(text) || alias($0).localizedStandardContains(text)
+        let matches = panes.filter { pane in
+            if let projectFilter, projectFilter.pin != current?.pin || pane.projectID != projectFilter.project { return false }
+            return text.isEmpty || pane.name.localizedStandardContains(text) ||
+                pane.project.localizedStandardContains(text) || alias(pane).localizedStandardContains(text)
         }
         let favorites = pinnedPanes.compactMap { session in matches.first { $0.session == session } }
         return favorites + matches.filter { !pinned($0) }
@@ -841,13 +924,22 @@ final class Link: ObservableObject {
     private var pathMonitor: NWPathMonitor?
     private var pathChanged: Task<Void, Never>?
 
+    private var routeDescription: String?
     private func observeRoute(_ ws: NWConnection) {
+        routeDescription = nil
         pathMonitor?.cancel()
         let monitor = NWPathMonitor()
         pathMonitor = monitor
         monitor.pathUpdateHandler = { [weak self, weak ws] path in
             Task { @MainActor in
                 guard let self, let ws, self.socket === ws, self.autoRetry else { return }
+                let kind = path.status != .satisfied ? "离线" : path.usesInterfaceType(.wifi) ? "Wi-Fi" :
+                    path.usesInterfaceType(.cellular) ? "蜂窝网络" :
+                    path.usesInterfaceType(.wiredEthernet) ? "有线网络" : "其他网络"
+                if self.routeDescription != kind {
+                    self.trace("网络 · " + kind + (self.current?.isTailscale == true ? " · Tailscale" : ""))
+                    self.routeDescription = kind
+                }
                 self.routeChanged(ws, reachable: path.status == .satisfied)
             }
         }
@@ -865,6 +957,8 @@ final class Link: ObservableObject {
             lost("网络已切换，正在恢复原电脑连接", cause: .route)
             issue = .network
         }
+        // A probe sent on the previous path cannot validate this one.
+        pingStarted = nil
         ping(ws)
     }
 
@@ -905,11 +999,10 @@ final class Link: ObservableObject {
 
     private func ping(_ ws: NWConnection) {
         if let pingStarted {
-            if pingStarted.duration(to: .now) >= .seconds(3) {
-                latency = nil
-                slowResponse = true
-            }
-            return
+            guard pingStarted.duration(to: .now) >= .seconds(3) else { return }
+            if !slowResponse { trace("心跳未响应 · 重新探测") }
+            latency = nil
+            slowResponse = true
         }
         pingStarted = .now
         send(["ping": true], on: ws)
@@ -921,6 +1014,7 @@ final class Link: ObservableObject {
         let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
         self.pingStarted = nil
         latency = max(1, ms)
+        if slowResponse != (ms >= 350) { trace("心跳 · \(ms) ms") }
         slowResponse = ms >= 350
     }
     private struct Submission {
@@ -1068,6 +1162,17 @@ final class Link: ObservableObject {
 
     private enum Search { case automatic, selected, refresh }
 
+    @Published private var summaries: [String: PaneCounts] = [:]
+
+    func summary(for computer: Invite) -> PaneCounts? {
+        if current?.pin == computer.pin && screen != nil {
+            return PaneCounts(total: panes.count, waiting: panes.filter { $0.state == "waiting" }.count,
+                              running: panes.filter { ["running", "submitted", "output"].contains($0.state) }.count,
+                              failed: panes.filter { $0.state == "failed" }.count)
+        }
+        return online[computer.pin] != nil ? summaries[computer.pin] : nil
+    }
+
     func refreshComputers() {
         guard !choosing else { return }
         discover(.refresh)
@@ -1089,6 +1194,11 @@ final class Link: ObservableObject {
     private func discover(_ mode: Search) {
         guard let saved else { return }
         stopDiscovery()
+        if mode != .refresh, attempts > 0,
+           let index = incidents.firstIndex(where: { $0.pin == saved.pin && $0.seconds == nil }) {
+            incidents[index].retries += 1
+            trace("第 \(incidents[index].retries) 次重试")
+        }
         let records = mode == .selected ? [saved] : computers
         let candidates = records.filter { screen == nil || $0.pin != current?.pin }
         guard !candidates.isEmpty else { return }
@@ -1122,6 +1232,10 @@ final class Link: ObservableObject {
                 self.lost("未发现在线电脑。请在电脑的「终端 → 手机共享管理」检查共享，并确认网络互通。", cause: .discovery, automatic: true)
             }
         }
+        if mode == .refresh {
+            summaries.removeAll()
+            discovery?.report = { [weak self] pin, counts in self?.summaries[pin] = counts }
+        }
         discovery?.begin()
     }
 
@@ -1148,7 +1262,7 @@ final class Link: ObservableObject {
         if screen != nil, let origin = current?.pin, computers.contains(where: { $0.pin == origin }) {
             previousPin = origin
         }
-        disconnect()
+        disconnect(keepReading: true)
         computers = records
         reconnect()
     }
@@ -1222,7 +1336,11 @@ final class Link: ObservableObject {
         cleanupFailures[saved.pin] = nil
         discardDraftCache(for: saved.pin)
         retryCleanup()
+        summaries[saved.pin] = nil
+        projectLinks.removeAll { $0.pin == saved.pin }
+        bookmarks.removeAll { $0.key.computer == saved.pin }
         incidents.removeAll { $0.pin == saved.pin }
+        connectionEvents.removeAll { $0.pin == saved.pin }
         UserDefaults.standard.removeObject(forKey: "lastPane." + saved.pin)
         UserDefaults.standard.removeObject(forKey: "favoriteProjects." + saved.pin)
         UserDefaults.standard.removeObject(forKey: "pinnedPanes." + saved.pin)
@@ -1293,6 +1411,7 @@ final class Link: ObservableObject {
     }
 
     func background() {
+        if connected || autoRetry { trace("进入后台") }
         flushDraft()
         let resume = resumeOnActive ?? (autoRetry && !sending ? reconnectMode : nil)
         if connected || retry != nil || searching { disconnect("回到前台后可继续连接", retainExpiry: resume != nil) }
@@ -1308,6 +1427,7 @@ final class Link: ObservableObject {
         retryCleanup()
         retryDrafts()
         guard let mode = resumeOnActive else { return }
+        trace("返回前台 · 恢复连接")
         resumeOnActive = nil
         // Re-arm from the authenticated reply even for an unchanged deadline.
         if let expiryPin {
@@ -1366,11 +1486,11 @@ final class Link: ObservableObject {
                     self.status = savedConnection ? "正在恢复共享…" : "正在配对…"
                     self.receive(on: ws)
                     if savedConnection {
-                        var login = ["resume": invite.secret, "diagnose": "1", "frameAck": "1"]
+                        var login = ["resume": invite.secret, "diagnose": "1", "frameAck": "1", "colors": "1"]
                         login["lastPane"] = self.expectedSession
                         self.send(login, on: ws)
                     } else {
-                        self.send(["secret": invite.secret, "v": 2, "frameAck": "1"] as [String: Any], on: ws)
+                        self.send(["secret": invite.secret, "v": 2, "frameAck": "1", "colors": "1"] as [String: Any], on: ws)
                     }
                 case .waiting where ws.currentPath?.unsatisfiedReason == .localNetworkDenied:
                     self.record(.permission)
@@ -1459,6 +1579,11 @@ final class Link: ObservableObject {
                     return
                 }
                 self.lastResponse = .now
+                if let ticket = reply["history"] as? String {
+                    self.receiveHistory(reply, ticket: ticket)
+                    self.receive(on: ws)
+                    return
+                }
                 if reply["pong"] as? Bool == true { self.receivedPong() }
                 if let reason = reply["shareEnded"] as? String {
                     self.endShare(reason)
@@ -1526,7 +1651,8 @@ final class Link: ObservableObject {
                             guard let key = row["id"], let path = row["name"] else { return nil }
                             return Project(id: key, name: path)
                         }
-                        if self.target != id {
+                        if self.target != id || self.screen == nil {
+                            self.resetHistory()
                             self.switchReading(to: reply["session"] as? String, id: id)
                             self.lastTyped = nil
                             self.typingTicket = nil
@@ -1545,9 +1671,16 @@ final class Link: ObservableObject {
                     }
                     self.updateEvents(reply["events"] as? [[String: String]] ?? [])
                     if self.screen == nil { self.attempts = 0; self.ping(ws) }
+                    self.canReadHistory = !self.missingSession && reply["scrollback"] as? Bool == true
+                    if !self.canReadHistory && (self.history != nil || self.loadingHistory) { self.resetHistory() }
+                    self.colors = reply["colors"] as? [[Int]] ?? []
                     self.cursor = reply["cursor"] as? Int
                     self.previousPin = nil
                     self.screen = text
+                    if let project = self.pendingProject, self.current?.pin == project.pin {
+                        self.pendingProject = nil
+                        self.projectFilter = project
+                    }
                     if let frozen = self.frozen, frozen != text { self.newOutput = true }
                     self.waitingForTerminal = self.missingSession || reply["waiting"] as? Bool == true
                     self.canLocate = reply["canLocate"] as? Bool == true
@@ -1645,6 +1778,74 @@ final class Link: ObservableObject {
                 self.receive(on: ws)
             }
         }
+    }
+
+    struct History {
+        var rows: [String]
+        var commands: [Int]
+        var before: String
+        let text: String
+        init(rows: [String], commands: [Int], before: String) {
+            self.rows = rows
+            self.commands = commands
+            self.before = before
+            text = rows.joined(separator: "\n")
+        }
+    }
+    @Published private(set) var canReadHistory = false
+    @Published private(set) var history: History?
+    @Published private(set) var historyError = ""
+    @Published private(set) var loadingHistory = false
+    private var historyTicket: String?
+    private var historyTimeout: Task<Void, Never>?
+
+    func resetHistory() {
+        historyTimeout?.cancel()
+        historyTicket = nil
+        history = nil
+        historyError = ""
+        loadingHistory = false
+    }
+
+    func loadHistory() {
+        guard let ws = socket, canReadHistory, !loadingHistory, !switching, !missingSession,
+              history?.before != "", let session = panes.first(where: { $0.id == target })?.session else { return }
+        let ticket = UUID().uuidString
+        historyTicket = ticket
+        historyError = ""
+        loadingHistory = true
+        send(["history": ticket, "target": target, "session": session, "before": history?.before ?? ""], on: ws)
+        historyTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.receiveHistory(["error": "busy"], ticket: ticket)
+        }
+    }
+
+    private func receiveHistory(_ reply: [String: Any], ticket: String) {
+        guard historyTicket == ticket, canReadHistory else { return }
+        historyTimeout?.cancel()
+        historyTicket = nil
+        loadingHistory = false
+        guard let rows = reply["rows"] as? [String], let before = reply["before"] as? String else {
+            switch reply["error"] as? String {
+            case "alternate": historyError = "全屏程序未提供回滚历史"
+            case "busy": historyError = "电脑忙或网络超时，请重试"
+            case "size": historyError = "画面过大，请缩小电脑端终端窗口"
+            default: historyError = "历史或权限已变化，请刷新"
+            }
+            return
+        }
+        let old = history
+        let commands = (reply["commands"] as? [Int] ?? []).filter { rows.indices.contains($0) }
+        var page = History(rows: rows + (old?.rows ?? []),
+                           commands: commands + (old?.commands ?? []).map { $0 + rows.count }, before: before)
+        if page.rows.count > 2000 || page.text.utf8.count > 1024 * 1024 {
+            history?.before = ""
+            historyError = "已达到本次阅读上限"
+            return
+        }
+        if page.rows.count == 2000 { page.before = "" }
+        history = page
     }
 
     private func send(_ values: [String: Any], on ws: NWConnection) {
@@ -1819,7 +2020,7 @@ final class Link: ObservableObject {
         reconnectMode = automatic ? .automatic : .selected
         autoRetry = true
         attempts = min(5, attempts + 1)
-        let delay = min(30, 1 << attempts)
+        let delay = cause == .route ? 0 : min(30, 1 << attempts)
         retryAt = Date().addingTimeInterval(TimeInterval(delay))
         // During backoff, recover promptly when a disconnected route comes back.
         let monitor = NWPathMonitor()
@@ -1838,7 +2039,13 @@ final class Link: ObservableObject {
         }
     }
 
-    func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false) {
+    func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false, keepReading: Bool = false) {
+        if (keepReading || retainExpiry), draftKey?.persistent == true { saveReading() }
+        else { bookmarks.removeAll { $0.key.computer == draftComputer } }
+        if !retainExpiry { pendingProject = nil }
+        projectFilter = nil
+        resetHistory()
+        canReadHistory = false
         issue = nil
         if !retainExpiry { clearExpiry() }
         flushDraft()
@@ -1889,7 +2096,7 @@ final class Link: ObservableObject {
         typingTicket = nil
         keystrokes.removeAll()
         typingTarget = nil
-        bookmarks.removeAll()
+        colors = []
         liveFrame = nil
         frozen = nil
         cursor = nil

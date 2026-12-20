@@ -1874,6 +1874,7 @@ def test_overview_single_phone_read_only_independent_and_reconnects(share, tmp_p
     try:
         assert overview.table.rowCount() == 2 and overview.selected() is first
         assert overview.table.item(0, 5).text() == "1"
+        assert ":" in overview.table.item(0, 10).text()
         assert overview.table.item(0, 6).text() == "Meadow"
         assert overview.table.item(0, 7).text() == first.name(first.selected)
         assert overview.table.item(1, 8).text() == "—"
@@ -2005,6 +2006,7 @@ def test_status_bar_renewal_is_scoped_to_current_deadline(share, index, extra):
 @pytest.mark.skipif(not os.getenv("STELLAR_PHONE_SOAK"), reason="Five-minute phone sharing soak")
 def test_phone_sharing_soak(share):
     first, writes = share
+    duration = 1800 if os.getenv("STELLAR_PHONE_SOAK") == "long" else 300
     second = mobile.Pairing(first.parent(), first.terminal, mobile.new_device_file())
     second.show()
     second.start.click()
@@ -2012,7 +2014,7 @@ def test_phone_sharing_soak(share):
     try:
         for window, name in ((first, "Linen"), (second, "Cotton")):
             window.nickname.setText(name)
-            window.duration.setCurrentIndex(1)
+            window.duration.setCurrentIndex(2 if duration > 300 else 1)
             phone, frames = connect(window, {"secret": window.secret, "v": 2})
             wait_for(lambda: frames)
             window.remember.setChecked(True)
@@ -2022,26 +2024,31 @@ def test_phone_sharing_soak(share):
             window.hide_sharing()
             peers.append((window, phone, frames, token))
         first.control.setChecked(True)
-        first.monotonic_end = time.monotonic() + 310
+        first.monotonic_end = time.monotonic() + duration + 10
         second_end = second.expires_at
         started = time.monotonic()
         step = 0
-        while time.monotonic() - started < 300:
+        while time.monotonic() - started < duration:
             if first.expiry_prompt is not None:
                 first.expiry_prompt.findChildren(QPushButton)[0].click()
             for i, (window, phone, frames, token) in enumerate(peers):
                 if step % 4 == i:
                     phone.abort()
                     wait_for(lambda: window.phone is None)
-                    phone, frames = connect(window, {"resume": token})
+                    phone, frames = connect(window, {"resume": token, "frameAck": "1"})
                     peers[i] = window, phone, frames, token
                     wait_for(lambda: any("screen" in f for f in frames))
+                for frame in frames:
+                    if "frameID" in frame:
+                        phone.sendTextMessage(json.dumps({"seenFrame": frame["frameID"]}))
                 frames.clear()
                 phone.sendTextMessage('{"ping":true}')
                 wait_for(lambda: any(f.get("pong") for f in frames))
                 assert len(window.clients) == 1 and window.approved
                 assert window.control.isChecked() == (i == 0)
             assert not writes and second.expires_at == second_end
+            if step % 30 == 0:
+                print("soak", step, "seconds", int(time.monotonic() - started), flush=True)
             step += 1
             QTest.qWait(2000)
         assert 890 < first.remaining_seconds() < 920 and step > 100
@@ -2346,3 +2353,209 @@ def test_older_reader_needs_no_frame_ack(share):
     assert not any("frameID" in f for f in frames)
     assert [f["screen"] for f in frames if "screen" in f][-3:] == ["first", "next", "last"]
     phone.abort()
+
+
+def test_slow_route_coalesces_even_after_ack_and_recovers(share):
+    dialog, writes = share
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2, "frameAck": "1"})
+    wait_for(lambda: frames)
+    dialog.approve()
+    wait_for(lambda: frames[-1].get("frameID"))
+    phone.sendTextMessage(json.dumps({"seenFrame": frames[-1]["frameID"]}))
+    wait_for(lambda: dialog.inflight is None)
+    dialog.latency_ms = 800
+    dialog.terminal.screen.display = ["slow"]
+    dialog.refresh()
+    assert dialog.deferred and dialog.last["screen"] != "slow"
+    dialog.control.click()
+    wait_for(lambda: frames[-1].get("control"))
+    phone.sendTextMessage(json.dumps({"seenFrame": frames[-1]["frameID"]}))
+    wait_for(lambda: dialog.inflight is None)
+    dialog.terminal.screen.display = ["fast"]
+    dialog.latency_ms = 30
+    dialog.refresh()
+    wait_for(lambda: frames[-1].get("screen") == "fast")
+    assert not writes
+    phone.abort()
+
+
+def test_history_pages_concurrent_output_and_permissions(share):
+    import pyte
+    from terminal_screen import CompatibleHistoryScreen
+
+    dialog, writes = share
+    term = dialog.terminal
+    term.screen = CompatibleHistoryScreen(42, 5, history=320)
+    stream = pyte.Stream(term.screen)
+    stream.feed("".join(f"🌳 Birch {i}\r\n" for i in range(260)))
+    term._command_marks = [20, 200]
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: "screen" in frames[-1])
+    session = frames[-1]["session"]
+
+    def page(before="", process=session):
+        frames.clear()
+        phone.sendTextMessage(json.dumps({"history": "page", "target": dialog.selected,
+                                          "session": process, "before": before}))
+        wait_for(lambda: any("history" in f for f in frames))
+        return next(f for f in frames if "history" in f)
+
+    assert "rows" not in page()
+    dialog.scrollback.click()
+    assert not dialog.control.isChecked()
+    assert json.loads(dialog.device_file.read_text())["scrollback"]
+    assert "rows" not in page(process="missing")
+    current = page()
+    assert current["rows"][current["commands"][0]] == "🌳 Birch 200"
+    stream.feed("New line\r\n" * 15)
+    older = page(current["before"])
+    first = page(older["before"])
+    assert first["before"] == "" and older["rows"][older["commands"][0]] == "🌳 Birch 20"
+    assert first["rows"] + older["rows"] + current["rows"] == [f"🌳 Birch {i}" for i in range(260)] + [""]
+    cursor = page()["before"]
+    term.screen.clear_scrollback()
+    assert page(cursor)["error"] == "changed"
+    stream.feed("\x1b[?1049h")
+    assert page()["error"] == "alternate"
+    dialog.scrollback.click()
+    assert "rows" not in page() and not writes
+    assert not json.loads(dialog.device_file.read_text())["scrollback"]
+    phone.abort()
+
+
+def test_color_runs_use_utf16_and_skip_wide_cell_continuations(share):
+    import pyte
+    from PyQt6.QtGui import QColor
+    from terminal_screen import CompatibleHistoryScreen
+
+    dialog, _ = share
+    term = dialog.terminal
+    term.screen = CompatibleHistoryScreen(30, 4, history=10)
+    term._get_char_color = lambda *args, **kwargs: QColor("#da5050")
+    pyte.Stream(term.screen).feed("树🌳\x1b[31mABC\x1b[0m\r\n\x1b[31m红\x1b[0m")
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2, "colors": "1"})
+    wait_for(lambda: frames)
+    dialog.approve()
+    wait_for(lambda: "screen" in frames[-1])
+    assert frames[-1]["screen"] == "树🌳ABC\n红"
+    assert frames[-1]["colors"] == [[3, 3, 0xda5050, -1], [7, 1, 0xda5050, -1]]
+    phone.abort()
+
+
+def test_authenticated_overview_never_replaces_active_phone(share):
+    dialog, writes = share
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: frames[-1].get("session"))
+    credential = next(row["credential"] for row in frames if "credential" in row)
+    dialog.terminal._last_interaction_sig = ("question",)
+    original = dialog.phone, dialog.selected, dialog.deadline, dialog.connected_at
+    for key in ("not-paired", credential):
+        probe, reply = connect(dialog, {"overview": key})
+        wait_for(lambda: probe.state() == QAbstractSocket.SocketState.UnconnectedState)
+        assert reply == ([] if key != credential else
+                         [{"overview": {"total": 1, "waiting": 1, "running": 0, "failed": 0}}])
+        assert original == (dialog.phone, dialog.selected, dialog.deadline, dialog.connected_at)
+        assert not writes and dialog.approved
+    phone.abort()
+
+
+def test_same_folder_scope_saved_separately_and_no_qr_inheritance(share, tmp_path):
+    dialog, _ = share
+    owner, term = dialog.parent(), dialog.terminal
+    term._working_dir = str(tmp_path / "north" / "Maple")
+    group = [term]
+    for direction in ("north", "south"):
+        extra = QWidget(owner)
+        extra._working_dir = str(tmp_path / direction / "Maple")
+        extra._cleaned_up = False
+        extra._backend = SimpleNamespace()
+        extra.is_running = lambda: True
+        extra.get_split_label = lambda: ""
+        group.append(extra)
+    owner._owns_terminal = lambda item: item in group
+    owner.tab_terminals = {0: group}
+    owner.tab_widget = SimpleNamespace(tabText=lambda idx: "Maple")
+    term.get_split_label = lambda: ""
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.multiple.click()
+    assert len(dialog.targets) == 3
+    dialog.same_project.click()
+    dialog.scrollback.click()
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: frames[-1].get("panes"))
+    assert len(frames[-1]["panes"]) == 2
+    project = frames[-1]["panes"][0]["projectID"]
+    assert all(pane["projectID"] == project for pane in frames[-1]["panes"])
+    dialog.reject()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    saved = mobile.Pairing(owner, term)
+    saved.open_saved()
+    assert saved.same_project.isChecked() and saved.scrollback.isChecked()
+    assert {row[1] for row in saved.targets.values()} == {term, group[1]}
+    assert saved.pane_info(saved.primary)["projectID"] == project
+    saved.reject()
+    fresh = mobile.Pairing(owner, term)
+    fresh.listen()
+    assert not fresh.same_project.isChecked() and not fresh.scrollback.isChecked()
+    assert len(fresh.targets) == 1
+    fresh.reject()
+
+
+def test_command_jump_marks_only_accepted_return(share):
+    dialog, writes = share
+    marks = []
+    dialog.terminal._record_command_mark = lambda: marks.append(len(writes))
+    phone, replies = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: replies)
+    dialog.approve()
+
+    def send(key, accepted):
+        replies.clear()
+        phone.sendTextMessage(json.dumps({"target": dialog.selected, "key": key}))
+        wait_for(lambda: any(r.get("accepted") is accepted for r in replies))
+
+    send("return", False)
+    dialog.control.click()
+    send("tab", True)
+    assert not marks
+    send("return", True)
+    assert marks == [2]
+    dialog.terminal._write_to_backend = lambda data: False
+    send("return", False)
+    assert marks == [2]
+    phone.abort()
+
+
+def test_history_cursor_rejects_eviction_reflow_and_other_process():
+    import pyte
+    from terminal_screen import CompatibleHistoryScreen
+    from mobile_output import scrollback_page
+
+    term = SimpleNamespace(screen=CompatibleHistoryScreen(30, 4, history=128))
+    stream = pyte.Stream(term.screen)
+    stream.feed("line\r\n" * 180)
+    page, cursor = scrollback_page(term, "one", None)
+    assert len(page["rows"]) == 124 and cursor is not None
+    assert scrollback_page(term, "two", cursor)[0]["error"] == "changed"
+    stream.feed("new\r\n" * 18)
+    assert scrollback_page(term, "one", cursor)[0]["error"] == "changed"
+    _, recent = scrollback_page(term, "one", None)
+    term.screen.resize(lines=4, columns=40)
+    assert scrollback_page(term, "one", recent)[0]["error"] == "changed"
+
+
+def test_history_permission_stays_visible_while_control_is_paused(share):
+    dialog, _ = share
+    dialog.scrollback.click()
+    dialog.temporary_read_only = True
+    assert mobile.label("含回滚历史", "Scrollback") in dialog.permission_text()
+    dialog.scrollback.click()
+    assert mobile.label("含回滚历史", "Scrollback") not in dialog.permission_text()

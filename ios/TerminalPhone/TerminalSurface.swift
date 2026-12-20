@@ -91,6 +91,7 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
 
 struct TerminalSurface: UIViewRepresentable {
     let screen: String
+    let colors: [[Int]]
     let cursor: Int?
     let holdCaret: Bool
     let size: CGFloat
@@ -106,7 +107,7 @@ struct TerminalSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> Surface { Surface() }
 
     func updateUIView(_ view: Surface, context: Context) {
-        view.render(screen, cursor: cursor, size: size, holdCaret: holdCaret,
+        view.render(screen, colors: colors, cursor: cursor, size: size, holdCaret: holdCaret,
                     width: wrap ? availableWidth : nil)
         view.input.sendText = enabled ? sendText : { _ in }
         view.input.sendKey = enabled ? sendKey : { _ in }
@@ -169,6 +170,7 @@ struct TerminalSurface: UIViewRepresentable {
 
         private var offset: Int?
         private var content = ""
+        private var lastColors: [[Int]] = []
         private var lastWidth: CGFloat?
         private var lastCursor: Int?
         private var pointSize: CGFloat = 0
@@ -190,8 +192,10 @@ struct TerminalSurface: UIViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError() }
 
-        func render(_ text: String, cursor: Int?, size: CGFloat, holdCaret: Bool, width: CGFloat?) {
-            if content != text || pointSize != size || lastWidth != width || lastCursor != cursor {
+        func render(_ text: String, colors: [[Int]] = [], cursor: Int?, size: CGFloat, holdCaret: Bool, width: CGFloat?) {
+            let changedColors = colors != lastColors
+            if changedColors || content != text || pointSize != size || lastWidth != width || lastCursor != cursor {
+                lastColors = colors
                 lastWidth = width
                 lastCursor = cursor
                 content = text
@@ -205,7 +209,7 @@ struct TerminalSurface: UIViewRepresentable {
                     return measured
                 }
                 if !holdCaret { offset = mapped }
-                if output.text == display && input.font == font {
+                if !changedColors && colors.isEmpty && output.text == display && input.font == font {
                     setNeedsLayout()
                     return
                 }
@@ -213,9 +217,11 @@ struct TerminalSurface: UIViewRepresentable {
                 style.lineSpacing = 4
                 style.lineBreakMode = .byCharWrapping
                 measurement = nil
-                output.attributedText = NSAttributedString(string: display, attributes: [
+                let styled = NSMutableAttributedString(string: display, attributes: [
                     .font: font, .foregroundColor: UIColor(white: 0.92, alpha: 1), .paragraphStyle: style
                 ])
+                TerminalColors.apply(colors, source: text, to: styled)
+                output.attributedText = styled
                 input.font = font
                 invalidateIntrinsicContentSize()
             }
@@ -323,5 +329,48 @@ enum TerminalColumns {
             }
         }
         return (rows.joined(separator: "\n"), mapped)
+    }
+}
+
+// Desktop offsets use UTF-16, as does TextKit. Column fitting changes only
+// spaces and line breaks. Translate the endpoints once per layout.
+enum TerminalColors {
+    static func apply(_ runs: [[Int]], source: String, to output: NSMutableAttributedString) {
+        guard !runs.isEmpty else { return }
+        let length = source.utf16.count
+        var mapping: [Int] = []
+        if source != output.string {
+            let dest = Array(output.string.utf16)
+            var j = 0
+            for unit in source.utf16 {
+                if unit != 32 && unit != 10 {
+                    while j < dest.count && (dest[j] == 32 || dest[j] == 10) { j += 1 }
+                    guard j < dest.count && dest[j] == unit else { return }
+                }
+                mapping.append(j)
+                if j < dest.count && dest[j] == unit { j += 1 }
+            }
+            mapping.append(dest.count)
+        }
+        for run in runs.prefix(1024) where run.count == 4 {
+            let start = run[0], count = run[1]
+            guard start >= 0, start < length, count > 0, count <= length - start else { continue }
+            let from = mapping.isEmpty ? start : mapping[start]
+            let to = mapping.isEmpty ? start + count : mapping[start + count]
+            guard from < to, to <= output.length else { continue }
+            let range = NSRange(location: from, length: to - from)
+            func color(_ rgb: Int) -> UIColor {
+                UIColor(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
+                        blue: CGFloat(rgb & 255) / 255, alpha: 1)
+            }
+            if run[3] >= 0 { output.addAttribute(.backgroundColor, value: color(run[3]), range: range) }
+            var fg = run[2] >= 0 ? run[2] : 0xebebeb
+            let bg = run[3] >= 0 ? run[3] : 0x101216
+            func brightness(_ rgb: Int) -> Int {
+                ((rgb >> 16 & 255) * 299 + (rgb >> 8 & 255) * 587 + (rgb & 255) * 114) / 1000
+            }
+            if abs(brightness(fg) - brightness(bg)) < 45 { fg = brightness(bg) > 130 ? 0x101216 : 0xeeeeee }
+            output.addAttribute(.foregroundColor, value: color(fg), range: range)
+        }
     }
 }

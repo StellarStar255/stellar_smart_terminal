@@ -18,8 +18,23 @@ extension Invite {
     }
 }
 
-// A discovery result is only a hint. Probe the pinned TLS endpoint without
-// sending any pairing credential, command or terminal data.
+struct PaneCounts: Decodable {
+    let total: Int
+    let waiting: Int
+    let running: Int
+    let failed: Int
+
+    var label: String {
+        var parts = ["\(total) 个终端"]
+        if waiting > 0 { parts.append("\(waiting) 待操作") }
+        if running > 0 { parts.append("\(running) 运行中") }
+        if failed > 0 { parts.append("\(failed) 失败") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// Discovery is only a hint. Only an explicit status refresh requests counts,
+// after verifying the paired certificate. It never resumes a terminal.
 @MainActor
 final class ComputerDiscovery {
     private var browser: NWBrowser?
@@ -27,6 +42,8 @@ final class ComputerDiscovery {
     private var timeout: Task<Void, Never>?
     private var online: [String: Invite] = [:]
     private var finished = false
+    var report: ((String, PaneCounts) -> Void)?
+    private var pending: Set<String> = []
     private let records: [Invite]
     private let result: ([String: Invite], Bool) -> Void
 
@@ -99,13 +116,38 @@ final class ComputerDiscovery {
             guard case .ready = state, pin.matched == true else { return }
             Task { @MainActor in
                 guard let self, !self.finished, let ws, self.probes[key] === ws else { return }
-                ws.cancel()
+                guard self.online[record.pin] == nil else { ws.cancel(); return }
                 self.online[record.pin] = record
-                if self.online.count == self.records.count { self.finish() }
-                else { self.result(self.online, false) }
+                if self.report != nil { self.query(record, on: ws) }
+                else { ws.cancel() }
+                self.publish()
             }
         }
         ws.start(queue: .main)
+    }
+
+    private func publish() {
+        if online.count == records.count && pending.isEmpty { finish() }
+        else { result(online, false) }
+    }
+
+    private func query(_ record: Invite, on ws: NWConnection) {
+        guard let data = try? JSONEncoder().encode(["overview": record.secret]) else { return }
+        pending.insert(record.pin)
+        let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
+        let context = NWConnection.ContentContext(identifier: "overview", metadata: [metadata])
+        ws.send(content: data, contentContext: context, isComplete: true, completion: .idempotent)
+        ws.receiveMessage { [weak self, weak ws] data, _, _, _ in
+            Task { @MainActor in
+                guard let self, !self.finished else { return }
+                ws?.cancel()
+                self.pending.remove(record.pin)
+                if let data, let counts = try? JSONDecoder().decode([String: PaneCounts].self, from: data)["overview"] {
+                    self.report?(record.pin, counts)
+                }
+                self.publish()
+            }
+        }
     }
 
     private func finish() {

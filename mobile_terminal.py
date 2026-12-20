@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QHeaderView, QTableWidget, QTabl
 from app_logging import get_logger
 from mobile_discovery import Advertisement
 from mobile_lock import LockMonitor
+from mobile_output import screen_colors, scrollback_page
 from i18n import get_language, t
 
 logger = get_logger(__name__)
@@ -359,7 +360,12 @@ class Pairing(QDialog):
             self.targets[self.primary] = (owner, terminal, terminal._backend)
         self.multiple = QCheckBox(label("同时共享当前已运行的所有窗口和窗格（含 SSH）",
                                         "Include all currently running windows and panes (including SSH)"))
+        self.same_project = QCheckBox(label("仅添加与当前窗格启动目录相同的已运行窗格",
+                                           "Limit additional running panes to the same start folder"))
+        self.same_project.setEnabled(False)
+        self.multiple.toggled.connect(self.same_project.setEnabled)
         self.multiple.toggled.connect(self.change_scope)
+        self.same_project.toggled.connect(lambda: self.change_scope(self.multiple.isChecked()))
         self.followed = {}
         self.follow = QCheckBox(label("自动共享后续新建的本地终端", "Automatically share new local terminals"))
         self.follow_ssh = QCheckBox(label("同时共享后续新建的 SSH 连接", "Include new SSH connections"))
@@ -457,6 +463,9 @@ class Pairing(QDialog):
         self.allow.clicked.connect(self.approve)
         self.allow.hide()
         self.control = QCheckBox(label("允许手机在所有共享窗格输入和执行命令（含 SSH）", "Allow commands in all shared panes, including SSH"))
+        self.scrollback = QCheckBox(label("允许读取回滚历史（含共享前的输出）",
+                                         "Allow scrollback, including output before sharing"))
+        self.scrollback.toggled.connect(self.history_changed)
         self.control.setEnabled(False)
         self.control.toggled.connect(self.refresh_if_active)
         self.control.toggled.connect(self.cancel_image)
@@ -506,11 +515,11 @@ class Pairing(QDialog):
         except (OSError, ValueError, KeyError, TypeError):
             pass
         self.host.textActivated.connect(self.remember_address)
-        for option in (self.multiple, self.control, self.launch, self.follow, self.follow_ssh):
+        for option in (self.multiple, self.control, self.launch, self.follow, self.follow_ssh, self.scrollback, self.same_project):
             option.toggled.connect(self.save_settings)
         self.sharing_badge = None
         self.expiry_prompt = None
-        for option in (self.control, self.launch, self.multiple, self.follow, self.follow_ssh):
+        for option in (self.control, self.launch, self.multiple, self.follow, self.follow_ssh, self.scrollback, self.same_project):
             option.toggled.connect(self.publish_state)
             option.toggled.connect(self.log_permissions)
         self.nickname.editingFinished.connect(self.publish_state)
@@ -573,7 +582,7 @@ class Pairing(QDialog):
         self.update_startup_note()
         connection.addStretch()
         permissions = page(label("共享与权限", "Permissions"))
-        for widget in (self.target_label, self.multiple, self.follow, self.follow_ssh, self.control, self.launch, self.project_names):
+        for widget in (self.target_label, self.multiple, self.same_project, self.follow, self.follow_ssh, self.scrollback, self.control, self.launch, self.project_names):
             permissions.addWidget(widget)
         folders = QHBoxLayout()
         folders.addWidget(self.project_picker)
@@ -724,8 +733,10 @@ class Pairing(QDialog):
                         self.saved_projects.append(path)
                 except (OSError, RuntimeError, ValueError):
                     continue
+        self.scrollback.setChecked(record.get("scrollback") is True)
         self.follow.setChecked(record.get("follow") is True)
         self.follow_ssh.setChecked(self.follow.isChecked() and record.get("follow_ssh") is True)
+        self.same_project.setChecked(record.get("same_project") is True)
         self.multiple.setChecked(saved.get("multiple") is True)
         self.control.setEnabled(True)
         self.control.setChecked(saved.get("control") is True)
@@ -744,7 +755,8 @@ class Pairing(QDialog):
             options = self.settings()
             name = self.nickname.text().strip()
             updated = {"name": name, "settings": options, "duration": self.duration.currentData(), "autostart": self.autostart.isChecked(),
-                       "follow": self.follow.isChecked(), "follow_ssh": self.follow_ssh.isChecked()}
+                       "same_project": self.same_project.isChecked(),
+                       "scrollback": self.scrollback.isChecked(), "follow": self.follow.isChecked(), "follow_ssh": self.follow_ssh.isChecked()}
             if self.saved_projects is not None:
                 updated["projects"] = list(map(str, self.saved_projects))
             if any(record.get(key) != value for key, value in updated.items()):
@@ -1109,12 +1121,15 @@ class Pairing(QDialog):
         previous = self.targets
         self.targets = {k: v for k, v in previous.items() if k == self.primary}
         if enabled:
+            base = getattr(self.terminal, "_working_dir", None) if self.primary in self.targets else None
             for owner in QApplication.topLevelWidgets():
                 if not isinstance(owner, type(self.parent())):
                     continue
                 for panes in getattr(owner, "tab_terminals", {}).values():
                     for term in panes:
                         if term is self.terminal or sip.isdeleted(term):
+                            continue
+                        if self.same_project.isChecked() and (not base or getattr(term, "_working_dir", None) != base):
                             continue
                         candidate = (owner, term, term._backend)
                         if self.target_valid(candidate):
@@ -1340,20 +1355,24 @@ class Pairing(QDialog):
 
     def permission_text(self, *, saved=False):
         if not saved and controls_paused():
-            return label("所有手机控制已暂停 · 只读", "All phone control paused · Read only")
-        if not saved and self.temporary_read_only:
-            return label("临时只读 · 已保留原权限", "Temporarily read-only · Permissions preserved")
-        permissions = [label("可执行命令", "Commands allowed") if self.control.isChecked()
-                       else label("只读", "Read only")]
-        if self.launch.isChecked():
-            permissions.append(label("可新建终端", "Can launch terminals"))
+            permissions = [label("所有手机控制已暂停 · 只读", "All phone control paused · Read only")]
+        elif not saved and self.temporary_read_only:
+            permissions = [label("临时只读 · 已保留原权限", "Temporarily read-only · Permissions preserved")]
+        else:
+            permissions = [label("可执行命令", "Commands allowed") if self.control.isChecked()
+                           else label("只读", "Read only")]
+            if self.launch.isChecked():
+                permissions.append(label("可新建终端", "Can launch terminals"))
         if self.multiple.isChecked():
-            permissions.append(label("所有共享窗格", "All shared panes"))
+            permissions.append(label("同启动目录", "Same start folder") if self.same_project.isChecked()
+                               else label("所有共享窗格", "All shared panes"))
         else:
             permissions.append(label("当前窗格", "Current pane"))
         if self.follow.isChecked():
             permissions.append(label("新增终端含 SSH", "New panes incl. SSH") if self.follow_ssh.isChecked()
                                else label("新增本地终端", "New local panes"))
+        if self.scrollback.isChecked():
+            permissions.append(label("含回滚历史", "Scrollback"))
         return " · ".join(permissions)
 
     def summary(self):
@@ -1482,8 +1501,12 @@ class Pairing(QDialog):
             if not listening and not startup:
                 raise OSError("Port unavailable")
             host = host or record["host"]
-            if self.server.isListening() and host != record["host"]:
-                record["host"] = host
+            # Persist the opaque project identifiers per pairing, never the paths.
+            salt = record.get("project_salt")
+            if isinstance(salt, str) and len(salt) == 32:
+                self.project_group_key = bytes.fromhex(salt)
+            if host != record["host"] or not salt:
+                record.update(host=host, project_salt=self.project_group_key.hex())
                 save_device(self.device_file, record)
             self.device_hash = digest
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
@@ -1630,16 +1653,19 @@ class Pairing(QDialog):
             self.settings_warning.hide()
             self.retry_save.hide()
             self.device_file = new_device_file()
+            self.project_group_key = secrets.token_bytes(16)
             self.saved_projects = None
             self.autostart.setChecked(False)
             self.autostart.hide()
             self.update_startup_note()
             self.nickname.clear()
+            self.scrollback.setChecked(False)
             self.revoke.hide()
             self.remember.show()
             self.update_device_label()
             self.follow.setChecked(False)
             self.multiple.setChecked(False)
+            self.same_project.setChecked(False)
             self.control.setChecked(False)
             self.control.setEnabled(False)
         self.close_button.setText(label("取消配对", "Cancel pairing"))
@@ -1672,6 +1698,7 @@ class Pairing(QDialog):
         self.clients.discard(socket)
         socket.deleteLater()
         if self.phone is socket:
+            self.page_cursor = None
             if self.approved:
                 self.notify_connection(False)
             self.cancel_image()
@@ -1854,7 +1881,38 @@ class Pairing(QDialog):
         QTimer.singleShot(1500, marker.deleteLater)
         return True
 
+    def history_changed(self):
+        self.page_cursor = None
+        self.refresh_if_active()
+
+    def read_page(self, socket, message):
+        ticket = message.get("history")
+        if not isinstance(ticket, str) or len(ticket) > 64:
+            return
+        result = {"error": "unavailable"}
+        key = self.selected
+        if (self.modern and self.approved and self.scrollback.isChecked()
+                and key in self.targets and key == message.get("target")
+                and self.target_valid(self.targets[key]) and socket.bytesToWrite() < 65536
+                and message.get("session") == self.session_id(key)):
+            before = message.get("before")
+            cursor = self.page_cursor if before else None
+            if before == "" or (cursor and before == cursor.token):
+                term = self.targets[key][1]
+                result = {"error": "busy"}
+                if term._screen_lock.acquire(blocking=False):
+                    try:
+                        result, self.page_cursor = scrollback_page(term, self.session_id(key), cursor)
+                    finally:
+                        term._screen_lock.release()
+            else:
+                result = {"error": "changed"}
+        socket.sendTextMessage(json.dumps(dict(result, history=ticket), ensure_ascii=False))
+
     def reset_stream(self, login):
+        self.page_cursor = None
+        self.colors_enabled = login.get("colors") == "1"
+        self.last_frame_at = 0.0
         self.frame_ack = login.get("frameAck") == "1"
         self.inflight = None
         self.deferred = False
@@ -1881,7 +1939,8 @@ class Pairing(QDialog):
             socket.abort()
             return
         if self.persistent and socket is not self.phone:
-            token = message.get("resume")
+            overview = set(message) == {"overview"}
+            token = message.get("overview" if overview else "resume")
             if (not isinstance(token, str) or not token.isascii() or not self.device_hash
                     or not secrets.compare_digest(hashlib.sha256(token.encode()).hexdigest(), self.device_hash)):
                 if message.get("diagnose") == "1" and isinstance(token, str):
@@ -1890,6 +1949,17 @@ class Pairing(QDialog):
                     socket.close()
                 else:
                     socket.abort()
+                return
+            if overview:
+                # A short-lived authenticated query must never replace a live
+                # terminal, grant input, mark output read or renew the lease.
+                states = [self.pane_state(key) for key, target in self.targets.items() if self.target_valid(target)]
+                counts = {"total": len(states), "waiting": states.count("waiting"),
+                          "running": sum(s in ("running", "submitted", "output") for s in states),
+                          "failed": states.count("failed")}
+                self.clients.discard(socket)
+                socket.sendTextMessage(json.dumps({"overview": counts}))
+                socket.close()
                 return
             previous = self.phone
             self.cancel_image()
@@ -1945,6 +2015,9 @@ class Pairing(QDialog):
             socket.sendTextMessage('{"pong":true}')
             return
         self.prune()
+        if "history" in message:
+            self.read_page(socket, message)
+            return
         if "launch" in message:
             self.start_tab(socket, message)
             return
@@ -2000,6 +2073,8 @@ class Pairing(QDialog):
             with phone_write(term):
                 ok = bool(data and term._write_to_backend(data))
         if ok:
+            if message.get("key") == "return" and hasattr(term, "_record_command_mark"):
+                term._record_command_mark()
             ticket = self.note_input(term, released=message.get("key") in ("return", "interrupt"),
                                      text="key" not in message)
             if self.modern:
@@ -2029,7 +2104,8 @@ class Pairing(QDialog):
                 save_device(self.device_file, dict(self.identity, hash=self.device_hash,
                             host=self.host.currentText(), port=self.server.serverPort(),
                             name=self.nickname.text().strip(), settings=self.settings(), duration=self.duration.currentData(),
-                            follow=self.follow.isChecked(), follow_ssh=self.follow_ssh.isChecked()))
+                            same_project=self.same_project.isChecked(), project_salt=self.project_group_key.hex(),
+                            scrollback=self.scrollback.isChecked(), follow=self.follow.isChecked(), follow_ssh=self.follow_ssh.isChecked()))
             except OSError:
                 self.remember.setChecked(False)
                 self.status.setText(label("保存失败，可重新点击允许进行临时配对。", "Save failed. Approve again for temporary pairing."))
@@ -2046,6 +2122,7 @@ class Pairing(QDialog):
         self.identity = None
         self.remember.hide()
         self.approved = True
+        self.connected_at = time.monotonic()
         if initial:
             self.begin_duration()
         self.probe = self.latency_ms = None
@@ -2104,6 +2181,7 @@ class Pairing(QDialog):
         if not self.approved or self.phone is None or self.phone.bytesToWrite() > 65536:
             return
         waiting = self.selected not in self.targets
+        colors = []
         if waiting:
             screen = (label("请选择共享终端。", "Select a shared terminal.") if self.targets else
                       label("已连接电脑，等待终端启动。", "Connected. Waiting for a terminal to start."))
@@ -2114,6 +2192,8 @@ class Pairing(QDialog):
                 return
             try:
                 screen, cursor = phone_screen(term.screen, self.modern)
+                if self.modern and self.colors_enabled:
+                    colors = screen_colors(term, screen)
             finally:
                 term._screen_lock.release()
         allowed = self.control.isChecked() and not self.temporary_read_only and not controls_paused()
@@ -2146,6 +2226,10 @@ class Pairing(QDialog):
                         frame["inputState"] = "released" if turn.owner is None else "available"
                     frame["inputAction"] = "release" if mine else "take"
                     frame["inputRevision"] = turn.revision
+            if colors:
+                frame["colors"] = colors
+            if not waiting and self.scrollback.isChecked():
+                frame["scrollback"] = True
             frame["computer"] = self.computer_name
             frame["canLocate"] = allowed and not waiting
             if self.advertisement and self.advertisement.dns:
@@ -2170,14 +2254,22 @@ class Pairing(QDialog):
             if self.modern and self.frame_ack:
                 # Coalesce output only. Permission, selection and input changes
                 # must still reach a slow reader without waiting on old output.
-                if (self.inflight and self.last and time.monotonic() < self.inflight[1]
+                now = time.monotonic()
+                # Keep the normal 500 ms poll and fast input echo on healthy links.
+                # On slow routes coalesce output for up to 1.5 s, without delaying
+                # controls, deadlines, or the first frame after reconnect.
+                rtt = self.latency_ms or 0
+                interval = min(1.5, rtt / 500) if rtt >= 300 else 0
+                waiting_ack = self.inflight and now < self.inflight[1]
+                if (self.last and (waiting_ack or now - self.last_frame_at < interval)
                         and all(state.get(k) == self.last.get(k) for k in (
                             "target", "session", "waiting", "control", "paused", "temporaryReadOnly",
-                            "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects"))):
+                            "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects", "scrollback"))):
                     self.deferred = True
                     return
                 serial = secrets.token_hex(8)
-                self.inflight = (serial, time.monotonic() + 2)
+                self.last_frame_at = now
+                self.inflight = (serial, now + 2)
                 self.deferred = False
                 frame = dict(frame, frameID=serial)
             self.last = state
@@ -2343,12 +2435,13 @@ class ShareOverview(QDialog):
         self.setWindowTitle(label("共享状态总览", "Sharing overview"))
         self.resize(1120, 360)
         layout = QVBoxLayout(self)
-        self.table = QTableWidget(0, 10)
+        self.table = QTableWidget(0, 11)
         self.table.setHorizontalHeaderLabels([label("手机", "Phone"), label("状态", "Status"),
                                               label("权限", "Access"), label("延迟", "Latency"),
                                               label("剩余时间", "Remaining"), label("窗格", "Panes"),
                                               label("项目", "Project"), label("终端", "Terminal"),
-                                              label("最近操作", "Last action"), label("输入权", "Input ownership")])
+                                              label("最近操作", "Last action"), label("输入权", "Input ownership"),
+                                              label("已连接时长", "Connected for")])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -2493,8 +2586,10 @@ class ShareOverview(QDialog):
                         state = label("电脑输入", "Desktop")
                     else:
                         state = label("等待接管", "Unclaimed") if turn.owner is None else label("其他手机", "Other phone")
+            elapsed = (str(dt.timedelta(seconds=int(time.monotonic() - window.connected_at)))
+                       if window.approved and window.phone is not None else "—")
             values = (window.phone_name(), window.state_label(), window.permission_text(),
-                      latency, remaining, str(len(window.targets)), project, terminal, window.last_action or "—", state)
+                      latency, remaining, str(len(window.targets)), project, terminal, window.last_action or "—", state, elapsed)
             for column, value in enumerate(values):
                 item = self.table.item(row, column)
                 if item is None:

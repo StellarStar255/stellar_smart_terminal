@@ -4,6 +4,7 @@ import SwiftUI
 /// in place without changing its height or the scroll offset.
 struct TerminalReader: View {
     let screen: String
+    let colors: [[Int]]
     let cursor: Int?
     let enabled: Bool
     @Binding var typing: Bool
@@ -41,7 +42,7 @@ struct TerminalReader: View {
         GeometryReader { area in
             ScrollViewReader { reader in
                 ScrollView(wrap ? .vertical : [.horizontal, .vertical]) {
-                    TerminalSurface(screen: frozen ?? screen, cursor: frozen == nil ? cursor : nil,
+                    TerminalSurface(screen: frozen ?? screen, colors: colors, cursor: frozen == nil ? cursor : nil,
                                     holdCaret: typing && cursor == nil && !followOutput && frozen == nil,
                                     size: size, wrap: wrap, availableWidth: area.size.width - 28,
                                     enabled: enabled && frozen == nil,

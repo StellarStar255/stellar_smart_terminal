@@ -131,6 +131,24 @@ class DirectoryNewWindowTest(unittest.TestCase):
         panel.set_project_filters(['trees'])
         self.assertFalse(panel.file_index_in_tree(str(target)).isValid())
 
+    def test_directory_label_reflows_without_resizing_toolbar(self):
+        w = self.win
+        w.resize(1500, 780)
+        label = w.current_dir_label
+        label.setText("/oak")
+        self.app.processEvents()
+        self.assertTrue(label.isVisible())
+        width = w.dir_toolbar.width()
+        for _ in range(2):
+            label.setText("/archive" * 80)
+            self.app.processEvents()
+            self.assertEqual(w.dir_toolbar.width(), width)
+            self.assertFalse(label.isVisible())
+            self.assertTrue(w.dir_toolbar._extension.isVisible())
+            label.setText("/oak")
+            self.app.processEvents()
+            self.assertTrue(label.isVisible())
+
     def test_directory_width_tracks_available_space_only(self):
         w = self.win
         combo = w.working_dir_combo
