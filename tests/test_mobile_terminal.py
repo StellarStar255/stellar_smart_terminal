@@ -12,7 +12,7 @@ from PyQt6.QtCore import QEvent, Qt, QUrl
 from PyQt6.QtNetwork import QAbstractSocket
 from PyQt6.QtTest import QTest
 from PyQt6.QtWebSockets import QWebSocket
-from PyQt6.QtWidgets import QApplication, QMainWindow, QWidget
+from PyQt6.QtWidgets import QApplication, QMainWindow, QPushButton, QWidget
 
 import mobile_terminal as mobile
 
@@ -608,8 +608,18 @@ def test_multiple_phones_share_reconnect_and_revoke_independently(share):
     one.sendTextMessage(json.dumps({"target": first.primary, "text": "one"}))
     wait_for(lambda: writes)
     assert writes == [b"one"]
+    first.pages.setCurrentIndex(2)
+    assert first.overview.count() == 2
+    menu = mobile.phone_menu(first.parent())
+    cedar = next(a.menu() for a in menu.actions() if "Cedar" in a.text())
+    commands = next(a for a in cedar.actions() if a.isCheckable())
+    commands.trigger()
+    assert first.control.isChecked() and second.control.isChecked()
+    commands.trigger()
+    assert first.control.isChecked() and not second.control.isChecked()
     two.abort()
     wait_for(lambda: second.phone is None)
+    assert any(second.state_label() in first.overview.item(i).text() for i in range(2))
     second.close()
     QTest.qWait(30)
     assert second.persistent and not second.isVisible() and second.server.isListening()
@@ -1017,3 +1027,113 @@ def test_toolbar_only_starts_with_unambiguous_reachable_pairing(share, monkeypat
     assert current.server.isListening() == (case == "legacy")
     assert current.isVisible() == (case != "legacy")
     current.reject()
+
+
+def test_saved_folders_are_scoped_removable_and_pruned(share, tmp_path):
+    dialog, term, phone, frames, _ = idle_share(share)
+    owner = dialog.parent()
+    paths = [tmp_path / name for name in ("Mint", "Sage", "Fern")]
+    for path in paths:
+        path.mkdir()
+    term.get_cwd = lambda: str(paths[0])
+    dialog.control.click()
+    dialog.launch.click()
+    dialog.add_project(paths[1])
+    dialog.add_project(paths[2])
+    dialog.remove_folder.click()
+    dialog.reject()
+    paths[1].rmdir()
+    term.get_cwd = lambda: str(paths[2])
+    restored = mobile.Pairing(owner, term)
+    assert list(restored.projects.values()) == [paths[0].resolve()]
+    assert json.loads(restored.device_file.read_text())["projects"] == [str(paths[0].resolve())]
+    restored.remove_folder.click()
+    restored.launch.click()
+    restored.launch.click()
+    assert not restored.projects
+    assert json.loads(restored.device_file.read_text())["projects"] == []
+    restored.start.click()
+    assert restored.saved_projects is None and not restored.projects
+    restored.reject()
+
+
+def test_startup_is_opt_in_and_recovers_network_without_duplicate_listener(share, monkeypatch):
+    dialog, term, phone, frames, _ = idle_share(share)
+    owner, path = dialog.parent(), dialog.device_file
+    token = next(frame["credential"] for frame in frames if "credential" in frame)
+    owner.phone_btn = QPushButton(owner)
+    assert not dialog.autostart.isChecked()
+    dialog.reject()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    mobile.start_saved_shares(owner)
+    assert not mobile.sharing_windows()
+    settings = mobile.Pairing(owner, term)
+    settings.autostart.click()
+    settings.reject()
+    monkeypatch.setattr(mobile, "addresses", lambda: [])
+    mobile.start_saved_shares(owner)
+    active, = mobile.sharing_windows()
+    assert active.device_file == path and active.connection_state() == "offline"
+    assert active.state_label() in owner.phone_btn.toolTip()
+    offline_icon = owner.phone_btn.icon().pixmap(16, 16).toImage()
+    assert active.network_timer.isActive() and not active.isVisible()
+    assert active.state_label() in active.sharing_badge.text()
+    mobile.start_saved_shares(owner)
+    assert mobile.sharing_windows() == [active] and not active.isVisible()
+    monkeypatch.setattr(mobile, "addresses", lambda: ["127.0.0.1"])
+    active.check_address()
+    assert active.connection_state() == "waiting" and active.state_label() in active.sharing_badge.text()
+    assert active.state_label() in owner.phone_btn.toolTip()
+    assert offline_icon != owner.phone_btn.icon().pixmap(16, 16).toImage()
+    client, replies = connect(active, {"resume": token, "v": 2})
+    wait_for(lambda: active.approved)
+    assert active.connection_state() == "connected" and active.state_label() in active.sharing_badge.text()
+    assert active.summary() in owner.phone_btn.toolTip()
+    connected = owner.statusBar().currentMessage()
+    assert active.phone_name() in connected
+    client.abort()
+    wait_for(lambda: active.phone is None)
+    assert connected != owner.statusBar().currentMessage()
+    active.autostart.click()
+    active.reject()
+    mobile.start_saved_shares(owner)
+    assert not mobile.sharing_windows()
+
+
+def test_bad_startup_record_does_not_block_another_phone(share, monkeypatch):
+    dialog, term, phone, frames, _ = idle_share(share)
+    owner = dialog.parent()
+    dialog.autostart.click()
+    record = json.loads(dialog.device_file.read_text())
+    del record["port"]
+    other = mobile.new_device_file()
+    mobile.save_device(other, record)
+    dialog.reject()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    monkeypatch.setattr(mobile, "addresses", lambda: [])
+    mobile.start_saved_shares(owner)
+    active, = mobile.sharing_windows()
+    assert active.device_file != other and not active.server.isListening()
+    active.reject()
+
+
+def test_quick_menu_launch_permission_and_stop(share, tmp_path):
+    dialog, term, phone, frames, _ = idle_share(share)
+    owner = dialog.parent()
+    term.get_cwd = lambda: str(tmp_path)
+    dialog.hide_sharing()
+    menu = mobile.phone_menu(owner)
+    control, launch = [a for a in menu.actions() if a.isCheckable()]
+    assert not launch.isEnabled()
+    control.trigger()
+    menu = mobile.phone_menu(owner)
+    control, launch = [a for a in menu.actions() if a.isCheckable()]
+    launch.trigger()
+    wait_for(lambda: frames[-1].get("projects"))
+    control.trigger()
+    wait_for(lambda: not frames[-1].get("projects"))
+    assert not dialog.launch.isChecked()
+    stop = next(a for a in menu.actions() if a.text() == dialog.close_button.text())
+    stop.trigger()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    assert not mobile.sharing_windows()

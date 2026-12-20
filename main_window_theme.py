@@ -893,7 +893,11 @@ class ThemeMixin:
             if button is None:
                 continue
             from git_widget import _make_git_tool_icon
-            button.setIcon(_make_git_tool_icon(icon, t['text'] if light else '#eaeaea', 16))
+            if attr == "phone_btn":
+                from mobile_terminal import update_phone_button
+                update_phone_button(button)
+            else:
+                button.setIcon(_make_git_tool_icon(icon, t['text'] if light else '#eaeaea', 16))
             button.setStyleSheet(f"""
                 QPushButton {{
                     background-color: {t['bg_lighter']};

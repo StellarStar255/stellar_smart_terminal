@@ -289,7 +289,11 @@ class TestWorkspacePreferences(unittest.TestCase):
                     show_pairing.assert_called_once_with(w, quick_start=True)
                     show_pairing.reset_mock()
                     w.phone_btn.customContextMenuRequested.emit(w.phone_btn.rect().center())
-                    show_pairing.assert_called_once_with(w, quick_start=False)
+                    popup = QApplication.activePopupWidget()
+                    self.assertIsInstance(popup, QMenu)
+                    popup.actions()[0].trigger()
+                    popup.close()
+                    show_pairing.assert_called_once_with(w)
                     show_pairing.reset_mock()
                     w.main_toolbar.collapse()
 
