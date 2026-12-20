@@ -231,9 +231,9 @@ class MenusMixin:
 
     # ---------- 终端 ----------
 
-    def _connect_phone(self):
+    def _connect_phone(self, _checked=False, *, quick_start=False):
         from mobile_terminal import show_pairing
-        show_pairing(self)
+        show_pairing(self, quick_start=quick_start)
 
     def _build_terminal_menu(self, menubar):
         menu = menubar.addMenu(t("menu.terminal"))

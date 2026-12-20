@@ -966,3 +966,54 @@ def test_waiting_share_keeps_one_id_when_only_one_of_two_new_panes_survives(shar
     assert dialog.selected == first_id
     phone.close()
     dialog.reject()
+
+
+def test_toolbar_resumes_recent_phone_in_background_and_reopens_management(share):
+    dialog, term, phone, frames, _ = idle_share(share, empty=True)
+    owner, path = dialog.parent(), dialog.device_file
+    token = next(frame["credential"] for frame in frames if "credential" in frame)
+    dialog.control.click()
+    saved = dialog.settings()
+    dialog.reject()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    mobile.save_device(mobile.new_device_file(), {"name": "Oak"})
+    mobile.show_pairing(owner, quick_start=True)
+    active = next(w for w in owner.findChildren(mobile.Pairing) if w.persistent)
+    assert active.device_file == path and active.settings() == saved
+    assert not active.isVisible() and not active.sharing_badge.isHidden()
+    client, replies = connect(active, {"resume": token, "v": 2})
+    wait_for(lambda: any(frame.get("waiting") for frame in replies))
+    mobile.show_pairing(owner, quick_start=True)
+    assert active.isVisible() and active.sharing_badge.isHidden()
+    assert sum(w.server.isListening() for w in owner.findChildren(mobile.Pairing)) == 1
+    active.close_button.click()
+    wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)
+    mobile.show_pairing(owner)
+    manager = next(w for w in owner.findChildren(mobile.Pairing) if w.isVisible())
+    assert not manager.server.isListening()
+    manager.reject()
+
+
+@pytest.mark.parametrize("case", ["unpaired", "ambiguous", "removed", "offline", "legacy"])
+def test_toolbar_only_starts_with_unambiguous_reachable_pairing(share, monkeypatch, case):
+    dialog, term, phone, frames, _ = idle_share(share)
+    owner, path = dialog.parent(), dialog.device_file
+    dialog.reject()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    recent = path.with_name("last-device.json")
+    if case == "unpaired":
+        path.unlink()
+    elif case == "ambiguous":
+        recent.unlink()
+        mobile.save_device(mobile.new_device_file(), {"name": "Maple"})
+    elif case == "removed":
+        mobile.save_device(recent, {"file": "phone-removed.json"})
+    elif case == "offline":
+        monkeypatch.setattr(mobile, "addresses", lambda: [])
+    else:
+        recent.unlink()
+    mobile.show_pairing(owner, quick_start=True)
+    current = next(w for w in owner.findChildren(mobile.Pairing) if w.isVisible() or w.persistent)
+    assert current.server.isListening() == (case == "legacy")
+    assert current.isVisible() == (case != "legacy")
+    current.reject()

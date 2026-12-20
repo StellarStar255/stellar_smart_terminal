@@ -279,14 +279,17 @@ class TestWorkspacePreferences(unittest.TestCase):
                         widgets = [bar.widgetForAction(a) for a in bar.actions()]
                     self.assertEqual(widgets[-2:], [w.phone_btn, w.toolbar_settings_btn])
                     self.assertEqual(widgets.count(w.phone_btn), 1)
-                    self.assertEqual(w.phone_btn.toolTip(), t("menu.mobile_terminal"))
+                    self.assertEqual(w.phone_btn.toolTip(), t("toolbar.phone_share"))
                     self.assertEqual(w.phone_btn.accessibleName(), w.phone_btn.toolTip())
                     self.assertFalse(w.phone_btn.icon().isNull())
                     if not pinned and not w.phone_btn.isVisible():
                         QTest.mouseClick(w.main_toolbar._extension, Qt.MouseButton.LeftButton)
                     self.assertTrue(w.phone_btn.isVisible())
                     QTest.mouseClick(w.phone_btn, Qt.MouseButton.LeftButton)
-                    show_pairing.assert_called_once_with(w)
+                    show_pairing.assert_called_once_with(w, quick_start=True)
+                    show_pairing.reset_mock()
+                    w.phone_btn.customContextMenuRequested.emit(w.phone_btn.rect().center())
+                    show_pairing.assert_called_once_with(w, quick_start=False)
                     show_pairing.reset_mock()
                     w.main_toolbar.collapse()
 

@@ -334,8 +334,8 @@ class ToolbarMixin:
         # LLM 配置
         if hasattr(self, 'llm_config_btn'):
             self.llm_config_btn.setToolTip(t("toolbar.llm_config_tooltip"))
-        self.phone_btn.setToolTip(t("menu.mobile_terminal"))
-        self.phone_btn.setAccessibleName(t("menu.mobile_terminal"))
+        self.phone_btn.setToolTip(t("toolbar.phone_share"))
+        self.phone_btn.setAccessibleName(t("toolbar.phone_share"))
         self.toolbar_settings_btn.setToolTip(t("toolbar.settings_tooltip"))
 
         # GUI 字体大小
@@ -1080,9 +1080,11 @@ class ToolbarMixin:
         self.phone_btn.setIcon(_make_git_tool_icon('phone', '#eaeaea', 16))
         self.phone_btn.setFixedSize(self.toolbar_settings_btn.size())
         self.phone_btn.setStyleSheet(self.toolbar_settings_btn.styleSheet())
-        self.phone_btn.setToolTip(t("menu.mobile_terminal"))
-        self.phone_btn.setAccessibleName(t("menu.mobile_terminal"))
-        self.phone_btn.clicked.connect(self._connect_phone)
+        self.phone_btn.setToolTip(t("toolbar.phone_share"))
+        self.phone_btn.setAccessibleName(t("toolbar.phone_share"))
+        self.phone_btn.clicked.connect(lambda: self._connect_phone(quick_start=True))
+        self.phone_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.phone_btn.customContextMenuRequested.connect(lambda _: self._connect_phone())
 
         # ===== 定义每组的按钮和默认顺序 =====
         self._group_button_dicts = {

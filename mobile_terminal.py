@@ -55,16 +55,20 @@ def paired_files():
     return ([legacy] if legacy.is_file() else []) + sorted(legacy.parent.glob("phone-*.json"))
 
 
-def preferred_device_file():
+def preferred_device_file(*, quick_start=False):
     files = paired_files()
     try:
         name = json.loads(pairing_file().with_name("last-device.json").read_text())["file"]
         for path in files:
             if path.name == name:
                 return path
+    except FileNotFoundError:
+        if len(files) == 1:
+            return files[0]
     except (OSError, ValueError, TypeError, KeyError):
         pass
-    return next(iter(files), pairing_file())
+    # A fallback for displaying the list is not consent to share with another phone.
+    return None if quick_start else next(iter(files), pairing_file())
 
 
 def network_kind(host):
@@ -812,7 +816,7 @@ class Pairing(QDialog):
             self.server.close()
             self.status.setText(label("请检查原网络和端口，或撤销设备后重新配对。", "Check the original address and port or revoke and pair again."))
             return
-        # Refresh the list at share time, after the scope and permissions were previewed.
+        # Refresh the list at share time, using the restored or edited permissions.
         self.rebuild_scope(self.multiple.isChecked())
         self.persistent = True
         self.remember_device()
@@ -1235,7 +1239,7 @@ class Pairing(QDialog):
             socket.abort()
 
 
-def show_pairing(owner):
+def show_pairing(owner, *, quick_start=False):
     for window in QApplication.topLevelWidgets():
         if isinstance(window, Pairing) and (window.isVisible() or window.approved or window.persistent):
             window.restore_window()
@@ -1245,4 +1249,11 @@ def show_pairing(owner):
         term = getattr(owner, "terminal", None)
     if term is not None and (sip.isdeleted(term) or not owner._owns_terminal(term)):
         term = None
-    Pairing(owner, term).show()
+    path = preferred_device_file(quick_start=True) if quick_start else None
+    dialog = Pairing(owner, term, path)
+    if path and dialog.valid():
+        dialog.open_saved()
+        if dialog.persistent:
+            dialog.hide_sharing()
+            return
+    dialog.show()
