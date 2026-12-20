@@ -334,6 +334,8 @@ class ToolbarMixin:
         # LLM 配置
         if hasattr(self, 'llm_config_btn'):
             self.llm_config_btn.setToolTip(t("toolbar.llm_config_tooltip"))
+        self.phone_btn.setToolTip(t("menu.mobile_terminal"))
+        self.phone_btn.setAccessibleName(t("menu.mobile_terminal"))
         self.toolbar_settings_btn.setToolTip(t("toolbar.settings_tooltip"))
 
         # GUI 字体大小
@@ -1073,6 +1075,15 @@ class ToolbarMixin:
         """)
         self.toolbar_settings_btn.clicked.connect(self._show_settings_popup_menu)
 
+        self.phone_btn = QPushButton()
+        self.phone_btn.setObjectName("toolbarPhoneBtn")
+        self.phone_btn.setIcon(_make_git_tool_icon('phone', '#eaeaea', 16))
+        self.phone_btn.setFixedSize(self.toolbar_settings_btn.size())
+        self.phone_btn.setStyleSheet(self.toolbar_settings_btn.styleSheet())
+        self.phone_btn.setToolTip(t("menu.mobile_terminal"))
+        self.phone_btn.setAccessibleName(t("menu.mobile_terminal"))
+        self.phone_btn.clicked.connect(self._connect_phone)
+
         # ===== 定义每组的按钮和默认顺序 =====
         self._group_button_dicts = {
             # 搜索框走分组按钮体系（而非核心控件）：默认紧跟 Stop 之后，
@@ -1192,9 +1203,10 @@ class ToolbarMixin:
                         self._group_default_orders.get(group_name, [])
                     )
 
-        # Pin 和设置按钮（非固定模式直接加到 main_toolbar）
+        # Pin、手机和设置按钮（非固定模式直接加到 main_toolbar）
         if not is_double_row:
             toolbar.addWidget(self.pin_row2_checkbox)
+            toolbar.addWidget(self.phone_btn)
             toolbar.addWidget(self.toolbar_settings_btn)
 
         button_widgets = {
@@ -1539,11 +1551,12 @@ class ToolbarMixin:
                         w.show()
                         self._toolbar_actions[btn_name] = new_action
 
-            # 5. pin 和 settings 放最后
+            # 5. Pin、手机和设置放最后
             pin_action = self.main_toolbar.addWidget(self.pin_row2_checkbox)
             self.pin_row2_checkbox.show()
-            self.main_toolbar.addWidget(self.toolbar_settings_btn)
-            self.toolbar_settings_btn.show()
+            for button in (self.phone_btn, self.toolbar_settings_btn):
+                self.main_toolbar.addWidget(button)
+                button.show()
             self._cleanup_toolbar_separators(self.main_toolbar, pin_action)
 
             # 6. 显示 main_toolbar
@@ -1640,7 +1653,7 @@ class ToolbarMixin:
                     self._flow_layout.addWidget(w)
                     w.show()
 
-        # 3. pin checkbox 和 settings 按钮放在最后（设置在最末尾）
+        # 3. Pin、手机和设置放最后
         sep = self._create_flow_separator()
         self._flow_layout.addWidget(sep)
         self.pin_row2_checkbox.setParent(self._pinned_flow_widget)
@@ -1648,9 +1661,10 @@ class ToolbarMixin:
         self.pin_row2_checkbox.show()
         sep2 = self._create_flow_separator()
         self._flow_layout.addWidget(sep2)
-        self.toolbar_settings_btn.setParent(self._pinned_flow_widget)
-        self._flow_layout.addWidget(self.toolbar_settings_btn)
-        self.toolbar_settings_btn.show()
+        for button in (self.phone_btn, self.toolbar_settings_btn):
+            button.setParent(self._pinned_flow_widget)
+            self._flow_layout.addWidget(button)
+            button.show()
 
     def _clear_flow_layout(self):
         """清空 flow layout 中的所有 widget（不删除按钮 widget 本身）"""

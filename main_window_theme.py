@@ -887,12 +887,14 @@ class ThemeMixin:
             self.cursor_open_btn.setStyleSheet(
                 brand_button_qss(t, '#7c3aed', '#8b5cf6'))
 
-        # 工具栏设置按钮样式（齿轮图标构造时是白色，浅色底上会消失）
-        if hasattr(self, 'toolbar_settings_btn'):
+        # 手机和设置按钮随主题调整图标颜色。
+        for attr, icon in (('phone_btn', 'phone'), ('toolbar_settings_btn', 'gear')):
+            button = getattr(self, attr, None)
+            if button is None:
+                continue
             from git_widget import _make_git_tool_icon
-            self.toolbar_settings_btn.setIcon(_make_git_tool_icon(
-                'gear', t['text'] if light else '#eaeaea', 16))
-            self.toolbar_settings_btn.setStyleSheet(f"""
+            button.setIcon(_make_git_tool_icon(icon, t['text'] if light else '#eaeaea', 16))
+            button.setStyleSheet(f"""
                 QPushButton {{
                     background-color: {t['bg_lighter']};
                     color: {t['text']};

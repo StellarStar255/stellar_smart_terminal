@@ -164,6 +164,10 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
         p.drawLine(QPointF(cx - hw, lid_y + s * 0.12),
                    QPointF(cx + hw, lid_y + s * 0.12))
 
+    elif kind == 'phone':
+        p.drawRoundedRect(QRectF(s * .24, s * .07, s * .52, s * .86), s * .11, s * .11)
+        p.drawLine(QPointF(s * .43, s * .77), QPointF(s * .57, s * .77))
+
     elif kind == 'gear':
         # 经典平顶齿 cog：每个齿用 内→外→外→内 四个顶点，齿顶是平的
         teeth = 8
