@@ -209,6 +209,7 @@ final class Link: ObservableObject {
                 loadingDraft = false
             }
         }
+        excludeFromCleanup(key.computer, id: entry.id)
         memoryOnly[key] = nil
         failedDrafts[key] = nil
         if key == draftKey { draftWarning = "" }
@@ -220,6 +221,7 @@ final class Link: ObservableObject {
             throw CocoaError(.fileWriteFileExists)
         }
         try DraftStore.delete(saved)
+        excludeFromCleanup(saved.computer, id: saved.id)
         if let key = unconfirmed?.key, DraftStore.identifier(key) == saved.id { unconfirmed = nil }
         for key in drafts.keys.filter({ DraftStore.identifier($0) == saved.id && drafts[$0] == saved.text }) {
             drafts[key] = nil
@@ -268,6 +270,7 @@ final class Link: ObservableObject {
     }
 
     private func saveDraft(_ text: String, key: DraftKey, deferWrite: Bool = false) {
+        if cleanupFailures[key.computer] != nil { excludeFromCleanup(key.computer, id: DraftStore.identifier(key)) }
         drafts[key] = text
         guard key.persistent else { return }
         if pendingDraft?.key != key { flushDraft() }
@@ -367,28 +370,50 @@ final class Link: ObservableObject {
         }
     }
 
-    private func discardDraftCache(for pin: String) {
-        memoryOnly = memoryOnly.filter { $0.key.computer != pin }
-        failedDrafts = failedDrafts.filter { $0.key.computer != pin }
-        if pendingDraft?.key.computer == pin { cancelDraftWrite() }
-        if unconfirmed?.key?.computer == pin { unconfirmed = nil }
-        for key in drafts.keys.filter({ $0.computer == pin }) {
-            drafts[key] = nil
+    // Empty set means the directory itself could not be listed. Never let
+    // a retry of a previous clear remove a newly edited draft.
+    @Published private(set) var cleanupFailures: [String: Set<String>] = [:]
+
+    private func excludeFromCleanup(_ pin: String, id: String) {
+        guard var ids = cleanupFailures[pin] else { return }
+        ids.remove(id)
+        cleanupFailures[pin] = ids.isEmpty ? nil : ids
+    }
+
+    private func discardDraftCache(for pin: String, only ids: Set<String>? = nil, keeping failed: Set<String> = []) {
+        func removed(_ key: DraftKey) -> Bool {
+            guard key.computer == pin else { return false }
+            let id = DraftStore.identifier(key)
+            return ids?.contains(id) != false && !failed.contains(id)
         }
-        if draftComputer == pin {
+        memoryOnly = memoryOnly.filter { !removed($0.key) }
+        failedDrafts = failedDrafts.filter { !removed($0.key) }
+        if let key = pendingDraft?.key, removed(key) { cancelDraftWrite() }
+        if let key = unconfirmed?.key, removed(key) { unconfirmed = nil }
+        drafts = drafts.filter { !removed($0.key) }
+        if let draftKey, removed(draftKey) {
             loadingDraft = true
             draft = ""
             loadingDraft = false
         }
     }
 
-    func clearDrafts(for pin: String) {
-        discardDraftCache(for: pin)
+    func confirmClear(_ record: Invite, retry: Bool = false) {
+        guard matchesSelection(record) else { return }
+        let pin = record.pin
+        if retry && cleanupFailures[pin] == nil { return }
+        let ids = retry ? cleanupFailures[pin] : nil
+        clearDrafts(for: pin, only: ids?.isEmpty == true ? nil : ids)
+    }
+
+    private func clearDrafts(for pin: String, only ids: Set<String>? = nil) {
         do {
-            try DraftStore.clear(pin)
-            draftWarning = ""
+            let failed = try DraftStore.clear(pin, only: ids)
+            discardDraftCache(for: pin, only: ids, keeping: failed)
+            cleanupFailures[pin] = failed.isEmpty ? nil : failed
+            if draftComputer == pin { draftWarning = "" }
         } catch {
-            draftWarning = "未能清除全部草稿，请重试"
+            cleanupFailures[pin] = ids ?? []
         }
     }
     @Published var projects: [Project] = []
@@ -605,6 +630,11 @@ final class Link: ObservableObject {
     var activePin: String? { current?.pin ?? saved?.pin }
     private var retry: Task<Void, Never>?
     private var attempts = 0
+    var unavailablePreferred: Invite? {
+        guard autoRetry, attempts > 0, reconnectMode == .selected, screen == nil,
+              let saved, saved.pin == preferredPin else { return nil }
+        return saved
+    }
     private var resumeOnActive: Search?
     private var reconnectMode: Search = .selected
     private var pathMonitor: NWPathMonitor?
@@ -856,15 +886,24 @@ final class Link: ObservableObject {
         pendingCleanup = pendingCleanup.filter { pin in
             guard !paired.contains(where: { $0.pin == pin }) else { return false }
             var failed = false
-            do { try DraftStore.clear(pin) } catch { failed = true }
+            do { failed = try !DraftStore.clear(pin).isEmpty } catch { failed = true }
             do { try DraftStore.saveCommands([], for: pin) } catch { failed = true }
             return failed
         }
         UserDefaults.standard.set(pendingCleanup, forKey: "pendingPhoneCleanup")
     }
 
-    func forget() {
-        guard let saved else { return }
+    private func matchesSelection(_ record: Invite) -> Bool {
+        guard !connected, !autoRetry, saved?.pin == record.pin, saved?.secret == record.secret,
+              let stored = PairedComputer.read()?.first, stored.pin == record.pin, stored.secret == record.secret else {
+            status = "连接或配对已变化，操作已取消。请重新选择电脑。"
+            return false
+        }
+        return true
+    }
+
+    func forget(_ saved: Invite) {
+        guard matchesSelection(saved) else { return }
         disconnect()
         guard let records = PairedComputer.edit(saved, removing: true) else {
             status = "无法移除钥匙串中的配对"
@@ -875,6 +914,7 @@ final class Link: ObservableObject {
         computers = records
         pendingCleanup.append(saved.pin)
         UserDefaults.standard.set(pendingCleanup, forKey: "pendingPhoneCleanup")
+        cleanupFailures[saved.pin] = nil
         discardDraftCache(for: saved.pin)
         retryCleanup()
         UserDefaults.standard.removeObject(forKey: "lastPane." + saved.pin)
@@ -948,15 +988,27 @@ final class Link: ObservableObject {
         flushDraft()
         let resume = resumeOnActive ?? (autoRetry && !sending ? reconnectMode : nil)
         if connected || retry != nil || searching { disconnect("回到前台后可继续连接", retainExpiry: resume != nil) }
+        // Keep the notification, but an offline timer cannot know about desktop renewals.
+        if resume != nil {
+            expiryTask?.cancel()
+            expiryTask = nil
+        }
         resumeOnActive = resume
     }
 
     func foreground() {
         retryCleanup()
         retryDrafts()
-        if let shareEndsAt, shareEndsAt <= Date() { endShare("expired"); return }
         guard let mode = resumeOnActive else { return }
         resumeOnActive = nil
+        // Re-arm from the authenticated reply even for an unchanged deadline.
+        if let expiryPin {
+            guard saved?.pin == expiryPin else {
+                disconnect("原电脑已变更，请手动选择电脑")
+                return
+            }
+            clearExpiry()
+        }
         attempts = 0
         discover(mode)
     }

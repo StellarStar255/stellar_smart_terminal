@@ -1177,11 +1177,17 @@ def test_active_share_survives_host_close_and_waits_after_last_pane(share):
         phone.sendTextMessage(json.dumps({"select": key}))
         wait_for(lambda: frames[-1].get("screen") == "Meadow")
         dialog.hide_sharing()
+        dialog.duration.setCurrentIndex(1)
+        dialog.monotonic_end = time.monotonic() + 120
+        dialog.refresh()
         port = dialog.server.serverPort()
         original._closing_in_progress = True
         mobile.release_phone_window(original)
         assert dialog.parent() is other and not dialog.isVisible()
         assert dialog.sharing_badge.parent() is other.statusBar()
+        assert dialog.expiry_prompt.parent() is other.statusBar()
+        dialog.expiry_prompt.findChildren(QPushButton)[0].click()
+        assert dialog.expiry_prompt is None and dialog.remaining_seconds() > 1000
         assert dialog.selected == key and list(dialog.targets) == [key]
         pane._cleaned_up = True
         dialog.refresh()
@@ -1806,6 +1812,11 @@ def test_history_has_no_terminal_content_and_can_be_cleared(share):
     history.findChild(QPushButton).click()
     assert not mobile._share_history
     history.close()
+    # The permission toggles queue a burst of TLS frames. Keep the simulated
+    # phone alive until Qt finishes reading the final frame and closing.
+    dialog.reject()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    assert frames[-1].get("shareEnded") == "stopped"
 
 
 @pytest.mark.parametrize("reason", ["expired", "stopped", "revoked"])
@@ -1955,3 +1966,75 @@ def test_stop_and_disable_warns_if_settings_cannot_be_saved(share, monkeypatch):
     assert mobile.label("正在重试", "Retrying") not in warning
     mobile.start_saved_shares(owner)
     assert not mobile.sharing_windows()
+
+
+@pytest.mark.parametrize("index, extra", [(0, 900), (1, 3600)])
+def test_status_bar_renewal_is_scoped_to_current_deadline(share, index, extra):
+    dialog, term, phone, frames, _ = idle_share(share)
+    dialog.duration.setCurrentIndex(1)
+    dialog.hide_sharing()
+    dialog.refresh()
+    assert dialog.expiry_prompt is None
+    dialog.monotonic_end = time.monotonic() + 299
+    dialog.refresh()
+    prompt = dialog.expiry_prompt
+    assert prompt and prompt.isVisible() and dialog.phone_name() in dialog.expiry_notice.text()
+    dialog.refresh()
+    assert dialog.expiry_prompt is prompt
+    end = dialog.expires_at
+    prompt.findChildren(QPushButton)[index].click()
+    assert dialog.expiry_prompt is None and not dialog.isVisible()
+    assert dialog.expires_at == end + extra
+    wait_for(lambda: frames[-1].get("shareDeadline") == end + extra)
+    dialog.expires_at = time.time() + 15
+    dialog.refresh()
+    assert dialog.expiry_prompt is not None
+    dialog.duration.setCurrentIndex(0)
+    assert dialog.expiry_prompt is None
+
+
+@pytest.mark.skipif(not os.getenv("STELLAR_PHONE_SOAK"), reason="Five-minute phone sharing soak")
+def test_phone_sharing_soak(share):
+    first, writes = share
+    second = mobile.Pairing(first.parent(), first.terminal, mobile.new_device_file())
+    second.show()
+    second.start.click()
+    peers = []
+    try:
+        for window, name in ((first, "Linen"), (second, "Cotton")):
+            window.nickname.setText(name)
+            window.duration.setCurrentIndex(1)
+            phone, frames = connect(window, {"secret": window.secret, "v": 2})
+            wait_for(lambda: frames)
+            window.remember.setChecked(True)
+            window.approve()
+            wait_for(lambda: any("credential" in frame for frame in frames))
+            token = next(frame["credential"] for frame in frames if "credential" in frame)
+            window.hide_sharing()
+            peers.append((window, phone, frames, token))
+        first.control.setChecked(True)
+        first.monotonic_end = time.monotonic() + 310
+        second_end = second.expires_at
+        started = time.monotonic()
+        step = 0
+        while time.monotonic() - started < 300:
+            if first.expiry_prompt is not None:
+                first.expiry_prompt.findChildren(QPushButton)[0].click()
+            for i, (window, phone, frames, token) in enumerate(peers):
+                if step % 4 == i:
+                    phone.abort()
+                    wait_for(lambda: window.phone is None)
+                    phone, frames = connect(window, {"resume": token})
+                    peers[i] = window, phone, frames, token
+                    wait_for(lambda: any("screen" in f for f in frames))
+                frames.clear()
+                phone.sendTextMessage('{"ping":true}')
+                wait_for(lambda: any(f.get("pong") for f in frames))
+                assert len(window.clients) == 1 and window.approved
+                assert window.control.isChecked() == (i == 0)
+            assert not writes and second.expires_at == second_end
+            step += 1
+            QTest.qWait(2000)
+        assert 890 < first.remaining_seconds() < 920 and step > 100
+    finally:
+        second.reject()

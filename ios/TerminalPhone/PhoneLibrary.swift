@@ -78,12 +78,17 @@ enum DraftStore {
         try directory().appendingPathComponent(identifier(key))
     }
 
-    static func clear(_ pin: String) throws {
+    static func clear(_ pin: String, only ids: Set<String>? = nil) throws -> Set<String> {
+        var failed = Set<String>()
         let prefix = digest(pin) + "-"
         for file in try FileManager.default.contentsOfDirectory(at: directory(), includingPropertiesForKeys: nil)
             where file.lastPathComponent.hasPrefix(prefix) {
-            try FileManager.default.removeItem(at: file)
+            let id = file.lastPathComponent
+            guard ids?.contains(id) != false else { continue }
+            do { try FileManager.default.removeItem(at: file) }
+            catch { failed.insert(id) }
         }
+        return failed
     }
 
     static func read(_ key: DraftKey) throws -> String {

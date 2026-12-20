@@ -162,8 +162,8 @@ struct Console: View {
     @State private var imageTarget = ""
     @State private var preparingImage = false
     @State private var confirmingInterrupt = false
-    @State private var forgetting = false
-    @State private var clearingDrafts = false
+    @State private var forgetting: Invite?
+    @State private var clearingDrafts: Invite?
     @State private var recovering: DraftKey?
     @State private var showingCommands = false
     @State private var showingDrafts = false
@@ -236,6 +236,19 @@ struct Console: View {
                 Button("返回「" + link.computerName(origin) + "」", systemImage: "arrow.uturn.backward") {
                     link.switchComputer(origin.pin)
                 }.buttonStyle(.bordered)
+            }
+            if let preferred = link.unavailablePreferred {
+                Text("暂时无法连接首选电脑「" + link.computerName(preferred) + "」")
+                    .font(.subheadline).foregroundStyle(Ink.amber)
+                if link.computers.count > 1 {
+                    Menu("临时切换电脑") {
+                        ForEach(link.computers.filter { $0.pin != preferred.pin }, id: \.pin) { computer in
+                            Button(link.computerName(computer) + " · " + computer.address) {
+                                link.switchComputer(computer.pin)
+                            }
+                        }
+                    }.disabled(busy)
+                }
             }
             if let retryAt = link.retryAt {
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
@@ -445,11 +458,11 @@ struct Console: View {
                         Spacer(minLength: 0)
                         if link.connected || link.autoRetry {
                             Button("取消") { link.disconnect() }.frame(minWidth: 44, minHeight: 44)
-                        } else if link.saved != nil {
+                        } else if let selected = link.saved {
                             Menu {
                                 Button("草稿箱", systemImage: "tray") { showingDrafts = true }
-                                Button("清除此电脑的全部草稿", systemImage: "eraser", role: .destructive) { clearingDrafts = true }
-                                Button("移除本机配对", systemImage: "trash", role: .destructive) { forgetting = true }
+                                Button("清除此电脑的全部草稿", systemImage: "eraser", role: .destructive) { clearingDrafts = selected }
+                                Button("移除本机配对", systemImage: "trash", role: .destructive) { forgetting = selected }
                             } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
                                 .accessibilityLabel("配对设置")
                         }
@@ -908,6 +921,15 @@ struct Console: View {
             if let screen = link.screen { terminal(screen) } else { connectionPage }
         }
         .safeAreaInset(edge: .top) {
+            if !link.connected, !link.autoRetry, let record = link.saved,
+               let failures = link.cleanupFailures[record.pin] {
+                HStack {
+                    Text(link.computerName(record) + (failures.isEmpty
+                        ? " · 无法读取草稿目录，已保留草稿"
+                        : " · 有 \(failures.count) 条草稿未能清除"))
+                    Button("重试清理") { link.confirmClear(record, retry: true) }.fixedSize()
+                }.font(.footnote).foregroundStyle(Ink.amber).padding(8)
+            }
             if !link.pendingCleanup.isEmpty {
                 HStack {
                     Text("已移除配对，部分本机数据尚未清除")
@@ -955,13 +977,22 @@ struct Console: View {
             }
             Button("取消", role: .cancel) {}
         } message: { _ in Text("文字可能已输入电脑，请先核对终端。恢复只填入编辑框。") }
-        .confirmationDialog("清除这台电脑的全部草稿？", isPresented: $clearingDrafts, titleVisibility: .visible) {
-            Button("清除草稿", role: .destructive) { if let pin = link.saved?.pin { link.clearDrafts(for: pin) } }
+        .confirmationDialog("清除这台电脑的全部草稿？", isPresented: Binding(
+            get: { clearingDrafts != nil }, set: { if !$0 { clearingDrafts = nil } }),
+            titleVisibility: .visible, presenting: clearingDrafts) { record in
+            Button("清除草稿", role: .destructive) { link.confirmClear(record) }
             Button("取消", role: .cancel) {}
+        } message: { record in
+            Text(link.computerName(record) + " · " + record.address + "\n包括尚未保存的草稿。此操作无法撤销。")
         }
-        .confirmationDialog("移除这台电脑的配对？", isPresented: $forgetting, titleVisibility: .visible) {
-            Button("移除本机配对", role: .destructive) { link.forget() }
-        } message: { Text((link.saved?.address ?? "") + " · 本机上这台电脑的草稿和常用命令也会删除。如需撤销授权，请在电脑上移除设备。") }
+        .confirmationDialog("移除这台电脑的配对？", isPresented: Binding(
+            get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),
+            titleVisibility: .visible, presenting: forgetting) { record in
+            Button("移除本机配对", role: .destructive) { link.forget(record) }
+            Button("取消", role: .cancel) {}
+        } message: { record in
+            Text(link.computerName(record) + " · " + record.address + "\n同时删除该电脑的本机草稿和常用命令。如需撤销授权，请在电脑上移除设备。")
+        }
         .sheet(isPresented: $copying, onDismiss: { snapshot = "" }) {
             ScreenSearch(snapshot: snapshot, latest: link.screen, size: textSize)
         }

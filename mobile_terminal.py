@@ -504,6 +504,7 @@ class Pairing(QDialog):
         for option in (self.multiple, self.control, self.launch, self.follow, self.follow_ssh):
             option.toggled.connect(self.save_settings)
         self.sharing_badge = None
+        self.expiry_prompt = None
         for option in (self.control, self.launch, self.multiple, self.follow, self.follow_ssh):
             option.toggled.connect(self.publish_state)
             option.toggled.connect(self.log_permissions)
@@ -1141,6 +1142,10 @@ class Pairing(QDialog):
             previous.statusBar().removeWidget(self.sharing_badge)
             owner.statusBar().addPermanentWidget(self.sharing_badge)
             self.sharing_badge.setVisible(not visible)
+        if self.expiry_prompt is not None:
+            previous.statusBar().removeWidget(self.expiry_prompt)
+            owner.statusBar().addPermanentWidget(self.expiry_prompt)
+            self.expiry_prompt.show()
         self.setParent(owner, self.windowFlags())
         owner.destroyed.connect(self.stop)
         self.await_first_pane = False
@@ -1202,7 +1207,38 @@ class Pairing(QDialog):
         self.record_share(label("共享时长", "Sharing duration") + " · " + self.duration.currentText())
         self.publish_state()
 
+    def remaining_seconds(self):
+        return min(self.expires_at - time.time(), self.monotonic_end - time.monotonic())
+
+    def update_expiry_prompt(self):
+        if self.expires_at is None or not 0 < self.remaining_seconds() <= 300:
+            if self.expiry_prompt is not None:
+                self.expiry_prompt.hide()
+                self.expiry_prompt.deleteLater()
+                self.expiry_prompt = None
+            return
+        if self.expiry_prompt is None:
+            bar = self.parent().statusBar()
+            self.expiry_prompt = QWidget()
+            row = QHBoxLayout(self.expiry_prompt)
+            row.setContentsMargins(0, 0, 0, 0)
+            self.expiry_notice = QLabel()
+            self.expiry_notice.setTextFormat(Qt.TextFormat.PlainText)
+            row.addWidget(self.expiry_notice)
+            for minutes, source in zip((15, 60), self.extensions):
+                button = QPushButton(source.text())
+                button.setAccessibleName(self.phone_name() + " " + source.text())
+                button.clicked.connect(lambda _, value=minutes: self.extend_duration(value))
+                row.addWidget(button)
+            bar.addPermanentWidget(self.expiry_prompt)
+            self.destroyed.connect(self.expiry_prompt.deleteLater)
+            self.expiry_prompt.show()
+        seconds = max(0, int(self.remaining_seconds()))
+        self.expiry_notice.setText(self.phone_name() + label(" 共享即将到期 ", " sharing ends in ")
+                                   + f"{seconds // 60}:{seconds % 60:02d}")
+
     def update_deadline(self):
+        self.update_expiry_prompt()
         for button in self.extensions:
             button.setVisible(self.expires_at is not None)
         until = dt.datetime.fromtimestamp(self.expires_at).strftime("%m-%d %H:%M:%S") if self.expires_at else ""
@@ -1905,6 +1941,7 @@ class Pairing(QDialog):
     def refresh(self):
         if self.expire_if_due():
             return
+        self.update_expiry_prompt()
         if self.persistent and self.phone is not None and time.monotonic() >= self.deadline:
             self.phone.abort()
             return
@@ -1959,8 +1996,7 @@ class Pairing(QDialog):
             if self.modern and self.expires_at is not None:
                 # Remaining time is relative to the desktop. Keep the changing
                 # value out of the snapshot comparison to avoid idle traffic.
-                frame = dict(frame, remaining=max(0, min(self.expires_at - time.time(),
-                                                       self.monotonic_end - time.monotonic())))
+                frame = dict(frame, remaining=max(0, self.remaining_seconds()))
             self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
 
     def finish_phone(self):
@@ -2183,7 +2219,7 @@ class ShareOverview(QDialog):
         for row, window in enumerate(windows):
             remaining = label("持续共享", "Until stopped")
             if window.expires_at is not None:
-                seconds = max(0, int(min(window.expires_at - time.time(), window.monotonic_end - time.monotonic())))
+                seconds = max(0, int(window.remaining_seconds()))
                 remaining = str(dt.timedelta(seconds=seconds))
             latency = f"{window.latency_ms} ms" if window.approved and window.latency_ms is not None else "—"
             values = (window.phone_name(), window.state_label(), window.permission_text(),
