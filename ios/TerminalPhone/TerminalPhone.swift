@@ -232,6 +232,20 @@ struct Console: View {
                     .foregroundStyle(Ink.muted).lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            switch link.issue {
+            case .localAccess:
+                Button("打开 iPhone 设置", systemImage: "gear") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }
+            case .pairing:
+                Button("核对后重新扫码", systemImage: "qrcode.viewfinder", action: scan)
+            case .network, .service:
+                if let record = link.saved {
+                    Label(record.address, systemImage: record.isTailscale ? "network" : "wifi")
+                        .font(.caption.monospaced()).textSelection(.enabled)
+                }
+            case nil: EmptyView()
+            }
             if let origin = link.returnComputer {
                 Button("返回「" + link.computerName(origin) + "」", systemImage: "arrow.uturn.backward") {
                     link.switchComputer(origin.pin)
@@ -792,7 +806,7 @@ struct Console: View {
                 Spacer()
                 Button("移除") { clearInputTools() }
                 Button("发送图片") { link.sendImage(imageData, to: imageTarget) }
-                    .buttonStyle(.bordered).disabled(!link.acceptsPhotos)
+                    .buttonStyle(.bordered).disabled(!link.acceptsPhotos || link.inputBusy)
             } else if preparingImage {
                 ProgressView()
                 Text("正在准备图片…").font(.caption)
@@ -818,8 +832,8 @@ struct Console: View {
                 if voice.active {
                     Button("停止听写") { voice.stop() }.foregroundStyle(.red)
                 } else {
-                    Button("只输入") { link.submit(execute: false) }.disabled(link.draft.isEmpty)
-                    Button("发送") { link.submit() }.disabled(link.draft.isEmpty).buttonStyle(.borderedProminent)
+                    Button("只输入") { link.submit(execute: false) }.disabled(link.draft.isEmpty || link.inputBusy)
+                    Button("发送") { link.submit() }.disabled(link.draft.isEmpty || link.inputBusy).buttonStyle(.borderedProminent)
                 }
             }.disabled(link.sending)
         }
@@ -845,6 +859,10 @@ struct Console: View {
                         .font(.caption.monospacedDigit()).foregroundStyle(seconds <= 300 ? Ink.amber : Ink.muted)
                         .padding(.vertical, 4)
                 }
+            }
+            if link.inputBusy {
+                Label("另一部手机正在输入，请稍候", systemImage: "keyboard")
+                    .font(.footnote).foregroundStyle(Ink.amber).padding(6)
             }
             if link.slowResponse {
                 Label("网络响应较慢，请等待确认，避免重复发送", systemImage: "wifi.exclamationmark")
@@ -875,7 +893,7 @@ struct Console: View {
     private func terminalContent(_ screen: String) -> some View {
         let destination = link.target
         TerminalReader(screen: screen, cursor: link.cursor,
-                       enabled: link.control && !link.switching && !editingDraft && !preparingImage && imageData == nil,
+                       enabled: link.control && !link.inputBusy && !link.switching && !editingDraft && !preparingImage && imageData == nil,
                        typing: $typing, composing: $composing,
                        sendText: { link.type($0, to: destination) },
                        sendKey: { link.typeKey($0, to: destination) }, size: $textSize, wrap: wrap, swipe: swipe, frozen: $frozen)
@@ -903,7 +921,7 @@ struct Console: View {
                     if showReplies && !typing {
                         ReplyBar(link: link) { editingDraft = true; draftFocused = true }.disabled(busy)
                     }
-                    keys
+                    keys.disabled(link.inputBusy)
                 }
             } else {
                 Label(readOnlyHint, systemImage: "lock")
@@ -921,6 +939,12 @@ struct Console: View {
             if let screen = link.screen { terminal(screen) } else { connectionPage }
         }
         .safeAreaInset(edge: .top) {
+            if link.canUndoClear {
+                HStack {
+                    Text("已清除当前草稿")
+                    Button("撤销") { link.undoClear() }
+                }.font(.footnote).foregroundStyle(Ink.amber).padding(8)
+            }
             if !link.connected, !link.autoRetry, let record = link.saved,
                let failures = link.cleanupFailures[record.pin] {
                 HStack {
@@ -959,6 +983,16 @@ struct Console: View {
             DraftBox(link: link) { editingDraft = true; draftFocused = true }
         }
         .sheet(isPresented: $editingKeys) { ShortcutEditor(layout: $shortcutLayout) }
+        .alert("上次发送可能已生效", isPresented: Binding(
+            get: { link.resendRequest != nil }, set: { if !$0 { link.resendRequest = nil } }),
+            presenting: link.resendRequest) { request in
+            Button("取消", role: .cancel) {}
+            Button(request.execute ? "再次发送并回车" : "再次输入文字", role: .destructive) {
+                link.confirmResend(request)
+            }
+        } message: { _ in
+            Text(link.destinationLabel + "\n请先核对终端。重复发送可能导致命令执行两次。")
+        }
         .alert("手动连接已配对的电脑", isPresented: $enteringAddress) {
             TextField("IPv4 地址", text: $manualAddress).keyboardType(.decimalPad)
             Button("连接") { link.connectManually(manualAddress) }

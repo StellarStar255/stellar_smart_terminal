@@ -1844,6 +1844,7 @@ def test_overview_single_phone_read_only_independent_and_reconnects(share, tmp_p
     first, writes = share
     owner = first.parent()
     first.nickname.setText("Birch")
+    first.terminal._working_dir = str(tmp_path / "Meadow")
     second = mobile.Pairing(owner, first.terminal, mobile.new_device_file())
     second.nickname.setText("Cedar")
     second.start.click()
@@ -1871,6 +1872,9 @@ def test_overview_single_phone_read_only_independent_and_reconnects(share, tmp_p
     try:
         assert overview.table.rowCount() == 2 and overview.selected() is first
         assert overview.table.item(0, 5).text() == "1"
+        assert overview.table.item(0, 6).text() == "Meadow"
+        assert overview.table.item(0, 7).text() == first.name(first.selected)
+        assert overview.table.item(1, 8).text() == "—"
         assert ":" in overview.table.item(0, 4).text()
         overview.toggle.click()
         wait_for(lambda: frames[-1].get("temporaryReadOnly"))
@@ -1890,6 +1894,9 @@ def test_overview_single_phone_read_only_independent_and_reconnects(share, tmp_p
         other.sendTextMessage(json.dumps({"target": second.selected, "text": "ok"}))
         wait_for(lambda: writes)
         assert writes == [b"ok"]
+        overview.refresh()
+        assert overview.table.item(1, 8).text() == second.last_action != "—"
+        assert overview.table.item(0, 8).text() == "—"
         phone.abort()
         wait_for(lambda: first.phone is None)
         resumed, messages = connect(first, {"resume": token})
@@ -2038,3 +2045,52 @@ def test_phone_sharing_soak(share):
         assert 890 < first.remaining_seconds() < 920 and step > 100
     finally:
         second.reject()
+
+
+def test_two_phones_cannot_interleave_text_and_return(share, monkeypatch):
+    first, writes = share
+    second = mobile.Pairing(first.parent(), first.terminal, mobile.new_device_file())
+    second.start.click()
+    peers = []
+    try:
+        for window in (first, second):
+            client, frames = connect(window, {"secret": window.secret, "v": 2})
+            wait_for(lambda: frames)
+            window.approve()
+            window.control.click()
+            peers.append((window, client, frames))
+
+        def send(index, **action):
+            window, client, frames = peers[index]
+            frames.clear()
+            client.sendTextMessage(json.dumps(dict(action, target=window.selected)))
+            wait_for(lambda: any("accepted" in m for m in frames))
+            return next(m for m in frames if "accepted" in m)
+
+        first_reply = send(0, text="orchard")
+        assert first_reply["accepted"]
+        conflict = send(1, text="garden")
+        assert not conflict["accepted"], writes
+        assert conflict["inputBusy"]
+        assert not send(1, key="return")["accepted"]
+        assert not send(1, paste="line\nline")["accepted"]
+        second.refresh()
+        wait_for(lambda: any(m.get("inputBusy") for m in peers[1][2]))
+        assert send(0, key="return", afterText=first_reply["inputTicket"])["accepted"]
+        assert send(1, text="garden")["accepted"]
+        assert send(1, key="return")["accepted"]
+        assert not send(0, key="return", afterText=first_reply["inputTicket"])["accepted"]
+        assert writes == [b"orchard", b"\r", b"garden", b"\r"]
+        pending = send(0, text="cedar")
+        with monkeypatch.context() as clock:
+            later = time.monotonic() + 4
+            clock.setattr(mobile, "time", SimpleNamespace(monotonic=lambda: later, time=time.time))
+            assert not second.input_busy(first.terminal)
+            assert send(1, text="birch")["accepted"]
+            assert send(1, key="interrupt")["accepted"]
+            assert not send(0, key="return", afterText=pending["inputTicket"])["accepted"]
+            assert writes[-3:] == [b"cedar", b"birch", b"\x03"]
+    finally:
+        first.reject()
+        second.reject()
+        wait_for(lambda: all(c.state() == QAbstractSocket.SocketState.UnconnectedState for _, c, _ in peers))

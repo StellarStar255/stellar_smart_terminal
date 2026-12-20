@@ -347,6 +347,8 @@ class Pairing(QDialog):
         self.events = []
         self.watches = {}
         self.seen_output = {}
+        self.input_owner = object()
+        self.last_action = None
         self.project_group_key = secrets.token_bytes(16)
         self.primary = secrets.token_hex(12)
         self.selected = self.primary
@@ -1028,6 +1030,7 @@ class Pairing(QDialog):
         if socket is not self.phone or socket not in self.clients:
             return
         if ok:
+            self.note_action()
             self.record_share(label("手机新建终端", "Terminal created from phone"))
             self.selected = secrets.token_hex(12)
             if not self.targets:
@@ -1650,6 +1653,26 @@ class Pairing(QDialog):
             else:
                 self.reject()
 
+    def note_action(self):
+        self.last_action = dt.datetime.now().strftime("%H:%M:%S")
+
+    def input_busy(self, term):
+        # Target IDs differ across phones. Bind the guard to the shared PTY
+        # and its live backend, without retaining the phone or any input.
+        state = getattr(term, "_phone_input", None)
+        return bool(state and state[0] is term._backend and state[1] is not self.input_owner
+                    and time.monotonic() < state[2])
+
+    def note_input(self, term, *, released=False):
+        self.note_action()
+        ticket = None if released else secrets.token_hex(12)
+        term._phone_input = (term._backend, self.input_owner, time.monotonic() + 3, ticket) if ticket else None
+        return ticket
+
+    @staticmethod
+    def busy_reply():
+        return {"accepted": False, "inputBusy": True, "reason": "另一部手机正在输入，请核对终端后再试"}
+
     def can_control(self, socket, key):
         return (not self.expired() and not self.temporary_read_only and not controls_paused()
                 and self.approved and self.control.isChecked() and socket is self.phone
@@ -1691,6 +1714,9 @@ class Pairing(QDialog):
             socket.sendTextMessage('{"accepted":false}')
             return
         term = self.targets[key][1]
+        if self.input_busy(term):
+            socket.sendTextMessage(json.dumps(self.busy_reply()))
+            return
         if not self.image_target_is_local(key):
             socket.sendTextMessage(json.dumps({"accepted": False, "reason": "图片仅支持本地终端"}))
             return
@@ -1712,12 +1738,16 @@ class Pairing(QDialog):
         if path and self.permits(socket, key):
             term = self.targets[key][1]
             # SSH can start inside the original PTY while the worker is encoding.
-            if not self.image_target_is_local(key):
+            if self.input_busy(term):
+                reply = self.busy_reply()
+            elif not self.image_target_is_local(key):
                 reply["reason"] = "图片仅支持本地终端"
             elif getattr(term, "_native_paste_queue", None):
                 reply["reason"] = "电脑仍在粘贴，请稍后重试"
             else:
                 reply["accepted"] = term._type_media_path(path, "", " ", path)
+                if reply["accepted"]:
+                    self.note_input(term)
         elif not path:
             reply["reason"] = "电脑无法保存图片，请检查图片格式和磁盘空间"
         if not reply["accepted"]:
@@ -1835,6 +1865,8 @@ class Pairing(QDialog):
             return
         if set(message) == {"locate"}:
             ok = self.locate(socket, message["locate"])
+            if ok:
+                self.note_action()
             socket.sendTextMessage(json.dumps({"accepted": ok, "located": ok,
                                                "reason": "暂时无法定位，请检查控制权限和电脑窗口"}))
             return
@@ -1842,6 +1874,7 @@ class Pairing(QDialog):
             choice = message.get("select")
             if isinstance(choice, str) and choice in self.targets:
                 self.selected = choice
+                self.note_action()
                 self.update_label()
             self.refresh_if_active()
             return
@@ -1850,17 +1883,34 @@ class Pairing(QDialog):
             socket.sendTextMessage('{"accepted":false}')
             return
         term = self.targets[self.selected][1]
-        if self.modern and set(message) == {"paste"}:
-            ok = self.permits(socket, target) and phone_paste(term, message["paste"])
-            if ok and not self.echo_timer.isActive():
-                self.echo_timer.start(55)
-            socket.sendTextMessage(json.dumps({"accepted": ok, "reason": "需要支持整段粘贴的终端，且文字不能含控制字符"}))
+        if not self.permits(socket, target):
+            socket.sendTextMessage('{"accepted":false}')
             return
-        data = input_bytes(message, getattr(term.screen, "_decckm", False))
-        ok = bool(data and self.permits(socket, target) and term._write_to_backend(data))
-        if ok and self.modern and not self.echo_timer.isActive():
-            self.echo_timer.start(55)
-        socket.sendTextMessage(json.dumps({"accepted": ok}))
+        if self.input_busy(term):
+            socket.sendTextMessage(json.dumps(self.busy_reply()))
+            return
+        if "afterText" in message:
+            state = getattr(term, "_phone_input", None)
+            if not (self.modern and message.get("key") == "return" and state
+                    and state[0] is term._backend and state[1] is self.input_owner
+                    and message.pop("afterText") == state[3]):
+                socket.sendTextMessage(json.dumps({"accepted": False, "reason": "终端输入已变化，未发送回车"}))
+                return
+        reply = {}
+        if self.modern and set(message) == {"paste"}:
+            ok = phone_paste(term, message["paste"])
+            if not ok:
+                reply["reason"] = "需要支持整段粘贴的终端，且文字不能含控制字符"
+        else:
+            data = input_bytes(message, getattr(term.screen, "_decckm", False))
+            ok = bool(data and term._write_to_backend(data))
+        if ok:
+            ticket = self.note_input(term, released=message.get("key") in ("return", "interrupt"))
+            if self.modern and ticket and "key" not in message:
+                reply["inputTicket"] = ticket
+            if self.modern and not self.echo_timer.isActive():
+                self.echo_timer.start(55)
+        socket.sendTextMessage(json.dumps(dict(reply, accepted=ok)))
 
     def approve(self):
         if self.expire_if_due():
@@ -1974,6 +2024,8 @@ class Pairing(QDialog):
         if self.modern:
             if self.expires_at is not None:
                 frame["shareDeadline"] = self.expires_at
+            if not waiting and allowed and self.input_busy(term):
+                frame["inputBusy"] = True
             frame["computer"] = self.computer_name
             frame["canLocate"] = allowed and not waiting
             if self.advertisement and self.advertisement.dns:
@@ -2151,19 +2203,22 @@ class ShareOverview(QDialog):
         super().__init__(owner)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(label("共享状态总览", "Sharing overview"))
-        self.resize(850, 340)
+        self.resize(1120, 360)
         layout = QVBoxLayout(self)
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels([label("手机", "Phone"), label("状态", "Status"),
                                               label("权限", "Access"), label("延迟", "Latency"),
-                                              label("剩余时间", "Remaining"), label("窗格", "Panes")])
+                                              label("剩余时间", "Remaining"), label("窗格", "Panes"),
+                                              label("项目", "Project"), label("终端", "Terminal"),
+                                              label("最近操作", "Last action")])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.verticalHeader().hide()
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        for column in (2, 6, 7):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self.table)
         self.empty = QLabel(label("当前没有共享中的手机", "No active shares"))
         layout.addWidget(self.empty)
@@ -2222,8 +2277,15 @@ class ShareOverview(QDialog):
                 seconds = max(0, int(window.remaining_seconds()))
                 remaining = str(dt.timedelta(seconds=seconds))
             latency = f"{window.latency_ms} ms" if window.approved and window.latency_ms is not None else "—"
+            project = terminal = "—"
+            target = window.targets.get(window.selected)
+            if window.approved and target and window.target_valid(target):
+                owner, term, _ = target
+                cwd = getattr(term, "_working_dir", None) or getattr(owner, "_window_cwd", None)
+                project = Path(cwd).name if cwd else "—"
+                terminal = window.name(window.selected)
             values = (window.phone_name(), window.state_label(), window.permission_text(),
-                      latency, remaining, str(len(window.targets)))
+                      latency, remaining, str(len(window.targets)), project, terminal, window.last_action or "—")
             for column, value in enumerate(values):
                 item = self.table.item(row, column)
                 if item is None:
@@ -2231,7 +2293,7 @@ class ShareOverview(QDialog):
                     self.table.setItem(row, column, item)
                 if item.text() != value:
                     item.setText(value)
-                item.setToolTip(window.summary())
+                item.setToolTip(value if column in (6, 7) else window.summary())
         self.buttons()
 
 

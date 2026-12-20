@@ -162,16 +162,22 @@ struct PaneGroup: Identifiable {
 @MainActor
 final class Link: ObservableObject {
     static let initialStatus = "在电脑上打开「终端 → 手机连接当前终端」"
+    enum ConnectionIssue {
+        case localAccess, pairing, service, network
+    }
+    @Published private(set) var issue: ConnectionIssue?
     @Published var status = Link.initialStatus
     @Published var code = ""
     @Published var screen: String?
     @Published private(set) var cursor: Int?
     private var keystrokes: [[String: String]] = []
     private var lastTyped: ContinuousClock.Instant?
+    private var typingTicket: String?
     private var typingTarget: String?
     var streaming: Bool { typingTarget != nil }
     @Published var waitingForTerminal = false
     private(set) var restoredPane = false
+    @Published private(set) var inputBusy = false
     @Published var control = false
     @Published var controlPaused = false
     @Published var temporaryReadOnly = false
@@ -223,6 +229,7 @@ final class Link: ObservableObject {
         try DraftStore.delete(saved)
         excludeFromCleanup(saved.computer, id: saved.id)
         if let key = unconfirmed?.key, DraftStore.identifier(key) == saved.id { unconfirmed = nil }
+        if let key = clearedDraft?.key, DraftStore.identifier(key) == saved.id { clearedDraft = nil }
         for key in drafts.keys.filter({ DraftStore.identifier($0) == saved.id && drafts[$0] == saved.text }) {
             drafts[key] = nil
         }
@@ -235,6 +242,10 @@ final class Link: ObservableObject {
 
     @Published var draft = "" {
         didSet {
+            if draft != oldValue {
+                clearedDraft = nil
+                resendRequest = nil
+            }
             guard let draftKey, !loadingDraft else { return }
             saveDraft(draft, key: draftKey, deferWrite: !draft.isEmpty)
         }
@@ -357,6 +368,8 @@ final class Link: ObservableObject {
                            persistent: session != nil && computers.contains(where: { $0.pin == draftComputer }))
         guard draftKey != key else { return }
         flushDraft()
+        clearedDraft = nil
+        resendRequest = nil
         draftKey = key
         loadingDraft = true
         defer { loadingDraft = false }
@@ -390,6 +403,7 @@ final class Link: ObservableObject {
         failedDrafts = failedDrafts.filter { !removed($0.key) }
         if let key = pendingDraft?.key, removed(key) { cancelDraftWrite() }
         if let key = unconfirmed?.key, removed(key) { unconfirmed = nil }
+        if let key = clearedDraft?.key, removed(key) { clearedDraft = nil }
         drafts = drafts.filter { !removed($0.key) }
         if let draftKey, removed(draftKey) {
             loadingDraft = true
@@ -740,14 +754,59 @@ final class Link: ObservableObject {
         return true
     }
 
+    @Published private var clearedDraft: (key: DraftKey, content: String, until: ContinuousClock.Instant)?
+    private var undoTimer: Task<Void, Never>?
+    var canUndoClear: Bool {
+        guard let item = clearedDraft else { return false }
+        return draftKey == item.key && draft.isEmpty && item.until > .now && !sending && !switching
+    }
+
     func discardCurrentDraft() {
+        guard !sending, !switching, let draftKey, !draft.isEmpty else { return }
         if unconfirmed?.key == draftKey { unconfirmed = nil }
+        let content = draft
         draft = ""
+        undoTimer?.cancel()
+        clearedDraft = (draftKey, content, .now.advanced(by: .seconds(8)))
+        undoTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.clearedDraft = nil
+        }
+    }
+
+    func undoClear() {
+        guard canUndoClear, let item = clearedDraft else { return }
+        draft = item.content
+    }
+
+    struct ResendRequest: Identifiable {
+        let id = UUID()
+        let key: DraftKey
+        let destination: String
+        let content: String
+        let execute: Bool
+    }
+    @Published var resendRequest: ResendRequest?
+    // Keep only fingerprints of uncertain submissions, scoped to the original process.
+    private var uncertainInputs: [DraftKey: Set<Data>] = [:]
+    private func fingerprint(_ text: String) -> Data { Data(SHA256.hash(data: Data(text.utf8))) }
+
+    private func markUncertain(_ item: Submission?) {
+        guard let item, let key = item.key else { return }
+        uncertainInputs[key, default: []].insert(fingerprint(item.content))
+    }
+
+    func confirmResend(_ request: ResendRequest) {
+        guard request.key == composerDestination, request.destination == target,
+              request.content == draft else { return }
+        resendRequest = nil
+        submit(execute: request.execute, confirmed: true)
     }
 
     private func finishSubmission(_ item: Submission) {
         unconfirmed = nil
         guard let key = item.key else { return }
+        uncertainInputs[key]?.remove(fingerprint(item.content))
         if key == draftKey {
             if draft == item.content { draft = "" }
         } else if drafts[key] == item.content {
@@ -914,6 +973,7 @@ final class Link: ObservableObject {
         computers = records
         pendingCleanup.append(saved.pin)
         UserDefaults.standard.set(pendingCleanup, forKey: "pendingPhoneCleanup")
+        uncertainInputs = uncertainInputs.filter { $0.key.computer != saved.pin }
         cleanupFailures[saved.pin] = nil
         discardDraftCache(for: saved.pin)
         retryCleanup()
@@ -981,6 +1041,7 @@ final class Link: ObservableObject {
         }
         let uncertain = sending
         disconnect(message)
+        issue = reason == "revoked" ? .pairing : .service
         if uncertain { status = message + " " + status }
     }
 
@@ -1028,6 +1089,7 @@ final class Link: ObservableObject {
         }
         if expiryPin != invite.pin { clearExpiry() }
         current = invite
+        issue = nil
         restoredPane = false
         aliases = UserDefaults.standard.dictionary(forKey: "paneAliases." + invite.pin) as? [String: String] ?? [:]
         recentSessions = UserDefaults.standard.stringArray(forKey: "recentSessions." + invite.pin) ?? []
@@ -1060,14 +1122,19 @@ final class Link: ObservableObject {
                         self.send(["secret": invite.secret, "v": 2] as [String: Any], on: ws)
                     }
                 case .waiting where ws.currentPath?.unsatisfiedReason == .localNetworkDenied:
-                    self.disconnect("请在 iPhone 设置中允许 Stellar Terminal 访问本地网络")
+                    self.disconnect("本地网络访问已关闭，请允许 Stellar Terminal 访问本地网络。")
+                    self.issue = .localAccess
                 case .failed(let problem), .waiting(let problem):
                     if pin.matched == false {
-                        self.disconnect("电脑证书与配对记录不一致，请核对电脑并重新扫码")
+                        self.disconnect("电脑身份与配对记录不符，连接已停止。请先核对电脑和地址。")
+                        self.issue = .pairing
                     } else if case .posix(.ECONNREFUSED) = problem {
-                        self.lost("电脑拒绝了连接，请确认手机共享已开启，地址和端口正确")
+                        self.lost("电脑拒绝了连接。请在电脑端「终端 → 手机共享管理」开启共享，并核对端口。")
+                        self.issue = .service
                     } else if case .posix(let code) = problem, [.ENETDOWN, .ENETUNREACH, .EHOSTUNREACH].contains(code) {
-                        self.lost("网络不可达，请检查 Wi-Fi 或两端的 Tailscale 连接")
+                        self.lost(invite.isTailscale ? "网络不可达。请确认手机与电脑的 Tailscale 均在线且允许互访。" :
+                                  "网络不可达。请检查两端是否连接同一局域网，并确认 Wi-Fi 未开启设备隔离。")
+                        self.issue = .network
                     } else if case .failed = state {
                         self.lost(self.failure(pin, host: invite.host))
                     }
@@ -1133,7 +1200,8 @@ final class Link: ObservableObject {
                     return
                 }
                 if reply["pairingRejected"] as? Bool == true {
-                    self.disconnect("电脑未接受原配对。请核对电脑与共享端口，必要时重新扫码配对。")
+                    self.disconnect("电脑未接受原配对。请核对共享端口，确认是原电脑后重新扫码。")
+                    self.issue = .pairing
                     return
                 }
                 if let value = reply["code"] as? String {
@@ -1175,6 +1243,8 @@ final class Link: ObservableObject {
                             return Project(id: key, name: path)
                         }
                         if self.target != id {
+                            self.lastTyped = nil
+                            self.typingTicket = nil
                             self.keystrokes.removeAll()
                             self.pendingReturn?.cancel()
                             self.showDelivery("")
@@ -1195,10 +1265,12 @@ final class Link: ObservableObject {
                     self.waitingForTerminal = reply["waiting"] as? Bool == true
                     self.canLocate = reply["canLocate"] as? Bool == true
                     self.temporaryReadOnly = reply["temporaryReadOnly"] as? Bool == true
+                    self.inputBusy = reply["inputBusy"] as? Bool == true
                     self.controlPaused = reply["paused"] as? Bool == true
+                    self.issue = nil
                     self.control = !self.waitingForTerminal && reply["control"] as? Bool == true
                     self.acceptsPhotos = reply["images"] as? Bool == true
-                    if !self.control {
+                    if !self.control || self.inputBusy {
                         self.keystrokes.removeAll()
                         self.pendingReturn?.cancel()
                     }
@@ -1215,18 +1287,20 @@ final class Link: ObservableObject {
                                 self.finishSubmission(text)
                                 self.showDelivery("文字已输入", temporary: true)
                             } else if text.interrupted || text.key != self.draftKey {
+                                self.markUncertain(text)
                                 self.showDelivery("文字已输入，未发送回车。草稿已保留，请核对终端。")
                             } else {
                                 self.showDelivery("已输入，正在发送回车…")
                                 self.awaitingSubmission = text
                                 self.awaitingReturn = true
-                                self.returnAfterText(on: ws, to: text.target)
+                                self.returnAfterText(on: ws, to: text.target, ticket: reply["inputTicket"] as? String)
                                 self.receive(on: ws)
                                 return
                             }
                         } else { self.showDelivery("") }
                     } else if self.awaitingReturn {
                         if ok, let item = self.awaitingSubmission { self.finishSubmission(item) }
+                        else { self.markUncertain(self.awaitingSubmission) }
                         self.awaitingSubmission = nil
                         self.awaitingReturn = false
                         self.showDelivery(ok ? "已发送回车" : "", temporary: true)
@@ -1241,6 +1315,7 @@ final class Link: ObservableObject {
                         self.commandStarted = .now
                     }
                     if let destination = self.typingTarget {
+                        self.typingTicket = ok && destination == self.target ? reply["inputTicket"] as? String : nil
                         if !ok || !self.control || destination != self.target { self.keystrokes.removeAll() }
                         self.typingTarget = nil
                     }
@@ -1268,7 +1343,7 @@ final class Link: ObservableObject {
     }
 
     func sendImage(_ jpeg: Data, to destination: String) {
-        guard let ws = socket, control, acceptsPhotos, !sending, !switching,
+        guard let ws = socket, control, !inputBusy, acceptsPhotos, !sending, !switching,
               destination == target, target.utf8.count == 24 else {
             error = "目标已变化，请重新选择图片"
             return
@@ -1305,7 +1380,7 @@ final class Link: ObservableObject {
     }
 
     private func enqueue(_ value: [String: String], to destination: String) {
-        guard control, !switching, destination == target, !destination.isEmpty,
+        guard control, !inputBusy, !switching, destination == target, !destination.isEmpty,
               !sending || typingTarget == destination else { return }
         guard keystrokes.count < 256, (value.values.first?.utf8.count ?? 0) <= 32768 else {
             keystrokes.removeAll()
@@ -1317,14 +1392,14 @@ final class Link: ObservableObject {
     }
 
     private func flushKeystrokes() {
-        guard !sending, !switching, control, let ws = socket, !keystrokes.isEmpty else { return }
+        guard !sending, !switching, !inputBusy, control, let ws = socket, !keystrokes.isEmpty else { return }
         var values = keystrokes.removeFirst()
         values["target"] = target
         typingTarget = target
         commandStarted = .now
         sending = true
         if values["key"] == "return", let lastTyped, lastTyped.duration(to: .now) < .milliseconds(150) {
-            returnAfterText(on: ws, to: target)
+            returnAfterText(on: ws, to: target, ticket: typingTicket)
         } else {
             send(values, on: ws)
         }
@@ -1332,7 +1407,7 @@ final class Link: ObservableObject {
     }
 
     func key(_ name: String) {
-        guard let ws = socket, control, !sending, !switching, !target.isEmpty else { return }
+        guard let ws = socket, control, !inputBusy, !sending, !switching, !target.isEmpty else { return }
         commandStarted = .now
         sending = true
         send(["key": name, "target": target], on: ws)
@@ -1340,35 +1415,46 @@ final class Link: ObservableObject {
 
     // Keep the operation busy across both acknowledgements. An immediate
     // Return can be interpreted as part of a paste burst by terminal apps.
-    private func returnAfterText(on ws: NWConnection, to destination: String) {
+    private func returnAfterText(on ws: NWConnection, to destination: String, ticket: String? = nil) {
         pendingReturn = Task { [weak self, weak ws] in
             try? await Task.sleep(for: .milliseconds(150))
             guard let self, let ws, self.socket === ws else { return }
             self.pendingReturn = nil
-            guard !Task.isCancelled, self.control, self.target == destination, !self.switching,
+            guard !Task.isCancelled, self.control, !self.inputBusy, self.target == destination, !self.switching,
                   self.awaitingSubmission == nil || self.awaitingSubmission?.key == self.draftKey else {
                 self.commandStarted = nil
                 self.sending = false
                 self.typingTarget = nil
                 self.keystrokes.removeAll()
                 self.awaitingReturn = false
+                self.markUncertain(self.awaitingSubmission)
                 self.awaitingSubmission = nil
                 self.showDelivery("")
                 self.error = "文字已输入，未发送回车，请先核对终端"
                 return
             }
             self.commandStarted = .now
-            self.send(["key": "return", "target": destination], on: ws)
+            var message = ["key": "return", "target": destination]
+            message["afterText"] = ticket
+            self.send(message, on: ws)
         }
     }
 
     func submit(execute: Bool = true) {
-        guard let ws = socket, control, !sending, !switching, !target.isEmpty else { return }
+        submit(execute: execute, confirmed: false)
+    }
+
+    private func submit(execute: Bool, confirmed: Bool) {
+        guard let ws = socket, control, !inputBusy, !sending, !switching, !target.isEmpty else { return }
         guard !draft.isEmpty else {
             if execute { key("return") }
             return
         }
         guard draft.utf8.count <= 32768 else { error = "文字太长，请分段发送（每次最多 32 KB）"; return }
+        if !confirmed, let key = draftKey, uncertainInputs[key]?.contains(fingerprint(draft)) == true {
+            resendRequest = ResendRequest(key: key, destination: target, content: draft, execute: execute)
+            return
+        }
         let paste = draft.contains(where: { $0.isNewline }) || draft.unicodeScalars.count > 1024
         let values = [(paste ? "paste" : "text"): draft, "target": target]
         commandStarted = .now
@@ -1398,6 +1484,7 @@ final class Link: ObservableObject {
     }
 
     func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false) {
+        issue = nil
         if !retainExpiry { clearExpiry() }
         flushDraft()
         stopDiscovery()
@@ -1413,6 +1500,9 @@ final class Link: ObservableObject {
         current = nil
         pendingReturn?.cancel()
         pendingReturn = nil
+        markUncertain(pendingText ?? awaitingSubmission)
+        resendRequest = nil
+        inputBusy = false
         pendingText = nil
         awaitingSubmission = nil
         commandStarted = nil
@@ -1434,6 +1524,7 @@ final class Link: ObservableObject {
         panes = []
         cursor = nil
         lastTyped = nil
+        typingTicket = nil
         keystrokes.removeAll()
         typingTarget = nil
         screen = nil
