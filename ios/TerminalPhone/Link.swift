@@ -12,6 +12,8 @@ struct Invite: Codable {
     let pin: String
     let secret: String
 
+    var address: String { "\(host):\(port)" }
+
     var endpoint: URL? {
         var address = in_addr()
         guard v == 1, port != 0, pin.count == 64, secret.count == 43,
@@ -59,17 +61,30 @@ private enum PairedComputer {
          kSecAttrAccount as String: "computer"]
     }
 
-    static func read() -> Invite? {
+    // Keep the original Keychain account. A legacy item remains untouched until
+    // the next successful edit. Never overwrite a locked or unreadable item.
+    static func read() -> [Invite]? {
         var request = query
         request[kSecReturnData as String] = true
         var result: CFTypeRef?
-        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return try? JSONDecoder().decode(Invite.self, from: data)
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        let decoder = JSONDecoder()
+        if let records = try? decoder.decode([Invite].self, from: data) { return records }
+        return (try? decoder.decode(Invite.self, from: data)).map { [$0] }
     }
 
-    static func save(_ value: Invite) -> Bool {
-        guard let data = try? JSONEncoder().encode(value) else { return false }
+    static func edit(_ record: Invite, removing: Bool = false) -> [Invite]? {
+        guard var records = read() else { return nil }
+        records.removeAll { $0.pin == record.pin }
+        if !removing { records.insert(record, at: 0) }
+        guard records.isEmpty ? remove() : save(records) else { return nil }
+        return records
+    }
+
+    private static func save(_ records: [Invite]) -> Bool {
+        guard let data = try? JSONEncoder().encode(records) else { return false }
         var attributes: [String: Any] = [kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
         let result = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
@@ -78,7 +93,7 @@ private enum PairedComputer {
         return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
     }
 
-    static func remove() -> Bool {
+    private static func remove() -> Bool {
         let result = SecItemDelete(query as CFDictionary)
         return result == errSecSuccess || result == errSecItemNotFound
     }
@@ -168,9 +183,10 @@ final class Link: ObservableObject {
         if let notice, !active.contains(where: { $0.id == notice.id }) { self.notice = nil }
         guard let latest = items.last else { return }
         let defaults = UserDefaults.standard
-        let previous = defaults.string(forKey: "lastTerminalEvent")
+        let eventKey = "lastTerminalEvent." + (current?.pin ?? "")
+        let previous = defaults.string(forKey: eventKey)
         guard previous != latest.id else { return }
-        defaults.set(latest.id, forKey: "lastTerminalEvent")
+        defaults.set(latest.id, forKey: eventKey)
         let newItems = items.reversed().prefix { $0.id != previous }
         guard let recent = active.last(where: { event in newItems.contains { $0.id == event.id } }),
               abs(recent.date.timeIntervalSinceNow) < 15 else { return }
@@ -212,9 +228,15 @@ final class Link: ObservableObject {
     @Published var sentImage = false
     private var sendingImage = false
     @Published var error = ""
-    @Published private(set) var saved = PairedComputer.read()
+    @Published private(set) var computers = PairedComputer.read() ?? []
+    var saved: Invite? { computers.first }
+    private var draftComputer = ""
     private var current: Invite?
-    var connectionHost: String? { current?.host ?? saved?.host }
+    var connectionHost: String? {
+        guard let computer = current ?? saved else { return nil }
+        return computers.count > 1 ? computer.address : computer.host
+    }
+    var activePin: String? { current?.pin ?? saved?.pin }
     private var retry: Task<Void, Never>?
     private var attempts = 0
     private var resumeOnActive = false
@@ -273,11 +295,27 @@ final class Link: ObservableObject {
         start(saved, savedConnection: true)
     }
 
-    func forget() {
+    func switchComputer(_ pin: String) {
+        guard !sending, !switching, let computer = computers.first(where: { $0.pin == pin }) else { return }
+        guard let records = PairedComputer.edit(computer) else {
+            error = "无法更新钥匙串中的配对"
+            status = error
+            return
+        }
         disconnect()
-        guard PairedComputer.remove() else { status = "无法移除钥匙串中的配对"; return }
-        saved = nil
-        status = "已移除。请在电脑上撤销旧设备后重新配对。"
+        computers = records
+        reconnect()
+    }
+
+    func forget() {
+        guard let saved else { return }
+        disconnect()
+        guard let records = PairedComputer.edit(saved, removing: true) else {
+            status = "无法移除钥匙串中的配对"
+            return
+        }
+        computers = records
+        status = "已移除 " + saved.address + "。请在对应电脑上撤销授权。"
     }
 
     func background() {
@@ -295,6 +333,12 @@ final class Link: ObservableObject {
         retry?.cancel()
         retry = nil
         retryAt = nil
+        if draftComputer != invite.pin {
+            if !target.isEmpty { drafts[draftComputer + target] = draft }
+            draftComputer = invite.pin
+            target = ""
+            draft = ""
+        }
         current = invite
         autoRetry = savedConnection
         let pin = CertificatePin()
@@ -385,8 +429,8 @@ final class Link: ObservableObject {
                 if let credential = reply["credential"] as? String, credential.count == 43,
                    let invite = self.current, !self.code.isEmpty {
                     let record = Invite(v: 1, host: invite.host, port: invite.port, pin: invite.pin, secret: credential)
-                    if PairedComputer.save(record) {
-                        self.saved = record
+                    if let records = PairedComputer.edit(record) {
+                        self.computers = records
                         self.autoRetry = true
                     } else {
                         self.error = "未能保存配对。请在电脑上撤销后重新扫码。"
@@ -405,9 +449,9 @@ final class Link: ObservableObject {
                         if self.target != id {
                             self.keystrokes.removeAll()
                             self.pendingReturn?.cancel()
-                            if !self.target.isEmpty { self.drafts[self.target] = self.draft }
+                            if !self.target.isEmpty { self.drafts[self.draftComputer + self.target] = self.draft }
                             self.target = id
-                            self.draft = self.drafts[id] ?? ""
+                            self.draft = self.drafts[self.draftComputer + id] ?? ""
                         }
                         if self.requested == id || !self.panes.contains(where: { $0.id == self.requested }) {
                             if self.switching { self.commandStarted = nil }
@@ -434,7 +478,7 @@ final class Link: ObservableObject {
                         self.pendingText = nil
                         if ok {
                             if text.target == self.target { self.draft = "" }
-                            else { self.drafts[text.target] = nil }
+                            else { self.drafts[self.draftComputer + text.target] = nil }
                             if text.execute {
                                 self.returnAfterText(on: ws, to: text.target)
                                 self.receive(on: ws)
@@ -592,7 +636,7 @@ final class Link: ObservableObject {
         }
     }
 
-    func disconnect(_ reason: String = "已断开，可重新扫码") {
+    func disconnect(_ reason: String = "已断开连接") {
         pathMonitor?.cancel()
         pathMonitor = nil
         pathChanged?.cancel()

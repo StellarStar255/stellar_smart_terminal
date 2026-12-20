@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PyQt6.QtCore import QEvent, QUrl
+from PyQt6.QtCore import QEvent, Qt, QUrl
 from PyQt6.QtNetwork import QAbstractSocket
 from PyQt6.QtTest import QTest
 from PyQt6.QtWebSockets import QWebSocket
@@ -120,6 +120,10 @@ def test_hide_preserves_input_and_restores_from_badge_or_menu(share):
     mobile.show_pairing(QWidget())
     assert dialog.isVisible() and dialog.control.isChecked()
     dialog.close()
+    QTest.qWait(30)
+    assert not dialog.isVisible() and dialog.approved and dialog.control.isChecked()
+    dialog.sharing_badge.click()
+    dialog.close_button.click()
     wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)
 
 
@@ -550,6 +554,7 @@ def test_new_invitation_does_not_inherit_remembered_access(share):
     saved.start.click()
     assert not any(saved.settings().values()) and not saved.control.isEnabled()
     assert all(json.loads(path.read_text())["settings"].values())
+    assert saved.device_file != path and not saved.remember.isHidden() and saved.revoke.isHidden()
     saved.reject()
 
 
@@ -565,4 +570,125 @@ def test_old_dialog_cannot_restore_revoked_permissions(share):
     stale.control.click()
     assert json.loads(path.read_text()) == {"hash": "c" * 64}
     assert not stale.settings_warning.isHidden()
+    stale.revoke.click()
+    assert path.exists() and not stale.revoke.isEnabled()
     stale.reject()
+
+
+def test_close_unapproved_invitation_cancels(share):
+    dialog, _ = share
+    dialog.close()
+    assert not dialog.server.isListening() and not dialog.secret
+
+
+def test_multiple_phones_share_reconnect_and_revoke_independently(share):
+    first, writes = share
+
+    def remember(window, name):
+        client, messages = connect(window, {"secret": window.secret, "v": 2})
+        wait_for(lambda: messages)
+        window.nickname.setText(name)
+        window.remember.setChecked(True)
+        window.approve()
+        wait_for(lambda: any("credential" in m for m in messages))
+        return client, next(m["credential"] for m in messages if "credential" in m)
+
+    one, key1 = remember(first, "Birch")
+    first.control.click()
+    first.populate_devices()
+    first.device_menu.actions()[-1].trigger()
+    second = next(w for w in QApplication.topLevelWidgets()
+                  if isinstance(w, mobile.Pairing) and w is not first and w.isVisible())
+    second.start.click()
+    two, key2 = remember(second, "Cedar")
+    assert first.device_file != second.device_file and len(mobile.paired_files()) == 2
+    assert first.control.isChecked() and not second.control.isChecked()
+    assert "Cedar" in second.devices.text()
+    two.sendTextMessage(json.dumps({"target": second.primary, "text": "two"}))
+    one.sendTextMessage(json.dumps({"target": first.primary, "text": "one"}))
+    wait_for(lambda: writes)
+    assert writes == [b"one"]
+    two.abort()
+    wait_for(lambda: second.phone is None)
+    second.close()
+    QTest.qWait(30)
+    assert second.persistent and not second.isVisible() and second.server.isListening()
+    wrong, _ = connect(second, {"resume": key1})
+    wait_for(lambda: wrong.state() == QAbstractSocket.SocketState.UnconnectedState)
+    two, messages = connect(second, {"resume": key2})
+    wait_for(lambda: any("screen" in m for m in messages))
+    first.open_phone(second.device_file)
+    assert second.isVisible()
+    first.forget()
+    wait_for(lambda: one.state() == QAbstractSocket.SocketState.UnconnectedState)
+    assert mobile.paired_files() == [second.device_file]
+    assert second.approved and two.state() == QAbstractSocket.SocketState.ConnectedState
+    owner, term = second.parent(), second.terminal
+    second.reject()
+    wait_for(lambda: two.state() == QAbstractSocket.SocketState.UnconnectedState)
+    restored = mobile.Pairing(owner, term)
+    assert restored.nickname.text() == "Cedar"
+    restored.open_saved()
+    two, messages = connect(restored, {"resume": key2})
+    wait_for(lambda: any("screen" in m for m in messages))
+    restored.forget()
+    assert not mobile.paired_files()
+
+
+def test_application_quit_closes_active_share(share):
+    dialog, _ = share
+    client, replies = connect(dialog, dialog.secret)
+    wait_for(lambda: replies)
+    dialog.allow.click()
+    dialog.parent()._batch_closing = True
+    assert dialog.close()
+    wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)
+
+
+def test_address_choice_survives_reordering_and_temporary_network_loss(share, monkeypatch):
+    dialog, _ = share
+    owner, term = dialog.parent(), dialog.terminal
+    dialog.reject()
+    lan, overlay = "192.168.50.8", "100.75.2.9"
+    available = [lan, overlay]
+    monkeypatch.setattr(mobile, "addresses", lambda: available)
+    picker = mobile.Pairing(owner, term)
+    picker.show()
+    QTest.keyClick(picker.host, Qt.Key.Key_Down)
+    assert picker.host.currentText() == overlay
+    picker.close()
+    assert not mobile.paired_files()
+
+    for addresses, expected in [([lan], lan), ([], ""), ([lan, "10.1.2.3", overlay], overlay)]:
+        available[:] = addresses
+        again = mobile.Pairing(owner, term, mobile.new_device_file())
+        assert again.host.currentText() == expected
+        assert again.start.isEnabled() == bool(addresses)
+        again.reject()
+
+
+def test_address_preference_does_not_change_paired_endpoint(share, monkeypatch):
+    dialog, _ = share
+    owner, term = dialog.parent(), dialog.terminal
+    phone, messages = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: messages)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    path = dialog.device_file
+    original = path.read_bytes()
+    dialog.reject()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    other = "10.20.30.40"
+    monkeypatch.setattr(mobile, "addresses", lambda: [other, "127.0.0.1"])
+    again = mobile.Pairing(owner, term)
+    again.show()
+    assert again.host.currentText() == "127.0.0.1"
+    QTest.keyClick(again.host, Qt.Key.Key_Up)
+    assert again.host.currentText() == other
+    again.open_saved()
+    assert again.persistent and again.host.currentText() == "127.0.0.1"
+    again.reject()
+    assert path.read_bytes() == original
+    restored = mobile.Pairing(owner, term)
+    assert restored.host.currentText() == other
+    restored.reject()

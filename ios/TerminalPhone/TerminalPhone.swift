@@ -149,6 +149,22 @@ struct Console: View {
         }
     }
 
+    private var computerMenu: some View {
+        Menu("切换电脑", systemImage: "desktopcomputer") {
+            ForEach(link.computers, id: \.pin) { computer in
+                Button {
+                    link.switchComputer(computer.pin)
+                } label: {
+                    if link.activePin == computer.pin {
+                        Label(computer.address, systemImage: "checkmark")
+                    } else {
+                        Text(computer.address)
+                    }
+                }
+            }
+        }.disabled(busy)
+    }
+
     private var connectionPage: some View {
         GeometryReader { proxy in
             ScrollView {
@@ -160,6 +176,9 @@ struct Console: View {
                         }.accessibilityHidden(true)
                         Text("Stellar Terminal").font(.headline)
                         Spacer(minLength: 0)
+                        if link.computers.count > 1 {
+                            computerMenu.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        }
                         if link.connected || link.autoRetry {
                             Button("取消") { link.disconnect() }.frame(minWidth: 44, minHeight: 44)
                         } else if link.saved != nil {
@@ -190,7 +209,7 @@ struct Console: View {
                                     .foregroundStyle(Ink.canvas)
                             }.buttonStyle(.plain)
                             if link.saved != nil {
-                                Button("扫描新二维码", systemImage: "qrcode.viewfinder", action: scan)
+                                Button("扫码配对另一台电脑", systemImage: "qrcode.viewfinder", action: scan)
                                     .frame(minHeight: 44)
                             }
                         }
@@ -290,6 +309,7 @@ struct Console: View {
                         }.disabled(textSize >= 24)
                     }
                 }
+                if link.computers.contains(where: { $0.pin != link.activePin }) { computerMenu }
                 Button("断开连接", systemImage: "power", role: .destructive) { leaving = true }
             } label: {
                 Image(systemName: "ellipsis.circle").font(.system(size: 20)).frame(width: 42, height: 44)
@@ -470,9 +490,9 @@ struct Console: View {
         .confirmationDialog("断开后电脑上的任务仍会继续运行", isPresented: $leaving, titleVisibility: .visible) {
             Button("断开连接", role: .destructive) { link.disconnect() }
         }
-        .confirmationDialog("仅移除手机上的配对记录？", isPresented: $forgetting, titleVisibility: .visible) {
+        .confirmationDialog("移除这台电脑的配对？", isPresented: $forgetting, titleVisibility: .visible) {
             Button("移除本机配对", role: .destructive) { link.forget() }
-        } message: { Text("如需撤销授权，请在电脑上移除设备。") }
+        } message: { Text((link.saved?.address ?? "") + " · 如需撤销授权，请在电脑上移除设备。") }
         .sheet(isPresented: $copying, onDismiss: { snapshot = "" }) {
             NavigationStack {
                 TextEditor(text: .constant(snapshot))

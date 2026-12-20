@@ -17,7 +17,7 @@ from PyQt6.QtGui import QPainter, QPixmap
 from PyQt6.QtNetwork import (QHostAddress, QNetworkInterface, QSslCertificate,
                              QSslConfiguration, QSslKey, QSsl, QSslSocket)
 from PyQt6.QtWebSockets import QWebSocketServer
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QMessageBox,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QLineEdit, QMenu, QMessageBox,
                              QPushButton, QVBoxLayout)
 
 from app_logging import get_logger
@@ -47,6 +47,24 @@ def pairing_file():
         from PyQt6.QtCore import QStandardPaths
         root = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)) / "TerminalSource"
     return root / "mobile_private" / "phone.json"
+
+
+def paired_files():
+    legacy = pairing_file()
+    return ([legacy] if legacy.is_file() else []) + sorted(legacy.parent.glob("phone-*.json"))
+
+
+def new_device_file():
+    return pairing_file().with_name(f"phone-{secrets.token_hex(12)}.json")
+
+
+def saved_phone_label(path):
+    try:
+        record = json.loads(path.read_text())
+        name = record.get("name") or label("手机", "Phone")
+        return f"{name} · {record['host']}:{record['port']}"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return label("无法读取配对 ", "Unreadable pairing ") + path.stem[-6:]
 
 
 def save_device(path, record):
@@ -208,7 +226,7 @@ def phone_screen(screen, include_cursor):
 
 
 class Pairing(QDialog):
-    def __init__(self, owner, terminal):
+    def __init__(self, owner, terminal, device_file=None):
         super().__init__(owner)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(t("menu.mobile_terminal"))
@@ -251,7 +269,17 @@ class Pairing(QDialog):
         self.clients = set()
         self.approved = False
         self.secret = ""
-        self.device_file = pairing_file()
+        self.device_file = device_file or next(iter(paired_files()), pairing_file())
+        self.devices = QPushButton()
+        self.devices.setAutoDefault(False)
+        self.device_menu = QMenu(self.devices)
+        self.devices.setMenu(self.device_menu)
+        self.device_menu.aboutToShow.connect(self.populate_devices)
+        self.nickname = QLineEdit()
+        self.nickname.setMaxLength(40)
+        self.nickname.setPlaceholderText(label("手机备注（可选）", "Phone name (optional)"))
+        self.nickname.editingFinished.connect(self.save_settings)
+        self.update_device_label()
         self.persistent = False
         self.settings_hash = None
         self.device_hash = ""
@@ -277,6 +305,7 @@ class Pairing(QDialog):
         self.start.clicked.connect(self.listen)
         self.remember = QCheckBox(label("记住此手机，允许在共享期间自动重连", "Remember this phone and allow reconnection while sharing"))
         self.resume = QPushButton(label("按当前设置向已配对手机共享", "Share with paired phone using these settings"))
+        self.resume.setAutoDefault(False)
         self.resume.clicked.connect(self.open_saved)
         self.revoke = QPushButton(label("撤销已配对手机并停止共享", "Revoke paired phone and stop sharing"))
         self.revoke.setAutoDefault(False)
@@ -300,6 +329,16 @@ class Pairing(QDialog):
         self.settings_warning.setWordWrap(True)
         self.settings_warning.hide()
         self.restore_settings()
+        # The QR address is a desktop preference, independent of each phone's
+        # fixed reconnect endpoint. Only a user selection changes it.
+        self.address_file = pairing_file().with_name("preferred-address.json")
+        try:
+            preferred = json.loads(self.address_file.read_text())["host"]
+            if isinstance(preferred, str) and self.host.findText(preferred) >= 0:
+                self.host.setCurrentText(preferred)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        self.host.textActivated.connect(self.remember_address)
         for option in (self.multiple, self.control, self.launch):
             option.toggled.connect(self.save_settings)
         self.sharing_badge = None
@@ -307,14 +346,67 @@ class Pairing(QDialog):
         self.hide_button.setAutoDefault(False)
         self.hide_button.clicked.connect(self.hide_sharing)
         self.hide_button.hide()
-        close = QPushButton(label("关闭并停止共享", "Close and stop sharing"))
-        close.clicked.connect(self.reject)
-        close.setDefault(True)
-        for widget in (self.target_label, self.multiple, self.resume, self.host, self.start, self.qr, self.status, self.remember, self.allow, self.control, self.launch, self.project_names, self.project_picker, self.settings_warning, self.revoke, self.hide_button, close):
+        self.close_button = QPushButton(label("关闭并停止共享", "Close and stop sharing"))
+        self.close_button.clicked.connect(self.reject)
+        self.close_button.setAutoDefault(False)
+        for widget in (self.devices, self.nickname, self.target_label, self.multiple, self.resume, self.host, self.start, self.qr, self.status, self.remember, self.allow, self.control, self.launch, self.project_names, self.project_picker, self.settings_warning, self.revoke, self.hide_button, self.close_button):
             layout.addWidget(widget)
         if not self.host.count():
             self.start.setEnabled(False)
             self.status.setText(label("未找到局域网地址，请连接 Wi-Fi 后重试。", "No private address found. Connect to Wi-Fi and retry."))
+
+    def remember_address(self, host):
+        try:
+            save_device(self.address_file, {"host": host})
+        except OSError:
+            self.status.setText(label("未能保存地址，本次仍可使用。", "Could not save the address. You can still use it now."))
+
+    def update_device_label(self):
+        if self.device_file.exists():
+            title = saved_phone_label(self.device_file)
+        elif self.approved:
+            title = label("临时共享", "Temporary share")
+        else:
+            title = label("配对新手机", "Pair new phone")
+        self.devices.setText(title.replace("&", "&&") + label(" · 管理手机", " · Manage phones"))
+
+    def populate_devices(self):
+        self.device_menu.clear()
+        windows = {w.device_file: w for w in QApplication.topLevelWidgets()
+                   if isinstance(w, Pairing) and (w.isVisible() or w.persistent or w.approved)}
+        for path in dict.fromkeys([*paired_files(), *windows]):
+            window = windows.get(path)
+            if path.exists():
+                title = saved_phone_label(path)
+            elif window is None:
+                continue
+            else:
+                title = window.nickname.text().strip() or label("临时连接", "Temporary connection")
+                title += " · " + window.primary[:4]
+            if window and (window.approved or window.persistent):
+                title += label("（共享中）", " (sharing)")
+            action = self.device_menu.addAction(title.replace("&", "&&"))
+            action.setEnabled(window is not self)
+            action.triggered.connect(lambda _, chosen=path: self.open_phone(chosen))
+        self.device_menu.addSeparator()
+        self.device_menu.addAction(label("配对另一部手机…", "Pair another phone…"),
+                                   lambda: self.open_phone(new_device_file()))
+
+    def open_phone(self, path):
+        for window in QApplication.topLevelWidgets():
+            if (isinstance(window, Pairing) and window.device_file == path
+                    and (window.isVisible() or window.approved or window.persistent)):
+                window.restore_window()
+                return
+        if self.valid():
+            Pairing(self.parent(), self.terminal, path).show()
+
+    def closeEvent(self, event):
+        if (self.approved or self.persistent) and not getattr(self.parent(), "_batch_closing", False):
+            event.ignore()
+            self.hide_sharing()
+            return
+        super().closeEvent(event)
 
     def settings(self):
         return {"multiple": self.multiple.isChecked(), "control": self.control.isChecked(),
@@ -329,6 +421,10 @@ class Pairing(QDialog):
         except (OSError, ValueError, KeyError, TypeError):
             return
         self.settings_hash = digest
+        if isinstance(record.get("host"), str):
+            self.host.setCurrentText(record["host"])
+        if isinstance(record.get("name"), str):
+            self.nickname.setText(record["name"])
         saved = record.get("settings")
         if not isinstance(saved, dict):
             saved = {}
@@ -345,9 +441,12 @@ class Pairing(QDialog):
             if record["hash"] != self.settings_hash:
                 raise ValueError("Pairing changed")
             options = self.settings()
-            if record.get("settings") != options:
+            name = self.nickname.text().strip()
+            if record.get("settings") != options or record.get("name", "") != name:
+                record["name"] = name
                 record["settings"] = options
                 save_device(self.device_file, record)
+                self.update_device_label()
         except (OSError, ValueError, KeyError, TypeError):
             self.settings_warning.setText(label(
                 "设置未保存。下次共享前请核对权限。", "Settings not saved. Check permissions before sharing again."))
@@ -562,6 +661,9 @@ class Pairing(QDialog):
             self.sharing_badge.clicked.connect(self.restore_window)
             self.parent().statusBar().addPermanentWidget(self.sharing_badge)
             self.destroyed.connect(self.sharing_badge.deleteLater)
+        badge = label("手机共享中", "Phone sharing active")
+        name = self.nickname.text().strip() or str(self.server.serverPort() or self.primary[:4])
+        self.sharing_badge.setText(badge + " · " + name.replace("&", "&&"))
         self.sharing_badge.show()
         self.hide()
 
@@ -573,11 +675,16 @@ class Pairing(QDialog):
         self.activateWindow()
 
     def forget(self):
+        expected = self.settings_hash
         self.stop()
         try:
+            if expected and self.device_file.exists():
+                if json.loads(self.device_file.read_text())["hash"] != expected:
+                    raise ValueError("Pairing changed")
             self.device_file.unlink(missing_ok=True)
-        except OSError:
-            self.status.setText(label("已停止共享，移除配对失败。", "Sharing stopped. Could not remove pairing."))
+        except (OSError, ValueError, KeyError, TypeError):
+            self.revoke.setEnabled(False)
+            self.status.setText(label("已停止共享，移除失败。请重新打开窗口核对配对。", "Sharing stopped. Reopen to check the pairing."))
             return
         self.reject()
 
@@ -620,7 +727,7 @@ class Pairing(QDialog):
         self.deadline = float("inf")
         self.last = None
         self.approved = False
-        self.status.setText(label("等待已配对手机连接，关闭窗口可停止共享。", "Waiting for paired phone. Close to stop sharing."))
+        self.status.setText(label("等待手机连接。点 × 隐藏，保持共享。", "Waiting for phone. × hides this window and keeps sharing."))
 
     def listen(self):
         if not self.valid():
@@ -645,8 +752,13 @@ class Pairing(QDialog):
         self.start.hide()
         self.resume.hide()
         # A new QR invitation must never inherit another device's permissions.
-        if self.settings_hash:
+        if self.device_file.exists() or self.settings_hash:
             self.settings_hash = None
+            self.device_file = new_device_file()
+            self.nickname.clear()
+            self.revoke.hide()
+            self.remember.show()
+            self.update_device_label()
             self.multiple.setChecked(False)
             self.control.setChecked(False)
             self.control.setEnabled(False)
@@ -851,7 +963,8 @@ class Pairing(QDialog):
                 if self.device_file.exists():
                     raise FileExistsError()
                 save_device(self.device_file, dict(self.identity, hash=self.device_hash,
-                            host=self.host.currentText(), port=self.server.serverPort(), settings=self.settings()))
+                            host=self.host.currentText(), port=self.server.serverPort(),
+                            name=self.nickname.text().strip(), settings=self.settings()))
             except OSError:
                 self.remember.setChecked(False)
                 self.status.setText(label("保存失败，可重新点击允许进行临时配对。", "Save failed. Approve again for temporary pairing."))
@@ -865,6 +978,7 @@ class Pairing(QDialog):
         self.identity = None
         self.remember.hide()
         self.approved = True
+        self.update_device_label()
         self.hide_button.show()
         if self.modern:
             self.phone.setMaxAllowedIncomingFrameSize(MAX_IMAGE + TARGET_BYTES)
@@ -873,7 +987,7 @@ class Pairing(QDialog):
         self.deadline = time.monotonic() + 30
         self.allow.hide()
         self.control.setEnabled(True)
-        self.status.setText(label("已连接，手机可切换共享范围内的窗格。", "Connected. The phone can switch between shared panes."))
+        self.status.setText(label("已连接。点 × 隐藏，保持共享。", "Connected. × hides this window and keeps sharing."))
         self.refresh()
 
     def pane_state(self, key):
