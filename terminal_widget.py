@@ -538,6 +538,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     _RE_OUTPUT_EVENT = re.compile(
         r'\x1b\]8;[^;\x07\x1b]*;(?P<link>[^\x07\x1b]*)(?:\x07|\x1b\\)'
         r'|\x1b_G(?P<graphics>[^\x07\x1b]*)(?:\x07|\x1b\\)')
+    _RE_COMMAND_MARK = re.compile(r'\x1b\]133;([CD])(?:;([^\x07\x1b]*))?(?:\x07|\x1b\\)')
     _RE_OSC_TITLE = re.compile(r'\x1b\][012];[^\x07\x1b]*(?:\x07|\x1b\\)')
     # 捕获所有其他未处理的 OSC 序列 (OSC 7=CWD, 133=shell integration 等)
     # 防止 Linux 上 shell 发送的 OSC 序列中的数字泄漏到显示缓冲区
@@ -726,6 +727,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         # UTF-8 增量解码器 - 正确处理跨数据块的多字节字符
         self._utf8_decoder = codecs.getincrementaldecoder('utf-8')('replace')
         self._sequence_buffer = TerminalSequenceBuffer()
+        self._shell_command_state = None
 
         # 输入缓冲
         self.input_buffer = ""
@@ -1377,6 +1379,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if ok and (b'\r' in data or b'\n' in data):
             self._shell_initializing_until = 0
             self._pending_user_command = True
+            self._shell_command_state = None
         return ok
 
     def _forward_process_input(self, data: str):
@@ -1518,6 +1521,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._utf8_decoder.reset()
         self._output_cancelled = threading.Event()
         self._sequence_buffer = TerminalSequenceBuffer()
+        self._shell_command_state = None
         # 更新终端大小
         self._update_terminal_size()
 
@@ -1767,6 +1771,18 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             text = self._RE_KITTY_KEYBOARD.sub('', text)   # Kitty keyboard protocol
             text = self._RE_TERMINAL_QUERY.sub('', text)   # 终端查询响应（已回复，过滤掉不传给pyte）
             text = self._RE_CURSOR_STYLE.sub('', text)     # 光标样式
+
+            # A quiet stream is not proof of completion. Use explicit shell
+            # integration markers; never treat their text as a command.
+            if '\x1b]133;' in text:
+                for marker in self._RE_COMMAND_MARK.finditer(text):
+                    status = (marker[2] or "").split(";", 1)[0]
+                    if marker[1] == "C":
+                        self._shell_command_state = "running"
+                    elif status.isdecimal():
+                        self._shell_command_state = "done" if not status.strip("0") else "failed"
+                    else:
+                        self._shell_command_state = "ended"
 
             # OSC序列（使用预编译正则）
             text = self._RE_OSC_TITLE.sub('', text)         # OSC 0,1,2 标题

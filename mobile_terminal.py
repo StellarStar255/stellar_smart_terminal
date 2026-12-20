@@ -1,4 +1,5 @@
 """Explicitly enabled, pinned mobile access to shared terminals."""
+from collections import deque
 import datetime as dt
 import hashlib
 import ipaddress
@@ -30,6 +31,48 @@ logger = get_logger(__name__)
 
 def label(zh, en):
     return zh if get_language().startswith("zh") else en
+
+
+# Session-only activity, shared across windows. Only UI-generated event
+# descriptions and the local phone label enter this bounded list.
+_share_history = deque(maxlen=100)
+
+
+def show_share_history(owner):
+    dialog = QDialog(owner)
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    dialog.setWindowTitle(label("共享操作记录", "Sharing history"))
+    dialog.resize(560, 360)
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(QLabel(label("本次应用运行期间 · 最近 100 条 · 不记录命令和输出",
+                                  "This app session · Last 100 events · No commands or output")))
+    rows = QListWidget()
+    layout.addWidget(rows)
+    clear = QPushButton(label("清空记录", "Clear history"))
+    layout.addWidget(clear)
+    last = None
+
+    def refresh():
+        nonlocal last
+        current = tuple(_share_history)
+        if current == last:
+            return
+        last = current
+        rows.clear()
+        rows.addItems(list(current) or [label("暂无记录", "No activity yet")])
+        clear.setEnabled(bool(current))
+
+    def clear_history():
+        _share_history.clear()
+        refresh()
+
+    clear.clicked.connect(clear_history)
+    timer = QTimer(dialog, interval=750)
+    timer.timeout.connect(refresh)
+    timer.start()
+    refresh()
+    dialog.show()
+    return dialog
 
 
 def addresses():
@@ -303,6 +346,7 @@ class Pairing(QDialog):
         self.await_first_pane = terminal is None and not getattr(owner, "tab_terminals", {})
         self.events = []
         self.watches = {}
+        self.seen_output = {}
         self.project_group_key = secrets.token_bytes(16)
         self.primary = secrets.token_hex(12)
         self.selected = self.primary
@@ -429,7 +473,16 @@ class Pairing(QDialog):
         self.save_attempts = 0
         self.autostart = QCheckBox(label("启动应用时自动向此手机共享", "Share with this phone when the app starts"))
         self.autostart.setToolTip(label("使用启动时的主窗口及此手机保存的权限。", "Uses the first window and this phone’s saved permissions."))
+        self.duration = QComboBox()
+        self.duration.setAccessibleName(label("共享时长", "Sharing duration"))
+        for minutes, text in ((0, label("持续共享", "Until stopped")), (30, label("30 分钟", "30 minutes")),
+                              (60, label("1 小时", "1 hour")), (240, label("4 小时", "4 hours"))):
+            self.duration.addItem(text, minutes)
+        self.expires_at = self.monotonic_end = None
+        self.expiry_label = QLabel()
+        self.expiry_label.setWordWrap(True)
         self.restore_settings()
+        self.duration.currentIndexChanged.connect(self.change_duration)
         self.autostart.setVisible(bool(self.settings_hash))
         self.autostart.toggled.connect(self.save_settings)
         # The QR preference is a hint when the original interface goes away.
@@ -450,6 +503,7 @@ class Pairing(QDialog):
         self.sharing_badge = None
         for option in (self.control, self.launch, self.multiple, self.follow, self.follow_ssh):
             option.toggled.connect(self.publish_state)
+            option.toggled.connect(self.log_permissions)
         self.nickname.editingFinished.connect(self.publish_state)
         self.hide_button = QPushButton(label("隐藏并保持共享", "Hide and keep sharing"))
         self.hide_button.setAutoDefault(False)
@@ -483,6 +537,11 @@ class Pairing(QDialog):
             connection.addWidget(widget)
         self.permission_note = QLabel(self.permission_text())
         self.permission_note.setWordWrap(True)
+        duration_row = QHBoxLayout()
+        duration_row.addWidget(QLabel(label("共享时长", "Sharing duration")))
+        duration_row.addWidget(self.duration, 1)
+        connection.addLayout(duration_row)
+        connection.addWidget(self.expiry_label)
         connection.addWidget(self.permission_note)
         connection.addStretch()
         permissions = page(label("共享与权限", "Permissions"))
@@ -615,6 +674,9 @@ class Pairing(QDialog):
             self.settings_warning.show()
             self.retry_save.show()
             return
+        minutes = record.get("duration", 0)
+        if type(minutes) is int and minutes in (30, 60, 240):
+            self.duration.setCurrentIndex(self.duration.findData(minutes))
         self.autostart.setChecked(record.get("autostart") is True)
         if isinstance(record.get("host"), str):
             self.host.setCurrentText(record["host"])
@@ -653,7 +715,7 @@ class Pairing(QDialog):
                 raise ValueError("Pairing changed")
             options = self.settings()
             name = self.nickname.text().strip()
-            updated = {"name": name, "settings": options, "autostart": self.autostart.isChecked(),
+            updated = {"name": name, "settings": options, "duration": self.duration.currentData(), "autostart": self.autostart.isChecked(),
                        "follow": self.follow.isChecked(), "follow_ssh": self.follow_ssh.isChecked()}
             if self.saved_projects is not None:
                 updated["projects"] = list(map(str, self.saved_projects))
@@ -746,7 +808,10 @@ class Pairing(QDialog):
         project = Path(cwd).name if cwd else ""
         # Distinguish equally named directories without exposing absolute paths.
         project_id = hashlib.blake2s(os.fsencode(cwd), key=self.project_group_key, digest_size=12).hexdigest() if cwd else ""
-        return {"id": key, "name": self.name(key), "state": self.pane_state(key),
+        revision = getattr(term, "_output_revision", 0)
+        if key == self.selected or key not in self.seen_output:
+            self.seen_output[key] = revision
+        return {"id": key, "unread": "1" if self.seen_output[key] != revision else "0", "name": self.name(key), "state": self.pane_state(key),
                 "session": self.session_id(key), "window": owner.windowTitle()[:60],
                 "windowID": owner._phone_window_id, "project": project, "projectID": project_id}
 
@@ -782,6 +847,7 @@ class Pairing(QDialog):
             if key in self.watches:
                 continue
             self.watches[key] = []
+            self.seen_output[key] = getattr(term, "_output_revision", 0)
             for signal, kind in (("interaction_requested", "waiting"),
                                  ("attention_requested", "idle"), ("alert_matched", "alert")):
                 source = getattr(term, signal, None)
@@ -796,6 +862,7 @@ class Pairing(QDialog):
     def unwatch(self, key):
         for connection in self.watches.pop(key, []):
             self.disconnect(connection)
+        self.seen_output.pop(key, None)
         self.followed.pop(key, None)
         self.events = [event for event in self.events if event["target"] != key]
 
@@ -933,6 +1000,7 @@ class Pairing(QDialog):
         if socket is not self.phone or socket not in self.clients:
             return
         if ok:
+            self.record_share(label("手机新建终端", "Terminal created from phone"))
             self.selected = secrets.token_hex(12)
             if not self.targets:
                 self.terminal = term
@@ -1055,8 +1123,47 @@ class Pairing(QDialog):
             self.show()
         self.refresh()
 
+    def record_share(self, action):
+        name = self.phone_name().replace("\n", " ")[:40]
+        _share_history.appendleft(f"{dt.datetime.now():%H:%M:%S}  ·  {name}  ·  {action}")
+
+    def log_permissions(self):
+        if self.persistent or self.approved or self.settings_hash:
+            option = self.sender()
+            prefix = label("开启", "Enabled") if option.isChecked() else label("关闭", "Disabled")
+            self.record_share(prefix + " · " + option.text())
+
+    def change_duration(self):
+        if self.expire_if_due():
+            return
+        if self.persistent or self.approved:
+            self.begin_duration()
+        self.save_settings()
+
+    def begin_duration(self):
+        seconds = self.duration.currentData() * 60
+        self.expires_at = time.time() + seconds if seconds else None
+        self.monotonic_end = time.monotonic() + seconds if seconds else None
+        until = dt.datetime.fromtimestamp(self.expires_at).strftime("%H:%M:%S") if seconds else ""
+        self.expiry_label.setText((label("自动停止于 ", "Stops at ") + until) if seconds else "")
+        self.record_share(label("共享时长", "Sharing duration") + " · " + self.duration.currentText())
+        self.publish_state()
+
+    def expired(self):
+        return self.expires_at is not None and (time.time() >= self.expires_at or time.monotonic() >= self.monotonic_end)
+
+    def expire_if_due(self):
+        if not self.expired():
+            return False
+        message = label("共享已到期", "Sharing expired")
+        self.record_share(message)
+        self.parent().statusBar().showMessage(self.phone_name() + " · " + message, 6000)
+        self.reject()
+        return True
+
     def notify_connection(self, connected):
         message = label("手机已连接", "Phone connected") if connected else label("手机已断开", "Phone disconnected")
+        self.record_share(message)
         self.parent().statusBar().showMessage(message + " · " + self.phone_name(), 3500)
 
     def connection_state(self):
@@ -1099,6 +1206,8 @@ class Pairing(QDialog):
         count = len(self.targets)
         panes = label(f"{count} 个窗格", f"{count} pane" if count == 1 else f"{count} panes")
         details = [address, panes]
+        if self.expires_at is not None:
+            details.append(self.expiry_label.text())
         if self.approved and self.latency_ms is not None:
             details.append(f"{self.latency_ms} ms")
         return " · ".join([self.phone_name(), self.state_label(), self.permission_text()]) + "\n    " + " · ".join(details)
@@ -1142,6 +1251,7 @@ class Pairing(QDialog):
                     raise ValueError("Pairing changed")
             self.device_file.unlink(missing_ok=True)
             mark_review(self.device_file, False)
+            self.record_share(label("撤销配对", "Pairing revoked"))
             update_phone_buttons()
         except (OSError, ValueError, KeyError, TypeError):
             mark_review(self.device_file, True)
@@ -1225,6 +1335,7 @@ class Pairing(QDialog):
         self.rebuild_scope(self.multiple.isChecked())
         self.saved_port = port
         self.persistent = True
+        self.begin_duration()
         if not startup:
             self.remember_device()
         self.update_device_label()
@@ -1255,6 +1366,8 @@ class Pairing(QDialog):
         self.network_timer.start(8000)
 
     def check_address(self):
+        if self.expire_if_due():
+            return
         if not self.persistent or self.phone is not None or not self.valid():
             return
         available = list(addresses())
@@ -1409,7 +1522,7 @@ class Pairing(QDialog):
                 self.reject()
 
     def can_control(self, socket, key):
-        return (not controls_paused() and self.approved and self.control.isChecked() and socket is self.phone
+        return (not self.expired() and not controls_paused() and self.approved and self.control.isChecked() and socket is self.phone
                 and socket in self.clients and self.valid() and time.monotonic() < self.deadline
                 and self.selected == key)
 
@@ -1510,6 +1623,8 @@ class Pairing(QDialog):
         return True
 
     def receive(self, socket, raw):
+        if self.expire_if_due():
+            return
         # A sleeping host can wake after the previous phone's heartbeat
         # deadline. Only that old connection is stale, not a fresh login.
         expired = time.monotonic() >= self.deadline
@@ -1531,7 +1646,12 @@ class Pairing(QDialog):
             token = message.get("resume")
             if (not isinstance(token, str) or not token.isascii() or not self.device_hash
                     or not secrets.compare_digest(hashlib.sha256(token.encode()).hexdigest(), self.device_hash)):
-                socket.abort()
+                if message.get("diagnose") == "1" and isinstance(token, str):
+                    self.clients.discard(socket)
+                    socket.sendTextMessage('{"pairingRejected":true}')
+                    socket.close()
+                else:
+                    socket.abort()
                 return
             previous = self.phone
             self.cancel_image()
@@ -1613,9 +1733,12 @@ class Pairing(QDialog):
         socket.sendTextMessage(json.dumps({"accepted": ok}))
 
     def approve(self):
+        if self.expire_if_due():
+            return
         if self.phone is None or time.monotonic() >= self.deadline:
             self.reject()
             return
+        initial = not self.persistent
         if not self.persistent and self.modern and self.remember.isChecked():
             token = secrets.token_urlsafe(32)
             self.device_hash = hashlib.sha256(token.encode()).hexdigest()
@@ -1624,7 +1747,7 @@ class Pairing(QDialog):
                     raise FileExistsError()
                 save_device(self.device_file, dict(self.identity, hash=self.device_hash,
                             host=self.host.currentText(), port=self.server.serverPort(),
-                            name=self.nickname.text().strip(), settings=self.settings(),
+                            name=self.nickname.text().strip(), settings=self.settings(), duration=self.duration.currentData(),
                             follow=self.follow.isChecked(), follow_ssh=self.follow_ssh.isChecked()))
             except OSError:
                 self.remember.setChecked(False)
@@ -1642,6 +1765,8 @@ class Pairing(QDialog):
         self.identity = None
         self.remember.hide()
         self.approved = True
+        if initial:
+            self.begin_duration()
         self.probe = self.latency_ms = None
         self.measure_latency()
         self.probe_timer.start()
@@ -1677,11 +1802,15 @@ class Pairing(QDialog):
             return "waiting"
         if getattr(term, "_had_output_activity", False):
             return "output"
+        if state := getattr(term, "_shell_command_state", None):
+            return state
         if getattr(term, "_pending_user_command", False):
             return "submitted"
         return "idle"
 
     def refresh(self):
+        if self.expire_if_due():
+            return
         if self.persistent and self.phone is not None and time.monotonic() >= self.deadline:
             self.phone.abort()
             return
@@ -1732,6 +1861,10 @@ class Pairing(QDialog):
             self.phone.sendTextMessage(json.dumps(frame, ensure_ascii=False))
 
     def stop(self):
+        if self.persistent or self.approved:
+            self.record_share(label("停止共享", "Sharing stopped"))
+        self.expires_at = self.monotonic_end = None
+        self.expiry_label.clear()
         self._checking_lock = False
         self.retry_timer.stop()
         self.probe_timer.stop()
@@ -1981,6 +2114,8 @@ def fill_phone_menu(menu, owner):
             action = devices.addAction(title.replace("&", "&&"))
             action.triggered.connect(lambda _, chosen=path: show_pairing(owner, device=chosen))
 
+    menu.addAction(label("共享操作记录…", "Sharing history…"),
+                   lambda: show_share_history(owner)).setObjectName("phoneHistory")
     policy = menu.addMenu(label("电脑锁屏时", "When computer locks"))
     policy.setObjectName("phoneLockPolicy")
     monitor = lock_monitor()

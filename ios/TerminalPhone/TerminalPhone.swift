@@ -141,6 +141,8 @@ struct Console: View {
     @StateObject private var link = Link()
     @State private var creating = false
     @State private var scanning = false
+    @State private var renamingComputer: Invite?
+    @State private var computerAlias = ""
     @State private var choosingComputer = false
     @State private var choosingPane = false
     @State private var renamePane: Pane?
@@ -227,6 +229,11 @@ struct Console: View {
                     .foregroundStyle(Ink.muted).lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let origin = link.returnComputer {
+                Button("返回「" + link.computerName(origin) + "」", systemImage: "arrow.uturn.backward") {
+                    link.switchComputer(origin.pin)
+                }.buttonStyle(.bordered)
+            }
             if let retryAt = link.retryAt {
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
                     let left = max(0, Int(ceil(retryAt.timeIntervalSince(tick.date))))
@@ -246,24 +253,36 @@ struct Console: View {
 
     private var computerRows: some View {
         ForEach(link.computers, id: \.pin) { computer in
-            Button {
-                choosingComputer = false
-                link.switchComputer(computer.pin)
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "desktopcomputer").foregroundStyle(Ink.muted)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(computer.title).foregroundStyle(.white).lineLimit(1)
-                        Text((link.online[computer.pin] ?? computer).address)
-                            .font(.caption.monospaced()).foregroundStyle(Ink.muted)
-                    }
-                    Spacer()
-                    Text(link.computerStatus(computer)).font(.subheadline)
-                        .foregroundStyle(link.online[computer.pin] != nil || (link.activePin == computer.pin && link.screen != nil)
-                                         ? Ink.live : Ink.muted)
-                }.frame(minHeight: 48).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(busy)
+            HStack {
+                Button {
+                    choosingComputer = false
+                    link.switchComputer(computer.pin)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "desktopcomputer").foregroundStyle(Ink.muted)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(link.computerName(computer)).foregroundStyle(.white).lineLimit(1)
+                            Text((link.online[computer.pin] ?? computer).address)
+                                .font(.caption.monospaced()).foregroundStyle(Ink.muted)
+                        }
+                        Spacer()
+                        Text(link.computerStatus(computer)).font(.subheadline)
+                            .foregroundStyle(link.online[computer.pin] != nil || (link.activePin == computer.pin && link.screen != nil)
+                                             ? Ink.live : Ink.muted)
+                    }.frame(minHeight: 48).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(busy)
+                Button {
+                    computerAlias = link.computerAlias(computer)
+                    renamingComputer = computer
+                } label: { Image(systemName: "pencil").frame(width: 40, height: 44) }
+                .buttonStyle(.borderless).accessibilityLabel("电脑备注")
+            }
         }
+        .alert("电脑备注", isPresented: Binding(get: { renamingComputer != nil }, set: { if !$0 { renamingComputer = nil } }), presenting: renamingComputer) { record in
+            TextField("留空恢复电脑原名", text: $computerAlias)
+            Button("保存") { link.renameComputer(record, to: computerAlias) }
+            Button("取消", role: .cancel) {}
+        } message: { record in Text(record.title + " · " + record.address + "，仅在本机显示。") }
     }
 
     private var computerPicker: some View {
@@ -311,7 +330,12 @@ struct Console: View {
                             Text(link.alias(pane)).font(.headline)
                         }
                         Text(pane.name).foregroundStyle(link.alias(pane).isEmpty ? Color.white : Ink.muted)
-                        if let activity = pane.activity { Text(activity).font(.caption).foregroundStyle(Ink.muted) }
+                        HStack {
+                            if pane.unread { Label("新输出", systemImage: "circle.fill").foregroundStyle(Ink.amber) }
+                            if let activity = pane.activity {
+                                Text(activity).foregroundStyle(pane.state == "waiting" ? Ink.amber : Ink.muted)
+                            }
+                        }.font(.caption)
                     }
                     Spacer()
                 }.contentShape(Rectangle())
@@ -800,7 +824,7 @@ struct Console: View {
                     keys
                 }
             } else {
-                Label("当前只读，可在电脑上允许输入", systemImage: "lock")
+                Label(link.controlPaused ? "控制已暂停，请在电脑端检查暂停或锁屏设置" : "当前只读，请在电脑端「共享与权限」允许输入", systemImage: "lock")
                     .font(.footnote).foregroundStyle(Ink.muted).padding(.vertical, 10)
             }
         }
@@ -819,6 +843,12 @@ struct Console: View {
                 HStack {
                     Text("已移除配对，部分本机数据尚未清除")
                     Button("重试清理") { link.retryCleanup() }
+                }.font(.footnote).foregroundStyle(Ink.amber).padding(8)
+            }
+            if link.unsavedCount > 0 {
+                HStack {
+                    Text("\(link.unsavedCount) 条草稿更改尚未保存，正在重试。退出前请复制重要内容。")
+                    Button("立即重试") { link.retryDrafts() }.fixedSize()
                 }.font(.footnote).foregroundStyle(Ink.amber).padding(8)
             }
             if !link.draftWarning.isEmpty {
@@ -841,7 +871,7 @@ struct Console: View {
             TextField("IPv4 地址", text: $manualAddress).keyboardType(.decimalPad)
             Button("连接") { link.connectManually(manualAddress) }
             Button("取消", role: .cancel) {}
-        } message: { Text("请输入 " + (link.saved?.title ?? "电脑") + " 的新地址。") }
+        } message: { Text("请输入 " + (link.saved.map(link.computerName) ?? "电脑") + " 的新地址。") }
         .confirmationDialog("断开后电脑上的任务仍会继续运行", isPresented: $leaving, titleVisibility: .visible) {
             Button("断开连接", role: .destructive) { link.disconnect() }
         }

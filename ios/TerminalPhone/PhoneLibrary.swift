@@ -160,7 +160,7 @@ struct DraftBox: View {
                     Toggle("自动保存多行草稿", isOn: $link.autosaveDrafts)
                     Picker("电脑", selection: $computer) {
                         Text("选择电脑").tag("")
-                        ForEach(link.computers, id: \.pin) { Text($0.title).tag($0.pin) }
+                        ForEach(link.computers, id: \.pin) { Text(link.computerName($0)).tag($0.pin) }
                     }
                 } footer: {
                     Text(link.autosaveDrafts ? "仅保存在本机。恢复只会填入编辑框。" : "已停止自动保存，原有草稿仍可查看或手动删除。")
@@ -221,6 +221,34 @@ struct SavedCommand: Codable, Identifiable {
     var title = ""
     var text = ""
     var favorite: Bool?
+    var template: Bool?
+
+    private static let field = try! NSRegularExpression(pattern: #"\{\{([^{}\r\n]{1,60})\}\}"#)
+
+    private var fields: [(NSRange, String)] {
+        guard template == true else { return [] }
+        let source = text as NSString
+        return Self.field.matches(in: text, range: NSRange(location: 0, length: source.length)).compactMap { match in
+            let name = source.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
+            return name.isEmpty ? nil : (match.range, name)
+        }
+    }
+
+    var parameters: [String] {
+        var seen = Set<String>()
+        return fields.map { $0.1 }.filter { seen.insert($0).inserted }
+    }
+
+    func rendered(_ values: [String: String]) -> String? {
+        let result = NSMutableString(string: text)
+        for (range, name) in fields.reversed() {
+            guard let value = values[name], !value.isEmpty, !value.contains(where: { $0.isNewline }),
+                  value.utf8.count <= 32768, result.length - range.length + value.utf16.count <= 32768 else { return nil }
+            result.replaceCharacters(in: range, with: value)
+        }
+        let output = result as String
+        return output.utf8.count <= 32768 ? output : nil
+    }
 
     func matches(_ query: String) -> Bool {
         query.isEmpty || title.localizedStandardContains(query) || text.localizedStandardContains(query)
@@ -256,6 +284,7 @@ struct CommandBox: View {
     @State private var entries: [SavedCommand] = []
     @State private var query = ""
     @State private var copied: UUID?
+    @State private var customizing: SavedCommand?
     @State private var editing: SavedCommand?
     @State private var replacement: SavedCommand?
     @State private var deleting: SavedCommand?
@@ -299,8 +328,9 @@ struct CommandBox: View {
                         }
                         Text(entry.text).font(.system(.body, design: .monospaced))
                         HStack {
-                            Button("填入编辑框") {
-                                if link.draft.isEmpty || link.draft == entry.text { fill(entry) }
+                            Button(entry.template == true ? "填写参数" : "填入编辑框") {
+                                if entry.template == true { customizing = entry }
+                                else if link.draft.isEmpty || link.draft == entry.text { fill(entry) }
                                 else { replacement = entry }
                             }
                             Spacer()
@@ -351,6 +381,15 @@ struct CommandBox: View {
                 do { entries = try DraftStore.commands(key.computer); destination = key }
                 catch { self.error = "无法读取常用命令，请解锁后重试" }
             }
+            .sheet(item: $customizing) { entry in
+                CommandParameters(entry: entry, link: link, destination: destination) { text in
+                    guard available else { return }
+                    link.draft = text
+                    customizing = nil
+                    dismiss()
+                    edit()
+                }
+            }
             .sheet(item: $editing) { entry in
                 CommandEditor(entry: entry, error: $error) { changed in
                     var next = entries
@@ -381,6 +420,11 @@ private struct CommandEditor: View {
         NavigationStack {
             Form {
                 TextField("名称", text: $entry.title)
+                Toggle("使用参数模板", isOn: Binding(get: { entry.template == true }, set: { entry.template = $0 }))
+                if entry.template == true {
+                    Text("用 {{参数名}} 标记需要填写的位置，例如 git log -n {{条数}}。同名参数只填一次。")
+                        .font(.footnote)
+                }
                 Section("命令内容") {
                     TextEditor(text: $entry.text).font(.system(.body, design: .monospaced))
                         .autocorrectionDisabled().textInputAutocapitalization(.never).frame(minHeight: 140)
@@ -392,8 +436,47 @@ private struct CommandEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { save(entry) }
-                        .disabled([entry.title, entry.text].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+                        .disabled((entry.template == true && entry.parameters.isEmpty) || [entry.title, entry.text].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
                 }
+            }
+        }
+    }
+}
+
+private struct CommandParameters: View {
+    let entry: SavedCommand
+    @ObservedObject var link: Link
+    let destination: DraftKey?
+    let insert: (String) -> Void
+    @State private var values: [String: String] = [:]
+    @State private var replacing = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("参数") {
+                    ForEach(entry.parameters, id: \.self) { name in
+                        TextField(name, text: Binding(get: { values[name] ?? "" }, set: { values[name] = $0 }))
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                }
+                Section("预览 · " + link.destinationLabel) {
+                    if let output = entry.rendered(values) {
+                        Text(output).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    } else { Text("请填完全部参数，整条命令不能超过 32 KB。").foregroundStyle(.secondary) }
+                    Text("参数按原文插入，空格、引号和其他特殊字符会保留。请核对后再发送。").font(.footnote)
+                }
+                Button("填入编辑框") {
+                    if link.draft.isEmpty, let output = entry.rendered(values) { insert(output) }
+                    else { replacing = true }
+                }.disabled(entry.rendered(values) == nil || destination == nil || destination != link.composerDestination)
+            }
+            .navigationTitle(entry.title).navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("取消") { dismiss() } }
+            .alert("替换当前未发送的草稿？", isPresented: $replacing) {
+                Button("替换", role: .destructive) { if let output = entry.rendered(values) { insert(output) } }
+                Button("取消", role: .cancel) {}
             }
         }
     }

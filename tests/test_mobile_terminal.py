@@ -33,6 +33,7 @@ def share(monkeypatch, tmp_path):
     monkeypatch.setattr(mobile, "safety_store", lambda: mobile.QSettings(
         str(tmp_path / "review.ini"), mobile.QSettings.Format.IniFormat))
     monkeypatch.setattr(mobile, "_pending_reviews", set())
+    monkeypatch.setattr(mobile, "_share_history", mobile.deque(maxlen=100))
     global _app
     _app = QApplication.instance() or QApplication([])
     owner = QMainWindow()
@@ -916,6 +917,8 @@ def test_launch_from_idle_requires_authorized_project(share, tmp_path, monkeypat
         return
     wait_for(lambda: any(f.get("created") for f in frames))
     assert launched == [(["test-shell"], str(tmp_path.resolve()))]
+    assert any(mobile.label("手机新建终端", "Terminal created from phone") in row for row in mobile._share_history)
+    assert all(str(tmp_path) not in row and "test-shell" not in row for row in mobile._share_history)
     assert dialog.terminal is child and dialog.selected == dialog.primary
     assert any(f.get("screen") == "Fern" and f["control"] for f in frames)
     dialog.reject()
@@ -1714,3 +1717,92 @@ def test_stop_all_cancels_queued_quick_start(share, monkeypatch):
         assert not any(w.isVisible() for w in owner.findChildren(mobile.Pairing))
     finally:
         mobile.set_lock_policy(owner, "keep")
+
+
+def test_opt_in_pairing_diagnostic_does_not_expose_session(share):
+    dialog, _, original, _, writes = idle_share(share)
+    wrong, replies = connect(dialog, {"resume": "stale", "diagnose": "1"})
+    wait_for(lambda: wrong.state() == QAbstractSocket.SocketState.UnconnectedState)
+    assert replies == [{"pairingRejected": True}]
+    assert original.state() == QAbstractSocket.SocketState.ConnectedState
+    assert dialog.approved and not writes
+
+
+def test_unread_is_independent_for_each_phone_and_revision(share):
+    dialog, _ = share
+    term = dialog.terminal
+    other = mobile.Pairing(dialog.parent(), term, mobile.new_device_file())
+    for window in (dialog, other):
+        window.selected = "elsewhere"
+        window.sync_watches()
+    term._output_revision = 1
+    assert dialog.pane_info(dialog.primary)["unread"] == "1"
+    dialog.selected = dialog.primary
+    assert dialog.pane_info(dialog.primary)["unread"] == "0"
+    assert other.pane_info(other.primary)["unread"] == "1"
+    term._shell_command_state = "done"
+    assert dialog.pane_state(dialog.primary) == "done"
+    term._last_interaction_sig = "question"
+    assert dialog.pane_state(dialog.primary) == "waiting"
+    other.reject()
+
+
+@pytest.mark.parametrize("minutes", [30, 60, 240])
+def test_duration_covers_reconnect_heartbeat_and_sleep(share, minutes):
+    dialog, writes = share
+    assert dialog.duration.currentData() == 0
+    dialog.duration.setCurrentIndex(dialog.duration.findData(minutes))
+    client, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.click()
+    dialog.approve()
+    dialog.control.click()
+    wait_for(lambda: any("credential" in frame for frame in frames))
+    token = next(frame["credential"] for frame in frames if "credential" in frame)
+    end = dialog.expires_at
+    assert abs(end - time.time() - 60 * minutes) < 3
+    client.abort()
+    wait_for(lambda: dialog.phone is None)
+    again, replies = connect(dialog, {"resume": token})
+    wait_for(lambda: any(row.get("control") for row in replies))
+    again.sendTextMessage('{"ping":true}')
+    wait_for(lambda: any(row.get("pong") for row in replies))
+    assert dialog.expires_at == end
+    owner, term, path = dialog.parent(), dialog.terminal, dialog.device_file
+    dialog.expires_at = time.time() - 1  # wall time elapsed while asleep
+    assert not dialog.can_control(dialog.phone, dialog.selected)
+    again.sendTextMessage(json.dumps({"target": dialog.selected, "text": "blocked"}))
+    wait_for(lambda: again.state() == QAbstractSocket.SocketState.UnconnectedState)
+    assert not writes and not mobile.sharing_windows()
+    assert any(mobile.label("共享已到期", "Sharing expired") in row for row in mobile._share_history)
+    restored = mobile.Pairing(owner, term, path)
+    assert restored.duration.currentData() == minutes
+    restored.open_saved()
+    assert restored.persistent and restored.expires_at > time.time()
+    restored.monotonic_end = time.monotonic() - 1
+    restored.refresh()
+    assert not restored.server.isListening()
+    assert path.exists()
+
+
+def test_history_has_no_terminal_content_and_can_be_cleared(share):
+    dialog, writes = share
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    dialog.control.click()
+    dialog.duration.setCurrentIndex(1)
+    assert dialog.expires_at
+    dialog.duration.setCurrentIndex(0)
+    assert not dialog.expired() and dialog.expires_at is None
+    phone.sendTextMessage(json.dumps({"target": dialog.selected, "text": "note-73"}))
+    wait_for(lambda: writes)
+    assert any(dialog.control.text() in row for row in mobile._share_history)
+    assert all("note-73" not in row and "Orchard" not in row for row in mobile._share_history)
+    for i in range(101):
+        dialog.control.toggle()
+    history = mobile.show_share_history(dialog.parent())
+    assert history.findChild(mobile.QListWidget).count() == 100
+    history.findChild(QPushButton).click()
+    assert not mobile._share_history
+    history.close()

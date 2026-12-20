@@ -144,5 +144,22 @@ class TestDeviceQueriesAcrossChunks(_Base):
         self.assertEqual(self.writes, [])
 
 
+class TestShellCommandMarkers(_Base):
+    def test_status_split_and_new_command(self):
+        self.feed("quiet")
+        self.assertIsNone(self.w._shell_command_state)
+        self.feed("\x1b]133;C\x07")
+        self.assertEqual(self.w._shell_command_state, "running")
+        self.feed("\x1b]13", "3;D;0\x1b", "\\")
+        self.assertEqual(self.w._shell_command_state, "done")
+        self.feed("\x1b]133;C\x07\x1b]133;D;17\x07")
+        self.assertEqual(self.w._shell_command_state, "failed")
+        self.feed("\x1b]133;D\x07")
+        self.assertEqual(self.w._shell_command_state, "ended")
+        self.assertNotIn("133", self.w.screen.display[0])
+        self.w._write_to_backend(b"\r")
+        self.assertIsNone(self.w._shell_command_state)
+
+
 if __name__ == '__main__':
     unittest.main()

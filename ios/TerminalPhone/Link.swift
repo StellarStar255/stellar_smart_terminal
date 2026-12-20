@@ -132,11 +132,16 @@ struct Project: Identifiable {
 struct Pane: Identifiable {
     let session: String
     var state: String = "idle"
+    var unread = false
     var activity: String? {
         switch state {
         case "waiting": "等待操作"
         case "output": "正在输出"
         case "submitted": "已提交"
+        case "running": "命令运行中"
+        case "done": "命令已完成"
+        case "failed": "命令失败"
+        case "ended": "命令已结束"
         default: nil
         }
     }
@@ -174,12 +179,18 @@ final class Link: ObservableObject {
         didSet {
             UserDefaults.standard.set(autosaveDrafts, forKey: "autosaveDrafts")
             if autosaveDrafts, !draft.isEmpty, let draftKey { saveDraft(draft, key: draftKey) }
-            else { cancelDraftWrite() }
+            else {
+                cancelDraftWrite()
+                if !autosaveDrafts { failedDrafts.removeAll(); draftRetry?.cancel(); draftRetry = nil; retrySeconds = 1 }
+            }
         }
     }
 
     func deleteDraft(_ saved: SavedDraft) throws {
         flushDraft()
+        guard !failedDrafts.keys.contains(where: { DraftStore.identifier($0) == saved.id }) else {
+            throw CocoaError(.fileWriteFileExists)
+        }
         try DraftStore.delete(saved)
         if let key = unconfirmed?.key, DraftStore.identifier(key) == saved.id { unconfirmed = nil }
         for key in drafts.keys.filter({ DraftStore.identifier($0) == saved.id && drafts[$0] == saved.text }) {
@@ -243,15 +254,49 @@ final class Link: ObservableObject {
         }
     }
 
+    // Keep failed writes scoped to their original computer and process, including
+    // empty writes (a sent draft must not reappear after a failed deletion).
+    @Published private var failedDrafts: [DraftKey: (text: String, project: String)] = [:]
+    private var draftRetry: Task<Void, Never>?
+    private var retrySeconds = 1
+    var unsavedCount: Int { failedDrafts.count }
+
+    private func persistDraft(_ key: DraftKey, text: String, project: String) {
+        do {
+            try DraftStore.write(text, key: key, project: project)
+            failedDrafts[key] = nil
+            if key == draftKey { draftWarning = "" }
+        } catch {
+            failedDrafts[key] = (text, project)
+        }
+        if failedDrafts.isEmpty {
+            draftRetry?.cancel()
+            draftRetry = nil
+            retrySeconds = 1
+        } else if draftRetry == nil {
+            let delay = retrySeconds
+            retrySeconds = min(30, delay * 2)
+            draftRetry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                self?.retryDrafts()
+            }
+        }
+    }
+
+    func retryDrafts() {
+        draftRetry?.cancel()
+        draftRetry = nil
+        guard autosaveDrafts else { return }
+        flushDraft()
+        for (key, item) in failedDrafts {
+            persistDraft(key, text: item.text, project: item.project)
+        }
+    }
+
     func flushDraft() {
         guard let item = pendingDraft else { return }
         cancelDraftWrite()
-        do {
-            try DraftStore.write(item.text, key: item.key, project: item.project)
-            draftWarning = ""
-        } catch {
-            draftWarning = "未能更新本机草稿，请先复制重要内容"
-        }
+        persistDraft(item.key, text: item.text, project: item.project)
     }
 
     private func loadDraft(session: String?, target: String) {
@@ -273,6 +318,7 @@ final class Link: ObservableObject {
     }
 
     private func discardDraftCache(for pin: String) {
+        failedDrafts = failedDrafts.filter { $0.key.computer != pin }
         if pendingDraft?.key.computer == pin { cancelDraftWrite() }
         if unconfirmed?.key?.computer == pin { unconfirmed = nil }
         for key in drafts.keys.filter({ $0.computer == pin }) {
@@ -491,7 +537,19 @@ final class Link: ObservableObject {
         guard let computer = current ?? saved else { return nil }
         return computers.count > 1 ? computer.address : computer.host
     }
-    var activeName: String? { (current ?? saved)?.name }
+    @Published private var computerAliases = UserDefaults.standard.dictionary(forKey: "computerAliases") as? [String: String] ?? [:]
+
+    func computerName(_ record: Invite) -> String { computerAliases[record.pin] ?? record.title }
+    func computerAlias(_ record: Invite) -> String { computerAliases[record.pin] ?? "" }
+
+    func renameComputer(_ record: Invite, to value: String) {
+        guard computers.contains(where: { $0.pin == record.pin }) else { return }
+        let name = String(value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        computerAliases[record.pin] = name.isEmpty ? nil : name
+        UserDefaults.standard.set(computerAliases, forKey: "computerAliases")
+    }
+
+    var activeName: String? { (current ?? saved).map(computerName) }
     var activePin: String? { current?.pin ?? saved?.pin }
     private var retry: Task<Void, Never>?
     private var attempts = 0
@@ -658,7 +716,7 @@ final class Link: ObservableObject {
             } else if mode == .selected {
                 self.start(saved, savedConnection: true)
             } else {
-                self.lost("未发现在线电脑，请确认电脑已开启共享。", automatic: true)
+                self.lost("未发现在线电脑。请在电脑的「终端 → 手机共享管理」检查共享，并确认网络互通。", automatic: true)
             }
         }
         discovery?.begin()
@@ -670,6 +728,12 @@ final class Link: ObservableObject {
         discover(.selected)
     }
 
+    @Published private var previousPin: String?
+    var returnComputer: Invite? {
+        guard screen == nil, let previousPin, previousPin != saved?.pin else { return nil }
+        return computers.first { $0.pin == previousPin }
+    }
+
     func switchComputer(_ pin: String) {
         guard !sending, !switching, let computer = computers.first(where: { $0.pin == pin }) else { return }
         if current?.pin == pin && screen != nil { return }
@@ -677,6 +741,9 @@ final class Link: ObservableObject {
             error = "无法更新钥匙串中的配对"
             status = error
             return
+        }
+        if screen != nil, let origin = current?.pin, computers.contains(where: { $0.pin == origin }) {
+            previousPin = origin
         }
         disconnect()
         computers = records
@@ -734,6 +801,7 @@ final class Link: ObservableObject {
             status = "无法移除钥匙串中的配对"
             return
         }
+        renameComputer(saved, to: "")
         computers = records
         pendingCleanup.append(saved.pin)
         UserDefaults.standard.set(pendingCleanup, forKey: "pendingPhoneCleanup")
@@ -758,6 +826,7 @@ final class Link: ObservableObject {
 
     func foreground() {
         retryCleanup()
+        retryDrafts()
         guard let mode = resumeOnActive else { return }
         resumeOnActive = nil
         attempts = 0
@@ -803,7 +872,7 @@ final class Link: ObservableObject {
                     self.status = savedConnection ? "正在恢复共享…" : "正在配对…"
                     self.receive(on: ws)
                     if savedConnection {
-                        var login = ["resume": invite.secret]
+                        var login = ["resume": invite.secret, "diagnose": "1"]
                         login["lastPane"] = UserDefaults.standard.string(forKey: "lastPane." + invite.pin)
                         self.send(login, on: ws)
                     } else {
@@ -811,7 +880,17 @@ final class Link: ObservableObject {
                     }
                 case .waiting where ws.currentPath?.unsatisfiedReason == .localNetworkDenied:
                     self.disconnect("请在 iPhone 设置中允许 Stellar Terminal 访问本地网络")
-                case .failed, .cancelled:
+                case .failed(let problem), .waiting(let problem):
+                    if pin.matched == false {
+                        self.disconnect("电脑证书与配对记录不一致，请核对电脑并重新扫码")
+                    } else if case .posix(.ECONNREFUSED) = problem {
+                        self.lost("电脑拒绝了连接，请确认手机共享已开启，地址和端口正确")
+                    } else if case .posix(let code) = problem, [.ENETDOWN, .ENETUNREACH, .EHOSTUNREACH].contains(code) {
+                        self.lost("网络不可达，请检查 Wi-Fi 或两端的 Tailscale 连接")
+                    } else if case .failed = state {
+                        self.lost(self.failure(pin, host: invite.host))
+                    }
+                case .cancelled:
                     self.lost(self.failure(pin, host: invite.host), retryable: pin.matched != false)
                 default: break
                 }
@@ -868,6 +947,10 @@ final class Link: ObservableObject {
                 }
                 self.lastResponse = .now
                 if reply["pong"] as? Bool == true { self.receivedPong() }
+                if reply["pairingRejected"] as? Bool == true {
+                    self.disconnect("电脑未接受原配对。请核对电脑与共享端口，必要时重新扫码配对。")
+                    return
+                }
                 if let value = reply["code"] as? String {
                     self.code = value
                     self.status = "请在电脑上核对数字并允许查看"
@@ -897,7 +980,7 @@ final class Link: ObservableObject {
                     if let items = reply["panes"] as? [[String: String]], let id = reply["target"] as? String {
                         self.panes = items.compactMap { row in
                             guard let key = row["id"], let name = row["name"] else { return nil }
-                            return Pane(session: row["session"] ?? key, state: row["state"] ?? "idle", id: key, name: name,
+                            return Pane(session: row["session"] ?? key, state: row["state"] ?? "idle", unread: row["unread"] == "1", id: key, name: name,
                                         window: row["window"] ?? "", windowID: row["windowID"] ?? "",
                                         project: row["project"] ?? "", projectID: row["projectID"] ?? "")
                         }
@@ -921,6 +1004,7 @@ final class Link: ObservableObject {
                     self.updateEvents(reply["events"] as? [[String: String]] ?? [])
                     if self.screen == nil { self.attempts = 0; self.ping(ws) }
                     self.cursor = reply["cursor"] as? Int
+                    self.previousPin = nil
                     self.screen = text
                     self.waitingForTerminal = reply["waiting"] as? Bool == true
                     self.canLocate = reply["canLocate"] as? Bool == true
