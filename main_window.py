@@ -7636,6 +7636,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         # 标记进入清理阶段，防止重入
         self._closing_in_progress = True
+        from mobile_terminal import release_phone_window
+        release_phone_window(self)
         import layout_undo
         layout_undo.forget(self)
         remote_panel = getattr(self, 'remote_panel', None)

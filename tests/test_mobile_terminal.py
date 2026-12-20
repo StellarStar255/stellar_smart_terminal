@@ -246,8 +246,9 @@ def test_select_and_remove_other_window_without_redirecting_input(share):
         wait_for(lambda: typed == [b"ok"])
         pane._backend = object()
         client.sendTextMessage(json.dumps({"target": key, "text": "stale"}))
-        wait_for(lambda: dialog.selected == dialog.primary)
-        assert not writes and typed == [b"ok"] and not dialog.control.isChecked()
+        wait_for(lambda: dialog.selected not in dialog.targets)
+        assert not writes and typed == [b"ok"]
+        assert dialog.primary in dialog.targets
     finally:
         other.deleteLater()
 
@@ -847,9 +848,15 @@ def test_start_phone_service_before_terminal_and_attach_once(share, empty):
     wait_for(lambda: {"accepted": False} in frames)
     phone.sendTextMessage(json.dumps({"target": dialog.selected, "text": "now"}))
     wait_for(lambda: writes == [b"now"])
+    previous = dialog.selected
     term._backend = object()
     dialog.refresh()
-    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    wait_for(lambda: frames[-1].get("waiting"))
+    assert not dialog.targets and not frames[-1]["control"]
+    phone.sendTextMessage(json.dumps({"target": previous, "text": "stale"}))
+    wait_for(lambda: frames[-1].get("accepted") is False)
+    assert writes == [b"now"]
+    dialog.reject()
 
 
 @pytest.mark.parametrize("cancel", [None, "revoke", "disconnect"])
@@ -1137,3 +1144,202 @@ def test_quick_menu_launch_permission_and_stop(share, tmp_path):
     stop.trigger()
     wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
     assert not mobile.sharing_windows()
+
+
+def test_active_share_survives_host_close_and_waits_after_last_pane(share):
+    dialog, writes = share
+    original = dialog.parent()
+    other = QMainWindow()
+    pane = QWidget(other)
+    pane._backend = object()
+    pane._cleaned_up = False
+    pane.is_running = lambda: True
+    pane.get_split_label = lambda: None
+    pane._screen_lock = threading.Lock()
+    pane.screen = SimpleNamespace(display=["Meadow"])
+    other._owns_terminal = lambda item: item is pane
+    other.tab_terminals = {0: [pane]}
+    other.tab_widget = SimpleNamespace(tabText=lambda _: "Grass")
+    try:
+        dialog.multiple.click()
+        phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+        wait_for(lambda: frames)
+        dialog.remember.click()
+        dialog.approve()
+        wait_for(lambda: len(frames[-1].get("panes", [])) == 2)
+        key = frames[-1]["panes"][1]["id"]
+        phone.sendTextMessage(json.dumps({"select": key}))
+        wait_for(lambda: frames[-1].get("screen") == "Meadow")
+        dialog.hide_sharing()
+        port = dialog.server.serverPort()
+        original._closing_in_progress = True
+        mobile.release_phone_window(original)
+        assert dialog.parent() is other and not dialog.isVisible()
+        assert dialog.sharing_badge.parent() is other.statusBar()
+        assert dialog.selected == key and list(dialog.targets) == [key]
+        pane._cleaned_up = True
+        dialog.refresh()
+        wait_for(lambda: frames[-1].get("waiting"))
+        assert dialog.server.serverPort() == port and not writes
+        other._closing_in_progress = True
+        mobile.release_phone_window(other)
+        assert not dialog.server.isListening()
+    finally:
+        other.deleteLater()
+
+
+def test_new_process_sharing_is_opt_in_and_revocable(share):
+    dialog, _ = share
+    owner = dialog.parent()
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.click()
+    dialog.approve()
+    original = dialog.primary
+    panes = [dialog.terminal]
+    owner._owns_terminal = lambda item: item in panes
+
+    def start(program, remote=False, from_phone=False):
+        pane = QWidget(owner)
+        panes.append(pane)
+        pane._owner_window = owner
+        pane._backend = object()
+        pane._cleaned_up = False
+        pane._phone_created = from_phone
+        pane._ssh_recovery = object() if remote else None
+        pane.is_running = lambda: True
+        pane._process_start_token = ([program], None, ())
+        mobile.terminal_started(pane)
+        return pane
+
+    start("shell")
+    assert len(dialog.targets) == 1 and not dialog.follow_ssh.isEnabled()
+    dialog.follow.click()
+    start("ssh")
+    start("shell", remote=True)
+    start("shell", from_phone=True)
+    local = start("shell")
+    mobile.terminal_started(local)
+    assert len(dialog.targets) == 2
+    dialog.follow_ssh.click()
+    start("ssh.exe")
+    start("shell", remote=True)
+    assert len(dialog.targets) == 4 and dialog.selected == original
+    dialog.follow_ssh.click()
+    assert len(dialog.targets) == 2
+    dialog.follow.click()
+    assert list(dialog.targets) == [original] and not dialog.followed
+    dialog.follow.click()
+    dialog.follow_ssh.click()
+    assert json.loads(dialog.device_file.read_text())["follow_ssh"]
+    dialog.reject()
+    restored = mobile.Pairing(owner, panes[0])
+    assert restored.follow.isChecked() and restored.follow_ssh.isChecked()
+    restored.start.click()
+    assert not restored.follow.isChecked() and not restored.follow_ssh.isChecked()
+    restored.reject()
+
+
+def test_resume_matches_only_live_authorized_process_after_listener_restart(share):
+    dialog, writes = share
+    owner, term = dialog.parent(), dialog.terminal
+    term._backend = SimpleNamespace()
+    dialog.targets[dialog.primary] = (owner, term, term._backend)
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.click()
+    dialog.approve()
+    wait_for(lambda: frames[-1].get("session"))
+    login = {"resume": next(f["credential"] for f in frames if "credential" in f),
+             "lastPane": frames[-1]["session"]}
+    old = dialog.primary
+    dialog.reject()
+    wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    for replacement in (False, True):
+        if replacement:
+            term._backend = SimpleNamespace()
+        again = mobile.Pairing(owner, term)
+        again.open_saved()
+        phone, frames = connect(again, login)
+        wait_for(lambda: frames)
+        assert frames[-1]["target"] != old
+        if replacement:
+            assert frames[-1]["waiting"] and "Orchard" not in frames[-1]["screen"]
+            phone.sendTextMessage(json.dumps({"select": again.primary}))
+            wait_for(lambda: frames[-1].get("session"))
+            assert frames[-1]["session"] != login["lastPane"]
+        else:
+            assert frames[-1]["session"] == login["lastPane"]
+        again.reject()
+        wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
+    assert not writes
+
+
+def test_pause_and_stop_every_phone_preserves_permissions(share, tmp_path):
+    first, writes = share
+    owner = first.parent()
+    second = mobile.Pairing(owner, first.terminal, mobile.new_device_file())
+    second.start.click()
+    clients = []
+    for dialog in (first, second):
+        phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+        wait_for(lambda: frames)
+        dialog.remember.click()
+        dialog.approve()
+        dialog.control.click()
+        dialog.launch.click()
+        dialog.add_project(tmp_path)
+        dialog.refresh()
+        wait_for(lambda: frames[-1].get("projects"))
+        clients.append((phone, frames, dialog, frames[-1]["projects"][0]["id"]))
+
+    def trigger(name):
+        menu = mobile.phone_menu(owner)
+        next(a for a in menu.actions() if a.objectName() == name).trigger()
+
+    try:
+        trigger("phonePauseAll")
+        for phone, frames, dialog, project in clients:
+            wait_for(lambda: frames[-1].get("paused"))
+            assert not frames[-1]["control"] and not frames[-1]["projects"] and not frames[-1]["images"]
+            assert "Orchard" in frames[-1]["screen"]
+            assert dialog.control.isChecked() and dialog.launch.isChecked()
+            for action in ({"text": "no"}, {"key": "return"}, {"paste": "blocked"},
+                           {"launch": "shell", "project": project}, None):
+                frames.clear()
+                if action:
+                    phone.sendTextMessage(json.dumps(dict(action, target=dialog.selected)))
+                else:
+                    phone.sendBinaryMessage(dialog.selected.encode() + b"photo")
+                wait_for(lambda: any(f.get("accepted") is False for f in frames))
+        assert not writes
+        second.control.click()
+        trigger("phonePauseAll")
+        wait_for(lambda: clients[0][1][-1].get("control"))
+        assert not second.control.isChecked() and not second.launch.isChecked()
+        trigger("phoneStopAll")
+        wait_for(lambda: all(c.state() == QAbstractSocket.SocketState.UnconnectedState for c, *_ in clients))
+        assert not mobile.sharing_windows() and len(mobile.paired_files()) == 2
+    finally:
+        mobile.pause_phone_control(False)
+
+
+@pytest.mark.parametrize("include_ssh", [False, True])
+def test_idle_pane_ssh_requires_opt_in_and_can_be_removed(share, include_ssh):
+    dialog, term, phone, frames, _ = idle_share(share)
+    dialog.follow.click()
+    if include_ssh:
+        dialog.follow_ssh.click()
+    term._owner_window = dialog.parent()
+    term._backend = object()
+    term._ssh_recovery = object()
+    mobile.terminal_started(term)
+    dialog.refresh()
+    assert bool(dialog.targets) == include_ssh
+    if include_ssh:
+        dialog.follow_ssh.click()
+        assert not dialog.targets
+    else:
+        dialog.follow_ssh.click()
+        assert not dialog.targets
+    dialog.reject()

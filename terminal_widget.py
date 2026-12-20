@@ -1597,6 +1597,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self._shell_initializing_until = time.monotonic() + 1.0
             self._has_started_process = True
             self._sync_process_input()
+            from mobile_terminal import terminal_started
+            terminal_started(self)
             preset_commands = request[2]
             queued, self._startup_input = self._startup_input, []
             self._retryable_quick_commands.clear()

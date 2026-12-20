@@ -155,10 +155,35 @@ final class Link: ObservableObject {
     private var typingTarget: String?
     var streaming: Bool { typingTarget != nil }
     @Published var waitingForTerminal = false
+    private(set) var restoredPane = false
     @Published var control = false
+    @Published var controlPaused = false
     @Published var connected = false
     @Published var draft = ""
     @Published var projects: [Project] = []
+    @Published private var favorites: Set<String> = []
+
+    var orderedProjects: [Project] {
+        projects.filter(isFavorite) + projects.filter { !isFavorite($0) }
+    }
+
+    private func projectKey(_ project: Project) -> String {
+        Data(SHA256.hash(data: Data(project.name.utf8))).base64EncodedString()
+    }
+
+    func isFavorite(_ project: Project) -> Bool {
+        favorites.contains(projectKey(project))
+    }
+
+    func toggleFavorite(_ project: Project) {
+        guard let pin = current?.pin, projects.contains(where: { $0.id == project.id }) else { return }
+        let key = projectKey(project)
+        if !favorites.insert(key).inserted { favorites.remove(key) }
+        if computers.contains(where: { $0.pin == pin }) {
+            UserDefaults.standard.set(Array(favorites), forKey: "favoriteProjects." + pin)
+        }
+    }
+
     @Published var panes: [Pane] = []
     @Published var events: [PhoneEvent] = []
     @Published var notice: PhoneEvent?
@@ -209,7 +234,7 @@ final class Link: ObservableObject {
     private var requested: String?
     private var commandStarted: ContinuousClock.Instant?
     var selectedName: String {
-        if waitingForTerminal { return "等待终端启动" }
+        if waitingForTerminal { return panes.isEmpty ? "等待终端启动" : "选择共享终端" }
         return panes.first(where: { $0.id == target })?.name ?? "当前终端"
     }
 
@@ -414,6 +439,8 @@ final class Link: ObservableObject {
             return
         }
         computers = records
+        UserDefaults.standard.removeObject(forKey: "lastPane." + saved.pin)
+        UserDefaults.standard.removeObject(forKey: "favoriteProjects." + saved.pin)
         status = "已移除 " + saved.address + "。请在对应电脑上撤销授权。"
     }
 
@@ -443,6 +470,8 @@ final class Link: ObservableObject {
             draft = ""
         }
         current = invite
+        restoredPane = false
+        favorites = Set(UserDefaults.standard.stringArray(forKey: "favoriteProjects." + invite.pin) ?? [])
         autoRetry = savedConnection
         let pin = CertificatePin()
         let ws = pin.connection(to: url, fingerprint: invite.pin)
@@ -463,7 +492,9 @@ final class Link: ObservableObject {
                     self.status = savedConnection ? "正在恢复共享…" : "正在配对…"
                     self.receive(on: ws)
                     if savedConnection {
-                        self.send(["resume": invite.secret], on: ws)
+                        var login = ["resume": invite.secret]
+                        login["lastPane"] = UserDefaults.standard.string(forKey: "lastPane." + invite.pin)
+                        self.send(login, on: ws)
                     } else {
                         self.send(["secret": invite.secret, "v": 2] as [String: Any], on: ws)
                     }
@@ -541,6 +572,13 @@ final class Link: ObservableObject {
                     }
                 }
                 if let text = reply["screen"] as? String {
+                    if let session = reply["session"] as? String, let pin = self.current?.pin,
+                       self.computers.contains(where: { $0.pin == pin }) {
+                        let key = "lastPane." + pin
+                        let previous = UserDefaults.standard.string(forKey: key)
+                        if self.screen == nil { self.restoredPane = previous == session }
+                        if previous != session { UserDefaults.standard.set(session, forKey: key) }
+                    }
                     self.rememberEndpoint(reply)
                     self.reconnectMode = .selected
                     if let items = reply["panes"] as? [[String: String]], let id = reply["target"] as? String {
@@ -570,6 +608,7 @@ final class Link: ObservableObject {
                     self.cursor = reply["cursor"] as? Int
                     self.screen = text
                     self.waitingForTerminal = reply["waiting"] as? Bool == true
+                    self.controlPaused = reply["paused"] as? Bool == true
                     self.control = !self.waitingForTerminal && reply["control"] as? Bool == true
                     self.acceptsPhotos = reply["images"] as? Bool == true
                     if !self.control {

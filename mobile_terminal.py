@@ -275,6 +275,12 @@ class Pairing(QDialog):
         self.multiple = QCheckBox(label("同时共享当前已运行的所有窗口和窗格（含 SSH）",
                                         "Include all currently running windows and panes (including SSH)"))
         self.multiple.toggled.connect(self.change_scope)
+        self.followed = {}
+        self.follow = QCheckBox(label("自动共享后续新建的本地终端", "Automatically share new local terminals"))
+        self.follow_ssh = QCheckBox(label("同时共享后续新建的 SSH 连接", "Include new SSH connections"))
+        self.follow_ssh.setEnabled(False)
+        self.follow.toggled.connect(self.follow_changed)
+        self.follow_ssh.toggled.connect(self.follow_changed)
         self.projects = {}
         self.launch = QCheckBox(label("允许从手机新建终端或启动 Codex", "Allow new terminals and Codex from phone"))
         self.launch.setEnabled(False)
@@ -390,10 +396,10 @@ class Pairing(QDialog):
         except (OSError, ValueError, KeyError, TypeError):
             pass
         self.host.textActivated.connect(self.remember_address)
-        for option in (self.multiple, self.control, self.launch):
+        for option in (self.multiple, self.control, self.launch, self.follow, self.follow_ssh):
             option.toggled.connect(self.save_settings)
         self.sharing_badge = None
-        for option in (self.control, self.launch, self.multiple):
+        for option in (self.control, self.launch, self.multiple, self.follow, self.follow_ssh):
             option.toggled.connect(self.publish_state)
         self.nickname.editingFinished.connect(self.publish_state)
         self.hide_button = QPushButton(label("隐藏并保持共享", "Hide and keep sharing"))
@@ -431,7 +437,7 @@ class Pairing(QDialog):
         connection.addWidget(self.permission_note)
         connection.addStretch()
         permissions = page(label("共享与权限", "Permissions"))
-        for widget in (self.target_label, self.multiple, self.control, self.launch, self.project_names):
+        for widget in (self.target_label, self.multiple, self.follow, self.follow_ssh, self.control, self.launch, self.project_names):
             permissions.addWidget(widget)
         folders = QHBoxLayout()
         folders.addWidget(self.project_picker)
@@ -565,6 +571,8 @@ class Pairing(QDialog):
                         self.saved_projects.append(path)
                 except (OSError, RuntimeError, ValueError):
                     continue
+        self.follow.setChecked(record.get("follow") is True)
+        self.follow_ssh.setChecked(self.follow.isChecked() and record.get("follow_ssh") is True)
         self.multiple.setChecked(saved.get("multiple") is True)
         self.control.setEnabled(True)
         self.control.setChecked(saved.get("control") is True)
@@ -581,7 +589,8 @@ class Pairing(QDialog):
                 raise ValueError("Pairing changed")
             options = self.settings()
             name = self.nickname.text().strip()
-            updated = {"name": name, "settings": options, "autostart": self.autostart.isChecked()}
+            updated = {"name": name, "settings": options, "autostart": self.autostart.isChecked(),
+                       "follow": self.follow.isChecked(), "follow_ssh": self.follow_ssh.isChecked()}
             if self.saved_projects is not None:
                 updated["projects"] = list(map(str, self.saved_projects))
             if any(record.get(key) != value for key, value in updated.items()):
@@ -599,10 +608,15 @@ class Pairing(QDialog):
     def target_valid(target):
         owner, term, backend = target
         return (not sip.isdeleted(owner) and not sip.isdeleted(term)
+                and not getattr(owner, "_closing_in_progress", False)
                 and owner._owns_terminal(term) and term._backend is backend
                 and term.is_running() and not term._cleaned_up)
 
     def valid(self):
+        # Modern clients address individual process instances. They can remain
+        # connected without a pane. Legacy clients lack a target identifier.
+        if self.persistent or (self.approved and self.modern):
+            return True
         if self.primary in self.targets:
             return self.target_valid(self.targets[self.primary])
         # Before the first process starts, bind only to the chosen empty pane.
@@ -626,11 +640,18 @@ class Pairing(QDialog):
                     and not getattr(panes[0], "_phone_created", False)):
                 self.terminal = panes[0]
         term = self.terminal
-        if term is None or not term.is_running():
+        if term is None or sip.isdeleted(term) or not self.parent()._owns_terminal(term) or not term.is_running():
+            return
+        ssh = is_ssh_start(term)
+        if ssh and not self.follow_ssh.isChecked():
+            self.terminal = None
+            self.await_first_pane = False
             return
         previous = self.primary
         self.primary = secrets.token_hex(12)
         self.targets[self.primary] = (self.parent(), term, term._backend)
+        if ssh:
+            self.followed[self.primary] = True
         if self.selected == previous:
             self.selected = self.primary
         if self.approved or self.persistent:
@@ -650,6 +671,11 @@ class Pairing(QDialog):
     def update_label(self):
         if self.selected in self.targets:
             text = label("共享目标  ", "Phone target  ") + self.name(self.selected)
+        elif self.targets:
+            text = label("请在手机上选择共享终端。", "Select a shared terminal on the phone.")
+        elif self.terminal is None and not self.await_first_pane:
+            text = label("暂无共享终端。可调整共享范围，或允许手机新建终端。",
+                         "No shared terminals. Adjust the scope or allow the phone to create a terminal.")
         else:
             text = label("可先连接手机，再在此窗格启动终端，或从手机新建终端。",
                          "Connect now. Start this pane later or create a terminal from your phone.")
@@ -674,6 +700,7 @@ class Pairing(QDialog):
     def unwatch(self, key):
         for connection in self.watches.pop(key, []):
             self.disconnect(connection)
+        self.followed.pop(key, None)
         self.events = [event for event in self.events if event["target"] != key]
 
     def record_event(self, key, kind):
@@ -821,6 +848,35 @@ class Pairing(QDialog):
         else:
             socket.sendTextMessage(json.dumps({"accepted": False, "reason": "未接入新终端，请检查电脑端状态"}))
 
+    def follow_changed(self):
+        enabled = self.follow.isChecked()
+        self.follow_ssh.setEnabled(enabled)
+        if not enabled:
+            self.follow_ssh.setChecked(False)
+        if not (self.approved or self.persistent):
+            return
+        self.control.setChecked(False)
+        for key, ssh in list(self.followed.items()):
+            if not enabled or (ssh and not self.follow_ssh.isChecked()):
+                self.remove_target(key)
+        self.refresh_if_active()
+
+    def add_started_pane(self, owner, term, ssh):
+        if not self.follow.isChecked() or (ssh and not self.follow_ssh.isChecked()):
+            return
+        self.prune()
+        self.attach_started_terminal()
+        if any(target[1] is term for target in self.targets.values()):
+            return
+        candidate = (owner, term, term._backend)
+        if not self.target_valid(candidate):
+            return
+        key = secrets.token_hex(12)
+        self.followed[key] = ssh
+        self.targets[key] = candidate
+        self.sync_watches()
+        self.refresh_if_active()
+
     def change_scope(self, enabled):
         if not self.valid():
             self.reject()
@@ -830,6 +886,7 @@ class Pairing(QDialog):
 
     def rebuild_scope(self, enabled):
         # Resolve the first pane before enumerating the remaining panes.
+        self.prune()
         self.attach_started_terminal()
         self.selected = self.primary
         self.targets = {k: v for k, v in self.targets.items() if k == self.primary}
@@ -860,15 +917,46 @@ class Pairing(QDialog):
             self.last = None
             self.refresh()
 
+    def remove_target(self, key):
+        self.unwatch(key)
+        del self.targets[key]
+        if key == self.primary:
+            self.primary = secrets.token_hex(12)
+            self.terminal = None
+            self.await_first_pane = False
+        if self.selected == key:
+            self.selected = secrets.token_hex(12)
+            self.cancel_image()
+            if self.pending_launch:
+                self.finish_launch(False)
+            self.update_label()
+
     def prune(self):
         for key, target in list(self.targets.items()):
-            if key != self.primary and not self.target_valid(target):
-                self.unwatch(key)
-                del self.targets[key]
-        if self.selected not in self.targets and self.selected != self.primary:
-            self.selected = next(iter(self.targets), self.primary)
-            self.control.setChecked(False)
-            self.update_label()
+            if not self.target_valid(target):
+                self.remove_target(key)
+        if self.terminal is not None and (sip.isdeleted(self.terminal)
+                or not self.parent()._owns_terminal(self.terminal)
+                or self.terminal._cleaned_up):
+            self.terminal = None
+            self.await_first_pane = False
+
+    def move_to_window(self, owner):
+        previous = self.parent()
+        visible = self.isVisible()
+        previous.destroyed.disconnect(self.stop)
+        if self.sharing_badge is not None:
+            previous.statusBar().removeWidget(self.sharing_badge)
+            owner.statusBar().addPermanentWidget(self.sharing_badge)
+            self.sharing_badge.setVisible(not visible)
+        self.setParent(owner, self.windowFlags())
+        owner.destroyed.connect(self.stop)
+        self.await_first_pane = False
+        if self.pending_launch:
+            self.finish_launch(False)
+        if visible:
+            self.show()
+        self.refresh()
 
     def notify_connection(self, connected):
         message = label("手机已连接", "Phone connected") if connected else label("手机已断开", "Phone disconnected")
@@ -893,6 +981,8 @@ class Pairing(QDialog):
         return self.nickname.text().strip() or str(self.server.serverPort() or self.primary[:4])
 
     def permission_text(self):
+        if controls_paused():
+            return label("所有手机控制已暂停 · 只读", "All phone control paused · Read only")
         permissions = [label("可执行命令", "Commands allowed") if self.control.isChecked()
                        else label("只读", "Read only")]
         if self.launch.isChecked():
@@ -901,6 +991,9 @@ class Pairing(QDialog):
             permissions.append(label("所有共享窗格", "All shared panes"))
         else:
             permissions.append(label("当前窗格", "Current pane"))
+        if self.follow.isChecked():
+            permissions.append(label("新增终端含 SSH", "New panes incl. SSH") if self.follow_ssh.isChecked()
+                               else label("新增本地终端", "New local panes"))
         return " · ".join(permissions)
 
     def summary(self):
@@ -1111,6 +1204,7 @@ class Pairing(QDialog):
             self.revoke.hide()
             self.remember.show()
             self.update_device_label()
+            self.follow.setChecked(False)
             self.multiple.setChecked(False)
             self.control.setChecked(False)
             self.control.setEnabled(False)
@@ -1153,7 +1247,7 @@ class Pairing(QDialog):
                 self.reject()
 
     def can_control(self, socket, key):
-        return (self.approved and self.control.isChecked() and socket is self.phone
+        return (not controls_paused() and self.approved and self.control.isChecked() and socket is self.phone
                 and socket in self.clients and self.valid() and time.monotonic() < self.deadline
                 and self.selected == key)
 
@@ -1163,7 +1257,7 @@ class Pairing(QDialog):
 
     def permits_launch(self, socket, key):
         return (self.launch.isChecked() and self.can_control(socket, key)
-                and (not self.targets or (key in self.targets and self.target_valid(self.targets[key]))))
+                and (key not in self.targets or self.target_valid(self.targets[key])))
 
     def cancel_image(self):
         if self.image_job is None:
@@ -1257,6 +1351,11 @@ class Pairing(QDialog):
             if previous is not None:
                 previous.abort()
             self.modern = True
+            previous_pane = message.get("lastPane")
+            if isinstance(previous_pane, str) and previous_pane:
+                self.prune()
+                self.selected = next((key for key in self.targets if self.session_id(key) == previous_pane),
+                                     secrets.token_hex(12))
             self.last = None
             self.approve()
             return
@@ -1314,8 +1413,7 @@ class Pairing(QDialog):
             socket.sendTextMessage(json.dumps({"accepted": ok, "reason": "需要支持整段粘贴的终端，且文字不能含控制字符"}))
             return
         data = input_bytes(message, getattr(term.screen, "_decckm", False))
-        ok = bool(self.approved and self.control.isChecked() and data
-                  and target == self.selected and term._write_to_backend(data))
+        ok = bool(data and self.permits(socket, target) and term._write_to_backend(data))
         if ok and self.modern and not self.echo_timer.isActive():
             self.echo_timer.start(55)
         socket.sendTextMessage(json.dumps({"accepted": ok}))
@@ -1332,7 +1430,8 @@ class Pairing(QDialog):
                     raise FileExistsError()
                 save_device(self.device_file, dict(self.identity, hash=self.device_hash,
                             host=self.host.currentText(), port=self.server.serverPort(),
-                            name=self.nickname.text().strip(), settings=self.settings()))
+                            name=self.nickname.text().strip(), settings=self.settings(),
+                            follow=self.follow.isChecked(), follow_ssh=self.follow_ssh.isChecked()))
             except OSError:
                 self.remember.setChecked(False)
                 self.status.setText(label("保存失败，可重新点击允许进行临时配对。", "Save failed. Approve again for temporary pairing."))
@@ -1364,6 +1463,17 @@ class Pairing(QDialog):
         self.publish_state()
         self.refresh()
 
+    def session_id(self, key):
+        # The backend lives for exactly one process. A new share issues fresh
+        # command targets, but can recognize that same process for viewing.
+        backend = self.targets[key][2]
+        if not hasattr(backend, "_phone_session"):
+            try:
+                backend._phone_session = secrets.token_hex(16)
+            except AttributeError:
+                return key
+        return backend._phone_session
+
     def pane_state(self, key):
         term = self.targets[key][1]
         if getattr(term, "_last_interaction_sig", None) is not None:
@@ -1381,13 +1491,14 @@ class Pairing(QDialog):
         if not self.valid() or time.monotonic() >= self.deadline:
             self.reject()
             return
+        self.prune()
         self.attach_started_terminal()
         if not self.approved or self.phone is None or self.phone.bytesToWrite() > 65536:
             return
-        self.prune()
         waiting = self.selected not in self.targets
         if waiting:
-            screen = label("已连接电脑，等待终端启动。", "Connected. Waiting for a terminal to start.")
+            screen = (label("请选择共享终端。", "Select a shared terminal.") if self.targets else
+                      label("已连接电脑，等待终端启动。", "Connected. Waiting for a terminal to start."))
             cursor = None
         else:
             term = self.targets[self.selected][1]
@@ -1397,21 +1508,26 @@ class Pairing(QDialog):
                 screen, cursor = phone_screen(term.screen, self.modern)
             finally:
                 term._screen_lock.release()
-        frame = {"screen": screen, "control": self.control.isChecked() and not waiting}
+        allowed = self.control.isChecked() and not controls_paused()
+        frame = {"screen": screen, "control": allowed and not waiting}
+        if controls_paused() and self.modern:
+            frame["paused"] = True
         if self.modern:
             frame["computer"] = self.computer_name
             if self.advertisement and self.advertisement.dns:
                 frame["magicDNS"] = self.advertisement.dns
             frame["cursor"] = cursor
             frame["events"] = list(self.events)
-            frame["images"] = not waiting and not getattr(term, "_ssh_recovery", None)
+            frame["images"] = not controls_paused() and not waiting and not getattr(term, "_ssh_recovery", None)
             if waiting:
                 frame["waiting"] = True
+            else:
+                frame["session"] = self.session_id(self.selected)
             frame["target"] = self.selected
             frame["panes"] = [{"id": key, "name": self.name(key), "state": self.pane_state(key)}
                               for key in self.targets]
             frame["projects"] = ([{"id": key, "name": str(path)} for key, path in self.projects.items()]
-                                 if self.launch.isChecked() and self.control.isChecked() else [])
+                                 if self.launch.isChecked() and allowed else [])
             self.update_label()
         state = frame
         if state != self.last:
@@ -1444,6 +1560,38 @@ class Pairing(QDialog):
         for socket in list(self.clients):
             socket.abort()
         update_phone_buttons()
+
+
+def is_ssh_start(term):
+    request = getattr(term, "_process_start_token", None)
+    command = request[0] if request else []
+    program = Path(command[0]).name.lower() if command else ""
+    return bool(getattr(term, "_ssh_recovery", None)) or program in {"ssh", "ssh.exe"}
+
+
+def terminal_started(term):
+    """Observe successful desktop starts only. Phone launches require finish_launch."""
+    owner = getattr(term, "_owner_window", None)
+    if owner is None or getattr(term, "_phone_created", False):
+        return
+    ssh = is_ssh_start(term)
+    for share in sharing_windows():
+        if share.modern or share.persistent:
+            share.add_started_pane(owner, term, ssh)
+
+
+def release_phone_window(owner):
+    """Transfer the UI host after close is confirmed, keeping listeners and sockets alive."""
+    peers = [w for w in QApplication.topLevelWidgets() if isinstance(w, type(owner))
+             and w is not owner and not getattr(w, "_closing_in_progress", False)]
+    for share in sharing_windows():
+        if share.parent() is owner:
+            if peers and not getattr(owner, "_batch_closing", False) and (share.modern or share.persistent):
+                share.move_to_window(peers[0])
+            else:
+                share.reject()
+        else:
+            share.refresh()
 
 
 def sharing_windows():
@@ -1492,6 +1640,30 @@ def add_phone_actions(menu, window):
     menu.addAction(label("停止共享", "Stop sharing"), window.reject)
 
 
+def controls_paused():
+    return bool(QApplication.instance().property("phoneControlPaused"))
+
+
+def pause_phone_control(paused):
+    # A runtime override, independent of each paired device's saved permissions.
+    QApplication.instance().setProperty("phoneControlPaused", paused)
+    for window in QApplication.topLevelWidgets():
+        if not isinstance(window, Pairing):
+            continue
+        if paused:
+            window.cancel_image()
+            if window.pending_launch:
+                window.finish_launch(False)
+        window.publish_state()
+        window.refresh_if_active()
+
+
+def stop_all_shares():
+    for window in QApplication.topLevelWidgets():
+        if isinstance(window, Pairing) and (window.approved or window.persistent or window.secret or window.phone):
+            window.reject()
+
+
 def phone_menu(owner):
     menu = QMenu(owner)
     active = sorted(sharing_windows(), key=lambda w: w.phone_name())
@@ -1502,7 +1674,15 @@ def phone_menu(owner):
             add_phone_actions(menu, window)
         else:
             add_phone_actions(menu.addMenu(title), window)
-    if active:
+    if active or controls_paused():
+        menu.addSeparator()
+        paused = controls_paused()
+        toggle = menu.addAction(label("恢复全部手机控制", "Resume all phone control") if paused else
+                                label("暂停全部手机控制", "Pause all phone control"))
+        toggle.setObjectName("phonePauseAll")
+        toggle.triggered.connect(lambda: pause_phone_control(not paused))
+        if active:
+            menu.addAction(label("停止全部共享", "Stop all sharing"), stop_all_shares).setObjectName("phoneStopAll")
         menu.addSeparator()
     if len(active) != 1:
         menu.addAction(label("管理手机与共享设置…", "Manage phones and sharing…"),

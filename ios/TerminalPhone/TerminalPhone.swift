@@ -200,6 +200,19 @@ struct Console: View {
         }.presentationDetents([.medium, .large])
     }
 
+    private func favoriteButton(_ project: Project) -> some View {
+        let pinned = link.isFavorite(project)
+        return Button {
+            link.toggleFavorite(project)
+        } label: {
+            Image(systemName: pinned ? "star.fill" : "star")
+                .foregroundStyle(pinned ? Ink.amber : Ink.muted)
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(pinned ? "取消收藏" : "收藏项目")
+    }
+
     private var sharedItems: some View {
         NavigationStack {
             List {
@@ -221,18 +234,22 @@ struct Console: View {
                 }
                 if !link.projects.isEmpty {
                     Section("可启动的项目") {
-                        ForEach(link.projects) { project in
-                            Menu {
-                                Button("新建终端", systemImage: "terminal") {
-                                    choosingPane = false
-                                    link.create("shell", project: project.id)
-                                }
-                                Button("启动 Codex", systemImage: "play.circle") {
-                                    choosingPane = false
-                                    link.create("codex", project: project.id)
-                                }
-                            } label: { Label(project.name, systemImage: "folder") }
-                            .disabled(busy)
+                        ForEach(link.orderedProjects) { project in
+                            HStack {
+                                Menu {
+                                    Button("新建终端", systemImage: "terminal") {
+                                        choosingPane = false
+                                        link.create("shell", project: project.id)
+                                    }
+                                    Button("启动 Codex", systemImage: "play.circle") {
+                                        choosingPane = false
+                                        link.create("codex", project: project.id)
+                                    }
+                                } label: { Label(project.name, systemImage: "folder") }
+                                .disabled(busy)
+                                Spacer()
+                                favoriteButton(project)
+                            }
                         }
                     }
                 }
@@ -361,7 +378,7 @@ struct Console: View {
                             if link.computers.count > 1, let name = link.activeName {
                                 Text(name).lineLimit(1).truncationMode(.middle)
                             }
-                            Text(link.waitingForTerminal ? "已连接电脑" : link.switching ? "正在切换" : (link.control ? "可输入" : "只读"))
+                            Text(link.controlPaused ? "电脑已暂停控制" : link.waitingForTerminal ? "已连接电脑" : link.switching ? "正在切换" : (link.control ? "可输入" : "只读"))
                             if let activity = link.panes.first(where: { $0.id == link.target })?.activity { Text("·  " + activity) }
                         }.font(.caption).foregroundStyle(Ink.muted)
                     }
@@ -535,7 +552,11 @@ struct Console: View {
             header
             if link.waitingForTerminal {
                 Spacer()
-                if link.projects.isEmpty {
+                if !link.panes.isEmpty {
+                    Button("选择共享终端", systemImage: "rectangle.split.2x1") {
+                        choosingPane = true
+                    }.disabled(busy)
+                } else if link.projects.isEmpty {
                     Text("请在电脑上启动当前终端，或允许从手机新建终端并选择项目目录。")
                         .multilineTextAlignment(.center).foregroundStyle(Ink.muted).padding(24)
                 } else {
@@ -616,7 +637,7 @@ struct Console: View {
                     if link.projects.isEmpty {
                         Text("请在电脑的手机连接窗口允许输入，勾选「允许从手机新建终端或启动 Codex」，再确认项目目录。")
                     }
-                    ForEach(link.projects) { project in
+                    ForEach(link.orderedProjects) { project in
                         Section {
                             Button("新建终端", systemImage: "terminal") {
                                 creating = false
@@ -626,7 +647,13 @@ struct Console: View {
                                 creating = false
                                 link.create("codex", project: project.id)
                             }
-                        } header: { Text(project.name).textCase(nil) }
+                        } header: {
+                            HStack {
+                                Text(project.name).textCase(nil)
+                                Spacer()
+                                favoriteButton(project)
+                            }
+                        }
                     }
                 }
                 .navigationTitle("选择项目").navigationBarTitleDisplayMode(.inline)
@@ -670,13 +697,16 @@ struct Console: View {
         .onChange(of: link.control) { _, enabled in
             if !enabled { confirmingInterrupt = false; endEditing(); clearInputTools() }
         }
+        .onChange(of: link.waitingForTerminal && !link.panes.isEmpty) { _, needsSelection in
+            if needsSelection { choosingPane = true }
+        }
         .onChange(of: link.screen == nil) { _, disconnected in
             if disconnected {
                 copying = false; snapshot = ""; creating = false; leaving = false; typing = false
                 choosingPane = false; choosingComputer = false
             } else if let pin = link.activePin, lastOverview != pin {
                 lastOverview = pin
-                choosingPane = link.panes.count > 1 || !link.projects.isEmpty || link.computers.count > 1
+                choosingPane = !link.restoredPane && (link.panes.count > 1 || !link.projects.isEmpty || link.computers.count > 1)
             }
         }
         .privacySensitive()
