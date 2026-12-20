@@ -897,6 +897,55 @@ panel.shutdown()
             post.assert_not_called()
             self.assertTrue(widget.generate_btn.isEnabled())
 
+    def test_generation_diagnostics_distinguish_billing_quota_and_truncation(self):
+        from git_widget import _CommitMessageWorker, logger
+        from i18n import t
+
+        cases = [
+            ('api.minimax.io', 200, {'base_resp': {'status_code': 2062}}, 'inactive_plan', '2062'),
+            ('api.minimaxi.com', 402, {'error': {'code': 1008}}, 'balance', '1008'),
+            ('api.deepseek.com', 402, {}, 'balance', '-'),
+            ('gateway.test', 402, {'error': {'code': 2062}}, 'billing', '2062'),
+            ('gateway.test', 429, {'error': {'type': 'insufficient_quota'}}, 'quota', 'insufficient_quota'),
+            ('gateway.test', 429, {}, 'rate_limit', '-'),
+            ('gateway.test', 403, {'error': 'no active token plan subscription'}, 'inactive_plan', '-'),
+            ('api.minimax.io', 200, {'choices': [{'finish_reason': 'length',
+                                                  'message': {'content': 'partial'}}]}, 'output_limit', '-'),
+        ]
+        for host, status, body, category, code in cases:
+            with self.subTest(host=host, category=category):
+                config = {'api_base': f'https://{host}/v1', 'model': 'garden-v2'}
+                worker = _CommitMessageWorker(config, 'private patch', 'en')
+                errors = []
+                worker.failed.connect(errors.append)
+                response = Mock(status_code=status)
+                response.json.return_value = body
+                with patch('requests.post', return_value=response) as post, self.assertLogs(logger) as logs:
+                    worker.run()
+                post.assert_called_once()
+                self.assertEqual(len(errors), 1)
+                self.assertIn(t('git.generate_' + category), errors[0])
+                self.assertIn('garden-v2', errors[0])
+                self.assertIn(f'model=garden-v2 http={status} api_code={code}', logs.output[0])
+                if host.startswith('api.minimax'):
+                    self.assertIn('provider=MiniMax', logs.output[0])
+                self.assertNotIn('private patch', logs.output[0])
+                self.assertNotIn('partial', logs.output[0])
+
+    def test_generation_never_logs_raw_errors_or_credentials(self):
+        from git_widget import _CommitMessageWorker, logger
+
+        config = {'api_base': 'https://gateway.test/v1?token=hidden-token',
+                  'api_key': 'sample-secret', 'model': 'garden\ninjected'}
+        worker = _CommitMessageWorker(config, 'private-patch', 'en')
+        response = Mock(status_code=500)
+        with patch('requests.post', return_value=response), self.assertLogs(logger) as logs:
+            for code in ('sample-secret', 'hidden-token', 'bad\ninjected', 'private-patch'):
+                response.json.return_value = {'error': {'code': code, 'message': 'private-patch'}}
+                worker.run()
+        for value in ('sample-secret', 'hidden-token', 'injected', 'private-patch', 'gateway.test'):
+            self.assertNotIn(value, str(logs.output))
+
     def test_generate_masks_credentials_in_http_and_connection_errors(self):
         import requests
         from git_widget import _CommitMessageWorker
@@ -929,8 +978,8 @@ panel.shutdown()
         errors = [call.args[0] for call in received.call_args_list]
         self.assertIn('HTTP 429: rate_limit', errors[0])
         self.assertIn('ProxyError', errors[1])
-        self.assertEqual(errors[2], t('git.generate_timeout', seconds=7))
-        self.assertTrue(errors[3].startswith('HTTP 401: '))
+        self.assertIn(t('git.generate_timeout', seconds=7), errors[2])
+        self.assertIn('HTTP 401: ', errors[3])
         self.assertIn('[redacted]', errors[3])
         for secret in ('example-private', 'example-proxy-secret',
                        'example-query/secret', 'example-query%2Fsecret'):

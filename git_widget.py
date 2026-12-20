@@ -4,6 +4,7 @@ Git 面板 UI 组件
 """
 import hashlib
 import math
+import re
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -766,9 +767,13 @@ class _CommitMessageWorker(QThread):
         self._config = config or {}
         self._diff = diff
         self._lang = lang
+        self._provider = 'unknown'
+        self._model = '-'
+        self._http_status = None
 
     def run(self):
         try:
+            self._http_status = None
             self._generate()
         except Exception as exc:
             self._fail(str(exc), type(exc).__name__)
@@ -809,6 +814,8 @@ class _CommitMessageWorker(QThread):
 
         provider = cfg.get('cli')
         if provider:
+            self._provider = 'CLI'
+            self._model = provider
             answer = local_ai_cli.generate(provider, system + "\n\n" + user,
                                            self.isInterruptionRequested, timeout=local_ai_cli.cli_timeout(cfg),
                                            proxy=proxy_settings.request_proxy(cfg), options=cfg.get('cli_options'))
@@ -822,6 +829,11 @@ class _CommitMessageWorker(QThread):
         try:
             endpoint = _model_api_endpoint(cfg.get('api_base') or 'https://api.openai.com/v1')
             host = endpoint.hostname
+            self._provider = {
+                'api.minimax.io': 'MiniMax', 'api.minimaxi.com': 'MiniMax',
+                'api.deepseek.com': 'DeepSeek', 'api.openai.com': 'OpenAI',
+            }.get(host, 'OpenAI-compatible')
+            self._model = (cfg.get('model') or '').strip() or 'gpt-4'
         except ValueError:
             self._fail(t("git.generate_invalid_url"), 'invalid API URL')
             return
@@ -836,7 +848,7 @@ class _CommitMessageWorker(QThread):
             headers['Authorization'] = f'Bearer {key}'
 
         payload = {
-            'model': (cfg.get('model') or '').strip() or 'gpt-4',
+            'model': self._model,
             'messages': [
                 {'role': 'system', 'content': system},
                 {'role': 'user', 'content': user},
@@ -872,13 +884,17 @@ class _CommitMessageWorker(QThread):
             data = resp.json()
         except ValueError:
             data = None
-        error = self._provider_error(data)
-        if resp.status_code != 200:
-            snippet = error or resp.text or ''
-            self._fail(f"HTTP {resp.status_code}: {snippet}", f'HTTP {resp.status_code}')
-            return
-        if error:
-            self._fail(error, 'provider error')
+        self._http_status = resp.status_code
+        code, detail = self._provider_error(data)
+        if resp.status_code != 200 or code or detail:
+            reason = self._error_reason(code, detail)
+            prefix = f'HTTP {resp.status_code}: ' if resp.status_code != 200 else ''
+            if reason:
+                hint = t('git.generate_' + reason)
+                message = f'{code} · {hint}' if code else hint
+            else:
+                message = ': '.join(filter(None, (code, detail))) or resp.text or ''
+            self._fail(prefix + message, reason or 'provider error', code)
             return
 
         try:
@@ -905,27 +921,75 @@ class _CommitMessageWorker(QThread):
     @staticmethod
     def _provider_error(data):
         if not isinstance(data, dict):
-            return ''
+            return '', ''
         failure = data.get('error')
-        if isinstance(failure, dict):
+        if isinstance(failure, dict) and failure:
             code = failure.get('code') or failure.get('type')
             message = failure.get('message')
-        elif isinstance(failure, str):
+        elif isinstance(failure, str) and failure:
             code, message = None, failure
         else:
             response = data.get('base_resp')
             if not isinstance(response, dict) or response.get('status_code') in (None, 0, '0'):
-                return ''
+                return '', ''
             code, message = response['status_code'], response.get('status_msg')
-        return ': '.join(str(part) for part in (code, message)
-                         if isinstance(part, (int, str)) and part)
+        return (str(code) if isinstance(code, (int, str)) else '',
+                message if isinstance(message, str) else '')
 
-    def _fail(self, message, reason):
+    _ERROR_CODES = {
+        'subscription_expired': 'inactive_plan', 'no_active_subscription': 'inactive_plan',
+        'insufficient_balance': 'balance', 'balance_not_enough': 'balance',
+        'insufficient_quota': 'quota', 'quota_exceeded': 'quota', 'quota_exhausted': 'quota',
+        'rate_limit': 'rate_limit', 'rate_limit_exceeded': 'rate_limit',
+    }
+
+    def _error_reason(self, code, detail):
+        # Numeric codes are provider-specific. A generic 402 alone cannot
+        # distinguish an inactive plan from an empty prepaid balance.
+        if self._provider == 'MiniMax':
+            category = {'2062': 'inactive_plan', '1008': 'balance', '1002': 'rate_limit'}.get(code)
+            if category:
+                return category
+        category = self._ERROR_CODES.get(code.lower())
+        if category:
+            return category
+        text = detail.lower()
+        if any(term in text for term in ('no active token plan subscription', 'subscription expired',
+                                         '套餐已过期', '订阅已过期')):
+            return 'inactive_plan'
+        if 'insufficient balance' in text or '余额不足' in text:
+            return 'balance'
+        if 'quota exhausted' in text or '额度已用完' in text:
+            return 'quota'
+        if self._http_status == 402:
+            return 'balance' if self._provider == 'DeepSeek' else 'billing'
+        if self._http_status == 429:
+            return 'rate_limit'
+        return ''
+
+    def _fail(self, message, reason, code=''):
         if self.isInterruptionRequested():
             return
-        # Keep provider payloads, repository changes and credentials out of the log.
-        logger.warning("Git commit message generation failed: %s", reason)
-        self.failed.emit(self._redact_error(message)[:320])
+        # Only log bounded identifiers and a local reason, never a response
+        # body, URL, diff, or exception message (even after redaction).
+        def identifier(value):
+            if not value:
+                return '-'
+            if (isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:/-]{1,96}', value)
+                    and self._redact_error(value) == value):
+                return value
+            return '[redacted]'
+
+        model = identifier(self._model)
+        # Some gateways put free-form text in the code field.
+        if code and not re.fullmatch(r'[0-9]{1,9}', code) and code.lower() not in self._ERROR_CODES:
+            code = '[redacted]'
+        logger.warning("Git commit message generation failed: %s provider=%s model=%s http=%s api_code=%s",
+                       reason, self._provider, model, self._http_status or '-', identifier(code))
+        message = self._redact_error(message)[:320]
+        if self._provider != 'unknown':
+            message = f'{self._provider} · {model}\n{message}'
+        self.failed.emit(message)
 
     def _redact_error(self, message):
         secrets = set()
