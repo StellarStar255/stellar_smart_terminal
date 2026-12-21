@@ -1074,6 +1074,54 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                                 ([external, beside, terminal], True)):
             self.assertEqual(_NavigatorEdgeTab._terminal_visible_behind_panel(scene, {1}, screen, panel), expected)
 
+    def test_background_handle_checks_its_own_display_after_click_elsewhere(self):
+        from unittest.mock import Mock, patch
+        from PyQt6.QtCore import QRect
+        import main_window
+        from window_navigator import WindowNavigatorPanel
+
+        screen = QRect(-1000, 0, 1000, 800)
+        other = QRect(0, 0, 1000, 800)
+        handle = QRect(-25, 300, 25, 72)
+        panel = WindowNavigatorPanel()
+        self.addCleanup(panel.deleteLater)
+        tab = panel._edge_tab
+        dock = Mock()
+        dock.geometry.return_value = screen
+        tab.docked_screen = dock
+        self.addCleanup(setattr, tab, "docked_screen", None)
+        tab.geometry = Mock(return_value=handle)
+        appkit, quartz, objc = Mock(), Mock(), Mock()
+        appkit.NSApplication.sharedApplication().isHidden.return_value = False
+        appkit.NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier.return_value = -1
+        quartz.kCGWindowListOptionOnScreenOnly = 1
+        quartz.kCGWindowListExcludeDesktopElements = 16
+        objc.objc_object().window().windowNumber.return_value = 1
+        widget = Mock(spec=main_window.MainWindow)
+        widget.isMinimized.return_value = False
+        widget.winId.return_value = 1
+
+        def window(number, rect, pid):
+            return dict(kCGWindowNumber=number, kCGWindowOwnerPID=pid, kCGWindowLayer=0,
+                        kCGWindowBounds=dict(X=rect.x(), Y=rect.y(), Width=rect.width(), Height=rect.height()))
+
+        clicked = window(2, other, -1)
+        terminal = window(1, screen, os.getpid())
+        browser = window(3, screen, -2)
+        with patch.dict('sys.modules', AppKit=appkit, Quartz=quartz, objc=objc), patch(
+                'window_navigator.QApplication.topLevelWidgets', return_value=[widget]), patch(
+                'window_navigator.QApplication.screenAt', return_value=object()):
+            for scene, expected in (
+                    ([browser, terminal], False),
+                    ([dict(browser, kCGWindowOwnerPID=-1), terminal], False),
+                    ([window(4, QRect(-900, 50, 500, 500), -2), terminal], False),
+                    ([], False),
+                    ([terminal, browser], True),
+                    ([dict(browser, kCGWindowAlpha=0), terminal], True)):
+                with self.subTest(scene=scene):
+                    quartz.CGWindowListCopyWindowInfo.return_value = [clicked, *scene]
+                    self.assertEqual(tab._can_show_in_background(), expected)
+
     def test_background_edge_tab_tracks_other_display_without_raising(self):
         from unittest.mock import patch
         from PyQt6.QtCore import Qt

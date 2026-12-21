@@ -2834,7 +2834,7 @@ class _NavigatorEdgeTab(QWidget):
             self.hide()
 
     @staticmethod
-    def _terminal_visible_behind_panel(windows, terminal_ids, screen, panel):
+    def _terminal_visible_behind_panel(windows, terminal_ids, screen, panel, *, require_front=False):
         # WindowServer returns front-to-back desktop coordinates. Exclude regions
         # already covered before deciding which application the panel would cover.
         uncovered = QRegion(screen).united(QRegion(panel))
@@ -2849,15 +2849,16 @@ class _NavigatorEdgeTab(QWidget):
                 continue
             if window.get('kCGWindowNumber') in terminal_ids:
                 terminal_visible |= visible.intersects(screen)
-            elif window.get('kCGWindowOwnerPID') != os.getpid() and visible.intersects(panel):
-                return False
+            elif window.get('kCGWindowOwnerPID') != os.getpid():
+                if visible.intersects(panel) or (require_front and not terminal_visible and visible.intersects(screen)):
+                    return False
             uncovered -= QRegion(rect)
             if uncovered.isEmpty():
                 break
         return terminal_visible
 
     def _can_show_in_background(self, *, check_panel=False):
-        from AppKit import NSApplication, NSWorkspace
+        from AppKit import NSApplication
         from Quartz import (CGWindowListCopyWindowInfo, kCGNullWindowID,
                             kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly)
 
@@ -2865,22 +2866,31 @@ class _NavigatorEdgeTab(QWidget):
             return False
         windows = CGWindowListCopyWindowInfo(
             kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID)
-        if check_panel or self.docked_screen is None:
-            import objc
-            terminal_ids = {
-                objc.objc_object(c_void_p=int(w.winId())).window().windowNumber()
-                for w in QApplication.topLevelWidgets()
-                if isinstance(w, main_window.MainWindow) and w.isVisible() and not w.isMinimized()
-            }
-            return self._terminal_visible_behind_panel(
-                windows or (), terminal_ids, self.panel.screen().geometry(), self.panel.frameGeometry())
+        handle = not check_panel and self.docked_screen is not None
+        # A click elsewhere can leave the terminal covered on this display.
+        if handle and not self._foreground_on_other_screen(windows or ()):
+            return False
+
+        import objc
+        terminal_ids = {
+            objc.objc_object(c_void_p=int(w.winId())).window().windowNumber()
+            for w in QApplication.topLevelWidgets()
+            if isinstance(w, main_window.MainWindow) and w.isVisible() and not w.isMinimized()
+        }
+        screen = self.docked_screen if handle else self.panel.screen()
+        footprint = self.geometry() if handle else self.panel.frameGeometry()
+        return self._terminal_visible_behind_panel(
+            windows or (), terminal_ids, screen.geometry(), footprint, require_front=handle)
+
+    def _foreground_on_other_screen(self, windows):
+        from AppKit import NSWorkspace
         foreground = NSWorkspace.sharedWorkspace().frontmostApplication()
         if foreground is None or foreground.processIdentifier() == os.getpid():
             return False
         pid = foreground.processIdentifier()
         # WindowServer orders these front to back. Bounds and Qt screen geometry
         # both use desktop points, with the origin at the primary screen's top left.
-        for window in windows or ():
+        for window in windows:
             if window.get('kCGWindowOwnerPID') != pid or window.get('kCGWindowLayer') != 0:
                 continue
             bounds = window['kCGWindowBounds']
