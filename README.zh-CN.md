@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.39 更新说明](docs/releases/v1.36.39.md) — 多部手机和多台电脑可相互配对。终端尚未启动也能开启共享，还可按手机管理权限、交接输入权。
+[v1.36.40 更新说明](docs/releases/v1.36.40.md) — 手机共享支持 IPv6，可在 Tailscale 上使用 Linux 中继。其他应用在前台时，macOS 导航把手不再因跨屏点击而弹出。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

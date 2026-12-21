@@ -14,6 +14,17 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class TestPyModulesList(unittest.TestCase):
+    def test_relay_service_is_packaged_with_desktop(self):
+        # relay_command reads this source at runtime, so imports alone cannot
+        # tell either setuptools or PyInstaller to include it.
+        from pathlib import Path
+        root = Path(ROOT)
+        self.assertTrue((root / "relay" / "stellar_relay.py").is_file())
+        self.assertRegex((root / "pyproject.toml").read_text(encoding="utf-8"),
+                         r'(?m)^packages = \[[^\]]*"relay"')
+        self.assertIn('(str(PROJ / "relay" / "stellar_relay.py"), "relay")',
+                      (root / "smart_terminal.spec").read_text(encoding="utf-8"))
+
     def test_py_modules_match_root_modules(self):
         txt = open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8").read()
         m = re.search(r'py-modules = \[\n((?:    "[^"]+",\n)+)\]', txt)

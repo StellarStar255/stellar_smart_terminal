@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stellar-smart-terminal"
-version = "1.36.39"
+version = "1.36.40"
 description = "A PyQt6-based smart terminal with file explorer, Git GUI, LLM proxy, and VS Code extension browser"
 readme = "README.md"
 license = { text = "MIT" }
@@ -53,6 +53,8 @@ stellar-terminal = "app:main"
 addopts = "-p no:pytest-qt"
 
 [tool.setuptools]
+# mobile_relay reads the Linux service beside the installed desktop modules.
+packages = ["relay"]
 py-modules = [
     "ai_completion",
     "model_limits",
@@ -67,6 +69,9 @@ py-modules = [
     "mobile_output",
     "mobile_discovery",
     "mobile_lock",
+    "mobile_relay",
+    "mobile_relay_ui",
+    "relay_maintenance",
     "terminal_turn",
     "live_search",
     "quick_launch",
