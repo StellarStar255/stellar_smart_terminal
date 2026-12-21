@@ -22,11 +22,26 @@ extension Link {
         let first = target
         let second = panes.first { $0.id != first }!.id
         let ws = socket
+        var expected: [String: String] = [:]
         for index in 0..<120 {
             let destination = index.isMultiple(of: 2) ? first : second
             stage("write \(index)")
-            if target != destination { select(destination) }
+            let old = target
+            let pending = replacement(for: "old")
+            var recognition = beginDictation()!
+            let picker = composerContext!
+            if old != destination { select(destination) }
             await wait { self.target == destination && !self.switching && self.control }
+            if old != destination {
+                precondition(!canReplace(pending!) && !acceptsSelection(picker))
+                precondition(!applyDictation("delayed", session: &recognition))
+                typeKey("return", to: old)
+                precondition(!sending && keystrokes.isEmpty)
+            }
+            precondition(draft == (expected[destination] ?? ""))
+            let note = "乐谱 🎻 " + String(index)
+            draft = note
+            expected[destination] = note
             for char in String(format: "leaf%04d", index) { type(String(char), to: destination) }
             typeKey("return", to: destination)
             await wait { !self.sending && self.keystrokes.isEmpty }

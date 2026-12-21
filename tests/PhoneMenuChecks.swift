@@ -95,9 +95,29 @@ final class MenuTests: XCTestCase {
         let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
         defer { XCUIDevice.shared.orientation = .portrait }
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            let settings = app.buttons["终端设置与断开连接"].firstMatch
             XCUIDevice.shared.orientation = orientation
-            app.buttons["终端设置与断开连接"].firstMatch.tap()
-            XCTAssertTrue(item("连接诊断", in: app).isHittable)
+            // XCTest can report the new orientation while the button still
+            // has a rotated, off-screen frame. Tap only once it has settled.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            var settled = false
+            repeat {
+                let bounds = app.frame
+                let button = settings.frame
+                usleep(120000)
+                if (bounds.width > bounds.height) == orientation.isLandscape,
+                   bounds.contains(button), !button.isEmpty, settings.frame == button, settings.isHittable {
+                    settled = true
+                    break
+                }
+            } while ContinuousClock.now < deadline
+            guard settled else {
+                XCTFail("Settings button not reachable after rotation")
+                return
+            }
+            settings.tap()
+            let diagnostics = item("连接诊断", in: app)
+            XCTAssertTrue(diagnostics.waitForExistence(timeout: 3) && diagnostics.isHittable)
             let end = item("断开连接", in: app)
             for _ in 0..<4 {
                 if end.exists && end.isHittable { break }

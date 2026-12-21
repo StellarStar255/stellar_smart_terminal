@@ -91,12 +91,24 @@ extension Console {
         view.undoManager?.redo()
         guard await wait(until: { link.draft == "Maple Leaf" }) else { return }
         stage("Chinese composition")
-        view.selectedRange = NSRange(location: 10, length: 0)
+        let prefix = "Maple Leaf"
+        view.selectedRange = NSRange(location: prefix.utf16.count, length: 0)
+        for spelling in ["p", "pi", "pin", "pi", "p", "pin"] {
+            view.setMarkedText(spelling, selectedRange: NSRange(location: spelling.utf16.count, length: 0))
+            try? await Task.sleep(for: .milliseconds(90))
+            guard view.markedTextRange != nil, view.text == prefix + spelling,
+                  link.draft == view.text else { return }
+        }
+        stage("cancel marked text")
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+        view.unmarkText()
+        guard await wait(until: { view.text == prefix && link.draft == prefix }) else { return }
+        stage("candidate after cancellation")
         view.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0))
-        guard view.markedTextRange != nil, view.text == "Maple Leafpin" else { return }
+        guard view.markedTextRange != nil, view.text == prefix + "pin" else { return }
         view.insertText("拼")
         guard await wait(until: { link.draft == "Maple Leaf拼" && view.markedTextRange == nil }) else { return }
-        view.selectedRange = NSRange(location: 10, length: 1)
+        view.selectedRange = NSRange(location: prefix.utf16.count, length: 1)
         view.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0))
         guard view.markedTextRange != nil, view.text == "Maple Leafpin" else { return }
         stage("pending composition on disconnect")
