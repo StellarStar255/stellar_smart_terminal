@@ -14,16 +14,33 @@ struct Invite: Codable {
     var name: String?
     var magicDNS: String?
 
-    var address: String { "\(host):\(port)" }
+    var address: String { host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)" }
+
+    enum NetworkKind { case lan, tailscale, loopback }
+
+    static func networkKind(_ host: String) -> NetworkKind? {
+        guard !host.contains("\0"), !host.contains("%") else { return nil }
+        var v4 = in_addr()
+        if inet_pton(AF_INET, host, &v4) == 1 {
+            let ip = UInt32(bigEndian: v4.s_addr)
+            if host == "127.0.0.1" { return .loopback }
+            if ip >> 22 == 0x191 { return .tailscale }
+            if ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8 { return .lan }
+            return nil
+        }
+        var v6 = in6_addr()
+        guard inet_pton(AF_INET6, host, &v6) == 1 else { return nil }
+        let bytes = withUnsafeBytes(of: v6) { Array($0) }
+        if bytes.starts(with: [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]) { return .tailscale }
+        if bytes.first == 0xfd { return .lan }
+        if host == "::1" { return .loopback }
+        return nil
+    }
 
     var endpoint: URL? {
-        var address = in_addr()
         guard v == 1, port != 0, pin.count == 64, secret.count == 43,
-              !host.contains("\0"), inet_pton(AF_INET, host, &address) == 1 else { return nil }
-        let ip = UInt32(bigEndian: address.s_addr)
-        guard ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8 ||
-                ip >> 22 == 0x191 || host == "127.0.0.1" else { return nil }
-        return URL(string: "wss://\(host):\(port)/")
+              Self.networkKind(host) != nil else { return nil }
+        return URL(string: "wss://\(address)/")
     }
 }
 
@@ -50,6 +67,12 @@ final class CertificatePin: @unchecked Sendable {
         }, .main)
         let parameters = NWParameters(tls: tls)
         let webSocket = NWProtocolWebSocket.Options()
+        // Network.framework emits an unbracketed IPv6 Host by default,
+        // which prevents Qt from parsing the WebSocket upgrade request.
+        if let host = url.host, host.contains(":"), let port = url.port {
+            let literal = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            webSocket.setAdditionalHeaders([(name: "Host", value: "[\(literal)]:\(port)")])
+        }
         webSocket.autoReplyPing = true
         webSocket.maximumMessageSize = 1024 * 1024
         parameters.defaultProtocolStack.applicationProtocols.insert(webSocket, at: 0)
@@ -1747,7 +1770,7 @@ final class Link: ObservableObject {
 
     func connectManually(_ address: String) {
         guard !connected, let candidate = saved?.moved(to: address.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            status = "请输入原配对网络类型的 IPv4 地址"
+            status = "请输入原配对网络类型的 IPv4 或 IPv6 地址"
             return
         }
         disconnect()
@@ -2052,7 +2075,7 @@ final class Link: ObservableObject {
         if pin.matched == false { return "电脑证书与配对码不一致，已拒绝连接" }
         if !code.isEmpty { return "共享已结束或连接中断，请检查电脑端状态" }
         if pin.matched == true { return "证书指纹已核对，但加密连接或配对未完成" }
-        return host.hasPrefix("100.") ? "无法连接电脑，请确认两端 Tailscale 在线且允许互访" :
+        return Invite.networkKind(host) == .tailscale ? "无法连接电脑，请确认两端 Tailscale 在线且允许互访" :
             "无法连接电脑，请检查本地网络权限、Wi-Fi 设备隔离或 VPN 路由"
     }
 

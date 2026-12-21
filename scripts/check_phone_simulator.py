@@ -25,7 +25,8 @@ def peer(folder, *, stress=False):
     import mobile_terminal as mobile
 
     app = QApplication([])
-    mobile.addresses = lambda: ["127.0.0.1"]
+    host = "::1" if folder.name == "south" else "127.0.0.1"
+    mobile.addresses = lambda: [host]
     mobile.pairing_file = lambda: folder / "phone.json"
     mobile.safety_store = lambda: QSettings(str(folder / "settings.ini"), QSettings.Format.IniFormat)
     owner = QMainWindow()
@@ -105,7 +106,7 @@ def peer(folder, *, stress=False):
     assert dialog.server.serverAddress().isLoopback()
     dialog.remember.setChecked(True)
     cert = dialog.server.sslConfiguration().localCertificate().toDer()
-    invite = dict(v=1, host="127.0.0.1", port=dialog.server.serverPort(),
+    invite = dict(v=1, host=host, port=dialog.server.serverPort(),
                   pin=hashlib.sha256(bytes(cert)).hexdigest(), secret=dialog.secret)
     pending = folder / "invite.tmp"
     pending.write_text(json.dumps(invite))

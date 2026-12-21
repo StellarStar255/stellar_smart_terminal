@@ -70,7 +70,9 @@ def connect(dialog, token):
     client.sslErrors.connect(lambda _: client.ignoreSslErrors())
     replies = []
     client.textMessageReceived.connect(lambda text: replies.append(json.loads(text)))
-    client.open(QUrl(f"wss://127.0.0.1:{dialog.server.serverPort()}/"))
+    host = dialog.server.serverAddress()
+    assert host.isLoopback()
+    client.open(QUrl("wss://" + mobile.endpoint_label(host.toString(), dialog.server.serverPort()) + "/"))
     wait_for(lambda: client.state() == QAbstractSocket.SocketState.ConnectedState)
     client.sendTextMessage(json.dumps(token if isinstance(token, dict) else {"secret": token}))
     return client, replies
@@ -2699,3 +2701,79 @@ def test_pane_path_requires_exact_visible_launch_folder(share, tmp_path):
     dialog.terminal._ssh_recovery = None
     dialog.launch.setChecked(False)
     assert "launchFolder" not in dialog.pane_info(dialog.primary, include_input=True)
+
+
+def test_private_dual_stack_addresses(monkeypatch):
+    lan = "fd12:3456::3"
+    overlay = "fd7a:115c:a1e0::42"
+    v4 = "100.99.3.2"
+    choices = [lan, overlay, "::", "::1", "fe80::1", "2001:db8::1", "ff02::1", "::ffff:10.1.2.3", v4]
+    monkeypatch.setattr(mobile.QNetworkInterface, "allAddresses", lambda: [mobile.QHostAddress(x) for x in choices])
+    assert list(mobile.addresses()) == [v4, lan, overlay]
+    assert mobile.matching_address(v4, [lan, overlay]) == overlay
+    assert mobile.matching_address(overlay, [lan]) is None
+    assert mobile.matching_address(lan, [overlay, v4]) is None
+    assert mobile.matching_address("10.1.2.4", [lan, "10.1.2.5"]) == "10.1.2.5"
+    assert mobile.endpoint_label(overlay, 443) == f"[{overlay}]:443"
+
+
+def test_tailscale_path_reports_only_confirmed_responses():
+    from mobile_discovery import ping_route
+    relayed = "pong from orchard (100.99.3.2) via DERP(example) in 100ms\n"
+    assert ping_route(relayed + "direct connection not established") == "relay"
+    assert ping_route(relayed + "pong from orchard via 192.0.2.3:9000 in 3ms") == "direct"
+    assert ping_route("pong from orchard via [2001:db8::3]:9000 in 3ms") == "direct"
+    assert ping_route("ping timed out") is None
+    assert ping_route("pong from orchard via unknown in 3ms") is None
+
+
+def test_direct_attempt_limited_to_connected_phone(share):
+    from unittest.mock import patch
+    dialog, _ = share
+    assert dialog.tailscale_peer() is None
+    client, replies = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: replies)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    assert dialog.tailscale_peer() is None and dialog.route_button.isHidden()
+    peer = "fd7a:115c:a1e0::42"
+    with patch.object(dialog.host, "currentText", return_value="fd7a:115c:a1e0::1"), patch.object(
+            dialog.phone, "peerAddress", return_value=mobile.QHostAddress(peer)), patch.object(
+            mobile, "tailscale_binary", return_value="tailscale"), patch.object(mobile.QProcess, "start") as start:
+        dialog.try_direct()
+        dialog.try_direct()
+        start.assert_called_once_with("tailscale", ["ping", "--c=5", "--timeout=2s", "--until-direct=true", peer])
+        assert not dialog.route_button.isEnabled()
+        process = dialog.route_process
+        client.close()
+        wait_for(lambda: dialog.phone is None)
+        assert dialog.route_process is None and dialog.route_result.isHidden()
+        process.finished.emit(1, mobile.QProcess.ExitStatus.NormalExit)
+        assert dialog.route_result.isHidden()
+
+def test_saved_phone_switches_ip_family_without_new_credentials(share, monkeypatch):
+    dialog, _ = share
+    owner, term = dialog.parent(), dialog.terminal
+    client, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: any("credential" in f for f in frames))
+    token = next(f["credential"] for f in frames if "credential" in f)
+    record = json.loads(dialog.device_file.read_text())
+    dialog.reject()
+    wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)
+    monkeypatch.setattr(mobile, "addresses", lambda: ["127.0.0.1", "::1"])
+    for host in ("::1", "127.0.0.1"):
+        restored = mobile.Pairing(owner, term)
+        restored.host.setCurrentText(host)
+        restored.host.textActivated.emit(host)
+        restored.open_saved()
+        assert restored.server.serverAddress().toString() == host
+        assert mobile.endpoint_label(host, record["port"]) in restored.summary()
+        saved = json.loads(restored.device_file.read_text())
+        assert saved == dict(record, host=host)
+        client, frames = connect(restored, {"resume": token})
+        wait_for(lambda: any("screen" in f for f in frames))
+        restored.reject()
+        wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)

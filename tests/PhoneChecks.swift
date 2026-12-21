@@ -46,6 +46,17 @@ extension Link {
             }
             preconditionFailure("Timed out")
         }
+        let overlay = Invite(v: 1, host: "100.70.1.2", port: 443, pin: String(repeating: "a", count: 64),
+                             secret: String(repeating: "b", count: 43))
+        let v6 = overlay.moved(to: "FD7A:115C:A1E0::1234")!
+        precondition(v6.isTailscale && v6.endpoint?.absoluteString == "wss://[FD7A:115C:A1E0::1234]:443/")
+        precondition(v6.moved(to: overlay.host) != nil && v6.moved(to: "fd12::2") == nil)
+        var lan = overlay
+        lan.host = "10.0.1.4"
+        precondition(lan.moved(to: "fd12::2") != nil && lan.moved(to: v6.host) == nil)
+        for ip in ["::", "::1", "fe80::1%en0", "2001:db8::123", "::ffff:10.0.0.1", "[fd12::1]", "fd12::1/path"] {
+            precondition(lan.moved(to: ip) == nil)
+        }
         if computers.isEmpty {
             stage("pairing")
             connect(#"TEST_INVITATION"#)

@@ -1615,7 +1615,8 @@ struct Console: View {
                 : "\n请先核对终端。重复发送可能导致命令执行两次。"))
         }
         .alert("手动连接已配对的电脑", isPresented: $enteringAddress) {
-            TextField("IPv4 地址", text: $manualAddress).keyboardType(.decimalPad)
+            TextField("IPv4 或 IPv6 地址", text: $manualAddress)
+                .keyboardType(.asciiCapable).textInputAutocapitalization(.never).autocorrectionDisabled()
             Button("连接") { link.connectManually(manualAddress) }
             Button("取消", role: .cancel) {}
         } message: { Text("请输入 " + (link.saved.map(link.computerName) ?? "电脑") + " 的新地址。") }

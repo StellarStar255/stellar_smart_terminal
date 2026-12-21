@@ -14,8 +14,7 @@ logger = get_logger(__name__)
 SERVICE = "_stellar-term._tcp.local."
 
 
-def tailscale_dns(host):
-    # Only query the local client, never enumerate peers or use the shell.
+def tailscale_binary():
     if sys.platform == "darwin":
         paths = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale",
                  "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
@@ -23,7 +22,28 @@ def tailscale_dns(host):
         paths = [Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale/tailscale.exe"]
     else:
         paths = ["/usr/bin/tailscale", "/usr/local/bin/tailscale", "/snap/bin/tailscale"]
-    binary = next((path for path in paths if Path(path).is_file()), None)
+    return next((str(path) for path in paths if Path(path).is_file()), None)
+
+
+def ping_route(output):
+    # The first pong can be relayed even when later ones are direct.
+    route = None
+    for via in re.findall(r"^pong from .* via (\S+) in ", output, re.MULTILINE):
+        if via.startswith(("DERP(", "peer-relay(")):
+            route = "relay"
+            continue
+        host, _, port = via.rpartition(":")
+        try:
+            if port.isdecimal() and ipaddress.ip_address(host.strip("[]")):
+                route = "direct"
+        except ValueError:
+            continue
+    return route
+
+
+def tailscale_dns(host):
+    # Only query the local client, never enumerate peers or use the shell.
+    binary = tailscale_binary()
     if binary is None:
         return ""
     try:
@@ -57,12 +77,13 @@ class Advertisement:
             from zeroconf import IPVersion, ServiceInfo, Zeroconf
             # No device names, credentials, pane names or terminal content in DNS.
             tag = "st-" + pin[:20]
+            ip = ipaddress.ip_address(host)
             info = ServiceInfo(SERVICE, tag + "." + SERVICE, port=port,
-                               addresses=[ipaddress.IPv4Address(host).packed],
+                               addresses=[ip.packed],
                                server=tag + ".local.", properties={"ip": host, "port": str(port)})
             if self.closed.is_set():
                 return
-            with Zeroconf(interfaces=[host], ip_version=IPVersion.V4Only) as zc:
+            with Zeroconf(interfaces=[host], ip_version=IPVersion.V6Only if ip.version == 6 else IPVersion.V4Only) as zc:
                 zc.register_service(info)
                 self.closed.wait()
                 zc.unregister_service(info)

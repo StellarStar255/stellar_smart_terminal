@@ -15,7 +15,7 @@ import time
 import unicodedata
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QTimer, QSysInfo, QSettings
+from PyQt6.QtCore import Qt, QTimer, QSysInfo, QSettings, QProcess
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtNetwork import (QHostAddress, QNetworkInterface, QSslCertificate,
                              QSslConfiguration, QSslKey, QSsl, QSslSocket)
@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QHeaderView, QTableWidget, QTabl
                              QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
 from app_logging import get_logger
-from mobile_discovery import Advertisement
+from mobile_discovery import Advertisement, ping_route, tailscale_binary
 from mobile_lock import LockMonitor
 from mobile_output import screen_colors, scrollback_page
 from i18n import get_language, t
@@ -89,13 +89,24 @@ def show_share_history(owner):
     return dialog
 
 
+_TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+_LAN = tuple(map(ipaddress.ip_network, ("192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "fd00::/8")))
+
+
 def addresses():
-    networks = [ipaddress.ip_network(n) for n in
-                ("192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "100.64.0.0/10")]
+    # Preserve IPv4 defaults for existing clients. Only offer private unicast
+    # addresses, never wildcard, public IPv6 or interface-scoped link-local.
+    available = []
     for address in QNetworkInterface.allAddresses():
         ip = ipaddress.ip_address(address.toString().split("%")[0])
-        if any(ip in net for net in networks):
-            yield str(ip)
+        if any(ip in net for net in _TAILSCALE + _LAN):
+            available.append(ip)
+    for ip in sorted(available, key=lambda addr: addr.version):
+        yield str(ip)
+
+
+def endpoint_label(host, port):
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def pairing_file():
@@ -130,10 +141,10 @@ def preferred_device_file(*, quick_start=False):
 
 
 def network_kind(host):
-    ip = ipaddress.IPv4Address(host)
+    ip = ipaddress.ip_address(host)
     if ip.is_loopback:
         return "loopback"
-    return "tailscale" if ip in ipaddress.ip_network("100.64.0.0/10") else "lan"
+    return "tailscale" if any(ip in net for net in _TAILSCALE) else "lan"
 
 
 def matching_address(original, available, preferred=None):
@@ -142,6 +153,8 @@ def matching_address(original, available, preferred=None):
     choices = list(dict.fromkeys(ip for ip in available if network_kind(ip) == network_kind(original)))
     if preferred in choices:
         return preferred
+    same_family = [ip for ip in choices if ipaddress.ip_address(ip).version == ipaddress.ip_address(original).version]
+    choices = same_family or choices
     return choices[0] if len(choices) == 1 else None
 
 
@@ -153,7 +166,7 @@ def saved_phone_label(path):
     try:
         record = json.loads(path.read_text())
         name = record.get("name") or label("手机", "Phone")
-        return f"{name} · {record['host']}:{record['port']}"
+        return f"{name} · {endpoint_label(record['host'], record['port'])}"
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return label("无法读取配对 ", "Unreadable pairing ") + path.stem[-6:]
 
@@ -566,6 +579,15 @@ class Pairing(QDialog):
 
         connection = page(label("连接", "Connection"))
         for widget in (self.host, self.resume, self.start, self.qr, self.remember, self.allow, self.autostart):
+            connection.addWidget(widget)
+        self.route_process = None
+        self.route_button = QPushButton(label("尝试 Tailscale 直连", "Try a direct Tailscale connection"))
+        self.route_button.setAutoDefault(False)
+        self.route_button.clicked.connect(self.try_direct)
+        self.route_result = QLabel()
+        self.route_result.setWordWrap(True)
+        for widget in (self.route_button, self.route_result):
+            widget.hide()
             connection.addWidget(widget)
         self.permission_note = QLabel(self.permission_text())
         self.permission_note.setWordWrap(True)
@@ -1408,7 +1430,7 @@ class Pairing(QDialog):
 
     def summary(self):
         port = self.server.serverPort() or getattr(self, "saved_port", "")
-        address = self.host.currentText() + (f":{port}" if port else "")
+        address = endpoint_label(self.host.currentText(), port) if port else self.host.currentText()
         count = len(self.targets)
         panes = label(f"{count} 个窗格", f"{count} pane" if count == 1 else f"{count} panes")
         details = [address, panes]
@@ -1617,6 +1639,58 @@ class Pairing(QDialog):
         self.advertise()
         self.wait_for_phone()
 
+    def reset_route(self):
+        process, self.route_process = self.route_process, None
+        if process is not None:
+            process.kill()
+        self.route_button.hide()
+        self.route_button.setEnabled(True)
+        self.route_result.hide()
+
+    def tailscale_peer(self):
+        if not self.approved or self.phone is None or network_kind(self.host.currentText()) != "tailscale":
+            return None
+        peer = self.phone.peerAddress().toString()
+        return peer if peer and network_kind(peer) == "tailscale" else None
+
+    def try_direct(self):
+        # Ask the installed client to negotiate a path to this authenticated
+        # peer only. Keep the pinned WebSocket and its permissions intact.
+        peer = self.tailscale_peer()
+        if not peer or self.route_process is not None:
+            return
+        self.route_result.show()
+        binary = tailscale_binary()
+        if not binary:
+            self.route_result.setText(label("找不到 Tailscale 命令行工具。", "Tailscale CLI not found."))
+            return
+        self.route_button.setEnabled(False)
+        self.route_result.setText(label("正在尝试直连…", "Trying a direct connection…"))
+        process = self.route_process = QProcess(self)
+
+        def finish(*_):
+            process.deleteLater()
+            if self.route_process is not process:
+                return
+            self.route_process = None
+            self.route_button.setEnabled(True)
+            route = ping_route(bytes(process.readAllStandardOutput()).decode(errors="replace"))
+            if route == "direct":
+                result = label("本次检测为 Tailscale 直连。", "Tailscale reported a direct connection.")
+            elif route == "relay":
+                result = label("仍在中继。可切换网络后重试。同一 Wi-Fi 下也可用局域网地址单独配对。",
+                               "Still relayed. Retry on another network or pair separately over LAN on the same Wi-Fi.")
+            else:
+                result = label("未能确认路径，请检查两端 Tailscale 状态。", "Path unknown. Check Tailscale on both devices.")
+            self.route_result.setText(result)
+
+        process.finished.connect(finish)
+        process.errorOccurred.connect(finish)
+        timeout = QTimer(process, interval=20000, singleShot=True)
+        timeout.timeout.connect(process.kill)
+        timeout.start()
+        process.start(binary, ["ping", "--c=5", "--timeout=2s", "--until-direct=true", peer])
+
     def measure_latency(self):
         if not self.approved or self.phone is None:
             return
@@ -1642,6 +1716,7 @@ class Pairing(QDialog):
                 set_phone_tip(button, active)
 
     def wait_for_phone(self):
+        self.reset_route()
         self.probe_timer.stop()
         self.probe = self.latency_ms = None
         self.hide_button.show()
@@ -2192,6 +2267,7 @@ class Pairing(QDialog):
         self.identity = None
         self.remember.hide()
         self.approved = True
+        self.route_button.setVisible(bool(self.tailscale_peer()))
         self.connected_at = time.monotonic()
         if initial:
             self.begin_duration()
@@ -2380,6 +2456,7 @@ class Pairing(QDialog):
         QTimer.singleShot(1500, socket.deleteLater)
 
     def stop(self):
+        self.reset_route()
         for _, term, _ in self.targets.values():
             self.release_turn(term)
         self.log_connection("stopped")

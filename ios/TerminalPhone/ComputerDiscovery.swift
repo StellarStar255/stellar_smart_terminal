@@ -4,16 +4,12 @@ import Network
 extension Invite {
     var title: String { name.flatMap { $0.isEmpty ? nil : $0 } ?? host }
 
-    var isTailscale: Bool {
-        var ip = in_addr()
-        return inet_pton(AF_INET, host, &ip) == 1 && UInt32(bigEndian: ip.s_addr) >> 22 == 0x191
-    }
+    var isTailscale: Bool { Self.networkKind(host) == .tailscale }
 
     func moved(to ip: String) -> Invite? {
         var copy = self
         copy.host = ip
-        guard copy.endpoint != nil, copy.isTailscale == isTailscale,
-              (ip == "127.0.0.1") == (host == "127.0.0.1") else { return nil }
+        guard copy.endpoint != nil, Self.networkKind(ip) == Self.networkKind(host) else { return nil }
         return copy
     }
 }
@@ -63,7 +59,7 @@ final class ComputerDiscovery {
     }
 
     func begin() {
-        let lan = records.filter { !$0.isTailscale && $0.host != "127.0.0.1" }
+        let lan = records.filter { Invite.networkKind($0.host) == .lan }
         canResolve = !lan.isEmpty || records.contains { $0.isTailscale && $0.magicDNS.map(Self.validDNS) == true }
         if !lan.isEmpty {
             let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_stellar-term._tcp", domain: "local."), using: .tcp)
@@ -87,7 +83,14 @@ final class ComputerDiscovery {
             probe(record)
             if record.isTailscale, let dns = record.magicDNS, Self.validDNS(dns) {
                 Task { [weak self] in
-                    let ip = await Task.detached { Self.resolve(dns) }.value
+                    // Keep one alternate per computer. Prefer a changed address
+                    // in the saved family, otherwise try the other family.
+                    let ip = await Task.detached { () -> String? in
+                        let ipv6 = record.host.contains(":")
+                        if let same = Self.resolve(dns, ipv6: ipv6), same != record.host,
+                           record.moved(to: same) != nil { return same }
+                        return Self.resolve(dns, ipv6: !ipv6)
+                    }.value
                     if let ip, let candidate = record.moved(to: ip) { self?.alternate(candidate) }
                 }
             }
@@ -105,13 +108,13 @@ final class ComputerDiscovery {
             name.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 }
     }
 
-    private nonisolated static func resolve(_ name: String) -> String? {
+    private nonisolated static func resolve(_ name: String, ipv6: Bool) -> String? {
         var hints = addrinfo()
-        hints.ai_family = AF_INET
+        hints.ai_family = ipv6 ? AF_INET6 : AF_INET
         var list: UnsafeMutablePointer<addrinfo>?
         guard getaddrinfo(name + ".", nil, &hints, &list) == 0, let list else { return nil }
         defer { freeaddrinfo(list) }
-        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
         guard getnameinfo(list.pointee.ai_addr, list.pointee.ai_addrlen, &buffer, socklen_t(buffer.count),
                           nil, 0, NI_NUMERICHOST) == 0 else { return nil }
         return String(cString: buffer)
