@@ -1091,6 +1091,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
         tab.docked_screen = dock
         self.addCleanup(setattr, tab, "docked_screen", None)
         tab.geometry = Mock(return_value=handle)
+        panel.screen = Mock(return_value=dock)
+        panel.frameGeometry = Mock(return_value=QRect(-300, 150, 300, 450))
         appkit, quartz, objc = Mock(), Mock(), Mock()
         appkit.NSApplication.sharedApplication().isHidden.return_value = False
         appkit.NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier.return_value = -1
@@ -1121,6 +1123,13 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 with self.subTest(scene=scene):
                     quartz.CGWindowListCopyWindowInfo.return_value = [clicked, *scene]
                     self.assertEqual(tab._can_show_in_background(), expected)
+                    # The window order can change between two hover polls.
+                    self.assertEqual(tab._can_show_in_background(check_panel=True), expected)
+            # A separate foreground window can also move back to this display
+            # without overlapping the panel.
+            quartz.CGWindowListCopyWindowInfo.return_value = [
+                window(5, QRect(-950, 0, 100, 100), -1), terminal]
+            self.assertFalse(tab._can_show_in_background(check_panel=True))
 
     def test_background_edge_tab_tracks_other_display_without_raising(self):
         from unittest.mock import patch
@@ -1149,6 +1158,17 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 tab.sync_background_visibility()
                 self.assertEqual(tab.isVisible(), elsewhere)
                 self.assertEqual(tab.hover_timer.isActive(), elsewhere)
+            # A rapid application switch must not leave a stale tool on top
+            # during the half-second wait for activation events to settle.
+            tab._focus_settle.start()
+            other.return_value = False
+            tab._application_state_changed(Qt.ApplicationState.ApplicationInactive)
+            self.assertFalse(tab.isVisible())
+            self.assertFalse(tab.hover_timer.isActive())
+            tab._focus_settle.stop()
+            other.return_value = True
+            tab._finish_focus_change()
+            self.assertTrue(tab.isVisible())
             raise_tab.assert_not_called()
             panel.hide()
             self.assertFalse(tab._background_timer.isActive())

@@ -2059,6 +2059,10 @@ class _NavigatorEdgeTab(QWidget):
                 self.timer.stop()
                 self.hover_timer.stop()
                 self._stop_background_checks()
+                # Defer ordering in, but never leave a stale handle above
+                # another app while waiting for the activation burst to end.
+                if not active and self.docked_screen is not None and self.isVisible():
+                    self.hide()
                 return
             if active:
                 self._stop_input_recovery()
@@ -2866,9 +2870,9 @@ class _NavigatorEdgeTab(QWidget):
             return False
         windows = CGWindowListCopyWindowInfo(
             kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID)
-        handle = not check_panel and self.docked_screen is not None
+        docked = self.docked_screen is not None
         # A click elsewhere can leave the terminal covered on this display.
-        if handle and not self._foreground_on_other_screen(windows or ()):
+        if docked and not self._foreground_on_other_screen(windows or ()):
             return False
 
         import objc
@@ -2877,10 +2881,12 @@ class _NavigatorEdgeTab(QWidget):
             for w in QApplication.topLevelWidgets()
             if isinstance(w, main_window.MainWindow) and w.isVisible() and not w.isMinimized()
         }
-        screen = self.docked_screen if handle else self.panel.screen()
-        footprint = self.geometry() if handle else self.panel.frameGeometry()
+        # A hover can race a window-order change. Check the docked screen
+        # again immediately before expanding, using the full panel footprint.
+        screen = self.docked_screen if docked else self.panel.screen()
+        footprint = self.panel.frameGeometry() if check_panel or not docked else self.geometry()
         return self._terminal_visible_behind_panel(
-            windows or (), terminal_ids, screen.geometry(), footprint, require_front=handle)
+            windows or (), terminal_ids, screen.geometry(), footprint, require_front=docked)
 
     def _foreground_on_other_screen(self, windows):
         from AppKit import NSWorkspace
