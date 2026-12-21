@@ -119,12 +119,19 @@ class RelayPage(QWidget):
             self.phone.setText(typed)
             self.boot.setChecked(boot)
 
+    def update_routes(self):
+        dialog = self.dialog
+        label = self.label
+        port = dialog.server.serverPort() or getattr(dialog, "saved_port", 0)
+        prefix = f"TCP {port} · " if port else ""
+        self.routes.setText(prefix + label("已配置：", "Configured: ") + (", ".join(
+            item["host"] + ("" if item.get("enabled") else label("（停用）", " (disabled)"))
+            for item in dialog.relay_routes) or "—"))
+
     def select(self):
         dialog = self.dialog
         label = self.label
-        self.routes.setText(label("已配置：", "Configured: ") + (", ".join(
-            item["host"] + ("" if item.get("enabled") else label("（停用）", " (disabled)"))
-            for item in dialog.relay_routes) or "—"))
+        self.update_routes()
         self.phone.clear()
         self.boot.setChecked(True)
         self.result.setText(label("先记住手机并通过 Tailscale 共享。安装前请核对手机 IP。",

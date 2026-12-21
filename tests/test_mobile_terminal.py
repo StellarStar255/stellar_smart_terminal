@@ -2854,3 +2854,37 @@ def test_relay_management_keeps_pairing_and_isolates_ssh_hosts(share, monkeypatc
     assert updated["relayRoutes"] == [] and updated["hash"] == record["hash"]
     assert len(calls) == 3 and not writes
     client.abort()
+
+
+def test_live_relay_reload_bound_to_pairing_and_listener(share, monkeypatch):
+    dialog, writes = share
+    client, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: any("credential" in frame for frame in frames))
+    desktop, phone, relay = ("fd7a:115c:a1e0::" + suffix for suffix in ("20", "21", "22"))
+    monkeypatch.setattr(dialog.host, "currentText", lambda: desktop)
+    monkeypatch.setattr(dialog.phone, "peerAddress", lambda: mobile.QHostAddress(phone))
+    route = dict(host=relay, phone=phone, desktop=desktop, alias="orchard", enabled=True)
+    record = json.loads(dialog.device_file.read_text())
+    record.update(host=desktop, relayRoutes=[route])
+    for changes in (dict(hash="a" * 64), dict(port=0), dict(host=phone)):
+        mobile.save_device(dialog.device_file, dict(record, **changes))
+        dialog.check_address()
+        assert not dialog.relay_hosts()
+    mobile.save_device(dialog.device_file, record)
+    dialog.check_address()
+    wait_for(lambda: any(frame.get("relayHosts") == [relay] for frame in frames))
+    assert not dialog.route_button.isHidden() and dialog.approved
+    monkeypatch.setattr(dialog.phone, "peerAddress", lambda: mobile.QHostAddress(relay))
+    dialog.latency_ms = 54
+    dialog.update_latency_tip()
+    assert dialog.route_button.isHidden()
+    assert relay in dialog.route_status.text() and "54 ms" in dialog.route_status.text()
+    frames.clear()
+    mobile.save_device(dialog.device_file, dict(record, relayRoutes=[]))
+    dialog.check_address()
+    wait_for(lambda: any(frame.get("relayHosts") == [] for frame in frames))
+    assert dialog.approved and not writes
+    client.abort()

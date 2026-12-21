@@ -589,7 +589,9 @@ class Pairing(QDialog):
         self.route_button.clicked.connect(self.try_direct)
         self.route_result = QLabel()
         self.route_result.setWordWrap(True)
-        for widget in (self.route_button, self.route_result):
+        self.route_status = QLabel()
+        self.route_status.setWordWrap(True)
+        for widget in (self.route_status, self.route_button, self.route_result):
             widget.hide()
             connection.addWidget(widget)
         self.permission_note = QLabel(self.permission_text())
@@ -741,11 +743,7 @@ class Pairing(QDialog):
         except (OSError, ValueError, KeyError, TypeError):
             return
         self.settings_hash = digest
-        routes = record.get("relayRoutes")
-        if isinstance(routes, list):
-            self.relay_routes = [r for r in routes[:MAX_RELAYS] if isinstance(r, dict)
-                                 and all(overlay(r.get(k)) for k in ("host", "phone", "desktop"))
-                                 and isinstance(r.get("alias"), str)]
+        self.relay_routes = self.saved_routes(record)
         if isinstance(record.get("name"), str):
             self.nickname.setText(record["name"])
         if requires_review(self.device_file):
@@ -1619,7 +1617,11 @@ class Pairing(QDialog):
     def check_address(self):
         if self.expire_if_due():
             return
-        if not self.persistent or self.phone is not None or not self.valid():
+        if not self.persistent or not self.valid():
+            return
+        if self.server.isListening() and overlay(self.host.currentText()):
+            self.reload_routes()
+        if self.phone is not None:
             return
         available = list(addresses())
         old = self.host.currentText()
@@ -1655,14 +1657,44 @@ class Pairing(QDialog):
         self.advertise()
         self.wait_for_phone()
 
+    @staticmethod
+    def saved_routes(record):
+        routes = record.get("relayRoutes")
+        if not isinstance(routes, list):
+            return []
+        return [r for r in routes[:MAX_RELAYS] if isinstance(r, dict)
+                and all(overlay(r.get(k)) for k in ("host", "phone", "desktop"))
+                and isinstance(r.get("alias"), str)]
+
+    def reload_routes(self):
+        # Another manager can atomically replace the pairing while a socket is live.
+        # Only import routes for this listener. Never reload permissions in place.
+        try:
+            record = json.loads(self.device_file.read_text())
+        except (OSError, ValueError):
+            return
+        if (not isinstance(record, dict) or not self.settings_hash or record.get("hash") != self.settings_hash
+                or record.get("port") != self.server.serverPort() or record.get("host") != self.host.currentText()
+                or not isinstance(record.get("relayRoutes"), list)):
+            return
+        routes = self.saved_routes(record)
+        if routes != self.relay_routes:
+            self.apply_routes(routes)
+
     def set_relay_routes(self, routes):
         record = json.loads(self.device_file.read_text())
         if not self.settings_hash or record.get("hash") != self.settings_hash:
             raise ValueError("Pairing changed")
         record["relayRoutes"] = routes
         save_device(self.device_file, record)
+        self.apply_routes(routes)
+
+    def apply_routes(self, routes):
         self.relay_routes = routes
+        self.relay_page.update_routes()
         if self.approved:
+            self.reset_route()
+            self.update_route_status()
             self.refresh()
 
     def relay_hosts(self):
@@ -1676,6 +1708,27 @@ class Pairing(QDialog):
         self.route_button.hide()
         self.route_button.setEnabled(True)
         self.route_result.hide()
+        self.route_status.hide()
+
+    def update_route_status(self):
+        if not self.approved or self.phone is None or not overlay(self.host.currentText()):
+            self.route_status.hide()
+            return
+        peer = self.phone.peerAddress().toString()
+        hosts = self.relay_hosts()
+        if peer in hosts:
+            text = label("正在使用 Stellar Relay", "Using Stellar Relay") + " · " + peer
+        elif hosts:
+            text = label("当前使用电脑原地址，可在手机「连接诊断」中测速。",
+                         "Using the desktop address. Compare routes in phone diagnostics.")
+        else:
+            text = label("当前端口没有启用 Stellar Relay，请在「中继」中配置。",
+                         "No Stellar Relay enabled for this port. Set one up in Relays.")
+        if self.latency_ms is not None:
+            text = f"{self.latency_ms} ms · {text}"
+        self.route_status.setText(text)
+        self.route_status.show()
+        self.route_button.setVisible(bool(self.tailscale_peer()))
 
     def tailscale_peer(self):
         if not self.approved or self.phone is None or network_kind(self.host.currentText()) != "tailscale":
@@ -1708,8 +1761,8 @@ class Pairing(QDialog):
             if route == "direct":
                 result = label("本次检测为 Tailscale 直连。", "Tailscale reported a direct connection.")
             elif route == "relay":
-                result = label("仍在中继。可切换网络后重试。同一 Wi-Fi 下也可用局域网地址单独配对。",
-                               "Still relayed. Retry on another network or pair separately over LAN on the same Wi-Fi.")
+                result = label("Tailscale 未能直连手机，仍通过 Tailscale 中继。",
+                               "Tailscale still uses a relay to reach the phone.")
             else:
                 result = label("未能确认路径，请检查两端 Tailscale 状态。", "Path unknown. Check Tailscale on both devices.")
             self.route_result.setText(result)
@@ -1737,6 +1790,7 @@ class Pairing(QDialog):
             self.update_latency_tip()
 
     def update_latency_tip(self):
+        self.update_route_status()
         if self.sharing_badge is not None:
             self.sharing_badge.setToolTip(self.summary())
         active = sharing_windows()
@@ -2298,11 +2352,11 @@ class Pairing(QDialog):
         self.identity = None
         self.remember.hide()
         self.approved = True
-        self.route_button.setVisible(bool(self.tailscale_peer()))
         self.connected_at = time.monotonic()
         if initial:
             self.begin_duration()
         self.probe = self.latency_ms = None
+        self.update_route_status()
         self.measure_latency()
         self.probe_timer.start()
         self.connection_id = secrets.token_hex(6)
