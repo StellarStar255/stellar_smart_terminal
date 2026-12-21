@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 extension Link {
     func attentionSummary(at date: Date) -> String {
@@ -118,10 +119,61 @@ private struct ReplyEditor: View {
     }
 }
 
-struct ScreenSearch: View {
+// Give UIKit one persistent anchor for each menu in the history toolbar.
+private struct HistoryMenu: UIViewRepresentable {
+    let title: String
+    let actions: () -> [UIAction]
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setTitle(title, for: .normal)
+        button.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.showsMenuAsPrimaryAction = true
+        button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [actions] complete in
+            complete(actions())
+        }])
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {}
+}
+
+// ScreenSearch reads a snapshot. Live output is sampled by its TimelineView.
+// Only page changes and access revocation should invalidate the history UI.
+@MainActor
+private final class HistoryUpdates: ObservableObject {
+    private var observation: AnyCancellable?
+
+    init(_ link: Link) {
+        observation = link.$history.map { $0?.revision }.removeDuplicates()
+            .combineLatest(link.$canReadHistory.removeDuplicates(),
+                           link.$loadingHistory.removeDuplicates(),
+                           link.$historyError.removeDuplicates())
+            .dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+}
+
+struct ScreenSearch: View, Equatable {
+    // The snapshot belongs to this presentation. TimelineView and HistoryUpdates
+    // deliver changes without replacing the navigation stack on each live frame.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.link === rhs.link && lhs.historyMode == rhs.historyMode && lhs.size == rhs.size
+    }
+
     @State var snapshot: String
-    @ObservedObject var link: Link
+    let link: Link
     let historyMode: Bool
+    @StateObject private var updates: HistoryUpdates
+
+    init(snapshot: String, link: Link, historyMode: Bool, size: Double) {
+        _snapshot = State(initialValue: historyMode ? link.history?.text ?? "" : snapshot)
+        self.link = link
+        self.historyMode = historyMode
+        self.size = size
+        _updates = StateObject(wrappedValue: HistoryUpdates(link))
+    }
     @State private var jumpNotice = ""
     @State private var jumpRange: NSRange?
     @State private var searchingOlder = false
@@ -167,7 +219,7 @@ struct ScreenSearch: View {
         let previous = prepend && ranges.indices.contains(index) ? ranges[index].location + shift : nil
         generation = page.generation
         snapshot = page.text
-        if prepend, let old = jumpRange {
+        if prepend, shift >= 0, let old = jumpRange {
             jumpRange = NSRange(location: old.location + shift, length: old.length)
         } else { jumpRange = nil; jumpNotice = "" }
         search(previous: previous, shift: shift, hasMore: !page.before.isEmpty)
@@ -246,16 +298,18 @@ struct ScreenSearch: View {
     }
 
     private var searchOptions: some View {
-        Menu {
-            Button("第一处匹配") { index = 0; navigate(0) }.disabled(ranges.isEmpty)
-            Button("最后一处匹配") { index = ranges.count - 1; navigate(0) }.disabled(ranges.isEmpty)
-            Toggle("区分大小写", isOn: $matchCase)
-            Toggle("正则表达式", isOn: $regex)
-            Toggle("预览上下文", isOn: $preview)
-        } label: {
-            Image(systemName: matchCase || regex || preview ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                .frame(width: 36, height: 44)
-        }.accessibilityLabel("搜索选项")
+        StableMenu(state: [ranges.isEmpty, matchCase, regex, preview]) {
+            Menu {
+                Button("第一处匹配") { index = 0; navigate(0) }.disabled(ranges.isEmpty)
+                Button("最后一处匹配") { index = ranges.count - 1; navigate(0) }.disabled(ranges.isEmpty)
+                Toggle("区分大小写", isOn: $matchCase)
+                Toggle("正则表达式", isOn: $regex)
+                Toggle("预览上下文", isOn: $preview)
+            } label: {
+                Image(systemName: matchCase || regex || preview ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .frame(width: 36, height: 44)
+            }.accessibilityLabel("搜索选项")
+        }.equatable()
     }
 
     private var contextText: String {
@@ -318,6 +372,9 @@ struct ScreenSearch: View {
             jumpNotice = "已加载内容中未找到匹配行"
             return
         }
+        // A page may have arrived while the menu was open. Match the text
+        // and UTF-16 offsets to the same page before applying a jump.
+        if generation != page.generation || snapshot != page.text { updatePage() }
         jumpNotice = kind == .command ? "按电脑端命令标记定位" : "按行内文字匹配，可能不准确"
         searchingOlder = false
         focus += 1
@@ -343,18 +400,26 @@ struct ScreenSearch: View {
                     Button("加载更早内容") { link.loadHistory() }.disabled(link.loadingHistory)
                 }
                 Spacer()
-                Menu("命令") {
-                    Button("分段阅读") { readingCommands = true }.disabled(page.commands.isEmpty)
-                    Button("复制最近命令输出") {
-                        if let row = page.commands.last { copyOutput(page.output(after: row)) }
-                        else { jumpNotice = "没有命令标记，请先加载更早内容" }
+                HistoryMenu(title: "命令") {
+                    let empty = link.history?.commands.isEmpty != false
+                    return [
+                        UIAction(title: "分段阅读", attributes: empty ? .disabled : []) { _ in
+                            if link.canReadHistory { readingCommands = true }
+                        },
+                        UIAction(title: "复制最近命令输出") { _ in
+                            if let current = link.history, let row = current.commands.last {
+                                copyOutput(current.output(after: row))
+                            } else { jumpNotice = "没有命令标记，请先加载更早内容" }
+                        }
+                    ]
+                }.fixedSize()
+                HistoryMenu(title: "跳转") {
+                    Destination.allCases.map { kind in
+                        UIAction(title: kind.rawValue) { _ in
+                            if link.canReadHistory { jump(kind) }
+                        }
                     }
-                }
-                Menu("跳转") {
-                    ForEach(Destination.allCases, id: \.self) { kind in
-                        Button(kind.rawValue) { jump(kind) }
-                    }
-                }
+                }.fixedSize()
             }
             Spacer()
             Button("刷新") { link.loadHistory(refresh: true) }.disabled(link.loadingHistory)
@@ -485,7 +550,7 @@ private struct HighlightedSnapshot: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         let cache = context.coordinator
-        let changed = cache.text != text
+        let changed = cache.text != text || view.textStorage.length != text.utf16.count
         guard changed || cache.ranges != ranges || cache.index != index || cache.focus != focus else { return }
         let shouldFocus = cache.focus != focus
         let preserve = changed && !shouldFocus && !cache.text.isEmpty && text.hasSuffix(cache.text)
@@ -510,26 +575,33 @@ private struct HighlightedSnapshot: UIViewRepresentable {
         }
         cache.focus = focus
         let storage = view.textStorage
+        func fits(_ range: NSRange) -> Bool {
+            range.location >= 0 && range.location <= storage.length &&
+                range.length >= 0 && range.length <= storage.length - range.location
+        }
         storage.beginEditing()
         if cache.ranges != ranges {
             storage.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: storage.length))
             // Keep every result navigable without styling thousands of
             // individual spaces when searching a large history snapshot.
-            for range in ranges.prefix(1000) {
+            for range in ranges.prefix(1000) where fits(range) {
                 storage.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.25), range: range)
             }
-        } else if ranges.indices.contains(cache.index), cache.index >= 1000 {
-            storage.removeAttribute(.backgroundColor, range: ranges[cache.index])
-        } else if ranges.indices.contains(cache.index) {
-            storage.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.25), range: ranges[cache.index])
+        } else if ranges.indices.contains(cache.index), fits(ranges[cache.index]) {
+            if cache.index >= 1000 {
+                storage.removeAttribute(.backgroundColor, range: ranges[cache.index])
+            } else {
+                storage.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.25), range: ranges[cache.index])
+            }
         }
-        if ranges.indices.contains(index) {
+        let valid = ranges.indices.contains(index) && fits(ranges[index])
+        if valid {
             storage.addAttribute(.backgroundColor, value: UIColor.systemOrange.withAlphaComponent(0.75), range: ranges[index])
         }
         storage.endEditing()
         cache.ranges = ranges
         cache.index = index
-        guard shouldFocus, ranges.indices.contains(index) else { return }
+        guard shouldFocus, valid else { return }
         let target = ranges[index]
         DispatchQueue.main.async { [weak view] in
             guard let view, view.window != nil, cache.index == index,

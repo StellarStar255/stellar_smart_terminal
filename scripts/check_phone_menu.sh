@@ -43,7 +43,8 @@ schemes:
     test:
       targets: [MenuTests]
 YML
-sed -i '' 's/link.startOnce()/link.simulateMenuFeed()/' TerminalPhone/TerminalPhone.swift
+sed -i '' -e 's/link.startOnce()/link.simulateMenuFeed()/' \
+    -e 's/^[ ]*settingsMenu(previous, label: previousLabel)$/            settingsMenu(previous, label: previousLabel).accessibilityValue("font-\\(Int(textSize))")/'  TerminalPhone/TerminalPhone.swift
 cat >> TerminalPhone/Link.swift <<'SWIFT'
 
 extension Link {
@@ -53,17 +54,40 @@ extension Link {
         remoteControl = true
         canLocate = true
         target = "piano"
+        history = History(rows: ["print track", "song"], commands: [0], before: "")
+        let churn = ProcessInfo.processInfo.arguments.contains("-MenuChurn")
+        if churn {
+            inputAction = InputAction(take: false, revision: "start", target: target)
+            draft = "Saved note"
+        }
         screen = "Playing"
+        panes = [Pane(session: "music", id: target, name: "Piano")]
+        panes.append(Pane(session: "strings", id: "violin", name: "Violin"))
+        func event(_ i: Int) -> PhoneEvent {
+            PhoneEvent(["id": String(i), "target": target, "kind": i == 0 ? "idle" : i >= 24 ? "alert" : "waiting",
+                        "time": String(100000 + i)])!
+        }
+        events = (0..<24).map(event)
         Task {
-            try? await Task.sleep(for: .seconds(9))
-            for i in 0..<40 {
-                try? await Task.sleep(for: .milliseconds(1050))
+            try? await Task.sleep(for: .seconds(6))
+            for i in 0..<900 {
+                try? await Task.sleep(for: .milliseconds(80))
                 screen = "Track " + String(i)
-                latency = i % 2 == 0 ? 40 : 124
+                if i % 10 == 0 {
+                    latency = i % 20 == 0 ? 40 : 424
+                    desktopPath = i % 20 == 0 ? "direct" : "peer-relay"
+                    if churn {
+                        inputAction = InputAction(take: false, revision: String(i), target: target)
+                        draft = "Saved note " + String(i)
+                    }
+                    let item = event(i + 24)
+                    events.append(item)
+                    notice = item
+                }
             }
         }
     }
 }
 SWIFT
 xcodegen generate
-xcodebuild -scheme MenuCheck -destination "platform=iOS Simulator,id=$device" -derivedDataPath build -parallel-testing-enabled NO test
+xcodebuild -scheme MenuCheck -destination "platform=iOS Simulator,id=$device" -derivedDataPath build -parallel-testing-enabled NO "$@" test

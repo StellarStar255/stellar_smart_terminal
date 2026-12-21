@@ -1,24 +1,134 @@
 import XCTest
+
+@MainActor
 final class MenuTests: XCTestCase {
-    @MainActor func testScroll() {
+    private func launch(_ arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchArguments += arguments
         app.launch()
-        let button = app.buttons["终端设置与断开连接"].firstMatch
-        XCTAssertTrue(button.waitForExistence(timeout: 6))
-        button.tap()
-        sleep(1)
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.55))
-        start.press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.09)), withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(app.buttons["终端设置与断开连接"].firstMatch.waitForExistence(timeout: 8))
+        return app
+    }
+
+    private func item(_ label: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    private func scroll(_ app: XCUIApplication) {
+        usleep(450000)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.50))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.08))
+        start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
         usleep(600000)
-        let end = app.descendants(matching: .any).matching(NSPredicate(format:"label == %@", "断开连接")).firstMatch
+    }
+
+    private func stable(_ end: XCUIElement, samples: Int = 11) {
         var anchor: CGFloat?
-        for _ in 0..<11 {
-            guard end.exists else { XCTFail("bottom vanished"); return }
+        for _ in 0..<samples {
+            guard end.exists && end.isHittable else { XCTFail("Menu item moved off screen"); return }
             let y = end.frame.midY
-            print("menu bottom", y)
             if let anchor { XCTAssertEqual(y, anchor, accuracy: 3) } else { anchor = y }
-            guard end.isHittable else { XCTFail("bottom at \(y)"); return }
             usleep(500000)
         }
+    }
+
+    func testScrollAndRepeatSize() {
+        let app = launch()
+        app.buttons["终端设置与断开连接"].firstMatch.tap()
+        XCTAssertTrue(item("连接诊断", in: app).isHittable)
+        scroll(app)
+        stable(item("断开连接", in: app))
+        for (label, size) in [("放大字号", 15), ("放大字号", 16), ("缩小字号", 15), ("重置字号", 14)] {
+            let control = item(label, in: app)
+            guard control.exists && control.isHittable else { XCTFail(label); return }
+            control.tap()
+            XCTAssertEqual(app.buttons["终端设置与断开连接"].firstMatch.value as? String, "font-\(size)")
+        }
+        XCTAssertTrue(item("断开连接", in: app).isHittable)
+    }
+
+    func testReminders() {
+        let app = launch()
+        app.buttons["提醒"].firstMatch.tap()
+        scroll(app)
+        let oldest = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "输出停顿")).firstMatch
+        for _ in 0..<4 {
+            if oldest.exists && oldest.isHittable { break }
+            scroll(app)
+        }
+        stable(oldest)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()
+        app.buttons["有新提醒"].firstMatch.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "终端触发了提醒规则"))
+            .firstMatch.waitForExistence(timeout: 3))
+    }
+
+    func testInput() {
+        let app = launch()
+        app.buttons["更多输入方式"].firstMatch.tap()
+        stable(item("编辑多行文字", in: app))
+    }
+
+    func testRotateAndLargeType() {
+        let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            app.buttons["终端设置与断开连接"].firstMatch.tap()
+            XCTAssertTrue(item("连接诊断", in: app).isHittable)
+            let end = item("断开连接", in: app)
+            for _ in 0..<4 {
+                if end.exists && end.isHittable { break }
+                scroll(app)
+            }
+            stable(end, samples: 4)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.4)).tap()
+        }
+    }
+
+    func testKeyboardAndHand() {
+        let app = launch()
+        app.buttons["打开键盘"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["收起键盘"].firstMatch.waitForExistence(timeout: 4))
+        app.buttons["收起键盘"].firstMatch.tap()
+        app.buttons["终端设置与断开连接"].firstMatch.tap()
+        scroll(app)
+        item("单手操作", in: app).tap()
+        XCTAssertTrue(item("左手", in: app).waitForExistence(timeout: 3))
+        item("右手", in: app).tap()
+        XCTAssertTrue(app.buttons["终端设置与断开连接"].firstMatch.isHittable)
+    }
+
+    func testLongStayAndRepeatedOpen() {
+        let app = launch(["-MenuChurn"])
+        let settings = app.buttons["终端设置与断开连接"].firstMatch
+        for cycle in 0..<4 {
+            settings.tap()
+            scroll(app)
+            stable(item("断开连接", in: app), samples: cycle == 0 ? 45 : 2)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.5)).tap()
+        }
+    }
+
+    func testHistoryMenu() {
+        let app = launch()
+        app.buttons["终端设置与断开连接"].firstMatch.tap()
+        item("回滚历史与跳转", in: app).tap()
+        app.buttons["跳转"].firstMatch.tap()
+        let recent = item("最近命令", in: app)
+        stable(recent, samples: 6)
+        recent.tap()
+        XCTAssertTrue(app.staticTexts["按电脑端命令标记定位"].firstMatch.waitForExistence(timeout: 3))
+        app.buttons["命令"].firstMatch.tap()
+        stable(item("分段阅读", in: app), samples: 4)
+    }
+
+    func testPaneMenu() {
+        let app = launch()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Violin")).firstMatch.press(forDuration: 1)
+        let change = item("切换到此终端", in: app)
+        XCTAssertTrue(change.waitForExistence(timeout: 3))
+        stable(change, samples: 6)
     }
 }

@@ -127,7 +127,7 @@ private enum PairedComputer {
     }
 }
 
-struct PhoneEvent: Identifiable {
+struct PhoneEvent: Identifiable, Equatable {
     let id: String
     let target: String
     let title: String
@@ -150,7 +150,7 @@ struct PhoneEvent: Identifiable {
     }
 }
 
-struct Project: Identifiable {
+struct Project: Identifiable, Equatable {
     let id: String
     let name: String
 }
@@ -787,6 +787,13 @@ final class Link: ObservableObject {
     @Published private var recentSessions: [String] = []
     @Published private var aliases: [String: String] = [:]
 
+    var previousPane: Pane? {
+        for session in recentSessions {
+            if let pane = panes.first(where: { $0.session == session && $0.id != target }) { return pane }
+        }
+        return nil
+    }
+
     var recentPanes: [Pane] {
         recentSessions.compactMap { session in
             panes.first { $0.session == session && $0.id != target }
@@ -984,7 +991,7 @@ final class Link: ObservableObject {
 
     private func updateEvents(_ rows: [[String: String]]) {
         let items = rows.compactMap(PhoneEvent.init)
-        events = items
+        if events != items { events = items }
         // A pause is history only. A prompt can also be resolved while offline.
         let active = items.filter { event in
             event.kind == "alert" || (event.kind == "waiting" &&

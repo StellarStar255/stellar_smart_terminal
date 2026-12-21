@@ -58,18 +58,81 @@ private struct ConsoleLayer<Content: View>: View {
     var body: some View { content() }
 }
 
-// A presented native Menu can reset its scroll offset when SwiftUI replaces
-// its actions. Only rebuild for changes that affect the actions themselves.
-private struct SettingsMenu<Content: View>: View, Equatable {
-    let state: SettingsMenuState
+// Compare only inputs that change the visible commands. Live terminal frames
+// must not replace a native menu while a user is scrolling it.
+struct StableMenu<Key: Equatable, Content: View>: View, Equatable {
+    let state: Key
     @ViewBuilder let content: () -> Content
-
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.state == rhs.state }
+    var body: some View { content() }
+}
 
-    var body: some View {
-        Menu(content: content) {
-            Image(systemName: "ellipsis.circle").font(.system(size: 20)).frame(width: 42, height: 44)
-        }.accessibilityLabel("终端设置与断开连接")
+private struct ComputerOption: Equatable {
+    let pin: String
+    let label: String
+}
+
+private struct PaneMenuState: Equatable {
+    let computer: String?
+    let session, id, project: String
+    let folder: String?
+    let shortcut: Link.ProjectLink?
+    let saved, pinned, current, busy, locate, copyPath: Bool
+}
+
+private struct InputMenuState: Equatable {
+    let pin: String?
+    let target: String
+    let busy, landscape, replies, commands, photos: Bool
+}
+
+// Resolve reminders once per presentation. New arrivals update the badge
+// immediately but cannot insert a row under the user's finger.
+private struct ReminderButton: UIViewRepresentable, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.link === rhs.link && lhs.badge == rhs.badge
+    }
+
+    let link: Link
+    let badge: Bool
+    let showAll: () -> Void
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.tintColor = .white
+        button.showsMenuAsPrimaryAction = true
+        button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak link, showAll] complete in
+            guard let link else { complete([]); return }
+            let pin = link.activePin
+            let all = UIAction(title: "所有电脑的待处理事项", image: UIImage(systemName: "list.bullet")) { _ in showAll() }
+            let notifications = UIAction(title: link.notifications ? "关闭系统本地通知" : "启用系统本地通知") { _ in
+                Task { await link.toggleNotifications() }
+            }
+            var items = link.events.reversed().map { event in
+                let pane = link.panes.first { $0.id == event.target }
+                let action = UIAction(title: event.title) { [weak link] _ in
+                    guard let link, link.activePin == pin, let pane,
+                          link.panes.contains(where: { $0.id == event.target && $0.session == pane.session }) else { return }
+                    if link.notice?.id == event.id { link.notice = nil }
+                    link.choose(pane)
+                }
+                action.subtitle = event.date.formatted(date: .omitted, time: .shortened) + " · " + (pane?.name ?? "终端已关闭")
+                if pane == nil { action.attributes = .disabled }
+                return action
+            }
+            if items.isEmpty { items = [UIAction(title: "暂无提醒", attributes: .disabled) { _ in }] }
+            complete([all, notifications, UIMenu(title: "最近提醒 · 断开期间的记录会在重连时同步",
+                                                   options: .displayInline, children: items)])
+        }])
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        let label = badge ? "有新提醒" : "提醒"
+        guard button.accessibilityLabel != label else { return }
+        button.accessibilityLabel = label
+        button.setImage(UIImage(systemName: badge ? "bell.badge" : "bell",
+                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 18)), for: .normal)
     }
 }
 
@@ -77,12 +140,12 @@ private struct SettingsMenuState: Equatable {
     let computer: String?
     let target: String
     let busy, readOnly, frozen, canLocate, history, commands, hasDraft, otherComputers: Bool
-    let previousID, previousLabel: String?
-    let release: Link.InputAction?
+    let previousID, previousSession, previousLabel: String?
+    let release: Bool
     let recovery: DraftKey?
     let swipe, pinned, wrap: Bool
     let hand: String
-    let size: Double
+    let minimumSize, maximumSize: Bool
 }
 
 private enum Ink {
@@ -228,6 +291,7 @@ struct Console: View {
     }
     @State private var showingIncidents = false
     @State private var choosingPane = false
+    @State private var paneHeight: PresentationDetent = .large
     @State private var renamePane: Pane?
     @State private var paneAlias = ""
     @State private var paneQuery = ""
@@ -356,13 +420,16 @@ struct Console: View {
                 Text("暂时无法连接首选电脑「" + link.computerName(preferred) + "」")
                     .font(.subheadline).foregroundStyle(Ink.amber)
                 if link.computers.count > 1 {
-                    Menu("临时切换电脑") {
-                        ForEach(link.computers.filter { $0.pin != preferred.pin }, id: \.pin) { computer in
-                            Button(link.computerName(computer) + " · " + computer.address) {
-                                link.switchComputer(computer.pin)
+                    let options = link.computers.filter { $0.pin != preferred.pin }.map {
+                        ComputerOption(pin: $0.pin, label: link.computerName($0) + " · " + $0.address)
+                    }
+                    StableMenu(state: options) {
+                        Menu("临时切换电脑") {
+                            ForEach(options, id: \.pin) { item in
+                                Button(item.label) { link.switchComputer(item.pin) }
                             }
                         }
-                    }.disabled(busy)
+                    }.equatable().disabled(busy)
                 }
             }
             if let retryAt = link.retryAt {
@@ -563,33 +630,40 @@ struct Console: View {
         }
     }
 
-    @ViewBuilder private func paneActions(_ pane: Pane) -> some View {
-        copyActions(pane)
-        Button(link.pinned(pane) ? "取消收藏" : "收藏置顶", systemImage: link.pinned(pane) ? "star.slash" : "star") {
-            link.togglePin(pane)
-        }
-        if let shortcut = link.shortcut(for: pane) {
-            let saved = link.projectLinks.contains { $0.id == shortcut.id }
-            Button(saved ? "取消收藏此电脑的项目" : "收藏此电脑的项目", systemImage: "folder.badge.plus") {
-                link.toggleShortcut(shortcut)
+    private func paneActions(_ pane: Pane) -> some View {
+        let shortcut = link.shortcut(for: pane)
+        let state = PaneMenuState(computer: link.activePin, session: pane.session, id: pane.id,
+            project: pane.project, folder: pane.launchFolder, shortcut: shortcut,
+            saved: shortcut.map { item in link.projectLinks.contains { $0.id == item.id } } ?? false,
+            pinned: link.pinned(pane), current: pane.id == link.target, busy: busy,
+            locate: link.canLocate && link.control, copyPath: link.projectPath(pane) != nil)
+        return StableMenu(state: state) {
+            copyActions(pane)
+            Button(state.pinned ? "取消收藏" : "收藏置顶", systemImage: state.pinned ? "star.slash" : "star") {
+                link.togglePin(pane)
             }
-        }
-        Button("编辑终端备注", systemImage: "pencil") {
-            paneAlias = link.alias(pane)
-            renamePane = pane
-        }
-        if pane.id != link.target {
-            Button("切换到此终端", systemImage: "terminal") {
-                choosingPane = false
-                link.choose(pane)
-            }.disabled(busy)
-        }
-        if link.canLocate && link.control {
-            Button(pane.id == link.target ? "在电脑上定位" : "切换并在电脑上定位", systemImage: "scope") {
-                choosingPane = false
-                link.choose(pane, locateOnDesktop: true)
-            }.disabled(busy)
-        }
+            if let shortcut {
+                Button(state.saved ? "取消收藏此电脑的项目" : "收藏此电脑的项目", systemImage: "folder.badge.plus") {
+                    link.toggleShortcut(shortcut)
+                }
+            }
+            Button("编辑终端备注", systemImage: "pencil") {
+                paneAlias = link.alias(pane)
+                renamePane = pane
+            }
+            if !state.current {
+                Button("切换到此终端", systemImage: "terminal") {
+                    choosingPane = false
+                    link.choose(pane)
+                }.disabled(busy)
+            }
+            if state.locate {
+                Button(state.current ? "在电脑上定位" : "切换并在电脑上定位", systemImage: "scope") {
+                    choosingPane = false
+                    link.choose(pane, locateOnDesktop: true)
+                }.disabled(busy)
+            }
+        }.equatable()
     }
 
     private func paneRow(_ pane: Pane) -> some View {
@@ -708,16 +782,18 @@ struct Console: View {
                     Section("可启动的项目") {
                         ForEach(link.orderedProjects) { project in
                             HStack {
-                                Menu {
-                                    Button("新建终端", systemImage: "terminal") {
-                                        choosingPane = false
-                                        link.create("shell", project: project.id)
-                                    }
-                                    Button("启动 Codex", systemImage: "play.circle") {
-                                        choosingPane = false
-                                        link.create("codex", project: project.id)
-                                    }
-                                } label: { Label(project.name, systemImage: "folder") }
+                                StableMenu(state: project) {
+                                    Menu {
+                                        Button("新建终端", systemImage: "terminal") {
+                                            choosingPane = false
+                                            link.create("shell", project: project.id)
+                                        }
+                                        Button("启动 Codex", systemImage: "play.circle") {
+                                            choosingPane = false
+                                            link.create("codex", project: project.id)
+                                        }
+                                    } label: { Label(project.name, systemImage: "folder") }
+                                }.equatable()
                                 .disabled(busy || link.frozen != nil)
                                 Spacer()
                                 favoriteButton(project)
@@ -734,7 +810,7 @@ struct Console: View {
             } message: { _ in Text("仅在本机显示，最多 60 个字。") }
             .navigationTitle(link.activeName ?? "项目与终端").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { choosingPane = false } }
-        }.presentationDetents(link.recentPanes.count > 3 ? [.large] : [.medium, .large])
+        }.presentationDetents([.medium, .large], selection: $paneHeight)
     }
 
     private var routeMetrics: some View {
@@ -985,10 +1061,11 @@ struct Console: View {
                         }
                     }
                 }
-                if link.attentionPanes.isEmpty {
+                let pending = link.attentionPanes
+                if pending.isEmpty {
                     Text("这台电脑暂无等待操作、失败或有新输出的终端。").foregroundStyle(Ink.muted)
                 }
-                ForEach(link.attentionPanes) { pane in
+                ForEach(pending) { pane in
                     Button {
                         showingAttention = false
                         link.choose(pane)
@@ -1055,31 +1132,11 @@ struct Console: View {
     }
 
     private var reminders: some View {
-        Menu {
-            Button("所有电脑的待处理事项", systemImage: "list.bullet") {
-                typing = false
-                showingAttention = true
-            }
-            Button(link.notifications ? "关闭系统本地通知" : "启用系统本地通知") {
-                Task { await link.toggleNotifications() }
-            }
-            Section("最近提醒 · 断开期间的记录会在重连时同步") {
-                if link.events.isEmpty { Text("暂无提醒") }
-                ForEach(link.events.reversed()) { item in
-                    Button {
-                        link.notice = nil
-                        link.select(item.target)
-                    } label: {
-                        Text(item.title)
-                        Text(item.date.formatted(date: .omitted, time: .shortened) + " · " +
-                             (link.panes.first(where: { $0.id == item.target })?.name ?? ""))
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: link.notice == nil && link.attentionPanes.isEmpty ? "bell" : "bell.badge")
-                .font(.system(size: 18)).frame(width: 42, height: 44)
-        }.allowsHitTesting(!busy).accessibilityLabel(link.notice == nil && link.attentionPanes.isEmpty ? "提醒" : "有新提醒")
+        let badge = link.notice != nil || link.panes.contains { $0.unread || $0.state == "waiting" || $0.state == "failed" }
+        return ReminderButton(link: link, badge: badge) {
+            typing = false
+            showingAttention = true
+        }.equatable().frame(width: 42, height: 44).disabled(busy)
     }
 
     private var accessLabel: String {
@@ -1093,97 +1150,104 @@ struct Console: View {
         return "可输入"
     }
 
-    private var settingsMenu: some View {
-        let previous = link.recentPanes.first
+    private func settingsMenu(_ previous: Pane?, label: String?) -> some View {
         let state = SettingsMenuState(
             computer: link.activePin, target: link.target, busy: busy, readOnly: link.readOnly,
             frozen: link.frozen != nil, canLocate: link.canLocate && link.control, history: link.canReadHistory,
             commands: link.composerDestination?.persistent == true, hasDraft: !link.draft.isEmpty,
             otherComputers: link.computers.contains(where: { $0.pin != link.activePin }),
-            previousID: previous?.id, previousLabel: previous.map(link.paneLabel),
-            release: link.inputAction, recovery: link.recoveryKey,
-            swipe: swipeRecents, pinned: pinnedBar, wrap: wrap, hand: hand, size: textSize)
-        return SettingsMenu(state: state) {
-            Toggle("左右滑动切换最近终端", isOn: $swipeRecents)
-            Toggle("显示收藏终端栏", isOn: $pinnedBar)
-            Toggle("本机只读", isOn: $link.readOnly).disabled(busy)
-            if let previous {
-                Button("切回 " + link.paneLabel(previous), systemImage: "arrow.uturn.backward") {
-                    typing = false
-                    link.select(previous.id)
-                }.disabled(busy)
-            }
-            Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
-                typing = false
-                creating = true
-            }.disabled(busy || link.frozen != nil || link.readOnly)
-            if link.canLocate && link.control {
-                Button("在电脑上定位", systemImage: "scope", action: link.locate).disabled(busy)
-            }
-            if link.canReadHistory {
-                Button("回滚历史与跳转", systemImage: "clock.arrow.circlepath") {
-                    typing = false
-                    browsingHistory = true
-                    snapshot = ""
-                    copying = true
-                }.disabled(busy)
-            }
-            Button("全屏阅读", systemImage: "arrow.up.left.and.arrow.down.right") {
-                endEditing()
-                immersive = true
-            }.disabled(busy)
-            Button("搜索与选取终端文字", systemImage: "text.viewfinder") {
-                typing = false
-                browsingHistory = false
-                snapshot = link.frozen ?? link.screen ?? ""
-                copying = true
-            }
-            Button("常用命令", systemImage: "star.square") {
-                typing = false
-                showingCommands = true
-            }.disabled(busy || link.composerDestination?.persistent != true)
-            Button("草稿箱", systemImage: "tray") {
-                typing = false
-                showingDrafts = true
-            }.disabled(busy)
-            if link.frozen == nil, let action = link.inputAction, !action.take {
-                Button("释放输入权", systemImage: "keyboard.chevron.compact.down") {
-                    changingInput = action
-                }.disabled(busy)
-            }
-            if let key = link.recoveryKey {
-                Button("恢复上次未确认的文字", systemImage: "arrow.counterclockwise") {
-                    recovering = key
-                }.disabled(busy)
-            }
-            if !link.draft.isEmpty {
-                Button("清除当前草稿", systemImage: "eraser", role: .destructive) { confirmingClear = link.clearRequest }
-                    .disabled(busy)
-            }
-            Picker("单手操作", selection: $hand) {
-                Text("关闭").tag("none")
-                Text("左手").tag("left")
-                Text("右手").tag("right")
-            }
-            Button("自定义按键栏", systemImage: "keyboard") {
-                typing = false
-                editingKeys = true
-            }
-            Button("连接诊断", systemImage: "waveform.path.ecg") { showingIncidents = true }
-            Section("终端显示") {
-                Toggle("适应屏幕宽度", isOn: $wrap)
-                ControlGroup {
-                    Button("缩小字号", systemImage: "textformat.size.smaller") {
-                        textSize -= 1
-                    }.disabled(textSize <= 10)
-                    Button("重置字号", systemImage: "arrow.counterclockwise") { textSize = 14 }
-                    Button("放大字号", systemImage: "textformat.size.larger") {
-                        textSize += 1
-                    }.disabled(textSize >= 24)
+            previousID: previous?.id, previousSession: previous?.session, previousLabel: label,
+            release: link.frozen == nil && link.inputAction?.take == false, recovery: link.recoveryKey,
+            swipe: swipeRecents, pinned: pinnedBar, wrap: wrap, hand: hand,
+            minimumSize: textSize <= 10, maximumSize: textSize >= 24)
+        return StableMenu(state: state) {
+            Menu {
+                Button("连接诊断", systemImage: "waveform.path.ecg") { showingIncidents = true }
+                Toggle("左右滑动切换最近终端", isOn: $swipeRecents)
+                Toggle("显示收藏终端栏", isOn: $pinnedBar)
+                Toggle("本机只读", isOn: $link.readOnly).disabled(busy)
+                if let previous, let label {
+                    Button("切回 " + label, systemImage: "arrow.uturn.backward") {
+                        typing = false
+                        link.choose(previous)
+                    }.disabled(busy)
                 }
-            }
-            if state.otherComputers { computerMenu }
-            Button("断开连接", systemImage: "power", role: .destructive) { leaving = true }
+                Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
+                    typing = false
+                    creating = true
+                }.disabled(busy || link.frozen != nil || link.readOnly)
+                if link.canLocate && link.control {
+                    Button("在电脑上定位", systemImage: "scope", action: link.locate).disabled(busy)
+                }
+                if link.canReadHistory {
+                    Button("回滚历史与跳转", systemImage: "clock.arrow.circlepath") {
+                        typing = false
+                        browsingHistory = true
+                        snapshot = ""
+                        copying = true
+                    }.disabled(busy)
+                }
+                Button("全屏阅读", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    endEditing()
+                    immersive = true
+                }.disabled(busy)
+                Button("搜索与选取终端文字", systemImage: "text.viewfinder") {
+                    typing = false
+                    browsingHistory = false
+                    snapshot = link.frozen ?? link.screen ?? ""
+                    copying = true
+                }
+                Button("常用命令", systemImage: "star.square") {
+                    typing = false
+                    showingCommands = true
+                }.disabled(busy || link.composerDestination?.persistent != true)
+                Button("草稿箱", systemImage: "tray") {
+                    typing = false
+                    showingDrafts = true
+                }.disabled(busy)
+                if state.release {
+                    Button("释放输入权", systemImage: "keyboard.chevron.compact.down") {
+                        if let action = link.inputAction, !action.take { changingInput = action }
+                    }.disabled(busy)
+                }
+                if let key = link.recoveryKey {
+                    Button("恢复上次未确认的文字", systemImage: "arrow.counterclockwise") {
+                        recovering = key
+                    }.disabled(busy)
+                }
+                if !link.draft.isEmpty {
+                    Button("清除当前草稿", systemImage: "eraser", role: .destructive) { confirmingClear = link.clearRequest }
+                        .disabled(busy)
+                }
+                Menu("单手操作", systemImage: "hand.point.up.left") {
+                    Picker("单手操作", selection: $hand) {
+                        Text("关闭").tag("none")
+                        Text("左手").tag("left")
+                        Text("右手").tag("right")
+                    }
+                }
+                Button("自定义按键栏", systemImage: "keyboard") {
+                    typing = false
+                    editingKeys = true
+                }
+                Section("终端显示") {
+                    Toggle("适应屏幕宽度", isOn: $wrap)
+                    ControlGroup {
+                        Button("缩小字号", systemImage: "textformat.size.smaller") {
+                            textSize = max(10, textSize - 1)
+                        }.disabled(state.minimumSize).menuActionDismissBehavior(.disabled)
+                        Button("重置字号", systemImage: "arrow.counterclockwise") { textSize = 14 }
+                            .menuActionDismissBehavior(.disabled)
+                        Button("放大字号", systemImage: "textformat.size.larger") {
+                            textSize = min(24, textSize + 1)
+                        }.disabled(state.maximumSize).menuActionDismissBehavior(.disabled)
+                    }
+                }
+                if state.otherComputers { computerMenu }
+                Button("断开连接", systemImage: "power", role: .destructive) { leaving = true }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.system(size: 20)).frame(width: 42, height: 44)
+            }.accessibilityLabel("终端设置与断开连接")
         }.equatable()
     }
 
@@ -1191,6 +1255,9 @@ struct Console: View {
         HStack(spacing: 0) {
             Button {
                 typing = false
+                // The search field can cover the second row in a half-height sheet.
+                // Choose once on open so live pane updates never resize the sheet.
+                paneHeight = link.panes.count > 1 || !link.projects.isEmpty || typeSize.isAccessibilitySize ? .large : .medium
                 choosingPane = true
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
@@ -1218,10 +1285,12 @@ struct Console: View {
                 if let pane = link.panes.first(where: { $0.id == link.target }) { copyActions(pane) }
             }
             .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { swipe($0.translation) })
-            if !landscape, let previous = link.recentPanes.first {
+            let previous = link.previousPane
+            let previousLabel = previous.map(link.paneLabel)
+            if !landscape, let previous, let previousLabel {
                 Button { typing = false; link.choose(previous) } label: {
                     Image(systemName: "arrow.uturn.backward").frame(width: 40, height: 44)
-                }.disabled(busy).accessibilityLabel("切回 " + link.paneLabel(previous))
+                }.disabled(busy).accessibilityLabel("切回 " + previousLabel)
             }
             if let ms = link.latency, !typeSize.isAccessibilitySize && (!landscape || link.slowResponse) {
                 Button { showingIncidents = true } label: {
@@ -1237,7 +1306,7 @@ struct Console: View {
                 .accessibilityLabel("\(link.currentRouteLabel)，往返延迟 \(ms) 毫秒，连接诊断")
             }
             reminders
-            settingsMenu
+            settingsMenu(previous, label: previousLabel)
         }
         .foregroundStyle(.white)
         .padding(.leading, 16).padding(.trailing, 5).padding(.vertical, landscape ? 0 : 6)
@@ -1267,31 +1336,36 @@ struct Console: View {
 
     private var keys: some View {
         HStack(spacing: 4) {
-            Menu {
-                Button("常用命令", systemImage: "star.square") {
-                    typing = false
-                    showingCommands = true
-                }.disabled(busy || link.composerDestination?.persistent != true)
-                Toggle(landscape ? "横屏显示快捷回复栏" : "显示快捷回复栏", isOn: landscape ? $landscapeReplies : $showReplies)
-                Button("编辑多行文字", systemImage: "square.and.pencil") {
-                    typing = false
-                    editingDraft = true
-                    draftFocused = true
-                }
-                Button("语音听写", systemImage: "mic") {
-                    editingDraft = true
-                    dictate()
-                }
-                Button("照片或截图", systemImage: "photo") {
-                    typing = false
-                    picking = true
-                }.disabled(!link.acceptsPhotos || link.retryPhoto != nil)
-                Divider()
-                Button("Shift + Tab") { shortcut("backtab") }
-                Button("Ctrl+C · 中断任务", role: .destructive) { confirmingInterrupt = true }
-            } label: {
-                Image(systemName: "plus.circle").font(.title3).frame(width: 32, height: landscape ? 36 : 42)
-            }.buttonStyle(.plain).accessibilityLabel("更多输入方式").allowsHitTesting(!busy)
+            StableMenu(state: InputMenuState(pin: link.activePin, target: link.target,
+                busy: busy, landscape: landscape, replies: landscape ? landscapeReplies : showReplies,
+                commands: link.composerDestination?.persistent == true,
+                photos: link.acceptsPhotos && link.retryPhoto == nil)) {
+                Menu {
+                    Button("常用命令", systemImage: "star.square") {
+                        typing = false
+                        showingCommands = true
+                    }.disabled(busy || link.composerDestination?.persistent != true)
+                    Toggle(landscape ? "横屏显示快捷回复栏" : "显示快捷回复栏", isOn: landscape ? $landscapeReplies : $showReplies)
+                    Button("编辑多行文字", systemImage: "square.and.pencil") {
+                        typing = false
+                        editingDraft = true
+                        draftFocused = true
+                    }
+                    Button("语音听写", systemImage: "mic") {
+                        editingDraft = true
+                        dictate()
+                    }
+                    Button("照片或截图", systemImage: "photo") {
+                        typing = false
+                        picking = true
+                    }.disabled(!link.acceptsPhotos || link.retryPhoto != nil)
+                    Divider()
+                    Button("Shift + Tab") { shortcut("backtab") }
+                    Button("Ctrl+C · 中断任务", role: .destructive) { confirmingInterrupt = true }
+                } label: {
+                    Image(systemName: "plus.circle").font(.title3).frame(width: 32, height: landscape ? 36 : 42)
+                }.buttonStyle(.plain).accessibilityLabel("更多输入方式").allowsHitTesting(!busy)
+            }.equatable()
             let shortcuts = ShortcutKey.decode(shortcutLayout)
             ViewThatFits(in: .horizontal) {
                 shortcutRow(shortcuts)
@@ -1772,7 +1846,7 @@ struct Console: View {
         .statusBarHidden(immersive)
         .sheet(isPresented: $linesVisible, onDismiss: { snapshot = ""; pressedRow = nil }) { OutputLines(snapshot, focus: pressedRow) }
         .sheet(isPresented: $copying, onDismiss: { snapshot = ""; link.resetHistory() }) {
-            ScreenSearch(snapshot: snapshot, link: link, historyMode: browsingHistory, size: textSize)
+            ScreenSearch(snapshot: snapshot, link: link, historyMode: browsingHistory, size: textSize).equatable()
         }
         .sheet(isPresented: $creating) {
             NavigationStack {
