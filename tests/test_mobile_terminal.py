@@ -2888,3 +2888,76 @@ def test_live_relay_reload_bound_to_pairing_and_listener(share, monkeypatch):
     wait_for(lambda: any(frame.get("relayHosts") == [] for frame in frames))
     assert dialog.approved and not writes
     client.abort()
+
+
+def test_relay_authorized_reuse_and_deferred_retirement(share, monkeypatch):
+    import relay_maintenance as maintenance
+    from PyQt6.QtWidgets import QMessageBox
+
+    dialog, writes = share
+    client, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: any("credential" in frame for frame in frames))
+    path = dialog.device_file
+    record = json.loads(path.read_text())
+    desktop, phone, relay = ("fd7a:115c:a1e0::" + suffix for suffix in ("40", "41", "42"))
+    monkeypatch.setattr(dialog.host, "currentText", lambda: desktop)
+    monkeypatch.setattr(dialog.phone, "peerAddress", lambda: mobile.QHostAddress(phone))
+    mobile.save_device(path, dict(record, host=desktop))
+    old = path.with_name("phone-garden.json")
+    entry = dict(ssh="garden", alias="garden", binding="c" * 64, version=2, enabled=True, reuse=True,
+                 host="100.75.4.42", phone="100.75.4.41", desktop="100.75.4.40", boot=True)
+    mobile.save_device(old, dict(relayRoutes=[entry]))
+    jobs = []
+
+    def dispatch(key, command, done):
+        assert key == "garden" and record["key"] not in command
+        jobs.append(done)
+
+    monkeypatch.setattr(maintenance, "dispatch", dispatch)
+    maintenance.maintain(dialog, [path, old])
+    jobs.pop()(dict(installed=True, listen=relay, enabled=True, state="active", version=2,
+                    phone=phone, binding=entry["binding"]))
+    assert dialog.relay_hosts() == [relay]
+    assert json.loads(path.read_text())["settings"] == record["settings"]
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(maintenance, "start_cleanup", maintenance.drain)
+    dialog.forget()
+    jobs.pop()(None)
+    assert list(path.parent.glob("retire-*.json")) and not path.exists()
+    maintenance.drain(path.parent)
+    jobs.pop()(dict(installed=False))
+    assert not list(path.parent.glob("retire-*.json")) and not writes
+    client.abort()
+
+
+def test_review_protects_idle_paired_and_connected_listeners(share, monkeypatch):
+    from PyQt6.QtWidgets import QDialog, QMessageBox, QListWidget
+    import relay_maintenance as maintenance
+    dialog, _ = share
+    page = dialog.relay_page
+    mobile.save_device(dialog.device_file, dict(port=41010))
+    host = SimpleNamespace(credential_key=("orchard", "orchard.example"))
+    example = dict(version=2, desktop="100.75.4.10", phone="100.75.4.11")
+    rows = [dict(example, port=41010 + n, active=int(n == 1)) for n in range(3)]
+    calls = []
+
+    def review(box):
+        listing = box.findChild(QListWidget)
+        for index in range(3):
+            item = listing.item(index)
+            assert (item.data(Qt.ItemDataRole.CheckStateRole) is not None) == (index == 2)
+        listing.item(2).setCheckState(Qt.CheckState.Checked)
+        return 1
+
+    def fake_dispatch(key, cmd, callback):
+        calls.append(cmd)
+        callback(dict(routes=rows) if len(calls) == 1 else dict(installed=False))
+
+    monkeypatch.setattr(maintenance, "dispatch", fake_dispatch)
+    monkeypatch.setattr(QDialog, "exec", review)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+    page.review(SimpleNamespace(host_config=host))
+    assert len(calls) == 2 and not page.busy

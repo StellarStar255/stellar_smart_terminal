@@ -6,6 +6,7 @@ from pathlib import Path
 import shlex
 import zlib
 
+RELAY_VERSION = 2
 MAX_RELAYS = 3
 NETWORKS = tuple(map(ipaddress.ip_network, ("100.64.0.0/10", "fd7a:115c:a1e0::/48")))
 
@@ -20,18 +21,18 @@ def overlay(host):
     return str(ip) if any(ip in net for net in NETWORKS) else None
 
 
-def relay_command(action, desktop, port, phone="", pin="", boot=False):
+def relay_command(action, desktop, port, phone="", pin="", boot=False, *, binding=None):
     # No third-party packages, SSH credentials, pairing secrets or private keys
     # cross this boundary. Encode both the bundled program and its fixed inputs.
-    if action not in {"check", "install", "start", "stop", "restart", "status", "uninstall"}:
+    if action not in {"ensure", "retire", "cleanup", "inventory", "check", "install", "start", "stop", "restart", "status", "uninstall"}:
         raise ValueError("Unsupported relay operation")
-    if not overlay(desktop) or type(port) is not int or not 1024 <= port <= 65535:
+    if action != "inventory" and (not overlay(desktop) or type(port) is not int or not 1024 <= port <= 65535):
         raise ValueError("Select a saved Tailscale pairing")
-    if action != "status" and (not overlay(phone) or (":" in desktop) != (":" in phone)
+    if action not in ("status", "inventory") and (not overlay(phone) or (":" in desktop) != (":" in phone)
                                or overlay(phone) == overlay(desktop)):
         raise ValueError("Enter the phone’s Tailscale address in the same IP family")
     request = dict(action=action, config=dict(desktop=overlay(desktop), port=port, phone=overlay(phone)),
-                   pin=pin, boot=boot)
+                   pin=pin, boot=boot, binding=binding)
     source = Path(__file__).with_name("relay").joinpath("stellar_relay.py").read_bytes()
     payload = base64.b64encode(zlib.compress(source, 9)).decode()
     args = base64.b64encode(json.dumps(request).encode()).decode()

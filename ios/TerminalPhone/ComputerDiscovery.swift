@@ -56,6 +56,7 @@ final class ComputerDiscovery {
     private static let maxConcurrent = 4
     var activeProbeCount: Int { probes.count }
     private var alternates: [String: Task<Void, Never>] = [:]
+    var favoredHost: String?
     private var canResolve = false
     private var probeLimit = 0
     enum Remedy { case settings, identity, network }
@@ -106,7 +107,12 @@ final class ComputerDiscovery {
         // Probe the desktop and relays with the same pinned certificate.
         // Only the winning route is allowed to resume a terminal.
         for record in records {
-            for candidate in record.candidates { probe(candidate) }
+            var candidates = record.candidates
+            if record.pin == records.first?.pin, let favoredHost,
+               let index = candidates.firstIndex(where: { $0.host == favoredHost }) {
+                candidates.insert(candidates.remove(at: index), at: 0)
+            }
+            for candidate in candidates { probe(candidate) }
             if record.isTailscale, record.preferredRoute == nil || record.preferredRoute == record.host, let dns = record.magicDNS, Self.validDNS(dns) {
                 Task { [weak self] in
                     // Keep one alternate per computer. Prefer a changed address

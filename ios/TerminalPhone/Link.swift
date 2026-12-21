@@ -196,6 +196,40 @@ struct PaneGroup: Identifiable {
     var panes: [Pane]
 }
 
+// Heartbeat RTT and pinned handshake duration are different measurements.
+// Compare handshakes with one another. Heartbeats decide when to re-test.
+struct RouteWindow {
+    private(set) var samples: [Int] = []
+    mutating func add(_ ms: Int) { samples = Array((samples + [ms]).suffix(24)) }
+    var missing: Int { samples.filter { $0 < 0 }.count }
+    var median: Int? {
+        let values = samples.filter { $0 > 0 }.sorted()
+        return values.isEmpty ? nil : values[values.count / 2]
+    }
+    var jitter: Int {
+        let ok = samples.suffix(6).filter { $0 > 0 }
+        guard ok.count > 1 else { return 0 }
+        return zip(ok, ok.dropFirst()).map { abs($0 - $1) }.reduce(0, +) / (ok.count - 1)
+    }
+    var degraded: Bool {
+        let recent = samples.suffix(4)
+        let baseline = samples.filter { $0 > 0 }.min() ?? 100
+        let limit = max(130, min(160, baseline * 2))
+        return recent.filter { $0 >= limit }.count >= 3 || recent.filter { $0 < 0 }.count >= 2 ||
+            (recent.count == 4 && jitter >= 95 && recent.filter { $0 >= 130 }.count >= 2)
+    }
+    func score(_ latest: Int) -> Int {
+        guard latest > 0 else { return Int.max }
+        let recent = samples.suffix(4)
+        let typical = recent.filter { $0 > 0 }.sorted()
+        let typicalMS = typical.isEmpty ? latest : typical[typical.count / 2]
+        return (latest * 3 + typicalMS) / 4 + min(120, jitter / 4) + recent.filter { $0 < 0 }.count * 100
+    }
+    static func worthSwitching(from old: Int, to new: Int) -> Bool {
+        old > 0 && new > 0 && old - new >= 55 && new * 100 <= old * 70
+    }
+}
+
 @MainActor
 final class Link: ObservableObject {
     static let initialStatus = "在电脑上打开「终端 → 手机连接当前终端」"
@@ -1213,6 +1247,39 @@ final class Link: ObservableObject {
     private var pathChanged: Task<Void, Never>?
 
     private var routeDescription: String?
+    private var networkClass = "其他网络"
+    private var constrainedPath = false
+    private var economyRouting: Bool { constrainedPath || ProcessInfo.processInfo.isLowPowerModeEnabled }
+    private var routeScope: String { (activePin ?? "") + "." + networkClass }
+    private var scores: [String: RouteWindow] = [:]
+    private var lastSwitch: ContinuousClock.Instant?
+    @Published private(set) var heartbeats = RouteWindow()
+    @Published private(set) var relayHops: [Int] = []
+    @Published private(set) var desktopPath = ""
+    @Published private(set) var reconnectPreview: String?
+    private var previewExpiry: Task<Void, Never>?
+
+    private func retainPreview(_ text: String?) {
+        previewExpiry?.cancel()
+        reconnectPreview = text.map { String($0.suffix(6000)) }
+        guard reconnectPreview != nil else { return }
+        previewExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            self?.reconnectPreview = nil
+        }
+    }
+
+    private static func routeHash(_ host: String) -> String {
+        Data(SHA256.hash(data: Data(host.utf8))).base64EncodedString()
+    }
+
+    private func rememberedHost(_ record: Invite) -> String? {
+        guard record.preferredRoute == nil, record.routes.count > 1,
+              let best = UserDefaults.standard.string(forKey: "bestRoute." + record.pin + "." + networkClass)
+        else { return nil }
+        return record.routes.first { Self.routeHash($0) == best }
+    }
+
     private func observeRoute(_ ws: NWConnection) {
         routeDescription = nil
         pathMonitor?.cancel()
@@ -1224,7 +1291,18 @@ final class Link: ObservableObject {
                 let kind = path.status != .satisfied ? "离线" : path.usesInterfaceType(.wifi) ? "Wi-Fi" :
                     path.usesInterfaceType(.cellular) ? "蜂窝网络" :
                     path.usesInterfaceType(.wiredEthernet) ? "有线网络" : "其他网络"
+                self.constrainedPath = path.isConstrained
                 if self.routeDescription != kind {
+                    if path.status == .satisfied {
+                        let changed = self.networkClass != kind
+                        self.networkClass = kind
+                        if changed {
+                            self.cancelRouteTests()
+                            self.heartbeats = RouteWindow()
+                            self.routeTimes = [:]
+                            self.lastRouteTest = nil
+                        }
+                    }
                     self.trace("网络 · " + kind + (self.current?.isTailscale == true ? " · Tailscale" : ""))
                     self.routeDescription = kind
                 }
@@ -1236,7 +1314,7 @@ final class Link: ObservableObject {
     private func routeChanged(_ ws: NWConnection, reachable: Bool) {
         pathChanged?.cancel()
         guard reachable, screen != nil else { return }
-        scheduleRouteTest()
+        scheduleRouteTest(pathChange: true)
         // Keep working connections intact, including Tailscale roaming.
         let observed = lastResponse
         pathChanged = Task {
@@ -1294,6 +1372,8 @@ final class Link: ObservableObject {
             guard pingStarted.duration(to: .now) >= .seconds(3) else { return }
             if !slowResponse { trace("心跳未响应 · 重新探测") }
             latency = nil
+            heartbeats.add(-1)
+            if heartbeats.degraded { scheduleRouteTest() }
             slowResponse = true
         }
         pingStarted = .now
@@ -1308,7 +1388,8 @@ final class Link: ObservableObject {
         latency = max(1, ms)
         if slowResponse != (ms >= 350) { trace("心跳 · \(ms) ms") }
         slowResponse = ms >= 350
-        if slowResponse { scheduleRouteTest() }
+        heartbeats.add(max(1, ms))
+        if slowResponse || heartbeats.degraded { scheduleRouteTest() }
     }
     private struct Submission {
         let target: String
@@ -1682,7 +1763,15 @@ final class Link: ObservableObject {
     private var routeTests: [String: ComputerDiscovery] = [:]
     private var scheduledTest: Task<Void, Never>?
     private var lastRouteTest: ContinuousClock.Instant?
+    private var routeComputer: String?
     var currentRoute: String? { current?.host }
+    var currentRouteLabel: String {
+        guard let current, current.isTailscale, let saved, current.pin == saved.pin else { return "局域网" }
+        if saved.routes.dropFirst().contains(current.host) { return "Stellar Relay" }
+        if desktopPath == "direct" { return "Tailscale 直连" }
+        if desktopPath == "peer-relay" { return "Tailscale 设备中继" }
+        return desktopPath.isEmpty ? "电脑原地址" : desktopPath
+    }
 
     var canChangeRoute: Bool {
         !sending && !sendingImage && !switching && !inputBusy && keystrokes.isEmpty &&
@@ -1718,15 +1807,17 @@ final class Link: ObservableObject {
         testingRoutes = false
     }
 
-    private func scheduleRouteTest() {
+    private func scheduleRouteTest(pathChange: Bool = false) {
+        let cooldown = pathChange ? 8 : (economyRouting ? 120 : 25)
         guard let record = saved, record.pin == activePin, record.routes.count > 1,
               record.preferredRoute == nil, !testingRoutes, scheduledTest == nil,
-              lastRouteTest.map({ $0.duration(to: .now) >= .seconds(45) }) ?? true else { return }
+              lastRouteTest.map({ $0.duration(to: .now) >= .seconds(cooldown) }) ?? true else { return }
         scheduledTest = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             guard let self else { return }
             self.scheduledTest = nil
-            if self.canChangeRoute && self.connected { self.testRoutes(automatic: true) }
+            guard self.connected else { return }
+            if self.canChangeRoute { self.testRoutes(automatic: true) }
         }
     }
 
@@ -1737,8 +1828,11 @@ final class Link: ObservableObject {
         routeTimes = [:]
         testingRoutes = true
         lastRouteTest = .now
-        for host in saved.routes {
-            guard var candidate = saved.moved(to: host) else { continue }
+        let scope = routeScope
+        let targets = saved.routes.compactMap { saved.moved(to: $0) }
+        guard targets.count > 1 else { testingRoutes = false; return }
+        for var candidate in targets {
+            let host = candidate.host
             candidate.magicDNS = nil
             candidate.preferredRoute = nil
             candidate.relayHosts = nil
@@ -1750,14 +1844,29 @@ final class Link: ObservableObject {
                 self.routeTimes[host] = found[saved.pin] == nil ? -1 : max(1, ms)
                 guard self.routeTests.isEmpty else { return }
                 self.testingRoutes = false
-                // Change a working connection only after a substantial improvement.
-                guard automatic, self.canChangeRoute, self.connected, self.saved?.pin == saved.pin,
-                      self.saved?.preferredRoute == nil, self.saved?.routes == saved.routes,
-                      let active = self.currentRoute, let old = self.routeTimes[active], old > 0,
-                      let best = self.routeTimes.filter({ $0.value > 0 }).min(by: { $0.value < $1.value }),
-                      best.value + 150 < old, best.value * 2 < old,
+                guard self.routeScope == scope, self.saved?.pin == saved.pin,
+                      self.saved?.routes == saved.routes else { return }
+                var ranking: [String: Int] = [:]
+                for (ip, time) in self.routeTimes {
+                    let key = scope + "." + ip
+                    self.scores[key, default: RouteWindow()].add(time)
+                    if time > 0 { ranking[ip] = self.scores[key]!.score(time) }
+                }
+                guard let best = ranking.min(by: { $0.value < $1.value }) else { return }
+                UserDefaults.standard.set(Self.routeHash(best.key), forKey: "bestRoute." + scope)
+                guard automatic, self.canChangeRoute, self.connected,
+                      self.saved?.preferredRoute == nil, let active = self.currentRoute,
+                      let old = ranking[active], let oldMS = self.routeTimes[active],
+                      let bestMS = self.routeTimes[best.key],
+                      RouteWindow.worthSwitching(from: old, to: best.value),
+                      RouteWindow.worthSwitching(from: oldMS, to: bestMS),
+                      self.lastSwitch.map({ $0.duration(to: .now) >= .seconds(45) }) ?? true,
                       let route = saved.moved(to: best.key) else { return }
+                self.lastSwitch = .now
+                self.trace("切换线路 · 握手 \(oldMS) → \(bestMS) ms")
+                let preview = self.screen
                 self.disconnect(keepReading: true)
+                self.retainPreview(preview)
                 self.start(route, savedConnection: true)
             }
             routeTests[host] = probe
@@ -1829,6 +1938,7 @@ final class Link: ObservableObject {
         if mode == .refresh {
             discovery?.report = { pin, counts in updated[pin] = counts }
         }
+        if mode != .refresh { discovery?.favoredHost = rememberedHost(saved) }
         discovery?.begin()
     }
 
@@ -1873,6 +1983,12 @@ final class Link: ObservableObject {
         guard autoRetry, let current,
               let savedRecord = computers.first(where: { $0.pin == current.pin }) else { return }
         var record = savedRecord
+        let hops = reply["relayHops"] as? [Int] ?? []
+        let cleanHops = hops.count == 2 && hops.allSatisfy({ (1..<60000).contains($0) }) ? hops : []
+        if relayHops != cleanHops { relayHops = cleanHops }
+        let path = reply["desktopPath"] as? String ?? ""
+        let verified = path.range(of: #"^(direct|peer-relay|DERP\([a-z0-9-]{1,12}\))$"#, options: .regularExpression) != nil ? path : ""
+        if desktopPath != verified { desktopPath = verified }
         if let host = reply["desktopHost"] as? String, current.isTailscale,
            Invite.networkKind(host) == .tailscale, let relays = reply["relayHosts"] as? [String] {
             record.host = host
@@ -1936,6 +2052,10 @@ final class Link: ObservableObject {
             status = "无法移除钥匙串中的配对"
             return
         }
+        for kind in ["Wi-Fi", "蜂窝网络", "有线网络", "其他网络"] {
+            UserDefaults.standard.removeObject(forKey: "bestRoute." + saved.pin + "." + kind)
+        }
+        scores = scores.filter { !$0.key.hasPrefix(saved.pin + ".") }
         clearRecovery(for: saved.pin)
         if preferredPin == saved.pin { prefer(nil) }
         renameComputer(saved, to: "")
@@ -2031,6 +2151,8 @@ final class Link: ObservableObject {
     }
 
     func background() {
+        retainPreview(nil)
+        cancelRouteTests()
         if connected || autoRetry { trace("进入后台") }
         flushDraft()
         let resume = resumeOnActive ?? (autoRetry && !sending ? reconnectMode : nil)
@@ -2077,6 +2199,11 @@ final class Link: ObservableObject {
             draft = ""
         }
         if expiryPin != invite.pin { clearExpiry() }
+        if routeComputer != invite.pin {
+            routeComputer = invite.pin
+            lastRouteTest = nil
+            lastSwitch = nil
+        }
         current = invite
         attemptedAddress = invite.address
         attemptedTailscale = invite.isTailscale
@@ -2330,6 +2457,7 @@ final class Link: ObservableObject {
                     self.colors = reply["colors"] as? [[Int]] ?? []
                     self.cursor = reply["cursor"] as? Int
                     self.previousPin = nil
+                    if self.reconnectPreview != nil { self.retainPreview(nil) }
                     self.screen = text
                     if let project = self.pendingProject, self.current?.pin == project.pin {
                         self.pendingProject = nil
@@ -2795,12 +2923,16 @@ final class Link: ObservableObject {
     private func lost(_ reason: String, cause: DisconnectCause = .transport, retryable: Bool = true, automatic: Bool = false) {
         record(cause)
         let again = retryable && autoRetry && !sending
+        let safe = !automatic && !sendingImage && [.transport, .network, .route, .timeout].contains(cause)
+        let preview = again && safe ? screen : nil
         disconnect(reason, retainExpiry: again)
+        retainPreview(preview)
         guard again else { return }
         reconnectMode = automatic ? .automatic : .selected
         autoRetry = true
         attempts = min(5, attempts + 1)
-        let delay = cause == .route ? 0 : min(30, 1 << attempts)
+        let fastFallback = preview != nil && attempts == 1 && saved?.preferredRoute == nil && (saved?.routes.count ?? 0) > 1
+        let delay = cause == .route || fastFallback ? 0 : min(30, 1 << attempts)
         waitingForRoute = cause == .network && attempts == 1
         retryAt = Date().addingTimeInterval(TimeInterval(delay))
         // During backoff, recover promptly when a disconnected route comes back.
@@ -2821,6 +2953,10 @@ final class Link: ObservableObject {
     }
 
     func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false, keepReading: Bool = false) {
+        retainPreview(nil)
+        relayHops = []
+        desktopPath = ""
+        heartbeats = RouteWindow()
         cancelCheck()
         cancelRouteTests()
         routeTimes = [:]

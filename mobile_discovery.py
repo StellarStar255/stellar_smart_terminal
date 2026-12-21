@@ -41,6 +41,17 @@ def ping_route(output):
     return route
 
 
+def transport_path(output):
+    via = re.findall(r"^pong from .* via (\S+) in ", output, re.MULTILINE)
+    if not via:
+        return ""
+    if re.fullmatch(r"DERP\([a-z0-9-]{1,12}\)", via[-1]):
+        return via[-1]
+    if via[-1].startswith("peer-relay("):
+        return "peer-relay"
+    return "direct" if ping_route(output) == "direct" else ""
+
+
 def tailscale_dns(host):
     # Only query the local client, never enumerate peers or use the shell.
     binary = tailscale_binary()

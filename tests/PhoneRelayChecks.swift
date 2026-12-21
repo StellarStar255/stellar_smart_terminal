@@ -24,6 +24,18 @@ extension Link {
             }
             preconditionFailure("timed out")
         }
+        var window = RouteWindow()
+        for value in [200, 205, 190] { window.add(value) }
+        precondition(window.degraded && RouteWindow.worthSwitching(from: 200, to: 35))
+        precondition(!RouteWindow.worthSwitching(from: 75, to: 35))
+        window = RouteWindow()
+        for value in [34, 450, 32, 33] { window.add(value) }
+        precondition(!window.degraded)
+        window.add(-1)
+        window.add(-1)
+        precondition(window.degraded && window.missing == 2)
+        for _ in 0..<30 { window.add(25) }
+        precondition(!window.degraded && window.samples.count == 24)
         let home = TrialRoutes.desktop
         let first = TrialRoutes.first
         let second = TrialRoutes.second
@@ -35,6 +47,11 @@ extension Link {
         stage("automatic selection")
         await wait { self.control && self.currentRoute == first }
         precondition(saved?.host == home && draft == "An unsent note")
+        precondition(currentRouteLabel == "Stellar Relay")
+        rememberEndpoint(["desktopHost": home, "relayHosts": [first, second], "relayHops": [12, 15]])
+        precondition(relayHops == [12, 15])
+        rememberEndpoint(["desktopHost": home, "relayHosts": [first, second], "relayHops": [1, -1]])
+        precondition(relayHops.isEmpty)
         stage("rapid path changes")
         let initial = socket!
         for _ in 0..<12 {
@@ -64,6 +81,10 @@ extension Link {
         stage("manual original")
         chooseRoute(home)
         await wait { self.control && self.currentRoute == home }
+        rememberEndpoint(["desktopHost": home, "relayHosts": [first, second], "desktopPath": "DERP(ams)"])
+        precondition(currentRouteLabel == "DERP(ams)")
+        rememberEndpoint(["desktopHost": home, "relayHosts": [first, second], "desktopPath": "untrusted"])
+        precondition(currentRouteLabel == "电脑原地址")
         stage("manual relay")
         chooseRoute(second)
         await wait { self.control && self.currentRoute == second }
@@ -72,11 +93,13 @@ extension Link {
         TrialRoutes.offline = [second]
         socket?.cancel()
         await wait { !self.connected && self.autoRetry }
+        precondition(reconnectPreview != nil && !control)
         precondition(saved?.candidates.map(\.host) == [second])
         TrialRoutes.offline = [first]
         stage("fallback to second relay")
         chooseRoute(nil)
         await wait { self.control && self.currentRoute == second && self.saved?.preferredRoute == nil }
+        precondition(reconnectPreview == nil)
         TrialRoutes.offline = [first, second]
         stage("fallback to original")
         socket?.cancel()

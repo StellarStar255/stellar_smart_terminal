@@ -710,6 +710,27 @@ struct Console: View {
         }.presentationDetents(link.recentPanes.count > 3 ? [.large] : [.medium, .large])
     }
 
+    private var routeMetrics: some View {
+        let window = link.heartbeats
+        return Section("当前连接") {
+            LabeledContent("线路", value: link.currentRouteLabel)
+            if let ms = link.latency {
+                LabeledContent("手机与电脑往返", value: "\(ms) ms")
+            }
+            if link.relayHops.count == 2 {
+                LabeledContent("手机 ↔ 中继", value: "\(link.relayHops[0]) ms")
+                LabeledContent("中继 ↔ 电脑", value: "\(link.relayHops[1]) ms")
+                Text("分段数据来自 Linux 的 TCP 平滑往返时间，与应用心跳分别采样。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let typical = window.median {
+                RouteHistory(samples: window.samples)
+                Text("最近 \(window.samples.count) 次心跳 · 中位 \(typical) ms · 波动 \(window.jitter) ms · 超时 \(window.missing) 次")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private func relaySection(_ record: Invite) -> some View {
         Section {
             Picker("线路", selection: Binding(get: { record.preferredRoute ?? "" },
@@ -769,6 +790,7 @@ struct Console: View {
                         }
                     }
                 }
+                if link.screen != nil { routeMetrics }
                 if let record = link.saved, record.pin == link.activePin, record.routes.count > 1 {
                     relaySection(record)
                 }
@@ -1080,10 +1102,17 @@ struct Console: View {
                 }.disabled(busy).accessibilityLabel("切回 " + link.paneLabel(previous))
             }
             if let ms = link.latency, !typeSize.isAccessibilitySize && (!landscape || link.slowResponse) {
-                Text("\(ms) ms")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(link.slowResponse ? Ink.amber : Ink.muted)
-                    .fixedSize().accessibilityLabel("往返延迟 \(ms) 毫秒")
+                Button { showingIncidents = true } label: {
+                    VStack(spacing: 1) {
+                        if !landscape, link.saved?.isTailscale == true {
+                            Text(link.currentRouteLabel == "Stellar Relay" ? "中继" : link.currentRouteLabel)
+                                .font(.caption2).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: 68)
+                        }
+                        Text("\(ms) ms").font(.caption2.monospacedDigit()).fixedSize()
+                    }.frame(minHeight: 44)
+                }.buttonStyle(.plain)
+                .foregroundStyle(link.slowResponse ? Ink.amber : Ink.muted)
+                .accessibilityLabel("\(link.currentRouteLabel)，往返延迟 \(ms) 毫秒，连接诊断")
             }
             reminders
             Menu {
@@ -1570,6 +1599,18 @@ struct Console: View {
                 }
             } else if let screen = link.screen {
                 ConsoleLayer { terminal(screen) }
+            } else if let preview = link.reconnectPreview {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        ProgressView()
+                        Text("正在恢复连接 · 上次画面，只读").font(.footnote)
+                        Spacer()
+                        Button("取消") { link.disconnect() }
+                    }
+                    Text(preview).font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(Ink.muted).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        .truncationMode(.head).clipped().allowsHitTesting(false)
+                }.padding()
             } else {
                 ConsoleLayer { connectionPage }
             }
@@ -1842,5 +1883,42 @@ struct Console: View {
             }
             if new == .active { link.foreground() }
         }
+    }
+}
+
+private struct RouteHistory: View {
+    let samples: [Int]
+    var body: some View {
+        let peak = max(100, samples.max() ?? 0)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("\(peak) ms").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            Canvas { context, size in
+                let step = size.width / CGFloat(max(1, samples.count))
+                var curve = Path()
+                var gap = true
+                for (index, value) in samples.enumerated() {
+                    let x = (CGFloat(index) + 0.5) * step
+                    let y = value < 0 ? 4 : 4 + (size.height - 8) * (1 - CGFloat(value) / CGFloat(peak))
+                    let point = CGPoint(x: x, y: y)
+                    if value < 0 {
+                        context.fill(Path(CGRect(x: x - 3, y: y - 3, width: 6, height: 6)), with: .color(.orange))
+                        gap = true
+                    } else {
+                        if gap { curve.move(to: point) } else { curve.addLine(to: point) }
+                        gap = false
+                        context.fill(Path(ellipseIn: CGRect(x: x - 2, y: y - 2, width: 4, height: 4)), with: .color(.teal))
+                    }
+                }
+                context.stroke(curve, with: .color(.teal), lineWidth: 2)
+            }.frame(height: 70)
+            HStack {
+                Text("0 ms")
+                Spacer()
+                if samples.contains(-1) { Text("橙色方块表示超时") }
+                Text("现在")
+            }.font(.caption2).foregroundStyle(.secondary)
+        }.accessibilityElement(children: .ignore)
+        .accessibilityLabel("最近心跳，毫秒")
+        .accessibilityValue(samples.map { $0 < 0 ? "超时" : String($0) }.joined(separator: "，"))
     }
 }

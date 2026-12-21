@@ -24,10 +24,11 @@ from PyQt6.QtWidgets import (QAbstractItemView, QHeaderView, QTableWidget, QTabl
                              QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
 from app_logging import get_logger
-from mobile_discovery import Advertisement, ping_route, tailscale_binary
+from mobile_discovery import Advertisement, ping_route, tailscale_binary, transport_path
 from mobile_lock import LockMonitor
 from mobile_relay import MAX_RELAYS, overlay
 from mobile_relay_ui import RelayPage
+import relay_maintenance
 from mobile_output import screen_colors, scrollback_page
 from i18n import get_language, t
 
@@ -528,6 +529,8 @@ class Pairing(QDialog):
         self.expiry_label = QLabel()
         self.expiry_label.setWordWrap(True)
         self.relay_routes = []
+        self.relay_hops = {}
+        self.next_maintenance = 0
         self.restore_settings()
         self.duration.currentIndexChanged.connect(self.change_duration)
         self.autostart.setVisible(bool(self.settings_hash))
@@ -584,6 +587,8 @@ class Pairing(QDialog):
         for widget in (self.host, self.resume, self.start, self.qr, self.remember, self.allow, self.autostart):
             connection.addWidget(widget)
         self.route_process = None
+        self.transport = ""
+        self.next_path_sample = 0
         self.route_button = QPushButton(label("尝试 Tailscale 直连", "Try a direct Tailscale connection"))
         self.route_button.setAutoDefault(False)
         self.route_button.clicked.connect(self.try_direct)
@@ -1481,8 +1486,8 @@ class Pairing(QDialog):
 
     def forget(self):
         if self.relay_routes or self.relay_page.busy:
-            warning = label("撤销配对不会卸载 Linux 中继。建议先在「中继」中卸载。仍要立即撤销吗？",
-                            "Revoking access leaves Linux services installed. You can uninstall in Relays first. Revoke now?")
+            warning = label("撤销后会在 SSH 可用时清理新版中继。旧版需手动清理。确认撤销？",
+                            "New listeners will be removed when SSH is available. Remove legacy ones manually. Revoke?")
             if QMessageBox.question(self, self.revoke.text(), warning,
                                     defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
@@ -1491,7 +1496,14 @@ class Pairing(QDialog):
             if expected and self.device_file.exists():
                 if json.loads(self.device_file.read_text())["hash"] != expected:
                     raise ValueError("Pairing changed")
+            if self.relay_routes and expected and self.device_file.exists():
+                try:
+                    relay_maintenance.queue_retirement(self.device_file, self.relay_routes, json.loads(self.device_file.read_text()))
+                except (OSError, ValueError, KeyError):
+                    logger.warning("Could not queue listener cleanup")
             self.device_file.unlink(missing_ok=True)
+            if self.relay_routes:
+                relay_maintenance.start_cleanup(self.device_file.parent)
             self.end_reason = "revoked"
             self.stop()
             mark_review(self.device_file, False)
@@ -1621,6 +1633,7 @@ class Pairing(QDialog):
             return
         if self.server.isListening() and overlay(self.host.currentText()):
             self.reload_routes()
+            self.maintain_routes()
         if self.phone is not None:
             return
         available = list(addresses())
@@ -1681,11 +1694,23 @@ class Pairing(QDialog):
         if routes != self.relay_routes:
             self.apply_routes(routes)
 
-    def set_relay_routes(self, routes):
+    def maintain_routes(self):
+        if time.monotonic() >= self.next_maintenance and self.persistent and overlay(self.host.currentText()):
+            self.next_maintenance = time.monotonic() + (30 if self.approved else 120)
+            relay_maintenance.maintain(self, paired_files())
+
+    def set_relay_routes(self, routes, opt_out=None, ssh_key=None):
         record = json.loads(self.device_file.read_text())
         if not self.settings_hash or record.get("hash") != self.settings_hash:
             raise ValueError("Pairing changed")
         record["relayRoutes"] = routes
+        if opt_out is not None and ssh_key:
+            blocked = set(record.get("excludedRelayHosts", []))
+            if opt_out:
+                blocked.add(ssh_key)
+            else:
+                blocked.discard(ssh_key)
+            record["excludedRelayHosts"] = sorted(blocked)
         save_device(self.device_file, record)
         self.apply_routes(routes)
 
@@ -1702,6 +1727,8 @@ class Pairing(QDialog):
                 if r.get("enabled") is True and r["desktop"] == self.host.currentText()]
 
     def reset_route(self):
+        self.transport = ""
+        self.next_path_sample = 0
         process, self.route_process = self.route_process, None
         if process is not None:
             process.kill()
@@ -1724,6 +1751,8 @@ class Pairing(QDialog):
         else:
             text = label("当前端口没有启用 Stellar Relay，请在「中继」中配置。",
                          "No Stellar Relay enabled for this port. Set one up in Relays.")
+        if self.transport and peer not in hosts:
+            text = self.transport + " · " + text
         if self.latency_ms is not None:
             text = f"{self.latency_ms} ms · {text}"
         self.route_status.setText(text)
@@ -1736,19 +1765,24 @@ class Pairing(QDialog):
         peer = self.phone.peerAddress().toString()
         return peer if overlay(peer) and peer not in self.relay_hosts() else None
 
-    def try_direct(self):
+    def try_direct(self, *, sample=False):
         # Ask the installed client to negotiate a path to this authenticated
         # peer only. Keep the pinned WebSocket and its permissions intact.
         peer = self.tailscale_peer()
         if not peer or self.route_process is not None:
             return
-        self.route_result.show()
+        self.next_path_sample = time.monotonic() + 90
+        if not sample:
+            self.route_result.show()
         binary = tailscale_binary()
         if not binary:
+            if sample:
+                return
             self.route_result.setText(label("找不到 Tailscale 命令行工具。", "Tailscale CLI not found."))
             return
         self.route_button.setEnabled(False)
-        self.route_result.setText(label("正在尝试直连…", "Trying a direct connection…"))
+        if not sample:
+            self.route_result.setText(label("正在尝试直连…", "Trying a direct connection…"))
         process = self.route_process = QProcess(self)
 
         def finish(*_):
@@ -1757,7 +1791,13 @@ class Pairing(QDialog):
                 return
             self.route_process = None
             self.route_button.setEnabled(True)
-            route = ping_route(bytes(process.readAllStandardOutput()).decode(errors="replace"))
+            output = bytes(process.readAllStandardOutput()).decode(errors="replace")
+            self.transport = transport_path(output)
+            self.update_route_status()
+            if sample:
+                self.route_result.hide()
+                return
+            route = ping_route(output)
             if route == "direct":
                 result = label("本次检测为 Tailscale 直连。", "Tailscale reported a direct connection.")
             elif route == "relay":
@@ -1772,7 +1812,7 @@ class Pairing(QDialog):
         timeout = QTimer(process, interval=20000, singleShot=True)
         timeout.timeout.connect(process.kill)
         timeout.start()
-        process.start(binary, ["ping", "--c=5", "--timeout=2s", "--until-direct=true", peer])
+        process.start(binary, ["ping", "--c=1" if sample else "--c=5", "--timeout=2s", "--until-direct=true", peer])
 
     def measure_latency(self):
         if not self.approved or self.phone is None:
@@ -1787,6 +1827,8 @@ class Pairing(QDialog):
         if self.approved and socket is self.phone and self.probe == bytes(payload):
             self.probe = None
             self.latency_ms = max(1, elapsed)
+            if self.tailscale_peer() and time.monotonic() >= self.next_path_sample:
+                self.try_direct(sample=True)
             self.update_latency_tip()
 
     def update_latency_tip(self):
@@ -2352,6 +2394,7 @@ class Pairing(QDialog):
         self.identity = None
         self.remember.hide()
         self.approved = True
+        self.next_maintenance = 0
         self.connected_at = time.monotonic()
         if initial:
             self.begin_duration()
@@ -2467,6 +2510,13 @@ class Pairing(QDialog):
             if self.persistent and overlay(self.host.currentText()):
                 frame["desktopHost"] = self.host.currentText()
                 frame["relayHosts"] = self.relay_hosts()
+                peer = self.phone.peerAddress().toString()
+                if self.transport and peer not in frame["relayHosts"]:
+                    frame["desktopPath"] = self.transport
+                if peer in frame["relayHosts"] and peer in self.relay_hops:
+                    sampled, hops = self.relay_hops[peer]
+                    if time.monotonic() - sampled < 90:
+                        frame["relayHops"] = hops
             frame["canLocate"] = allowed and not waiting
             if self.advertisement and self.advertisement.dns:
                 frame["magicDNS"] = self.advertisement.dns
@@ -3055,6 +3105,7 @@ def popup_phone_menu(owner, point):
 def start_saved_shares(owner):
     if sip.isdeleted(owner) or getattr(owner, "_batch_closing", False):
         return
+    relay_maintenance.start_cleanup(pairing_file().parent)
     for path in paired_files():
         if requires_review(path):
             continue
