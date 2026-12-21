@@ -58,6 +58,33 @@ private struct ConsoleLayer<Content: View>: View {
     var body: some View { content() }
 }
 
+// A presented native Menu can reset its scroll offset when SwiftUI replaces
+// its actions. Only rebuild for changes that affect the actions themselves.
+private struct SettingsMenu<Content: View>: View, Equatable {
+    let state: SettingsMenuState
+    @ViewBuilder let content: () -> Content
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.state == rhs.state }
+
+    var body: some View {
+        Menu(content: content) {
+            Image(systemName: "ellipsis.circle").font(.system(size: 20)).frame(width: 42, height: 44)
+        }.accessibilityLabel("终端设置与断开连接")
+    }
+}
+
+private struct SettingsMenuState: Equatable {
+    let computer: String?
+    let target: String
+    let busy, readOnly, frozen, canLocate, history, commands, hasDraft, otherComputers: Bool
+    let previousID, previousLabel: String?
+    let release: Link.InputAction?
+    let recovery: DraftKey?
+    let swipe, pinned, wrap: Bool
+    let hand: String
+    let size: Double
+}
+
 private enum Ink {
     static let canvas = Color(red: 0.043, green: 0.050, blue: 0.067)
     static let panel = Color(red: 0.079, green: 0.090, blue: 0.115)
@@ -1066,6 +1093,100 @@ struct Console: View {
         return "可输入"
     }
 
+    private var settingsMenu: some View {
+        let previous = link.recentPanes.first
+        let state = SettingsMenuState(
+            computer: link.activePin, target: link.target, busy: busy, readOnly: link.readOnly,
+            frozen: link.frozen != nil, canLocate: link.canLocate && link.control, history: link.canReadHistory,
+            commands: link.composerDestination?.persistent == true, hasDraft: !link.draft.isEmpty,
+            otherComputers: link.computers.contains(where: { $0.pin != link.activePin }),
+            previousID: previous?.id, previousLabel: previous.map(link.paneLabel),
+            release: link.inputAction, recovery: link.recoveryKey,
+            swipe: swipeRecents, pinned: pinnedBar, wrap: wrap, hand: hand, size: textSize)
+        return SettingsMenu(state: state) {
+            Toggle("左右滑动切换最近终端", isOn: $swipeRecents)
+            Toggle("显示收藏终端栏", isOn: $pinnedBar)
+            Toggle("本机只读", isOn: $link.readOnly).disabled(busy)
+            if let previous {
+                Button("切回 " + link.paneLabel(previous), systemImage: "arrow.uturn.backward") {
+                    typing = false
+                    link.select(previous.id)
+                }.disabled(busy)
+            }
+            Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
+                typing = false
+                creating = true
+            }.disabled(busy || link.frozen != nil || link.readOnly)
+            if link.canLocate && link.control {
+                Button("在电脑上定位", systemImage: "scope", action: link.locate).disabled(busy)
+            }
+            if link.canReadHistory {
+                Button("回滚历史与跳转", systemImage: "clock.arrow.circlepath") {
+                    typing = false
+                    browsingHistory = true
+                    snapshot = ""
+                    copying = true
+                }.disabled(busy)
+            }
+            Button("全屏阅读", systemImage: "arrow.up.left.and.arrow.down.right") {
+                endEditing()
+                immersive = true
+            }.disabled(busy)
+            Button("搜索与选取终端文字", systemImage: "text.viewfinder") {
+                typing = false
+                browsingHistory = false
+                snapshot = link.frozen ?? link.screen ?? ""
+                copying = true
+            }
+            Button("常用命令", systemImage: "star.square") {
+                typing = false
+                showingCommands = true
+            }.disabled(busy || link.composerDestination?.persistent != true)
+            Button("草稿箱", systemImage: "tray") {
+                typing = false
+                showingDrafts = true
+            }.disabled(busy)
+            if link.frozen == nil, let action = link.inputAction, !action.take {
+                Button("释放输入权", systemImage: "keyboard.chevron.compact.down") {
+                    changingInput = action
+                }.disabled(busy)
+            }
+            if let key = link.recoveryKey {
+                Button("恢复上次未确认的文字", systemImage: "arrow.counterclockwise") {
+                    recovering = key
+                }.disabled(busy)
+            }
+            if !link.draft.isEmpty {
+                Button("清除当前草稿", systemImage: "eraser", role: .destructive) { confirmingClear = link.clearRequest }
+                    .disabled(busy)
+            }
+            Picker("单手操作", selection: $hand) {
+                Text("关闭").tag("none")
+                Text("左手").tag("left")
+                Text("右手").tag("right")
+            }
+            Button("自定义按键栏", systemImage: "keyboard") {
+                typing = false
+                editingKeys = true
+            }
+            Button("连接诊断", systemImage: "waveform.path.ecg") { showingIncidents = true }
+            Section("终端显示") {
+                Toggle("适应屏幕宽度", isOn: $wrap)
+                ControlGroup {
+                    Button("缩小字号", systemImage: "textformat.size.smaller") {
+                        textSize -= 1
+                    }.disabled(textSize <= 10)
+                    Button("重置字号", systemImage: "arrow.counterclockwise") { textSize = 14 }
+                    Button("放大字号", systemImage: "textformat.size.larger") {
+                        textSize += 1
+                    }.disabled(textSize >= 24)
+                }
+            }
+            if state.otherComputers { computerMenu }
+            Button("断开连接", systemImage: "power", role: .destructive) { leaving = true }
+        }.equatable()
+    }
+
     private var header: some View {
         HStack(spacing: 0) {
             Button {
@@ -1116,90 +1237,7 @@ struct Console: View {
                 .accessibilityLabel("\(link.currentRouteLabel)，往返延迟 \(ms) 毫秒，连接诊断")
             }
             reminders
-            Menu {
-                Toggle("左右滑动切换最近终端", isOn: $swipeRecents)
-                Toggle("显示收藏终端栏", isOn: $pinnedBar)
-                Toggle("本机只读", isOn: $link.readOnly).disabled(busy)
-                if let previous = link.recentPanes.first {
-                    Button("切回 " + link.paneLabel(previous), systemImage: "arrow.uturn.backward") {
-                        typing = false
-                        link.select(previous.id)
-                    }.disabled(busy)
-                }
-                Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
-                    typing = false
-                    creating = true
-                }.disabled(busy || link.frozen != nil || link.readOnly)
-                if link.canLocate && link.control {
-                    Button("在电脑上定位", systemImage: "scope", action: link.locate).disabled(busy)
-                }
-                if link.canReadHistory {
-                    Button("回滚历史与跳转", systemImage: "clock.arrow.circlepath") {
-                        typing = false
-                        browsingHistory = true
-                        snapshot = ""
-                        copying = true
-                    }.disabled(busy)
-                }
-                Button("全屏阅读", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    endEditing()
-                    immersive = true
-                }.disabled(busy)
-                Button("搜索与选取终端文字", systemImage: "text.viewfinder") {
-                    typing = false
-                    browsingHistory = false
-                    snapshot = link.frozen ?? link.screen ?? ""
-                    copying = true
-                }
-                Button("常用命令", systemImage: "star.square") {
-                    typing = false
-                    showingCommands = true
-                }.disabled(busy || link.composerDestination?.persistent != true)
-                Button("草稿箱", systemImage: "tray") {
-                    typing = false
-                    showingDrafts = true
-                }.disabled(busy)
-                if link.frozen == nil, let action = link.inputAction, !action.take {
-                    Button("释放输入权", systemImage: "keyboard.chevron.compact.down") {
-                        changingInput = action
-                    }.disabled(busy)
-                }
-                if let key = link.recoveryKey {
-                    Button("恢复上次未确认的文字", systemImage: "arrow.counterclockwise") {
-                        recovering = key
-                    }.disabled(busy)
-                }
-                if !link.draft.isEmpty {
-                    Button("清除当前草稿", systemImage: "eraser", role: .destructive) { confirmingClear = link.clearRequest }
-                        .disabled(busy)
-                }
-                Picker("单手操作", selection: $hand) {
-                    Text("关闭").tag("none")
-                    Text("左手").tag("left")
-                    Text("右手").tag("right")
-                }
-                Button("自定义按键栏", systemImage: "keyboard") {
-                    typing = false
-                    editingKeys = true
-                }
-                Button("连接诊断", systemImage: "waveform.path.ecg") { showingIncidents = true }
-                Section("终端显示") {
-                    Toggle("适应屏幕宽度", isOn: $wrap)
-                    ControlGroup {
-                        Button("缩小字号", systemImage: "textformat.size.smaller") {
-                            textSize -= 1
-                        }.disabled(textSize <= 10)
-                        Button("重置字号", systemImage: "arrow.counterclockwise") { textSize = 14 }
-                        Button("放大字号", systemImage: "textformat.size.larger") {
-                            textSize += 1
-                        }.disabled(textSize >= 24)
-                    }
-                }
-                if link.computers.contains(where: { $0.pin != link.activePin }) { computerMenu }
-                Button("断开连接", systemImage: "power", role: .destructive) { leaving = true }
-            } label: {
-                Image(systemName: "ellipsis.circle").font(.system(size: 20)).frame(width: 42, height: 44)
-            }.accessibilityLabel("终端设置与断开连接")
+            settingsMenu
         }
         .foregroundStyle(.white)
         .padding(.leading, 16).padding(.trailing, 5).padding(.vertical, landscape ? 0 : 6)
