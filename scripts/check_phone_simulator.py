@@ -15,7 +15,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def peer(folder, *, stress=False, relay=False):
+def peer(folder, *, stress=False, relay=False, soak=False):
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     sys.path.insert(0, str(ROOT))
     from PyQt6.QtCore import QSettings, QTimer
@@ -127,7 +127,7 @@ def peer(folder, *, stress=False, relay=False):
             dialog.hide()
         if dialog.approved:
             counter += 1
-            if stress:
+            if stress or soak:
                 stream.feed((f"Birch {counter} " + "leaf " * 9 + "\r\n") * 8)
                 panes[1].screen.display = [f"Maple {counter} " * 8] * 60
             else:
@@ -136,8 +136,8 @@ def peer(folder, *, stress=False, relay=False):
 
     timer = QTimer()
     timer.timeout.connect(tick)
-    timer.start(30 if stress else 100)
-    QTimer.singleShot(240000, app.quit)
+    timer.start(30 if stress or soak else 100)
+    QTimer.singleShot(540000 if soak else 240000, app.quit)
     app.exec()
 
 
@@ -170,7 +170,10 @@ def relay_paths(port):
     asyncio.run(start())
 
 
-def check(folder, *, scene=False, overview=False, stress=False, relay=False):
+def check(folder, *, scene=False, overview=False, stress=False, relay=False, soak=False):
+    # --soak retains the real Console and measures the same process across reconnects.
+    scene = scene or soak
+    cycles = 24 if soak else 8
     if sum((scene, overview, stress, relay)) > 1:
         raise SystemExit("Choose one of --scene, --overview, --relay or --stress")
     devices = json.loads(sim("list", "devices", "booted", "-j"))["devices"]
@@ -207,6 +210,8 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False):
             command = [sys.executable, str(Path(__file__).resolve()), "--peer", str(path)]
             if relay:
                 command.append("--relay")
+            if soak:
+                command.append("--soak")
             service = subprocess.Popen(command + (["--stress"] if stress else []))
             services.append(service)
             for _ in range(100):
@@ -238,9 +243,15 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False):
         sim("install", device, str(build / "Build/Products/Debug-iphonesimulator/TerminalPhone.app"))
         try:
             result = Path(sim("get_app_container", device, bundle, "data")) / "Documents/result"
-            stages = [f"cycle{i}" for i in range(8)] if scene else ([] if overview or stress or relay else ["paired"])
+            stages = [f"cycle{i}" for i in range(cycles)] if scene else ([] if overview or stress or relay else ["paired"])
+            started = time.monotonic()
+            first_pid = None
             for stage in [*stages, "PASS"]:
-                sim("launch", device, bundle)
+                launch = sim("launch", device, bundle, *(["-SoakCycles", str(cycles)] if soak else []))
+                if soak:
+                    pid = int(launch.split()[-1])
+                    first_pid = first_pid or pid
+                    assert pid == first_pid, "unexpected process restart"
                 for _ in range(1100 if overview or stress or relay else 300):
                     if result.exists() and result.read_text() == stage:
                         break
@@ -250,6 +261,9 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False):
                 assert not any((path / "unexpected-write").exists() for path in peers)
                 if stage == "PASS" and not scene and not overview and not relay:
                     assert (peers[0 if stress else 1] / "consumed").exists()
+                if soak:
+                    stats = subprocess.check_output(["ps", "-p", str(pid), "-o", "time=,rss="], text=True).split()
+                    print(f"elapsed={time.monotonic()-started:.2f} cpu={stats[0]} rssKiB={stats[1]}", flush=True)
                 print(stage, flush=True)
                 if scene and stage != "PASS":
                     sim("launch", device, "com.apple.Preferences")
@@ -268,8 +282,8 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--paths"]:
         relay_paths(int(sys.argv[2]))
     elif sys.argv[1:2] == ["--peer"]:
-        peer(Path(sys.argv[2]), stress="--stress" in sys.argv, relay="--relay" in sys.argv)
+        peer(Path(sys.argv[2]), stress="--stress" in sys.argv, relay="--relay" in sys.argv, soak="--soak" in sys.argv)
     else:
         with tempfile.TemporaryDirectory(prefix="terminal-check-") as temp:
             check(Path(temp), scene="--scene" in sys.argv[1:], overview="--overview" in sys.argv[1:],
-                  stress="--stress" in sys.argv[1:], relay="--relay" in sys.argv[1:])
+                  stress="--stress" in sys.argv[1:], relay="--relay" in sys.argv[1:], soak="--soak" in sys.argv[1:])

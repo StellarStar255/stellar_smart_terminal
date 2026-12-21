@@ -133,7 +133,7 @@ struct DraftBox: View {
     @State private var skipped = 0
     @State private var query = ""
     @State private var message = ""
-    @State private var replacement: SavedDraft?
+    @State private var replacement: Link.DraftReplacement<SavedDraft>?
     @State private var deleting: SavedDraft?
 
     @State private var reloadID = UUID()
@@ -177,7 +177,7 @@ struct DraftBox: View {
                     Spacer()
                     Button("恢复到当前终端") {
                         if let destination, DraftStore.identifier(destination) == entry.id, link.draft.isEmpty || link.draft == entry.text { restore(entry) }
-                        else { replacement = entry }
+                        else { replacement = link.replacement(for: entry) }
                     }.disabled(!canRestore)
                     Spacer()
                     if !entry.unsaved {
@@ -288,11 +288,14 @@ struct DraftBox: View {
                 if new < old { entries = []; reloadID = UUID() }
             }
             .onChange(of: link.autosaveDrafts) { _, _ in reloadID = UUID() }
-            .alert("确认恢复草稿？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { entry in
-                Button("恢复到当前终端") { restore(entry) }
+            .alert("确认恢复草稿？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { request in
+                Button("恢复到当前终端") {
+                    guard link.canReplace(request) else { message = "终端或草稿已变化，请重新选择"; return }
+                    restore(request.value)
+                }
                 Button("取消", role: .cancel) {}
-            } message: { entry in
-                Text("来源 · " + entry.project + "\n目标 · " + link.destinationLabel +
+            } message: { request in
+                Text("来源 · " + request.value.project + "\n目标 · " + link.destinationLabel +
                      (link.draft.isEmpty ? "" : "\n会替换当前草稿。") + "\n仅填入编辑框，不会发送。")
             }
             .alert(deleting?.unsaved == true ? "放弃未保存的修改？已保存的版本将保留。" : "删除这条草稿？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { entry in
@@ -381,7 +384,7 @@ struct CommandBox: View {
     @State private var copied: UUID?
     @State private var customizing: SavedCommand?
     @State private var editing: SavedCommand?
-    @State private var replacement: SavedCommand?
+    @State private var replacement: Link.DraftReplacement<SavedCommand>?
     @State private var deleting: SavedCommand?
     @State private var error = ""
 
@@ -426,7 +429,7 @@ struct CommandBox: View {
                             Button(entry.template == true ? "填写参数" : "填入编辑框") {
                                 if entry.template == true { customizing = entry }
                                 else if link.draft.isEmpty || link.draft == entry.text { fill(entry) }
-                                else { replacement = entry }
+                                else { replacement = link.replacement(for: entry) }
                             }
                             Spacer()
                             Button(copied == entry.id ? "已复制" : "复制") {
@@ -493,8 +496,11 @@ struct CommandBox: View {
                     save(next)
                 }
             }
-            .alert("替换当前未发送的草稿？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { entry in
-                Button("替换", role: .destructive) { fill(entry) }
+            .alert("替换当前未发送的草稿？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { request in
+                Button("替换", role: .destructive) {
+                    guard link.canReplace(request) else { error = "终端或草稿已变化，请重新选择"; return }
+                    fill(request.value)
+                }
                 Button("取消", role: .cancel) {}
             }
             .alert("删除这条常用命令？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { entry in
@@ -544,7 +550,8 @@ private struct CommandParameters: View {
     let destination: DraftKey?
     let insert: (String) -> Void
     @State private var values: [String: String] = [:]
-    @State private var replacing = false
+    @State private var replacing: Link.DraftReplacement<String>?
+    @State private var changed = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -562,15 +569,21 @@ private struct CommandParameters: View {
                     } else { Text("请填完全部参数，整条命令不能超过 32 KB。").foregroundStyle(.secondary) }
                     Text("参数按原文插入，空格、引号和其他特殊字符会保留。请核对后再发送。").font(.footnote)
                 }
+                if changed { Text("终端或草稿已变化，请重新核对").foregroundStyle(.orange) }
                 Button("填入编辑框") {
-                    if link.draft.isEmpty, let output = entry.rendered(values) { insert(output) }
-                    else { replacing = true }
+                    guard let output = entry.rendered(values) else { return }
+                    if link.draft.isEmpty { insert(output) }
+                    else { replacing = link.replacement(for: output) }
                 }.disabled(entry.rendered(values) == nil || destination == nil || destination != link.composerDestination)
             }
             .navigationTitle(entry.title).navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("取消") { dismiss() } }
-            .alert("替换当前未发送的草稿？", isPresented: $replacing) {
-                Button("替换", role: .destructive) { if let output = entry.rendered(values) { insert(output) } }
+            .alert("替换当前未发送的草稿？", isPresented: Binding(
+                get: { replacing != nil }, set: { if !$0 { replacing = nil } }), presenting: replacing) { request in
+                Button("替换", role: .destructive) {
+                    guard link.canReplace(request) else { changed = true; return }
+                    insert(request.value)
+                }
                 Button("取消", role: .cancel) {}
             }
         }

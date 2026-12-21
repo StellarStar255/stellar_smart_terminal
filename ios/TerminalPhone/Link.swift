@@ -540,7 +540,7 @@ final class Link: ObservableObject {
     private(set) var draftRevision = 0
     @Published var draft = "" {
         didSet {
-            if draft != oldValue {
+            if !draft.utf8.elementsEqual(oldValue.utf8) {
                 draftRevision &+= 1
                 restoredDraftInfo = nil
                 clearedDraft = nil
@@ -1473,6 +1473,7 @@ final class Link: ObservableObject {
         if slowResponse || heartbeats.degraded { scheduleRouteTest() }
     }
     private struct Submission {
+        let id = UUID()
         let target: String
         let key: DraftKey?
         let execute: Bool
@@ -1528,14 +1529,75 @@ final class Link: ObservableObject {
     // keystroke never enters this buffer. Recovery never writes to the socket.
     @Published private var unconfirmed: Submission?
 
-    var recoveryKey: DraftKey? {
-        guard let key = composerDestination, unconfirmed?.key == key else { return nil }
-        return key
+    struct ComposerContext: Equatable {
+        let menu: MenuContext
+        let key: DraftKey
     }
 
-    func restoreSubmission(for key: DraftKey) -> Bool {
-        guard recoveryKey == key, let unconfirmed else { return false }
+    var composerContext: ComposerContext? {
+        guard let key = composerDestination, !missingSession else { return nil }
+        return ComposerContext(menu: menuContext, key: key)
+    }
+
+    struct DraftReplacement<Value> {
+        let origin: ComposerContext
+        let revision: Int
+        let value: Value
+    }
+
+    func replacement<Value>(for value: Value) -> DraftReplacement<Value>? {
+        guard let origin = composerContext else { return nil }
+        return DraftReplacement(origin: origin, revision: draftRevision, value: value)
+    }
+
+    func canReplace<Value>(_ request: DraftReplacement<Value>) -> Bool {
+        composerContext == request.origin && draftRevision == request.revision
+    }
+
+    typealias RecoveryRequest = DraftReplacement<UUID>
+
+    var recoveryRequest: RecoveryRequest? {
+        guard let unconfirmed, unconfirmed.key == composerDestination else { return nil }
+        return replacement(for: unconfirmed.id)
+    }
+
+    func restoreSubmission(_ request: RecoveryRequest) -> Bool {
+        guard canReplace(request), let unconfirmed, unconfirmed.id == request.value else {
+            warnMenu("草稿或待恢复文字已变化，未替换草稿")
+            return false
+        }
         draft = unconfirmed.content
+        return true
+    }
+
+    struct DictationSession {
+        let origin: ComposerContext
+        let prefix: String
+        fileprivate var revision: Int
+    }
+
+    func beginDictation() -> DictationSession? {
+        guard let origin = composerContext else { return nil }
+        return DictationSession(origin: origin, prefix: draft, revision: draftRevision)
+    }
+
+    // Speech returns the whole transcription on every partial result. Only
+    // advance the expected revision for writes from this recognition session.
+    func applyDictation(_ words: String, session: inout DictationSession) -> Bool {
+        guard composerContext == session.origin, draftRevision == session.revision else {
+            warnMenu("终端或草稿已变化，听写已停止")
+            return false
+        }
+        draft = session.prefix + words
+        session.revision = draftRevision
+        return true
+    }
+
+    func acceptsSelection(_ origin: ComposerContext) -> Bool {
+        guard composerContext == origin, acceptsPhotos, retryPhoto == nil else {
+            warnMenu("终端或图片权限已变化，请重新选图")
+            return false
+        }
         return true
     }
 

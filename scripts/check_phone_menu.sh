@@ -44,11 +44,20 @@ schemes:
       targets: [MenuTests]
 YML
 sed -i '' -e 's/link.startOnce()/link.simulateMenuFeed()/' \
+    -e 's/recovering = request }/recovering = request; link.simulateEdit() }/' \
     -e 's/SettingsButton {$/SettingsButton { link.scheduleMenuChange()/' \
     -e 's/^[ ]*settingsMenu(previous, label: previousLabel)$/            settingsMenu(previous, label: previousLabel).accessibilityValue("font-\\(Int(textSize))")/'  TerminalPhone/TerminalPhone.swift
 cat >> TerminalPhone/Link.swift <<'SWIFT'
 
 extension Link {
+    func simulateEdit() {
+        guard ProcessInfo.processInfo.arguments.contains("-EditDuringRecovery") else { return }
+        Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            draft = "Updated score"
+        }
+    }
+
     func scheduleMenuChange() {
         let args = ProcessInfo.processInfo.arguments
         guard args.contains("-MenuReplace") || args.contains("-MenuRevoke") else { return }
@@ -68,6 +77,11 @@ extension Link {
         remoteControl = true
         canLocate = true
         target = "piano"
+        if ProcessInfo.processInfo.arguments.contains("-Recovery") {
+            draftKey = DraftKey(computer: "music", pane: "piano", persistent: false)
+            draft = "First score"
+            unconfirmed = Submission(target: target, key: draftKey, execute: false, content: "Previous score")
+        }
         history = History(rows: ["print track", "song"], commands: [0], before: "")
         let churn = ProcessInfo.processInfo.arguments.contains("-MenuChurn")
         let transitions = ProcessInfo.processInfo.arguments.contains("-MenuTransitions")

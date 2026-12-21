@@ -64,7 +64,13 @@ extension Link {
             if scene {
                 // The harness backgrounds the real Console via another simulator app.
                 draft = "Orchard"
-                for i in 0..<8 {
+                let soak = UserDefaults.standard.integer(forKey: "SoakCycles")
+                for i in 0..<(soak > 0 ? soak : 8) {
+                    if soak > 0 {
+                        let before = screen
+                        try? await Task.sleep(for: .seconds(8))
+                        precondition(screen != before && control)
+                    }
                     let previous = socket
                     let initial = screen!
                     frozen = initial
@@ -101,6 +107,28 @@ extension Link {
         await until { self.control && self.panes.count == 2 }
         precondition(draft == "unfinished" && restoredPane)
         precondition(restoredDraftInfo != nil)
+        stage("pending input")
+        unconfirmed = Submission(target: target, key: draftKey, execute: false, content: "viola")
+        let recovery = recoveryRequest!
+        draft = "edited"
+        precondition(!restoreSubmission(recovery) && draft == "edited")
+        draft = "unfinished"
+        precondition(!restoreSubmission(recovery))
+        let stale = recoveryRequest!
+        unconfirmed = Submission(target: target, key: draftKey, execute: false, content: "flute")
+        precondition(!restoreSubmission(stale) && draft == "unfinished")
+        precondition(restoreSubmission(recoveryRequest!) && draft == "flute" && !sending)
+        unconfirmed = nil
+        var speech = beginDictation()!
+        precondition(applyDictation(" du", session: &speech))
+        precondition(applyDictation(" duet", session: &speech) && draft == "flute duet")
+        draft = "solo"
+        precondition(!applyDictation(" delayed", session: &speech) && draft == "solo")
+        draft = "é"
+        var accent = beginDictation()!
+        draft = "e\u{301}"
+        precondition(!applyDictation(" late", session: &accent) && draft.utf16.count == 2)
+        draft = "unfinished"
         let clear = clearRequest!
         draft = "new text"
         confirmDiscard(clear)
@@ -405,11 +433,19 @@ extension Link {
         undoRemoval(on: composerDestination!.computer)
         precondition(currentBatch?.completed == 2 && currentBatch?.remaining == [photo])
         discardPhoto()
+        let selection = composerContext!
+        precondition(acceptsSelection(selection))
+        acceptsPhotos = false
+        precondition(!acceptsSelection(selection))
+        acceptsPhotos = true
+        var oldSpeech = beginDictation()!
         let previousMenu = menuContext
         precondition(acceptsMenu(previousMenu))
         select(original)
         await until { self.target == original && !self.switching }
         precondition(!acceptsMenu(previousMenu) && !sending)
+        precondition(!acceptsSelection(selection))
+        precondition(!applyDictation(" delayed", session: &oldSpeech) && draft == "unfinished")
         precondition(!acceptsPane(Pane(session: "retired", id: target, name: "Retired"), from: menuContext))
         precondition(canRecoverPaste && draft == "unfinished")
         discardPaste()
@@ -456,6 +492,13 @@ extension Link {
         sendPhotos([photo], to: target, key: composerDestination!)
         await until { self.sentImage && !self.sending }
         precondition(retryPhoto == nil)
+        let prior = composerContext!
+        var interruptedSpeech = beginDictation()!
+        background()
+        foreground()
+        await until { self.control && self.target == original }
+        precondition(composerDestination == prior.key && !acceptsSelection(prior))
+        precondition(!applyDictation(" after reconnect", session: &interruptedSpeech) && draft == "unfinished")
         stage("lost heartbeat and route change")
         let ws = socket!
         pingStarted = ContinuousClock.now.advanced(by: .seconds(-6))

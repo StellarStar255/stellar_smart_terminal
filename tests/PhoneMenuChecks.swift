@@ -63,6 +63,28 @@ final class MenuTests: XCTestCase {
             .firstMatch.waitForExistence(timeout: 3))
     }
 
+    func testRecovery() {
+        for edited in [false, true] {
+            let app = launch(edited ? ["-Recovery", "-EditDuringRecovery"] : ["-Recovery"])
+            app.buttons["终端设置与断开连接"].firstMatch.tap()
+            let restore = item("恢复上次未确认的文字", in: app)
+            if !restore.isHittable { scroll(app) }
+            restore.tap()
+            let confirm = app.buttons["替换当前草稿"].firstMatch
+            XCTAssertTrue(confirm.waitForExistence(timeout: 3))
+            usleep(400000)
+            confirm.tap()
+            if edited {
+                XCTAssertTrue(item("草稿或待恢复文字已变化，未替换草稿", in: app).waitForExistence(timeout: 2))
+                app.buttons["更多输入方式"].firstMatch.tap()
+                item("编辑多行文字", in: app).tap()
+            }
+            let expected = edited ? "Updated score" : "Previous score"
+            XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "value == %@", expected))
+                .firstMatch.waitForExistence(timeout: 4))
+        }
+    }
+
     func testInput() {
         let app = launch()
         app.buttons["更多输入方式"].firstMatch.tap()

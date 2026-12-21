@@ -318,6 +318,7 @@ struct Console: View {
     @State private var enteringAddress = false
     @StateObject private var voice = Dictation()
     @State private var picking = false
+    @State private var pickerOrigin: Link.ComposerContext?
     @State private var photos: [PhotosPickerItem] = []
     @State private var previews: [Data] = []
     private var imageData: Data? { previews.first }
@@ -330,7 +331,7 @@ struct Console: View {
     @State private var highlightTarget = false
     @State private var forgetting: Invite?
     @State private var clearingDrafts: Invite?
-    @State private var recovering: DraftKey?
+    @State private var recovering: Link.RecoveryRequest?
     @State private var showingCommands = false
     @State private var showingDrafts = false
     @State private var leaving: Link.MenuContext?
@@ -1241,9 +1242,9 @@ struct Console: View {
                     changingInput = input
                 })
             }
-            if let key = link.recoveryKey {
+            if let request = link.recoveryRequest {
                 rows.append(action("恢复上次未确认的文字", "arrow.counterclockwise", disabled: busy,
-                                   available: { !busy && link.recoveryKey == key }) { recovering = key })
+                                   available: { !busy && link.canReplace(request) && link.recoveryRequest?.value == request.value }) { recovering = request })
             }
             if !link.draft.isEmpty {
                 let revision = link.draftRevision
@@ -1376,21 +1377,27 @@ struct Console: View {
                 photos: link.acceptsPhotos && link.retryPhoto == nil)) {
                 Menu {
                     Button("常用命令", systemImage: "star.square") {
+                        guard link.acceptsMenu(origin, allowed: !busy && link.composerDestination?.persistent == true) else { return }
                         typing = false
                         showingCommands = true
                     }.disabled(busy || link.composerDestination?.persistent != true)
                     Toggle(landscape ? "横屏显示快捷回复栏" : "显示快捷回复栏", isOn: landscape ? $landscapeReplies : $showReplies)
                     Button("编辑多行文字", systemImage: "square.and.pencil") {
+                        guard link.acceptsMenu(origin, allowed: !busy && link.composerContext != nil) else { return }
                         typing = false
                         editingDraft = true
                         draftFocused = true
                     }
                     Button("语音听写", systemImage: "mic") {
-                        editingDraft = true
+                        guard link.acceptsMenu(origin, allowed: !busy && link.composerContext != nil) else { return }
                         dictate()
                     }
                     Button("照片或截图", systemImage: "photo") {
+                        guard link.acceptsMenu(origin, allowed: !busy && link.composerContext != nil),
+                              let context = link.composerContext, link.acceptsSelection(context) else { return }
                         typing = false
+                        photos = []
+                        pickerOrigin = context
                         picking = true
                     }.disabled(!link.acceptsPhotos || link.retryPhoto != nil)
                     Divider()
@@ -1445,6 +1452,8 @@ struct Console: View {
 
     private func clearInputTools() {
         voice.stop()
+        picking = false
+        pickerOrigin = nil
         photos = []
         preparingImage = false
         previews = []
@@ -1453,12 +1462,12 @@ struct Console: View {
     }
 
     private func dictate() {
+        guard var session = link.beginDictation() else { return }
+        editingDraft = true
         typing = false
-        let prefix = link.draft
-        let id = link.target
         link.error = ""
         voice.start(update: { words in
-            if link.target == id && link.control { link.draft = prefix + words }
+            if !link.applyDictation(words, session: &session) { voice.stop() }
         }, failure: { link.error = $0 })
     }
 
@@ -1860,9 +1869,9 @@ struct Console: View {
                 if link.acceptsMenu(origin) { link.disconnect() }
             }
         }
-        .confirmationDialog("恢复上次未确认的文字？", isPresented: Binding(get: { recovering != nil }, set: { if !$0 { recovering = nil } }), titleVisibility: .visible, presenting: recovering) { key in
+        .confirmationDialog("恢复上次未确认的文字？", isPresented: Binding(get: { recovering != nil }, set: { if !$0 { recovering = nil } }), titleVisibility: .visible, presenting: recovering) { request in
             Button("替换当前草稿") {
-                if link.restoreSubmission(for: key) {
+                if link.restoreSubmission(request) {
                     typing = false
                     editingDraft = true
                     draftFocused = true
@@ -1947,10 +1956,8 @@ struct Console: View {
         presentedConsole
         .photosPicker(isPresented: $picking, selection: $photos, maxSelectionCount: 6, selectionBehavior: .ordered, matching: .images)
         .task(id: photos) {
-            guard !photos.isEmpty, let origin = link.composerDestination else { return }
-            imageKey = origin
+            guard !photos.isEmpty, let origin = pickerOrigin, link.acceptsSelection(origin) else { return }
             preparingImage = true
-            imageTarget = link.target
             link.sentImage = false
             link.error = ""
             defer { if !Task.isCancelled { preparingImage = false } }
@@ -1960,12 +1967,15 @@ struct Console: View {
                     guard let data = try await photo.loadTransferable(type: Data.self) else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
+                    guard !Task.isCancelled, pickerOrigin == origin, link.acceptsSelection(origin) else { return }
                     let encoded = try await Task.detached(priority: .userInitiated) {
                         try PhotoEncoder.encode(data)
                     }.value
-                    guard !Task.isCancelled, link.target == imageTarget, link.composerDestination == origin else { return }
+                    guard !Task.isCancelled, pickerOrigin == origin, link.acceptsSelection(origin) else { return }
                     prepared.append(encoded)
                 }
+                imageKey = origin.key
+                imageTarget = origin.menu.target
                 previews = prepared
             } catch {
                 if !Task.isCancelled { link.error = "无法读取或压缩图片，请选择较小的照片"; clearInputTools() }
@@ -1993,7 +2003,7 @@ struct Console: View {
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             highlightTarget = false
         }
-        .onChange(of: link.target) { _, _ in
+        .onChange(of: link.menuContext) { _, _ in
             immersive = false
             linesVisible = false
             copying = false
