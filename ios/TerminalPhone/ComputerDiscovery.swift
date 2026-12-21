@@ -6,6 +6,25 @@ extension Invite {
 
     var isTailscale: Bool { Self.networkKind(host) == .tailscale }
 
+    // The original desktop stays in Keychain even after a relay wins.
+    var routes: [String] {
+        guard isTailscale else { return [host] }
+        var result = [host]
+        for ip in (relayHosts ?? []).prefix(3) where Self.networkKind(ip) == .tailscale &&
+                ip.contains(":") == host.contains(":") && !result.contains(ip) {
+            result.append(ip)
+        }
+        return result
+    }
+
+    var candidates: [Invite] {
+        let hosts = routes
+        if let preferredRoute, hosts.contains(preferredRoute), let chosen = moved(to: preferredRoute) {
+            return [chosen]
+        }
+        return hosts.compactMap { moved(to: $0) }
+    }
+
     func moved(to ip: String) -> Invite? {
         var copy = self
         copy.host = ip
@@ -38,6 +57,7 @@ final class ComputerDiscovery {
     var activeProbeCount: Int { probes.count }
     private var alternates: [String: Task<Void, Never>] = [:]
     private var canResolve = false
+    private var probeLimit = 0
     enum Remedy { case settings, identity, network }
     private(set) var remedy: Remedy = .network
     private(set) var failureHint: String?
@@ -60,7 +80,11 @@ final class ComputerDiscovery {
 
     func begin() {
         let lan = records.filter { Invite.networkKind($0.host) == .lan }
-        canResolve = !lan.isEmpty || records.contains { $0.isTailscale && $0.magicDNS.map(Self.validDNS) == true }
+        let count = records.reduce(0) { $0 + $1.candidates.count }
+        probeLimit = records.count + count
+        canResolve = !lan.isEmpty || records.contains {
+            $0.isTailscale && ($0.preferredRoute == nil || $0.preferredRoute == $0.host) && $0.magicDNS.map(Self.validDNS) == true
+        }
         if !lan.isEmpty {
             let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_stellar-term._tcp", domain: "local."), using: .tcp)
             self.browser = browser
@@ -79,9 +103,11 @@ final class ComputerDiscovery {
             }
             browser.start(queue: .main)
         }
+        // Probe the desktop and relays with the same pinned certificate.
+        // Only the winning route is allowed to resume a terminal.
         for record in records {
-            probe(record)
-            if record.isTailscale, let dns = record.magicDNS, Self.validDNS(dns) {
+            for candidate in record.candidates { probe(candidate) }
+            if record.isTailscale, record.preferredRoute == nil || record.preferredRoute == record.host, let dns = record.magicDNS, Self.validDNS(dns) {
                 Task { [weak self] in
                     // Keep one alternate per computer. Prefer a changed address
                     // in the saved family, otherwise try the other family.
@@ -95,7 +121,7 @@ final class ComputerDiscovery {
                 }
             }
         }
-        let waves = max(1, (records.count + Self.maxConcurrent - 1) / Self.maxConcurrent)
+        let waves = max(1, (count + Self.maxConcurrent - 1) / Self.maxConcurrent)
         timeout = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(2600 + (waves - 1) * 1700))
             guard !Task.isCancelled else { return }
@@ -135,7 +161,7 @@ final class ComputerDiscovery {
 
     private func probe(_ record: Invite) {
         let key = record.pin + record.host
-        guard !finished, online[record.pin] == nil, seen.count < records.count * 2,
+        guard !finished, online[record.pin] == nil, seen.count < probeLimit,
               record.endpoint != nil, seen.insert(key).inserted else { return }
         queued.append(record)
         drain()
@@ -196,7 +222,7 @@ final class ComputerDiscovery {
             }
             Task { @MainActor in
                 guard let self, !self.finished, let ws, self.probes[key] === ws else { return }
-                guard self.online[record.pin] == nil else { ws.cancel(); return }
+                guard self.online[record.pin] == nil else { self.release(key, ws); return }
                 self.online[record.pin] = record
                 if self.report != nil { self.query(record, on: ws) }
                 else { self.release(key, ws) }
@@ -207,6 +233,7 @@ final class ComputerDiscovery {
     }
 
     private func publish() {
+        guard !finished else { return }
         if online.count == records.count && pending.isEmpty { finish() }
         else { result(online, false) }
     }

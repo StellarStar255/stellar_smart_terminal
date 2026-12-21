@@ -220,6 +220,8 @@ pip install PyQt6==6.7.1 PyQt6-Qt6==6.7.1 --no-cache-dir
 
 ## Guides
 
+[Stellar Relay setup](docs/stellar-relay.md) for iPhone connections over Tailscale.
+
 The following guides are written in Chinese.
 
 - [Claude Code click-to-focus notifications (macOS)](docs/claude-code-notifications.md) — Configure a Stop hook so clicking a notification focuses the corresponding Smart Terminal window.

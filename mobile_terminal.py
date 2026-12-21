@@ -26,6 +26,8 @@ from PyQt6.QtWidgets import (QAbstractItemView, QHeaderView, QTableWidget, QTabl
 from app_logging import get_logger
 from mobile_discovery import Advertisement, ping_route, tailscale_binary
 from mobile_lock import LockMonitor
+from mobile_relay import MAX_RELAYS, overlay
+from mobile_relay_ui import RelayPage
 from mobile_output import screen_colors, scrollback_page
 from i18n import get_language, t
 
@@ -525,6 +527,7 @@ class Pairing(QDialog):
         self.end_reason = "stopped"
         self.expiry_label = QLabel()
         self.expiry_label.setWordWrap(True)
+        self.relay_routes = []
         self.restore_settings()
         self.duration.currentIndexChanged.connect(self.change_duration)
         self.autostart.setVisible(bool(self.settings_hash))
@@ -639,6 +642,8 @@ class Pairing(QDialog):
         self.all_devices.setMenu(management_menu(self.all_devices, self))
         devices.addWidget(self.all_devices)
         devices.addWidget(self.revoke)
+        self.relay_page = RelayPage(self, label)
+        self.pages.addTab(self.relay_page, label("中继", "Relays"))
         self.pages.currentChanged.connect(self.update_overview)
         layout.addWidget(self.settings_warning)
         layout.addWidget(self.retry_save)
@@ -736,6 +741,11 @@ class Pairing(QDialog):
         except (OSError, ValueError, KeyError, TypeError):
             return
         self.settings_hash = digest
+        routes = record.get("relayRoutes")
+        if isinstance(routes, list):
+            self.relay_routes = [r for r in routes[:MAX_RELAYS] if isinstance(r, dict)
+                                 and all(overlay(r.get(k)) for k in ("host", "phone", "desktop"))
+                                 and isinstance(r.get("alias"), str)]
         if isinstance(record.get("name"), str):
             self.nickname.setText(record["name"])
         if requires_review(self.device_file):
@@ -1472,6 +1482,12 @@ class Pairing(QDialog):
         self.activateWindow()
 
     def forget(self):
+        if self.relay_routes or self.relay_page.busy:
+            warning = label("撤销配对不会卸载 Linux 中继。建议先在「中继」中卸载。仍要立即撤销吗？",
+                            "Revoking access leaves Linux services installed. You can uninstall in Relays first. Revoke now?")
+            if QMessageBox.question(self, self.revoke.text(), warning,
+                                    defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
         expected = self.settings_hash
         try:
             if expected and self.device_file.exists():
@@ -1639,6 +1655,20 @@ class Pairing(QDialog):
         self.advertise()
         self.wait_for_phone()
 
+    def set_relay_routes(self, routes):
+        record = json.loads(self.device_file.read_text())
+        if not self.settings_hash or record.get("hash") != self.settings_hash:
+            raise ValueError("Pairing changed")
+        record["relayRoutes"] = routes
+        save_device(self.device_file, record)
+        self.relay_routes = routes
+        if self.approved:
+            self.refresh()
+
+    def relay_hosts(self):
+        return [r["host"] for r in self.relay_routes
+                if r.get("enabled") is True and r["desktop"] == self.host.currentText()]
+
     def reset_route(self):
         process, self.route_process = self.route_process, None
         if process is not None:
@@ -1651,7 +1681,7 @@ class Pairing(QDialog):
         if not self.approved or self.phone is None or network_kind(self.host.currentText()) != "tailscale":
             return None
         peer = self.phone.peerAddress().toString()
-        return peer if peer and network_kind(peer) == "tailscale" else None
+        return peer if overlay(peer) and peer not in self.relay_hosts() else None
 
     def try_direct(self):
         # Ask the installed client to negotiate a path to this authenticated
@@ -1759,6 +1789,7 @@ class Pairing(QDialog):
             self.settings_warning.hide()
             self.retry_save.hide()
             self.device_file = new_device_file()
+            self.relay_routes = []
             self.project_group_key = secrets.token_bytes(16)
             self.saved_projects = None
             self.autostart.setChecked(False)
@@ -1784,7 +1815,7 @@ class Pairing(QDialog):
         if socket is None:
             return
         socket.setParent(self)
-        if len(self.clients) >= 4 or not (self.secret or self.persistent):
+        if len(self.clients) >= (5 if self.relay_routes else 4) or not (self.secret or self.persistent):
             socket.abort()
             socket.deleteLater()
             return
@@ -2379,6 +2410,9 @@ class Pairing(QDialog):
                 frame["scrollback"] = True
             frame["computer"] = self.computer_name
             frame["connectionID"] = self.connection_id
+            if self.persistent and overlay(self.host.currentText()):
+                frame["desktopHost"] = self.host.currentText()
+                frame["relayHosts"] = self.relay_hosts()
             frame["canLocate"] = allowed and not waiting
             if self.advertisement and self.advertisement.dns:
                 frame["magicDNS"] = self.advertisement.dns

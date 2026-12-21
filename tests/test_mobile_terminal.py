@@ -1691,13 +1691,18 @@ def test_windows_desktop_probe_closes_handles_and_detects_secure_desktop(share, 
 
 @pytest.mark.parametrize(("hint", "locked"), [("yes", True), ("no", False), ("unknown", None)])
 @pytest.mark.skipif(os.name == "nt", reason="requires a POSIX shell fixture")
-def test_linux_lock_probe_async(share, monkeypatch, tmp_path, hint, locked):
+def test_linux_lock_probe_async(share, monkeypatch, hint, locked):
     import mobile_lock
 
-    command = tmp_path / "loginctl"
-    command.write_text("#!/bin/sh\necho " + hint + "\n")
-    command.chmod(0o700)
-    monkeypatch.setenv("PATH", str(tmp_path))
+    # Keep the real asynchronous process, signals and deadline. Avoid launching
+    # a newly written executable from the temporary directory on macOS.
+    class Probe(mobile_lock.QProcess):
+        def start(self, program, args):
+            assert program == "loginctl" and args[0] == "show-session"
+            assert args[-2:] == ["--property=LockedHint", "--value"]
+            super().start("/bin/sh", ["-c", 'echo "$1"', "probe", hint])
+
+    monkeypatch.setattr(mobile_lock, "QProcess", Probe)
     monkeypatch.setattr(mobile_lock, "sys", SimpleNamespace(platform="linux"))
     monitor = mobile.LockMonitor(share[0])
     monitor.configure("pause")
@@ -2777,3 +2782,75 @@ def test_saved_phone_switches_ip_family_without_new_credentials(share, monkeypat
         wait_for(lambda: any("screen" in f for f in frames))
         restored.reject()
         wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)
+
+
+def test_relay_management_keeps_pairing_and_isolates_ssh_hosts(share, monkeypatch):
+    from concurrent.futures import Future
+    from PyQt6.QtCore import QObject
+    from PyQt6.QtWidgets import QMessageBox
+
+    dialog, writes = share
+    client, replies = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: replies)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: any("credential" in m for m in replies))
+    desktop, phone, relay = "100.75.4.10", "100.75.4.11", "100.75.4.12"
+    record = json.loads(dialog.device_file.read_text())
+    record["host"] = desktop
+    mobile.save_device(dialog.device_file, record)
+    host = SimpleNamespace(credential_key=("kite", "a.example"), alias="kite", hostname="a.example")
+    other = SimpleNamespace(credential_key=("kite", "b.example"), alias="kite", hostname="b.example")
+    session = QObject(dialog)
+    session.host_config = host
+    session.is_alive = lambda: True
+    panel = SimpleNamespace(_session=session, _hosts=[host, other], _extra_hosts=[])
+    dialog.parent().remote_panel = panel
+    dialog.parent()._ensure_remote_panel = lambda: panel
+    page = dialog.relay_page
+    dialog.pages.setCurrentWidget(page)
+    assert len(page.hosts) == 2
+    page.phone.setText(phone)
+    page.boot.setChecked(False)
+    page.reload()
+    assert page.phone.text() == phone and not page.boot.isChecked()
+    calls = []
+
+    def submit(func, current, command):
+        assert current is session and record["hash"] not in command and record["key"] not in command
+        calls.append(command)
+        f = Future()
+        f.set_result(dict(installed=len(calls) < 3, enabled=False, state="active" if len(calls) == 1 else "inactive",
+                          listen=relay, phone=phone))
+        return f
+
+    session.submit = submit
+    from PyQt6.QtCore import QTimer
+
+    def decline():
+        prompt = QApplication.activeModalWidget()
+        if isinstance(prompt, QMessageBox):
+            prompt.button(QMessageBox.StandardButton.No).click()
+
+    QTimer.singleShot(30, decline)
+    page.run("install")
+    assert not page.busy and not calls
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+    page.buttons["install"].click()
+    page.run("install")
+    wait_for(lambda: not page.busy)
+    assert len(calls) == 1 and dialog.relay_routes[0]["enabled"], page.result.text()
+    assert not dialog.relay_hosts()  # loopback is never advertised as an overlay
+    page.host.setCurrentIndex(1)
+    assert page.boot.isChecked()
+    page.host.setCurrentIndex(0)
+    assert not page.boot.isChecked()
+    page.run("stop")
+    wait_for(lambda: not page.busy)
+    assert not json.loads(dialog.device_file.read_text())["relayRoutes"][0]["enabled"]
+    page.run("uninstall")
+    wait_for(lambda: not page.busy)
+    updated = json.loads(dialog.device_file.read_text())
+    assert updated["relayRoutes"] == [] and updated["hash"] == record["hash"]
+    assert len(calls) == 3 and not writes
+    client.abort()

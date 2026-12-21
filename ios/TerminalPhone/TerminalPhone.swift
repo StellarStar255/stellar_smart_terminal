@@ -710,6 +710,37 @@ struct Console: View {
         }.presentationDetents(link.recentPanes.count > 3 ? [.large] : [.medium, .large])
     }
 
+    private func relaySection(_ record: Invite) -> some View {
+        Section {
+            Picker("线路", selection: Binding(get: { record.preferredRoute ?? "" },
+                                              set: { link.chooseRoute($0.isEmpty ? nil : $0) })) {
+                Text("自动选择").tag("")
+                ForEach(record.routes, id: \.self) { host in
+                    Text(host == record.host ? "电脑原地址" : "中继 · " + host).tag(host)
+                }
+            }.disabled(!link.canChangeRoute || link.testingRoutes)
+            ForEach(record.routes, id: \.self) { host in
+                HStack {
+                    if link.currentRoute == host {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("当前线路")
+                    }
+                    Text(host).font(.caption.monospaced()).textSelection(.enabled)
+                    Spacer()
+                    if let time = link.routeTimes[host] {
+                        Text(time < 0 ? "未连通" : "\(time) ms").monospacedDigit()
+                    }
+                }
+            }
+            Button(link.testingRoutes ? "正在测速…" : "重新测速", systemImage: "speedometer") {
+                link.testRoutes()
+            }.disabled(link.testingRoutes || link.searching || link.checking)
+        } header: {
+            Text("中继与线路")
+        } footer: {
+            Text("显示加密握手耗时。自动选择会在重连时比较线路，网络变慢或切换时复测。手动指定只使用所选地址，切换可能短暂断开。输入中请先完成或释放输入。")
+        }
+    }
+
     private var incidentLog: some View {
         NavigationStack {
             List {
@@ -737,6 +768,9 @@ struct Console: View {
                             }
                         }
                     }
+                }
+                if let record = link.saved, record.pin == link.activePin, record.routes.count > 1 {
+                    relaySection(record)
                 }
                 Section("最近一次连接 · 应用数据量") {
                     TimelineView(.periodic(from: .now, by: 2)) { _ in

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def peer(folder, *, stress=False):
+def peer(folder, *, stress=False, relay=False):
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     sys.path.insert(0, str(ROOT))
     from PyQt6.QtCore import QSettings, QTimer
@@ -104,9 +104,15 @@ def peer(folder, *, stress=False):
     dialog.show()
     dialog.listen()
     assert dialog.server.serverAddress().isLoopback()
+    if relay:
+        dialog.host.addItem("100.94.1.10")
+        dialog.host.setCurrentText("100.94.1.10")
+        dialog.relay_routes = [dict(host=ip, desktop="100.94.1.10", enabled=True)
+                               for ip in ("100.94.1.11", "100.94.1.12")]
+        mobile.addresses = lambda: ["100.94.1.10"]
     dialog.remember.setChecked(True)
     cert = dialog.server.sslConfiguration().localCertificate().toDer()
-    invite = dict(v=1, host=host, port=dialog.server.serverPort(),
+    invite = dict(v=1, host=dialog.host.currentText(), port=dialog.server.serverPort(),
                   pin=hashlib.sha256(bytes(cert)).hexdigest(), secret=dialog.secret)
     pending = folder / "invite.tmp"
     pending.write_text(json.dumps(invite))
@@ -139,9 +145,34 @@ def sim(*args):
     return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=35).strip()
 
 
-def check(folder, *, scene=False, overview=False, stress=False):
-    if sum((scene, overview, stress)) > 1:
-        raise SystemExit("Choose one of --scene, --overview or --stress")
+def relay_paths(port):
+    """The simulator sees three different handshake latencies, all on loopback."""
+    import asyncio
+    import socket
+
+    async def forward(reader, writer, delay):
+        from relay.stellar_relay import Forwarder
+        pipe = Forwarder(dict(phone="127.0.0.1", desktop="127.0.0.1", listen="127.0.0.1", port=port), None)
+        await asyncio.sleep(delay)
+        await pipe.handle(reader, writer)
+
+    async def start():
+        servers = []
+        for pause in (.47, .005, .12):
+            servers.append(await asyncio.start_server(
+                lambda r, w, d=pause: forward(r, w, d), "127.0.0.1", 0))
+        dead = socket.socket()
+        dead.bind(("127.0.0.1", 0))
+        print(*(s.sockets[0].getsockname()[1] for s in servers), dead.getsockname()[1], flush=True)
+        await asyncio.Event().wait()
+
+    sys.path.insert(0, str(ROOT))
+    asyncio.run(start())
+
+
+def check(folder, *, scene=False, overview=False, stress=False, relay=False):
+    if sum((scene, overview, stress, relay)) > 1:
+        raise SystemExit("Choose one of --scene, --overview, --relay or --stress")
     devices = json.loads(sim("list", "devices", "booted", "-j"))["devices"]
     phones = [dev["udid"] for group in devices.values() for dev in group
               if "iPhone" in dev.get("deviceTypeIdentifier", "")]
@@ -162,16 +193,20 @@ def check(folder, *, scene=False, overview=False, stress=False):
         entry.write_text(text.replace("link.startOnce()", "link.startSceneCheck()"))
     else:
         assert text.count("WindowGroup { Console() }") == 1
-        method = "runStress" if stress else "runChecks"
+        method = "runRelay" if relay else "runStress" if stress else "runChecks"
         entry.write_text(text.replace("WindowGroup { Console() }",
                                       'WindowGroup { Text("Checking").task { await Link().' + method + '() } }'))
     peers = (folder / "north", folder / "south")
     services = []
     try:
         suite = (ROOT / "tests" / ("PhoneOverviewChecks.swift" if overview else "PhoneChecks.swift")).read_text()
+        if relay:
+            suite = (ROOT / "tests/PhoneRelayChecks.swift").read_text()
         for path, key in zip(peers, ("TEST_INVITATION", "OTHER_INVITATION")):
             path.mkdir()
             command = [sys.executable, str(Path(__file__).resolve()), "--peer", str(path)]
+            if relay:
+                command.append("--relay")
             service = subprocess.Popen(command + (["--stress"] if stress else []))
             services.append(service)
             for _ in range(100):
@@ -179,6 +214,20 @@ def check(folder, *, scene=False, overview=False, stress=False):
                     break
                 time.sleep(.1)
             suite = suite.replace(key, (path / "invite").read_text())
+            if relay:
+                port = json.loads((path / "invite").read_text())["port"]
+                paths = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--paths", str(port)],
+                                         stdout=subprocess.PIPE, text=True)
+                services.append(paths)
+                slow, fast, backup, dead = paths.stdout.readline().split()
+                suite = (suite.replace("SLOW_PORT", slow).replace("FAST_PORT", fast)
+                         .replace("BACKUP_PORT", backup).replace("DEAD_PORT", dead))
+                link_file = source / "Link.swift"
+                content = link_file.read_text()
+                assert content.count("NWConnection(to: .url(url)") == 1
+                link_file.write_text(content.replace("NWConnection(to: .url(url)",
+                                                     "NWConnection(to: .url(TrialRoutes.local(url))"))
+                break
         with (entry if overview else source / "Link.swift").open("a") as link:
             link.write("\n" + suite)
         build = folder / "build"
@@ -189,17 +238,17 @@ def check(folder, *, scene=False, overview=False, stress=False):
         sim("install", device, str(build / "Build/Products/Debug-iphonesimulator/TerminalPhone.app"))
         try:
             result = Path(sim("get_app_container", device, bundle, "data")) / "Documents/result"
-            stages = [f"cycle{i}" for i in range(8)] if scene else ([] if overview or stress else ["paired"])
+            stages = [f"cycle{i}" for i in range(8)] if scene else ([] if overview or stress or relay else ["paired"])
             for stage in [*stages, "PASS"]:
                 sim("launch", device, bundle)
-                for _ in range(1100 if overview or stress else 300):
+                for _ in range(1100 if overview or stress or relay else 300):
                     if result.exists() and result.read_text() == stage:
                         break
                     time.sleep(.1)
                 else:
                     raise RuntimeError("Failed after " + (result.read_text() if result.exists() else "launch"))
                 assert not any((path / "unexpected-write").exists() for path in peers)
-                if stage == "PASS" and not scene and not overview:
+                if stage == "PASS" and not scene and not overview and not relay:
                     assert (peers[0 if stress else 1] / "consumed").exists()
                 print(stage, flush=True)
                 if scene and stage != "PASS":
@@ -216,9 +265,11 @@ def check(folder, *, scene=False, overview=False, stress=False):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--peer"]:
-        peer(Path(sys.argv[2]), stress="--stress" in sys.argv)
+    if sys.argv[1:2] == ["--paths"]:
+        relay_paths(int(sys.argv[2]))
+    elif sys.argv[1:2] == ["--peer"]:
+        peer(Path(sys.argv[2]), stress="--stress" in sys.argv, relay="--relay" in sys.argv)
     else:
         with tempfile.TemporaryDirectory(prefix="terminal-check-") as temp:
             check(Path(temp), scene="--scene" in sys.argv[1:], overview="--overview" in sys.argv[1:],
-                  stress="--stress" in sys.argv[1:])
+                  stress="--stress" in sys.argv[1:], relay="--relay" in sys.argv[1:])

@@ -4,6 +4,8 @@ iPhone 可先连接电脑，等终端启动后查看实时文本、切换共享�
 
 ## 首次使用
 
+通过 Tailscale 共享时，可选配 [Linux 中继及自动选路](../docs/stellar-relay.md#中文说明)。
+
 1. 电脑端安装 Stellar Smart Terminal v1.36.32 或更新版本。也可以在项目根目录使用 Python 3.10 或更新版本的虚拟环境，执行 `python -m pip install -r requirements.txt` 和 `python app.py`。
 2. 用 Xcode 打开 `ios/TerminalPhone.xcodeproj`，选择自己的开发团队和支持 VisionKit 扫码的 iPhone（iOS 17 或更新版本）运行。修改工程配置后可在 ios 目录运行 `xcodegen generate`。签名配置留在本地。
 3. 选中要共享的窗格，选择「终端 → 手机连接当前终端…」。还没点「启动」也可以共享。选择手机可达的私网 IPv4 或 IPv6 地址（IPv6 需两端都支持），点击「生成一次性二维码」。两端需要局域网互访或已有的 Tailscale 连接。电脑会记住上次手动选择的地址，供下次生成二维码使用。地址暂时不可用时会显示其他可用地址，原选择仍会保留。已配对手机优先使用配对地址重连。不要把端口映射到公网。

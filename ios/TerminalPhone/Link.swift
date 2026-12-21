@@ -13,6 +13,8 @@ struct Invite: Codable {
     let secret: String
     var name: String?
     var magicDNS: String?
+    var relayHosts: [String]?
+    var preferredRoute: String?
 
     var address: String { host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)" }
 
@@ -1234,6 +1236,7 @@ final class Link: ObservableObject {
     private func routeChanged(_ ws: NWConnection, reachable: Bool) {
         pathChanged?.cancel()
         guard reachable, screen != nil else { return }
+        scheduleRouteTest()
         // Keep working connections intact, including Tailscale roaming.
         let observed = lastResponse
         pathChanged = Task {
@@ -1305,6 +1308,7 @@ final class Link: ObservableObject {
         latency = max(1, ms)
         if slowResponse != (ms >= 350) { trace("心跳 · \(ms) ms") }
         slowResponse = ms >= 350
+        if slowResponse { scheduleRouteTest() }
     }
     private struct Submission {
         let target: String
@@ -1673,6 +1677,94 @@ final class Link: ObservableObject {
         probe.begin()
     }
 
+    @Published private(set) var routeTimes: [String: Int] = [:]
+    @Published private(set) var testingRoutes = false
+    private var routeTests: [String: ComputerDiscovery] = [:]
+    private var scheduledTest: Task<Void, Never>?
+    private var lastRouteTest: ContinuousClock.Instant?
+    var currentRoute: String? { current?.host }
+
+    var canChangeRoute: Bool {
+        !sending && !sendingImage && !switching && !inputBusy && keystrokes.isEmpty &&
+        inputState != .mine && returnRetry == nil && (!connected || pendingProject == nil) &&
+        pendingReturn == nil && pendingText == nil && awaitingSubmission == nil &&
+        frozen == nil && resendRequest == nil && !searching && !checking &&
+        (!connected || screen != nil)
+    }
+
+    func chooseRoute(_ host: String?) {
+        guard canChangeRoute, var record = saved, record.pin == activePin else { return }
+        if let host, !record.routes.contains(host) { return }
+        record.preferredRoute = host
+        guard let records = PairedComputer.edit(record) else {
+            error = "无法保存线路偏好"
+            return
+        }
+        computers = records
+        if connected && (host == nil || current?.host != host) {
+            disconnect(keepReading: true)
+            reconnect()
+        } else if !connected && autoRetry {
+            disconnect(keepReading: true)
+            reconnect()
+        }
+    }
+
+    private func cancelRouteTests() {
+        scheduledTest?.cancel()
+        scheduledTest = nil
+        for probe in routeTests.values { probe.cancel() }
+        routeTests.removeAll()
+        testingRoutes = false
+    }
+
+    private func scheduleRouteTest() {
+        guard let record = saved, record.pin == activePin, record.routes.count > 1,
+              record.preferredRoute == nil, !testingRoutes, scheduledTest == nil,
+              lastRouteTest.map({ $0.duration(to: .now) >= .seconds(45) }) ?? true else { return }
+        scheduledTest = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self else { return }
+            self.scheduledTest = nil
+            if self.canChangeRoute && self.connected { self.testRoutes(automatic: true) }
+        }
+    }
+
+    func testRoutes(automatic: Bool = false) {
+        guard !testingRoutes, !searching, !checking, let saved, saved.pin == activePin,
+              saved.routes.count > 1 else { return }
+        cancelRouteTests()
+        routeTimes = [:]
+        testingRoutes = true
+        lastRouteTest = .now
+        for host in saved.routes {
+            guard var candidate = saved.moved(to: host) else { continue }
+            candidate.magicDNS = nil
+            candidate.preferredRoute = nil
+            candidate.relayHosts = nil
+            let start = ContinuousClock.now
+            let probe = ComputerDiscovery([candidate]) { [weak self] found, done in
+                guard let self, done, self.routeTests.removeValue(forKey: host) != nil else { return }
+                let elapsed = start.duration(to: .now).components
+                let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+                self.routeTimes[host] = found[saved.pin] == nil ? -1 : max(1, ms)
+                guard self.routeTests.isEmpty else { return }
+                self.testingRoutes = false
+                // Change a working connection only after a substantial improvement.
+                guard automatic, self.canChangeRoute, self.connected, self.saved?.pin == saved.pin,
+                      self.saved?.preferredRoute == nil, self.saved?.routes == saved.routes,
+                      let active = self.currentRoute, let old = self.routeTimes[active], old > 0,
+                      let best = self.routeTimes.filter({ $0.value > 0 }).min(by: { $0.value < $1.value }),
+                      best.value + 150 < old, best.value * 2 < old,
+                      let route = saved.moved(to: best.key) else { return }
+                self.disconnect(keepReading: true)
+                self.start(route, savedConnection: true)
+            }
+            routeTests[host] = probe
+            probe.begin()
+        }
+    }
+
     private func stopDiscovery() {
         discovery?.cancel()
         discovery = nil
@@ -1729,7 +1821,7 @@ final class Link: ObservableObject {
             if let chosen {
                 self.start(chosen, savedConnection: true)
             } else if mode == .selected {
-                self.start(saved, savedConnection: true)
+                self.start(saved.candidates.first ?? saved, savedConnection: true)
             } else {
                 self.lost("未发现在线电脑。请在电脑的「终端 → 手机共享管理」检查共享，并确认网络互通。", cause: .discovery, automatic: true)
             }
@@ -1781,7 +1873,17 @@ final class Link: ObservableObject {
         guard autoRetry, let current,
               let savedRecord = computers.first(where: { $0.pin == current.pin }) else { return }
         var record = savedRecord
-        record.host = current.host
+        if let host = reply["desktopHost"] as? String, current.isTailscale,
+           Invite.networkKind(host) == .tailscale, let relays = reply["relayHosts"] as? [String] {
+            record.host = host
+            record.relayHosts = relays
+            record.relayHosts = Array(record.routes.dropFirst())
+            if let selected = record.preferredRoute, !record.routes.contains(selected) {
+                record.preferredRoute = nil
+            }
+        } else if !savedRecord.routes.dropFirst().contains(current.host) {
+            record.host = current.host
+        }
         if let name = reply["computer"] as? String, !name.isEmpty {
             record.name = String(name.prefix(80))
         }
@@ -1789,10 +1891,16 @@ final class Link: ObservableObject {
             record.magicDNS = dns
         }
         guard saved?.pin != record.pin || savedRecord.host != record.host ||
-              savedRecord.name != record.name || savedRecord.magicDNS != record.magicDNS else { return }
+              savedRecord.name != record.name || savedRecord.magicDNS != record.magicDNS ||
+              savedRecord.relayHosts != record.relayHosts || savedRecord.preferredRoute != record.preferredRoute else { return }
         if let records = PairedComputer.edit(record) {
             computers = records
-            self.current = record
+            self.current = record.moved(to: current.host) ?? current
+            if record.routes != savedRecord.routes {
+                cancelRouteTests()
+                routeTimes = [:]
+                if record.routes.count > 1 && record.preferredRoute == nil { scheduleRouteTest() }
+            }
         } else {
             error = "无法保存更新后的电脑地址"
         }
@@ -2714,6 +2822,8 @@ final class Link: ObservableObject {
 
     func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false, keepReading: Bool = false) {
         cancelCheck()
+        cancelRouteTests()
+        routeTimes = [:]
         if let current, screen != nil, computers.contains(where: { $0.pin == current.pin }),
            let counts = summary(for: current) {
             updateSummary(current.pin, counts: counts)
