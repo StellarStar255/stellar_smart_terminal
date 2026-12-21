@@ -554,6 +554,49 @@ final class Link: ObservableObject {
     @Published private(set) var restoredDraftInfo: String?
     private var draftDates: [DraftKey: Date] = [:]
 
+    struct MenuContext: Equatable {
+        let pin, connection, session: String?
+        let target: String
+    }
+
+    var menuContext: MenuContext {
+        MenuContext(pin: activePin, connection: connectionID,
+                    session: panes.first { $0.id == target }?.session, target: target)
+    }
+
+    @Published private(set) var menuWarning = ""
+    private var warningTimer: Task<Void, Never>?
+
+    private func warnMenu(_ message: String) {
+        warningTimer?.cancel()
+        menuWarning = message
+        warningTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            self?.menuWarning = ""
+        }
+    }
+
+    func acceptsMenu(_ context: MenuContext, allowed: Bool = true) -> Bool {
+        guard connected, context == menuContext, !switching else {
+            warnMenu("连接或终端已变化，请重新打开菜单")
+            return false
+        }
+        guard allowed else {
+            warnMenu("操作状态或权限已变化，请重新打开菜单")
+            return false
+        }
+        return true
+    }
+
+    func acceptsPane(_ pane: Pane, from context: MenuContext) -> Bool {
+        acceptsMenu(context, allowed: panes.contains { $0.id == pane.id && $0.session == pane.session })
+    }
+
+    var canUseMenuKey: Bool {
+        control && !inputBusy && !sending && frozen == nil && !missingSession &&
+            !waitingForTerminal && panes.contains { $0.id == target && $0.state != "ended" }
+    }
+
     struct ClearRequest {
         let revision: Int
         let key: DraftKey
@@ -564,7 +607,10 @@ final class Link: ObservableObject {
         return ClearRequest(revision: draftRevision, key: draftKey, text: draft)
     }
     func confirmDiscard(_ request: ClearRequest) {
-        guard request.revision == draftRevision, request.key == draftKey, request.text == draft else { return }
+        guard request.revision == draftRevision, request.key == draftKey, request.text == draft else {
+            warnMenu("草稿已变化，未清除")
+            return
+        }
         discardCurrentDraft()
     }
 
@@ -821,6 +867,34 @@ final class Link: ObservableObject {
         let project = panes.first { $0.id == target }?.project ?? ""
         return [activeName ?? connectionHost ?? "电脑", project, selectedName].filter { !$0.isEmpty }.joined(separator: " › ")
     }
+
+    // Resolve collisions in desktop order before filtering or grouping the list.
+    struct PaneTitles {
+        private var counts: [String: Int] = [:]
+        private var positions: [String: Int] = [:]
+        private var names: [String: Int] = [:]
+        private let aliases: [String: String]
+
+        init(_ panes: [Pane], aliases: [String: String]) {
+            self.aliases = aliases
+            for pane in panes {
+                let title = aliases[pane.session] ?? pane.name
+                counts[title, default: 0] += 1
+                positions[pane.id] = counts[title]
+                names[pane.name, default: 0] += 1
+            }
+        }
+
+        func title(_ pane: Pane) -> String {
+            let title = aliases[pane.session] ?? pane.name
+            guard counts[title, default: 0] > 1, let number = positions[pane.id] else { return title }
+            return title + " #\(number)"
+        }
+
+        func needsContext(_ pane: Pane) -> Bool { names[pane.name, default: 0] > 1 }
+    }
+
+    var paneTitles: PaneTitles { PaneTitles(panes, aliases: aliases) }
 
     func paneTitle(_ pane: Pane) -> String {
         let title = aliases[pane.session] ?? pane.name

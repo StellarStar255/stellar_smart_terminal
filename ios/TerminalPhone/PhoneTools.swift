@@ -177,6 +177,7 @@ struct ScreenSearch: View, Equatable {
     @State private var jumpNotice = ""
     @State private var jumpRange: NSRange?
     @State private var searchingOlder = false
+    @State private var revision = UUID()
     @State private var generation: UUID?
     @State private var focus = 0
 
@@ -209,14 +210,19 @@ struct ScreenSearch: View, Equatable {
             searchTask?.cancel()
             searchTask = nil
             snapshot = ""
+            revision = UUID()
+            generation = nil
             ranges = []
             jumpRange = nil
             searchingOlder = false
             return
         }
+        guard revision != page.revision else { return }
+        // Pages of a generation only prepend complete lines, even at the cap.
         let prepend = generation == page.generation
         let shift = page.text.utf16.count - snapshot.utf16.count
         let previous = prepend && ranges.indices.contains(index) ? ranges[index].location + shift : nil
+        revision = page.revision
         generation = page.generation
         snapshot = page.text
         if prepend, shift >= 0, let old = jumpRange {
@@ -374,7 +380,7 @@ struct ScreenSearch: View, Equatable {
         }
         // A page may have arrived while the menu was open. Match the text
         // and UTF-16 offsets to the same page before applying a jump.
-        if generation != page.generation || snapshot != page.text { updatePage() }
+        if revision != page.revision { updatePage() }
         jumpNotice = kind == .command ? "按电脑端命令标记定位" : "按行内文字匹配，可能不准确"
         searchingOlder = false
         focus += 1
@@ -401,12 +407,22 @@ struct ScreenSearch: View, Equatable {
                 }
                 Spacer()
                 HistoryMenu(title: "命令") {
+                    let version = link.history?.revision
+                    let origin = link.menuContext
                     let empty = link.history?.commands.isEmpty != false
+                    @MainActor func currentPage() -> Bool {
+                        guard link.canReadHistory, link.menuContext == origin, link.history?.revision == version else {
+                            jumpNotice = "历史已更新，请重新选择命令"
+                            return false
+                        }
+                        return true
+                    }
                     return [
                         UIAction(title: "分段阅读", attributes: empty ? .disabled : []) { _ in
-                            if link.canReadHistory { readingCommands = true }
+                            if currentPage() { readingCommands = true }
                         },
                         UIAction(title: "复制最近命令输出") { _ in
+                            guard currentPage() else { return }
                             if let current = link.history, let row = current.commands.last {
                                 copyOutput(current.output(after: row))
                             } else { jumpNotice = "没有命令标记，请先加载更早内容" }
@@ -414,9 +430,11 @@ struct ScreenSearch: View, Equatable {
                     ]
                 }.fixedSize()
                 HistoryMenu(title: "跳转") {
-                    Destination.allCases.map { kind in
+                    let origin = link.menuContext
+                    return Destination.allCases.map { kind in
                         UIAction(title: kind.rawValue) { _ in
-                            if link.canReadHistory { jump(kind) }
+                            if link.canReadHistory && link.menuContext == origin { jump(kind) }
+                            else { jumpNotice = "终端已变化，请重新打开历史" }
                         }
                     }
                 }.fixedSize()
@@ -474,17 +492,18 @@ struct ScreenSearch: View, Equatable {
                     historyControls
                 } else {
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        if let text = link.latestScreen, text != snapshot {
+                        if let text = link.latestScreen, !text.utf8.elementsEqual(snapshot.utf8) {
                             Button("有新输出，搜索最新内容") {
                                 guard let current = link.latestScreen else { return }
                                 index = 0
+                                revision = UUID()
                                 snapshot = current
                                 search()
                             }.font(.footnote)
                         }
                     }
                 }
-                HighlightedSnapshot(text: snapshot, size: size, ranges: jumpRange.map { [$0] } ?? ranges,
+                HighlightedSnapshot(text: snapshot, revision: revision, size: size, ranges: jumpRange.map { [$0] } ?? ranges,
                                     index: jumpRange == nil ? index : 0, focus: focus)
                     .id(generation)
             }
@@ -521,8 +540,9 @@ struct ScreenSearch: View, Equatable {
     }
 }
 
-private struct HighlightedSnapshot: UIViewRepresentable {
+struct HighlightedSnapshot: UIViewRepresentable {
     let text: String
+    let revision: UUID
     let size: Double
     let ranges: [NSRange]
     let index: Int
@@ -532,6 +552,7 @@ private struct HighlightedSnapshot: UIViewRepresentable {
         var ranges: [NSRange]?
         var index = -1
         var focus = -1
+        var revision: UUID?
         var text = ""
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -550,12 +571,14 @@ private struct HighlightedSnapshot: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         let cache = context.coordinator
-        let changed = cache.text != text || view.textStorage.length != text.utf16.count
+        // Canonically equivalent strings can put the same hit at different UTF-16 offsets.
+        let changed = cache.revision != revision
         guard changed || cache.ranges != ranges || cache.index != index || cache.focus != focus else { return }
         let shouldFocus = cache.focus != focus
-        let preserve = changed && !shouldFocus && !cache.text.isEmpty && text.hasSuffix(cache.text)
+        let preserve = changed && !shouldFocus && !cache.text.isEmpty &&
+            text.utf8.suffix(cache.text.utf8.count).elementsEqual(cache.text.utf8)
         if changed {
-            let shift = text.utf16.count - cache.text.utf16.count
+            let shift = text.utf16.count - view.textStorage.length
             let selection = view.selectedRange
             let offset = view.contentOffset
             let anchor = view.closestPosition(to: CGPoint(x: view.textContainerInset.left + 6, y: offset.y + 10))
@@ -570,6 +593,7 @@ private struct HighlightedSnapshot: UIViewRepresentable {
                 view.layoutIfNeeded()
                 view.setContentOffset(CGPoint(x: offset.x, y: offset.y + view.caretRect(for: pos).minY - y), animated: false)
             }
+            cache.revision = revision
             cache.text = text
             cache.ranges = nil
         }
@@ -604,7 +628,7 @@ private struct HighlightedSnapshot: UIViewRepresentable {
         guard shouldFocus, valid else { return }
         let target = ranges[index]
         DispatchQueue.main.async { [weak view] in
-            guard let view, view.window != nil, cache.index == index,
+            guard let view, view.window != nil, cache.revision == revision, cache.focus == focus, cache.index == index,
                   let current = cache.ranges, current.indices.contains(index), current[index] == target else { return }
             view.layoutIfNeeded()
             guard let position = view.position(from: view.beginningOfDocument, offset: target.location) else { return }

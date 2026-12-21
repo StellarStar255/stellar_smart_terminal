@@ -192,6 +192,35 @@ extension Link {
         await until { !self.loadingHistory }
         let all = history!
         precondition(all.before.isEmpty && all.rows.first == "Birch row 0")
+        let mixed = (0..<2000).map { $0.isMultiple(of: 2) ? "é乐谱👩‍🎤e\u{301}" : "e\u{301}乐谱👩‍🎤é" }
+        let concert = History(rows: mixed, commands: [0, 1999], before: "")
+        precondition(ScreenSearch.destination(.command, in: concert) == 1999)
+        for pattern in [false, true] {
+            let hits = ScreenSearch.scan(concert.text, query: "乐谱👩‍🎤", matchCase: true, regex: pattern).hits
+            precondition(hits.count == mixed.count)
+            let source = concert.text as NSString
+            precondition(hits.allSatisfy { source.substring(with: $0) == "乐谱👩‍🎤" })
+        }
+        stage("Unicode selection after refresh")
+        func highlight(_ page: History) -> HighlightedSnapshot {
+            let hits = ScreenSearch.scan(page.text, query: "乐谱", matchCase: true, regex: false).hits
+            return HighlightedSnapshot(text: page.text, revision: page.revision, size: 14,
+                                       ranges: hits, index: hits.count - 1, focus: 1)
+        }
+        let highlights = UIHostingController(rootView: highlight(concert))
+        window.rootViewController = highlights
+        window.isHidden = false
+        await until { findText(highlights.view)?.text == concert.text }
+        let display = findText(highlights.view)!
+        let swapped = History(rows: Array(mixed.reversed()), commands: [], before: "")
+        precondition(swapped.text == concert.text && swapped.text.utf16.count == concert.text.utf16.count)
+        highlights.rootView = highlight(swapped)
+        await until { display.text.utf8.elementsEqual(swapped.text.utf8) }
+        let last = (swapped.text as NSString).range(of: "乐谱", options: .backwards)
+        precondition(display.textStorage.attribute(.backgroundColor, at: last.location, effectiveRange: nil) != nil)
+        precondition(display.textStorage.attribute(.backgroundColor, at: NSMaxRange(last), effectiveRange: nil) == nil)
+        window.isHidden = true
+        window.rootViewController = nil
         precondition(ScreenSearch.destination(.command, in: all) == 200)
         precondition(ScreenSearch.destination(.error, in: all) == 245)
         precondition(ScreenSearch.destination(.prompt, in: all) == 246)
@@ -339,6 +368,12 @@ extension Link {
         rename(firstPane, to: "Mint")
         rename(other, to: "Mint")
         precondition(paneTitle(firstPane) != paneTitle(other))
+        let titles = paneTitles
+        precondition(panes.allSatisfy { titles.title($0) == paneTitle($0) })
+        let many = (0..<256).map { Pane(session: String($0), id: String($0), name: "Flute") }
+        let numbered = PaneTitles(many, aliases: ["1": "Viola"])
+        precondition(numbered.title(many[1]) == "Viola" && numbered.needsContext(many[1]))
+        precondition(numbered.title(many[255]) == "Flute #255")
         rename(firstPane, to: "")
         rename(other, to: "")
         submitMenu("stale", to: originKey, revision: draftRevision, execute: true, retry: false)
@@ -370,8 +405,12 @@ extension Link {
         undoRemoval(on: composerDestination!.computer)
         precondition(currentBatch?.completed == 2 && currentBatch?.remaining == [photo])
         discardPhoto()
+        let previousMenu = menuContext
+        precondition(acceptsMenu(previousMenu))
         select(original)
         await until { self.target == original && !self.switching }
+        precondition(!acceptsMenu(previousMenu) && !sending)
+        precondition(!acceptsPane(Pane(session: "retired", id: target, name: "Retired"), from: menuContext))
         precondition(canRecoverPaste && draft == "unfinished")
         discardPaste()
         sentImage = false

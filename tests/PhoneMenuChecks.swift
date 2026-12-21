@@ -110,6 +110,34 @@ final class MenuTests: XCTestCase {
         }
     }
 
+    func testTransitions() {
+        let app = launch(["-MenuTransitions"])
+        app.buttons["终端设置与断开连接"].firstMatch.tap()
+        scroll(app)
+        stable(item("断开连接", in: app), samples: 16)
+    }
+
+    func testStaleSettings() {
+        for (argument, message) in [
+            ("-MenuReplace", "连接或终端已变化，请重新打开菜单"),
+            ("-MenuRevoke", "操作状态或权限已变化，请重新打开菜单")
+        ] {
+            let app = launch([argument])
+            let settings = app.buttons["终端设置与断开连接"].firstMatch
+            settings.tap()
+            let history = item("回滚历史与跳转", in: app)
+            stable(history, samples: 3)
+            history.tap()
+            XCTAssertTrue(app.staticTexts[message].firstMatch.waitForExistence(timeout: 2))
+            XCTAssertFalse(app.buttons["跳转"].firstMatch.exists)
+            if argument == "-MenuRevoke" {
+                settings.tap()
+                XCTAssertTrue(item("连接诊断", in: app).waitForExistence(timeout: 2))
+                XCTAssertFalse(history.exists)
+            }
+        }
+    }
+
     func testHistoryMenu() {
         let app = launch()
         app.buttons["终端设置与断开连接"].firstMatch.tap()

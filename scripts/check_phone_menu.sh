@@ -44,10 +44,24 @@ schemes:
       targets: [MenuTests]
 YML
 sed -i '' -e 's/link.startOnce()/link.simulateMenuFeed()/' \
+    -e 's/SettingsButton {$/SettingsButton { link.scheduleMenuChange()/' \
     -e 's/^[ ]*settingsMenu(previous, label: previousLabel)$/            settingsMenu(previous, label: previousLabel).accessibilityValue("font-\\(Int(textSize))")/'  TerminalPhone/TerminalPhone.swift
 cat >> TerminalPhone/Link.swift <<'SWIFT'
 
 extension Link {
+    func scheduleMenuChange() {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("-MenuReplace") || args.contains("-MenuRevoke") else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            if args.contains("-MenuReplace") {
+                panes[0] = Pane(session: "new-music", id: target, name: "Piano")
+            } else {
+                canReadHistory = false
+            }
+        }
+    }
+
     func simulateMenuFeed() {
         connected = true
         canReadHistory = true
@@ -56,7 +70,8 @@ extension Link {
         target = "piano"
         history = History(rows: ["print track", "song"], commands: [0], before: "")
         let churn = ProcessInfo.processInfo.arguments.contains("-MenuChurn")
-        if churn {
+        let transitions = ProcessInfo.processInfo.arguments.contains("-MenuTransitions")
+        if churn || transitions {
             inputAction = InputAction(take: false, revision: "start", target: target)
             draft = "Saved note"
         }
@@ -79,6 +94,13 @@ extension Link {
                     if churn {
                         inputAction = InputAction(take: false, revision: String(i), target: target)
                         draft = "Saved note " + String(i)
+                    }
+                    if transitions {
+                        let enabled = i % 20 != 0
+                        canReadHistory = enabled
+                        canLocate = enabled
+                        inputAction = enabled ? InputAction(take: false, revision: String(i), target: target) : nil
+                        draft = enabled ? "Recorder" : ""
                     }
                     let item = event(i + 24)
                     events.append(item)

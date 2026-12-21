@@ -73,7 +73,7 @@ private struct ComputerOption: Equatable {
 }
 
 private struct PaneMenuState: Equatable {
-    let computer: String?
+    let origin: Link.MenuContext
     let session, id, project: String
     let folder: String?
     let shortcut: Link.ProjectLink?
@@ -81,8 +81,7 @@ private struct PaneMenuState: Equatable {
 }
 
 private struct InputMenuState: Equatable {
-    let pin: String?
-    let target: String
+    let origin: Link.MenuContext
     let busy, landscape, replies, commands, photos: Bool
 }
 
@@ -103,7 +102,7 @@ private struct ReminderButton: UIViewRepresentable, Equatable {
         button.showsMenuAsPrimaryAction = true
         button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak link, showAll] complete in
             guard let link else { complete([]); return }
-            let pin = link.activePin
+            let origin = link.menuContext
             let all = UIAction(title: "所有电脑的待处理事项", image: UIImage(systemName: "list.bullet")) { _ in showAll() }
             let notifications = UIAction(title: link.notifications ? "关闭系统本地通知" : "启用系统本地通知") { _ in
                 Task { await link.toggleNotifications() }
@@ -111,8 +110,8 @@ private struct ReminderButton: UIViewRepresentable, Equatable {
             var items = link.events.reversed().map { event in
                 let pane = link.panes.first { $0.id == event.target }
                 let action = UIAction(title: event.title) { [weak link] _ in
-                    guard let link, link.activePin == pin, let pane,
-                          link.panes.contains(where: { $0.id == event.target && $0.session == pane.session }) else { return }
+                    guard let link, let pane, link.acceptsPane(pane, from: origin),
+                          !link.sending else { return }
                     if link.notice?.id == event.id { link.notice = nil }
                     link.choose(pane)
                 }
@@ -136,16 +135,29 @@ private struct ReminderButton: UIViewRepresentable, Equatable {
     }
 }
 
-private struct SettingsMenuState: Equatable {
-    let computer: String?
-    let target: String
-    let busy, readOnly, frozen, canLocate, history, commands, hasDraft, otherComputers: Bool
-    let previousID, previousSession, previousLabel: String?
-    let release: Bool
-    let recovery: DraftKey?
-    let swipe, pinned, wrap: Bool
-    let hand: String
-    let minimumSize, maximumSize: Bool
+// Resolve the rows once per opening. Keep the provider current without
+// replacing the presented menu as permissions and drafts change.
+private struct SettingsButton: UIViewRepresentable {
+    let items: () -> [UIMenuElement]
+    final class Coordinator {
+        var items: (() -> [UIMenuElement])?
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.tintColor = .white
+        button.setImage(UIImage(systemName: "ellipsis.circle",
+                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 20)), for: .normal)
+        button.accessibilityLabel = "终端设置与断开连接"
+        button.showsMenuAsPrimaryAction = true
+        button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak source = context.coordinator] complete in
+            complete(source?.items?() ?? [])
+        }])
+        return button
+    }
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.items = items
+    }
 }
 
 private enum Ink {
@@ -292,7 +304,7 @@ struct Console: View {
     @State private var showingIncidents = false
     @State private var choosingPane = false
     @State private var paneHeight: PresentationDetent = .large
-    @State private var renamePane: Pane?
+    @State private var renamePane: (pane: Pane, origin: Link.MenuContext)?
     @State private var paneAlias = ""
     @State private var paneQuery = ""
     @AppStorage("phone.hand") private var hand = "none"
@@ -312,7 +324,7 @@ struct Console: View {
     @State private var imageTarget = ""
     @State private var imageKey: DraftKey?
     @State private var preparingImage = false
-    @State private var confirmingInterrupt = false
+    @State private var interruptOrigin: Link.MenuContext?
     @State private var changingInput: Link.InputAction?
     @State private var confirmingClear: Link.ClearRequest?
     @State private var highlightTarget = false
@@ -321,7 +333,7 @@ struct Console: View {
     @State private var recovering: DraftKey?
     @State private var showingCommands = false
     @State private var showingDrafts = false
-    @State private var leaving = false
+    @State private var leaving: Link.MenuContext?
     @State private var typing = false
     @State private var composing = false
     @State private var editingDraft = false
@@ -440,13 +452,6 @@ struct Console: View {
                 }
             }
         }
-    }
-
-    private var computerMenu: some View {
-        Button("切换电脑", systemImage: "desktopcomputer") {
-            typing = false
-            choosingComputer = true
-        }.disabled(busy)
     }
 
     @ViewBuilder private var projectShortcuts: some View {
@@ -616,15 +621,16 @@ struct Console: View {
     @AppStorage("phone.grouping") private var grouping = "window"
 
     @ViewBuilder private func copyActions(_ pane: Pane) -> some View {
+        let origin = link.menuContext
         if !pane.project.isEmpty {
             Button("复制项目名称", systemImage: "doc.on.doc") {
-                guard link.panes.contains(where: { $0.id == pane.id && $0.session == pane.session }) else { return }
+                guard link.acceptsPane(pane, from: origin) else { return }
                 UIPasteboard.general.setItems([["public.utf8-plain-text": pane.project]], options: [.localOnly: true])
             }
         }
         if link.projectPath(pane) != nil {
             Button("复制已授权的项目路径", systemImage: "folder") {
-                guard let path = link.projectPath(pane) else { return }
+                guard link.acceptsPane(pane, from: origin), let path = link.projectPath(pane) else { return }
                 UIPasteboard.general.setItems([["public.utf8-plain-text": path]], options: [.localOnly: true])
             }
         }
@@ -632,7 +638,7 @@ struct Console: View {
 
     private func paneActions(_ pane: Pane) -> some View {
         let shortcut = link.shortcut(for: pane)
-        let state = PaneMenuState(computer: link.activePin, session: pane.session, id: pane.id,
+        let state = PaneMenuState(origin: link.menuContext, session: pane.session, id: pane.id,
             project: pane.project, folder: pane.launchFolder, shortcut: shortcut,
             saved: shortcut.map { item in link.projectLinks.contains { $0.id == item.id } } ?? false,
             pinned: link.pinned(pane), current: pane.id == link.target, busy: busy,
@@ -640,25 +646,30 @@ struct Console: View {
         return StableMenu(state: state) {
             copyActions(pane)
             Button(state.pinned ? "取消收藏" : "收藏置顶", systemImage: state.pinned ? "star.slash" : "star") {
+                guard link.acceptsPane(pane, from: state.origin) else { return }
                 link.togglePin(pane)
             }
             if let shortcut {
                 Button(state.saved ? "取消收藏此电脑的项目" : "收藏此电脑的项目", systemImage: "folder.badge.plus") {
+                    guard link.acceptsPane(pane, from: state.origin) else { return }
                     link.toggleShortcut(shortcut)
                 }
             }
             Button("编辑终端备注", systemImage: "pencil") {
+                guard link.acceptsPane(pane, from: state.origin) else { return }
                 paneAlias = link.alias(pane)
-                renamePane = pane
+                renamePane = (pane, link.menuContext)
             }
             if !state.current {
                 Button("切换到此终端", systemImage: "terminal") {
+                    guard link.acceptsPane(pane, from: state.origin) else { return }
                     choosingPane = false
                     link.choose(pane)
                 }.disabled(busy)
             }
             if state.locate {
                 Button(state.current ? "在电脑上定位" : "切换并在电脑上定位", systemImage: "scope") {
+                    guard link.acceptsPane(pane, from: state.origin) else { return }
                     choosingPane = false
                     link.choose(pane, locateOnDesktop: true)
                 }.disabled(busy)
@@ -666,7 +677,7 @@ struct Console: View {
         }.equatable()
     }
 
-    private func paneRow(_ pane: Pane) -> some View {
+    private func paneRow(_ pane: Pane, titles: Link.PaneTitles) -> some View {
         HStack {
             Button {
                 choosingPane = false
@@ -676,10 +687,10 @@ struct Console: View {
                     Image(systemName: pane.id == link.target && !link.missingSession ? "checkmark" : "terminal")
                     VStack(alignment: .leading, spacing: 4) {
                         if !link.alias(pane).isEmpty {
-                            Text(link.paneTitle(pane)).font(.headline)
+                            Text(titles.title(pane)).font(.headline)
                         }
-                        Text(link.alias(pane).isEmpty ? link.paneTitle(pane) : pane.name).foregroundStyle(link.alias(pane).isEmpty ? Color.white : Ink.muted)
-                        if link.panes.contains(where: { $0.id != pane.id && $0.name == pane.name }) {
+                        Text(link.alias(pane).isEmpty ? titles.title(pane) : pane.name).foregroundStyle(link.alias(pane).isEmpty ? Color.white : Ink.muted)
+                        if titles.needsContext(pane) {
                             Text(link.paneContext(pane)).font(.caption).foregroundStyle(Ink.muted)
                         }
                         if let excerpt = link.outputMatch(pane, query: paneQuery) {
@@ -702,7 +713,7 @@ struct Console: View {
                 .contextMenu { paneActions(pane) }
             Button {
                 paneAlias = link.alias(pane)
-                renamePane = pane
+                renamePane = (pane, link.menuContext)
             } label: {
                 Image(systemName: "pencil").frame(width: 36, height: 44)
             }.buttonStyle(.borderless).accessibilityLabel("终端备注")
@@ -716,7 +727,8 @@ struct Console: View {
     }
 
     private var sharedItems: some View {
-        NavigationStack {
+        let titles = link.paneTitles
+        return NavigationStack {
             List {
                 if link.missingSession {
                     Text("上次的终端已结束或不再共享，请重新选择。同名终端也需要确认。").foregroundStyle(Ink.amber)
@@ -744,7 +756,7 @@ struct Console: View {
                                 VStack(alignment: .leading) {
                                     Label(link.paneLabel(pane), systemImage: "clock.arrow.circlepath")
                                         .lineLimit(1).truncationMode(.middle)
-                                    if link.panes.contains(where: { $0.id != pane.id && $0.name == pane.name }) {
+                                    if titles.needsContext(pane) {
                             Text(link.paneContext(pane)).font(.caption).foregroundStyle(Ink.muted)
                         }
                         if let excerpt = link.outputMatch(pane, query: paneQuery) {
@@ -770,7 +782,7 @@ struct Console: View {
                     let searching = !paneQuery.isEmpty || filter != .all
                     let folded = !searching && link.foldedGroup(group.id, mode: grouping)
                     Section {
-                        if !folded { ForEach(group.panes) { paneRow($0) } }
+                        if !folded { ForEach(group.panes) { paneRow($0, titles: titles) } }
                     } header: {
                         Button { link.toggleGroup(group.id, mode: grouping) } label: {
                             Label(group.title + " · " + String(group.panes.count), systemImage: folded ? "chevron.right" : "chevron.down")
@@ -802,10 +814,14 @@ struct Console: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { menuWarning }
             .searchable(text: $paneQuery, prompt: "搜索终端、项目或已看过的输出")
-            .alert("终端备注", isPresented: Binding(get: { renamePane != nil }, set: { if !$0 { renamePane = nil } }), presenting: renamePane) { pane in
+            .alert("终端备注", isPresented: Binding(get: { renamePane != nil }, set: { if !$0 { renamePane = nil } }), presenting: renamePane) { request in
                 TextField("留空恢复原名", text: $paneAlias)
-                Button("保存") { link.rename(pane, to: paneAlias) }
+                Button("保存") {
+                    guard link.acceptsPane(request.pane, from: request.origin) else { return }
+                    link.rename(request.pane, to: paneAlias)
+                }
                 Button("取消", role: .cancel) {}
             } message: { _ in Text("仅在本机显示，最多 60 个字。") }
             .navigationTitle(link.activeName ?? "项目与终端").navigationBarTitleDisplayMode(.inline)
@@ -1151,104 +1167,121 @@ struct Console: View {
     }
 
     private func settingsMenu(_ previous: Pane?, label: String?) -> some View {
-        let state = SettingsMenuState(
-            computer: link.activePin, target: link.target, busy: busy, readOnly: link.readOnly,
-            frozen: link.frozen != nil, canLocate: link.canLocate && link.control, history: link.canReadHistory,
-            commands: link.composerDestination?.persistent == true, hasDraft: !link.draft.isEmpty,
-            otherComputers: link.computers.contains(where: { $0.pin != link.activePin }),
-            previousID: previous?.id, previousSession: previous?.session, previousLabel: label,
-            release: link.frozen == nil && link.inputAction?.take == false, recovery: link.recoveryKey,
-            swipe: swipeRecents, pinned: pinnedBar, wrap: wrap, hand: hand,
-            minimumSize: textSize <= 10, maximumSize: textSize >= 24)
-        return StableMenu(state: state) {
-            Menu {
-                Button("连接诊断", systemImage: "waveform.path.ecg") { showingIncidents = true }
-                Toggle("左右滑动切换最近终端", isOn: $swipeRecents)
-                Toggle("显示收藏终端栏", isOn: $pinnedBar)
-                Toggle("本机只读", isOn: $link.readOnly).disabled(busy)
-                if let previous, let label {
-                    Button("切回 " + label, systemImage: "arrow.uturn.backward") {
-                        typing = false
-                        link.choose(previous)
-                    }.disabled(busy)
+        SettingsButton {
+            let origin = link.menuContext
+            var rows: [UIMenuElement] = []
+            @MainActor func action(_ title: String, _ icon: String? = nil, disabled: Bool = false,
+                        attributes: UIMenuElement.Attributes = [], checked: Bool = false,
+                        available: @escaping () -> Bool = { true }, _ perform: @escaping () -> Void) -> UIAction {
+                UIAction(title: title, image: icon.flatMap { UIImage(systemName: $0) },
+                         attributes: disabled ? attributes.union(.disabled) : attributes,
+                         state: checked ? .on : .off) { _ in
+                    guard link.acceptsMenu(origin, allowed: available()) else { return }
+                    perform()
                 }
-                Button("新建终端或启动 Codex", systemImage: "plus.rectangle.on.rectangle") {
+            }
+            @MainActor func toggle(_ title: String, _ value: Binding<Bool>, requiresIdle: Bool = false) -> UIAction {
+                let initial = value.wrappedValue
+                return action(title, disabled: requiresIdle && busy, checked: initial,
+                              available: { !requiresIdle || !busy }) { value.wrappedValue = !initial }
+            }
+            let idle = { !busy }
+            rows.append(action("连接诊断", "waveform.path.ecg") { showingIncidents = true })
+            rows.append(toggle("左右滑动切换最近终端", $swipeRecents))
+            rows.append(toggle("显示收藏终端栏", $pinnedBar))
+            rows.append(toggle("本机只读", $link.readOnly, requiresIdle: true))
+            if let previous, let label {
+                rows.append(action("切回 " + label, "arrow.uturn.backward", disabled: busy, available: idle) {
+                    guard link.acceptsPane(previous, from: origin) else { return }
                     typing = false
-                    creating = true
-                }.disabled(busy || link.frozen != nil || link.readOnly)
-                if link.canLocate && link.control {
-                    Button("在电脑上定位", systemImage: "scope", action: link.locate).disabled(busy)
-                }
-                if link.canReadHistory {
-                    Button("回滚历史与跳转", systemImage: "clock.arrow.circlepath") {
-                        typing = false
-                        browsingHistory = true
-                        snapshot = ""
-                        copying = true
-                    }.disabled(busy)
-                }
-                Button("全屏阅读", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    endEditing()
-                    immersive = true
-                }.disabled(busy)
-                Button("搜索与选取终端文字", systemImage: "text.viewfinder") {
+                    link.choose(previous)
+                })
+            }
+            let canCreate = { !busy && link.frozen == nil && !link.readOnly }
+            rows.append(action("新建终端或启动 Codex", "plus.rectangle.on.rectangle",
+                               disabled: !canCreate(), available: canCreate) {
+                typing = false
+                creating = true
+            })
+            if link.canLocate && link.control {
+                rows.append(action("在电脑上定位", "scope", disabled: busy,
+                                   available: { !busy && link.canLocate && link.control }, link.locate))
+            }
+            if link.canReadHistory {
+                rows.append(action("回滚历史与跳转", "clock.arrow.circlepath", disabled: busy,
+                                   available: { !busy && link.canReadHistory }) {
                     typing = false
-                    browsingHistory = false
-                    snapshot = link.frozen ?? link.screen ?? ""
+                    browsingHistory = true
+                    snapshot = ""
                     copying = true
+                })
+            }
+            rows.append(action("全屏阅读", "arrow.up.left.and.arrow.down.right", disabled: busy, available: idle) {
+                endEditing()
+                immersive = true
+            })
+            rows.append(action("搜索与选取终端文字", "text.viewfinder") {
+                typing = false
+                browsingHistory = false
+                snapshot = link.frozen ?? link.screen ?? ""
+                copying = true
+            })
+            let commands = { !busy && link.composerDestination?.persistent == true }
+            rows.append(action("常用命令", "star.square", disabled: !commands(), available: commands) {
+                typing = false
+                showingCommands = true
+            })
+            rows.append(action("草稿箱", "tray", disabled: busy, available: idle) {
+                typing = false
+                showingDrafts = true
+            })
+            if link.frozen == nil, let input = link.inputAction, !input.take {
+                rows.append(action("释放输入权", "keyboard.chevron.compact.down", disabled: busy,
+                                   available: { !busy && link.frozen == nil && link.inputAction == input }) {
+                    changingInput = input
+                })
+            }
+            if let key = link.recoveryKey {
+                rows.append(action("恢复上次未确认的文字", "arrow.counterclockwise", disabled: busy,
+                                   available: { !busy && link.recoveryKey == key }) { recovering = key })
+            }
+            if !link.draft.isEmpty {
+                let revision = link.draftRevision
+                rows.append(action("清除当前草稿", "eraser", disabled: busy, attributes: .destructive,
+                                   available: { !busy && link.draftRevision == revision && link.clearRequest != nil }) {
+                    confirmingClear = link.clearRequest
+                })
+            }
+            let hands = [("关闭", "none"), ("左手", "left"), ("右手", "right")].map { title, value in
+                action(title, checked: hand == value) { hand = value }
+            }
+            rows.append(UIMenu(title: "单手操作", image: UIImage(systemName: "hand.point.up.left"),
+                               options: .singleSelection, children: hands))
+            rows.append(action("自定义按键栏", "keyboard") {
+                typing = false
+                editingKeys = true
+            })
+            let fonts = UIMenu(options: .displayInline, children: [
+                action("缩小字号", "textformat.size.smaller", attributes: .keepsMenuPresented) {
+                    textSize = max(10, textSize - 1)
+                },
+                action("重置字号", "arrow.counterclockwise", attributes: .keepsMenuPresented) { textSize = 14 },
+                action("放大字号", "textformat.size.larger", attributes: .keepsMenuPresented) {
+                    textSize = min(24, textSize + 1)
                 }
-                Button("常用命令", systemImage: "star.square") {
+            ])
+            fonts.preferredElementSize = .medium
+            rows.append(UIMenu(title: "终端显示", options: .displayInline,
+                               children: [toggle("适应屏幕宽度", $wrap), fonts]))
+            if link.computers.contains(where: { $0.pin != link.activePin }) {
+                rows.append(action("切换电脑", "desktopcomputer", disabled: busy, available: idle) {
                     typing = false
-                    showingCommands = true
-                }.disabled(busy || link.composerDestination?.persistent != true)
-                Button("草稿箱", systemImage: "tray") {
-                    typing = false
-                    showingDrafts = true
-                }.disabled(busy)
-                if state.release {
-                    Button("释放输入权", systemImage: "keyboard.chevron.compact.down") {
-                        if let action = link.inputAction, !action.take { changingInput = action }
-                    }.disabled(busy)
-                }
-                if let key = link.recoveryKey {
-                    Button("恢复上次未确认的文字", systemImage: "arrow.counterclockwise") {
-                        recovering = key
-                    }.disabled(busy)
-                }
-                if !link.draft.isEmpty {
-                    Button("清除当前草稿", systemImage: "eraser", role: .destructive) { confirmingClear = link.clearRequest }
-                        .disabled(busy)
-                }
-                Menu("单手操作", systemImage: "hand.point.up.left") {
-                    Picker("单手操作", selection: $hand) {
-                        Text("关闭").tag("none")
-                        Text("左手").tag("left")
-                        Text("右手").tag("right")
-                    }
-                }
-                Button("自定义按键栏", systemImage: "keyboard") {
-                    typing = false
-                    editingKeys = true
-                }
-                Section("终端显示") {
-                    Toggle("适应屏幕宽度", isOn: $wrap)
-                    ControlGroup {
-                        Button("缩小字号", systemImage: "textformat.size.smaller") {
-                            textSize = max(10, textSize - 1)
-                        }.disabled(state.minimumSize).menuActionDismissBehavior(.disabled)
-                        Button("重置字号", systemImage: "arrow.counterclockwise") { textSize = 14 }
-                            .menuActionDismissBehavior(.disabled)
-                        Button("放大字号", systemImage: "textformat.size.larger") {
-                            textSize = min(24, textSize + 1)
-                        }.disabled(state.maximumSize).menuActionDismissBehavior(.disabled)
-                    }
-                }
-                if state.otherComputers { computerMenu }
-                Button("断开连接", systemImage: "power", role: .destructive) { leaving = true }
-            } label: {
-                Image(systemName: "ellipsis.circle").font(.system(size: 20)).frame(width: 42, height: 44)
-            }.accessibilityLabel("终端设置与断开连接")
-        }.equatable()
+                    choosingComputer = true
+                })
+            }
+            rows.append(action("断开连接", "power", attributes: .destructive) { leaving = origin })
+            return rows
+        }.frame(width: 42, height: 44)
     }
 
     private var header: some View {
@@ -1322,7 +1355,7 @@ struct Console: View {
         HStack(spacing: 4) {
             ForEach(shortcuts) { key in
                 Button {
-                    if key == .interrupt { confirmingInterrupt = true }
+                    if key == .interrupt { interruptOrigin = link.menuContext }
                     else { shortcut(key.rawValue) }
                 } label: {
                     Group {
@@ -1336,7 +1369,8 @@ struct Console: View {
 
     private var keys: some View {
         HStack(spacing: 4) {
-            StableMenu(state: InputMenuState(pin: link.activePin, target: link.target,
+            let origin = link.menuContext
+            StableMenu(state: InputMenuState(origin: origin,
                 busy: busy, landscape: landscape, replies: landscape ? landscapeReplies : showReplies,
                 commands: link.composerDestination?.persistent == true,
                 photos: link.acceptsPhotos && link.retryPhoto == nil)) {
@@ -1360,8 +1394,12 @@ struct Console: View {
                         picking = true
                     }.disabled(!link.acceptsPhotos || link.retryPhoto != nil)
                     Divider()
-                    Button("Shift + Tab") { shortcut("backtab") }
-                    Button("Ctrl+C · 中断任务", role: .destructive) { confirmingInterrupt = true }
+                    Button("Shift + Tab") {
+                        if link.acceptsMenu(origin, allowed: link.canUseMenuKey) { link.typeKey("backtab", to: origin.target) }
+                    }
+                    Button("Ctrl+C · 中断任务", role: .destructive) {
+                        if link.acceptsMenu(origin, allowed: link.canUseMenuKey) { interruptOrigin = origin }
+                    }
                 } label: {
                     Image(systemName: "plus.circle").font(.title3).frame(width: 32, height: landscape ? 36 : 42)
                 }.buttonStyle(.plain).accessibilityLabel("更多输入方式").allowsHitTesting(!busy)
@@ -1596,7 +1634,14 @@ struct Console: View {
             .id(link.target)
     }
 
+    @ViewBuilder private var menuWarning: some View {
+        if !link.menuWarning.isEmpty {
+            Text(link.menuWarning).font(.footnote).foregroundStyle(Ink.amber).padding(6)
+        }
+    }
+
     @ViewBuilder private var feedbackAndInput: some View {
+        if !choosingPane { menuWarning }
         if !link.error.isEmpty {
             Text(link.error).font(.footnote).foregroundStyle(.red).padding(8)
         } else if !link.delivery.isEmpty {
@@ -1808,8 +1853,12 @@ struct Console: View {
             Button("连接") { link.connectManually(manualAddress) }
             Button("取消", role: .cancel) {}
         } message: { Text("请输入 " + (link.saved.map(link.computerName) ?? "电脑") + " 的新地址。") }
-        .confirmationDialog("断开后电脑上的任务仍会继续运行", isPresented: $leaving, titleVisibility: .visible) {
-            Button("断开连接", role: .destructive) { link.disconnect() }
+        .confirmationDialog("断开后电脑上的任务仍会继续运行", isPresented: Binding(
+            get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
+            titleVisibility: .visible, presenting: leaving) { origin in
+            Button("断开连接", role: .destructive) {
+                if link.acceptsMenu(origin) { link.disconnect() }
+            }
         }
         .confirmationDialog("恢复上次未确认的文字？", isPresented: Binding(get: { recovering != nil }, set: { if !$0 { recovering = nil } }), titleVisibility: .visible, presenting: recovering) { key in
             Button("替换当前草稿") {
@@ -1883,9 +1932,13 @@ struct Console: View {
                 link.connect(value)
             }.ignoresSafeArea()
         }
-        .confirmationDialog("中断当前任务？", isPresented: $confirmingInterrupt, titleVisibility: .visible) {
-            Button("发送 Ctrl+C", role: .destructive) { link.key("interrupt") }
-        } message: {
+        .confirmationDialog("中断当前任务？", isPresented: Binding(
+            get: { interruptOrigin != nil }, set: { if !$0 { interruptOrigin = nil } }),
+            titleVisibility: .visible, presenting: interruptOrigin) { origin in
+            Button("发送 Ctrl+C", role: .destructive) {
+                if link.acceptsMenu(origin, allowed: link.canUseMenuKey) { link.key("interrupt") }
+            }
+        } message: { _ in
             Text(link.destinationLabel)
         }
     }
@@ -1945,7 +1998,7 @@ struct Console: View {
             linesVisible = false
             copying = false
             snapshot = ""
-            confirmingInterrupt = false
+            interruptOrigin = nil
             link.sentImage = false
             endEditing()
             clearInputTools()
@@ -1957,11 +2010,11 @@ struct Console: View {
             if reading {
                 typing = false
                 changingInput = nil
-                confirmingInterrupt = false
+                interruptOrigin = nil
             }
         }
         .onChange(of: link.control) { _, enabled in
-            if !enabled { changingInput = nil; confirmingInterrupt = false; endEditing(); clearInputTools() }
+            if !enabled { changingInput = nil; interruptOrigin = nil; endEditing(); clearInputTools() }
         }
         .onChange(of: link.projectFilter) { _, item in
             if item != nil && !choosingComputer && link.screen != nil { choosingPane = true }
@@ -1974,7 +2027,7 @@ struct Console: View {
         }
         .onChange(of: link.screen == nil) { _, disconnected in
             if disconnected {
-                immersive = false; linesVisible = false; showingAttention = false; link.frozen = nil; copying = false; snapshot = ""; creating = false; leaving = false; typing = false
+                immersive = false; linesVisible = false; showingAttention = false; link.frozen = nil; copying = false; snapshot = ""; creating = false; leaving = nil; typing = false
                 choosingPane = false; choosingComputer = false
             } else if let pin = attentionPin, pin == link.activePin {
                 lastOverview = pin
