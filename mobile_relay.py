@@ -70,3 +70,24 @@ def parse_reply(output):
     if result.get("listen") and not overlay(result["listen"]):
         raise RuntimeError("Unexpected relay address")
     return result
+
+
+def sample_command(port, desktop, phone, pin):
+    """Read only this pairing's counters. The full manager handles any repair."""
+    args = base64.b64encode(json.dumps([str(port), desktop, phone, pin]).encode()).decode()
+    program = f"""import base64,json,pathlib,subprocess
+key,desktop,phone,pin=json.loads(base64.b64decode('{args}'))
+root=pathlib.Path.home()/'.local/share/stellar-relay/shared'
+try:
+    entry=json.loads((root/'routes.json').read_text())[key]
+    snap=json.loads((root/'status.json').read_text())
+    counters=snap['ports'][key]
+    pid=subprocess.check_output(['systemctl','--user','show','stellar-relay.service','-p','MainPID','--value'],text=True)
+    if (str(snap['pid'])!=pid.strip() or counters['revision']!=entry['revision'] or
+            [entry['desktop'],entry['phone'],entry['pin']]!=[desktop,phone,pin]):
+        raise ValueError()
+    result=dict(installed=True,phone=phone,listen=entry['listen'],stats=counters,version=snap['version'])
+except Exception:
+    result=dict(recheck=True)
+print('STELLAR-RELAY '+json.dumps(result))"""
+    return "/usr/bin/python3 -I -c " + shlex.quote(program)

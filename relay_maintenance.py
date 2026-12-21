@@ -10,7 +10,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
-from mobile_relay import execute, overlay, relay_command, MAX_RELAYS, RELAY_VERSION
+from mobile_relay import execute, overlay, relay_command, sample_command, MAX_RELAYS, RELAY_VERSION
 
 _workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="relay")
 _pending = set()
@@ -123,8 +123,11 @@ def maintain(dialog, paths):
     if token in _pending:
         return
     try:
-        cmd = relay_command(action, addr, record["port"], phone, pin, route.get("boot", False),
-                            binding=route.get("binding") if action == "install" else None)
+        if action == "ensure":
+            cmd = sample_command(record["port"], addr, phone, pin)
+        else:
+            cmd = relay_command(action, addr, record["port"], phone, pin, route.get("boot", False),
+                                binding=route.get("binding") if action == "install" else None)
     except (OSError, ValueError):
         return
     _pending.add(token)
@@ -159,7 +162,20 @@ def maintain(dialog, paths):
                     all(type(n) is int and 0 < n < 60000 for n in hops)):
                 dialog.relay_hops[route["host"]] = (time.monotonic(), hops)
 
-    dispatch(key, cmd, finish)
+    def sampled(result):
+        if (result and result.get("recheck") and not sip.isdeleted(dialog)
+                and dialog.persistent and dialog.settings_hash == record["hash"]
+                and route in dialog.relay_routes and not dialog.relay_page.busy):
+            try:
+                repair = relay_command("ensure", addr, record["port"], phone, pin)
+            except (OSError, ValueError):
+                finish(None)
+                return
+            dispatch(key, repair, finish)
+        else:
+            finish(result)
+
+    dispatch(key, cmd, sampled if action == "ensure" else finish)
 
 
 def queue_retirement(path, routes, record):

@@ -2961,3 +2961,30 @@ def test_review_protects_idle_paired_and_connected_listeners(share, monkeypatch)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
     page.review(SimpleNamespace(host_config=host))
     assert len(calls) == 2 and not page.busy
+
+
+def test_preflight_does_not_steal_session_and_stale_commit_is_rejected(share):
+    dialog, writes = share
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: frames[-1].get("session"))
+    token = next(row["credential"] for row in frames if "credential" in row)
+    before = dialog.phone, dialog.deadline, dialog.connection_id
+    assert frames[-1]["handover"]
+    prepare = dict(resume=token, prepareFrom=before[-1])
+    a, reply = connect(dialog, prepare)
+    b, other = connect(dialog, prepare)
+    wait_for(lambda: reply and other)
+    assert reply == other == [{"prepared": before[-1]}]
+    assert before == (dialog.phone, dialog.deadline, dialog.connection_id)
+    login = json.dumps(dict(resume=token, handoverFrom=before[-1]))
+    a.sendTextMessage(login)
+    wait_for(lambda: reply[-1].get("session"))
+    after = dialog.phone
+    assert after is not before[0] and dialog.connection_id != before[-1]
+    b.sendTextMessage(login)
+    wait_for(lambda: b.state() == QAbstractSocket.SocketState.UnconnectedState)
+    assert dialog.phone is after and dialog.approved and not writes
+    a.abort()

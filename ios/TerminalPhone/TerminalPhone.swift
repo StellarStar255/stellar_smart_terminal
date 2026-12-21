@@ -740,6 +740,7 @@ struct Console: View {
                     Text(host == record.host ? "电脑原地址" : "中继 · " + host).tag(host)
                 }
             }.disabled(!link.canChangeRoute || link.testingRoutes)
+            if !link.routeReason.isEmpty { Text(link.routeReason).font(.caption).foregroundStyle(.secondary) }
             ForEach(record.routes, id: \.self) { host in
                 HStack {
                     if link.currentRoute == host {
@@ -754,11 +755,11 @@ struct Console: View {
             }
             Button(link.testingRoutes ? "正在测速…" : "重新测速", systemImage: "speedometer") {
                 link.testRoutes()
-            }.disabled(link.testingRoutes || link.searching || link.checking)
+            }.disabled(link.testingRoutes || link.validatingRoute || link.searching || link.checking)
         } header: {
             Text("中继与线路")
         } footer: {
-            Text("显示加密握手耗时。自动选择会在重连时比较线路，网络变慢或切换时复测。手动指定只使用所选地址，切换可能短暂断开。输入中请先完成或释放输入。")
+            Text("显示加密握手耗时。自动选择会在重连时比较线路，网络变慢或切换时复测。切换前先验证新线路。手动固定后只使用所选地址。输入中会延后自动测速。")
         }
     }
 

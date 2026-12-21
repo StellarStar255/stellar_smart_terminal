@@ -78,6 +78,29 @@ extension Link {
         chooseRoute(home)
         precondition(socket === live && saved?.preferredRoute == nil)
         inputState = .idle
+        stage("busy test deferred")
+        lastRouteTest = nil
+        routeTimes = [:]
+        sending = true
+        scheduleRouteTest()
+        await wait { self.routeReason.contains("空闲后测速") }
+        precondition(routeTimes.isEmpty && socket === live)
+        sending = false
+        await wait { !self.testingRoutes && self.routeTimes.count == 3 }
+        precondition(socket === live && supportsHandover)
+        stage("offline candidate preserves original")
+        TrialRoutes.offline = [second]
+        chooseRoute(second)
+        await wait { self.candidateSocket == nil }
+        precondition(socket === live && control && saved?.preferredRoute == nil)
+        TrialRoutes.offline = []
+        stage("busy during preflight")
+        chooseRoute(home)
+        precondition(candidateSocket != nil && socket === live)
+        sending = true
+        await wait { self.candidateSocket == nil }
+        sending = false
+        precondition(socket === live && control && saved?.preferredRoute == nil && draft == "An unsent note")
         stage("manual original")
         chooseRoute(home)
         await wait { self.control && self.currentRoute == home }
@@ -86,9 +109,10 @@ extension Link {
         rememberEndpoint(["desktopHost": home, "relayHosts": [first, second], "desktopPath": "untrusted"])
         precondition(currentRouteLabel == "电脑原地址")
         stage("manual relay")
+        supportsHandover = false // Older desktop with only pinned WebSocket support.
         chooseRoute(second)
         await wait { self.control && self.currentRoute == second }
-        precondition(saved?.host == home && saved?.preferredRoute == second)
+        precondition(saved?.host == home && saved?.preferredRoute == second && supportsHandover)
         stage("manual relay offline")
         TrialRoutes.offline = [second]
         socket?.cancel()

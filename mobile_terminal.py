@@ -1696,7 +1696,8 @@ class Pairing(QDialog):
 
     def maintain_routes(self):
         if time.monotonic() >= self.next_maintenance and self.persistent and overlay(self.host.currentText()):
-            self.next_maintenance = time.monotonic() + (30 if self.approved else 120)
+            interval = 30 if len(self.relay_routes) > 1 else 60
+            self.next_maintenance = time.monotonic() + (interval if self.approved else 240)
             relay_maintenance.maintain(self, paired_files())
 
     def set_relay_routes(self, routes, opt_out=None, ssh_key=None):
@@ -2220,6 +2221,18 @@ class Pairing(QDialog):
                 else:
                     socket.abort()
                 return
+            if "prepareFrom" in message or "handoverFrom" in message:
+                preparing = "prepareFrom" in message
+                expected = message.get("prepareFrom" if preparing else "handoverFrom")
+                if (not self.approved or not self.phone or not self.connection_id
+                        or expected != self.connection_id or
+                        (not preparing and getattr(socket, "_prepared_id", None) != expected)):
+                    socket.abort()
+                    return
+                if preparing:
+                    socket._prepared_id = expected
+                    socket.sendTextMessage(json.dumps({"prepared": expected}))
+                    return
             if overview:
                 # A short-lived authenticated query must never replace a live
                 # terminal, grant input, mark output read or renew the lease.
@@ -2507,6 +2520,7 @@ class Pairing(QDialog):
                 frame["scrollback"] = True
             frame["computer"] = self.computer_name
             frame["connectionID"] = self.connection_id
+            frame["handover"] = self.persistent
             if self.persistent and overlay(self.host.currentText()):
                 frame["desktopHost"] = self.host.currentText()
                 frame["relayHosts"] = self.relay_hosts()

@@ -19,9 +19,13 @@ Tap the latency on the iPhone to see recent heartbeat RTT, variability, missed r
 
 Automatic mode remembers a successful route per computer and network type, checks alternatives after sustained delays or network changes and avoids switching during input or an uncertain submission. It spaces out probes on constrained networks and in Low Power Mode. During brief reconnects the previous frame may remain read-only for up to six seconds. Check the terminal before retrying an unconfirmed command.
 
+Busy sessions defer automatic tests. The route picker shows why a switch was made or skipped. The phone keeps the current connection while verifying the new WebSocket and desktop certificate. Updated desktops also verify the pairing and current session before accepting a handover. A failed preflight leaves the current route and manual preference unchanged. A network failure during the final handover can still require a reconnect.
+
 ## Operation and removal
 
 Version 2 runs one systemd user service for up to 64 independent ports per Linux account. Each port accepts only the configured phone address and forwards encrypted bytes to its fixed desktop endpoint. SSH is used for management and sampling. Forwarding continues without an SSH connection if linger is enabled. Select an idle v1 port and use Install / Update to migrate it. A shared process update may require all listeners to be idle. A failed upgrade attempts to restore the previous installation. Start, stop and restart apply to the selected listener. Stop leaves its boot preference intact. Traffic totals include probes and reset when a listener restarts.
+
+After updating an idle service with **Install / Update**, **Status & traffic** reports the latest forwarding failure with time, direction and cause. The service retries occupied ports and isolates invalid entries. If the entire file cannot be read, forwarding stops until the configuration is readable again. Traffic counters can lag by eight seconds.
 
 Revoking a v2 pairing on the desktop queues removal for the next authenticated SSH connection. Revoking on the phone alone does not remove a server. **Review / Clean up** protects active connections and locally recorded ports. An unmatched listener might belong to another desktop or profile. Select it only after verifying it is retired. Legacy ports need manual removal. Linger is left intact.
 
@@ -50,3 +54,6 @@ python3 -I ~/.local/share/stellar-relay/PORT/server.py uninstall
 7. 新版 Linux 服务每个账户共用一个进程，最多管理 64 个独立端口。每条线路仅允许指定手机地址连接固定电脑端口，转发加密流量。SSH 用于管理和采样，启用 linger 后退出 SSH 仍可转发。SSH 可用时，手机还会显示 Linux 采样的两段 TCP 平滑往返时间，采样时刻不同，不能直接相加当作应用延迟。
 8. 各端口可分别启停和重启，停止保留开机设置。流量包括探测连接，在监听器重启后重新统计。旧版端口空闲时点「安装 / 更新」迁移。共享进程升级可能需要全部线路空闲，失败时尝试回滚。
 9. 桌面端撤销配对会排队清理新版端口，SSH 恢复登录后重试。仅在手机删除配对不会卸载 Linux 服务。旧版可在「检查 / 清理」中手动移除。清理列表保护活动连接和本地配对，未匹配的端口可能属于其他配置目录或其他电脑。确认废弃后再勾选。独立卸载时用原 Linux 账户执行上方对应版本的命令，将 PORT 替换为数字端口。卸载保留账户级 linger 设置。
+
+10. 自动测速遇到输入繁忙时会延后，手机显示切换或保留线路的原因。切换前保留原连接，先核对新线路的电脑证书。新版桌面还会验证配对和当前会话。预检失败会保留原连接和原线路偏好。正式交接时如遇断网，仍可能需要重连。
+11. 服务空闲时点「安装 / 更新」，在「状态与流量」查看最近一次转发失败的时间、方向和原因。端口占用会自动重试，单条配置损坏只影响对应端口。整个配置文件无法读取时会暂停转发，恢复后自动重开。流量统计最多延后约 8 秒。

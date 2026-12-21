@@ -1,5 +1,6 @@
 """Relay settings for one remembered phone. Never store SSH credentials here."""
 import json
+import time
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer
@@ -15,6 +16,22 @@ def byte_count(value):
         if value < 1024 or unit == "GiB":
             return f"{value:.1f} {unit}"
         value /= 1024
+
+
+def timestamp(value):
+    if type(value) is int and 0 < value < 32503680000:
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(value))
+    return "—"
+
+
+def failure_text(event, label):
+    stage = {"connect": label("连接电脑", "Connect to desktop"),
+             "up": label("手机 → 电脑", "Phone → desktop"),
+             "down": label("电脑 → 手机", "Desktop → phone")}
+    code = {"timeout": label("超时", "Timeout"), "reset": label("连接中断", "Connection reset"),
+            "refused": label("拒绝连接", "Connection refused"), "network": label("网络错误", "Network error")}
+    return " · ".join((timestamp(event.get("at")), stage.get(event.get("stage"), "—"),
+                       code.get(event.get("code"), "—")))
 
 
 class RelayPage(QWidget):
@@ -306,11 +323,16 @@ class RelayPage(QWidget):
             stats = result.get("stats")
             state = result["state"]
             lines.append(f"{result['listen']} · {state} · {result['phone']}")
+            if result.get("issue") == "bind":
+                lines.append(label("监听失败，正在重试。请检查地址和端口占用。",
+                                   "Retrying listener. Check the address and port availability."))
             if stats:
                 lines.append(label("本次启动", "Since start") + f" · {stats['active']} " +
                              label("连接", "active") + f" · ↑ {byte_count(stats['up'])} ↓ {byte_count(stats['down'])}")
                 lines.append(label("累计连接 / 转发失败", "Connections / failures") +
                              f" · {stats['connections']} / {stats['failures']}")
+                if isinstance(stats.get("lastFailure"), dict):
+                    lines.append(label("最近失败", "Last failure") + " · " + failure_text(stats["lastFailure"], label))
                 hops = stats.get("hops")
                 if isinstance(hops, list) and len(hops) == 2:
                     lines.append(label("手机 ↔ 中继 ↔ 电脑", "Phone ↔ Relay ↔ Desktop") +
@@ -363,6 +385,9 @@ class RelayPage(QWidget):
                 status = label("使用中", "In use") if active else (
                     label("本地配对", "Saved here") if protected else label("未匹配 · 请核对", "Unmatched · verify"))
                 item = QListWidgetItem(f"v{row['version']}   TCP {row['port']}   {row['phone']} → {row['desktop']}   {status}", listing)
+                if row.get("lastConnection"):
+                    item.setText(item.text() + " · " + label("最近连接", "Last connection") +
+                                 " " + timestamp(row["lastConnection"]))
                 if not protected:
                     item.setCheckState(Qt.CheckState.Unchecked)
                 item.setData(Qt.ItemDataRole.UserRole, row)

@@ -41,7 +41,8 @@ def atomic(path, data):
         try:
             stream.write(data)
             stream.flush()
-            os.fsync(stream.fileno())
+            if path.name != "status.json":
+                os.fsync(stream.fileno())
             os.replace(temp, path)
         finally:
             temp.unlink(missing_ok=True)
@@ -55,6 +56,14 @@ class Forwarder:
         self.previous = None
         self.clients = set()
         self.links = {}
+        self.retired = False
+
+    def fail(self, stage, exc):
+        code = ("timeout" if isinstance(exc, asyncio.TimeoutError) else
+                "refused" if isinstance(exc, ConnectionRefusedError) else
+                "reset" if isinstance(exc, (ConnectionResetError, BrokenPipeError)) else "network")
+        self.counters["failures"] += 1
+        self.counters["lastFailure"] = dict(stage=stage, code=code, at=int(time.time()))
 
     def snapshot(self):
         result = self.counters.copy()
@@ -88,9 +97,10 @@ class Forwarder:
     async def handle(self, reader, client):
         # Never open an upstream connection for any other device.
         peer = client.get_extra_info("peername")
-        if not peer or peer[0] != self.config["phone"] or self.counters["active"] >= 4:
+        if self.retired or not peer or peer[0] != self.config["phone"] or self.counters["active"] >= 4:
             client.close()
             return
+        self.counters["lastConnection"] = int(time.time())
         self.clients.add(client)
         self.counters["active"] += 1
         self.counters["connections"] += 1
@@ -100,14 +110,22 @@ class Forwarder:
             back, upstream = await asyncio.wait_for(
                 asyncio.open_connection(self.config["desktop"], self.config["port"],
                                         local_addr=(self.config["listen"], 0)), 6)
+            if self.retired:
+                return
             self.links[client] = upstream
             tasks = [asyncio.create_task(self.copy(reader, upstream, "up")),
                      asyncio.create_task(self.copy(back, client, "down"))]
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
-                task.result()
-        except (OSError, asyncio.TimeoutError):
-            self.counters["failures"] += 1
+                try:
+                    task.result()
+                except (OSError, asyncio.TimeoutError) as exc:
+                    if not self.retired:
+                        self.fail("up" if task is tasks[0] else "down", exc)
+                    break
+        except (OSError, asyncio.TimeoutError) as exc:
+            if not self.retired:
+                self.fail("connect", exc)
         finally:
             self.links.pop(client, None)
             self.clients.discard(client)
@@ -179,15 +197,46 @@ def notify():
             sock.sendto(b"WATCHDOG=1", "\0" + target[1:] if target.startswith("@") else target)
 
 
+def validated(entries, current_boot):
+    if not isinstance(entries, dict):
+        raise ValueError("Invalid route file")
+    wanted, issues = {}, {}
+    for key, entry in entries.items():
+        try:
+            check(entry)
+            if (key != str(entry["port"]) or type(entry["boot"]) is not bool
+                    or type(entry["running"]) is not bool or not isinstance(entry["bootID"], str)
+                    or not isinstance(entry["revision"], str) or not entry["revision"]):
+                raise ValueError("Invalid listener")
+            if running(entry, current_boot):
+                wanted[key] = entry
+        except (KeyError, TypeError, ValueError):
+            if key.isascii() and key.isdecimal() and len(key) <= 5:
+                issues[key] = "invalid"
+            else:
+                issues["file"] = "invalid"
+    return wanted, issues
+
+
 async def serve():
     listeners = {}
     current_boot = boot_id()
-    previous = None
+    previous = signature = urgent = None
+    last_write = 0
     while True:
-        entries = json.loads(SETTINGS.read_text())
-        wanted = {k: v for k, v in entries.items() if running(v, current_boot)}
+        try:
+            info = SETTINGS.stat()
+            marker = (info.st_ino, info.st_mtime_ns, info.st_size)
+            if signature != marker:
+                wanted, invalid = validated(json.loads(SETTINGS.read_text()), current_boot)
+                signature = marker
+        except (OSError, ValueError, RecursionError):
+            # Do not keep forwarding under unreadable or revoked permissions.
+            signature, wanted, invalid = None, {}, {"file": "invalid"}
+        issues = invalid.copy()
         for key, (server, pipe) in list(listeners.items()):
             if wanted.get(key) != pipe.config or not server.is_serving():
+                pipe.retired = True
                 server.close()
                 await server.wait_closed()
                 for client in list(pipe.clients):
@@ -196,21 +245,30 @@ async def serve():
         for key, entry in wanted.items():
             if key in listeners:
                 continue
-            check(entry)
             pipe = Forwarder(entry, None)
             try:
                 server = await asyncio.start_server(pipe.handle, entry["listen"], entry["port"], backlog=16)
             except OSError:
+                issues[key] = "bind"
                 # A missing interface or busy port must not take down other listeners.
                 continue
             listeners[key] = server, pipe
-        snapshot = dict(pid=os.getpid(), version=VERSION,
-                        ports={key: dict(pipe.snapshot(), revision=pipe.config["revision"])
-                               for key, (_, pipe) in listeners.items()})
-        raw = json.dumps(snapshot).encode()
-        if raw != previous:
-            atomic(ROOT / "status.json", raw)
-            previous = raw
+        priority = (issues, {key: (pipe.config["revision"], pipe.counters["active"],
+                                  pipe.counters["failures"]) for key, (_, pipe) in listeners.items()})
+        path = ROOT / "status.json"
+        if priority != urgent or time.monotonic() - last_write >= 8 or not path.exists():
+            snapshot = dict(pid=os.getpid(), version=VERSION, issues=issues,
+                            ports={key: dict(pipe.snapshot(), revision=pipe.config["revision"])
+                                   for key, (_, pipe) in listeners.items()})
+            raw = json.dumps(snapshot).encode()
+            if raw != previous or not path.exists():
+                try:
+                    atomic(path, raw)
+                    previous = raw
+                except OSError:
+                    previous = None
+            urgent = priority
+            last_write = time.monotonic()
         notify()
         await asyncio.sleep(1)
 
@@ -276,8 +334,12 @@ def remove_legacy(entry):
 def inventory(entries):
     result = []
     snapshot = stats()
+    _, issues = validated(entries, boot_id()) if entries else ({}, {})
     for key, entry in entries.items():
-        result.append(dict(entry, version=snapshot.get("version", VERSION),
+        if key in issues or not key.isascii() or not key.isdecimal() or len(key) > 5:
+            continue
+        result.append(dict(entry, lastConnection=snapshot["ports"].get(key, {}).get("lastConnection"),
+                           version=snapshot.get("version", VERSION),
                            active=snapshot["ports"].get(key, {}).get("active", 0)))
     if BASE.exists():
         for folder in BASE.iterdir():
@@ -314,7 +376,7 @@ def reconcile(entries, source, key, legacy=None):
             atomic(unit, unit_text())
             ctl("daemon-reload")
         atomic(SETTINGS, json.dumps(entries).encode())
-        boot = any(item["boot"] for item in entries.values())
+        boot = any(isinstance(item, dict) and item.get("boot") is True for item in entries.values())
         if enabled != boot:
             ctl("enable" if boot else "disable", UNIT)
         if upgrade or not active:
@@ -470,6 +532,8 @@ def operate(request, source):
         result.update(listen=entry["listen"], phone=entry["phone"], enabled=entry["boot"],
                       state="active" if ready else "inactive", binding=entry.get("binding"),
                       version=1 if legacy else snapshot.get("version", VERSION))
+        if key in snapshot.get("issues", {}):
+            result["issue"] = snapshot["issues"][key]
         if ready and counters:
             result["stats"] = counters
     return result

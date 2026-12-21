@@ -1773,7 +1773,98 @@ final class Link: ObservableObject {
         return desktopPath.isEmpty ? "电脑原地址" : desktopPath
     }
 
+    @Published private(set) var routeReason = ""
+    @Published private var candidateSocket: NWConnection?
+    var validatingRoute: Bool { candidateSocket != nil }
+    private var candidateTimeout: Task<Void, Never>?
+    private var supportsHandover = false
+    private var retiringSocket: NWConnection?
+
+    private func cancelCandidate(_ reason: String? = nil) {
+        candidateTimeout?.cancel()
+        candidateTimeout = nil
+        if let ws = candidateSocket {
+            candidateSocket = nil
+            ws.cancel()
+            routeReason = reason ?? ""
+            if let reason { trace(reason) }
+        }
+    }
+
+    private func stageRoute(_ route: Invite, reason: String, manual: Bool) {
+        guard let url = route.endpoint, canChangeRoute, connected, let original = socket else { return }
+        let scope = routeScope
+        let expected = supportsHandover ? connectionID : nil
+        let pin = CertificatePin()
+        let ws = pin.connection(to: url, fingerprint: route.pin)
+        candidateSocket = ws
+        routeReason = "正在验证候选线路，当前连接仍可用"
+        let failure = "候选线路验证失败，保留当前连接"
+        candidateTimeout = Task { [weak self, weak ws] in
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            guard let self, let ws, self.candidateSocket === ws else { return }
+            self.cancelCandidate("候选线路超时，保留当前连接")
+        }
+        let commit: @MainActor (Link) -> Void = { [weak ws, weak original] link in
+            guard let ws, link.candidateSocket === ws else { return }
+            link.candidateSocket = nil
+            link.cancelCandidate()
+            guard let original, link.socket === original, link.connected,
+                  link.routeScope == scope, var record = link.saved, record.pin == route.pin,
+                  record.routes.contains(route.host), manual || record.preferredRoute == nil,
+                  link.canChangeRoute, case .ready = ws.state else {
+                ws.cancel()
+                link.routeReason = "会话状态已变化，保留当前连接"
+                if !manual { link.scheduleRouteTest() }
+                return
+            }
+            if manual {
+                record.preferredRoute = route.host
+                guard let records = PairedComputer.edit(record) else {
+                    ws.cancel()
+                    link.routeReason = "无法保存线路偏好，保留当前连接"
+                    return
+                }
+                link.computers = records
+            }
+            link.lastSwitch = .now
+            link.routeReason = reason
+            link.trace(reason)
+            let preview = link.screen
+            original.stateUpdateHandler = nil
+            link.socket = nil
+            link.disconnect(keepReading: true)
+            link.retiringSocket = original
+            link.retainPreview(preview)
+            link.start(route, savedConnection: true, warmed: (ws, pin), handoverFrom: expected)
+        }
+        ws.stateUpdateHandler = { [weak self, weak ws] state in
+            Task { @MainActor in
+                guard let self, let ws, self.candidateSocket === ws else { return }
+                switch state {
+                case .ready:
+                    guard pin.matched == true else { self.cancelCandidate(failure); return }
+                    guard let expected else { commit(self); return }
+                    self.send(["resume": route.secret, "prepareFrom": expected], on: ws)
+                    ws.receiveMessage { [weak self, weak ws] data, _, _, error in
+                        Task { @MainActor in
+                            guard let self, let ws, self.candidateSocket === ws else { return }
+                            guard error == nil, let data,
+                                  let reply = try? JSONDecoder().decode([String:String].self, from: data),
+                                  reply["prepared"] == expected else { self.cancelCandidate(failure); return }
+                            commit(self)
+                        }
+                    }
+                case .failed, .cancelled: self.cancelCandidate(failure)
+                default: break
+                }
+            }
+        }
+        ws.start(queue: .main)
+    }
+
     var canChangeRoute: Bool {
+        candidateSocket == nil &&
         !sending && !sendingImage && !switching && !inputBusy && keystrokes.isEmpty &&
         inputState != .mine && returnRetry == nil && (!connected || pendingProject == nil) &&
         pendingReturn == nil && pendingText == nil && awaitingSubmission == nil &&
@@ -1784,15 +1875,21 @@ final class Link: ObservableObject {
     func chooseRoute(_ host: String?) {
         guard canChangeRoute, var record = saved, record.pin == activePin else { return }
         if let host, !record.routes.contains(host) { return }
+        cancelRouteTests()
+        if connected, let host, currentRoute != host, let route = record.moved(to: host) {
+            stageRoute(route, reason: "手动选择线路", manual: true)
+            return
+        }
         record.preferredRoute = host
         guard let records = PairedComputer.edit(record) else {
             error = "无法保存线路偏好"
             return
         }
         computers = records
-        if connected && (host == nil || current?.host != host) {
-            disconnect(keepReading: true)
-            reconnect()
+        routeReason = host == nil ? "自动选择线路" : "手动固定线路"
+        if connected && host == nil {
+            lastSwitch = nil
+            testRoutes(automatic: true)
         } else if !connected && autoRetry {
             disconnect(keepReading: true)
             reconnect()
@@ -1800,6 +1897,7 @@ final class Link: ObservableObject {
     }
 
     private func cancelRouteTests() {
+        cancelCandidate()
         scheduledTest?.cancel()
         scheduledTest = nil
         for probe in routeTests.values { probe.cancel() }
@@ -1810,19 +1908,32 @@ final class Link: ObservableObject {
     private func scheduleRouteTest(pathChange: Bool = false) {
         let cooldown = pathChange ? 8 : (economyRouting ? 120 : 25)
         guard let record = saved, record.pin == activePin, record.routes.count > 1,
-              record.preferredRoute == nil, !testingRoutes, scheduledTest == nil,
-              lastRouteTest.map({ $0.duration(to: .now) >= .seconds(cooldown) }) ?? true else { return }
+              record.preferredRoute == nil, !testingRoutes, candidateSocket == nil else { return }
+        if pathChange { scheduledTest?.cancel() }
+        else if scheduledTest != nil { return }
+        let scope = routeScope
+        let wait = max(Duration.seconds(2), lastRouteTest.map {
+            Duration.seconds(cooldown) - $0.duration(to: .now)
+        } ?? .zero)
         scheduledTest = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            guard let self else { return }
-            self.scheduledTest = nil
-            guard self.connected else { return }
-            if self.canChangeRoute { self.testRoutes(automatic: true) }
+            do { try await Task.sleep(for: wait) } catch { return }
+            while !Task.isCancelled {
+                guard let self else { return }
+                guard self.connected, self.routeScope == scope, self.saved?.pin == record.pin,
+                      self.saved?.preferredRoute == nil else { self.scheduledTest = nil; return }
+                if self.canChangeRoute {
+                    self.scheduledTest = nil
+                    self.testRoutes(automatic: true)
+                    return
+                }
+                if self.routeReason != "会话忙，空闲后测速" { self.routeReason = "会话忙，空闲后测速" }
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            }
         }
     }
 
     func testRoutes(automatic: Bool = false) {
-        guard !testingRoutes, !searching, !checking, let saved, saved.pin == activePin,
+        guard candidateSocket == nil, !testingRoutes, !searching, !checking, let saved, saved.pin == activePin,
               saved.routes.count > 1 else { return }
         cancelRouteTests()
         routeTimes = [:]
@@ -1852,9 +1963,19 @@ final class Link: ObservableObject {
                     self.scores[key, default: RouteWindow()].add(time)
                     if time > 0 { ranking[ip] = self.scores[key]!.score(time) }
                 }
-                guard let best = ranking.min(by: { $0.value < $1.value }) else { return }
+                guard let best = ranking.min(by: { $0.value < $1.value }) else {
+                    self.routeReason = "本轮测速均未成功，保留当前连接"
+                    return
+                }
                 UserDefaults.standard.set(Self.routeHash(best.key), forKey: "bestRoute." + scope)
-                guard automatic, self.canChangeRoute, self.connected,
+                guard automatic else { return }
+                guard self.canChangeRoute else { self.scheduleRouteTest(); return }
+                if let active = self.currentRoute, ranking[active] == nil {
+                    self.routeReason = "当前线路本轮测速未成功，保留可用连接"
+                } else {
+                    self.routeReason = best.key == self.currentRoute ? "当前线路测速最佳" : "优势不足或刚切换，保留当前线路"
+                }
+                guard self.connected,
                       self.saved?.preferredRoute == nil, let active = self.currentRoute,
                       let old = ranking[active], let oldMS = self.routeTimes[active],
                       let bestMS = self.routeTimes[best.key],
@@ -1862,12 +1983,7 @@ final class Link: ObservableObject {
                       RouteWindow.worthSwitching(from: oldMS, to: bestMS),
                       self.lastSwitch.map({ $0.duration(to: .now) >= .seconds(45) }) ?? true,
                       let route = saved.moved(to: best.key) else { return }
-                self.lastSwitch = .now
-                self.trace("切换线路 · 握手 \(oldMS) → \(bestMS) ms")
-                let preview = self.screen
-                self.disconnect(keepReading: true)
-                self.retainPreview(preview)
-                self.start(route, savedConnection: true)
+                self.stageRoute(route, reason: "自动切换 · 握手 \(oldMS) → \(bestMS) ms", manual: false)
             }
             routeTests[host] = probe
             probe.begin()
@@ -1929,8 +2045,10 @@ final class Link: ObservableObject {
             let chosen = records.compactMap { found[$0.pin] }.first
             if let chosen {
                 self.start(chosen, savedConnection: true)
+                self.routeReason = chosen.preferredRoute == nil ? "自动选择 · 线路已通过电脑身份验证" : "使用手动固定的线路"
             } else if mode == .selected {
                 self.start(saved.candidates.first ?? saved, savedConnection: true)
+                self.routeReason = "未找到可用候选，重试已保存的线路"
             } else {
                 self.lost("未发现在线电脑。请在电脑的「终端 → 手机共享管理」检查共享，并确认网络互通。", cause: .discovery, automatic: true)
             }
@@ -2183,7 +2301,8 @@ final class Link: ObservableObject {
         discover(mode)
     }
 
-    private func start(_ invite: Invite, savedConnection: Bool) {
+    private func start(_ invite: Invite, savedConnection: Bool,
+                       warmed: (NWConnection, CertificatePin)? = nil, handoverFrom: String? = nil) {
         guard let url = invite.endpoint else { return }
         txBytes = 0
         rxBytes = 0
@@ -2200,6 +2319,7 @@ final class Link: ObservableObject {
         }
         if expiryPin != invite.pin { clearExpiry() }
         if routeComputer != invite.pin {
+            routeReason = ""
             routeComputer = invite.pin
             lastRouteTest = nil
             lastSwitch = nil
@@ -2215,8 +2335,8 @@ final class Link: ObservableObject {
         pinnedPanes = UserDefaults.standard.stringArray(forKey: "pinnedPanes." + invite.pin) ?? []
         favorites = Set(UserDefaults.standard.stringArray(forKey: "favoriteProjects." + invite.pin) ?? [])
         autoRetry = savedConnection
-        let pin = CertificatePin()
-        let ws = pin.connection(to: url, fingerprint: invite.pin) { [weak self, weak pin] in
+        let pin = warmed?.1 ?? CertificatePin()
+        let ws = warmed?.0 ?? pin.connection(to: url, fingerprint: invite.pin) { [weak self, weak pin] in
             Task { @MainActor in
                 guard let self, let pin, self.connectionPin === pin, self.screen == nil,
                       self.status == "正在连接电脑…" else { return }
@@ -2244,6 +2364,7 @@ final class Link: ObservableObject {
                     if savedConnection {
                         var login = ["resume": invite.secret, "diagnose": "1", "frameAck": "1", "colors": "1"]
                         login["lastPane"] = self.expectedSession
+                        login["handoverFrom"] = handoverFrom
                         self.send(login, on: ws)
                     } else {
                         self.send(["secret": invite.secret, "v": 2, "frameAck": "1", "colors": "1"] as [String: Any], on: ws)
@@ -2276,7 +2397,8 @@ final class Link: ObservableObject {
             }
         }
         observeRoute(ws)
-        ws.start(queue: .main)
+        if warmed == nil { ws.start(queue: .main) }
+        else { ws.stateUpdateHandler?(.ready) }
         heartbeat = Task {
             while !Task.isCancelled && socket === ws {
                 try? await Task.sleep(for: .seconds(5))
@@ -2388,6 +2510,9 @@ final class Link: ObservableObject {
                     self.updateExpiry(reply)
                     let sessionID = reply["session"] as? String
                     if self.screen == nil {
+                        self.retiringSocket?.cancel()
+                        self.retiringSocket = nil
+                        self.supportsHandover = reply["handover"] as? Bool == true
                         if let id = reply["connectionID"] as? String, id.utf8.count == 12,
                            id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) {
                             self.connectionID = id
@@ -3013,6 +3138,9 @@ final class Link: ObservableObject {
         pingStarted = nil
         latency = nil
         slowResponse = false
+        supportsHandover = false
+        retiringSocket?.cancel()
+        retiringSocket = nil
         socket?.stateUpdateHandler = nil
         socket?.cancel()
         socket = nil

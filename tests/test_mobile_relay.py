@@ -107,3 +107,116 @@ def test_restart_policy_respects_individual_boot_choices():
         entry = dict(boot=boot, running=not boot, bootID="previous")
         assert running(entry, "previous") != boot
         assert running(entry, "next") == boot
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux user manager")
+def test_failure_classification_and_listener_isolation(monkeypatch):
+    from relay.stellar_relay import Forwarder, validated
+    from mobile_relay_ui import failure_text
+    good = dict(listen="100.75.4.10", phone="100.75.4.11", desktop="100.75.4.12",
+                port=48000, revision="test", bootID="local", running=True, boot=False)
+    wanted, issues = validated({"48000": good, "48001": None, "48002": good,
+                                "48003": dict(good, port=48003, running=1)}, "local")
+    assert wanted == {"48000": good} and set(issues) == {"48001", "48002", "48003"}
+    pipe = Forwarder(good, None)
+    client = type("Client", (), {"get_extra_info": lambda self, _: (good["phone"], 1025),
+                                 "close": lambda self: None})()
+    for error, reason in [(ConnectionRefusedError(), "refused"), (asyncio.TimeoutError(), "timeout"),
+                          (ConnectionResetError(), "reset"), (OSError("private"), "network")]:
+        monkeypatch.setattr(asyncio, "open_connection", AsyncMock(side_effect=error))
+        asyncio.run(pipe.handle(None, client))
+        event = pipe.snapshot()["lastFailure"]
+        assert event["code"] == reason and event["stage"] == "connect" and event["at"] > 0
+        assert "private" not in failure_text(event, lambda zh, en: en)
+    assert pipe.snapshot()["failures"] == 4 and not pipe.clients
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux user manager")
+def test_daemon_recovers_bad_file_and_busy_port_without_rebinding_neighbors(tmp_path, monkeypatch):
+    from relay import stellar_relay as server
+    from unittest.mock import Mock
+    import ipaddress
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    monkeypatch.setattr(server, "SETTINGS", tmp_path / "routes.json")
+    monkeypatch.setattr(server, "boot_id", lambda: "test")
+    monkeypatch.setattr(server, "notify", lambda: None)
+    monkeypatch.setattr(server, "NETWORKS", [ipaddress.ip_network("127.0.0.0/8")])
+    real_atomic = server.atomic
+    writes = Mock(side_effect=real_atomic)
+    monkeypatch.setattr(server, "atomic", writes)
+
+    async def exercise():
+        async def listener():
+            return await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
+        first, busy = await listener(), await listener()
+        a, b = (str(item.sockets[0].getsockname()[1]) for item in (first, busy))
+        first.close()
+        await first.wait_closed()
+        entries = {k: dict(port=int(k), listen="127.0.0.1", desktop="127.0.0.2", phone="127.0.0.3",
+                           bootID="test", revision=k, boot=False, running=True) for k in (a, b)}
+        settings = server.SETTINGS
+        settings.write_text(json.dumps(entries))
+        status = tmp_path / "status.json"
+        ticks = asyncio.Queue()
+        resume = asyncio.Queue()
+
+        async def step(_):
+            await ticks.put(json.loads(status.read_text()))
+            await resume.get()
+
+        monkeypatch.setattr(server.asyncio, "sleep", step)
+        task = asyncio.create_task(server.serve())
+
+        async def tick():
+            resume.put_nowait(True)
+            return await asyncio.wait_for(ticks.get(), 3)
+
+        try:
+            state = await asyncio.wait_for(ticks.get(), 3)
+            assert set(state["ports"]) == {a} and state["issues"] == {b: "bind"}
+            await tick()
+            assert writes.call_count == 1
+            busy.close()
+            await busy.wait_closed()
+            assert set((await tick())["ports"]) == {a, b}
+            settings.write_text(json.dumps({a: entries[a], b: None}))
+            state = await tick()
+            assert set(state["ports"]) == {a} and state["issues"] == {b: "invalid"}
+            settings.write_text("{")
+            state = await tick()
+            assert not state["ports"] and state["issues"] == {"file": "invalid"}
+            settings.write_text(json.dumps(entries))
+            assert set((await tick())["ports"]) == {a, b}
+            settings.write_text("{}")
+            assert not (await tick())["ports"]
+        finally:
+            busy.close()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(exercise())
+
+
+def test_lightweight_sample_checks_pairing_revision_and_pid(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+    import shlex
+    import subprocess
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "123\n")
+    root = tmp_path / ".local/share/stellar-relay/shared"
+    root.mkdir(parents=True)
+    entry = dict(desktop="100.75.4.10", phone="100.75.4.11", listen="100.75.4.12", pin="c"*64, revision="rev")
+    cmd = relay.sample_command(48000, entry["desktop"], entry["phone"], entry["pin"])
+    assert len(cmd) < 2000
+
+    def sample():
+        exec(shlex.split(cmd)[-1], {})
+        return relay.parse_reply(capsys.readouterr().out)
+
+    assert sample() == {"recheck": True}
+    for revision, pid, pin, valid in (("rev", 123, entry["pin"], True), ("old", 123, entry["pin"], False),
+                                      ("rev", 456, entry["pin"], False), ("rev", 123, "d"*64, False)):
+        (root / "routes.json").write_text(json.dumps({"48000": dict(entry, pin=pin)}))
+        (root / "status.json").write_text(json.dumps(dict(pid=pid, version=2, ports={"48000": dict(revision=revision)})))
+        result = sample()
+        assert result.get("installed" if valid else "recheck") is True
