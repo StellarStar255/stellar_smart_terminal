@@ -215,6 +215,35 @@ extension Link {
         }
         let thumbnail = PhotoEncoder.thumbnail(source, pixels: 228)
         precondition(thumbnail?.width == 228 && thumbnail?.height == 114)
+        stage("cancel photo processing")
+        let cancelled = Task { @MainActor in try await PhotoEncoder.encode(source) }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            preconditionFailure("cancelled photo returned data")
+        } catch { precondition(error is CancellationError) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let large = UIGraphicsImageRenderer(size: CGSize(width: 4096, height: 3072), format: format)
+            .jpegData(withCompressionQuality: 0.8) { context in
+                context.fill(CGRect(x: 0, y: 0, width: 4096, height: 3072))
+            }
+        for _ in 0..<4 {
+            let job = Task { try await PhotoEncoder.encode(large) }
+            await Task.yield()
+            job.cancel()
+            do {
+                _ = try await job.value
+                // Finishing before the cancellation request is also valid.
+            } catch { precondition(error is CancellationError) }
+        }
+        let jpeg = try! await PhotoEncoder.encode(large)
+        let encoded = UIImage(data: jpeg)?.cgImage
+        precondition(encoded?.width == 2048 && encoded?.height == 1536)
+        do {
+            _ = try await PhotoEncoder.encode(Data())
+            preconditionFailure("invalid image encoded")
+        } catch { precondition(!(error is CancellationError)) }
         stage("history limits")
         loadHistory()
         await until { !self.loadingHistory }
@@ -306,6 +335,12 @@ extension Link {
         let keyboard = TerminalKeyboard()
         var keys: [String] = []
         keyboard.sendKey = { keys.append($0) }
+        var committed: [String] = []
+        keyboard.sendText = { committed.append($0) }
+        keyboard.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0))
+        precondition(keyboard.markedTextRange != nil && committed.isEmpty && keys.isEmpty)
+        keyboard.insertText("拼")
+        precondition(committed == ["拼"] && keys.isEmpty && draft.isEmpty)
         keyboard.sendText = { self.type($0, to: self.target) }
         keyboard.text = "\n"
         keyboard.textViewDidChange(keyboard)

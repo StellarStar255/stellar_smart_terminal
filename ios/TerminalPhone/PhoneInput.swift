@@ -34,10 +34,16 @@ enum PhotoEncoder {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    static func encode(_ data: Data) throws -> Data {
-        guard let thumbnail = thumbnail(data, pixels: 2048),
-              let jpeg = UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.92),
-              jpeg.count <= 4 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+    // Keep the caller's cancellation state while running off the main actor.
+    // ImageIO and JPEG calls themselves cannot be interrupted mid-call.
+    nonisolated static func encode(_ data: Data) async throws -> Data {
+        try Task.checkCancellation()
+        let image = thumbnail(data, pixels: 2048)
+        try Task.checkCancellation()
+        guard let image else { throw CocoaError(.fileReadTooLarge) }
+        let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.92)
+        try Task.checkCancellation()
+        guard let jpeg, jpeg.count <= 4 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
         return jpeg
     }
 }

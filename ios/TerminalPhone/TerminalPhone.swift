@@ -1968,9 +1968,7 @@ struct Console: View {
                         throw CocoaError(.fileReadCorruptFile)
                     }
                     guard !Task.isCancelled, pickerOrigin == origin, link.acceptsSelection(origin) else { return }
-                    let encoded = try await Task.detached(priority: .userInitiated) {
-                        try PhotoEncoder.encode(data)
-                    }.value
+                    let encoded = try await PhotoEncoder.encode(data)
                     guard !Task.isCancelled, pickerOrigin == origin, link.acceptsSelection(origin) else { return }
                     prepared.append(encoded)
                 }

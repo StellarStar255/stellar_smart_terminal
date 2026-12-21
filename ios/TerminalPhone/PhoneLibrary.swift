@@ -701,7 +701,9 @@ struct DraftEditor: View {
         final class Delegate: NSObject, UITextViewDelegate {
             var change: (String) -> Void = { _ in }
             func textViewDidChange(_ view: UITextView) {
-                if view.markedTextRange == nil { change(view.text) }
+                // Mirror the visible draft, including unfinished composition, before a
+                // disconnect can dismiss this view. Never write it back to the IME.
+                change(view.text)
             }
         }
         func makeCoordinator() -> Delegate { Delegate() }

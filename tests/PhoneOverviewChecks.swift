@@ -42,12 +42,24 @@ extension Console {
         guard await wait(until: { link.activePin == origin && link.control && showingAttention }),
               !choosingPane && !choosingComputer else { return }
         guard await wait(until: { link.summaryDates[current] != nil }) else { return }
+        // A true binding precedes UIKit presentation. Wait until the sheet can
+        // actually be interacted with before requesting the next computer.
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        func presented() -> Bool {
+            guard let sheet = scene.keyWindow?.rootViewController?.presentedViewController else { return false }
+            return sheet.viewIfLoaded?.window != nil && !sheet.isBeingPresented && !sheet.isBeingDismissed
+        }
+        stage("first attention presentation")
+        guard await wait(until: presented) else { return }
         stage("attention switch")
         attentionPin = current
         showingAttention = false
         guard await wait(until: { link.activePin == current && link.control && showingAttention }) else { return }
+        stage("second attention presentation")
+        guard await wait(until: presented) else { return }
         showingAttention = false
         try? await Task.sleep(for: .milliseconds(700))
+        stage("immersive reader")
         immersive = true
         snapshot = link.screen ?? ""
         linesVisible = true
@@ -66,7 +78,6 @@ extension Console {
             }
             return nil
         }
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
         guard await wait(until: { scene.windows.contains { editor(in: $0) != nil } }),
               let view = scene.windows.compactMap({ editor(in: $0) }).first else { return }
         try? await Task.sleep(for: .milliseconds(500))
@@ -79,6 +90,22 @@ extension Console {
         stage("redo")
         view.undoManager?.redo()
         guard await wait(until: { link.draft == "Maple Leaf" }) else { return }
+        stage("Chinese composition")
+        view.selectedRange = NSRange(location: 10, length: 0)
+        view.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0))
+        guard view.markedTextRange != nil, view.text == "Maple Leafpin" else { return }
+        view.insertText("拼")
+        guard await wait(until: { link.draft == "Maple Leaf拼" && view.markedTextRange == nil }) else { return }
+        view.selectedRange = NSRange(location: 10, length: 1)
+        view.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0))
+        guard view.markedTextRange != nil, view.text == "Maple Leafpin" else { return }
+        stage("pending composition on disconnect")
+        link.background()
+        guard link.draft == "Maple Leafpin" else { return }
+        link.foreground()
+        guard await wait(until: { link.control && link.composerDestination != nil }) else { return }
+        guard link.draft == "Maple Leafpin" else { return }
+        link.draft = "Maple Leaf"
         fullEditor = nil
         try? await Task.sleep(for: .milliseconds(800))
         stage("offline drafts")
