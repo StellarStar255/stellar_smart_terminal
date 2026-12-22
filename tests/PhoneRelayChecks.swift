@@ -3,6 +3,8 @@ private enum TrialRoutes {
     static let desktop = "100.94.1.10"
     static let first = "100.94.1.11"
     static let second = "100.94.1.12"
+    static var lowPower = false
+    static var interruptNextLogin = false
     static var offline = Set<String>()
     static func local(_ url: URL) -> URL {
         let target = url.host!
@@ -52,11 +54,18 @@ extension Link {
         precondition(relayHops == [12, 15])
         rememberEndpoint(["desktopHost": home, "relayHosts": [first, second], "relayHops": [1, -1]])
         precondition(relayHops.isEmpty)
+        stage("low power and low data acknowledgements")
+        TrialRoutes.lowPower = true
+        try? await Task.sleep(for: .milliseconds(650))
+        TrialRoutes.lowPower = false
         stage("rapid path changes")
         let initial = socket!
-        for _ in 0..<12 {
-            routeChanged(initial, reachable: false)
-            routeChanged(initial, reachable: true)
+        for i in 0..<12 {
+            updatePath(initial, kind: "离线", reachable: false, constrained: false)
+            let cellular = i.isMultiple(of: 2)
+            updatePath(initial, kind: cellular ? "蜂窝网络" : "Wi-Fi", reachable: true, constrained: cellular)
+            precondition(networkClass == (cellular ? "蜂窝网络" : "Wi-Fi") && constrainedPath == cellular)
+            if cellular { precondition(economyRouting) }
             try? await Task.sleep(for: .milliseconds(35))
         }
         try? await Task.sleep(for: .milliseconds(3300))
@@ -101,6 +110,11 @@ extension Link {
         await wait { self.candidateSocket == nil }
         sending = false
         precondition(socket === live && control && saved?.preferredRoute == nil && draft == "An unsent note")
+        stage("transport lost after preflight")
+        TrialRoutes.interruptNextLogin = true
+        chooseRoute(second)
+        await wait { !TrialRoutes.interruptNextLogin && self.control && self.currentRoute == first }
+        precondition(saved?.preferredRoute == nil && draft == "An unsent note" && reconnectPreview == nil)
         stage("manual original")
         chooseRoute(home)
         await wait { self.control && self.currentRoute == home }
@@ -113,13 +127,37 @@ extension Link {
         chooseRoute(second)
         await wait { self.control && self.currentRoute == second }
         precondition(saved?.host == home && saved?.preferredRoute == second && supportsHandover)
+        updatePath(initial, kind: "离线", reachable: false, constrained: true)
+        precondition(routeDescription != "离线")
         stage("manual relay offline")
         TrialRoutes.offline = [second]
         socket?.cancel()
         await wait { !self.connected && self.autoRetry }
         precondition(reconnectPreview != nil && !control)
         precondition(saved?.candidates.map(\.host) == [second])
+        stage("failed retry keeps the same read-only preview")
+        let preview = reconnectPreview
+        let began = ContinuousClock.now
+        // Fail the next login promptly. An OS-level connection timeout can
+        // legitimately exceed the preview's six-second privacy deadline.
+        TrialRoutes.offline = []
+        TrialRoutes.interruptNextLogin = true
+        await wait { !TrialRoutes.interruptNextLogin && self.attempts >= 2 && !self.connected }
+        precondition(preview == reconnectPreview && !control)
+        TrialRoutes.offline = [second]
+        stage("read-only preview expires on its original deadline")
+        await wait { self.reconnectPreview == nil }
+        precondition((5...7).contains(Int(began.duration(to: .now).components.seconds)))
+        await wait { self.canTryOtherRoutes }
+        precondition(!control)
+        stage("one-time recovery retains fixed preference")
+        precondition(canTryOtherRoutes)
+        tryOtherRoutesOnce()
+        await wait { self.control && self.currentRoute == first }
+        precondition(saved?.preferredRoute == second && !canTryOtherRoutes)
         TrialRoutes.offline = [first]
+        socket?.cancel()
+        await wait { !self.connected && self.autoRetry }
         stage("fallback to second relay")
         chooseRoute(nil)
         await wait { self.control && self.currentRoute == second && self.saved?.preferredRoute == nil }
@@ -129,6 +167,20 @@ extension Link {
         socket?.cancel()
         await wait { self.control && self.currentRoute == home }
         precondition(draft == "An unsent note" && saved?.host == home)
+        TrialRoutes.offline = []
+        for index in 0..<ROUTE_CYCLES {
+            stage("switch \(index)")
+            let destination = index.isMultiple(of: 2) ? first : second
+            chooseRoute(destination)
+            await wait { self.control && self.currentRoute == destination }
+            precondition(saved?.preferredRoute == destination && retiringSocket == nil && handover == nil)
+            stage("reconnect \(index)")
+            socket?.cancel()
+            await wait { !self.connected && self.autoRetry }
+            reconnect()
+            await wait { self.control && self.currentRoute == destination }
+            precondition(draft == "An unsent note" && reconnectPreview == nil && !sending)
+        }
         disconnect()
         stage("PASS")
     }

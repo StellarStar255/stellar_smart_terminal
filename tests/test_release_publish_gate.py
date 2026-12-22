@@ -103,7 +103,10 @@ def test_all_checks_gate_tag_publication():
     assert "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')" in publish
     needs = re.search(r'needs: \[(.+)\]', publish)[1].split(', ')
     assert set(needs) == {'native_mac', 'native_win', 'native_linux', 'offscreen',
-                          'check_mac', 'check_windows', 'check_linux'}
+                          'check_mac', 'check_windows', 'check_linux', 'phone_ui'}
+    phone = workflow.split('\n  phone_ui:\n')[1].split('\n  publish:')[0]
+    assert "check_phone_simulator.py --relay" in phone and "check_phone_menu.sh" in phone
+    assert "testLongStayAndRepeatedOpen" in phone and "testRecovery" in phone
     assert workflow.count('contents: write') == 1 and 'contents: write' in publish
     assert 'gh release ' not in workflow.split('\n  publish:\n')[0]
 

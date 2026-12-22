@@ -1035,6 +1035,11 @@ struct Console: View {
                                     .background(Ink.amber, in: RoundedRectangle(cornerRadius: 12))
                                     .foregroundStyle(Ink.canvas)
                             }.buttonStyle(.plain)
+                            if link.canTryOtherRoutes {
+                                Button("仅本次自动选路", systemImage: "arrow.triangle.branch", action: link.tryOtherRoutesOnce)
+                                    .frame(minHeight: 44)
+                                    .accessibilityHint("保留固定线路，下次重连时使用")
+                            }
                             if link.saved != nil {
                                 Button("手动输入电脑地址", systemImage: "network") {
                                     link.disconnect()
@@ -1326,15 +1331,15 @@ struct Console: View {
                     Image(systemName: "arrow.uturn.backward").frame(width: 40, height: 44)
                 }.disabled(busy).accessibilityLabel("切回 " + previousLabel)
             }
-            if let ms = link.latency, !typeSize.isAccessibilitySize && (!landscape || link.slowResponse) {
+            if let ms = link.latency, !typeSize.isAccessibilitySize {
                 Button { showingIncidents = true } label: {
                     VStack(spacing: 1) {
-                        if !landscape, link.saved?.isTailscale == true {
+                        if link.saved?.isTailscale == true {
                             Text(link.currentRouteLabel == "Stellar Relay" ? "中继" : link.currentRouteLabel)
                                 .font(.caption2).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: 68)
                         }
                         Text("\(ms) ms").font(.caption2.monospacedDigit()).fixedSize()
-                    }.frame(minHeight: 44)
+                    }.frame(minWidth: 44, minHeight: 44)
                 }.buttonStyle(.plain)
                 .foregroundStyle(link.slowResponse ? Ink.amber : Ink.muted)
                 .accessibilityLabel("\(link.currentRouteLabel)，往返延迟 \(ms) 毫秒，连接诊断")

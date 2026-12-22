@@ -2469,24 +2469,11 @@ class Pairing(QDialog):
         if not self.approved or self.phone is None or self.phone.bytesToWrite() > 65536:
             return
         waiting = self.selected not in self.targets
-        colors = []
-        if waiting:
-            screen = (label("请选择共享终端。", "Select a shared terminal.") if self.targets else
-                      label("已连接电脑，等待终端启动。", "Connected. Waiting for a terminal to start."))
-            cursor = None
-        else:
+        if not waiting:
             term = self.targets[self.selected][1]
-            if not term._screen_lock.acquire(blocking=False):
-                return
-            try:
-                screen, cursor = phone_screen(term.screen, self.modern)
-                if self.modern and self.colors_enabled:
-                    colors = screen_colors(term, screen)
-            finally:
-                term._screen_lock.release()
         allowed = self.control.isChecked() and not self.temporary_read_only and not controls_paused()
         names = {}
-        frame = {"screen": screen, "control": allowed and not waiting}
+        frame = {"control": allowed and not waiting}
         if self.temporary_read_only and self.modern:
             frame["temporaryReadOnly"] = True
         if controls_paused() and self.modern:
@@ -2514,8 +2501,6 @@ class Pairing(QDialog):
                         frame["inputState"] = "released" if turn.owner is None else "available"
                     frame["inputAction"] = "release" if mine else "take"
                     frame["inputRevision"] = turn.revision
-            if colors:
-                frame["colors"] = colors
             if not waiting and self.scrollback.isChecked():
                 frame["scrollback"] = True
             frame["computer"] = self.computer_name
@@ -2534,7 +2519,6 @@ class Pairing(QDialog):
             frame["canLocate"] = allowed and not waiting
             if self.advertisement and self.advertisement.dns:
                 frame["magicDNS"] = self.advertisement.dns
-            frame["cursor"] = cursor
             frame["events"] = list(self.events)
             frame["photoReceipts"] = True
             frame["adaptiveFrames"] = True
@@ -2547,20 +2531,8 @@ class Pairing(QDialog):
                 self.missing_session = False
                 frame["session"] = self.session_id(self.selected)
             frame["target"] = self.selected
-            frame["panes"] = [self.pane_info(key, include_input=allowed, names=names) for key in self.targets]
             frame["projects"] = ([{"id": key, "name": str(path)} for key, path in self.projects.items()]
                                  if self.launch.isChecked() and allowed else [])
-            self.update_label()
-        state = frame
-        if state == self.last:
-            if (self.timer.isActive() and self.timer.interval() == 500
-                    and time.monotonic() - self._unchanged_since >= 30):
-                self.timer.setInterval(1000)
-            return
-        self._unchanged_since = time.monotonic()
-        poll_ms = 1000 if self.modern and self.frame_ack and self.economy_frames else 500
-        if self.timer.isActive() and self.timer.interval() != poll_ms:
-            self.timer.setInterval(poll_ms)
         if self.modern and self.frame_ack:
             # Coalesce output only. Permission, selection and input changes
             # must still reach a slow reader without waiting on old output.
@@ -2572,14 +2544,47 @@ class Pairing(QDialog):
             interval = min(1.5, rtt / 500) if rtt >= 300 else 0
             waiting_ack = self.inflight and now < self.inflight[1]
             if (self.last and (waiting_ack or now - self.last_frame_at < interval)
-                    and all(state.get(k) == self.last.get(k) for k in (
-                        "target", "session", "waiting", "control", "paused", "temporaryReadOnly",
+                    and all(frame.get(k) == self.last.get(k) for k in (
+                        "target", "session", "waiting", "control", "paused", "temporaryReadOnly", "images",
                         "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects", "scrollback"))):
                 self.deferred = True
                 return
+        # Only render terminal cells when we can actually send this frame.
+        colors = []
+        if waiting:
+            screen = (label("请选择共享终端。", "Select a shared terminal.") if self.targets else
+                      label("已连接电脑，等待终端启动。", "Connected. Waiting for a terminal to start."))
+            cursor = None
+        else:
+            if not term._screen_lock.acquire(blocking=False):
+                return
+            try:
+                screen, cursor = phone_screen(term.screen, self.modern)
+                if self.modern and self.colors_enabled:
+                    colors = screen_colors(term, screen)
+            finally:
+                term._screen_lock.release()
+        frame["screen"] = screen
+        if self.modern:
+            frame["panes"] = [self.pane_info(key, include_input=allowed, names=names) for key in self.targets]
+            self.update_label()
+            frame["cursor"] = cursor
+            if colors:
+                frame["colors"] = colors
+        state = frame
+        if state == self.last:
+            if (self.timer.isActive() and self.timer.interval() == 500
+                    and time.monotonic() - self._unchanged_since >= 30):
+                self.timer.setInterval(1000)
+            return
+        self._unchanged_since = time.monotonic()
+        poll_ms = 1000 if self.modern and self.frame_ack and self.economy_frames else 500
+        if self.timer.isActive() and self.timer.interval() != poll_ms:
+            self.timer.setInterval(poll_ms)
+        if self.modern and self.frame_ack:
             serial = secrets.token_hex(8)
-            self.last_frame_at = now
-            self.inflight = (serial, now + 2)
+            self.last_frame_at = time.monotonic()
+            self.inflight = (serial, self.last_frame_at + 2)
             self.deferred = False
             frame = dict(frame, frameID=serial)
         self.last = state

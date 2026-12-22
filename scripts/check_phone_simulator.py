@@ -126,6 +126,8 @@ def peer(folder, *, stress=False, relay=False, soak=False):
             dialog.control.setChecked(True)
             dialog.hide()
         if dialog.approved:
+            if relay and dialog.economy_frames and not (folder / "economy").exists():
+                (folder / "economy").touch()
             counter += 1
             if stress or soak:
                 stream.feed((f"Birch {counter} " + "leaf " * 9 + "\r\n") * 8)
@@ -137,7 +139,7 @@ def peer(folder, *, stress=False, relay=False, soak=False):
     timer = QTimer()
     timer.timeout.connect(tick)
     timer.start(30 if stress or soak else 100)
-    QTimer.singleShot(540000 if soak else 240000, app.quit)
+    QTimer.singleShot(720000 if soak or relay else 240000, app.quit)
     app.exec()
 
 
@@ -173,6 +175,7 @@ def relay_paths(port):
 def check(folder, *, scene=False, overview=False, stress=False, relay=False, soak=False):
     # --soak retains the real Console and measures the same process across reconnects.
     scene = scene or soak
+    route_cycles = 100 if relay and "--repeat" in sys.argv else 2
     cycles = 24 if soak else 8
     if sum((scene, overview, stress, relay)) > 1:
         raise SystemExit("Choose one of --scene, --overview, --relay or --stress")
@@ -228,7 +231,17 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
                 suite = (suite.replace("SLOW_PORT", slow).replace("FAST_PORT", fast)
                          .replace("BACKUP_PORT", backup).replace("DEAD_PORT", dead))
                 link_file = source / "Link.swift"
-                content = link_file.read_text()
+                suite = suite.replace("ROUTE_CYCLES", str(route_cycles))
+                content = link_file.read_text().replace("ProcessInfo.processInfo.isLowPowerModeEnabled",
+                                                        "TrialRoutes.lowPower")
+                login = "self.send(login, on: ws)"
+                assert content.count(login) == 1
+                content = content.replace(login, """if TrialRoutes.interruptNextLogin {
+                            TrialRoutes.interruptNextLogin = false
+                            ws.cancel()
+                            return
+                        }
+                        """ + login)
                 assert content.count("NWConnection(to: .url(url)") == 1
                 link_file.write_text(content.replace("NWConnection(to: .url(url)",
                                                      "NWConnection(to: .url(TrialRoutes.local(url))"))
@@ -252,13 +265,22 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
                     pid = int(launch.split()[-1])
                     first_pid = first_pid or pid
                     assert pid == first_pid, "unexpected process restart"
-                for _ in range(1100 if overview or stress or relay else 300):
+                limit = 110 + 4 * route_cycles if relay else 110 if overview or stress else 60
+                for tick in range(limit * 10):
                     if result.exists() and result.read_text() == stage:
                         break
+                    if tick % 10 == 0:
+                        try:
+                            os.kill(int(launch.split()[-1]), 0)
+                        except ProcessLookupError as exc:
+                            last = result.read_text() if result.exists() else "launch"
+                            raise RuntimeError("Simulator app exited after " + last) from exc
                     time.sleep(.1)
                 else:
                     raise RuntimeError("Failed after " + (result.read_text() if result.exists() else "launch"))
                 assert not any((path / "unexpected-write").exists() for path in peers)
+                if stage == "PASS" and relay:
+                    assert (peers[0] / "economy").exists(), "Missing low power frame acknowledgement"
                 if stage == "PASS" and not scene and not overview and not relay:
                     assert (peers[0 if stress else 1] / "consumed").exists()
                 if soak:

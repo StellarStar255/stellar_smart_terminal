@@ -111,6 +111,8 @@ final class MenuTests: XCTestCase {
                     break
                 }
             } while ContinuousClock.now < deadline
+            let latency = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "往返延迟")).firstMatch
+            XCTAssertTrue(latency.waitForExistence(timeout: 10) && latency.isHittable)
             guard settled else {
                 XCTFail("Settings button not reachable after rotation")
                 return
@@ -144,10 +146,10 @@ final class MenuTests: XCTestCase {
     func testLongStayAndRepeatedOpen() {
         let app = launch(["-MenuChurn"])
         let settings = app.buttons["终端设置与断开连接"].firstMatch
-        for cycle in 0..<4 {
+        for cycle in 0..<6 {
             settings.tap()
             scroll(app)
-            stable(item("断开连接", in: app), samples: cycle == 0 ? 45 : 2)
+            stable(item("断开连接", in: app), samples: cycle == 0 ? 100 : 4)
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.5)).tap()
         }
     }

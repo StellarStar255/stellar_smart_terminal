@@ -99,7 +99,7 @@ extension Link {
         events = (0..<24).map(event)
         Task {
             try? await Task.sleep(for: .seconds(6))
-            for i in 0..<900 {
+            for i in 0..<2400 {
                 try? await Task.sleep(for: .milliseconds(80))
                 screen = "Track " + String(i)
                 if i % 10 == 0 {

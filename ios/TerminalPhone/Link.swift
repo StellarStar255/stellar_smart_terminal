@@ -1368,30 +1368,36 @@ final class Link: ObservableObject {
         pathMonitor = monitor
         monitor.pathUpdateHandler = { [weak self, weak ws] path in
             Task { @MainActor in
-                guard let self, let ws, self.socket === ws, self.autoRetry else { return }
+                guard let self, let ws else { return }
                 let kind = path.status != .satisfied ? "离线" : path.usesInterfaceType(.wifi) ? "Wi-Fi" :
                     path.usesInterfaceType(.cellular) ? "蜂窝网络" :
                     path.usesInterfaceType(.wiredEthernet) ? "有线网络" : "其他网络"
-                self.constrainedPath = path.isConstrained
-                if self.routeDescription != kind {
-                    if path.status == .satisfied {
-                        let changed = self.networkClass != kind
-                        self.networkClass = kind
-                        if changed {
-                            self.cancelRouteTests()
-                            self.heartbeats = RouteWindow()
-                            self.routeTimes = [:]
-                            self.lastRouteTest = nil
-                        }
-                    }
-                    self.trace("网络 · " + kind + (self.current?.isTailscale == true ? " · Tailscale" : ""))
-                    self.routeDescription = kind
-                }
-                self.routeChanged(ws, reachable: path.status == .satisfied)
+                self.updatePath(ws, kind: kind, reachable: path.status == .satisfied, constrained: path.isConstrained)
             }
         }
         monitor.start(queue: .main)
     }
+
+    private func updatePath(_ ws: NWConnection, kind: String, reachable: Bool, constrained: Bool) {
+        guard socket === ws, autoRetry else { return }
+        constrainedPath = constrained
+        if routeDescription != kind {
+            if reachable {
+                let changed = networkClass != kind
+                networkClass = kind
+                if changed {
+                    cancelRouteTests()
+                    heartbeats = RouteWindow()
+                    routeTimes = [:]
+                    lastRouteTest = nil
+                }
+            }
+            trace("网络 · " + kind + (current?.isTailscale == true ? " · Tailscale" : ""))
+            routeDescription = kind
+        }
+        routeChanged(ws, reachable: reachable)
+    }
+
     private func routeChanged(_ ws: NWConnection, reachable: Bool) {
         pathChanged?.cancel()
         guard reachable, screen != nil else { return }
@@ -1922,6 +1928,21 @@ final class Link: ObservableObject {
     private var candidateTimeout: Task<Void, Never>?
     private var supportsHandover = false
     private var retiringSocket: NWConnection?
+    private var handover: (previous: String, manual: Bool)?
+
+    // Only persist a manual choice once the authenticated session delivers a frame.
+    private func finishHandover() {
+        defer { handover = nil }
+        guard handover?.manual == true, var record = saved, let current,
+              record.pin == current.pin, record.routes.contains(current.host) else { return }
+        record.preferredRoute = current.host
+        if let updated = PairedComputer.edit(record) {
+            computers = updated
+        } else {
+            routeReason = "已切换，本次未能保存线路偏好"
+            error = routeReason
+        }
+    }
 
     private func cancelCandidate(_ reason: String? = nil) {
         candidateTimeout?.cancel()
@@ -1953,22 +1974,13 @@ final class Link: ObservableObject {
             link.candidateSocket = nil
             link.cancelCandidate()
             guard let original, link.socket === original, link.connected,
-                  link.routeScope == scope, var record = link.saved, record.pin == route.pin,
+                  let previous = link.currentRoute, link.routeScope == scope, let record = link.saved, record.pin == route.pin,
                   record.routes.contains(route.host), manual || record.preferredRoute == nil,
                   link.canChangeRoute, case .ready = ws.state else {
                 ws.cancel()
                 link.routeReason = "会话状态已变化，保留当前连接"
                 if !manual { link.scheduleRouteTest() }
                 return
-            }
-            if manual {
-                record.preferredRoute = route.host
-                guard let records = PairedComputer.edit(record) else {
-                    ws.cancel()
-                    link.routeReason = "无法保存线路偏好，保留当前连接"
-                    return
-                }
-                link.computers = records
             }
             link.lastSwitch = .now
             link.routeReason = reason
@@ -1977,6 +1989,7 @@ final class Link: ObservableObject {
             original.stateUpdateHandler = nil
             link.socket = nil
             link.disconnect(keepReading: true)
+            link.handover = (previous, manual)
             link.retiringSocket = original
             link.retainPreview(preview)
             link.start(route, savedConnection: true, warmed: (ws, pin), handoverFrom: expected)
@@ -2140,8 +2153,20 @@ final class Link: ObservableObject {
         choosing = false
     }
 
-    private func discover(_ mode: Search, scheduled: Bool = false) {
-        guard let saved else { return }
+    var canTryOtherRoutes: Bool {
+        !connected && !sending && !sendingImage && !checking && !choosing &&
+            saved?.preferredRoute != nil && (saved?.routes.count ?? 0) > 1
+    }
+
+    func tryOtherRoutesOnce() {
+        guard canTryOtherRoutes else { return }
+        attempts = 0
+        discover(.selected, temporary: true)
+    }
+
+    private func discover(_ mode: Search, scheduled: Bool = false, temporary: Bool = false) {
+        guard var saved = self.saved else { return }
+        if temporary { saved.preferredRoute = nil }
         stopDiscovery()
         if mode != .refresh, attempts > 0,
            let index = incidents.firstIndex(where: { $0.pin == saved.pin && $0.seconds == nil }) {
@@ -2188,6 +2213,10 @@ final class Link: ObservableObject {
             let chosen = records.compactMap { found[$0.pin] }.first
             if let chosen {
                 self.start(chosen, savedConnection: true)
+                if temporary {
+                    self.routeReason = "仅本次自动选择，下次重连仍使用固定线路"
+                    return
+                }
                 self.routeReason = chosen.preferredRoute == nil ? "自动选择 · 线路已通过电脑身份验证" : "使用手动固定的线路"
             } else if mode == .selected {
                 self.start(saved.candidates.first ?? saved, savedConnection: true)
@@ -2637,7 +2666,7 @@ final class Link: ObservableObject {
                     if let frame = reply["frameID"] as? String {
                         var ack: [String: Any] = ["seenFrame": frame]
                         if reply["adaptiveFrames"] as? Bool == true,
-                           self.frozen != nil || ProcessInfo.processInfo.isLowPowerModeEnabled {
+                           self.frozen != nil || self.economyRouting {
                             ack["economy"] = true
                         }
                         self.send(ack, on: ws)
@@ -2682,6 +2711,7 @@ final class Link: ObservableObject {
                         if previous != session { UserDefaults.standard.set(session, forKey: key) }
                     }
                     self.rememberEndpoint(reply)
+                    if self.handover != nil { self.finishHandover() }
                     self.reconnectMode = .selected
                     if let items = reply["panes"] as? [[String: String]], let id = reply["target"] as? String {
                         self.panes = items.compactMap { row in
@@ -3192,10 +3222,20 @@ final class Link: ObservableObject {
         record(cause)
         let again = retryable && autoRetry && !sending
         let safe = !automatic && !sendingImage && [.transport, .network, .route, .timeout].contains(cause)
-        let preview = again && safe ? screen : nil
-        disconnect(reason, retainExpiry: again)
-        retainPreview(preview)
+        let previous = handover?.previous
+        let preview = again && safe ? (frozen ?? screen) : nil
+        let preservePreview = again && !automatic && reconnectPreview != nil &&
+            (safe || cause == .service) && !sendingImage
+        disconnect(reason, retainExpiry: again, preservePreview: preservePreview)
+        if let preview { retainPreview(preview) }
         guard again else { return }
+        if !automatic, let previous, let record = saved, record.routes.contains(previous),
+           let original = record.moved(to: previous) {
+            start(original, savedConnection: true)
+            routeReason = "交接中断，已尝试恢复原线路"
+            trace(routeReason)
+            return
+        }
         reconnectMode = automatic ? .automatic : .selected
         autoRetry = true
         attempts = min(5, attempts + 1)
@@ -3220,8 +3260,8 @@ final class Link: ObservableObject {
         }
     }
 
-    func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false, keepReading: Bool = false) {
-        retainPreview(nil)
+    func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false, keepReading: Bool = false, preservePreview: Bool = false) {
+        if !preservePreview { retainPreview(nil) }
         relayHops = []
         desktopPath = ""
         heartbeats = RouteWindow()
@@ -3282,6 +3322,7 @@ final class Link: ObservableObject {
         latency = nil
         slowResponse = false
         supportsHandover = false
+        handover = nil
         retiringSocket?.cancel()
         retiringSocket = nil
         socket?.stateUpdateHandler = nil

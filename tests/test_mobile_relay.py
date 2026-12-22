@@ -220,3 +220,116 @@ def test_lightweight_sample_checks_pairing_revision_and_pid(tmp_path, monkeypatc
         (root / "status.json").write_text(json.dumps(dict(pid=pid, version=2, ports={"48000": dict(revision=revision)})))
         result = sample()
         assert result.get("installed" if valid else "recheck") is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux service uses POSIX file locking")
+@pytest.mark.parametrize("problem,code", [(ValueError(), "tls"), (ConnectionRefusedError(), "refused"),
+                                          (TimeoutError(), "timeout"), (OSError(), "network")])
+def test_health_distinguishes_desktop_from_listener(tmp_path, monkeypatch, problem, code):
+    from relay import stellar_relay as server
+    from mobile_relay_ui import health_lines
+
+    config = dict(listen="100.75.4.10", phone="100.75.4.11", desktop="100.75.4.12", port=48000)
+    settings = tmp_path / "routes.json"
+    settings.write_text(json.dumps({"48000": dict(config, boot=True)}))
+    monkeypatch.setattr(server, "SETTINGS", settings)
+    monkeypatch.setattr(server, "BASE", tmp_path)
+    monkeypatch.setattr(server, "run", lambda *args: config["listen"])
+    monkeypatch.setattr(server, "identity", lambda *_: None)
+    monkeypatch.setattr(server, "stats", lambda: {"ports": {}})
+
+    def unavailable(*args):
+        raise problem
+
+    monkeypatch.setattr(server, "test_target", unavailable)
+    request = dict(action="check", config=config, pin="f" * 64)
+    report = server.operate(request, b"")
+    assert report["targetIssue"] == code and report["state"] == "inactive" and "ms" not in report
+    for language in (0, 1):
+        messages = health_lines(report, lambda *labels: labels[language])
+        assert len(messages) == 3 and all(messages)
+    with pytest.raises(type(problem)):
+        server.operate(dict(request, action="install"), b"")
+    monkeypatch.setattr(server, "test_target", lambda *_: 17)
+    assert server.operate(request, b"")["ms"] == 17
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX service and file descriptors")
+def test_relay_releases_both_sockets_after_repeated_connections():
+    import os
+    from relay.stellar_relay import Forwarder
+
+    async def echo(reader, writer):
+        try:
+            writer.write(await reader.readexactly(4))
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def exercise():
+        local = "127.0.0.1"
+        async with await asyncio.start_server(echo, local, 0) as upstream:
+            target = upstream.sockets[0].getsockname()[1]
+            pipe = Forwarder(dict(listen=local, phone=local, desktop=local, port=target), None)
+            async with await asyncio.start_server(pipe.handle, local, 0) as service:
+                port = service.sockets[0].getsockname()[1]
+                before = len(os.listdir("/dev/fd"))
+                for i in range(250):
+                    reader, writer = await asyncio.open_connection(local, port)
+                    try:
+                        value = i.to_bytes(4, "big")
+                        writer.write(value)
+                        await writer.drain()
+                        assert await asyncio.wait_for(reader.read(), 2) == value
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+                await asyncio.sleep(.05)
+                assert not pipe.clients and not pipe.links
+                assert pipe.counters["active"] == pipe.counters["failures"] == 0
+                assert pipe.counters["up"] == pipe.counters["down"] == 1000
+                assert len(os.listdir("/dev/fd")) <= before + 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX subprocess and Linux service")
+def test_daemon_reopens_listener_after_abrupt_exit(tmp_path, monkeypatch):
+    import socket
+    import subprocess
+    import time
+    from relay import stellar_relay as server
+
+    # Use the real daemon loop in a child with one local-only test listener.
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    source = """
+import asyncio, runpy, sys
+from pathlib import Path
+serve = runpy.run_path(sys.argv[1])["serve"]
+root = Path.cwd()
+entry = dict(port=int(sys.argv[2]), listen="127.0.0.1", phone="127.0.0.2", revision="test")
+serve.__globals__.update(ROOT=root, SETTINGS=root / "routes.json", boot_id=lambda: "trial",
+                         notify=lambda: None, validated=lambda *_: ({sys.argv[2]: entry}, {}))
+asyncio.run(serve())
+"""
+    (tmp_path / "routes.json").write_text("{}")
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    assert b"Restart=on-failure" in server.unit_text()
+    for _ in range(3):
+        child = subprocess.Popen([sys.executable, "-I", "-c", source, server.__file__, str(port)], cwd=tmp_path)
+        try:
+            monkeypatch.setattr(server, "ctl", lambda *a, **kw: str(child.pid))
+            deadline = time.monotonic() + 5
+            while str(port) not in server.stats()["ports"]:
+                assert child.poll() is None and time.monotonic() < deadline
+                time.sleep(.02)
+            with socket.socket() as probe:
+                assert probe.connect_ex(("127.0.0.1", port)) == 0
+        finally:
+            child.kill()
+            child.wait(timeout=5)
+        monkeypatch.setattr(server, "ctl", lambda *a, **kw: "0")
+        assert not server.stats()["ports"]

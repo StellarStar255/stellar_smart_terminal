@@ -2381,17 +2381,24 @@ def test_pane_list_ownership_and_read_only_privacy(share):
     assert not {"inputOwner", "inputState"}.intersection(dialog.pane_info(dialog.selected))
 
 
-def test_slow_reader_coalesces_output_and_prioritizes_access(share):
+def test_slow_reader_coalesces_output_and_prioritizes_access(share, monkeypatch):
     dialog, writes = share
     phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2, "frameAck": "1"})
     wait_for(lambda: frames)
     dialog.approve()
     wait_for(lambda: frames[-1].get("frameID"))
     first = frames[-1]["frameID"]
+    from unittest.mock import Mock
+    render = Mock(wraps=mobile.phone_screen)
+    panes = Mock(wraps=dialog.pane_info)
+    monkeypatch.setattr(mobile, "phone_screen", render)
+    monkeypatch.setattr(dialog, "pane_info", panes)
     for i in range(40):
         dialog.terminal.screen.display = [f"line {i}"]
         dialog.refresh()
     assert dialog.deferred
+    render.assert_not_called()
+    panes.assert_not_called()
     phone.sendTextMessage(json.dumps({"seenFrame": "stale"}))
     phone.sendTextMessage(json.dumps({"ping": True}))
     wait_for(lambda: frames[-1].get("pong"))
@@ -2841,6 +2848,11 @@ def test_relay_management_keeps_pairing_and_isolates_ssh_hosts(share, monkeypatc
     wait_for(lambda: not page.busy)
     assert len(calls) == 1 and dialog.relay_routes[0]["enabled"], page.result.text()
     assert not dialog.relay_hosts()  # loopback is never advertised as an overlay
+    page.apply("check", host, desktop, phone, False,
+               dict(installed=True, enabled=False, state="inactive", targetIssue="refused", listen=relay, phone=phone))
+    assert mobile.label("电脑拒绝连接", "Desktop refused") in page.result.text()
+    assert mobile.label("中继端口未监听", "Relay listener inactive") in page.result.text()
+    assert dialog.relay_routes[0]["enabled"]
     page.host.setCurrentIndex(1)
     assert page.boot.isChecked()
     page.host.setCurrentIndex(0)

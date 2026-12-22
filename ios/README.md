@@ -147,6 +147,8 @@ iPhone 可先连接电脑，等终端启动后查看实时文本、切换共享�
 
 在已启动 iPhone 模拟器的 Mac 上，用 `python scripts/check_phone_simulator.py --stress` 测试连续输出和快速切换。两个虚构终端以 30 毫秒为间隔更新画面，手机交替输入 120 组文字及回车。脚本逐次检查接收窗格、顺序和内容。请单独运行此模式。
 
+用 `python scripts/check_phone_simulator.py --relay --repeat` 测试 100 次线路切换和 100 次断线重连。脚本使用回环连接模拟不同延迟和线路故障，注入网络类型和低电量状态。省略 `--repeat` 可做快速检查。安装 XcodeGen 后，在竖屏模拟器上单独运行 `bash scripts/check_phone_menu.sh` 检查菜单滚动、权限变化和草稿恢复。同一台模拟器上的测试请依次运行。
+
 在已安装 Xcode 的 Mac 上启动一台 iPhone 模拟器，在项目根目录执行 `python scripts/check_phone_simulator.py`。多台模拟器同时运行时可通过 `SIMULATOR_UDID` 指定。脚本使用独立的临时应用和两个回环服务，检查配对、旧版钥匙串读取、重启恢复、草稿、阅读位置、分页前后的可见行、刷新失败、跳转、原进程结束、诊断脱敏、项目收藏、跨电脑切换及文字和回车确认丢失，结束后卸载测试应用。加上 `--overview` 可验证连续两次自动刷新和待处理跳转。加上 `--scene` 参数可单独测试前后台恢复，脚本在模拟器的系统设置和测试应用之间切换 8 次，不修改系统设置。
 
 在项目根目录执行 `python -m pytest -q tests/test_mobile_terminal.py tests/test_menubar.py tests/test_i18n.py tests/test_navigator_output.py`。连接测试只绑定回环地址，使用虚构数据。真机应另测相机扫码、切换网络、回到前台、撤销和重新配对。

@@ -530,9 +530,45 @@ jobs:
             echo "no python crash report found"
           fi
 
+  phone_ui:
+    name: iPhone menu, input and relay recovery
+    if: ${{ !inputs.windows_only }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/release-python
+      - name: Prepare simulator
+        run: |
+          python -m pip install -r requirements.txt
+          command -v xcodegen || brew install xcodegen
+          echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+          device=$(xcrun simctl list devices available -j | python -c '
+          import json, sys
+          groups = json.load(sys.stdin)["devices"]
+          phones = [(tuple(map(int, runtime.split(".iOS-")[1].split("-"))),
+                     d["name"].endswith(" Pro"), d["name"], d["udid"])
+                    for runtime, devices in groups.items() if ".iOS-" in runtime
+                    for d in devices if d["name"].startswith("iPhone") and "SE" not in d["name"]]
+          print(max(phones)[-1])')
+          xcrun simctl bootstatus "$device" -b
+          echo "SIMULATOR_UDID=$device" >> "$GITHUB_ENV"
+      - name: Exercise the phone against isolated desktop peers
+        run: |
+          python scripts/check_phone_simulator.py
+          python scripts/check_phone_simulator.py --relay
+      - name: Check menu scrolling, stale actions and draft recovery
+        run: |
+          bash scripts/check_phone_menu.sh \
+            -only-testing:MenuTests/MenuTests/testLongStayAndRepeatedOpen \
+            -only-testing:MenuTests/MenuTests/testStaleSettings \
+            -only-testing:MenuTests/MenuTests/testRecovery \
+            -only-testing:MenuTests/MenuTests/testRotateAndLargeType \
+            -only-testing:MenuTests/MenuTests/testTransitions
+
   publish:
     name: Publish complete release
-    needs: [offscreen, native_mac, native_win, native_linux, check_mac, check_windows, check_linux]
+    needs: [offscreen, native_mac, native_win, native_linux, check_mac, check_windows, check_linux, phone_ui]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write

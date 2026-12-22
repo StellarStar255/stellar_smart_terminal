@@ -480,7 +480,22 @@ def operate(request, source):
     if action in ("install", "check"):
         if entry and not same_nodes and entry["listen"] != config["listen"]:
             raise ValueError("Relay address changed")
-        result.update(ms=test_target(config, request["pin"]), listen=config["listen"])
+        result["listen"] = config["listen"]
+        try:
+            result["ms"] = test_target(config, request["pin"])
+        except (OSError, ValueError) as exc:
+            # A read-only check can still report the listener independently.
+            # Never install or update a route whose desktop failed verification.
+            if action != "check":
+                raise
+            if isinstance(exc, (ssl.SSLError, ValueError)):
+                result["targetIssue"] = "tls"
+            elif isinstance(exc, ConnectionRefusedError):
+                result["targetIssue"] = "refused"
+            elif isinstance(exc, TimeoutError):
+                result["targetIssue"] = "timeout"
+            else:
+                result["targetIssue"] = "network"
         if not entry:
             with socket.socket(socket.AF_INET6 if ":" in config["listen"] else socket.AF_INET) as probe:
                 probe.bind((config["listen"], port))
