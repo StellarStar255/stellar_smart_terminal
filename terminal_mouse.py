@@ -1024,8 +1024,11 @@ class TerminalMenuMixin:
                 if not saved:
                     owner.statusbar.showMessage(t("status.config_save_failed"), 5000)
                     return
-                if owner._window_cwd != cwd:
+                # Refresh must not silently bind an open menu to a replacement
+                # shell or foreground job. Check the original session first.
+                if owner._window_cwd != cwd or not current():
                     menu.close()
+                    owner.statusbar.showMessage(t("palette.selection_changed"), 4000)
                     return
                 self._populate_recent_commands(menu, page if target_page is None else target_page, selected)
                 if target_page is not None and not save_page(cwd, menu.page):

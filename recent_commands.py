@@ -1,4 +1,5 @@
 """Count explicitly delivered preset batches per project, without saving command text."""
+from bisect import bisect_left
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -53,6 +54,9 @@ def remember_local_command(directory, name, commands):
     def update(config):
         history = _bucket(config, 'recent_local_commands')
         counts = _usage_counts(history.get(directory))
+        records = _mapping(_mapping(config.get('command_removals')).get(directory))
+        # A new delivery moves this batch behind all pending undo positions.
+        _release_slots(records, 'rank', counts, {key, alias}, {key})
         counts[key] = counts.pop(key, 0) + counts.pop(alias, 0) + 1
         history[directory] = counts
         missing = _mapping(_mapping(config.get('missing_commands')).get(directory))
@@ -87,6 +91,11 @@ def migrate_preset_history(presets, directory=None):
                     names[body] = key
                 elif key in previous:
                     names[body] = previous[key]
+            if len(merged) < len(counts):
+                # The last alias retains the original recency of each batch.
+                retained = {aliases.get(key, key): key for key in counts}
+                records = _mapping(_mapping(config.get('command_removals')).get(project))
+                _release_slots(records, 'rank', counts, counts.keys() - retained.values(), set())
             config['recent_local_commands'][project] = merged
             changed = True
         return changed
@@ -190,6 +199,29 @@ def _visible_position(records, field, index):
     return index - sum(pos < index for pos in _reserved_slots(records, field))
 
 
+def _release_slots(records, field, active, removed, discarded):
+    """Close gaps in the shared order without invalidating other windows' undo.
+
+    A reserved position includes both live entries and other reservations.
+    Moving a live entry to the end or dropping an expired reservation shifts
+    only the reservations that were after it.
+    """
+    if not records:
+        return
+    slots = sorted((pos, key) for key, record in records.items()
+                   if type(pos := _mapping(record).get(field)) is int and pos >= 0)
+    if not slots:
+        return
+    removed_indices = [i for i, key in enumerate(active) if key in removed]
+    dropped = 0
+    for offset, (pos, key) in enumerate(slots):
+        if key in discarded:
+            records[key][field] = None
+            dropped += 1
+        else:
+            records[key][field] = pos - dropped - bisect_left(removed_indices, pos - offset)
+
+
 def forget_local_command(directory, name, commands, aliases=(), *, removed=None):
     project = _directory_key(directory)
     body = _body(commands)
@@ -202,8 +234,20 @@ def forget_local_command(directory, name, commands, aliases=(), *, removed=None)
         matches = [key for key in counts if key in keys]
         if not matches:
             return False
+        pins = _mapping(_mapping(cfg.get('command_pins')).get(project))
+        records = _mapping(_mapping(cfg.get('command_removals')).get(project))
+        now = time.time()
+        discarded = {body}
+        for key, record in records.items():
+            until = _mapping(record).get('until')
+            if not isinstance(until, (int, float)) or until <= now:
+                discarded.add(key)
+        # Multiple old aliases collapse into the last used entry.
+        _release_slots(records, 'rank', counts, set(matches[:-1] if removed is not None else matches), discarded)
+        _release_slots(records, 'pin', pins, set() if removed is not None else {body}, discarded)
+        for key in discarded:
+            records.pop(key, None)
         if removed is not None:
-            pins = _mapping(_mapping(cfg.get('command_pins')).get(project))
             last = matches[-1]
             if last == body:
                 last = _mapping(_mapping(cfg.get('command_aliases')).get(project)).get(body)
@@ -214,19 +258,11 @@ def forget_local_command(directory, name, commands, aliases=(), *, removed=None)
                                   time.monotonic() + 10)
             pending.append(item)
             records = _bucket(_bucket(cfg, 'command_removals'), project)
-            now = time.time()
-            for key, record in list(records.items()):
-                until = _mapping(record).get('until')
-                if not isinstance(until, (int, float)) or until <= now:
-                    records.pop(key)
-            records.pop(body, None)
             item.rank = _reserve_position(records, 'rank', item.rank)
             if item.pin_rank is not None:
                 item.pin_rank = _reserve_position(records, 'pin', item.pin_rank)
             records[body] = {'token': item.token, 'until': now + 60,
                              'rank': item.rank, 'pin': item.pin_rank}
-        else:
-            _mapping(_mapping(cfg.get('command_removals')).get(project)).pop(body, None)
         _remove(cfg, project, keys)
 
     saved = update_config_with(update, description='forget frequent command')
@@ -256,15 +292,19 @@ def restore_command(directory, item):
             # Another window has run it again. Keep its alias and recency.
             counts[key] += item.count
         else:
-            index = _visible_position(records, 'rank', item.rank)
+            rank = records[key].get('rank')
+            if type(rank) is not int or rank < 0:
+                return False
+            index = _visible_position(records, 'rank', rank)
             counts = _insert_at(counts, index, key, item.count)
             _bucket(_bucket(cfg, 'command_aliases'), project)[key] = item.alias
         histories[project] = counts
-        if item.pin_rank is not None:
+        pin_rank = records[key].get('pin')
+        if type(pin_rank) is int and pin_rank >= 0:
             projects = _bucket(cfg, 'command_pins')
             pins = _mapping(projects.get(project))
             if key not in pins:
-                index = _visible_position(records, 'pin', item.pin_rank)
+                index = _visible_position(records, 'pin', pin_rank)
                 projects[project] = _insert_at(pins, index, key, True)
         records.pop(key)
         applied = True
@@ -323,6 +363,9 @@ def pin_command(directory, commands, pinned, aliases):
         if key not in counts:
             return False
         pins = _bucket(_bucket(config, 'command_pins'), project)
+        records = _mapping(_mapping(config.get('command_removals')).get(project))
+        # Explicit pin changes after a rerun supersede the previous pin.
+        _release_slots(records, 'pin', pins, set() if pinned else {key}, {key})
         if pinned:
             pins[key] = True
         else:
@@ -433,7 +476,12 @@ def _prune_missing(config, project, counts, valid):
                 tracked[key] = since
         if not expired and pending == tracked:
             return False
-        _remove(cfg, project, expired)
+        if expired:
+            records = _mapping(_mapping(cfg.get('command_removals')).get(project))
+            pins = _mapping(_mapping(cfg.get('command_pins')).get(project))
+            _release_slots(records, 'rank', history, expired, set())
+            _release_slots(records, 'pin', pins, expired, set())
+            _remove(cfg, project, expired)
         if tracked:
             _bucket(cfg, 'missing_commands')[project] = tracked
         else:

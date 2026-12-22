@@ -876,6 +876,26 @@ class ProjectCommandDeliveryTests(unittest.TestCase):
         menu.close()
 
 
+    def test_open_menu_refresh_does_not_retarget_a_new_session(self):
+        from recent_commands import pin_command
+        from i18n import t
+        preset = self.win.presets[0]
+        remember_local_command(self.project, **preset)
+        menu = _FrequentCommandMenu(self.term)
+        self.term._populate_recent_commands(menu)
+        menu.popup(QPoint(30, 30))
+        self.assertTrue(QTest.qWaitForWindowExposed(menu))
+        with patch.object(self.term, '_execute_commands') as send, \
+                patch.object(self.term, '_process_start_token', object()):
+            pin_command(self.project, preset['commands'], True, [preset['name']])
+            menu._sync()
+            if menu.isVisible():
+                menu.actions()[0].trigger()
+            send.assert_not_called()
+            self.assertEqual(self.win.statusbar.currentMessage(), t('palette.selection_changed'))
+        menu.close()
+
+
 class ProjectHistoryTests(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()
@@ -1100,3 +1120,62 @@ for _ in range(15):
             groups = frequent_presets(self.project, items)
             self.assertEqual([g.preset for g in groups], items)
             self.assertEqual([g.last for g in groups], [1, 2, 3, 4])
+
+    def test_rerun_during_removals_keeps_recency_and_explicit_pin_changes(self):
+        from itertools import permutations
+        from recent_commands import (clear_project_commands, frequent_presets,
+                                     pin_command, restore_command)
+        items = [{'name': k, 'commands': ['echo ' + k]} for k in ('Birch', 'Pine', 'Fir')]
+        for order in permutations(range(2)):
+            clear_project_commands(self.project)
+            for p in items:
+                remember_local_command(self.project, **p)
+                pin_command(self.project, p['commands'], True, [p['name']])
+            removed = []
+            for p in items[:2]:
+                forget_local_command(self.project, **p, removed=removed)
+            first = items[0]
+            remember_local_command(self.project, **first)
+            for value in (True, False):
+                pin_command(self.project, first['commands'], value, [first['name']])
+            for index in order:
+                self.assertTrue(restore_command(self.project, removed[index]))
+            groups = frequent_presets(self.project, items)
+            self.assertEqual([g.preset for g in groups], items[1:] + items[:1])
+            self.assertEqual([g.pinned for g in groups], [True, True, False])
+            self.assertEqual([g.usage for g in groups], [(1, 1), (1, 2), (2, 3)])
+
+    def test_expired_reservation_does_not_shift_a_newer_removal(self):
+        from recent_commands import frequent_presets, pin_command, restore_command
+        items = [{'name': k, 'commands': ['echo ' + k]} for k in ('Fern', 'Yew', 'Mint', 'Oak')]
+        removed = []
+        for p in items:
+            remember_local_command(self.project, **p)
+            pin_command(self.project, p['commands'], True, [p['name']])
+        for index, seconds in [(0, 0), (1, 58), (3, 61)]:
+            with patch('recent_commands.time.time', return_value=1800000000 + seconds):
+                forget_local_command(self.project, **items[index], removed=removed)
+        for item in removed[1:]:
+            self.assertTrue(restore_command(self.project, item))
+        groups = frequent_presets(self.project, items)
+        self.assertEqual([g.preset for g in groups], items[1:])
+        self.assertEqual([g.last for g in groups], [1, 2, 3])
+
+    def test_pending_undo_survives_alias_migration_and_history_cleanup(self):
+        from app_config import update_config
+        from recent_commands import (_directory_key, _preset_key, frequent_presets,
+                                     migrate_preset_history, restore_command)
+        items = [{'name': k, 'commands': ['echo ' + k]} for k in ('Petal', 'Leaf', 'Stem', 'Root')]
+        alias = dict(items[0], name='Bloom')
+        stored = {_preset_key(**p): 1 for p in [*items[:2], alias, *items[2:]]}
+        update_config({'recent_local_commands': {_directory_key(self.project): stored}})
+        removed = []
+        forget_local_command(self.project, **items[2], removed=removed)
+        migrate_preset_history([*items, alias], self.project)
+        with patch('recent_commands.time.time', return_value=1700000000):
+            frequent_presets(self.project, [items[0], items[3]], maintain=True)
+        with patch('recent_commands.time.time', return_value=1800000000):
+            frequent_presets(self.project, [items[0], items[3]], maintain=True)
+        self.assertTrue(restore_command(self.project, removed[0]))
+        groups = frequent_presets(self.project, items)
+        self.assertEqual([g.preset for g in groups], [items[0], items[3], items[2]])
