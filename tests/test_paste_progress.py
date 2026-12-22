@@ -619,16 +619,12 @@ class TestLocalExplorerPasteWindow(_Base):
         return panel
 
     def _paste_local(self, panel, items, target):
-        ew = self.ew
-        orig = ew.explorer_clipboard.effective_items
-        cut = ew.explorer_clipboard.is_cut
-        ew.explorer_clipboard.effective_items = lambda: items
-        ew.explorer_clipboard.is_cut = lambda: False
+        clipboard = self.ew.explorer_clipboard
+        clipboard.set_items(items)
         try:
             panel._clipboard_paste_into(target)
         finally:
-            ew.explorer_clipboard.effective_items = orig
-            ew.explorer_clipboard.is_cut = cut
+            clipboard.clear()
 
     def test_local_copy_batch_uses_one_window(self):
         panel = self._local_panel()

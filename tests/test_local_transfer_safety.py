@@ -888,3 +888,293 @@ def test_dialog_style_failure_keeps_prompt(panel, hook):
         assert box.isVisible() and 'Keep the original?' in (box.text() + box.informativeText())
         assert box.defaultButton() == box.button(box.StandardButton.No)
         box.reject()
+
+
+def test_copy_rejects_replaced_clipboard_path(panel, files_clipboard, tmp_path):
+    widget, warning = panel
+    src = tmp_path / 'reef.txt'
+    src.write_text('original')
+    files_clipboard.set_items([('local', str(src))], [str(src)])
+    src.rename(tmp_path / 'old')
+    src.write_text('replacement')
+    widget._clipboard_paste_into(str(tmp_path / 'out'))
+    assert warning.called and not (tmp_path / 'out' / src.name).exists()
+
+
+@pytest.mark.parametrize('success', [True, False])
+def test_finder_replacement_never_retrashed(panel, tmp_path, success):
+    widget, _ = panel
+    path = tmp_path / 'reef.txt'
+    path.write_text('before')
+
+    def replace(paths):
+        path.rename(tmp_path / 'saved')
+        path.write_text('after')
+        return success
+
+    with patch.object(ew.sys, 'platform', 'darwin'), patch.object(
+            widget, '_macos_trash_via_finder', replace), patch.object(widget, '_send_to_trash') as fallback:
+        assert widget._send_to_trash_batch([str(path)])
+        assert not fallback.called and path.read_text() == 'after'
+
+
+def test_space_budget_excludes_skipped_conflicts(panel, tmp_path):
+    from types import SimpleNamespace
+    widget, warning = panel
+    target = tmp_path / 'out'
+    target.mkdir()
+    large, small = tmp_path / 'large', tmp_path / 'small'
+    large.write_text('large')
+    small.write_text('a')
+    (target / 'large').write_text('existing')
+    widget._resolve_paste_conflict.return_value = ('skip', True)
+    with patch.object(ew.shutil, 'disk_usage', return_value=SimpleNamespace(free=2)):
+        widget._handle_drop_copy([str(large), str(small)], str(target))
+    assert widget._resolve_paste_conflict.call_count == 1 and not warning.called
+    assert (target / 'small').read_text() == 'a'
+    assert (target / 'large').read_text() == 'existing'
+
+
+@pytest.mark.parametrize("event", ["retry", "corrupt", "different", "cancel"])
+def test_restartable_copy(tmp_path, monkeypatch, event):
+    resume = ew.explorer_resume
+    cache = tmp_path / 'cache'
+    monkeypatch.setattr(resume, '_manifest', lambda *args: cache / 'record')
+    monkeypatch.setattr(resume, 'MIN_BYTES', 8)
+    monkeypatch.setattr(resume, '_BLOCK', 8)
+    src, dst = tmp_path / 'lake', tmp_path / 'copy'
+    src.write_bytes(b'abcdefgh0123456789')
+    dst.write_bytes(b'previous')
+    expected = ew._entry_version(dst)
+    request = TransferCancellation()
+
+    def stop(n):
+        if n == 16:
+            if event == 'cancel':
+                request.cancel()
+            else:
+                raise OSError("interruption")
+
+    with pytest.raises(TransferCancelledError if event == 'cancel' else OSError):
+        request.wrap(ew.copy_local_entry)(src, dst, False, stop, expected)
+    assert dst.read_bytes() == b'previous'
+    assert src.read_bytes() == b'abcdefgh0123456789'
+    if event == 'cancel':
+        assert not list(tmp_path.glob('.stellar-copy-*'))
+        return
+    part, = tmp_path.glob('.stellar-copy-*/incoming')
+    assert part.stat().st_size == 16
+    if event == 'corrupt':
+        part.write_bytes(b'x' * 16)
+    if event == 'different':
+        src.write_bytes(b'updated-version-1234')
+    counts = []
+    ew.copy_local_entry(src, dst, False, counts.append, expected)
+    assert dst.read_bytes() == src.read_bytes()
+    assert counts[0] == (16 if event == 'retry' else 8)
+    assert not list(tmp_path.glob('.stellar-copy-*'))
+    assert not list(cache.iterdir())
+
+
+def test_navigation_shortcuts_and_branches(panel, tmp_path):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    widget, _ = panel
+    tree = widget.tree_view
+    one, two = tmp_path / 'one', tmp_path / 'two'
+    one.mkdir()
+    two.mkdir()
+    widget.show()
+    widget.activateWindow()
+    tree.setFocus()
+    assert QTest.qWaitForWindowActive(widget)
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    QTest.keyClick(tree, Qt.Key.Key_G, ctrl | Qt.KeyboardModifier.ShiftModifier)
+    assert widget.path_edit.hasFocus()
+    widget.path_edit.setText('one')
+    QTest.keyClick(widget.path_edit, Qt.Key.Key_Return)
+    assert widget._current_path == str(one) and tree.hasFocus()
+    QTest.keyClick(tree, Qt.Key.Key_BracketLeft, ctrl)
+    assert widget._current_path == str(tmp_path)
+    QTest.keyClick(tree, Qt.Key.Key_BracketRight, ctrl)
+    assert widget._current_path == str(one)
+    widget.back_dir_button.click()
+    widget.set_root_path(str(two))
+    assert not widget.forward_dir_button.isEnabled()
+
+
+def test_alt_drag_copy(panel, tmp_path):
+    from PyQt6.QtCore import Qt, QUrl, QMimeData, QPointF
+    from PyQt6.QtGui import QDropEvent
+    widget, warning = panel
+    tree = widget.tree_view
+    assert tree.autoExpandDelay() == 700
+    src = tmp_path / 'map.txt'
+    src.write_text('island')
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(src))])
+
+    class Internal(QDropEvent):
+        def source(self):
+            return tree
+
+    event = Internal(QPointF(-10, -10), Qt.DropAction.MoveAction | Qt.DropAction.CopyAction,
+                     mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier)
+    tree.dropEvent(event)
+    assert event.dropAction() == Qt.DropAction.CopyAction and not warning.called
+    assert (tmp_path / 'map (1).txt').read_text() == src.read_text()
+
+
+def test_folder_info_async(panel, tmp_path):
+    from threading import Event
+    from PyQt6.QtTest import QTest
+    widget, _ = panel
+    gate = Event()
+    with patch.object(ew, 'local_entry_size', side_effect=lambda p: 420 if gate.wait(3) else -1):
+        widget._show_file_info(str(tmp_path))
+        box, = widget.findChildren(ew.QMessageBox)
+        assert box.isVisible() and '…' in box.informativeText()
+        gate.set()
+        for _ in range(50):
+            QTest.qWait(10)
+            if '420 B' in box.informativeText():
+                break
+        assert '420 B' in box.informativeText()
+        box.close()
+
+
+def test_queued_paste_keeps_selection_and_history(panel, tmp_path, files_clipboard):
+    from PyQt6.QtTest import QTest
+    widget, warning = panel
+    target = tmp_path / 'out'
+    target.mkdir()
+    paths = [tmp_path / name for name in ('oak', 'fir', 'birch', 'elm')]
+    for path in paths:
+        path.write_text(path.name)
+
+    def enqueue():
+        for path in paths:
+            files_clipboard.set_items([('local', str(path))], [str(path)])
+            widget._clipboard_paste_into(str(target))
+        assert len(widget.operations.pending) == 4
+        widget.operations._populate()
+        widget.operations.cancel(widget.operations.pending[1])
+        paths[2].rename(tmp_path / 'saved')
+        paths[2].write_text('other')
+
+    widget.operations.submit('busy', enqueue)
+    for _ in range(100):
+        QTest.qWait(10)
+        if not widget.operations.pending:
+            break
+    assert sorted(p.name for p in target.iterdir()) == ['elm', 'oak']
+    assert warning.called and len(widget.operations.history) == 4
+    assert 'elm' in widget.operations.history[0][1]
+    assert 'birch' in widget.operations.history[1][3]
+
+
+def test_resume_in_new_process_after_interruption(tmp_path):
+    import subprocess
+    import sys
+    src = tmp_path / 'river.dat'
+    dst = tmp_path / 'result.dat'
+    block = b'waterfall' * 131072
+    with src.open('wb') as stream:
+        for _ in range(16):
+            stream.write(block)
+    worker = """
+import os, sys
+from pathlib import Path
+import explorer_widget as ew
+folder = Path(sys.argv[1])
+ew.explorer_resume._manifest = lambda *args: folder / 'cache' / 'entry'
+counts = []
+def report(n):
+    counts.append(n)
+    if sys.argv[2] == 'stop' and n >= 5 * 1024 * 1024:
+        os._exit(73)
+ew.copy_local_entry(folder / 'river.dat', folder / 'result.dat', on_bytes=report)
+assert counts[0] == 5 * 1024 * 1024, counts
+"""
+    args = [sys.executable, '-c', worker, str(tmp_path)]
+    root = Path(ew.__file__).parent
+    assert subprocess.run([*args, 'stop'], cwd=root, timeout=20).returncode == 73
+    assert not dst.exists()
+    subprocess.run([*args, 'resume'], cwd=root, timeout=20, check=True)
+    assert dst.read_bytes() == src.read_bytes()
+    assert not list(tmp_path.glob('.stellar-copy-*')) and not list((tmp_path / 'cache').iterdir())
+
+
+def test_enqueue_during_real_copy(panel, tmp_path):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtTest import QTest
+    widget, warning = panel
+    src = tmp_path / 'seed'
+    src.write_text('new')
+    destinations = [tmp_path / name for name in ('first', 'second', 'third')]
+    pending = []
+
+    def enqueue():
+        for folder in destinations[1:]:
+            widget._handle_drop_copy([str(src)], str(folder))
+            pending.append(len(widget.operations.pending))
+
+    QTimer.singleShot(0, enqueue)
+    widget._handle_drop_copy([str(src)], str(destinations[0]))
+    for _ in range(100):
+        QTest.qWait(10)
+        if not widget.operations.pending:
+            break
+    assert pending == [1, 2] and not warning.called
+    assert all((folder / src.name).read_text() == 'new' for folder in destinations)
+    assert [record[3].splitlines()[0] for record in widget.operations.history] == list(map(str, reversed(destinations)))
+
+
+def test_partial_credit_and_retry_through_progress_dialog(panel, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    widget, warning = panel
+    resume = ew.explorer_resume
+    monkeypatch.setattr(resume, '_manifest', lambda *args: tmp_path / 'cache' / 'entry')
+    monkeypatch.setattr(resume, 'MIN_BYTES', 8)
+    monkeypatch.setattr(resume, '_BLOCK', 8)
+    src = tmp_path / 'ocean.dat'
+    src.write_bytes(b'01234567abcdefghAB')
+    target = tmp_path / 'out'
+    original = resume.RestartableCopy.copy
+
+    def interrupt(self, incoming, report):
+        def fail(n):
+            report(n)
+            raise OSError('test interruption')
+        return original(self, incoming, fail)
+
+    with patch.object(resume.RestartableCopy, 'copy', interrupt):
+        widget._handle_drop_copy([str(src)], str(target))
+    job, = widget.findChildren(ew.explorer_common.TransferProgressDialog)
+    assert set(job.failures()) == {0}
+    assert not (target / src.name).exists()
+    with patch.object(ew.shutil, 'disk_usage', return_value=SimpleNamespace(free=10)):
+        job._retry()
+    assert not warning.called and (target / src.name).read_bytes() == src.read_bytes()
+    assert not list(target.glob('.stellar-copy-*'))
+
+
+def test_queue_rechecks_drag_destination_and_shutdown(panel, tmp_path):
+    from PyQt6.QtTest import QTest
+    widget, warning = panel
+    source, target = tmp_path / 'shell', tmp_path / 'beach'
+    source.write_text('original')
+    target.mkdir()
+
+    def enqueue():
+        widget._handle_drop_move([str(source)], str(target))
+        target.rename(tmp_path / 'former')
+        target.mkdir()
+
+    widget.operations.submit('busy', enqueue)
+    QTest.qWait(80)
+    assert warning.called and not list(target.iterdir()) and source.exists()
+    widget.operations.submit('busy', lambda: widget._handle_drop_move([str(source)], str(target)))
+    widget.shutdown()
+    QTest.qWait(30)
+    assert not widget.operations.pending and source.exists() and not list(target.iterdir())
