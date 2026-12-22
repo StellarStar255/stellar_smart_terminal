@@ -93,6 +93,36 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
         finally:
             self._teardown(wins)
 
+    def test_graphite_start_contrast_and_disabled_state(self):
+        from PyQt6.QtGui import QColor
+        from themes import THEMES
+
+        def brightness(color):
+            rgb = QColor(color).getRgbF()[:3]
+            linear = [c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4 for c in rgb]
+            return sum(c * weight for c, weight in zip(linear, (.2126, .7152, .0722)))
+
+        wins = self._make_windows(1)
+        try:
+            window = wins[0]
+            button = window.start_btn
+            theme = THEMES['石墨灰']
+            for name in ('石墨灰', '浅色', '石墨灰'):
+                window._apply_theme(name)
+                self.app.processEvents()
+                if name == '浅色':
+                    self.assertNotEqual(button.palette().button().color().name(), theme['toolbar_start'])
+                    continue
+                for enabled, key in [(True, 'toolbar_start'), (False, 'bg_lighter'), (True, 'toolbar_start')]:
+                    button.setEnabled(enabled)
+                    self.app.processEvents()
+                    self.assertEqual(button.palette().button().color().name(), theme[key])
+                ink = button.palette().buttonText().color().name()
+                for fill in ('toolbar_start', 'toolbar_start_hover', 'toolbar_start_pressed'):
+                    self.assertGreater((brightness(theme[fill]) + .05) / (brightness(ink) + .05), 7)
+        finally:
+            self._teardown(wins)
+
     def test_icon_tint_change_updates_other_windows(self):
         wins = self._make_windows(2)
         try:
