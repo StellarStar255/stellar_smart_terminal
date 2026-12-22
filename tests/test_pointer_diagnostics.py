@@ -34,11 +34,18 @@ def test_window_order_and_displays():
             assert native._mac_cover([first, target], 12, hit) is None
 
 
+@pytest.fixture(scope='session')
+def pointer_app():
+    # Keep the native application alive across window teardown. Recreating
+    # QApplication per test leaves Cocoa active with Qt reporting inactive.
+    return QApplication.instance() or QApplication([])
+
+
 @pytest.fixture
-def window(tmp_path, monkeypatch):
+def window(tmp_path, monkeypatch, pointer_app):
     import app_config
     from main_window import MainWindow
-    app = QApplication.instance() or QApplication([])
+    app = pointer_app
     monkeypatch.setattr(app_config, 'get_config_path', lambda: tmp_path / 'config.json')
     win = MainWindow()
     win.show()
@@ -405,3 +412,127 @@ def test_focus_recovery_never_activates_a_background_app(window, monkeypatch):
     monkeypatch.setattr(QApplication, 'applicationState', lambda: Qt.ApplicationState.ApplicationActive)
     ui._restore_focus(window, target)
     activate.assert_called_once()
+
+
+def test_retry_preserves_small_overlay_after_cursor_moves(window, monkeypatch, activate_test_window):
+    point = window.mapToGlobal(QPoint(21, 24))
+    monkeypatch.setattr(ui.QCursor, 'pos', lambda: window.mapToGlobal(window.rect().center()))
+    monkeypatch.setattr(native, 'probe', lambda owner, points:
+                        (COVER, point) if point in points else (None, None))
+    ui._notice(window, COVER, point)
+    window._check_pointer()
+    dialog = window.findChild(QDialog, 'pointerCheck')
+    assert COVER.name in dialog.findChild(QLabel).text()
+    activate_test_window(dialog)
+    dialog.findChildren(QPushButton)[1].click()
+    if QApplication.platformName() == "offscreen":
+        activate_test_window(window)
+    QTest.qWait(250)
+    retry = window.findChild(QDialog, 'pointerCheck')
+    assert retry and retry.isVisible()
+    assert COVER.name in retry.findChild(QLabel).text()
+
+
+@pytest.mark.parametrize('action', ['retry', 'hide'])
+def test_pending_actions_stop_when_owner_hidden(window, monkeypatch, action):
+    point = window.mapToGlobal(QPoint(30, 20))
+    monkeypatch.setattr(native, 'probe', Mock(return_value=(COVER, point)))
+    monkeypatch.setattr(native, 'hide_cover', Mock(return_value=True))
+    window._check_pointer()
+    dialog = window.findChild(QDialog, 'pointerCheck')
+    dialog.findChildren(QPushButton)[1 if action == 'retry' else 2].click()
+    window.hide()
+    QTest.qWait(300)
+    native.hide_cover.assert_not_called()
+    assert not any(d.isVisible() for d in window.findChildren(QDialog, 'pointerCheck'))
+
+
+def test_only_three_misses_inside_six_seconds_trigger(observer, window):
+    point = window.mapToGlobal(QPoint(21, 25))
+    for now in (0, 5, 10):
+        observer._record(window, point, COVER, 1, now)
+    assert not window.findChild(QPushButton, 'pointerNotice')
+    observer._record(window, point, COVER, 1, 10.5)
+    assert window.findChild(QPushButton, 'pointerNotice')
+
+
+def test_immediate_reopen_has_one_dialog(window, monkeypatch):
+    monkeypatch.setattr(native, 'probe', Mock(return_value=(None, None)))
+    for _ in range(8):
+        window._check_pointer()
+        current = [d for d in window.findChildren(QDialog, 'pointerCheck') if d.isVisible()]
+        assert len(current) == 1
+        window._check_pointer()
+        assert sum(d.isVisible() for d in window.findChildren(QDialog, 'pointerCheck')) == 1
+        current[0].reject()
+
+
+@pytest.mark.parametrize('action', ['retry', 'hide'])
+def test_new_check_supersedes_pending_action(window, monkeypatch, action):
+    point = window.mapToGlobal(QPoint(30, 20))
+    monkeypatch.setattr(native, 'probe', Mock(return_value=(COVER, point)))
+    monkeypatch.setattr(native, 'hide_cover', Mock(return_value=True))
+    window._check_pointer()
+    window.findChild(QDialog, 'pointerCheck').findChildren(QPushButton)[1 if action == 'retry' else 2].click()
+    window._check_pointer()
+    dialog = window.findChild(QDialog, 'pointerCheck')
+    dialog.reject()
+    monkeypatch.setattr(QApplication, 'applicationState', lambda: Qt.ApplicationState.ApplicationActive)
+    QTest.qWait(300)
+    native.hide_cover.assert_not_called()
+    assert not window.findChild(QDialog, 'pointerCheck')
+
+
+def test_retry_does_not_steal_focus_on_deactivation(window, monkeypatch):
+    monkeypatch.setattr(native, 'probe', Mock(return_value=(None, None)))
+    window._check_pointer()
+    window.findChild(QDialog, 'pointerCheck').findChildren(QPushButton)[1].click()
+    monkeypatch.setattr(QApplication, 'applicationState', lambda: Qt.ApplicationState.ApplicationInactive)
+    QTest.qWait(250)
+    native.probe.assert_called_once()
+    assert not window.findChild(QDialog, 'pointerCheck')
+
+
+def test_slow_clicks_are_not_combined_across_deactivation(observer, window, monkeypatch):
+    clock = Mock(return_value=0)
+    monkeypatch.setattr(ui, 'time', Mock(monotonic=clock))
+    monkeypatch.setattr(native, 'press_count', Mock(side_effect=[10, 11, 12, 13]))
+    observer.tick()
+    observer.tick()
+    clock.return_value = 5
+    observer.tick()
+    clock.return_value = 10
+    observer.state_changed(Qt.ApplicationState.ApplicationInactive)
+    observer.state_changed(Qt.ApplicationState.ApplicationActive)
+    observer._resume()
+    assert not window.findChild(QPushButton, 'pointerNotice')
+
+
+def test_many_mixed_bursts_match_rolling_window(observer, window, monkeypatch):
+    import random
+
+    randomizer = random.Random(31415)
+    point = window.mapToGlobal(QPoint(21, 25))
+    alerts = []
+    monkeypatch.setattr(ui, '_notice', lambda owner, cover, point: alerts.append(cover))
+    other = native.Cover(987655, 92, 'Sketch', True)
+    last = None
+    recent = []
+    now = 0
+    for _ in range(10000):
+        now += randomizer.choice([0.1, 1, 5, 6, 7])
+        cover = randomizer.choice([COVER, COVER, other, None])
+        presses = randomizer.choice([1, 1, 2, 3])
+        if last != cover or not cover:
+            recent.clear()
+        last = cover
+        if cover:
+            recent.extend([now] * presses)
+        observer._record(window, point, cover, presses, now)
+        if len(recent) >= 3 and now - recent[-3] <= 6:
+            assert alerts == [cover]
+            alerts.clear()
+            recent.clear()
+            now += 91
+        else:
+            assert not alerts

@@ -100,9 +100,9 @@ def _restore_focus(owner, target):
     target.setFocus(Qt.FocusReason.OtherFocusReason)
 
 
-def show_check(owner):
+def show_check(owner, preferred=None):
     notice = owner.findChild(QPushButton, 'pointerNotice')
-    preferred = getattr(notice, 'checked_point', None)
+    preferred = getattr(notice, 'checked_point', preferred)
     if notice:
         notice.setObjectName('')
         if owner.statusbar.currentMessage() == notice.toolTip():
@@ -114,6 +114,13 @@ def show_check(owner):
         existing.raise_()
         existing.activateWindow()
         return
+    # Delayed actions from a previous check must never affect a newer one.
+    token = owner._pointer_check_token = object()
+
+    def current():
+        return (not sip.isdeleted(owner) and owner._pointer_check_token is token
+                and owner.isVisible() and not owner.isMinimized())
+
     target = owner.focusWidget() or owner.terminal
     status = recover(owner)
     if status == 'pointer.prompt':
@@ -122,7 +129,12 @@ def show_check(owner):
     cover, point, result = _inspect(owner, preferred)
     dialog = QDialog(owner, Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
     dialog.setObjectName('pointerCheck')
-    dialog.finished.connect(lambda _: QTimer.singleShot(60, lambda: _restore_focus(owner, target)))
+
+    def finished(_):
+        dialog.setObjectName('')  # Deferred deletion may outlive a new check.
+        QTimer.singleShot(60, lambda: current() and _restore_focus(owner, target))
+
+    dialog.finished.connect(finished)
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     dialog.setWindowTitle(t('pointer.title'))
     layout = QVBoxLayout(dialog)
@@ -141,7 +153,13 @@ def show_check(owner):
 
     def retry():
         dialog.close()
-        QTimer.singleShot(100, owner._check_pointer)
+        QTimer.singleShot(100, reopen)
+
+    def reopen():
+        if (current() and QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
+                and QApplication.activeWindow() in (None, owner)
+                and not QApplication.activeModalWidget() and not QApplication.activePopupWidget()):
+            show_check(owner, point if point is not None else preferred)
 
     retry_button = QPushButton(t('notice.retry'))
     retry_button.clicked.connect(retry)
@@ -153,7 +171,7 @@ def show_check(owner):
         QTimer.singleShot(180, apply_hide)
 
     def apply_hide():
-        if sip.isdeleted(owner):
+        if not current():
             return
         try:
             ok = native.hide_cover(owner, point, cover)
@@ -165,7 +183,7 @@ def show_check(owner):
             owner.statusbar.showMessage(t('pointer.failed'), 8000)
 
     def verify():
-        if sip.isdeleted(owner):
+        if not current():
             return
         try:
             ok = native.hidden(cover)
@@ -300,9 +318,7 @@ class PointerMonitor(QObject):
                     if count and now >= self.quiet_until and owner.rect().contains(owner.mapFromGlobal(point)):
                         cover, _ = native.probe(owner, [point])
                         if cover:
-                            if self.pending and self.pending[0] == (id(owner), cover) and now - self.pending[1] <= 6:
-                                count += self.pending[2]
-                            self.resume_check = (self.last_owner, cover, point, now, count)
+                            self.resume_check = (self.last_owner, cover, point, now, count, self.pending)
                 except Exception:
                     self.resume_check = None
         self.last_count = self.pending = self.last_owner = None
@@ -311,7 +327,7 @@ class PointerMonitor(QObject):
     def _resume(self):
         if not self.resume_check or not self.timer.isActive():
             return
-        (ref, expected, point, stamp, count), self.resume_check = self.resume_check, None
+        (ref, expected, point, stamp, count, prior), self.resume_check = self.resume_check, None
         owner = ref()
         app = QApplication.instance()
         if (not owner or sip.isdeleted(owner) or app.activeWindow() is not owner
@@ -324,7 +340,8 @@ class PointerMonitor(QObject):
             return
         if cover == expected:
             # A single click may intentionally select a floating app.
-            self._record(owner, point, cover, count, time.monotonic())
+            self.pending = prior
+            self._record(owner, point, cover, count, stamp)
 
     def _misses(self, sample):
         if self.last_count is None or self.delivered:
@@ -352,7 +369,7 @@ class PointerMonitor(QObject):
             return
         if self.timer.isActive() and self.timer.interval() > 1500:
             self.timer.start(500)
-        if self.pending and now - self.pending[1] > 6:
+        if self.pending and now - self.pending[1][-1] > 6:
             self.pending = None
         if (not isinstance(owner, self.window_type) or not owner.isVisible() or owner.isMinimized()
                 or app.activePopupWidget() or app.activeModalWidget() or QWidget.mouseGrabber()
@@ -395,10 +412,11 @@ class PointerMonitor(QObject):
             self.pending = None
             return
         key = (id(owner), cover)
-        if self.pending and self.pending[0] == key:
-            count += self.pending[2]
-        self.pending = (key, now, count)
-        if count >= 3:
+        # Keep individual times so a slow trickle cannot extend the window.
+        previous = self.pending[1] if self.pending and self.pending[0] == key else ()
+        times = tuple(t for t in previous if now - t <= 6) + (now,) * count
+        self.pending = (key, times)
+        if len(times) >= 3:
             self.pending = None
             self.quiet_until = now + 90
             _notice(owner, cover, point)
