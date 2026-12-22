@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import time
+import uuid
 
 from app_config import read_config, update_config_with
 from local_command_categories import category_name
@@ -109,16 +110,118 @@ def _remove(config, project, keys=None):
             projects.pop(project, None)
 
 
-def forget_local_command(directory, name, commands, aliases=()):
+@dataclass
+class RemovedCommand:
+    # Counts stay in memory. Only a generation token is shared with other writers.
+    project: str
+    key: str
+    count: int
+    alias: str
+    rank: int
+    pin_rank: int | None
+    expires: float
+    token: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    def valid(self, config, directory):
+        return (time.monotonic() < self.expires and self.project == _directory_key(directory)
+                and _mapping(config.get('command_removals')).get(self.project) == self.token)
+
+
+def forget_local_command(directory, name, commands, aliases=(), *, removed=None):
+    project = _directory_key(directory)
+    body = _body(commands)
     keys = {_preset_key(alias, commands) for alias in (name, *aliases)}
-    keys.add(_body(commands))
-    return update_config_with(lambda cfg: _remove(cfg, _directory_key(directory), keys),
-                              description='forget frequent command')
+    keys.add(body)
+
+    def update(cfg):
+        counts = _usage_counts(_mapping(cfg.get('recent_local_commands')).get(project))
+        matches = [key for key in counts if key in keys]
+        if not matches:
+            return False
+        if removed is not None:
+            pins = _mapping(_mapping(cfg.get('command_pins')).get(project))
+            last = matches[-1]
+            if last == body:
+                last = _mapping(_mapping(cfg.get('command_aliases')).get(project)).get(body)
+            item = RemovedCommand(project, body, sum(counts[k] for k in matches),
+                                  last or _preset_key(name, commands),
+                                  list(counts).index(matches[-1]) + 1 - len(matches),
+                                  list(pins).index(body) if pins.get(body) is True else None,
+                                  time.monotonic() + 10)
+            removed.append(item)
+            _bucket(cfg, 'command_removals')[project] = item.token
+        else:
+            _mapping(cfg.get('command_removals')).pop(project, None)
+        _remove(cfg, project, keys)
+
+    return update_config_with(update, description='forget frequent command')
+
+
+def _insert_at(mapping, index, key, value):
+    items = list(mapping.items())
+    items.insert(index, (key, value))
+    return dict(items)
+
+
+def restore_command(directory, item):
+    def update(cfg):
+        if not item.valid(cfg, directory):
+            return False
+        project, key = item.project, item.key
+        histories = _bucket(cfg, 'recent_local_commands')
+        counts = _usage_counts(histories.get(project))
+        if key in counts:
+            # Another window has run it again. Keep its alias and recency.
+            counts[key] += item.count
+        else:
+            counts = _insert_at(counts, item.rank, key, item.count)
+            _bucket(_bucket(cfg, 'command_aliases'), project)[key] = item.alias
+        histories[project] = counts
+        if item.pin_rank is not None:
+            projects = _bucket(cfg, 'command_pins')
+            pins = _mapping(projects.get(project))
+            if key not in pins:
+                projects[project] = _insert_at(pins, item.pin_rank, key, True)
+        cfg['command_removals'].pop(project)
+
+    return update_config_with(update, description='undo frequent command removal')
 
 
 def clear_project_commands(directory):
-    return update_config_with(lambda cfg: _remove(cfg, _directory_key(directory)),
-                              description='clear project command history')
+    def update(cfg):
+        project = _directory_key(directory)
+        _remove(cfg, project)
+        _mapping(cfg.get('command_removals')).pop(project, None)
+
+    return update_config_with(update, description='clear project command history')
+
+
+def has_command_history(config, directory):
+    return bool(_usage_counts(_mapping(config.get('recent_local_commands')).get(_directory_key(directory))))
+
+
+def move_pin(directory, commands, step, visible=None):
+    project, key = _directory_key(directory), _body(commands)
+    if visible is not None:
+        visible = {_body(batch) for batch in visible}
+
+    def update(cfg):
+        projects = _mapping(cfg.get('command_pins'))
+        pins = _mapping(projects.get(project))
+        if pins.get(key) is not True:
+            return False
+        order = list(pins)
+        shown = [k for k in order if pins[k] is True and (visible is None or k in visible)]
+        if key not in shown:
+            return False
+        index = shown.index(key) + step
+        if not 0 <= index < len(shown):
+            return False
+        first, second = order.index(key), order.index(shown[index])
+        order[first], order[second] = order[second], order[first]
+        projects[project] = {k: pins[k] for k in order}
+
+    return update_config_with(update, description='reorder project command')
 
 
 def pin_command(directory, commands, pinned, aliases):
@@ -152,6 +255,7 @@ class PresetGroup:
     count: int = 0
     last: int = 0
     pinned: bool = False
+    pin_order: int = 0
 
     @property
     def usage(self):
@@ -166,6 +270,7 @@ def project_presets(config, directory, local, global_presets=(), *, maintain=Fal
     order = {key: i for i, key in enumerate(counts, 1)} if isinstance(stored, dict) else {}
     names = _mapping(_mapping(config.get('command_aliases')).get(project))
     pins = _mapping(_mapping(config.get('command_pins')).get(project))
+    pin_order = {key: i for i, key in enumerate(pins)}
     groups = {}
     valid = set()
     legacy = any(not key.startswith('v2:') for key in counts)
@@ -182,7 +287,8 @@ def project_presets(config, directory, local, global_presets=(), *, maintain=Fal
             batch = tuple(commands)
             if batch not in groups:
                 groups[batch] = PresetGroup(preset, is_local, count=counts.get(body, 0),
-                                            last=order.get(body, 0), pinned=pins.get(body) is True)
+                                            last=order.get(body, 0), pinned=pins.get(body) is True,
+                                            pin_order=pin_order.get(body, 0))
             group = groups[batch]
             group.scopes.add(is_local)
             category = category_name(preset.get('category'))
@@ -216,6 +322,17 @@ def _prune_missing(config, project, counts, valid):
         return
 
     def update(cfg):
+        # An older window can have an incomplete snapshot of the global presets.
+        # Recheck the latest persisted list inside the same lock before expiring.
+        presets = cfg.get('presets', [])
+        if not isinstance(presets, list):
+            return False
+        for preset in presets:
+            commands = preset.get('commands') if isinstance(preset, dict) else None
+            if not isinstance(commands, list) or not all(isinstance(c, str) for c in commands):
+                return False
+            missing.discard(_body(commands))
+            missing.discard(_preset_key(preset.get('name'), commands))
         history = _usage_counts(_mapping(cfg.get('recent_local_commands')).get(project))
         pending = _mapping(_mapping(cfg.get('missing_commands')).get(project))
         tracked = {}
@@ -228,6 +345,8 @@ def _prune_missing(config, project, counts, valid):
                 expired.add(key)
             else:
                 tracked[key] = since
+        if not expired and pending == tracked:
+            return False
         _remove(cfg, project, expired)
         if tracked:
             _bucket(cfg, 'missing_commands')[project] = tracked
@@ -237,10 +356,14 @@ def _prune_missing(config, project, counts, valid):
     update_config_with(update, description='prune unavailable commands')
 
 
-def frequent_presets(directory, local, global_presets=(), *, maintain=False):
-    groups = project_presets(read_config(), directory, local, global_presets, maintain=maintain, used_only=True)
-    return sorted((g for g in groups.values() if g.count),
-                  key=lambda group: (group.pinned, group.usage), reverse=True)[:20]
+def frequent_presets(directory, local, global_presets=(), *, maintain=False, config=None):
+    if config is None:
+        config = read_config()
+    groups = project_presets(config, directory, local, global_presets, maintain=maintain, used_only=True)
+    pinned = sorted((g for g in groups.values() if g.count and g.pinned), key=lambda g: g.pin_order)
+    ranked = sorted((g for g in groups.values() if g.count and not g.pinned),
+                    key=lambda g: g.usage, reverse=True)
+    return pinned + ranked[:20]
 
 
 def recent_local_presets(directory, presets):

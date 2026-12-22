@@ -12,7 +12,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
 from PyQt6.QtGui import QCursor, QHelpEvent, QMouseEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMenu, QStyle, QToolButton
+from PyQt6.QtWidgets import QApplication, QMenu, QStyle, QToolButton, QWidgetAction
 from main_window import MainWindow
 from terminal_mouse import _FrequentCommandMenu
 from recent_commands import forget_local_command, recent_local_presets, remember_local_command
@@ -177,7 +177,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                 try:
                     row = menu.actions()[1].defaultWidget()
                     button = row.remove_button
-                    rows = [action.defaultWidget() for action in menu.actions()[:-2]]
+                    rows = [a.defaultWidget() for a in menu.actions() if isinstance(a, QWidgetAction)]
                     def assert_tooltip_dismissed():
                         self.assertTrue(menu.command_hint is None or not menu.command_hint.isVisible())
 
@@ -196,7 +196,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                     self.assertTrue(menu.command_hint.text().endswith('\n' + presets[1]['commands'][0]))
                     request_tooltip(row.pin_button, row.pin_button.rect().center())
                     self.assertTrue(menu.command_hint.isVisible())
-                    self.assertEqual(menu.command_hint.text(), t("ctx.pin_frequent"))
+                    self.assertIn(t("ctx.pin_frequent"), menu.command_hint.text())
                     request_tooltip(button, button.rect().center())
                     assert_tooltip_dismissed()
                     self.assertNotEqual(rows[2].action.text(), long_command)
@@ -268,7 +268,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                         execute.assert_not_called()
                     with patch('terminal_mouse.forget_local_command', return_value=False):
                         click(button)
-                        self.assertEqual(len(menu.actions()), 6)
+                        self.assertEqual(sum(isinstance(a, QWidgetAction) for a in menu.actions()), 4)
                         execute.assert_not_called()
                     # After a removal, the next row moves under the stationary pointer.
                     with patch('terminal_mouse.QCursor.pos', return_value=menu.mapToGlobal(cross)):
@@ -629,6 +629,128 @@ class ProjectCommandDeliveryTests(unittest.TestCase):
             peer.deleteLater()
 
 
+    def test_keyboard_pin_move_remove_undo_and_run(self):
+        from i18n import t
+        presets = self.win.presets
+        presets.append({'name': 'River', 'commands': ['echo water']})
+        self.win.local_presets = [dict(presets[0])]
+        for preset in reversed(presets):
+            remember_local_command(self.project, preset['name'], preset['commands'])
+        menu = _FrequentCommandMenu(self.term)
+        self.term._populate_recent_commands(menu)
+        menu.popup(QPoint(90, 90))
+        self.assertTrue(QTest.qWaitForWindowExposed(menu))
+        self.assertEqual(len(menu.actions()[0].defaultWidget().source_icons), 2)
+        self.assertEqual(menu.actions()[1].defaultWidget().source_icons[0].accessibleName(),
+                         t("palette.quick_commands_global"))
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        with patch.object(self.term, '_execute_commands') as send:
+            menu.setActiveAction(menu.actions()[0])
+            QTest.keyClick(menu, Qt.Key.Key_P, ctrl)
+            self.assertTrue(self.groups()[0].pinned)
+            QTest.keyClick(menu, Qt.Key.Key_Down)
+            self.assertIs(menu.activeAction(), menu.actions()[1])
+            QTest.keyClick(menu, Qt.Key.Key_P, ctrl)
+            self.assertTrue(self.groups()[1].pinned)
+            self.assertIs(menu.activeAction(), menu.actions()[1])
+            QTest.keyClick(menu, Qt.Key.Key_Up, Qt.KeyboardModifier.ShiftModifier)
+            self.assertTrue(menu.isVisible())
+            self.assertEqual([g.preset['name'] for g in self.groups()], ['River', 'Orchard'])
+            QTest.keyClick(menu, Qt.Key.Key_Delete)
+            self.assertEqual(len(self.groups()), 1)
+            self.assertIsNotNone(menu.undo_action)
+            QTest.keyClick(menu, Qt.Key.Key_Z, ctrl)
+            self.assertEqual([g.preset['name'] for g in self.groups()], ['River', 'Orchard'])
+            self.assertTrue(self.groups()[0].pinned)
+            self.assertIsNone(menu.undo_action)
+            send.assert_not_called()
+            menu.setActiveAction(menu.actions()[0])
+            QTest.keyClick(menu, Qt.Key.Key_Return)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0], ['echo water'])
+
+    def test_failed_local_read_protects_expired_history_and_clear_stays_available(self):
+        from app_config import read_config
+        from i18n import t
+        from recent_commands import frequent_presets, has_command_history
+        from PyQt6.QtWidgets import QMessageBox
+        local = {'name': 'Meadow', 'commands': ['echo grass']}
+        remember_local_command(self.project, local['name'], local['commands'])
+        file = self.win._get_local_commands_path()
+        file.parent.mkdir(exist_ok=True)
+        with patch('recent_commands.time.time', return_value=1700000000):
+            frequent_presets(self.project, [], maintain=True)
+        menu = _FrequentCommandMenu(self.term)
+        for bad in ('{', '{"presets":false}', '{"presets":[{"commands":42}]}'):
+            file.write_text(bad)
+            self.win._load_local_commands()
+            self.assertFalse(self.win._local_commands_valid)
+            with patch('recent_commands.time.time', return_value=1800000000):
+                self.term._populate_recent_commands(menu)
+            self.assertTrue(has_command_history(read_config(), self.project))
+            self.assertEqual(menu.actions()[-1].text(), t('ctx.clear_frequent'))
+        file.write_text(json.dumps({'presets': [local]}))
+        self.win._load_local_commands()
+        self.assertTrue(self.win._local_commands_valid)
+        self.term._populate_recent_commands(menu)
+        self.assertEqual(self.groups()[0].count, 1)
+        self.win.local_presets = []
+        self.term._populate_recent_commands(menu)
+        self.assertFalse(menu.actions()[0].isEnabled())
+        with patch.object(QMessageBox, 'exec', return_value=QMessageBox.StandardButton.Yes):
+            menu.actions()[-1].trigger()
+        self.assertFalse(has_command_history(read_config(), self.project))
+
+    def test_write_failure_reports_without_retrying_commands(self):
+        from i18n import t
+        with patch('app_config.atomic_write_json', return_value=False), \
+                patch.object(self.term, 'is_running', return_value=True), \
+                patch.object(self.term, '_write_to_backend', return_value=True) as write:
+            entry, = self.win._quick_command_palette_entries()
+            entry.run()
+            write.assert_called_once()
+            self.assertEqual(self.win.statusbar.currentMessage(), t('status.config_save_failed'))
+            self.assertFalse(self.groups())
+
+
+    def test_long_menu_pages_fit_and_controls_do_not_run_commands(self):
+        from recent_commands import pin_command
+        from PyQt6.QtCore import QRect
+        items = [{'name': 'Meadow ' + str(i) * 60, 'commands': ['echo ' + str(i)]} for i in range(40)]
+        self.win.presets = items
+        for i, p in enumerate(items):
+            remember_local_command(self.project, p['name'], p['commands'])
+            if i < 20:
+                pin_command(self.project, p['commands'], True, [p['name']])
+        menu = _FrequentCommandMenu(self.term)
+        with patch.object(type(menu.screen()), 'availableGeometry', return_value=QRect(0, 0, 800, 800)), \
+                patch.object(self.term, '_execute_commands') as send:
+            self.term._populate_recent_commands(menu)
+            menu.popup(QPoint(30, 30))
+            self.assertTrue(QTest.qWaitForWindowExposed(menu))
+            visible = []
+            for turn in range(20):
+                self.assertTrue(menu.isVisible())
+                for action in menu.actions():
+                    if isinstance(action, QWidgetAction):
+                        self.assertTrue(menu.rect().contains(menu.actionGeometry(action)))
+                        visible.append(action.defaultWidget().commands[0])
+                if not menu.next_page:
+                    break
+                if turn:
+                    QTest.keyClick(menu, Qt.Key.Key_PageDown)
+                else:
+                    QTest.mouseClick(menu, Qt.MouseButton.LeftButton,
+                                     pos=menu.actionGeometry(menu.next_page).center())
+                self.app.processEvents()
+            self.assertEqual(visible, [p['commands'][0] for p in items[:20] + items[:19:-1]])
+            self.assertIsNotNone(menu.previous_page)
+            QTest.keyClick(menu, Qt.Key.Key_PageUp)
+            self.assertIsNotNone(menu.next_page)
+            send.assert_not_called()
+            menu.close()
+
+
 class ProjectHistoryTests(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()
@@ -690,3 +812,109 @@ class ProjectHistoryTests(unittest.TestCase):
             remember_local_command(self.project, p['name'], p['commands'])
         groups = frequent_presets(self.project, presets, maintain=True)
         self.assertEqual([g.preset for g in groups], presets[:-21:-1])
+
+    def test_twenty_pins_leave_twenty_ranked_slots_and_do_not_jump(self):
+        from recent_commands import frequent_presets, pin_command, move_pin
+        items = [{'name': str(i), 'commands': [f'echo {i}']} for i in range(44)]
+        for i, p in enumerate(items):
+            remember_local_command(self.project, p['name'], p['commands'])
+            if i < 20:
+                pin_command(self.project, p['commands'], True, [p['name']])
+        for i in (9, 19, 20, 20):
+            remember_local_command(self.project, items[i]['name'], items[i]['commands'])
+        ranked = frequent_presets(self.project, items)
+        self.assertEqual(len(ranked), 40)
+        self.assertEqual([g.preset for g in ranked[:21]], items[:21])
+        move_pin(self.project, items[1]['commands'], -1)
+        self.assertEqual(frequent_presets(self.project, items)[0].preset, items[1])
+
+    def test_restore_reconciles_concurrent_execution_and_respects_clear_and_expiry(self):
+        from recent_commands import clear_project_commands, frequent_presets, restore_command
+        commands = ['echo mint']
+        presets = [{'name': 'Tea', 'commands': commands}]
+        for mode in ['rerun', 'clear', 'expired', 'removed_again']:
+            clear_project_commands(self.project)
+            remember_local_command(self.project, 'Tea', commands)
+            removed = []
+            self.assertTrue(forget_local_command(self.project, 'Tea', commands, removed=removed))
+            item, = removed
+            if mode == 'clear':
+                clear_project_commands(self.project)
+            elif mode == 'expired':
+                item.expires = 0
+            else:
+                remember_local_command(self.project, 'Tea', commands)
+                if mode == 'removed_again':
+                    forget_local_command(self.project, 'Tea', commands, removed=[])
+            for _ in range(2):
+                restore_command(self.project, item)
+            self.assertEqual([g.count for g in frequent_presets(self.project, presets)],
+                             [2] if mode == 'rerun' else [])
+
+    def test_interrupted_publish_keeps_last_good_history_and_lock_recovers(self):
+        from app_config import get_config_path
+        from recent_commands import frequent_presets
+        preset = {'name': 'Leaf', 'commands': ['echo leaf']}
+        remember_local_command(self.project, preset['name'], preset['commands'])
+        path = get_config_path()
+        before = path.read_bytes()
+        code = ("import file_persistence, os, sys; "
+                "from recent_commands import clear_project_commands; "
+                "file_persistence._replace_file = lambda *args: os._exit(42); "
+                "clear_project_commands(sys.argv[1])")
+        job = subprocess.run([sys.executable, '-c', code, self.project],
+                             cwd=Path(__file__).resolve().parents[1], timeout=20)
+        self.assertEqual(job.returncode, 42)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertTrue(remember_local_command(self.project, preset['name'], preset['commands']))
+        self.assertEqual(frequent_presets(self.project, [preset])[0].count, 2)
+        path.write_bytes(b'{"unfinished":')
+        self.assertFalse(remember_local_command(self.project, preset['name'], preset['commands']))
+        self.assertEqual(path.read_bytes(), b'{"unfinished":')
+
+    def test_concurrent_pin_remove_clear_cannot_revive_history(self):
+        from recent_commands import frequent_presets, restore_command
+        other = str(Path(self.project) / 'other')
+        commands = ['echo snow']
+        preset = {'name': 'Cloud', 'commands': commands}
+        remember_local_command(other, 'Cloud', commands)
+        remember_local_command(self.project, 'Cloud', commands)
+        removed = []
+        forget_local_command(self.project, 'Cloud', commands, removed=removed)
+        remember_local_command(self.project, 'Cloud', commands)
+        code = """import sys
+from recent_commands import pin_command, clear_project_commands, forget_local_command
+d, op = sys.argv[1:]
+for _ in range(15):
+    if op == 'pin':
+        ok = pin_command(d, ['echo snow'], True, ['Cloud'])
+    elif op == 'forget':
+        ok = forget_local_command(d, 'Cloud', ['echo snow'])
+    else:
+        ok = clear_project_commands(d)
+    if not ok:
+        sys.exit(1)
+"""
+        jobs = [subprocess.Popen([sys.executable, '-c', code, self.project, op],
+                                 cwd=Path(__file__).resolve().parents[1]) for op in ('pin', 'forget', 'clear')]
+        self.assertEqual([job.wait(timeout=25) for job in jobs], [0, 0, 0])
+        restore_command(self.project, removed[0])
+        self.assertFalse(frequent_presets(self.project, [preset]))
+        self.assertEqual(frequent_presets(other, [preset])[0].count, 1)
+        remember_local_command(self.project, 'Cloud', commands)
+        group, = frequent_presets(self.project, [preset])
+        self.assertEqual(group.count, 1)
+        self.assertFalse(group.pinned)
+
+    def test_incomplete_window_does_not_prune_saved_global_commands(self):
+        from app_config import update_config
+        from recent_commands import frequent_presets
+        preset = {'name': 'Lake', 'commands': ['echo blue']}
+        remember_local_command(self.project, preset['name'], preset['commands'])
+        with patch('recent_commands.time.time', return_value=1700000000):
+            frequent_presets(self.project, [], maintain=True)
+        for value in ('invalid', [preset]):
+            update_config({'presets': value})
+            with patch('recent_commands.time.time', return_value=1800000000):
+                frequent_presets(self.project, [], maintain=True)
+            self.assertEqual(frequent_presets(self.project, [], [preset])[0].count, 1)

@@ -37,7 +37,10 @@ from PyQt6.QtWidgets import (
     QToolButton, QWidget, QWidgetAction,
 )
 from command_palette import Command, CommandSearchEdit, matching_commands
-from recent_commands import clear_project_commands, forget_local_command, frequent_presets, pin_command, project_presets
+from recent_commands import (
+    clear_project_commands, forget_local_command, frequent_presets, has_command_history,
+    move_pin, pin_command, project_presets, restore_command,
+)
 from app_config import read_config
 from dialogs import confirm_preset_run
 from i18n import t
@@ -109,6 +112,59 @@ class _TerminalContextMenu(_TerminalPopupMenu):
 class _FrequentCommandMenu(_TerminalPopupMenu):
     hovered_row = None
     command_hint = None
+
+    undo_action = None
+    previous_page = next_page = None
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.undo_timer = QTimer(self, singleShot=True)
+        self.undo_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.undo_timer.timeout.connect(self._expire_undo)
+
+    def _expire_undo(self):
+        if self.undo_action is not None:
+            self.undo_action.setVisible(False)
+            self.undo_action = None
+
+    def mouseReleaseEvent(self, event):
+        action = self.actionAt(event.position().toPoint())
+        if (event.button() == Qt.MouseButton.LeftButton and action is not None
+                and action in (self.previous_page, self.next_page)):
+            event.accept()
+            action.trigger()
+            return
+        super().mouseReleaseEvent(event)
+
+    def event(self, event):
+        if event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            action = self.activeAction()
+            row = action.defaultWidget() if isinstance(action, QWidgetAction) else None
+            key, mods = event.key(), event.modifiers()
+            callback = None
+            if self.undo_action is not None and event.matches(QKeySequence.StandardKey.Undo):
+                callback = self.undo_action.trigger
+            elif key == Qt.Key.Key_PageDown and self.next_page is not None:
+                callback = self.next_page.trigger
+            elif key == Qt.Key.Key_PageUp and self.previous_page is not None:
+                callback = self.previous_page.trigger
+            elif (key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space)
+                  and action is not None and action in (self.previous_page, self.next_page)):
+                callback = action.trigger
+            elif row is not None:
+                if key == Qt.Key.Key_P and mods == Qt.KeyboardModifier.ControlModifier:
+                    callback = row.pin_button.click
+                elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and not mods:
+                    callback = row.remove_button.click
+                elif (row.pinned and mods == Qt.KeyboardModifier.ShiftModifier
+                      and key in (Qt.Key.Key_Up, Qt.Key.Key_Down)):
+                    callback = functools.partial(row.move_pin, -1 if key == Qt.Key.Key_Up else 1)
+            if callback is not None:
+                event.accept()
+                if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
+                    callback()
+                return True
+        return super().event(event)
 
     def show_command_hint(self, label):
         if not self.isVisible() or not label.rect().contains(label.mapFromGlobal(QCursor.pos())):
@@ -203,13 +259,24 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
 class _FrequentCommandRow(QWidget):
     """A normal menu action with an independent remove button at the trailing edge."""
 
-    def __init__(self, action, label, title, command, forget, count, pinned, toggle_pin):
+    def __init__(self, action, label, title, command, forget, count, pinned, toggle_pin, scopes):
         super().__init__()
         self.action = action
         self.setMouseTracking(True)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 0, 3, 0)
         layout.setSpacing(6)
+        self.source_icons = []
+        for local in sorted(scopes, reverse=True):
+            icon = QLabel()
+            kind = QStyle.StandardPixmap.SP_DirIcon if local else QStyle.StandardPixmap.SP_ComputerIcon
+            icon.setPixmap(self.style().standardIcon(kind).pixmap(14, 14))
+            icon.setAccessibleName(t("ctx.local_quick_commands" if local else "palette.quick_commands_global"))
+            icon.setToolTip(command)
+            icon.installEventFilter(self)
+            icon.setMouseTracking(True)
+            self.source_icons.append(icon)
+            layout.addWidget(icon)
         text = QLabel(label)
         self.command_label = text
         text.setTextFormat(Qt.TextFormat.PlainText)
@@ -247,7 +314,8 @@ class _FrequentCommandRow(QWidget):
         pin.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
         pin.setText("★" if pinned else "☆")
         pin.setAccessibleName(t("ctx.unpin_frequent" if pinned else "ctx.pin_frequent"))
-        pin.setToolTip(pin.accessibleName())
+        shortcut = QKeySequence("Ctrl+P").toString(QKeySequence.SequenceFormat.NativeText)
+        pin.setToolTip(f"{pin.accessibleName()} ({shortcut})" + (" · Shift+↑/↓" if pinned else ""))
         pin.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         pin.setFixedSize(extent, extent)
         pin.setSizePolicy(policy)
@@ -847,11 +915,14 @@ class TerminalMenuMixin:
         owner = getattr(self, '_owner_window', None)
         return owner, self, owner._quick_command_target_guard(self) if owner is not None else None
 
-    def _populate_recent_commands(self, menu):
+    def _populate_recent_commands(self, menu, page=0, selected=None):
         # Keep the remove buttons under the pointer when the widest row is deleted.
         # On the next opening, size the submenu for its current entries again.
         menu.setMinimumWidth(menu.width() if menu.isVisible() else 0)
         menu.clear_hover()
+        menu.undo_timer.stop()
+        menu.undo_action = None
+        menu.next_page = menu.previous_page = None
         # Refreshing from a × click must let its button finish processing the release.
         for action in menu.actions():
             menu.removeAction(action)
@@ -860,23 +931,48 @@ class TerminalMenuMixin:
         if owner is not None:
             cwd = owner._window_cwd
 
-            def refresh(saved):
+            def refresh(saved, selected=None, target_page=None):
                 if not saved:
                     owner.statusbar.showMessage(t("status.config_save_failed"), 5000)
                     return
-                self._populate_recent_commands(menu)
+                self._populate_recent_commands(menu, page if target_page is None else target_page, selected)
                 menu.adjustSize()
+                bounds = menu.screen().availableGeometry()
+                menu.move(max(bounds.left(), min(menu.x(), bounds.right() - menu.width() + 1)),
+                          max(bounds.top(), min(menu.y(), bounds.bottom() - menu.height() + 1)))
                 menu.show_remove_at(menu.mapFromGlobal(QCursor.pos()))
+                if selected is not None:
+                    for action in menu.actions():
+                        if isinstance(action, QWidgetAction) and action.defaultWidget().commands == selected:
+                            menu.setActiveAction(action)
+                            break
 
             # Reserve room for the count, star and remove button before eliding.
             metrics = menu.fontMetrics()
             parent = menu.parentWidget()
             screen = parent.screen() if isinstance(parent, QMenu) else menu.screen()
             available = screen.availableGeometry().width() - 2 * max(22, metrics.height() + 6) - 56
-            groups = frequent_presets(cwd, owner.local_presets, owner.presets, maintain=True)
-            for group in groups:
+            config = read_config()
+            groups = frequent_presets(cwd, owner.local_presets, owner.presets, config=config,
+                                      maintain=owner._local_commands_valid)
+            show_clear = bool(groups) or has_command_history(config, cwd)
+            # Qt can put QWidgetAction rows in a second column beyond the
+            # screen edge. Reserve height for navigation, undo and clear.
+            height = max(22, metrics.height() + 6)
+            page_size = max(1, (screen.availableGeometry().height() - 5 * (height + 12) - 32) // height)
+            if selected is not None:
+                for index, group in enumerate(groups):
+                    if tuple(group.preset['commands']) == selected:
+                        page = index // page_size
+                        break
+            page = min(page, max(0, len(groups) - 1) // page_size)
+            start = page * page_size
+            if page:
+                menu.previous_page = menu.addAction("↑  " + t("history.prev_page"),
+                                                    lambda: refresh(True, target_page=page - 1))
+            for group in groups[start:start + page_size]:
                 count = t("ctx.frequent_count", count=group.count)
-                label_width = max(1, min(440, available - metrics.horizontalAdvance(count)))
+                label_width = max(1, min(440, available - metrics.horizontalAdvance(count) - 20 * len(group.scopes)))
                 preset = group.preset
                 entry = owner._quick_command_entry(target, preset, cwd if group.local else None,
                                                    menu.title(), current, merged=True)
@@ -887,11 +983,20 @@ class TerminalMenuMixin:
 
                 def forget(checked=False, name=preset.get('name'), commands=commands, aliases=aliases):
                     if owner._window_cwd == cwd:
-                        refresh(forget_local_command(cwd, name, commands, aliases))
+                        removed = []
+                        saved = forget_local_command(cwd, name, commands, aliases, removed=removed)
+                        if saved and removed:
+                            owner._removed_command = removed[0]
+                        refresh(saved)
 
                 def toggle_pin(checked=False, commands=commands, pinned=group.pinned, aliases=aliases):
                     if owner._window_cwd == cwd:
-                        refresh(pin_command(cwd, commands, not pinned, aliases))
+                        refresh(pin_command(cwd, commands, not pinned, aliases), commands)
+
+                def reorder(step, commands=commands):
+                    if owner._window_cwd == cwd:
+                        visible = (g.preset["commands"] for g in groups if g.pinned)
+                        refresh(move_pin(cwd, commands, step, visible), commands)
 
                 action = QWidgetAction(menu)
                 label = metrics.elidedText(entry.title, Qt.TextElideMode.ElideMiddle, label_width)
@@ -908,9 +1013,16 @@ class TerminalMenuMixin:
                 source = " / ".join(t("ctx.local_quick_commands" if local else "palette.quick_commands_global")
                                     for local in sorted(group.scopes, reverse=True))
                 hint = f"{source} · {count}\n{entry.search_text}"
-                action.setDefaultWidget(_FrequentCommandRow(action, label, entry.title, hint, forget,
-                                                            count, group.pinned, toggle_pin))
+                row = _FrequentCommandRow(action, label, entry.title, hint, forget, count,
+                                          group.pinned, toggle_pin, group.scopes)
+                row.commands = commands
+                row.move_pin = reorder
+                action.setDefaultWidget(row)
                 menu.addAction(action)
+
+            if start + page_size < len(groups):
+                menu.next_page = menu.addAction("↓  " + t("history.next_page"),
+                                                lambda: refresh(True, target_page=page + 1))
 
             def clear_history():
                 if owner._window_cwd != cwd:
@@ -928,8 +1040,24 @@ class TerminalMenuMixin:
                 finally:
                     box.deleteLater()
 
-            if groups:
+            if not groups:
+                menu.addAction(t("ctx.no_recent_commands")).setEnabled(False)
+            item = getattr(owner, "_removed_command", None)
+            undoable = item is not None and item.valid(config, cwd)
+            if show_clear or undoable:
                 menu.addSeparator()
+            if undoable:
+                def undo():
+                    if owner._window_cwd == cwd:
+                        saved = restore_command(cwd, item)
+                        if saved and owner._removed_command is item:
+                            owner._removed_command = None
+                        refresh(saved)
+
+                shortcut = QKeySequence(QKeySequence.StandardKey.Undo).toString(QKeySequence.SequenceFormat.NativeText)
+                menu.undo_action = menu.addAction(t("quick_launch.undo") + " (" + shortcut + ")", undo)
+                menu.undo_timer.start(max(1, math.ceil((item.expires - time.monotonic()) * 1000)))
+            if show_clear:
                 menu.addAction(t("ctx.clear_frequent"), clear_history)
         if not menu.actions():
             menu.addAction(t("ctx.no_recent_commands")).setEnabled(False)

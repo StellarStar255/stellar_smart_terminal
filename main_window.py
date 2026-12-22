@@ -1496,9 +1496,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                     and (foreground is None or foreground == self._quick_command_foreground_group(backend)))
         return is_current
 
+    def _remember_command(self, directory, name, commands):
+        from recent_commands import remember_local_command
+        if remember_local_command(directory, name, commands) is False:
+            self.statusbar.showMessage(t("status.config_save_failed"), 5000)
+
     def _quick_command_entry(self, terminal, preset, cwd, group, target_is_current, *, merged=False):
         from command_palette import Command
-        from recent_commands import remember_local_command
 
         commands = preset.get("commands")
         if (not isinstance(commands, list) or not commands
@@ -1536,7 +1540,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 target = self.terminal
             target.setFocus()
             name = preset.get("name")
-            target._execute_commands(displayed, on_delivered=lambda: remember_local_command(
+            target._execute_commands(displayed, on_delivered=lambda: self._remember_command(
                 project, name, displayed))
 
         category = category_name(preset.get("category")) if cwd is not None else ""
@@ -4224,9 +4228,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         options = {}
         if manual and preset.get('commands'):
             from functools import partial
-            from recent_commands import remember_local_command
             options['on_preset_delivered'] = partial(
-                remember_local_command, working_dir, preset.get('name'), commands)
+                self._remember_command, working_dir, preset.get('name'), commands)
         self.terminal.start_process(shell_cmd.split(), cwd=working_dir, preset_commands=commands[1:], **options)
 
         # 更新标签页名称 (预设名-文件夹名)
@@ -7428,6 +7431,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             self.local_presets = updated
             self.local_command_categories = updated_categories
             if self._save_local_commands():
+                self._local_commands_valid = True
                 self.statusbar.showMessage(t("status.local_preset_saved" if migrated else "status.config_save_failed"), 3000)
                 self._broadcast_local_commands_reload()
             else:
@@ -7483,19 +7487,21 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.local_command_categories = []
         config_path = self._get_local_commands_path()
 
-        if not config_path.exists():
-            return
-
+        self._local_commands_valid = False
         try:
             with open(config_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-
-            # 验证数据结构
-            if isinstance(data, dict) and 'presets' in data:
-                presets = data.get('presets', [])
-                if isinstance(presets, list):
-                    self.local_presets = presets
-                    self.local_command_categories = category_names(data.get("categories"), presets)
+            presets = data.get('presets') if isinstance(data, dict) else None
+            if not isinstance(presets, list):
+                self.statusbar.showMessage(t("status.local_config_format_error"), 3000)
+                return
+            self.local_presets = presets
+            self.local_command_categories = category_names(data.get("categories"), presets)
+            self._local_commands_valid = all(
+                isinstance(p, dict) and isinstance(p.get('commands'), list)
+                and all(isinstance(c, str) for c in p['commands']) for p in presets)
+        except FileNotFoundError:
+            self._local_commands_valid = os.path.isdir(self._window_cwd)
         except json.JSONDecodeError:
             self.statusbar.showMessage(t("status.local_config_format_error"), 3000)
             self.local_presets = []
