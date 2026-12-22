@@ -157,6 +157,7 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
         self.options = _TerminalPopupMenu(self)
         self.options.addAction(t("ctx.copy" if sys.platform == "darwin" else "ctx.copy_win"), row.copy_command)
         self.options.addAction(t("palette.edit_preset"), row.edit_preset)
+        self.options.addAction(t("ctx.unpin_frequent" if row.pinned else "ctx.pin_frequent"), row.toggle_pin)
         self.options.popup(pos)
 
     def mousePressEvent(self, event):
@@ -203,7 +204,7 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
                 if event.matches(QKeySequence.StandardKey.Copy):
                     callback = row.copy_command
                 elif key == Qt.Key.Key_P and mods == Qt.KeyboardModifier.ControlModifier:
-                    callback = row.pin_button.click
+                    callback = row.toggle_pin
                 elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and not mods:
                     callback = row.remove_button.click
                 elif (row.pinned and mods == Qt.KeyboardModifier.ShiftModifier
@@ -317,14 +318,11 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
         self.hovered_row = row
         if row is not None:
             row.remove_button.show()
-            row.pin_button.show()
 
     def clear_hover(self):
         self.hide_command_hint()
         if self.hovered_row is not None:
             self.hovered_row.remove_button.hide()
-            if not self.hovered_row.pinned:
-                self.hovered_row.pin_button.hide()
             self.hovered_row = None
 
     def mouseMoveEvent(self, event):
@@ -345,24 +343,13 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
 class _FrequentCommandRow(QWidget):
     """A normal menu action with an independent remove button at the trailing edge."""
 
-    def __init__(self, action, label, title, command, forget, count, pinned, toggle_pin, scopes):
+    def __init__(self, action, label, title, command, forget, pinned, toggle_pin):
         super().__init__()
         self.action = action
         self.setMouseTracking(True)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 0, 3, 0)
         layout.setSpacing(6)
-        self.source_icons = []
-        for local in sorted(scopes, reverse=True):
-            icon = QLabel()
-            kind = QStyle.StandardPixmap.SP_DirIcon if local else QStyle.StandardPixmap.SP_ComputerIcon
-            icon.setPixmap(self.style().standardIcon(kind).pixmap(14, 14))
-            icon.setAccessibleName(t("ctx.local_quick_commands" if local else "palette.quick_commands_global"))
-            icon.setToolTip(command)
-            icon.installEventFilter(self)
-            icon.setMouseTracking(True)
-            self.source_icons.append(icon)
-            layout.addWidget(icon)
         text = QLabel(label)
         self.command_label = text
         text.setTextFormat(Qt.TextFormat.PlainText)
@@ -391,26 +378,8 @@ class _FrequentCommandRow(QWidget):
         remove.installEventFilter(self)
         remove.hide()
         remove.clicked.connect(forget)
-        self.count_label = QLabel(count)
-        self.count_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.count_label.setStyleSheet("color: #bfc0d2; background: transparent;")
-        layout.addWidget(self.count_label)
-        pin = self.pin_button = QToolButton()
         self.pinned = pinned
-        pin.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
-        pin.setText("★" if pinned else "☆")
-        pin.setAccessibleName(t("ctx.unpin_frequent" if pinned else "ctx.pin_frequent"))
-        shortcut = QKeySequence("Ctrl+P").toString(QKeySequence.SequenceFormat.NativeText)
-        pin.setToolTip(f"{pin.accessibleName()} ({shortcut})" + (" · Shift+↑/↓" if pinned else ""))
-        pin.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        pin.setFixedSize(extent, extent)
-        pin.setSizePolicy(policy)
-        pin.setStyleSheet(remove.styleSheet().replace("#c5c5d3", "#ffc86b" if pinned else "#c5c5d3"))
-        pin.clicked.connect(toggle_pin)
-        pin.installEventFilter(self)
-        if not pinned:
-            pin.hide()
-        layout.addWidget(pin)
+        self.toggle_pin = toggle_pin
         layout.addWidget(remove)
 
     def eventFilter(self, watched, event):
@@ -1044,11 +1013,12 @@ class TerminalMenuMixin:
                             menu.setActiveAction(action)
                             break
 
-            # Reserve room for the count, star and remove button before eliding.
+            # Reserve space for × even when hidden to avoid shifting the label on hover.
             metrics = menu.fontMetrics()
             parent = menu.parentWidget()
             screen = parent.screen() if isinstance(parent, QMenu) else menu.screen()
-            available = screen.availableGeometry().width() - 2 * max(22, metrics.height() + 6) - 56
+            available = screen.availableGeometry().width() - max(22, metrics.height() + 6) - 40
+            label_width = max(1, min(440, available))
             menu.config_stamp = menu.file_stamp()
             config = read_config()
             snapshot = menu_state(config, cwd)
@@ -1087,12 +1057,10 @@ class TerminalMenuMixin:
                                                     lambda: refresh(True, target_page=page - 1))
             pin_keys = QKeySequence("Ctrl+P").toString(QKeySequence.SequenceFormat.NativeText)
             undo_keys = QKeySequence(QKeySequence.StandardKey.Undo).toString(QKeySequence.SequenceFormat.NativeText)
-            shortcuts = (f"{t('explorer.run')} ↵  ·  {t('ctx.pin_frequent')} {pin_keys}  ·  Shift+↑/↓\n"
-                         f"{t('ctx.copy' if sys.platform == 'darwin' else 'ctx.copy_win')}  ·  "
+            shortcuts = (f"{t('ctx.copy' if sys.platform == 'darwin' else 'ctx.copy_win')}  ·  "
                          f"{t('quick_launch.remove')} Delete  ·  {t('quick_launch.undo')} {undo_keys}")
             for group in groups[start:start + page_size]:
                 count = t("ctx.frequent_count", count=group.count)
-                label_width = max(1, min(440, available - metrics.horizontalAdvance(count) - 20 * len(group.scopes)))
                 preset = group.preset
                 entry = owner._quick_command_entry(target, preset, cwd if group.local else None,
                                                    menu.title(), current, merged=True)
@@ -1147,9 +1115,10 @@ class TerminalMenuMixin:
                         parent.close()
                     entry.edit()
 
-                hint = f"{source} · {count}\n{shortcuts}\n{entry.search_text}"
-                row = _FrequentCommandRow(action, label, entry.title, hint, forget, count,
-                                          group.pinned, toggle_pin, group.scopes)
+                pin_label = t("ctx.unpin_frequent" if group.pinned else "ctx.pin_frequent")
+                hint = (f"{source} · {count}\n{t('explorer.run')} ↵  ·  {pin_label} {pin_keys}  ·  Shift+↑/↓\n"
+                        f"{shortcuts}\n{entry.search_text}")
+                row = _FrequentCommandRow(action, label, entry.title, hint, forget, group.pinned, toggle_pin)
                 row.copy_command = copy_command
                 row.edit_preset = edit_preset
                 row.commands = commands

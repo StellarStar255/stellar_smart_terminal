@@ -12,7 +12,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
 from PyQt6.QtGui import QCursor, QHelpEvent, QMouseEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMenu, QStyle, QToolButton, QWidgetAction
+from PyQt6.QtWidgets import QApplication, QLabel, QMenu, QStyle, QToolButton, QWidgetAction
 from main_window import MainWindow
 from terminal_mouse import _FrequentCommandMenu
 from recent_commands import forget_local_command, recent_local_presets, remember_local_command
@@ -194,8 +194,6 @@ class RecentLocalCommandTests(unittest.TestCase):
                     request_tooltip(row, row.rect().center())
                     self.assertTrue(menu.command_hint.isVisible())
                     self.assertTrue(menu.command_hint.text().endswith('\n' + presets[1]['commands'][0]))
-                    request_tooltip(row.pin_button, row.pin_button.rect().center())
-                    self.assertTrue(menu.command_hint.isVisible())
                     self.assertIn(t("ctx.pin_frequent"), menu.command_hint.text())
                     request_tooltip(button, button.rect().center())
                     assert_tooltip_dismissed()
@@ -244,19 +242,6 @@ class RecentLocalCommandTests(unittest.TestCase):
 
                     move(cross)
                     assert_transparent_button()
-                    star = row.pin_button
-                    point = star.mapTo(menu, star.rect().center())
-                    QTest.mousePress(star, Qt.MouseButton.LeftButton, pos=star.rect().center())
-                    move(label)
-                    QTest.mouseRelease(star, Qt.MouseButton.LeftButton, pos=star.mapFrom(menu, label))
-                    self.assertFalse(row.pinned)
-                    self.assertIs(menu.actions()[1].defaultWidget(), row)
-                    QTest.mousePress(row, Qt.MouseButton.LeftButton, pos=row.mapFrom(menu, label))
-                    move(point)
-                    QTest.mouseRelease(row, Qt.MouseButton.LeftButton, pos=row.mapFrom(menu, point))
-                    self.assertTrue(menu.isVisible())
-                    execute.assert_not_called()
-                    move(cross)
                     for target, press, release in ((button, cross, label), (row, label, cross)):
                         QTest.mousePress(target, Qt.MouseButton.LeftButton, pos=target.mapFrom(menu, press))
                         if target is button:
@@ -579,17 +564,20 @@ class ProjectCommandDeliveryTests(unittest.TestCase):
         menu = _FrequentCommandMenu(self.term)
         self.term._populate_recent_commands(menu)
         row = menu.actions()[1].defaultWidget()
-        self.assertEqual(row.count_label.text(), t('ctx.frequent_count', count=1))
+        self.assertIn(t('ctx.frequent_count', count=1), row.command_label.toolTip())
+        self.assertEqual(row.findChildren(QLabel), [row.command_label])
+        self.assertEqual(row.findChildren(QToolButton), [row.remove_button])
+        self.assertTrue(row.remove_button.isHidden())
         for part in [t('ctx.local_quick_commands'), t('palette.quick_commands_global'), 'echo apples']:
             self.assertIn(part, row.command_label.toolTip())
         with patch.object(self.term, '_execute_commands') as execute:
-            row.pin_button.click()
+            row.toggle_pin()
             self.assertTrue(self.groups()[0].pinned)
             self.assertEqual(self.groups()[0].count, 1)
             self.assertFalse(self.groups(other)[0].pinned)
-            menu.actions()[0].defaultWidget().pin_button.click()
+            menu.actions()[0].defaultWidget().toggle_pin()
             self.assertEqual(self.groups()[0].count, 2)
-            menu.actions()[1].defaultWidget().pin_button.click()
+            menu.actions()[1].defaultWidget().toggle_pin()
             self.assertEqual(menu.actions()[-1].text(), t('ctx.clear_frequent'))
             with patch.object(QMessageBox, 'exec', return_value=QMessageBox.StandardButton.Cancel):
                 menu.actions()[-1].trigger()
@@ -640,9 +628,11 @@ class ProjectCommandDeliveryTests(unittest.TestCase):
         self.term._populate_recent_commands(menu)
         menu.popup(QPoint(90, 90))
         self.assertTrue(QTest.qWaitForWindowExposed(menu))
-        self.assertEqual(len(menu.actions()[0].defaultWidget().source_icons), 2)
-        self.assertEqual(menu.actions()[1].defaultWidget().source_icons[0].accessibleName(),
-                         t("palette.quick_commands_global"))
+        for action in menu.actions()[:2]:
+            row = action.defaultWidget()
+            self.assertEqual(row.findChildren(QLabel), [row.command_label])
+            self.assertEqual(row.command_label.text(), action.text())
+            self.assertIn(t("palette.quick_commands_global"), row.command_label.toolTip())
         ctrl = Qt.KeyboardModifier.ControlModifier
         with patch.object(self.term, '_execute_commands') as send:
             menu.setActiveAction(menu.actions()[0])
@@ -758,6 +748,34 @@ class ProjectCommandDeliveryTests(unittest.TestCase):
             menu.close()
 
 
+    def test_right_click_pin_unpin_keeps_plain_rows(self):
+        from i18n import t
+        preset = self.win.presets[0]
+        remember_local_command(self.project, **preset)
+        with patch.object(self.term, '_execute_commands') as send:
+            for pinned in (False, True):
+                menu = _FrequentCommandMenu(self.term)
+                self.term._populate_recent_commands(menu)
+                menu.popup(QPoint(35, 35))
+                self.assertTrue(QTest.qWaitForWindowExposed(menu))
+                row = menu.actions()[0].defaultWidget()
+                self.assertEqual(row.pinned, pinned)
+                menu.clear_hover()
+                self.assertEqual(row.findChildren(QLabel), [row.command_label])
+                self.assertEqual(row.command_label.text(), preset['name'])
+                self.assertEqual(row.findChildren(QToolButton), [row.remove_button])
+                self.assertTrue(row.remove_button.isHidden())
+                QTest.mouseClick(row.command_label, Qt.MouseButton.RightButton)
+                self.assertTrue(QTest.qWaitForWindowExposed(menu.options))
+                action = menu.options.actions()[-1]
+                self.assertEqual(action.text(), t('ctx.unpin_frequent' if pinned else 'ctx.pin_frequent'))
+                QTest.mouseClick(menu.options, Qt.MouseButton.LeftButton,
+                                 pos=menu.options.actionGeometry(action).center())
+                self.assertEqual(self.groups()[0].pinned, not pinned)
+                self.assertEqual(self.groups()[0].count, 1)
+                menu.close()
+            send.assert_not_called()
+
     def test_secondary_click_copy_and_edit_never_run(self):
         from i18n import t
         preset = {'name': 'Library', 'commands': ['echo novel', 'echo atlas']}
@@ -774,7 +792,8 @@ class ProjectCommandDeliveryTests(unittest.TestCase):
             QTest.mouseClick(row.command_label, Qt.MouseButton.RightButton)
             self.assertIsNotNone(menu.options)
             self.assertTrue(QTest.qWaitForWindowExposed(menu.options))
-            copy, change = menu.options.actions()
+            copy, change, pin = menu.options.actions()
+            self.assertEqual(pin.text(), t("ctx.pin_frequent"))
             self.assertEqual(change.text(), t('palette.edit_preset'))
             QTest.mouseClick(menu.options, Qt.MouseButton.LeftButton,
                              pos=menu.options.actionGeometry(copy).center())
