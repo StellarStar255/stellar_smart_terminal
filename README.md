@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.40 release notes](docs/releases/v1.36.40.md) — Share over IPv6, use a Linux relay on Tailscale, and keep the macOS navigator handle out of the way when another app is in front.
+[v1.36.41 release notes](docs/releases/v1.36.41.md) — Diagnose blocked clicks, move files with a shortcut, and find frequently used commands by project. Graphite has clearer controls.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
