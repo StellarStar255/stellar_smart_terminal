@@ -365,7 +365,7 @@ class CommandPalette(QWidget):
         """
         self.line_edit.setStyleSheet(f"""
             QLineEdit {{
-                background-color: {t['bg_medium']};
+                background-color: {t.get('input_bg', t['bg_medium'])};
                 color: {t['text']};
                 border: 1px solid {t['border']};
                 border-radius: 4px;

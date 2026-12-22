@@ -435,7 +435,7 @@ class ThemeMixin:
                 border-top: 1px solid {t['bg_light']};
             }}
             QLineEdit {{
-                background-color: {t['bg_medium']};
+                background-color: {t.get('input_bg', t['bg_medium'])};
                 border: {bw} solid {t['border']};
                 border-radius: 4px;
                 padding: 6px;
@@ -446,7 +446,7 @@ class ThemeMixin:
                 border-color: {t['accent']};
             }}
             QComboBox {{
-                background-color: {t['bg_medium']};
+                background-color: {t.get('input_bg', t['bg_medium'])};
                 border: 1px solid {t['border']};
                 border-radius: 4px;
                 padding: 4px 8px;
@@ -625,7 +625,7 @@ class ThemeMixin:
         # 工作目录下拉框样式
         self.working_dir_combo.setStyleSheet(f"""
             QComboBox {{
-                background-color: {t['bg_dark']};
+                background-color: {t.get('input_bg', t['bg_dark'])};
                 border: 1px solid {t['border']};
                 border-radius: 4px;
                 padding: 4px 8px;
@@ -649,7 +649,7 @@ class ThemeMixin:
                 border: 1px solid {t['border']};
             }}
             QComboBox QLineEdit {{
-                background-color: {t['bg_dark']};
+                background-color: {t.get('input_bg', t['bg_dark'])};
                 color: {t['text']};
                 border: none;
                 padding: 0;
@@ -953,7 +953,7 @@ class ThemeMixin:
             """)
             self.preset_combo.setStyleSheet(f"""
                 QComboBox {{
-                    background-color: {t['bg_medium']};
+                    background-color: {t.get('input_bg', t['bg_medium'])};
                     border: {bw} solid {t['border']};
                     border-radius: 6px;
                     padding: 8px 12px;
@@ -1007,7 +1007,7 @@ class ThemeMixin:
         if hasattr(self, 'theme_combo'):
             self.theme_combo.setStyleSheet(f"""
                 QComboBox {{
-                    background-color: {t['bg_medium']};
+                    background-color: {t.get('input_bg', t['bg_medium'])};
                     border: 1px solid {t['border']};
                     border-radius: 4px;
                     padding: 4px 8px;
@@ -1051,7 +1051,7 @@ class ThemeMixin:
         # 语言 / GUI 字号 / 透明度下拉框（构造时共用 _COMBO_STYLE）
         _combo_qss = f"""
             QComboBox {{
-                background-color: {t['bg_medium']};
+                background-color: {t.get('input_bg', t['bg_medium'])};
                 border: 1px solid {t['border']};
                 border-radius: 4px;
                 padding: 4px 8px;

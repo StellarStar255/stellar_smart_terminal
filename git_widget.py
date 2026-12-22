@@ -1235,7 +1235,7 @@ class GitCommitWidget(QFrame):
         )
         self.message_input.setStyleSheet(f"""
             QPlainTextEdit {{
-                background-color: {self.theme.get('bg_medium', '#16213e')};
+                background-color: {self.theme.get('input_bg', self.theme.get('bg_medium', '#16213e'))};
                 color: {self.theme.get('text', '#eaeaea')};
                 border: 1px solid {self.theme.get('border', '#3d3d5c')};
                 border-radius: 4px;
@@ -1473,7 +1473,7 @@ class GitCommitWidget(QFrame):
 
         self.message_input.setStyleSheet(f"""
             QPlainTextEdit {{
-                background-color: {theme.get('bg_medium', '#16213e')};
+                background-color: {theme.get('input_bg', theme.get('bg_medium', '#16213e'))};
                 color: {theme.get('text', '#eaeaea')};
                 border: 1px solid {theme.get('border', '#3d3d5c')};
                 border-radius: 4px;
@@ -2892,7 +2892,7 @@ class GitHeaderWidget(QFrame):
 
         self.branch_combo.setStyleSheet(f"""
             QComboBox {{
-                background-color: {theme.get('bg_medium', '#16213e')};
+                background-color: {theme.get('input_bg', theme.get('bg_medium', '#16213e'))};
                 color: {theme.get('text', '#eaeaea')};
                 border: 1px solid {theme.get('border', '#3d3d5c')};
                 border-radius: 4px;

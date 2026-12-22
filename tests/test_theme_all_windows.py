@@ -93,6 +93,38 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
         finally:
             self._teardown(wins)
 
+    def test_graphite_workbench_surfaces_and_git_inputs(self):
+        from PyQt6.QtGui import QColor
+        from git_widget import GitHeaderWidget
+        from themes import THEMES
+
+        wins = self._make_windows(1)
+        try:
+            window = wins[0]
+            window._apply_theme('石墨灰')
+            panel = window._ensure_git_panel()
+            header = panel.findChild(GitHeaderWidget)
+            for name in ('石墨灰', '浅色', '石墨灰'):
+                window._apply_theme(name)
+                self.app.processEvents()
+                theme = THEMES[name]
+                path = window.working_dir_combo.lineEdit()
+                self.assertEqual(path.palette().base().color().name(),
+                                 theme.get('input_bg', theme['bg_dark']))
+                for field in (window.command_palette.line_edit, header.branch_combo,
+                              panel.commit_widget.message_input):
+                    field.ensurePolished()
+                    self.assertEqual(field.palette().base().color().name(),
+                                     theme.get('input_bg', theme['bg_medium']))
+                if name == '石墨灰':
+                    levels = [QColor(theme[key]).lightness() for key in
+                              ('terminal_bg', 'bg_dark', 'bg_medium', 'input_bg')]
+                    self.assertGreaterEqual(levels[0], 30)
+                    for low, high in zip(levels, levels[1:]):
+                        self.assertGreaterEqual(high - low, 6)
+        finally:
+            self._teardown(wins)
+
     def test_graphite_start_contrast_and_disabled_state(self):
         from PyQt6.QtGui import QColor
         from themes import THEMES
@@ -183,13 +215,16 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
         original_cursor = QCursor.pos()
 
         def move_to(widget):
-            center = widget.rect().center()
-            QCursor.setPos(widget.mapToGlobal(center))
-            QTest.mouseMove(widget, center)
-            for _ in range(40):
-                if widget.underMouse():
-                    break
-                QTest.qWait(10)
+            # Cocoa can coalesce moves while the toolbar is reflowing.
+            for attempt in range(4):
+                center = widget.rect().center()
+                center.setX(center.x() + attempt % 2)
+                QCursor.setPos(widget.mapToGlobal(center))
+                QTest.mouseMove(widget, center)
+                for _ in range(10):
+                    if widget.underMouse():
+                        return
+                    QTest.qWait(10)
             self.assertTrue(widget.underMouse())
 
         def fill(button):
@@ -199,6 +234,11 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
         try:
             window._set_phone_button_visible(True)
             window.pin_row2_checkbox.setChecked(True)
+            if self.app.platformName() == "cocoa":
+                # Keep pinned application windows from intercepting the real cursor.
+                from PyQt6.QtCore import Qt
+                window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+                window.show()
             window.raise_()
             window.activateWindow()
             if self.app.platformName() == 'cocoa':
