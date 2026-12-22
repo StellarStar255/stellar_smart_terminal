@@ -612,14 +612,18 @@ class TestWorkspacePreferences(unittest.TestCase):
                 self.assertEqual(states[-1], (enabled,) * 4)
 
     def test_settings_menu_releases_submenus_after_toggling_sidebar(self):
-        from PyQt6 import sip
         from i18n import t
 
         w = self.windows[0]
-        opened = []
+        pending = set()
 
         def toggle(menu, *_):
-            opened.extend([menu, *menu.findChildren(QMenu)])
+            # Observe native destruction directly. A SIP wrapper can outlive
+            # its parent-owned submenu and must not be queried after teardown.
+            for item in (menu, *menu.findChildren(QMenu)):
+                key = id(item)
+                pending.add(key)
+                item.destroyed.connect(lambda _obj, k=key: pending.discard(k))
             next(a for a in menu.actions() if a.text() == t('sidebar.full_height')).trigger()
 
         with patch.object(QMenu, 'exec', toggle):
@@ -627,7 +631,7 @@ class TestWorkspacePreferences(unittest.TestCase):
                 w._show_settings_popup_menu()
                 self.assertEqual(w._full_height_sidebar, enabled)
                 self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-                self.assertTrue(all(sip.isdeleted(menu) for menu in opened))
+                self.assertFalse(pending)
 
     def test_sidebar_action_rows_keep_equal_insets_and_compact_button_gaps(self):
         from subprocess import run

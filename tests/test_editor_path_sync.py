@@ -15,7 +15,7 @@ from main_window import MainWindow
 from message_box import MessageBox
 
 
-@pytest.fixture(scope='module')
+@pytest.fixture(scope='session')
 def app():
     return QApplication.instance() or QApplication([])
 

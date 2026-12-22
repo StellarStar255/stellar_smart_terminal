@@ -819,18 +819,26 @@ class LayoutDragTest(unittest.TestCase):
         self.assertTrue(all(r() is None or sip.isdeleted(r()) for r in refs))
 
     def start_api(self, win, index, term):
-        import socket
         from PyQt6.QtTest import QSignalSpy
         manager = win.openai_server_manager
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            port = sock.getsockname()[1]
         started = QSignalSpy(manager.server_started)
-        with patch.dict(os.environ, STELLAR_OPENAI_API_KEY=''):
-            manager.start_server(index, term, port)
+        errors = QSignalSpy(manager.server_error)
         self.addCleanup(manager.stop_all)
-        self.assertTrue(len(started) or started.wait(5000))
-        return manager.servers[index]
+        # Let the actual listening socket claim an ephemeral port atomically.
+        # A probe socket leaves a race between close() and the server thread.
+        with patch.dict(os.environ, STELLAR_OPENAI_API_KEY=''), \
+                patch.object(manager.port_allocator, 'allocate', return_value=0), \
+                patch('main_window.QMessageBox.warning'):
+            manager.start_server(index, term)
+            self.assertTrue(len(started) or started.wait(5000), list(errors))
+        self.assertFalse(list(errors))
+        tab, port = started[0]
+        self.assertEqual(tab, index)
+        self.assertGreater(port, 0)
+        server = manager.servers[index]
+        server.config.port = port
+        manager.port_allocator.allocated[index] = port
+        return server
 
     def test_live_api_and_recording_follow_pane_and_undo(self):
         from http.client import HTTPConnection
