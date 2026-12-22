@@ -48,6 +48,7 @@ TRANSLATIONS = {
     "layout.horizontal": {"zh": "左右分屏", "en": "Side by side", "fr": "Côte à côte"},
     "layout.vertical": {"zh": "上下分屏", "en": "Stacked", "fr": "Superposés"},
     "layout.persist": {"zh": "将目录修改保存到模板", "en": "Save directory changes to template", "fr": "Enregistrer les dossiers dans le modèle"},
+    "pointer.ignore": {"zh": "本次会话忽略此应用", "en": "Ignore this app for this session", "fr": "Ignorer cette application pour cette session"},
     "pointer.title": {"zh": "鼠标诊断与恢复", "en": "Mouse diagnostics and recovery", "fr": "Diagnostic et récupération de la souris"},
     "pointer.ok": {"zh": "界面正在响应。", "en": "The interface is responding.", "fr": "L’interface répond."},
     "pointer.restored": {"zh": "已重置终端的鼠标或焦点状态。", "en": "Reset mouse or focus state.", "fr": "Souris ou focus réinitialisé."},

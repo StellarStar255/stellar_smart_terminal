@@ -16,6 +16,7 @@ TRANSLATIONS = {
     "layout.horizontal": "جنبًا إلى جنب",
     "layout.vertical": "فوق بعضها",
     "layout.persist": "حفظ تغييرات المجلدات في القالب",
+    "pointer.ignore": "تجاهل هذا التطبيق في هذه الجلسة",
     "pointer.title": "تشخيص الماوس واستعادة التحكم",
     "pointer.ok": "الواجهة تستجيب.",
     "pointer.restored": "أُعيد ضبط الماوس أو التركيز.",

@@ -14,13 +14,15 @@ class Cover:
     can_hide: bool
 
 
-def _mac_cover(rows, target, point):
+def _mac_cover(rows, target, point, hit=None):
     # WindowServer and Qt use desktop points, including negative display origins.
     candidate = None
     for row in rows:
         number = row['kCGWindowNumber']
         if number == target:
             return candidate
+        if hit is not None and number != hit:
+            continue
         if candidate or row.get('kCGWindowAlpha', 1) <= 0:
             continue
         b = row['kCGWindowBounds']
@@ -43,15 +45,25 @@ def _mac_cover(rows, target, point):
 def _mac(window, points):
     import objc
     import Quartz as cg
-    from AppKit import NSRunningApplication, NSApplicationActivationPolicyRegular
+    from AppKit import NSRunningApplication, NSApplicationActivationPolicyRegular, NSScreen, NSWindow
 
     native = objc.objc_object(c_void_p=int(window.winId())).window()
     rows = cg.CGWindowListCopyWindowInfo(
         cg.kCGWindowListOptionOnScreenOnly | cg.kCGWindowListExcludeDesktopElements, 0)
     if not rows or native is None:
         raise RuntimeError('Window list unavailable')
+    # AppKit uses the bottom-left of the primary display, even for points on
+    # a secondary display. WindowServer bounds alone include click-through tools.
+    height = NSScreen.screens()[0].frame().size.height
+    target = native.windowNumber()
     for point in points:
-        cover = _mac_cover(rows, native.windowNumber(), point)
+        hit = NSWindow.windowNumberAtPoint_belowWindowWithWindowNumber_(
+            (point.x(), height - point.y()), 0)
+        if hit == target:
+            continue
+        if hit <= 0:
+            raise RuntimeError('No window hit information')
+        cover = _mac_cover(rows, target, point, hit)
         if cover:
             app = NSRunningApplication.runningApplicationWithProcessIdentifier_(cover.pid)
             if app and not app.isTerminated():
@@ -192,7 +204,9 @@ def press_count():
                                                    cg.kCGEventLeftMouseDown)
     if platform == 'windows':
         import ctypes
-        return bool(ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000)
+        # A short press may already be over between samples. The transition
+        # bit is best effort and can be consumed by another application.
+        return bool(ctypes.windll.user32.GetAsyncKeyState(1) & 0x8001)
     if platform == 'xcb' and not os.environ.get('WAYLAND_DISPLAY'):
         return _x_button_down()
     raise RuntimeError('Cannot query button state')
@@ -211,6 +225,7 @@ def _x_button_down():
     except Exception:
         _x_display = None
         raise
+
 
 def hidden(cover):
     platform = QGuiApplication.platformName()

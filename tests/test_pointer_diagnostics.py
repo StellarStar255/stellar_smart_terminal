@@ -258,3 +258,150 @@ def test_x11_minimize_revalidates_client(monkeypatch):
     props['_NET_WM_PID'] = [os.getpid()]
     assert native._x11([point], minimize=COVER) == (None, None)
     root.send_event.assert_called_once()
+
+
+def test_click_through_and_stacked_mac_windows():
+    point = QPoint(-10, 200)
+    target = row(12, os.getpid(), 0)
+    rows = [row(90, 135, 8), row(), target]
+    assert native._mac_cover(rows, 12, point, hit=12) is None
+    assert native._mac_cover(rows, 12, point, hit=89).pid == COVER.pid
+    assert native._mac_cover(rows, 12, point, hit=90).pid == 135
+    assert native._mac_cover(rows, 12, point, hit=51) is None
+
+
+@pytest.fixture
+def observer(window, monkeypatch):
+    app = QApplication.instance()
+    monitor = ui.PointerMonitor(app, type(window))
+    monkeypatch.setattr(app, '_ignored_pointer_apps', set(), raising=False)
+    monkeypatch.setattr(QApplication, 'activeWindow', lambda *_: window)
+    point = window.mapToGlobal(QPoint(50, 50))
+    monkeypatch.setattr(ui.QCursor, 'pos', lambda: point)
+    monkeypatch.setattr(native, 'probe', Mock(return_value=(COVER, point)))
+    monitor.state_changed(Qt.ApplicationState.ApplicationActive)
+    yield monitor
+    monitor.timer.stop()
+    monitor.deleteLater()
+
+
+def test_idle_burst_and_cooldown(observer, window, monkeypatch):
+    counter = Mock(return_value=8)
+    monkeypatch.setattr(native, 'press_count', counter)
+    for _ in range(1000):
+        observer.tick()
+    assert observer.timer.interval() == 1500
+    native.probe.assert_not_called()
+    counter.return_value += 3
+    observer.tick()
+    assert window.findChild(QPushButton, 'pointerNotice')
+    assert observer.timer.interval() == 500
+    for _ in range(100):
+        observer.tick()
+    assert counter.call_count == 1001
+    assert observer.timer.interval() > 60000
+
+
+@pytest.mark.parametrize('changed', [True, False])
+def test_activation_rechecks_missed_press_only_on_return(observer, window, monkeypatch, changed):
+    monkeypatch.setattr(native, 'press_count', Mock(side_effect=[10, 13]))
+    observer.tick()
+    observer.state_changed(Qt.ApplicationState.ApplicationInactive)
+    assert not observer.timer.isActive()
+    assert not window.findChild(QPushButton, 'pointerNotice')
+    if changed:
+        native.probe.return_value = (None, None)
+    observer.state_changed(Qt.ApplicationState.ApplicationActive)
+    observer._resume()
+    assert bool(window.findChild(QPushButton, 'pointerNotice')) != changed
+    assert native.press_count.call_count == 2
+
+
+def test_ignore_applies_to_automatic_checks_only(observer, window, monkeypatch):
+    window._check_pointer()
+    dialog = window.findChild(QDialog, 'pointerCheck')
+    dialog.findChildren(QPushButton)[-1].click()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    monkeypatch.setattr(native, 'press_count', Mock(side_effect=[2, 8]))
+    observer.tick()
+    observer.tick()
+    assert not window.findChild(QPushButton, 'pointerNotice')
+    assert (COVER.pid, COVER.name) in ui._ignored()
+    window._check_pointer()
+    assert COVER.name in window.findChild(QDialog, 'pointerCheck').findChild(QLabel).text()
+
+
+def test_next_cover_needs_new_confirmation(window, monkeypatch):
+    first = window.mapToGlobal(QPoint(50, 50))
+    other = native.Cover(987655, 92, 'Sketch', True)
+    monkeypatch.setattr(native, 'probe', Mock(return_value=(COVER, first)))
+    monkeypatch.setattr(native, 'hidden', Mock(return_value=True))
+    monkeypatch.setattr(native, 'hide_cover', Mock(return_value=True))
+    window._check_pointer()
+    window.findChild(QDialog, 'pointerCheck').findChildren(QPushButton)[2].click()
+    native.probe.return_value = (other, first)
+    QTest.qWait(850)
+    native.hide_cover.assert_called_once_with(window, first, COVER)
+    assert other.name in window.statusbar.currentMessage()
+    assert window.findChild(QPushButton, 'pointerNotice').source == (other.pid, other.name)
+
+
+def test_notice_moves_away_from_blocked_corner(window, monkeypatch):
+    midpoint = window.width() // 2
+
+    def probe(owner, points):
+        for point in points:
+            if owner.mapFromGlobal(point).x() > midpoint:
+                return COVER, point
+        return None, None
+
+    monkeypatch.setattr(native, 'probe', probe)
+    monkeypatch.setattr(type(window), 'isActiveWindow', lambda self: True)
+    ui._notice(window, COVER, window.mapToGlobal(window.rect().topRight()))
+    QTest.qWait(60)
+    button = window.findChild(QPushButton, 'pointerNotice')
+    assert button.isVisible()
+    assert button.mapTo(window, button.rect().topRight()).x() < midpoint
+    assert button.focusPolicy() == Qt.FocusPolicy.NoFocus
+
+
+def test_focus_does_not_follow_moved_or_closed_pane(window):
+    target = window.terminal
+    target.setFocus()
+    window._add_new_tab()
+    current = window.terminal
+    current.setFocus()
+    ui._restore_focus(window, target)
+    assert window.terminal is current
+    window._close_tab(0)
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    ui._restore_focus(window, target)
+    assert window.terminal is current
+
+
+def test_one_intentional_switch_is_not_a_warning(observer, window, monkeypatch):
+    monkeypatch.setattr(native, 'press_count', Mock(side_effect=[10, 11, 100, 102]))
+    observer.tick()
+    observer.state_changed(Qt.ApplicationState.ApplicationInactive)
+    observer.state_changed(Qt.ApplicationState.ApplicationActive)
+    observer._resume()
+    assert not window.findChild(QPushButton, 'pointerNotice')
+    observer.tick()  # New baseline excludes background clicks.
+    assert not window.findChild(QPushButton, 'pointerNotice')
+    observer.tick()
+    assert window.findChild(QPushButton, 'pointerNotice')
+
+
+def test_focus_recovery_never_activates_a_background_app(window, monkeypatch):
+    activate = Mock()
+    target = window.terminal
+    monkeypatch.setattr(window, 'activateWindow', activate)
+    monkeypatch.setattr(window, 'isActiveWindow', lambda: False)
+    monkeypatch.setattr(QApplication, 'focusWidget', lambda: None)
+    monkeypatch.setattr(QApplication, 'activeWindow', lambda: None)
+    monkeypatch.setattr(QApplication, 'applicationState', lambda: Qt.ApplicationState.ApplicationInactive)
+    ui._restore_focus(window, target)
+    activate.assert_not_called()
+    monkeypatch.setattr(QApplication, 'applicationState', lambda: Qt.ApplicationState.ApplicationActive)
+    ui._restore_focus(window, target)
+    activate.assert_called_once()

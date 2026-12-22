@@ -146,7 +146,9 @@ Plenty of handy tools live in the terminal's right-click menu: run presets in on
 
 **If clicks stop working**, release the mouse and press **⌘⌥⇧R** on Mac or **Ctrl+Alt+Shift+R** on Windows and Linux. You can also open **Help → Mouse diagnostics and recovery**. This resets abandoned terminal gestures and checks for floating windows. If the suggested app looks right, use Tab and Space to hide the app on macOS or minimize its window on Windows or X11. Esc closes the dialog without changing other apps.
 
-Repeated missed clicks may trigger a status bar warning while the terminal is active. A window overlap is only a clue. Short clicks can be missed, and external window checks are unavailable under Wayland. You can also switch to the floating app and hide it manually. Diagnostics do not save click locations or terminal input.
+After repeated missed clicks, look for a diagnostic button in the status bar or an uncovered corner of the window. If a floating app took focus, switch back to the terminal to let it recheck. After each confirmed action, the terminal checks for a second obstruction. Each app requires separate confirmation. **Ignore this app for this session** silences automatic alerts for that running app across all terminal windows. Manual checks remain available.
+
+Short clicks may go undetected, especially on Windows and X11. Wayland does not expose external windows to this check. You can switch to the floating app and hide it manually. Click positions are used in memory for rechecks and never written to the log.
 
 If the UI heartbeat pauses for three seconds, the rotating log at `~/.smart_terminal_logs/smart_terminal.log` records stack locations, window and pane counts and recent output volume. The diagnostic excludes terminal text. Open **Log → UI stalls** to review the latest 100 events and select a stack. Heartbeat gaps include the sampling interval. A ≥ marks a lower bound when the recovery record is missing. Set `STELLAR_UI_WATCHDOG=0` before launch to disable it.
 

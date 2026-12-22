@@ -16,6 +16,7 @@ TRANSLATIONS = {
     "layout.horizontal": "Nebeneinander",
     "layout.vertical": "Übereinander",
     "layout.persist": "Ordneränderungen in Vorlage speichern",
+    "pointer.ignore": "Diese App für diese Sitzung ignorieren",
     "pointer.title": "Mausdiagnose und Wiederherstellung",
     "pointer.ok": "Die Oberfläche reagiert.",
     "pointer.restored": "Maus oder Fokus zurückgesetzt.",

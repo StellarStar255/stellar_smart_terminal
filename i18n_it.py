@@ -16,6 +16,7 @@ TRANSLATIONS = {
     "layout.horizontal": "Affiancati",
     "layout.vertical": "Sovrapposti",
     "layout.persist": "Salva le cartelle nel modello",
+    "pointer.ignore": "Ignora questa app per la sessione",
     "pointer.title": "Diagnosi e ripristino del mouse",
     "pointer.ok": "L’interfaccia risponde.",
     "pointer.restored": "Mouse o stato attivo ripristinato.",

@@ -16,6 +16,7 @@ TRANSLATIONS = {
     "layout.horizontal": "Lado a lado",
     "layout.vertical": "Empilhados",
     "layout.persist": "Salvar pastas no modelo",
+    "pointer.ignore": "Ignorar este aplicativo nesta sessão",
     "pointer.title": "Diagnóstico e recuperação do mouse",
     "pointer.ok": "A interface responde.",
     "pointer.restored": "Mouse ou foco redefinido.",
