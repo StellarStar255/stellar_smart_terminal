@@ -26,9 +26,6 @@ from PyQt6.QtWidgets import (QAbstractItemView, QHeaderView, QTableWidget, QTabl
 from app_logging import get_logger
 from mobile_discovery import Advertisement, ping_route, tailscale_binary, transport_path
 from mobile_lock import LockMonitor
-from mobile_relay import MAX_RELAYS, overlay
-from mobile_relay_ui import RelayPage
-import relay_maintenance
 from mobile_output import screen_colors, scrollback_page
 from i18n import get_language, t
 
@@ -368,6 +365,22 @@ def phone_screen(screen, include_cursor):
     return (content if len(content) >= len(before) else before), len(before.encode("utf-16-le")) // 2
 
 
+def _relay_components():
+    # A managed desktop may deny access to individual optional source files.
+    # Do not import the SSH manager while merely building a terminal toolbar.
+    try:
+        import mobile_relay
+        import relay_maintenance
+        from mobile_relay_ui import RelayPage
+    except (OSError, ModuleNotFoundError) as exc:
+        if isinstance(exc, ModuleNotFoundError) and exc.name not in {
+                "mobile_relay", "mobile_relay_ui", "relay_maintenance"}:
+            raise
+        logger.warning("Relay management unavailable (%s). Check installation and file access.", type(exc).__name__)
+        return None, None, None
+    return mobile_relay, relay_maintenance, RelayPage
+
+
 class Pairing(QDialog):
     def __init__(self, owner, terminal, device_file=None):
         super().__init__(owner)
@@ -528,6 +541,8 @@ class Pairing(QDialog):
         self.end_reason = "stopped"
         self.expiry_label = QLabel()
         self.expiry_label.setWordWrap(True)
+        self._relay, self._maintenance, self._relay_page_type = _relay_components()
+        self._unmanaged_routes = False
         self.relay_routes = []
         self.relay_hops = {}
         self.next_maintenance = 0
@@ -649,7 +664,14 @@ class Pairing(QDialog):
         self.all_devices.setMenu(management_menu(self.all_devices, self))
         devices.addWidget(self.all_devices)
         devices.addWidget(self.revoke)
-        self.relay_page = RelayPage(self, label)
+        if self._relay_page_type is None:
+            self.relay_page = QLabel(label(
+                "中继组件缺失或无法读取，已停用中继管理和自动维护。请检查安装文件或联系管理员。",
+                "Relay components are missing or inaccessible. Management and automatic maintenance "
+                "are disabled. Check the installation or contact your administrator."))
+            self.relay_page.setWordWrap(True)
+        else:
+            self.relay_page = self._relay_page_type(self, label)
         self.pages.addTab(self.relay_page, label("中继", "Relays"))
         self.pages.currentChanged.connect(self.update_overview)
         layout.addWidget(self.settings_warning)
@@ -748,6 +770,7 @@ class Pairing(QDialog):
         except (OSError, ValueError, KeyError, TypeError):
             return
         self.settings_hash = digest
+        self._unmanaged_routes = self._relay is None and bool(record.get("relayRoutes"))
         self.relay_routes = self.saved_routes(record)
         if isinstance(record.get("name"), str):
             self.nickname.setText(record["name"])
@@ -1485,9 +1508,12 @@ class Pairing(QDialog):
         self.activateWindow()
 
     def forget(self):
-        if self.relay_routes or self.relay_page.busy:
+        if self._unmanaged_routes or self.relay_routes or (self._relay and self.relay_page.busy):
             warning = label("撤销后会在 SSH 可用时清理新版中继。旧版需手动清理。确认撤销？",
                             "New listeners will be removed when SSH is available. Remove legacy ones manually. Revoke?")
+            if self._unmanaged_routes:
+                warning = label("中继管理不可用，撤销配对后需手动清理中继。确认撤销？",
+                                "Relay management is unavailable. Remove listeners manually after revocation. Revoke?")
             if QMessageBox.question(self, self.revoke.text(), warning,
                                     defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
@@ -1498,12 +1524,12 @@ class Pairing(QDialog):
                     raise ValueError("Pairing changed")
             if self.relay_routes and expected and self.device_file.exists():
                 try:
-                    relay_maintenance.queue_retirement(self.device_file, self.relay_routes, json.loads(self.device_file.read_text()))
+                    self._maintenance.queue_retirement(self.device_file, self.relay_routes, json.loads(self.device_file.read_text()))
                 except (OSError, ValueError, KeyError):
                     logger.warning("Could not queue listener cleanup")
             self.device_file.unlink(missing_ok=True)
             if self.relay_routes:
-                relay_maintenance.start_cleanup(self.device_file.parent)
+                self._maintenance.start_cleanup(self.device_file.parent)
             self.end_reason = "revoked"
             self.stop()
             mark_review(self.device_file, False)
@@ -1631,7 +1657,7 @@ class Pairing(QDialog):
             return
         if not self.persistent or not self.valid():
             return
-        if self.server.isListening() and overlay(self.host.currentText()):
+        if self.server.isListening() and self._relay and self._relay.overlay(self.host.currentText()):
             self.reload_routes()
             self.maintain_routes()
         if self.phone is not None:
@@ -1670,13 +1696,12 @@ class Pairing(QDialog):
         self.advertise()
         self.wait_for_phone()
 
-    @staticmethod
-    def saved_routes(record):
+    def saved_routes(self, record):
         routes = record.get("relayRoutes")
-        if not isinstance(routes, list):
+        if not self._relay or not isinstance(routes, list):
             return []
-        return [r for r in routes[:MAX_RELAYS] if isinstance(r, dict)
-                and all(overlay(r.get(k)) for k in ("host", "phone", "desktop"))
+        return [r for r in routes[:self._relay.MAX_RELAYS] if isinstance(r, dict)
+                and all(self._relay.overlay(r.get(k)) for k in ("host", "phone", "desktop"))
                 and isinstance(r.get("alias"), str)]
 
     def reload_routes(self):
@@ -1695,10 +1720,10 @@ class Pairing(QDialog):
             self.apply_routes(routes)
 
     def maintain_routes(self):
-        if time.monotonic() >= self.next_maintenance and self.persistent and overlay(self.host.currentText()):
+        if time.monotonic() >= self.next_maintenance and self.persistent and self._relay and self._relay.overlay(self.host.currentText()):
             interval = 30 if len(self.relay_routes) > 1 else 60
             self.next_maintenance = time.monotonic() + (interval if self.approved else 240)
-            relay_maintenance.maintain(self, paired_files())
+            self._maintenance.maintain(self, paired_files())
 
     def set_relay_routes(self, routes, opt_out=None, ssh_key=None):
         record = json.loads(self.device_file.read_text())
@@ -1739,7 +1764,7 @@ class Pairing(QDialog):
         self.route_status.hide()
 
     def update_route_status(self):
-        if not self.approved or self.phone is None or not overlay(self.host.currentText()):
+        if not self.approved or self.phone is None or not self._relay or not self._relay.overlay(self.host.currentText()):
             self.route_status.hide()
             return
         peer = self.phone.peerAddress().toString()
@@ -1764,7 +1789,7 @@ class Pairing(QDialog):
         if not self.approved or self.phone is None or network_kind(self.host.currentText()) != "tailscale":
             return None
         peer = self.phone.peerAddress().toString()
-        return peer if overlay(peer) and peer not in self.relay_hosts() else None
+        return peer if self._relay and self._relay.overlay(peer) and peer not in self.relay_hosts() else None
 
     def try_direct(self, *, sample=False):
         # Ask the installed client to negotiate a path to this authenticated
@@ -2506,7 +2531,7 @@ class Pairing(QDialog):
             frame["computer"] = self.computer_name
             frame["connectionID"] = self.connection_id
             frame["handover"] = self.persistent
-            if self.persistent and overlay(self.host.currentText()):
+            if self.persistent and self._relay and self._relay.overlay(self.host.currentText()):
                 frame["desktopHost"] = self.host.currentText()
                 frame["relayHosts"] = self.relay_hosts()
                 peer = self.phone.peerAddress().toString()
@@ -3124,7 +3149,11 @@ def popup_phone_menu(owner, point):
 def start_saved_shares(owner):
     if sip.isdeleted(owner) or getattr(owner, "_batch_closing", False):
         return
-    relay_maintenance.start_cleanup(pairing_file().parent)
+    folder = pairing_file().parent
+    if any(folder.glob("retire-*.json")):
+        _, maintenance, _ = _relay_components()
+        if maintenance is not None:
+            maintenance.start_cleanup(folder)
     for path in paired_files():
         if requires_review(path):
             continue
