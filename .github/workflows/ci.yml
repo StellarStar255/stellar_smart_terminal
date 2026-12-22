@@ -67,6 +67,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1920x1200x24" bash -ec '
             openbox --sm-disable &
             python -m pytest -q --timeout=60 --timeout-method=thread tests/test_editor_path_sync.py tests/test_recording_safety.py tests/test_local_transfer_safety.py
+            python -m pytest -q --timeout=60 --timeout-method=thread tests/test_pointer_diagnostics.py tests/test_terminal_tab_click.py tests/test_theme_all_windows.py tests/test_git_panel_lazy_theme.py
             python -m pytest -q --timeout=60 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py
           '
 
@@ -138,6 +139,7 @@ jobs:
         shell: cmd
         run: |
           python -m pytest -q --timeout=60 --timeout-method=thread tests/test_editor_path_sync.py tests/test_recording_safety.py tests/test_local_transfer_safety.py || exit /b 1
+          python -m pytest -q --timeout=60 --timeout-method=thread tests/test_pointer_diagnostics.py tests/test_terminal_tab_click.py tests/test_theme_all_windows.py tests/test_git_panel_lazy_theme.py || exit /b 1
           python -m pytest -q --timeout=60 --timeout-method=thread tests/test_layout_drag.py tests/test_tab_drag_preview.py || exit /b 1
 
       - name: Directory toolbar resizing and overflow (Windows)

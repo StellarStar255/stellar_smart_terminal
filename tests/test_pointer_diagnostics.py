@@ -59,7 +59,8 @@ def window(tmp_path, monkeypatch, pointer_app):
     app.processEvents()
 
 
-def test_keyboard_and_permissions(window, monkeypatch):
+def test_keyboard_and_permissions(window, monkeypatch, activate_test_window):
+    activate_test_window(window)
     action = window.shortcut_actions['check_pointer']
     assert action in window._help_menu.actions()
     key = action.shortcut()

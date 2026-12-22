@@ -349,7 +349,7 @@ def test_move_here_shortcut_and_undo(panel, tmp_path):
             index = widget._proxy.mapFromSource(widget.model.index(str(path)))
             if index.isValid() and tree.visualRect(index).isValid():
                 QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualRect(index).center())
-                assert widget._proxy.filePath(tree.currentIndex()) == str(path)
+                assert Path(widget._proxy.filePath(tree.currentIndex())) == path
                 return
             QTest.qWait(10)
         pytest.fail("Tree did not load selection")
@@ -357,7 +357,7 @@ def test_move_here_shortcut_and_undo(panel, tmp_path):
     try:
         select(source)
         QTest.keyClick(tree, Qt.Key.Key_C, ctrl)
-        assert clipboard.effective_items() == [('local', str(source))]
+        assert [(kind, Path(item)) for kind, item in clipboard.effective_items()] == [('local', source)]
         select(target)
         widget.search_edit.setFocus()
         QTest.keyClick(widget.search_edit, Qt.Key.Key_V, move)
@@ -366,12 +366,12 @@ def test_move_here_shortcut_and_undo(panel, tmp_path):
         QTest.qWait(50)
         tree.setFocus()
         select(target)
-        assert tree.hasFocus() and widget._selected_target_directory() == str(target)
+        assert tree.hasFocus() and Path(widget._selected_target_directory()) == target
         QTest.keyClick(tree, Qt.Key.Key_V, move)
         assert not source.exists() and (target / source.name).read_text() == 'map'
         assert not clipboard.has_pastable()
         QTest.qWait(100)
-        assert widget._selection_paths_including(None) == [str(target / source.name)]
+        assert list(map(Path, widget._selection_paths_including(None))) == [target / source.name]
         assert tree.visualRect(tree.currentIndex()).isValid()
         QTest.keyClick(tree, Qt.Key.Key_Z, ctrl)
         assert source.read_text() == 'map' and not (target / source.name).exists()
@@ -589,7 +589,7 @@ def test_tree_duplicate_paths_preview(panel, tmp_path, files_clipboard):
     tree = widget.tree_view
     paths = [tmp_path / 'leaf.txt', tmp_path / '木🌿.txt']
     for path in paths:
-        path.write_text(path.stem)
+        path.write_text(path.stem, encoding='utf-8')
     widget.show()
     widget.activateWindow()
     tree.setFocus()
@@ -599,19 +599,19 @@ def test_tree_duplicate_paths_preview(panel, tmp_path, files_clipboard):
     widget.file_preview_requested.connect(lambda path, line: previews.append(path))
     tree.setCurrentIndex(widget._proxy.mapFromSource(widget.model.index(str(paths[0]))))
     QTest.keyClick(tree, Qt.Key.Key_Space)
-    assert previews == [str(paths[0])]
+    assert list(map(Path, previews)) == [paths[0]]
     flags = QItemSelectionModel.SelectionFlag
     tree.selectionModel().select(widget._proxy.mapFromSource(widget.model.index(str(paths[1]))),
                                  flags.Select | flags.Rows)
     ctrl = Qt.KeyboardModifier.ControlModifier
     QTest.keyClick(tree, Qt.Key.Key_C, ctrl)
-    assert {url.toLocalFile() for url in QApplication.clipboard().mimeData().urls()} == set(map(str, paths))
+    assert {Path(url.toLocalFile()) for url in QApplication.clipboard().mimeData().urls()} == set(paths)
     QTest.keyClick(tree, Qt.Key.Key_C, ctrl | Qt.KeyboardModifier.AltModifier)
     text = QApplication.clipboard().text()
-    assert set(text.splitlines()) == set(map(str, paths))
+    assert set(map(Path, text.splitlines())) == set(paths)
     QTest.keyClick(tree, Qt.Key.Key_D, ctrl)
     assert QApplication.clipboard().text() == text and not warning.called
-    assert all((tmp_path / (p.stem + ' (1).txt')).read_text() == p.stem for p in paths)
+    assert all((tmp_path / (p.stem + ' (1).txt')).read_text(encoding='utf-8') == p.stem for p in paths)
 
 
 def test_batch_duplicate_max_names_and_links(panel, tmp_path):
@@ -816,14 +816,14 @@ def test_shortcuts_file_info_hidden_enter_and_cancel(panel, files_clipboard, tmp
     edits = []
     widget.file_edit_requested.connect(lambda p, line: edits.append(p))
     QTest.keyClick(tree, Qt.Key.Key_Down, ctrl)
-    assert edits == [str(path)]
+    assert list(map(Path, edits)) == [path]
     before = widget.is_showing_hidden()
     with patch.object(widget, '_save_show_hidden'):
         QTest.keyClick(tree, Qt.Key.Key_Period, ctrl | Qt.KeyboardModifier.ShiftModifier)
         assert widget.is_showing_hidden() != before
     tree.setCurrentIndex(widget._proxy.mapFromSource(widget.model.index(str(folder))))
     QTest.keyClick(tree, Qt.Key.Key_Down, ctrl)
-    assert widget._current_path == str(folder) and not warning.called
+    assert Path(widget._current_path) == folder and not warning.called
 
 
 def test_trash_failure_never_deletes(panel, tmp_path):

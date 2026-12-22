@@ -38,6 +38,7 @@ dependencies = [
     "wcwidth>=0.2.13",
     "paramiko>=3.0.0",
     "requests>=2.28.0",
+    "python-xlib>=0.33; sys_platform == 'linux'",
     "pyobjc-framework-Quartz; sys_platform == 'darwin'",
     "pyobjc-framework-Security; sys_platform == 'darwin'",
 ]
@@ -78,6 +79,10 @@ py-modules = [
     "tab_layout",
     "workspace_templates",
     "ui_watchdog",
+    "pointer_diagnostics",
+    "pointer_native",
+    "explorer_operations",
+    "explorer_resume",
     "app_updater",
     "command_palette",
     "config_schema",
