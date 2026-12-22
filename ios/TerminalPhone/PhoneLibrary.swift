@@ -295,8 +295,8 @@ struct DraftBox: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: { request in
-                Text("来源 · " + request.value.project + "\n目标 · " + link.destinationLabel +
-                     (link.draft.isEmpty ? "" : "\n会替换当前草稿。") + "\n仅填入编辑框，不会发送。")
+                let warning = link.draft.isEmpty ? "" : "\n会替换当前草稿。"
+                Text(verbatim: "来源 · \(request.value.project)\n目标 · \(link.destinationLabel)\(warning)\n仅填入编辑框，不会发送。")
             }
             .alert(deleting?.unsaved == true ? "放弃未保存的修改？已保存的版本将保留。" : "删除这条草稿？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { entry in
                 Button(entry.unsaved ? "放弃修改" : "删除", role: .destructive) {

@@ -264,7 +264,7 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
         subprocess.run(["xcodebuild", "-quiet", "-project", str(project / "TerminalPhone.xcodeproj"),
                         "-scheme", "TerminalPhone", "-destination", "id=" + device,
                         "-derivedDataPath", str(build), "PRODUCT_BUNDLE_IDENTIFIER=" + bundle,
-                        "build"], check=True, timeout=150)
+                        "build"], check=True, timeout=360)
         sim("install", device, str(build / "Build/Products/Debug-iphonesimulator/TerminalPhone.app"))
         try:
             result = Path(sim("get_app_container", device, bundle, "data")) / "Documents/result"
