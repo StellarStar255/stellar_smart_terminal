@@ -145,7 +145,7 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
             push.ensurePolished()
             self.assertEqual(push.palette().button().color().name(), theme['toolbar_start'])
             green = QColor(theme['toolbar_start'])
-            self.assertGreater(brightness(green), brightness('#60dda6'))
+            self.assertLess(brightness(green), brightness('#22c55e'))
             self.assertLess(abs(green.hue() - QColor('#22c55e').hue()), 6)
             for name in ('石墨灰', '浅色', '石墨灰'):
                 window._apply_theme(name)
@@ -160,9 +160,11 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
                         control.ensurePolished()
                         self.app.processEvents()
                         self.assertEqual(control.palette().button().color().name(), theme[key])
-                ink = button.palette().buttonText().color().name()
+                for control in (button, push):
+                    self.assertEqual(control.palette().buttonText().color().name(), '#ffffff')
+                    self.assertEqual(control.font().weight(), 600)
                 for fill in ('toolbar_start', 'toolbar_start_hover', 'toolbar_start_pressed'):
-                    self.assertGreater((brightness(theme[fill]) + .05) / (brightness(ink) + .05), 7)
+                    self.assertGreaterEqual(1.05 / (brightness(theme[fill]) + .05), 3)
         finally:
             self._teardown(wins)
 

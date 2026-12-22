@@ -1350,7 +1350,7 @@ class GitCommitWidget(QFrame):
                 border-radius: 4px;
                 padding: 8px 16px;
                 font-size: 13px;
-                font-weight: bold;
+                font-weight: {'600' if 'toolbar_start' in theme else 'bold'};
             }}
             QPushButton:hover {{
                 background-color: {_push_hover};

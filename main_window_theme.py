@@ -484,6 +484,9 @@ class ThemeMixin:
         """ + self._message_box_qss(t)
         if 'toolbar_start' in t:
             window_style += f"""
+                QToolBar QPushButton#startBtn {{
+                    font-weight: 600;
+                }}
                 QToolBar QPushButton#startBtn:enabled:pressed {{
                     background-color: {t['toolbar_start_pressed']};
                 }}
