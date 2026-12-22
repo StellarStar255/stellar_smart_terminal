@@ -628,6 +628,7 @@ TRANSLATIONS = {
     "explorer.copy": "Copiar",
     "explorer.cut": "Recortar",
     "explorer.paste": "Colar",
+    "explorer.move_here": "Mover para cá",
     "explorer.paste_with_label": "Colar ({label})",
     "explorer.copy_ancestor": "A pasta de destino contém a fonte e não pode ser substituída.",
     "explorer.move_inside": "O destino não pode ser a pasta em si ou uma subpasta.",

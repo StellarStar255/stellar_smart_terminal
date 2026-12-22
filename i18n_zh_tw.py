@@ -628,6 +628,7 @@ TRANSLATIONS = {
     "explorer.copy": "複製",
     "explorer.cut": "剪下",
     "explorer.paste": "貼上",
+    "explorer.move_here": "移到這裡",
     "explorer.paste_with_label": "貼上 ({label})",
     "explorer.copy_ancestor": "原始檔位於目標資料夾中，無法覆蓋該資料夾。",
     "explorer.move_inside": "目標不能是該資料夾本身或其子目錄。",

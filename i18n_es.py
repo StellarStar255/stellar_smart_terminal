@@ -663,6 +663,7 @@ TRANSLATIONS = {
     "explorer.copy": "Copiar",
     "explorer.cut": "Cortar",
     "explorer.paste": "Pegar",
+    "explorer.move_here": "Mover aquí",
     "explorer.paste_with_label": "Pegar ({label})",
     "explorer.copy_ancestor": "La carpeta de destino contiene el origen y no se puede reemplazar.",
     "explorer.move_inside": "El destino no puede ser la propia carpeta ni una de sus subcarpetas.",

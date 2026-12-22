@@ -628,6 +628,7 @@ TRANSLATIONS = {
     "explorer.copy": "Kopieren",
     "explorer.cut": "Ausschneiden",
     "explorer.paste": "Einfügen",
+    "explorer.move_here": "Hierher verschieben",
     "explorer.paste_with_label": "Einfügen ({label})",
     "explorer.copy_ancestor": "Der Zielordner enthält die Quelle und kann nicht ersetzt werden.",
     "explorer.move_inside": "Das Ziel kann nicht der Ordner selbst oder ein Unterordner sein.",

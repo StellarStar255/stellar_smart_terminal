@@ -721,6 +721,7 @@ TRANSLATIONS = {
     "explorer.copy": {"zh": "复制", "en": "Copy", "fr": "Copier"},
     "explorer.cut": {"zh": "剪切", "en": "Cut", "fr": "Couper"},
     "explorer.paste": {"zh": "粘贴", "en": "Paste", "fr": "Coller"},
+    "explorer.move_here": {"zh": "移动到这里", "en": "Move Here", "fr": "Déplacer ici"},
     "explorer.paste_with_label": {"zh": "粘贴 ({label})", "en": "Paste ({label})", "fr": "Coller ({label})"},
     "explorer.copy_ancestor": {"zh": "源文件位于目标文件夹中，无法覆盖该文件夹。", "en": "The destination folder contains the source and cannot be replaced.", "fr": "Le dossier de destination contient la source et ne peut pas être remplacé."},
     "explorer.move_inside": {"zh": "目标不能是该文件夹本身或其子目录。", "en": "The destination cannot be the folder itself or a subfolder.", "fr": "La destination ne peut pas être ce dossier ou un de ses sous-dossiers."},

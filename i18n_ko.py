@@ -628,6 +628,7 @@ TRANSLATIONS = {
     "explorer.copy": "복사",
     "explorer.cut": "잘라내기",
     "explorer.paste": "붙여넣기",
+    "explorer.move_here": "여기로 이동",
     "explorer.paste_with_label": "붙여넣기({label})",
     "explorer.copy_ancestor": "대상 폴더에 원본이 있어 덮어쓸 수 없습니다.",
     "explorer.move_inside": "폴더 자체나 하위 폴더를 대상으로 지정할 수 없습니다.",

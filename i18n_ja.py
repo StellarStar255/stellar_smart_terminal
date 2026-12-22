@@ -663,6 +663,7 @@ TRANSLATIONS = {
     "explorer.copy": "コピー",
     "explorer.cut": "切り取り",
     "explorer.paste": "貼り付け",
+    "explorer.move_here": "ここに移動",
     "explorer.paste_with_label": "貼り付け（{label}）",
     "explorer.copy_ancestor": "コピー先のフォルダーがコピー元を含むため、置き換えられません。",
     "explorer.move_inside": "移動先に同じフォルダーやそのサブフォルダーは指定できません。",

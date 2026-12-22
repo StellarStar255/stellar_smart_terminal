@@ -628,6 +628,7 @@ TRANSLATIONS = {
     "explorer.copy": "Копировать",
     "explorer.cut": "Вырезать",
     "explorer.paste": "Вставить",
+    "explorer.move_here": "Переместить сюда",
     "explorer.paste_with_label": "Вставить ({label})",
     "explorer.copy_ancestor": "В целевой папке находится исходная папка, поэтому заменить её нельзя.",
     "explorer.move_inside": "Нельзя выбрать в качестве назначения саму папку или одну из её вложенных папок.",

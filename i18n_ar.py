@@ -628,6 +628,7 @@ TRANSLATIONS = {
     "explorer.copy": "نسخ",
     "explorer.cut": "قص",
     "explorer.paste": "لصق",
+    "explorer.move_here": "نقل إلى هنا",
     "explorer.paste_with_label": "لصق ({label})",
     "explorer.copy_ancestor": "يحتوي المجلد الهدف على المصدر ولا يمكن استبداله.",
     "explorer.move_inside": "لا يمكن اختيار المجلد نفسه أو أحد مجلداته الفرعية كوجهة.",

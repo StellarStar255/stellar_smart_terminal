@@ -1286,6 +1286,32 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         paste_sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         paste_sc.activated.connect(self._paste_via_shortcut)
 
+        # Finder chooses move at paste time. Never claim this in a rename editor.
+        if sys.platform == 'darwin':
+            move_sc = QShortcut(QKeySequence('Ctrl+Alt+V'), self.tree_view)
+            move_sc.setContext(Qt.ShortcutContext.WidgetShortcut)
+            move_sc.setAutoRepeat(False)
+            move_sc.activated.connect(lambda: self._move_here(self._selected_target_directory()))
+
+    def _move_here(self, target_dir, expected_items=None):
+        # A menu can outlive its clipboard selection. Don't move a new batch.
+        if expected_items is not None and explorer_clipboard.effective_items() != expected_items:
+            return
+        self._clipboard_paste_into(target_dir, move_mode=True)
+
+    def _add_paste_actions(self, menu, target_dir):
+        items = explorer_clipboard.effective_items()
+        if not items:
+            return
+        paste = menu.addAction(t("explorer.paste_with_label", label=explorer_clipboard.describe()))
+        paste.triggered.connect(lambda: self._clipboard_paste_into(target_dir))
+        if not explorer_clipboard.is_cut() and all(item[0] == 'local' for item in items):
+            caption = t("explorer.move_here")
+            if sys.platform == 'darwin':
+                caption += "\t" + QKeySequence('Ctrl+Alt+V').toString(QKeySequence.SequenceFormat.NativeText)
+            move = menu.addAction(caption)
+            move.triggered.connect(lambda: self._move_here(target_dir, items))
+
     def _paste_via_shortcut(self):
         """Cmd+V：粘贴到当前选中项目录（或当前根目录）"""
         self._clipboard_paste_into(self._selected_target_directory())
@@ -2522,11 +2548,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 lambda: self._clipboard_copy_selection(file_path, cut=True))
 
             paste_target = file_path if is_dir else os.path.dirname(file_path)
-            if explorer_clipboard.has_pastable():
-                paste_action = menu.addAction(
-                    t("explorer.paste_with_label", label=explorer_clipboard.describe())
-                )
-                paste_action.triggered.connect(lambda: self._clipboard_paste_into(paste_target))
+            self._add_paste_actions(menu, paste_target)
 
             menu.addSeparator()
 
@@ -2575,12 +2597,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
             if explorer_clipboard.has_pastable():
                 menu.addSeparator()
-                paste_action = menu.addAction(
-                    t("explorer.paste_with_label", label=explorer_clipboard.describe())
-                )
-                paste_action.triggered.connect(
-                    lambda: self._clipboard_paste_into(self._current_path)
-                )
+                self._add_paste_actions(menu, self._current_path)
 
             menu.addSeparator()
 
@@ -2959,13 +2976,16 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         """把剪贴板里的项目粘贴到 target_dir。
 
         语义（与 Finder/VS Code 风格一致）：
-        - 源文件夹 == 目标文件夹 → 自动加 "(N)" 序号尾缀，不弹窗。
+        - 同目录复制自动加 "(N)" 序号尾缀，同目录移动跳过。
         - 跨文件夹 / 跨面板冲突 → 弹一次窗，三选一：覆盖 / 保留二者（加尾缀）/ 取消，
           可勾选 "对剩余冲突应用相同操作" 一次性处理多个文件。
         """
         from_clipboard = items is None
         items = list(explorer_clipboard.effective_items() if from_clipboard else items)
         if not items or not target_dir:
+            return
+        move_here = from_clipboard and move_mode is True
+        if move_here and any(item[0] != "local" for item in items):
             return
         if self._active_transfer_job() is not None:
             self._reopen_transfer_job()
@@ -2997,6 +3017,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             retry_failed=retry_failed if any(item[0] == 'remote' for item in items) else None)
 
         moved = []
+        completed_moves = set()
         batch_cancel = TransferCancellation()
         if job is not None:
             job.force_canceled.connect(batch_cancel.cancel)
@@ -3041,6 +3062,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                         break
                     undo_entry = fut.result()
                     if move_mode:
+                        completed_moves.add(src)
                         if undo_entry is not None:
                             moved.append((src, dst, undo_entry))
                         self.file_renamed.emit(src, dst)
@@ -3085,7 +3107,13 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if moved:
             self._move_history.append(moved)
         failures = self._end_transfer_job(job)
-        if move_mode and cut_token and cut_token == explorer_clipboard.cut_token():
+        if move_here:
+            # Retire stale paths only in Explorer. Never replace the OS clipboard
+            # or a different selection copied while the transfer was in progress.
+            if (completed_moves and explorer_clipboard.effective_items() == items
+                    and explorer_clipboard.cut_token() == cut_token):
+                explorer_clipboard.set_items([it for it in items if it[1] not in completed_moves])
+        elif move_mode and cut_token and cut_token == explorer_clipboard.cut_token():
             # 剪切是一次性的：来源已被移走，残留的剪贴板路径已失效
             explorer_clipboard.clear()
         # 失败已经逐行写在统一窗口里了，就不再叠一个弹窗；没有窗口

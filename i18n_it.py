@@ -628,6 +628,7 @@ TRANSLATIONS = {
     "explorer.copy": "Copia",
     "explorer.cut": "Taglia",
     "explorer.paste": "Incolla",
+    "explorer.move_here": "Sposta qui",
     "explorer.paste_with_label": "Incolla ({label})",
     "explorer.copy_ancestor": "La cartella di destinazione contiene la fonte e non può essere sostituita.",
     "explorer.move_inside": "La destinazione non può essere la cartella stessa o una sottocartella.",

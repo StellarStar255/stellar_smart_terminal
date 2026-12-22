@@ -315,3 +315,129 @@ def test_force_stop_during_overwrite(panel, tmp_path):
     assert not warning.called
     assert dst.read_text() == 'old'
     assert list(target.iterdir()) == [dst]
+
+
+def test_move_here_shortcut_and_undo(panel, tmp_path):
+    import sys
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    import explorer_clipboard as clipboard
+
+    if sys.platform != 'darwin':
+        pytest.skip("Finder shortcut")
+    widget, warning = panel
+    tree = widget.tree_view
+    source = tmp_path / "river.txt"
+    source.write_text("map")
+    target = tmp_path / "atlas"
+    target.mkdir()
+    widget.show()
+    widget.activateWindow()
+    tree.setFocus()
+    assert QTest.qWaitForWindowActive(widget)
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    move = ctrl | Qt.KeyboardModifier.AltModifier
+
+    def select(path):
+        for _ in range(100):
+            index = widget._proxy.mapFromSource(widget.model.index(str(path)))
+            if index.isValid() and tree.visualRect(index).isValid():
+                QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualRect(index).center())
+                assert widget._proxy.filePath(tree.currentIndex()) == str(path)
+                return
+            QTest.qWait(10)
+        pytest.fail("Tree did not load selection")
+
+    try:
+        select(source)
+        QTest.keyClick(tree, Qt.Key.Key_C, ctrl)
+        assert clipboard.effective_items() == [('local', str(source))]
+        select(target)
+        widget.search_edit.setFocus()
+        QTest.keyClick(widget.search_edit, Qt.Key.Key_V, move)
+        assert source.exists() and not (target / source.name).exists()
+        widget.search_edit.clear()
+        QTest.qWait(50)
+        tree.setFocus()
+        select(target)
+        assert tree.hasFocus() and widget._selected_target_directory() == str(target)
+        QTest.keyClick(tree, Qt.Key.Key_V, move)
+        assert not source.exists() and (target / source.name).read_text() == 'map'
+        assert not clipboard.has_pastable()
+        QTest.keyClick(tree, Qt.Key.Key_Z, ctrl)
+        assert source.read_text() == 'map' and not (target / source.name).exists()
+        assert not warning.called
+    finally:
+        QApplication.clipboard().clear()
+        clipboard.clear()
+
+
+def test_move_here_external_urls_and_menu(panel, tmp_path):
+    from PyQt6.QtCore import QMimeData, QPoint, QUrl
+    import explorer_clipboard as clipboard
+    from i18n import t
+
+    widget, warning = panel
+    system = QApplication.clipboard()
+    source = tmp_path / "maps"
+    source.mkdir()
+    paths = [source / "oak.txt", source / "forest"]
+    paths[0].write_text("seed")
+    paths[1].mkdir()
+    (paths[1] / "pine.txt").write_text("cone")
+    try:
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
+        system.setMimeData(mime)
+        widget._move_here(str(source))
+        assert all(p.exists() for p in paths) and clipboard.has_pastable()
+        menu = widget._build_context_menu(QPoint(-1, -1))
+        action = next(a for a in menu.actions() if a.text().split('\t')[0] == t("explorer.move_here"))
+        action.trigger()
+        assert not any(p.exists() for p in paths)
+        assert (tmp_path / 'oak.txt').read_text() == 'seed'
+        assert (tmp_path / 'forest' / 'pine.txt').read_text() == 'cone'
+        assert not clipboard.has_pastable() and not warning.called
+        clipboard.set_items([('remote', 'catalog', '/leaf', None)])
+        widget._move_here(str(tmp_path / 'ignored'))
+        assert not (tmp_path / 'ignored').exists()
+    finally:
+        system.clear()
+        clipboard.clear()
+
+
+def test_move_here_does_not_consume_stale_menu_or_cancelled_copy(panel, tmp_path):
+    import explorer_clipboard as clipboard
+    from PyQt6.QtWidgets import QMenu
+    from i18n import t
+
+    widget, warning = panel
+    target = tmp_path / 'archive'
+    target.mkdir()
+    first, second = tmp_path / 'novel', tmp_path / 'poem'
+    first.write_text('first')
+    second.write_text('second')
+
+    def copy(path):
+        clipboard.set_items([('local', str(path))], push_local_paths=[str(path)])
+
+    try:
+        copy(first)
+        menu = QMenu(widget)
+        widget._add_paste_actions(menu, str(target))
+        action = next(a for a in menu.actions() if a.text().split('\t')[0] == t("explorer.move_here"))
+        copy(second)
+        action.trigger()
+        assert first.exists() and second.exists() and not list(target.iterdir())
+        (target / second.name).write_text('existing')
+        widget._resolve_paste_conflict.return_value = None
+        widget._move_here(str(target))
+        assert second.exists() and (target / second.name).read_text() == 'existing'
+        assert not clipboard.is_cut() and clipboard.has_pastable()
+        (target / second.name).unlink()
+        widget._clipboard_paste_into(str(target))
+        assert second.exists() and (target / second.name).read_text() == 'second'
+        assert not warning.called
+    finally:
+        QApplication.clipboard().clear()
+        clipboard.clear()

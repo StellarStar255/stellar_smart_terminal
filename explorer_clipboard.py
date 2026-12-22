@@ -19,7 +19,8 @@ file URLs that other apps (Finder, Chrome, etc.) put on the system
 clipboard, treating them as local sources.
 
 A private MIME token distinguishes our URL list from a later copy of the
-same paths by another application. An unmarked external copy never moves files.
+same paths by another application. Ordinary Paste copies external URLs. Only an explicit
+Move Here command can move them.
 """
 import os
 import re

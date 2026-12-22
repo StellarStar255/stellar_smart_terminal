@@ -628,6 +628,7 @@ TRANSLATIONS = {
     "explorer.copy": "Kopyala",
     "explorer.cut": "Kes",
     "explorer.paste": "Yapıştır",
+    "explorer.move_here": "Buraya taşı",
     "explorer.paste_with_label": "Yapıştır ({label})",
     "explorer.copy_ancestor": "Hedef klasör kaynağı içerdiğinden değiştirilemez.",
     "explorer.move_inside": "Hedef, klasörün kendisi veya alt klasörü olamaz.",
