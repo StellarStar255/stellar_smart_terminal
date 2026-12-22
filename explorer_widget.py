@@ -25,6 +25,7 @@ from transfer_progress import ProgressText
 from ssh_process_io import TransferCancelledError, TransferCancellation, check_transfer_cancelled
 from file_persistence import rename_new_entry, _replace_file, map_local_path
 import explorer_clipboard
+from explorer_clipboard import entry_version as _entry_version
 import explorer_common
 import explorer_favorites
 from utils import parse_search_tokens, name_matches_tokens, utf16_length
@@ -40,7 +41,7 @@ from PyQt6.QtWidgets import (
 )
 from message_box import MessageBox as QMessageBox
 from PyQt6.QtCore import (
-    Qt, QDir, QFile, QFileInfo, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, pyqtSignal, QTimer, QEvent, QSize, QLibraryInfo, QVersionNumber, QSortFilterProxyModel,
+    Qt, QDir, QFile, QFileInfo, QItemSelection, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, pyqtSignal, QTimer, QEvent, QSize, QLibraryInfo, QVersionNumber, QSortFilterProxyModel,
 )
 from PyQt6.QtGui import (
     QFileSystemModel, QDrag, QDesktopServices, QCursor,
@@ -138,7 +139,26 @@ class _LocalDropTreeView(explorer_common.DelayedRenameMixin, explorer_common.New
                 return
             self._accept_url_drag(event)
 
+    def drawRow(self, painter, option, index):
+        if not explorer_clipboard.is_cut_path(self._panel._proxy.filePath(index)):
+            return super().drawRow(painter, option, index)
+        painter.save()
+        try:
+            painter.setOpacity(0.5)
+            super().drawRow(painter, option, index)
+        finally:
+            painter.restore()
+
+    def _clipboard_changed(self):
+        explorer_clipboard.check_cut_ownership()
+        self.viewport().update()
+
     def keyPressEvent(self, event):
+        if (event.matches(QKeySequence.StandardKey.Redo) or
+                event.keyCombination() == QKeySequence("Ctrl+Shift+Z")[0]) and self._panel._redo_history:
+            self._panel._redo_drop_move()
+            event.accept()
+            return
         if event.matches(QKeySequence.StandardKey.Undo) and self._panel._move_history:
             self._panel._undo_drop_move()
             event.accept()
@@ -473,10 +493,10 @@ def local_entry_size(path: str) -> int:
         return 0
 
 
-def _entry_version(path):
-    info = os.lstat(path)
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
-            info.st_mtime_ns, info.st_ctime_ns)
+def _outermost_paths(paths):
+    unique = {os.path.normcase(os.path.abspath(p)): p for p in paths}
+    return [p for key, p in unique.items()
+            if not any(str(parent) in unique for parent in Path(key).parents)]
 
 
 def _inside_directory(path, directory):
@@ -619,12 +639,14 @@ def _copy_file_reporting(src: str, dst: str, report) -> None:
 
 
 def copy_local_entry(src: str, dst: str, move: bool = False,
-                     on_bytes=None, expected=None) -> os.stat_result | None:
+                     on_bytes=None, expected=None, expected_source=None) -> os.stat_result | None:
     """Return the moved entry identity only for an undoable, exclusive rename."""
     src, dst = os.path.abspath(src), os.path.abspath(dst)
     parent = os.path.dirname(dst)
     _check_local_paths(src, dst, expected)
     original = _entry_version(src)
+    if expected_source is not None and original != expected_source:
+        raise OSError(t("editor.file_changed_title") + " " + src)
     directory = stat.S_ISDIR(original[2])
     direct = move and original[0] == os.stat(parent).st_dev
     total = 0
@@ -789,6 +811,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
     def __init__(self, theme: dict = None, parent=None):
         super().__init__(parent)
         self._move_history = deque(maxlen=100)
+        self._redo_history = deque(maxlen=100)
         self.move_target_open = None
         self.theme = theme or {}
         self._current_path = os.path.expanduser("~")
@@ -1286,12 +1309,55 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         paste_sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         paste_sc.activated.connect(self._paste_via_shortcut)
 
-        # Finder chooses move at paste time. Never claim this in a rename editor.
-        if sys.platform == 'darwin':
-            move_sc = QShortcut(QKeySequence('Ctrl+Alt+V'), self.tree_view)
-            move_sc.setContext(Qt.ShortcutContext.WidgetShortcut)
-            move_sc.setAutoRepeat(False)
-            move_sc.activated.connect(lambda: self._move_here(self._selected_target_directory()))
+        QApplication.clipboard().dataChanged.connect(self.tree_view._clipboard_changed)
+        # Only the tree owns these keys, never a text or inline rename editor.
+        for chord, callback in (
+            ('Ctrl+Alt+V', lambda: self._move_here(self._selected_target_directory())),
+            ('Ctrl+D', lambda: self._duplicate_selection()),
+            ('Ctrl+Alt+C', lambda: self._copy_selected_paths()),
+            ('Space', lambda: self._preview_selection()),
+        ):
+            shortcut = QShortcut(QKeySequence(chord), self.tree_view)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(callback)
+
+    def _copy_selected_paths(self, anchor=None):
+        paths = self._selection_paths_including(anchor)
+        if paths:
+            self._copy_path("\n".join(map(os.path.abspath, paths)))
+
+    def _preview_selection(self, anchor=None):
+        path = anchor or self._proxy.filePath(self.tree_view.currentIndex())
+        if path and os.path.isfile(path) and self._editor_can_display(path):
+            self.file_preview_requested.emit(path, 0)
+            self.tree_view.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def _duplicate_selection(self, anchor=None):
+        paths = _outermost_paths(self._selection_paths_including(anchor))
+        if paths:
+            self._clipboard_paste_into(os.path.dirname(paths[0]),
+                                       items=[("local", p) for p in paths], duplicate=True)
+
+    def _select_destinations(self, paths):
+        if not paths or self.search_edit.text() or not self._current_path:
+            return
+        selection = self.tree_view.selectionModel()
+        flags = QItemSelectionModel.SelectionFlag
+        selected = QItemSelection()
+        for path in paths:
+            if not Path(path).is_relative_to(self._current_path):
+                continue
+            index = self._proxy.mapFromSource(self.model.index(path))
+            if not index.isValid():
+                continue
+            selected.select(index, index)
+        if selected:
+            self._refresh_scroll = None
+            first = QModelIndex(selected.first().topLeft())
+            selection.select(selected, flags.ClearAndSelect | flags.Rows)
+            selection.setCurrentIndex(first, flags.NoUpdate)
+            self.tree_view.scrollTo(first)
 
     def _move_here(self, target_dir, expected_items=None):
         # A menu can outlive its clipboard selection. Don't move a new batch.
@@ -1307,8 +1373,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         paste.triggered.connect(lambda: self._clipboard_paste_into(target_dir))
         if not explorer_clipboard.is_cut() and all(item[0] == 'local' for item in items):
             caption = t("explorer.move_here")
-            if sys.platform == 'darwin':
-                caption += "\t" + QKeySequence('Ctrl+Alt+V').toString(QKeySequence.SequenceFormat.NativeText)
+            caption += "\t" + QKeySequence('Ctrl+Alt+V').toString(QKeySequence.SequenceFormat.NativeText)
             move = menu.addAction(caption)
             move.triggered.connect(lambda: self._move_here(target_dir, items))
 
@@ -1475,20 +1540,17 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             self._editing_file = mapped if new else None
 
     def _handle_drop_move(self, paths, target):
-        sources = set(map(os.path.abspath, paths))
         target = Path(target).resolve()
         moved, errors = [], []
-        for src in dict.fromkeys(map(os.path.abspath, paths)):
+        for src in _outermost_paths(map(os.path.abspath, paths)):
             path = Path(src)
-            if any(str(parent) in sources for parent in path.parents):
-                continue  # A selected folder already includes its children.
             if path.parent.resolve() == target:
                 continue
             try:
                 if not path.is_symlink() and path.is_dir() and target.is_relative_to(path.resolve()):
                     raise OSError(t("explorer.move_inside"))
                 name = explorer_clipboard.next_free_name(
-                    path.name, lambda name: os.path.lexists(target / name))
+                    path.name, lambda name: os.path.lexists(target / name), max_utf8_bytes=255)
                 dst = str(target / name)
                 self._check_move_target(dst)
                 stat = self._rename_entry(src, dst)
@@ -1497,13 +1559,23 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             except OSError as exc:
                 errors.append(f"{src}: {exc}")
         if moved:
+            self._redo_history.clear()
             self._move_history.append(moved)
+            self._select_destinations([dst for _, dst, _ in moved])
         if errors:
             QMessageBox.warning(self, t("explorer.error"), "\n".join(errors))
 
     def _undo_drop_move(self):
-        remaining, errors = [], []
-        for src, dst, original in reversed(self._move_history.pop()):
+        self._replay_moves(self._move_history, self._redo_history)
+
+    def _redo_drop_move(self):
+        self._replay_moves(self._redo_history, self._move_history)
+
+    def _replay_moves(self, history, opposite):
+        if not history or self._active_transfer_job() is not None:
+            return
+        remaining, errors, done = [], [], []
+        for src, dst, original in reversed(history.pop()):
             try:
                 try:
                     current = os.lstat(dst)
@@ -1511,17 +1583,22 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     errors.append(f"{dst}: {exc}")
                     continue
                 if (not os.path.samestat(current, original) or
+                        current.st_mtime_ns != original.st_mtime_ns or
+                        current.st_size != original.st_size or
                         getattr(original, "st_birthtime", None) != getattr(current, "st_birthtime", None)):
                     errors.append(f"{dst}: {t('explorer.move_replaced')}")
                     continue
                 self._check_move_target(src)
-                self._rename_entry(dst, src)
+                done.append((dst, src, self._rename_entry(dst, src)))
                 self.file_renamed.emit(dst, src)
             except OSError as exc:
                 remaining.append((src, dst, original))
                 errors.append(f"{dst}: {exc}")
         if remaining:
-            self._move_history.append(list(reversed(remaining)))
+            history.append(list(reversed(remaining)))
+        if done:
+            opposite.append(done)
+            self._select_destinations([dst for _, dst, _ in done])
         if errors:
             QMessageBox.warning(self, t("explorer.error"), "\n".join(errors))
 
@@ -2547,6 +2624,12 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             cut_action.triggered.connect(
                 lambda: self._clipboard_copy_selection(file_path, cut=True))
 
+            menu.addAction(t("explorer.duplicate") + "\t" + QKeySequence("Ctrl+D").toString(
+                QKeySequence.SequenceFormat.NativeText)).triggered.connect(lambda: self._duplicate_selection(file_path))
+            if not is_dir and self._editor_can_display(file_path):
+                menu.addAction(t("explorer.preview") + "\t" + QKeySequence("Space").toString(
+                    QKeySequence.SequenceFormat.NativeText)).triggered.connect(lambda: self._preview_selection(file_path))
+
             paste_target = file_path if is_dir else os.path.dirname(file_path)
             self._add_paste_actions(menu, paste_target)
 
@@ -2554,7 +2637,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
             # 复制路径
             copy_path_action = menu.addAction(t("explorer.copy_path"))
-            copy_path_action.triggered.connect(lambda: self._copy_path(file_path))
+            copy_path_action.triggered.connect(lambda: self._copy_selected_paths(file_path))
 
             # 复制相对路径
             copy_rel_path_action = menu.addAction(t("explorer.copy_relative_path"))
@@ -2721,12 +2804,12 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.tree_view.scrollTo(idx)
         self.tree_view.edit(idx)
 
-    def _selection_paths_including(self, anchor_path: str) -> list[str]:
+    def _selection_paths_including(self, anchor_path: Optional[str]) -> list[str]:
         """右键菜单使用：如果 anchor_path 在当前选中里，返回所有选中路径；
         否则只返回 anchor_path 自己（用户点了一个未选中的项）。"""
         sel = self.tree_view.selectionModel()
         if sel is None:
-            return [anchor_path]
+            return [anchor_path] if anchor_path else []
         paths: list[str] = []
         seen = set()
         anchor_abs = os.path.abspath(anchor_path) if anchor_path else None
@@ -2744,7 +2827,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             paths.append(p)
             if anchor_abs and ap == anchor_abs:
                 anchor_in_selection = True
-        if anchor_in_selection and paths:
+        if not anchor_abs or anchor_in_selection and paths:
             return paths
         return [anchor_path]
 
@@ -2952,18 +3035,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         若 fallback_path 不在选中范围内，则只复制 fallback_path（右键单项）。
         cut=True 表示剪切：粘贴时移动而非复制。
         """
-        indexes = self.tree_view.selectionModel().selectedIndexes()
-        paths: list[str] = []
-        seen = set()
-        for idx in indexes:
-            if idx.column() != 0:
-                continue
-            p = self._proxy.filePath(idx)
-            if p and p not in seen:
-                seen.add(p)
-                paths.append(p)
-        if fallback_path and fallback_path not in seen:
-            paths = [fallback_path]
+        paths = _outermost_paths(self._selection_paths_including(fallback_path))
         if not paths:
             return
         explorer_clipboard.set_items(
@@ -2972,7 +3044,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             cut=cut,
         )
 
-    def _clipboard_paste_into(self, target_dir: str, *, items=None, move_mode=None):
+    def _clipboard_paste_into(self, target_dir: str, *, items=None, move_mode=None, versions=None,
+                              duplicate=False, retrying=False):
         """把剪贴板里的项目粘贴到 target_dir。
 
         语义（与 Finder/VS Code 风格一致）：
@@ -2989,11 +3062,19 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return
         if self._active_transfer_job() is not None:
             self._reopen_transfer_job()
-            return
+            return False
         # 剪切（Cmd+X）→ 本地项按"移动"处理；粘贴后剪贴板一次性失效
         cut_token = explorer_clipboard.cut_token() if from_clipboard else None
         if move_mode is None:
             move_mode = cut_token is not None
+        if move_mode:
+            if versions is None:
+                versions = (explorer_clipboard.local_versions() if from_clipboard
+                            else explorer_clipboard.capture_versions(items))
+            local = dict.fromkeys(_outermost_paths(it[1] for it in items if it[0] == "local"), True)
+            items = [it for it in items if it[0] != "local" or local.pop(it[1], False)]
+        root_before = self._current_path
+        confirmed = False
         try:
             os.makedirs(target_dir, exist_ok=True)
         except Exception as e:
@@ -3007,17 +3088,21 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             target_abs, self._resolve_paste_conflict, [it[1] for it in items if it[0] == "local"])
 
         def retry_failed(rows):
-            self._clipboard_paste_into(target_abs, items=[items[row] for row in rows], move_mode=move_mode)
+            return self._clipboard_paste_into(
+                target_abs, items=[items[row] for row in rows], move_mode=move_mode,
+                versions=versions, duplicate=duplicate, retrying=True)
 
         # 一批粘贴 = 一个统一窗口：每个条目一行（等待 / 进行中 / 完成 / 失败），
         # 而不是逐条目、逐阶段各弹一个进度框（远端 → 本地那条路尤其明显）。
         job = self._begin_transfer_job(
             [self._clipboard_item_name(it) for it in items],
             header=ProgressText("explorer.pasting_into", dst=target_dir),
-            retry_failed=retry_failed if any(item[0] == 'remote' for item in items) else None)
+            retry_failed=retry_failed if retrying or len(items) > 1 or items[0][0] == 'remote' else None)
 
         moved = []
         completed_moves = set()
+        published = []
+        duplicate_plans = {}
         batch_cancel = TransferCancellation()
         if job is not None:
             job.force_canceled.connect(batch_cancel.cancel)
@@ -3034,6 +3119,14 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             try:
                 if kind == "local":
                     src = it[1]
+                    source_version = versions.get(src) if move_mode else None
+                    if move_mode and _entry_version(src) != source_version:
+                        raise OSError(t("editor.file_changed_title") + " " + src)
+                    if duplicate:
+                        parent = os.path.dirname(src)
+                        if parent not in duplicate_plans:
+                            duplicate_plans[parent] = _LocalDestinations(parent, self._resolve_paste_conflict, [])
+                        destinations = duplicate_plans[parent]
                     plan = destinations.plan(src, duplicate_in_place=not move_mode)
                     if destinations.cancelled:
                         break
@@ -3044,23 +3137,35 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                     if request is not None:
                         job.force_canceled.connect(request.cancel)
                     request = request or batch_cancel
-                    prep = self._local_executor().submit(request.wrap(local_entry_size), src)
-                    self._wait_future_with_progress([prep], ProgressText("explorer.pasting"),
-                                                    tolerate_errors=True)
-                    if not prep.done() or prep.cancelled():
-                        break
-                    size = prep.result()
+                    direct = move_mode and source_version[0] == os.stat(target_abs).st_dev
                     if move_mode:
                         self._check_move_target(dst)
+                        if not confirmed and (expected is not None or not direct):
+                            buttons = QMessageBox.StandardButton
+                            if QMessageBox.question(self, t("explorer.move_here"),
+                                                    t("explorer.move_no_undo"),
+                                                    buttons.Yes | buttons.No, buttons.No) != buttons.Yes:
+                                break
+                            confirmed = True
+                    size = 0
+                    if not direct:
+                        prep = self._local_executor().submit(request.wrap(local_entry_size), src)
+                        self._wait_future_with_progress([prep], ProgressText("explorer.pasting"),
+                                                        tolerate_errors=True)
+                        if not prep.done() or prep.cancelled():
+                            break
+                        size = prep.result()
                     live, on_bytes = self._local_byte_counter(1)
                     fut = self._local_executor().submit(
-                        request.wrap(copy_local_entry), src, dst, move_mode, on_bytes(0), expected)
+                        request.wrap(copy_local_entry), src, dst, move_mode,
+                        None if direct else on_bytes(0), expected, source_version)
                     self._wait_future_with_progress(
                         [fut], ProgressText("explorer.pasting"), sizes=[size], live=live, tolerate_errors=True)
                     if not fut.done():
                         request.cancel()
                         break
                     undo_entry = fut.result()
+                    published.append(dst)
                     if move_mode:
                         completed_moves.add(src)
                         if undo_entry is not None:
@@ -3107,20 +3212,18 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if moved:
             self._move_history.append(moved)
         failures = self._end_transfer_job(job)
-        if move_here:
-            # Retire stale paths only in Explorer. Never replace the OS clipboard
-            # or a different selection copied while the transfer was in progress.
-            if (completed_moves and explorer_clipboard.effective_items() == items
-                    and explorer_clipboard.cut_token() == cut_token):
-                explorer_clipboard.set_items([it for it in items if it[1] not in completed_moves])
-        elif move_mode and cut_token and cut_token == explorer_clipboard.cut_token():
-            # 剪切是一次性的：来源已被移走，残留的剪贴板路径已失效
-            explorer_clipboard.clear()
+        if completed_moves:
+            self._redo_history.clear()
+            retired = {path for path in versions if any(
+                str(parent) in completed_moves for parent in Path(path).parents)}
+            explorer_clipboard.retire_moves(versions, retired | completed_moves)
         # 失败已经逐行写在统一窗口里了，就不再叠一个弹窗；没有窗口
         # （单条目粘贴）或映射不上的错误仍照旧弹出来
         if errors and not failures:
             QMessageBox.warning(self, t("explorer.error"), "\n".join(errors))
         self.refresh()
+        if (move_mode or duplicate) and self._current_path == root_before:
+            self._select_destinations(published)
 
     def _resolve_paste_conflict(self, name: str, sticky: Optional[str]):
         """跨文件夹冲突时的三选一对话框（收敛到 explorer_common 单点维护）。"""

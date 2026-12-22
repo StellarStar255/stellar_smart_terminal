@@ -5,21 +5,29 @@ from unittest.mock import patch
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import QApplication
 
 import explorer_widget as ew
 from ssh_process_io import TransferCancellation, TransferCancelledError
 
 
+@pytest.fixture(scope="session")
+def transfer_app():
+    # Keep one Qt application alive across transfers and editor dialogs.
+    return QApplication.instance() or QApplication([])
+
+
 @pytest.fixture
-def panel(tmp_path):
-    app = QApplication.instance() or QApplication([])
+def panel(tmp_path, transfer_app):
+    app = transfer_app
     widget = ew.ExplorerPanel()
     widget.set_root_path(str(tmp_path))
     with patch.object(widget, '_resolve_paste_conflict', return_value=('overwrite', False)), \
             patch.object(ew.QMessageBox, 'warning') as warning:
         yield widget, warning
     widget.deleteLater()
+    app.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
     app.processEvents()
 
 
@@ -144,7 +152,8 @@ def test_path_relationships(panel, tmp_path, move, case):
                 (target / src.name).symlink_to(tmp_path / 'absent')
         except OSError:
             pytest.skip('symlinks unavailable')
-    widget._clipboard_paste_into(str(target), items=[('local', str(src))], move_mode=move)
+    with patch.object(ew.QMessageBox, "question", return_value=ew.QMessageBox.StandardButton.Yes):
+        widget._clipboard_paste_into(str(target), items=[('local', str(src))], move_mode=move)
     if case == 'dangling':
         assert not (tmp_path / 'absent').exists()
         assert (target / src.name).read_text() == 'safe'
@@ -318,13 +327,10 @@ def test_force_stop_during_overwrite(panel, tmp_path):
 
 
 def test_move_here_shortcut_and_undo(panel, tmp_path):
-    import sys
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
     import explorer_clipboard as clipboard
 
-    if sys.platform != 'darwin':
-        pytest.skip("Finder shortcut")
     widget, warning = panel
     tree = widget.tree_view
     source = tmp_path / "river.txt"
@@ -364,8 +370,13 @@ def test_move_here_shortcut_and_undo(panel, tmp_path):
         QTest.keyClick(tree, Qt.Key.Key_V, move)
         assert not source.exists() and (target / source.name).read_text() == 'map'
         assert not clipboard.has_pastable()
+        QTest.qWait(100)
+        assert widget._selection_paths_including(None) == [str(target / source.name)]
+        assert tree.visualRect(tree.currentIndex()).isValid()
         QTest.keyClick(tree, Qt.Key.Key_Z, ctrl)
         assert source.read_text() == 'map' and not (target / source.name).exists()
+        QTest.keyClick(tree, Qt.Key.Key_Z, ctrl | Qt.KeyboardModifier.ShiftModifier)
+        assert not source.exists() and (target / source.name).read_text() == 'map'
         assert not warning.called
     finally:
         QApplication.clipboard().clear()
@@ -441,3 +452,199 @@ def test_move_here_does_not_consume_stale_menu_or_cancelled_copy(panel, tmp_path
     finally:
         QApplication.clipboard().clear()
         clipboard.clear()
+
+
+@pytest.fixture
+def files_clipboard(panel):
+    import explorer_clipboard as clipboard
+    try:
+        yield clipboard
+    finally:
+        QApplication.clipboard().clear()
+        clipboard.clear()
+
+
+@pytest.mark.parametrize("child_first", [False, True])
+def test_move_nested_selection(panel, files_clipboard, tmp_path, child_first):
+    widget, warning = panel
+    parent = tmp_path / '树林🌲'
+    parent.mkdir()
+    child = parent / '杉.txt'
+    child.write_text('tree')
+    paths = list(map(str, [parent, child]))
+    if child_first:
+        paths.reverse()
+    files_clipboard.set_items([('local', p) for p in paths], paths, cut=True)
+    assert files_clipboard.is_cut_path(str(parent))
+    target = tmp_path / 'garden'
+    widget._clipboard_paste_into(str(target))
+    assert (target / parent.name / child.name).read_text() == 'tree'
+    assert not (target / child.name).exists()
+    assert not warning.called and not files_clipboard.effective_items()
+    assert not files_clipboard.is_cut_path(str(parent))
+    widget._undo_drop_move()
+    assert child.read_text() == 'tree'
+
+
+@pytest.mark.parametrize('cut', [True, False])
+def test_move_rejects_replacement(panel, files_clipboard, tmp_path, cut):
+    widget, warning = panel
+    src = tmp_path / 'old'
+    src.write_text('original')
+    files_clipboard.set_items([('local', str(src))], [str(src)], cut=cut)
+    src.rename(tmp_path / 'saved')
+    src.write_text('replaced')
+    target = tmp_path / 'out'
+    widget._clipboard_paste_into(str(target), move_mode=None if cut else True)
+    assert warning.called and not list(target.iterdir())
+    assert src.read_text() == 'replaced' and not widget._move_history
+
+
+def test_retry_only_failed_cut(panel, files_clipboard, tmp_path):
+    widget, warning = panel
+    paths = [tmp_path / 'sun', tmp_path / 'rain']
+    for path in paths:
+        path.write_text(path.name)
+    items = [('local', str(p)) for p in paths]
+    files_clipboard.set_items(items, list(map(str, paths)), cut=True)
+    target = tmp_path / 'out'
+    original = ew.copy_local_entry
+
+    def fail_one(src, *args):
+        if src == str(paths[1]):
+            raise OSError('full')
+        return original(src, *args)
+
+    with patch.object(ew, 'copy_local_entry', fail_one):
+        widget._clipboard_paste_into(str(target))
+    assert files_clipboard.is_cut() and files_clipboard.effective_items() == items[1:]
+    job, = widget.findChildren(ew.explorer_common.TransferProgressDialog)
+    assert set(job.failures()) == {1}
+    paths[0].write_text('new')
+    job._retry()
+    assert not files_clipboard.effective_items() and not warning.called
+    assert paths[0].read_text() == 'new'
+    assert sorted(p.read_text() for p in target.iterdir()) == ['rain', 'sun']
+
+
+@pytest.mark.parametrize('redo', [True, False])
+def test_move_history_refuses_edit(panel, tmp_path, redo):
+    widget, warning = panel
+    src, target = tmp_path / 'wind', tmp_path / 'out'
+    target.mkdir()
+    src.write_text('old')
+    widget._handle_drop_move([str(src)], str(target))
+    if redo:
+        widget._undo_drop_move()
+    path = src if redo else target / src.name
+    path.write_text('edited')
+    (widget._redo_drop_move if redo else widget._undo_drop_move)()
+    assert warning.called and path.read_text() == 'edited'
+
+
+def test_decline_overwrite_move(panel, tmp_path):
+    widget, _ = panel
+    src, target = tmp_path / 'wind', tmp_path / 'out'
+    target.mkdir()
+    src.write_text('incoming')
+    dst = target / src.name
+    dst.write_text('original')
+    with patch.object(ew.QMessageBox, 'question', return_value=ew.QMessageBox.StandardButton.No) as ask:
+        widget._clipboard_paste_into(str(target), items=[('local', str(src))], move_mode=True)
+    assert ask.called and not widget._move_history
+    assert src.read_text() == 'incoming' and dst.read_text() == 'original'
+
+
+@pytest.mark.parametrize('cancel', [True, False])
+def test_cross_volume_move_failure(tmp_path, cancel):
+    src, target = tmp_path / 'seed', tmp_path / 'garden'
+    target.mkdir()
+    dst = target / src.name
+    src.write_text('incoming')
+    dst.write_text('original')
+    version = ew._entry_version
+    request = TransferCancellation()
+
+    def other_device(path):
+        value = version(path)
+        return (-1, *value[1:]) if str(path) == str(src) else value
+
+    def fail(_):
+        if cancel:
+            request.cancel()
+        else:
+            raise OSError('disk full')
+
+    with patch.object(ew, '_entry_version', other_device), pytest.raises(
+            TransferCancelledError if cancel else OSError):
+        request.wrap(ew.copy_local_entry)(src, dst, True, fail, version(dst))
+    assert src.read_text() == 'incoming' and dst.read_text() == 'original'
+    assert not list(target.glob('.stellar-copy-*'))
+
+
+def test_tree_duplicate_paths_preview(panel, tmp_path, files_clipboard):
+    from PyQt6.QtCore import Qt, QItemSelectionModel
+    from PyQt6.QtTest import QTest
+    widget, warning = panel
+    tree = widget.tree_view
+    paths = [tmp_path / 'leaf.txt', tmp_path / '木🌿.txt']
+    for path in paths:
+        path.write_text(path.stem)
+    widget.show()
+    widget.activateWindow()
+    tree.setFocus()
+    assert QTest.qWaitForWindowActive(widget)
+    QTest.qWait(100)
+    previews = []
+    widget.file_preview_requested.connect(lambda path, line: previews.append(path))
+    tree.setCurrentIndex(widget._proxy.mapFromSource(widget.model.index(str(paths[0]))))
+    QTest.keyClick(tree, Qt.Key.Key_Space)
+    assert previews == [str(paths[0])]
+    flags = QItemSelectionModel.SelectionFlag
+    tree.selectionModel().select(widget._proxy.mapFromSource(widget.model.index(str(paths[1]))),
+                                 flags.Select | flags.Rows)
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    QTest.keyClick(tree, Qt.Key.Key_C, ctrl)
+    assert {url.toLocalFile() for url in QApplication.clipboard().mimeData().urls()} == set(map(str, paths))
+    QTest.keyClick(tree, Qt.Key.Key_C, ctrl | Qt.KeyboardModifier.AltModifier)
+    text = QApplication.clipboard().text()
+    assert set(text.splitlines()) == set(map(str, paths))
+    QTest.keyClick(tree, Qt.Key.Key_D, ctrl)
+    assert QApplication.clipboard().text() == text and not warning.called
+    assert all((tmp_path / (p.stem + ' (1).txt')).read_text() == p.stem for p in paths)
+
+
+def test_batch_duplicate_max_names_and_links(panel, tmp_path):
+    widget, warning = panel
+    source = tmp_path / ('林' * 83 + 'ab.txt')
+    source.write_text('old')
+    link = tmp_path / 'alias'
+    try:
+        link.symlink_to(source.name)
+    except OSError:
+        pytest.skip('symlinks unavailable')
+    items = [('local', str(path)) for path in (source, link)]
+    widget._clipboard_paste_into(str(tmp_path), items=items, duplicate=True)
+    assert not warning.called
+    copies = [p for p in tmp_path.iterdir() if p.name.endswith(' (1).txt')]
+    assert len(copies) == 1 and copies[0].read_text() == 'old'
+    assert len(copies[0].name.encode()) <= 255
+    assert (tmp_path / 'alias (1)').is_symlink()
+
+
+def test_move_redo_conflict_and_new_branch(panel, tmp_path):
+    widget, warning = panel
+    src, target = tmp_path / 'seed', tmp_path / 'out'
+    target.mkdir()
+    src.write_text('seed')
+    widget._handle_drop_move([str(src)], str(target))
+    widget._undo_drop_move()
+    dst = target / src.name
+    dst.write_text('occupied')
+    widget._redo_drop_move()
+    assert warning.called and dst.read_text() == 'occupied'
+    assert src.read_text() == 'seed' and widget._redo_history
+    new = tmp_path / 'sprout'
+    new.write_text('new')
+    widget._handle_drop_move([str(new)], str(target))
+    assert not widget._redo_history

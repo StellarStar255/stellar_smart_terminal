@@ -217,6 +217,10 @@ def test_cut_batch_undo_respects_moves_and_drafts(windows, tmp_path):
     assert not warn.called and not panel._move_history
     assert [Path(p) for p in pane._tab_paths()] == paths
     assert all(p.read_text() == 'base' for p in paths)
+    QTest.keySequence(panel.tree_view, QKeySequence("Ctrl+Shift+Z"))
+    assert [Path(p) for p in pane._tab_paths()] == [target / p.name for p in paths]
+    panel._undo_drop_move()
+    assert [Path(p) for p in pane._tab_paths()] == paths
     second.set_auto_save_enabled(True)
     assert second.auto_save_all_dirty() == 2
     assert all(p.read_text() == 'draft base' for p in paths)

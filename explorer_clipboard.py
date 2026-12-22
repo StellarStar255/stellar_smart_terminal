@@ -136,6 +136,55 @@ def mirror_file_urls(paths: list[str], text: Optional[str] = None) -> None:
     QApplication.clipboard().setMimeData(mime)
 
 
+def entry_version(path):
+    info = os.lstat(path)
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+_versions = {}
+
+
+def capture_versions(items):
+    versions = {}
+    for kind, path, *_ in items:
+        if kind == "local":
+            try:
+                versions[path] = entry_version(path)
+            except OSError:
+                versions[path] = None
+    return versions
+
+
+def local_versions():
+    # A fresh dict per clipboard generation also distinguishes re-copying
+    # exactly the same paths while a previous transfer is still running.
+    return _versions
+
+
+def check_cut_ownership():
+    # Ignore unrelated clipboard notifications. Only inspect an external
+    # file list when Explorer needs it or an existing cut may be stale.
+    if _cut:
+        effective_items()
+
+
+def is_cut_path(path):
+    return _cut and path in _versions
+
+
+def retire_moves(versions, completed):
+    global _items, _cut
+    effective_items()
+    if versions is not _versions:
+        return
+    _items = [it for it in _items if it[0] != 'local' or it[1] not in completed]
+    for path in completed:
+        _versions.pop(path, None)
+    if not _items:
+        _cut = False
+
+
 def set_items(items: list[tuple], push_local_paths: Optional[list[str]] = None,
               cut: bool = False) -> None:
     """Set internal clipboard. If push_local_paths is given, mirror those to OS clipboard.
@@ -147,7 +196,9 @@ def set_items(items: list[tuple], push_local_paths: Optional[list[str]] = None,
     cut=True 表示剪切（Cmd+X）：随后的 Paste 应把来源**移动**到目标处。
     """
     global _items, _last_system_urls, _cut, _copy_token
+    global _versions
     _items = list(items or [])
+    _versions = capture_versions(_items)
     _cut = bool(cut and push_local_paths)
     if push_local_paths is not None:
         mirror_file_urls(push_local_paths)
@@ -157,6 +208,8 @@ def set_items(items: list[tuple], push_local_paths: Optional[list[str]] = None,
 
 def clear() -> None:
     global _items, _last_system_urls, _cut, _copy_token
+    global _versions
+    _versions = {}
     _items = []
     _cut = False
     _last_system_urls, _copy_token = _system_snapshot()
@@ -164,12 +217,13 @@ def clear() -> None:
 
 def effective_items() -> list[tuple]:
     """Forget stale selections, including cuts replaced by plain text."""
-    global _items, _cut
+    global _items, _cut, _versions, _last_system_urls, _copy_token
     urls, token = _system_snapshot()
     if urls != _last_system_urls or (_copy_token and token != _copy_token):
-        _items = []
+        _items = [("local", path) for path in urls]
         _cut = False
-        return [("local", path) for path in urls]
+        _versions = capture_versions(_items)
+        _last_system_urls, _copy_token = urls, token
     return list(_items)
 
 

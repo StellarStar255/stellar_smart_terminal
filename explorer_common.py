@@ -825,6 +825,10 @@ class _BreadcrumbBar(QWidget):
         self.updateGeometry()
 
 
+class _TransferWaitLoop(QEventLoop):
+    finished_task = pyqtSignal()
+
+
 class TransferJobHost:
     """给 explorer 面板接上「一批传输一个列表窗口」的能力（本地/远程共用）。
 
@@ -1084,7 +1088,7 @@ class TransferJobHost:
             nbytes = sizes[i] if sizes and i < len(sizes) else 0
             fut.add_done_callback(make_cb(nbytes))
 
-        loop = QEventLoop()
+        loop = _TransferWaitLoop()
         timer = QTimer()
         timer.setInterval(80)
         def tick():
@@ -1156,6 +1160,11 @@ class TransferJobHost:
             except RuntimeError:
                 timer.stop()
                 loop.quit()
+        # A serial batch of tiny files should not pay one polling interval
+        # per stage. Always queue, even when the future is already complete.
+        if len(futures) == 1:
+            loop.finished_task.connect(tick, Qt.ConnectionType.QueuedConnection)
+            futures[0].add_done_callback(lambda _: loop.finished_task.emit())
         timer.timeout.connect(tick)
         timer.start()
         loop.exec()
