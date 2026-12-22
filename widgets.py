@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
     QStylePainter, QTabBar, QTabWidget, QToolButton, QWidget
 )
 from PyQt6.QtCore import QPropertyAnimation, QVariantAnimation, QEasingCurve, Qt, QTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QRegion
+from PyQt6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath, QPalette, QPen, QRegion
 
 from utils import parse_search_tokens, name_matches_tokens
 
@@ -749,6 +749,7 @@ class DetachableTabBar(QTabBar):
         super().__init__(parent)
         self._drag_start_pos = None
         self._drag_tab_index = -1
+        self._pressed_page = None
         self._is_dragging = False
         self._original_cursor = None
 
@@ -846,10 +847,16 @@ class DetachableTabBar(QTabBar):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_start_pos = event.pos()
+            self._drag_start_pos = event.globalPosition().toPoint()
             self._drag_tab_index = self.tabAt(event.pos())
+            tabs = self.parentWidget()
+            idx = self._drag_tab_index
+            self._pressed_page = (tabs.widget(idx) if isinstance(tabs, QTabWidget)
+                                  and idx >= 0 and self.isTabEnabled(idx) else None)
             self._original_cursor = self.cursor()
         super().mousePressEvent(event)
+        if self.currentIndex() == self._drag_tab_index:
+            self._pressed_page = None  # Styles that already selected on press.
 
     def mouseMoveEvent(self, event):
         if self._drag_start_pos is None or self._drag_tab_index < 0:
@@ -859,7 +866,7 @@ class DetachableTabBar(QTabBar):
         # 拖到别的窗口、拆成新窗口、并入分屏全走这一套——以前左右拖交给 QTabBar
         # 自带的「可移动标签」，它截一张不带关闭按钮、右侧被裁掉的标签图跟手滑，
         # 原位还空出一段，和影子拖拽两套外观。
-        diff = event.pos() - self._drag_start_pos
+        diff = event.globalPosition().toPoint() - self._drag_start_pos
         if diff.manhattanLength() >= QApplication.startDragDistance():
             self._is_dragging = True
             global_pos = self.mapToGlobal(event.pos())
@@ -870,12 +877,29 @@ class DetachableTabBar(QTabBar):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        # macOS selects on release. A title resize or slight pointer drift
+        # across the bottom edge can put the release outside the original tab.
+        page, idx = self._pressed_page, self._drag_tab_index
+        tabs = self.parentWidget()
+        click = (page is not None and event.button() == Qt.MouseButton.LeftButton
+                 and (event.globalPosition().toPoint() - self._drag_start_pos).manhattanLength()
+                 < QApplication.startDragDistance())
         self._reset_drag_state()
+        if page is not None and (not isinstance(tabs, QTabWidget) or tabs.widget(idx) is not page):
+            # Clear Qt's pressed state without activating a replacement at the same index.
+            super().mouseReleaseEvent(QMouseEvent(
+                event.type(), QPointF(-1, -1), event.globalPosition(), event.button(),
+                event.buttons(), event.modifiers(), event.pointingDevice()))
+            return
         super().mouseReleaseEvent(event)
+        if (click and self.currentIndex() != idx and tabs.widget(idx) is page
+                and self.isTabEnabled(idx) and self.isTabVisible(idx)):
+            self.setCurrentIndex(idx)
 
     def _reset_drag_state(self):
         self._drag_start_pos = None
         self._drag_tab_index = -1
+        self._pressed_page = None
         self._is_dragging = False
         if self._original_cursor:
             self.setCursor(self._original_cursor)
