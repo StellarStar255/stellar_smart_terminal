@@ -172,6 +172,21 @@ def relay_paths(port):
     asyncio.run(start())
 
 
+def wait_for_invite(service, folder, timeout=60):
+    """Cold simulator hosts may take longer than ten seconds to load Qt."""
+    invite = folder / "invite"
+    deadline = time.monotonic() + timeout
+    while True:
+        code = service.poll()
+        if code is not None:
+            raise RuntimeError(f"{folder.name} pairing service exited with status {code}")
+        if invite.exists():  # The peer publishes by atomic rename.
+            return invite.read_text(encoding="utf-8")
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"{folder.name} pairing service not ready within {timeout}s")
+        time.sleep(.1)
+
+
 def check(folder, *, scene=False, overview=False, stress=False, relay=False, soak=False):
     # --soak retains the real Console and measures the same process across reconnects.
     scene = scene or soak
@@ -217,13 +232,10 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
                 command.append("--soak")
             service = subprocess.Popen(command + (["--stress"] if stress else []))
             services.append(service)
-            for _ in range(100):
-                if (path / "invite").exists() or service.poll() is not None:
-                    break
-                time.sleep(.1)
-            suite = suite.replace(key, (path / "invite").read_text())
+            invitation = wait_for_invite(service, path)
+            suite = suite.replace(key, invitation)
             if relay:
-                port = json.loads((path / "invite").read_text())["port"]
+                port = json.loads(invitation)["port"]
                 paths = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--paths", str(port)],
                                          stdout=subprocess.PIPE, text=True)
                 services.append(paths)

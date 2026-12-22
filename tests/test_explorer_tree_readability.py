@@ -195,8 +195,6 @@ class TestFileListLayout(_Base):
         panel.resize(280, 400)
         panel.show()
         tree = panel.tree_view
-        tree.header().setStretchLastSection(False)
-        tree.setColumnWidth(0, 700)
         for _ in range(100):
             if tree.verticalScrollBar().maximum():
                 break
@@ -208,6 +206,15 @@ class TestFileListLayout(_Base):
             for bg, color in (('#171729', '#555577'), ('#eeeeff', '#ababbb')):
                 panel.apply_theme({'bg_dark': bg, 'border': color, 'text_dim': '#82839c'})
                 self.app.processEvents()
+                # The asynchronous model can reset the header as rows arrive.
+                # Establish overflow after layout, even at large system font sizes.
+                if view is tree:
+                    tree.header().setStretchLastSection(False)
+                    tree.setColumnWidth(0, max(700, tree.width() * 2))
+                for _ in range(100):
+                    if view.horizontalScrollBar().isVisible() and view.verticalScrollBar().isVisible():
+                        break
+                    QTest.qWait(10)
                 for bar in (view.verticalScrollBar(), view.horizontalScrollBar()):
                     vertical = bar.orientation() == Qt.Orientation.Vertical
                     with self.subTest(view=view.objectName(), bg=bg, vertical=vertical):

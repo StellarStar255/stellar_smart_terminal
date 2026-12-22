@@ -297,15 +297,33 @@ class TestMoveTabBetweenWindows(unittest.TestCase):
         from unittest import mock
         from PyQt6.QtCore import Qt
         import main_window_tabs as mwt
-        a = self.win_a
+        # Other cases can leave the first tab scrolled out of view. Use
+        # three short tabs and verify that the pointer really targets tab 0.
+        a = self.mw_mod.MainWindow()
+
+        def cleanup():
+            a._force_closing = True
+            a.close()
+            a.deleteLater()
+
+        self.addCleanup(cleanup)
+        a.resize(1280, 720)
+        a.show()
         while a.tab_widget.count() < 3:
             a._add_new_tab(tab_name=f"r{a.tab_widget.count()}")
         last = a.tab_widget.count() - 1
         a.tab_widget.setCurrentIndex(last)
         dragged = a.tab_widget.widget(last)
         bar = a.tab_widget.tabBar()
+        for i in range(last + 1):
+            bar.setTabText(i, f"r{i}")
+        self.app.processEvents()
         r0 = bar.tabRect(0)
-        on_strip = bar.mapToGlobal(QPoint(r0.left() + 3, r0.center().y()))   # 插到最前
+        start = QPoint(r0.left() + r0.width() // 4, r0.center().y())
+        self.assertTrue(bar.rect().contains(start))
+        self.assertEqual(bar.tabAt(start), 0)
+        on_strip = bar.mapToGlobal(start)
+        self.assertEqual(a._tab_insert_index_at(on_strip), 0)
         on_page = a._tab_page_rect().center()
         cursor = {'pos': on_strip, 'btn': Qt.MouseButton.LeftButton}
         with mock.patch.object(mwt.QCursor, 'pos', side_effect=lambda: cursor['pos']), \

@@ -210,7 +210,12 @@ class RecentLocalCommandTests(unittest.TestCase):
                         if command == long_command:
                             self.assertEqual(hint.width(), min(520, screen.width() - 8))
                         else:
-                            self.assertEqual(hint.width(), hint.sizeHint().width())
+                            # The localized pin hint can itself exceed the width cap.
+                            hint.setWordWrap(False)
+                            natural = hint.sizeHint().width()
+                            hint.setWordWrap(True)
+                            self.assertEqual(hint.width(), min(natural, 520, screen.width() - 8))
+                            self.assertGreaterEqual(hint.height(), hint.heightForWidth(hint.width()))
                         start = extra.mapTo(menu, extra.rect().center())
                         for offset in (-8, 0, 8):
                             move(start + QPoint(offset, 0))
