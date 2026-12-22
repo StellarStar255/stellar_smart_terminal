@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Network
 import SwiftUI
+import UIKit
 import Security
 import UserNotifications
 
@@ -2459,12 +2460,27 @@ final class Link: ObservableObject {
     }
     @Published private var suspension: Suspension?
     private var suspensionTimer: Task<Void, Never>?
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var menuEpoch = 0
     private var retestOnReturn = false
     private var deferredFrame: String?
     private static let grace: Duration = .seconds(30)
 
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        let task = backgroundTask
+        backgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+    }
+
+    private func expireBackground(_ parked: Suspension) {
+        guard suspension == parked else { return }
+        trace("系统后台时间已到")
+        closeForBackground()
+    }
+
     private func clearSuspension() {
+        endBackgroundTask()
         suspensionTimer?.cancel()
         suspensionTimer = nil
         suspension = nil
@@ -2494,6 +2510,12 @@ final class Link: ObservableObject {
         resendRequest = nil
         let parked = Suspension.parked(.now)
         suspension = parked
+        // A timer alone does not give a physical device execution time to drain
+        // the live session. Never renew this request or start a new connection here.
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Finish terminal session") {
+            self.expireBackground(parked)
+        }
+        if backgroundTask == .invalid { trace("系统未授予后台时间") }
         suspensionTimer?.cancel()
         suspensionTimer = Task { [weak self] in
             do { try await Task.sleep(for: Self.grace) } catch { return }
@@ -2550,6 +2572,7 @@ final class Link: ObservableObject {
     }
 
     func foreground() {
+        endBackgroundTask()
         retryCleanup()
         retryDrafts()
         if case .parked(let since) = suspension {

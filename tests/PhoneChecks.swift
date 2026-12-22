@@ -731,15 +731,25 @@ extension Link {
         }
         stage("background recovery guards")
         background()
-        let parked = suspension
+        let parked = suspension!
+        let budget = backgroundTask
         background()
-        precondition(parked != nil && suspension == parked && !control)
+        precondition(suspension == parked && backgroundTask == budget && !control)
         foreground()
+        precondition(backgroundTask == .invalid)
         key("return")
         precondition(!sending)
         background() // invalidate the previous pong before it arrives
+        let next = suspension!
+        expireBackground(parked)
+        precondition(connected && suspension == next)
+        expireBackground(next)
+        precondition(!connected && backgroundTask == .invalid && resumeOnActive != nil)
+        foreground()
+        await until { self.control }
+        background()
         lost("background transport closed")
-        precondition(!connected && retry == nil && resumeOnActive != nil)
+        precondition(!connected && retry == nil && resumeOnActive != nil && backgroundTask == .invalid)
         foreground()
         await until { self.control }
         background()
@@ -759,7 +769,7 @@ extension Link {
         background()
         endShare("revoked")
         foreground()
-        precondition(socket == nil && !searching && !autoRetry && issue == .pairing)
+        precondition(socket == nil && !searching && !autoRetry && issue == .pairing && backgroundTask == .invalid)
         for _ in 0..<10 { record(.network) }
         precondition(incidents.count == 8)
         clearIncidents()
