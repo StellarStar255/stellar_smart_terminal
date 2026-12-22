@@ -60,7 +60,8 @@ a = Analysis(
     datas=datas,
     # PyQt6 / pyte / paramiko 能被自动发现；requests 与 QtNetwork（单实例
     # IPC 用，仅函数内延迟导入）显式声明保险
-    hiddenimports=["requests", "PyQt6.QtNetwork", "ifaddr"] + collect_submodules("zeroconf"),
+    hiddenimports=["requests", "PyQt6.QtNetwork", "ifaddr"] + collect_submodules("zeroconf")
+                  + (collect_submodules("Xlib") if sys.platform == "linux" else []),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

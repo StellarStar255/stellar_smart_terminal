@@ -832,6 +832,8 @@ def main():
     # 安装 Ctrl+C (SIGINT) 处理器：在终端里按两次 Ctrl+C 可保存并退出
     install_sigint_handler(app)
 
+    from pointer_diagnostics import PointerMonitor
+    app.pointer_monitor = PointerMonitor(app, MainWindow)
     if os.environ.get('STELLAR_UI_WATCHDOG') != '0':
         from ui_watchdog import UiWatchdog
         app.ui_watchdog = UiWatchdog(app, MainWindow)

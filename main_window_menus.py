@@ -317,6 +317,7 @@ class MenusMixin:
         self._own_action(menu, "shortcuts.menu_item", self._show_shortcut_settings)
         menu.addSeparator()
         self._own_action(menu, "update.menu_item", self._check_for_updates)
+        self._shortcut_menu_action(menu, "check_pointer", "pointer.title")
         self._own_action(menu, "menu.copy_diagnostics", self._copy_diagnostics)
         self._own_action(menu, "menu.github", lambda: webbrowser.open(REPO_URL))
         menu.addSeparator()

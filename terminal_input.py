@@ -699,7 +699,7 @@ class TerminalInputMixin:
                     pressed = QKeySequence((modifiers | Qt.KeyboardModifier.ShiftModifier) | Qt.Key.Key_Tab)
                 for action_id in ('toggle_navigator', 'search_windows', 'focus_tab_1', 'focus_tab_2', 'focus_tab_3',
                                   'prev_window', 'next_window', 'prev_tab', 'next_tab',
-                                  'new_terminal', 'new_tab', 'new_window', 'live_search', 'reopen_tab',
+                                  'new_terminal', 'new_tab', 'new_window', 'live_search', 'reopen_tab', 'check_pointer',
                                   *(name for name in actions if name.startswith('pane_'))):
                     action = actions.get(action_id)
                     if action is not None and pressed in action.shortcuts():

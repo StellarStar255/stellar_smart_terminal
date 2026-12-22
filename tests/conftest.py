@@ -149,6 +149,8 @@ def _dispose_module_toplevels():
                if id(w) not in before and not sip.isdeleted(w)]
     pending.sort(key=lambda w: 0 if isinstance(w, QMainWindow) else 1)
     for w in pending:
-        if sip.isdeleted(w):
+        # Closing a main window can destroy native tool windows before
+        # their SIP wrappers report deletion. Recheck Qt ownership first.
+        if sip.isdeleted(w) or not any(live is w for live in app.topLevelWidgets()):
             continue
         _dispose_widget(app, w)
