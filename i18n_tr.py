@@ -1405,6 +1405,7 @@ TRANSLATIONS = {
     "ctx.unpin_frequent": "Sabitlemeyi kaldır",
     "ctx.clear_frequent": "Proje geçmişini temizle…",
     "ctx.clear_frequent_confirm": "Proje sayaçları ve sabitlemeler temizlensin mi? Ön ayarlar korunur.",
+    "ctx.undo_unavailable": "Geri alınamıyor. Geçmiş değişti veya süre doldu.",
     "ctx.no_recent_commands": "Bu dizinde sık kullanılan komut yok",
     "ctx.local_quick_commands": "Yerel hızlı komutlar",
     "ctx.category_expanded": "{name}, genişletildi",

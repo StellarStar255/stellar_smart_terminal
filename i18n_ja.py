@@ -1439,6 +1439,7 @@ TRANSLATIONS = {
     "ctx.unpin_frequent": "固定を解除",
     "ctx.clear_frequent": "プロジェクトの履歴を消去…",
     "ctx.clear_frequent_confirm": "このプロジェクトの実行回数と固定を消去しますか？プリセットは保持されます。",
+    "ctx.undo_unavailable": "履歴が変更されたか期限が切れたため、元に戻せません。",
     "ctx.no_recent_commands": "このディレクトリにはよく使うコマンドがありません",
     "ctx.local_quick_commands": "ローカルクイックコマンド",
     "ctx.category_expanded": "{name}、展開中",

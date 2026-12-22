@@ -1386,6 +1386,7 @@ TRANSLATIONS = {
     "ctx.unpin_frequent": "Desafixar",
     "ctx.clear_frequent": "Limpar histórico do projeto…",
     "ctx.clear_frequent_confirm": "Limpar contagens e fixações deste projeto? As predefinições serão mantidas.",
+    "ctx.undo_unavailable": "Não é possível desfazer. O histórico mudou ou o prazo expirou.",
     "ctx.no_recent_commands": "Nenhum comando frequentemente usado neste diretório",
     "ctx.local_quick_commands": "Comandos rápidos locais",
     "ctx.category_expanded": "{name}, expandida",

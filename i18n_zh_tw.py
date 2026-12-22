@@ -1386,6 +1386,7 @@ TRANSLATIONS = {
     "ctx.unpin_frequent": "取消置頂",
     "ctx.clear_frequent": "清除目前專案使用記錄…",
     "ctx.clear_frequent_confirm": "清除目前專案的命令次數與置頂記錄？已儲存的預設會保留。",
+    "ctx.undo_unavailable": "無法復原。記錄已變更或復原時間已過。",
     "ctx.no_recent_commands": "此目錄暫無常用命令",
     "ctx.local_quick_commands": "本地快速命令",
     "ctx.category_expanded": "{name}，已展開",

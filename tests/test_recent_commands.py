@@ -745,10 +745,135 @@ class ProjectCommandDeliveryTests(unittest.TestCase):
                 self.app.processEvents()
             self.assertEqual(visible, [p['commands'][0] for p in items[:20] + items[:19:-1]])
             self.assertIsNotNone(menu.previous_page)
+            last_page = menu.page
+            menu.close()
+            menu = _FrequentCommandMenu(self.term)
+            self.term._populate_recent_commands(menu)
+            self.assertEqual(menu.page, last_page)
+            menu.popup(QPoint(30, 30))
+            self.assertTrue(QTest.qWaitForWindowExposed(menu))
             QTest.keyClick(menu, Qt.Key.Key_PageUp)
             self.assertIsNotNone(menu.next_page)
             send.assert_not_called()
             menu.close()
+
+
+    def test_secondary_click_copy_and_edit_never_run(self):
+        from i18n import t
+        preset = {'name': 'Library', 'commands': ['echo novel', 'echo atlas']}
+        self.win.local_presets = [preset]
+        remember_local_command(self.project, **preset)
+        menu = _FrequentCommandMenu(self.term)
+        self.term._populate_recent_commands(menu)
+        menu.popup(QPoint(35, 35))
+        self.assertTrue(QTest.qWaitForWindowExposed(menu))
+        row = menu.actions()[0].defaultWidget()
+        with patch.object(self.term, '_execute_commands') as send, \
+                patch.object(self.win, '_edit_presets_dialog') as edit, \
+                patch.object(QApplication, 'clipboard') as clipboard:
+            QTest.mouseClick(row.command_label, Qt.MouseButton.RightButton)
+            self.assertIsNotNone(menu.options)
+            self.assertTrue(QTest.qWaitForWindowExposed(menu.options))
+            copy, change = menu.options.actions()
+            self.assertEqual(change.text(), t('palette.edit_preset'))
+            QTest.mouseClick(menu.options, Qt.MouseButton.LeftButton,
+                             pos=menu.options.actionGeometry(copy).center())
+            clipboard.return_value.setText.assert_called_once_with('echo novel\necho atlas')
+            if not menu.isVisible():
+                menu.popup(QPoint(35, 35))
+                self.assertTrue(QTest.qWaitForWindowExposed(menu))
+            menu.setActiveAction(menu.actions()[0])
+            QTest.keyClick(menu, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+            self.assertEqual(clipboard.return_value.setText.call_count, 2)
+            QTest.mouseClick(row.command_label, Qt.MouseButton.RightButton)
+            self.assertTrue(QTest.qWaitForWindowExposed(menu.options))
+            QTest.mouseClick(menu.options, Qt.MouseButton.LeftButton,
+                             pos=menu.options.actionGeometry(menu.options.actions()[1]).center())
+            edit.assert_called_once_with(local=True, selected_row=0)
+            send.assert_not_called()
+            self.assertEqual(self.groups()[0].count, 1)
+        menu.close()
+
+    def test_open_menu_sync_preserves_selection_and_ignores_unrelated_writes(self):
+        from recent_commands import pin_command, clear_project_commands
+        self.win.presets.append({'name': 'Cove', 'commands': ['echo coast']})
+        for preset in self.win.presets:
+            remember_local_command(self.project, **preset)
+        menu = _FrequentCommandMenu(self.term)
+        self.term._populate_recent_commands(menu)
+        menu.popup(QPoint(35, 35))
+        self.assertTrue(QTest.qWaitForWindowExposed(menu))
+        action = menu.actions()[0]
+        menu.setActiveAction(action)
+        pos = QCursor.pos()
+        other = str(Path(self.project) / 'different')
+        with patch.object(self.term, '_execute_commands') as send:
+            remember_local_command(other, **self.win.presets[0])
+            QTest.qWait(370)
+            self.assertIs(menu.actions()[0], action)
+            pin_command(self.project, ['echo apples'], True, ['Orchard'])
+            QTest.qWait(370)
+            self.assertTrue(menu.actions()[0].defaultWidget().pinned)
+            self.assertEqual(menu.activeAction().text(), 'Cove')
+            forget_local_command(self.project, **self.win.presets[0])
+            QTest.qWait(370)
+            self.assertEqual(menu.actions()[0].text(), 'Cove')
+            self.assertEqual(pos, QCursor.pos())
+            clear_project_commands(self.project)
+            QTest.qWait(370)
+            self.assertFalse(menu.actions()[0].isEnabled())
+            self.assertIsNone(menu.activeAction())
+            send.assert_not_called()
+        menu.close()
+        self.assertFalse(menu.sync_timer.isActive())
+
+    def test_multi_undo_keyboard_and_invalid_feedback(self):
+        from recent_commands import clear_project_commands
+        from i18n import t
+        self.win.presets.append({'name': 'Cove', 'commands': ['echo coast']})
+        for preset in self.win.presets:
+            remember_local_command(self.project, **preset)
+        menu = _FrequentCommandMenu(self.term)
+        self.term._populate_recent_commands(menu)
+        menu.popup(QPoint(35, 35))
+        self.assertTrue(QTest.qWaitForWindowExposed(menu))
+        for _ in range(2):
+            menu.actions()[0].defaultWidget().remove_button.click()
+        self.assertFalse(self.groups())
+        for n in [1, 2]:
+            QTest.keyClick(menu, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+            self.assertEqual(len(self.groups()), n)
+        menu.actions()[0].defaultWidget().remove_button.click()
+        clear_project_commands(self.project)
+        QTest.keyClick(menu, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.win.statusbar.currentMessage(), t("ctx.undo_unavailable"))
+        self.assertFalse(self.groups())
+        menu.close()
+
+    def test_tall_unbroken_tooltip_is_bounded_and_copy_is_exact(self):
+        text = 'echo ' + 'leaf' * 4000
+        preset = self.win.presets[0]
+        preset['commands'] = [text]
+        remember_local_command(self.project, **preset)
+        menu = _FrequentCommandMenu(self.term)
+        self.term._populate_recent_commands(menu)
+        bounds = menu.screen().availableGeometry()
+        menu.popup(bounds.bottomRight() - QPoint(10, 10))
+        self.assertTrue(QTest.qWaitForWindowExposed(menu))
+        row = menu.actions()[0].defaultWidget()
+        label = row.command_label
+        pointer = label.mapToGlobal(label.rect().center())
+        with patch('terminal_mouse.QCursor.pos', return_value=pointer):
+            menu.show_command_hint(label)
+            hint = menu.command_hint
+            self.assertTrue(bounds.contains(hint.geometry()))
+            self.assertFalse(hint.geometry().contains(pointer))
+            self.assertTrue(hint.text().endswith('…'))
+            self.assertIn('Shift', hint.text())
+        with patch.object(QApplication, 'clipboard') as clipboard:
+            row.copy_command()
+            clipboard.return_value.setText.assert_called_once_with(text)
+        menu.close()
 
 
 class ProjectHistoryTests(unittest.TestCase):
@@ -918,3 +1043,60 @@ for _ in range(15):
             with patch('recent_commands.time.time', return_value=1800000000):
                 frequent_presets(self.project, [], maintain=True)
             self.assertEqual(frequent_presets(self.project, [], [preset])[0].count, 1)
+
+    def test_ten_removals_restore_original_order_counts_and_pins(self):
+        from app_config import read_config
+        from recent_commands import (latest_removal, remember_removal, restore_command,
+                                     frequent_presets, pin_command)
+        items = [{'name': str(i), 'commands': [f'echo {i}']} for i in range(11)]
+        stack = []
+        for i, item in enumerate(items):
+            for _ in range(2):
+                remember_local_command(self.project, **item)
+            if i < 5:
+                pin_command(self.project, item['commands'], True, [item['name']])
+        for item in items:
+            removed = []
+            forget_local_command(self.project, **item, removed=removed)
+            remember_removal(stack, removed[0])
+        self.assertEqual(len(stack), 10)
+        for item in reversed(stack):
+            self.assertIs(item, latest_removal(stack, read_config(), self.project))
+            self.assertTrue(restore_command(self.project, item))
+            self.assertFalse(restore_command(self.project, item))
+        self.assertIsNone(latest_removal(stack, read_config(), self.project))
+        ranked = frequent_presets(self.project, items)
+        self.assertEqual([g.preset for g in ranked], items[1:5] + items[:4:-1])
+        self.assertTrue(all(g.count == 2 for g in ranked))
+
+    def test_independent_undo_and_write_retry(self):
+        from recent_commands import restore_command, frequent_presets
+        items = [{'name': k, 'commands': ['echo ' + k]} for k in ('Opal', 'Amber')]
+        pending = []
+        for p in items:
+            remember_local_command(self.project, **p)
+            forget_local_command(self.project, **p, removed=pending)
+        with patch('app_config.atomic_write_json', return_value=False):
+            self.assertFalse(restore_command(self.project, pending[0]))
+        for item in pending:
+            self.assertTrue(restore_command(self.project, item))
+        self.assertEqual(len(frequent_presets(self.project, items)), 2)
+
+    def test_independent_windows_restore_rank_in_every_order(self):
+        from itertools import permutations
+        from recent_commands import (clear_project_commands, frequent_presets,
+                                     pin_command, restore_command)
+        items = [{'name': k, 'commands': ['echo ' + k]} for k in ('Elm', 'Ash', 'Yew', 'Oak')]
+        for order in permutations(range(3)):
+            clear_project_commands(self.project)
+            for p in items:
+                remember_local_command(self.project, **p)
+                pin_command(self.project, p['commands'], True, [p['name']])
+            removed = []
+            for p in items[:3]:
+                forget_local_command(self.project, **p, removed=removed)
+            for index in order:
+                self.assertTrue(restore_command(self.project, removed[index]))
+            groups = frequent_presets(self.project, items)
+            self.assertEqual([g.preset for g in groups], items)
+            self.assertEqual([g.last for g in groups], [1, 2, 3, 4])

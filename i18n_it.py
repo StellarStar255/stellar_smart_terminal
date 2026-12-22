@@ -1386,6 +1386,7 @@ TRANSLATIONS = {
     "ctx.unpin_frequent": "Rimuovi dai fissati",
     "ctx.clear_frequent": "Cancella cronologia del progetto…",
     "ctx.clear_frequent_confirm": "Cancellare i conteggi e i comandi fissati del progetto? I preset verranno conservati.",
+    "ctx.undo_unavailable": "Impossibile annullare. Cronologia modificata o tempo scaduto.",
     "ctx.no_recent_commands": "Nessun comando usato frequentemente in questa directory",
     "ctx.local_quick_commands": "Comandi rapidi locali",
     "ctx.category_expanded": "{name}, espansa",

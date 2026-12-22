@@ -1386,6 +1386,7 @@ TRANSLATIONS = {
     "ctx.unpin_frequent": "Открепить",
     "ctx.clear_frequent": "Очистить историю проекта…",
     "ctx.clear_frequent_confirm": "Сбросить счётчики и закрепления проекта? Сохранённые шаблоны останутся.",
+    "ctx.undo_unavailable": "Отмена невозможна. История изменилась или время отмены истекло.",
     "ctx.no_recent_commands": "В этой папке нет часто используемых команд",
     "ctx.local_quick_commands": "Быстрые команды проекта",
     "ctx.category_expanded": "{name}, раскрыта",

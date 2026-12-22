@@ -1758,6 +1758,7 @@ TRANSLATIONS = {
     "ctx.unpin_frequent": {"zh": "取消置顶", "en": "Unpin", "fr": "Désépingler"},
     "ctx.clear_frequent": {"zh": "清空当前项目使用记录…", "en": "Clear project usage…", "fr": "Effacer l’historique du projet…"},
     "ctx.clear_frequent_confirm": {"zh": "清空当前项目的命令次数和置顶记录？已保存的预设会保留。", "en": "Clear command counts and pins for this project? Saved presets will be kept.", "fr": "Effacer les compteurs et les épingles de ce projet ? Les préréglages seront conservés."},
+    "ctx.undo_unavailable": {"zh": "无法撤销。记录已更改或撤销时间已过。", "en": "Cannot undo. The history changed or the undo period expired.", "fr": "Annulation impossible. L’historique a changé ou le délai a expiré."},
     "ctx.no_recent_commands": {"zh": "此目录暂无常用命令", "en": "No frequently used commands in this directory", "fr": "Aucune commande fréquente dans ce dossier"},
     "ctx.local_quick_commands": {"zh": "本地快速命令", "en": "Local Quick Commands", "fr": "Commandes rapides locales"},
     "ctx.category_expanded": {"zh": "{name}，已展开", "en": "{name}, expanded", "fr": "{name}, développée"},

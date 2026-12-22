@@ -1386,6 +1386,7 @@ TRANSLATIONS = {
     "ctx.unpin_frequent": "Lösen",
     "ctx.clear_frequent": "Projektverlauf löschen…",
     "ctx.clear_frequent_confirm": "Zähler und Anheftungen dieses Projekts löschen? Vorlagen bleiben erhalten.",
+    "ctx.undo_unavailable": "Rückgängig nicht möglich. Der Verlauf wurde geändert oder die Frist ist abgelaufen.",
     "ctx.no_recent_commands": "Keine häufig verwendeten Befehle in diesem Verzeichnis",
     "ctx.local_quick_commands": "Lokale Schnellbefehle",
     "ctx.category_expanded": "{name}, ausgeklappt",

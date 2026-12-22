@@ -1386,6 +1386,7 @@ TRANSLATIONS = {
     "ctx.unpin_frequent": "고정 해제",
     "ctx.clear_frequent": "프로젝트 기록 지우기…",
     "ctx.clear_frequent_confirm": "이 프로젝트의 실행 횟수와 고정을 지울까요? 저장한 프리셋은 유지됩니다.",
+    "ctx.undo_unavailable": "기록이 변경되었거나 시간이 지나 실행 취소할 수 없습니다.",
     "ctx.no_recent_commands": "이 디렉터리에는 자주 쓰는 명령이 없습니다",
     "ctx.local_quick_commands": "로컬 빠른 명령",
     "ctx.category_expanded": "{name}, 펼쳐짐",

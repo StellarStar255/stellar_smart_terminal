@@ -1386,6 +1386,7 @@ TRANSLATIONS = {
     "ctx.unpin_frequent": "إلغاء التثبيت",
     "ctx.clear_frequent": "مسح سجل المشروع…",
     "ctx.clear_frequent_confirm": "مسح عدادات الأوامر والتثبيتات لهذا المشروع؟ ستبقى الإعدادات المسبقة محفوظة.",
+    "ctx.undo_unavailable": "تعذّر التراجع. تغيّر السجل أو انتهت مهلة التراجع.",
     "ctx.no_recent_commands": "لا توجد أوامر شائعة الاستخدام في هذا المجلد",
     "ctx.local_quick_commands": "الأوامر السريعة المحلية",
     "ctx.category_expanded": "{name}، موسّعة",

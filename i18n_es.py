@@ -1439,6 +1439,7 @@ TRANSLATIONS = {
     "ctx.unpin_frequent": "Desfijar",
     "ctx.clear_frequent": "Borrar historial del proyecto…",
     "ctx.clear_frequent_confirm": "¿Borrar los recuentos y las fijaciones de este proyecto? Se conservarán los preajustes.",
+    "ctx.undo_unavailable": "No se puede deshacer. El historial cambió o se agotó el tiempo.",
     "ctx.no_recent_commands": "No hay comandos frecuentes en este directorio",
     "ctx.local_quick_commands": "Comandos rápidos locales",
     "ctx.category_expanded": "{name}, expandida",

@@ -123,8 +123,71 @@ class RemovedCommand:
     token: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     def valid(self, config, directory):
+        records = _mapping(_mapping(config.get('command_removals')).get(self.project))
         return (time.monotonic() < self.expires and self.project == _directory_key(directory)
-                and _mapping(config.get('command_removals')).get(self.project) == self.token)
+                and _mapping(records.get(self.key)).get('token') == self.token)
+
+
+def remember_removal(history, item):
+    # Each window owns its own stack. A new removal supersedes only the same
+    # command in the same project. Never retain command text here.
+    now = time.monotonic()
+    live = [old for old in history if old.expires > now
+            and (old.project, old.key) != (item.project, item.key)]
+    same = [old for old in live if old.project == item.project]
+    history[:] = [old for old in live if old.project != item.project] + same[-9:] + [item]
+
+
+def latest_removal(history, config, directory):
+    now = time.monotonic()
+    history[:] = [old for old in history if old.expires > now]
+    return next((item for item in reversed(history) if item.valid(config, directory)), None)
+
+
+def saved_page(config, directory):
+    page = _mapping(config.get('frequent_command_pages')).get(_directory_key(directory))
+    return page if type(page) is int and page >= 0 else 0
+
+
+def save_page(directory, page):
+    def update(cfg):
+        project = _directory_key(directory)
+        pages = _bucket(cfg, 'frequent_command_pages')
+        if page:
+            pages[project] = page
+        else:
+            pages.pop(project, None)
+
+    return update_config_with(update, description='frequent commands page')
+
+
+def menu_state(config, directory):
+    # Mapping equality ignores insertion order, which determines pin order
+    # and breaks ties between counters.
+    project = _directory_key(directory)
+    return tuple(tuple(_mapping(value).items()) if isinstance(value, dict) else value
+                 for value in (_mapping(config.get(field)).get(project)
+                               for field in ('recent_local_commands', 'command_pins',
+                                             'command_aliases', 'command_removals')))
+
+
+def _reserved_slots(records, field):
+    return sorted(value for record in records.values()
+                  if type(value := _mapping(record).get(field)) is int and value >= 0)
+
+
+def _reserve_position(records, field, index):
+    # Keep gaps for commands removed by other windows. Their undo operations
+    # can arrive in any order, including the same order as removal.
+    for position in _reserved_slots(records, field):
+        if position > index:
+            break
+        index += 1
+    return index
+
+
+def _visible_position(records, field, index):
+    return index - sum(pos < index for pos in _reserved_slots(records, field))
 
 
 def forget_local_command(directory, name, commands, aliases=(), *, removed=None):
@@ -132,6 +195,7 @@ def forget_local_command(directory, name, commands, aliases=(), *, removed=None)
     body = _body(commands)
     keys = {_preset_key(alias, commands) for alias in (name, *aliases)}
     keys.add(body)
+    pending = []
 
     def update(cfg):
         counts = _usage_counts(_mapping(cfg.get('recent_local_commands')).get(project))
@@ -148,13 +212,27 @@ def forget_local_command(directory, name, commands, aliases=(), *, removed=None)
                                   list(counts).index(matches[-1]) + 1 - len(matches),
                                   list(pins).index(body) if pins.get(body) is True else None,
                                   time.monotonic() + 10)
-            removed.append(item)
-            _bucket(cfg, 'command_removals')[project] = item.token
+            pending.append(item)
+            records = _bucket(_bucket(cfg, 'command_removals'), project)
+            now = time.time()
+            for key, record in list(records.items()):
+                until = _mapping(record).get('until')
+                if not isinstance(until, (int, float)) or until <= now:
+                    records.pop(key)
+            records.pop(body, None)
+            item.rank = _reserve_position(records, 'rank', item.rank)
+            if item.pin_rank is not None:
+                item.pin_rank = _reserve_position(records, 'pin', item.pin_rank)
+            records[body] = {'token': item.token, 'until': now + 60,
+                             'rank': item.rank, 'pin': item.pin_rank}
         else:
-            _mapping(cfg.get('command_removals')).pop(project, None)
+            _mapping(_mapping(cfg.get('command_removals')).get(project)).pop(body, None)
         _remove(cfg, project, keys)
 
-    return update_config_with(update, description='forget frequent command')
+    saved = update_config_with(update, description='forget frequent command')
+    if saved and pending:
+        removed.extend(pending)
+    return saved
 
 
 def _insert_at(mapping, index, key, value):
@@ -164,33 +242,41 @@ def _insert_at(mapping, index, key, value):
 
 
 def restore_command(directory, item):
+    applied = False
+
     def update(cfg):
+        nonlocal applied
         if not item.valid(cfg, directory):
             return False
         project, key = item.project, item.key
+        records = cfg["command_removals"][project]
         histories = _bucket(cfg, 'recent_local_commands')
         counts = _usage_counts(histories.get(project))
         if key in counts:
             # Another window has run it again. Keep its alias and recency.
             counts[key] += item.count
         else:
-            counts = _insert_at(counts, item.rank, key, item.count)
+            index = _visible_position(records, 'rank', item.rank)
+            counts = _insert_at(counts, index, key, item.count)
             _bucket(_bucket(cfg, 'command_aliases'), project)[key] = item.alias
         histories[project] = counts
         if item.pin_rank is not None:
             projects = _bucket(cfg, 'command_pins')
             pins = _mapping(projects.get(project))
             if key not in pins:
-                projects[project] = _insert_at(pins, item.pin_rank, key, True)
-        cfg['command_removals'].pop(project)
+                index = _visible_position(records, 'pin', item.pin_rank)
+                projects[project] = _insert_at(pins, index, key, True)
+        records.pop(key)
+        applied = True
 
-    return update_config_with(update, description='undo frequent command removal')
+    return update_config_with(update, description='undo frequent command removal') and applied
 
 
 def clear_project_commands(directory):
     def update(cfg):
         project = _directory_key(directory)
         _remove(cfg, project)
+        _mapping(cfg.get('frequent_command_pages')).pop(project, None)
         _mapping(cfg.get('command_removals')).pop(project, None)
 
     return update_config_with(update, description='clear project command history')
