@@ -138,17 +138,28 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
         try:
             window = wins[0]
             button = window.start_btn
-            theme = THEMES['石墨灰']
+            window.current_theme = '石墨灰'
+            window._apply_theme(window.current_theme)
+            theme = THEMES[window.current_theme]
+            push = window._ensure_git_panel().commit_widget.push_btn
+            push.ensurePolished()
+            self.assertEqual(push.palette().button().color().name(), theme['toolbar_start'])
+            green = QColor(theme['toolbar_start'])
+            self.assertGreater(brightness(green), brightness('#60dda6'))
+            self.assertLess(abs(green.hue() - QColor('#22c55e').hue()), 6)
             for name in ('石墨灰', '浅色', '石墨灰'):
                 window._apply_theme(name)
                 self.app.processEvents()
                 if name == '浅色':
-                    self.assertNotEqual(button.palette().button().color().name(), theme['toolbar_start'])
+                    for control in (button, push):
+                        self.assertNotEqual(control.palette().button().color().name(), theme['toolbar_start'])
                     continue
                 for enabled, key in [(True, 'toolbar_start'), (False, 'bg_lighter'), (True, 'toolbar_start')]:
-                    button.setEnabled(enabled)
-                    self.app.processEvents()
-                    self.assertEqual(button.palette().button().color().name(), theme[key])
+                    for control in (button, push):
+                        control.setEnabled(enabled)
+                        control.ensurePolished()
+                        self.app.processEvents()
+                        self.assertEqual(control.palette().button().color().name(), theme[key])
                 ink = button.palette().buttonText().color().name()
                 for fill in ('toolbar_start', 'toolbar_start_hover', 'toolbar_start_pressed'):
                     self.assertGreater((brightness(theme[fill]) + .05) / (brightness(ink) + .05), 7)

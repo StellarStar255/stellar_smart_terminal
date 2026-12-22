@@ -1310,20 +1310,7 @@ class GitCommitWidget(QFrame):
 
         # Push 按钮
         self.push_btn = QPushButton()
-        self.push_btn.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {self.theme.get('success', '#4ade80')};
-                color: #000;
-                border: none;
-                border-radius: 4px;
-                padding: 8px 16px;
-                font-size: 13px;
-                font-weight: bold;
-            }}
-            QPushButton:hover {{
-                background-color: {self.theme.get('success_hover', '#22c55e')};
-            }}
-        """)
+        self.push_btn.setStyleSheet(self._push_btn_style(self.theme))
         self.push_btn.clicked.connect(self.push_requested.emit)
         sync_layout.addWidget(self.push_btn)
 
@@ -1331,6 +1318,44 @@ class GitCommitWidget(QFrame):
         self._update_sync_button_text()
 
         self._update_style()
+
+    @staticmethod
+    def _push_btn_style(theme):
+        states = ''
+        if 'toolbar_start' in theme:
+            _push_bg = theme['toolbar_start']
+            _push_fg = theme['toolbar_start_text']
+            _push_hover = theme['toolbar_start_hover']
+            states = f"""
+                QPushButton:enabled:pressed {{
+                    background-color: {theme['toolbar_start_pressed']};
+                }}
+                QPushButton:disabled {{
+                    background-color: {theme['bg_lighter']};
+                    color: {theme['text_dim']};
+                }}
+            """
+        elif theme.get('is_light_theme'):
+            _push_bg, _push_fg, _push_hover = (theme.get('bg_lighter', '#e8e8ed'),
+                                               theme.get('success', '#2ea043'),
+                                               theme.get('bg_hover', '#dcdce2'))
+        else:
+            _push_bg, _push_fg, _push_hover = (theme.get('success', '#4ade80'), '#000',
+                                               theme.get('success_hover', '#22c55e'))
+        return f"""
+            QPushButton {{
+                background-color: {_push_bg};
+                color: {_push_fg};
+                border: none;
+                border-radius: 4px;
+                padding: 8px 16px;
+                font-size: 13px;
+                font-weight: bold;
+            }}
+            QPushButton:hover {{
+                background-color: {_push_hover};
+            }}
+        """ + states
 
     def _update_style(self):
         """更新样式"""
@@ -1522,28 +1547,7 @@ class GitCommitWidget(QFrame):
         """)
 
         # Push：深色主题绿底黑字；浅色主题与 Pull 同为中性按钮（绿字点出方向）
-        if theme.get('is_light_theme'):
-            _push_bg, _push_fg, _push_hover = (theme.get('bg_lighter', '#e8e8ed'),
-                                               theme.get('success', '#2ea043'),
-                                               theme.get('bg_hover', '#dcdce2'))
-        else:
-            _push_bg, _push_fg, _push_hover = (theme.get('success', '#4ade80'), '#000',
-                                               theme.get('success_hover', '#22c55e'))
-        self.push_btn.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {_push_bg};
-                color: {_push_fg};
-                border: none;
-                border-radius: 4px;
-                padding: 8px 16px;
-                font-size: 13px;
-                font-weight: bold;
-            }}
-            QPushButton:hover {{
-                background-color: {_push_hover};
-            }}
-        """)
-
+        self.push_btn.setStyleSheet(self._push_btn_style(theme))
         self.generate_btn.setStyleSheet(self._generate_btn_style(theme))
 
     def apply_language(self):

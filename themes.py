@@ -124,9 +124,9 @@ THEMES = {
         "toolbar_action_text": "#f0e6ff",
         "toolbar_label": "#c9cdd2",
         "toolbar_path": "#85ccef",
-        "toolbar_start": "#60dda6",
-        "toolbar_start_hover": "#85ebbd",
-        "toolbar_start_pressed": "#48c992",
+        "toolbar_start": "#38e675",
+        "toolbar_start_hover": "#67f497",
+        "toolbar_start_pressed": "#28cf64",
         "toolbar_start_text": "#092c20",
     },
     "浅色": {
