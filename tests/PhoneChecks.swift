@@ -54,8 +54,8 @@ extension Link {
     func runChecks(scene: Bool = false) async {
         let url = URL.documentsDirectory.appending(path: "result")
         func stage(_ value: String) { try! value.write(to: url, atomically: true, encoding: .utf8) }
-        func until(_ predicate: () -> Bool) async {
-            for _ in 0..<300 {
+        func until(ticks: Int = 300, _ predicate: () -> Bool) async {
+            for _ in 0..<ticks {
                 if predicate() { return }
                 try? await Task.sleep(for: .milliseconds(50))
             }
@@ -80,7 +80,7 @@ extension Link {
                 // The harness backgrounds the real Console via another simulator app.
                 draft = "Orchard"
                 let soak = UserDefaults.standard.integer(forKey: "SoakCycles")
-                for i in 0..<(soak > 0 ? soak : 8) {
+                for i in 0..<(soak > 0 ? soak : 9) {
                     if soak > 0 {
                         let before = screen
                         try? await Task.sleep(for: .seconds(8))
@@ -90,8 +90,13 @@ extension Link {
                     let initial = screen!
                     frozen = initial
                     await until { self.newOutput }
+                    let epoch = menuEpoch
                     stage("cycle" + String(i))
-                    await until { self.socket !== previous && self.control && self.screen != nil }
+                    let longStay = soak == 0 && i == 8
+                    await until(ticks: longStay ? 950 : 300) {
+                        self.menuEpoch != epoch && self.control && self.screen != nil
+                    }
+                    precondition((socket !== previous) == longStay)
                     precondition(draft == "Orchard" && frozen == initial && !missingSession)
                     frozen = nil
                 }
@@ -531,11 +536,17 @@ extension Link {
             let pause = frozen
             scrolled(to: point, target: original)
             await until { self.newOutput }
+            let previous = socket
             background()
-            precondition(screen == nil && frozen == nil && cursor == nil && !newOutput)
+            precondition(screen != nil && frozen == pause && !control)
+            foreground()
+            await until { self.control && self.socket === previous }
+            precondition(frozen == pause && readingAnchor == point && draft == "unfinished")
+            background()
+            suspension = .parked(.now.advanced(by: .seconds(-31)))
             foreground()
             await until { self.control && self.target == original }
-            precondition(draft == "unfinished" && restoredPane && frozen == pause && readingAnchor == point)
+            precondition(socket !== previous && draft == "unfinished" && restoredPane && frozen == pause && readingAnchor == point)
             frozen = nil
         }
         precondition(retryPhoto == photo && !sentImage)
@@ -718,6 +729,37 @@ extension Link {
             precondition(resendRequest != nil && !sending)
             resendRequest = nil
         }
+        stage("background recovery guards")
+        background()
+        let parked = suspension
+        background()
+        precondition(parked != nil && suspension == parked && !control)
+        foreground()
+        key("return")
+        precondition(!sending)
+        background() // invalidate the previous pong before it arrives
+        lost("background transport closed")
+        precondition(!connected && retry == nil && resumeOnActive != nil)
+        foreground()
+        await until { self.control }
+        background()
+        foreground()
+        disconnect()
+        foreground()
+        try? await Task.sleep(for: .milliseconds(150))
+        precondition(socket == nil && !searching && !autoRetry && suspension == nil)
+        reconnect()
+        await until { self.control }
+        sending = true
+        background()
+        foreground()
+        precondition(!connected && !autoRetry && !searching && !sending && !draft.isEmpty)
+        reconnect()
+        await until { self.control }
+        background()
+        endShare("revoked")
+        foreground()
+        precondition(socket == nil && !searching && !autoRetry && issue == .pairing)
         for _ in 0..<10 { record(.network) }
         precondition(incidents.count == 8)
         clearIncidents()

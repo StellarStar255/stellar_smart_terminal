@@ -356,7 +356,7 @@ struct Console: View {
     }
     @AppStorage("phone.wrap") private var wrap = true
 
-    private var busy: Bool { link.sending || link.switching || voice.active || preparingImage || composing }
+    private var busy: Bool { link.inputSuspended || link.sending || link.switching || voice.active || preparingImage || composing }
     private var terminalTitle: String {
         let parts = link.selectedName.components(separatedBy: " · ")
         guard parts.count == 3 else { return link.selectedName }
@@ -1162,6 +1162,7 @@ struct Console: View {
     }
 
     private var accessLabel: String {
+        if link.inputSuspended { return "正在确认连接" }
         if link.readOnly { return "本机只读 · 在「…」中关闭" }
         if link.controlPaused { return "电脑已暂停控制" }
         if link.waitingForTerminal { return "已连接电脑" }
@@ -1626,7 +1627,7 @@ struct Console: View {
     @ViewBuilder
     private func terminalContent(_ screen: String) -> some View {
         reader(screen)
-        ConsoleLayer { feedbackAndInput }
+        ConsoleLayer { feedbackAndInput.disabled(link.inputSuspended) }
     }
 
     private func reader(_ screen: String) -> some View {
@@ -1665,7 +1666,7 @@ struct Console: View {
                 .font(.footnote).foregroundStyle(Ink.live).padding(8)
         }
         VStack(spacing: 4) {
-            if link.control {
+            if link.hasInputPermission {
                 if let notice = link.uncertainNotice {
                     Text(notice).font(.footnote).foregroundStyle(Ink.amber)
                 }

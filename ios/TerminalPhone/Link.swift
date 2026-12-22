@@ -472,7 +472,9 @@ final class Link: ObservableObject {
             }
         }
     }
-    var control: Bool { remoteControl && !readOnly }
+    var hasInputPermission: Bool { remoteControl && !readOnly }
+    var inputSuspended: Bool { suspension != nil }
+    var control: Bool { hasInputPermission && !inputSuspended }
     @Published var controlPaused = false
     @Published var temporaryReadOnly = false
     @Published var connected = false
@@ -555,12 +557,13 @@ final class Link: ObservableObject {
     private var draftDates: [DraftKey: Date] = [:]
 
     struct MenuContext: Equatable {
+        let epoch: Int
         let pin, connection, session: String?
         let target: String
     }
 
     var menuContext: MenuContext {
-        MenuContext(pin: activePin, connection: connectionID,
+        MenuContext(epoch: menuEpoch, pin: activePin, connection: connectionID,
                     session: panes.first { $0.id == target }?.session, target: target)
     }
 
@@ -577,7 +580,7 @@ final class Link: ObservableObject {
     }
 
     func acceptsMenu(_ context: MenuContext, allowed: Bool = true) -> Bool {
-        guard connected, context == menuContext, !switching else {
+        guard suspension == nil, connected, context == menuContext, !switching else {
             warnMenu("连接或终端已变化，请重新打开菜单")
             return false
         }
@@ -1104,7 +1107,7 @@ final class Link: ObservableObject {
 
     func create(_ kind: String, project: String) {
         guard frozen == nil else { return }
-        guard !readOnly, let ws = socket, control || waitingForTerminal, !sending, !switching, !target.isEmpty,
+        guard suspension == nil, !readOnly, let ws = socket, control || waitingForTerminal, !sending, !switching, !target.isEmpty,
               projects.contains(where: { $0.id == project }) else { return }
         commandStarted = .now
         sending = true
@@ -1116,7 +1119,7 @@ final class Link: ObservableObject {
     private var locateAfterSelection: Pane?
 
     func choose(_ pane: Pane, locateOnDesktop: Bool = false) {
-        guard socket != nil, !sending, !switching,
+        guard suspension == nil, socket != nil, !sending, !switching,
               panes.contains(where: { $0.id == pane.id && $0.session == pane.session }) else { return }
         if locateOnDesktop {
             guard control, canLocate else { return }
@@ -1134,7 +1137,7 @@ final class Link: ObservableObject {
     }
 
     func select(_ id: String) {
-        guard let ws = socket, !sending, !switching, target != id || missingSession else { return }
+        guard suspension == nil, let ws = socket, !sending, !switching, target != id || missingSession else { return }
         flushDraft()
         requested = id
         requestedSession = panes.first { $0.id == id }?.session
@@ -1400,6 +1403,7 @@ final class Link: ObservableObject {
 
     private func routeChanged(_ ws: NWConnection, reachable: Bool) {
         pathChanged?.cancel()
+        if suspension != nil { retestOnReturn = true; return }
         guard reachable, screen != nil else { return }
         scheduleRouteTest(pathChange: true)
         // Keep working connections intact, including Tailscale roaming.
@@ -2020,7 +2024,7 @@ final class Link: ObservableObject {
     }
 
     var canChangeRoute: Bool {
-        candidateSocket == nil &&
+        suspension == nil && candidateSocket == nil &&
         !sending && !sendingImage && !switching && !inputBusy && keystrokes.isEmpty &&
         inputState != .mine && returnRetry == nil && (!connected || pendingProject == nil) &&
         pendingReturn == nil && pendingText == nil && awaitingSubmission == nil &&
@@ -2062,6 +2066,7 @@ final class Link: ObservableObject {
     }
 
     private func scheduleRouteTest(pathChange: Bool = false) {
+        guard suspension == nil else { retestOnReturn = true; return }
         let cooldown = pathChange ? 8 : (economyRouting ? 120 : 25)
         guard let record = saved, record.pin == activePin, record.routes.count > 1,
               record.preferredRoute == nil, !testingRoutes, candidateSocket == nil else { return }
@@ -2165,7 +2170,7 @@ final class Link: ObservableObject {
     }
 
     private func discover(_ mode: Search, scheduled: Bool = false, temporary: Bool = false) {
-        guard var saved = self.saved else { return }
+        guard suspension == nil, var saved = self.saved else { return }
         if temporary { saved.preferredRoute = nil }
         stopDiscovery()
         if mode != .refresh, attempts > 0,
@@ -2422,7 +2427,13 @@ final class Link: ObservableObject {
         expiryTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             guard let self, self.deadlineID == id else { return }
-            self.endShare("expired")
+            switch self.suspension {
+            case .parked: self.closeForBackground()
+            case .probing:
+                self.closeForBackground()
+                self.foreground()
+            case nil: self.endShare("expired")
+            }
         }
     }
 
@@ -2440,11 +2451,61 @@ final class Link: ObservableObject {
         if uncertain { status = message + " " + status }
     }
 
+    // A suspended process cannot rely on timers firing. Check the monotonic
+    // deadline again on activation, before accepting any user input.
+    private enum Suspension: Equatable {
+        case parked(ContinuousClock.Instant)
+        case probing(UUID)
+    }
+    @Published private var suspension: Suspension?
+    private var suspensionTimer: Task<Void, Never>?
+    private var menuEpoch = 0
+    private var retestOnReturn = false
+    private var deferredFrame: String?
+    private static let grace: Duration = .seconds(30)
+
+    private func clearSuspension() {
+        suspensionTimer?.cancel()
+        suspensionTimer = nil
+        suspension = nil
+        retestOnReturn = false
+        deferredFrame = nil
+    }
+
     func background() {
+        flushDraft()
+        if case .parked = suspension { return }
         retainPreview(nil)
+        if scheduledTest != nil || testingRoutes || candidateSocket != nil { retestOnReturn = true }
         cancelRouteTests()
         if connected || autoRetry { trace("进入后台") }
-        flushDraft()
+        guard autoRetry, connected, screen != nil, let ws = socket, saved?.pin == current?.pin,
+              !sending, !switching, commandStarted == nil, pendingText == nil,
+              awaitingSubmission == nil, pendingReturn == nil, keystrokes.isEmpty else {
+            closeForBackground()
+            return
+        }
+        stopPolling()
+        cancelCheck()
+        pathChanged?.cancel()
+        pathChanged = nil
+        menuEpoch &+= 1
+        draftRevision &+= 1
+        resendRequest = nil
+        let parked = Suspension.parked(.now)
+        suspension = parked
+        suspensionTimer?.cancel()
+        suspensionTimer = Task { [weak self] in
+            do { try await Task.sleep(for: Self.grace) } catch { return }
+            guard let self, self.suspension == parked else { return }
+            self.closeForBackground()
+        }
+        // Renew the desktop's 30-second idle deadline once. No background polling.
+        pingStarted = nil
+        send(["ping": true], on: ws)
+    }
+
+    private func closeForBackground() {
         let resume = resumeOnActive ?? (autoRetry && !sending ? reconnectMode : nil)
         if connected || retry != nil || searching { disconnect("回到前台后可继续连接", retainExpiry: resume != nil) }
         // Keep the notification, but an offline timer cannot know about desktop renewals.
@@ -2455,9 +2516,50 @@ final class Link: ObservableObject {
         resumeOnActive = resume
     }
 
+    private func validateReturn(_ ws: NWConnection) {
+        let probe = Suspension.probing(UUID())
+        suspension = probe
+        suspensionTimer?.cancel()
+        suspensionTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, self.suspension == probe else { return }
+            self.lost("正在恢复原电脑连接", cause: .route)
+        }
+        // A delayed JSON heartbeat from before suspension is not a fresh reply.
+        let metadata = NWProtocolWebSocket.Metadata(opcode: .ping)
+        metadata.setPongHandler(.main) { [weak self, weak ws] error in
+            Task { @MainActor in
+                guard let self, let ws, self.socket === ws, self.suspension == probe else { return }
+                guard error == nil else {
+                    self.lost("正在恢复原电脑连接", cause: .route)
+                    return
+                }
+                let changed = self.retestOnReturn
+                let frame = self.deferredFrame
+                self.clearSuspension()
+                self.lastResponse = .now
+                self.trace("返回前台 · 复用原连接")
+                self.ping(ws)
+                if let frame { self.acknowledge(frame, adaptive: true, on: ws) }
+                if changed { self.scheduleRouteTest(pathChange: true) }
+            }
+        }
+        let context = NWConnection.ContentContext(identifier: "resume", metadata: [metadata])
+        ws.send(content: Data(UUID().uuidString.utf8), contentContext: context,
+                isComplete: true, completion: .idempotent)
+    }
+
     func foreground() {
         retryCleanup()
         retryDrafts()
+        if case .parked(let since) = suspension {
+            if since.duration(to: .now) < Self.grace, let ws = socket,
+               saved?.pin == current?.pin, (shareEndsAt?.timeIntervalSinceNow ?? 1) > 0 {
+                validateReturn(ws)
+                return
+            }
+            closeForBackground()
+        }
         guard let mode = resumeOnActive else { return }
         trace("返回前台 · 恢复连接")
         resumeOnActive = nil
@@ -2575,6 +2677,7 @@ final class Link: ObservableObject {
             while !Task.isCancelled && socket === ws {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled, socket === ws else { return }
+                if suspension != nil { continue }
                 // Heartbeats can arrive even if an individual request has no reply.
                 // Reconnect to read the authoritative target, never replay input.
                 if let commandStarted, commandStarted.duration(to: .now) >= .seconds(15) {
@@ -2606,6 +2709,18 @@ final class Link: ObservableObject {
         if pin.matched == true { return "证书指纹已核对，但加密连接或配对未完成" }
         return Invite.networkKind(host) == .tailscale ? "无法连接电脑，请确认两端 Tailscale 在线且允许互访" :
             "无法连接电脑，请检查本地网络权限、Wi-Fi 设备隔离或 VPN 路由"
+    }
+
+    private func acknowledge(_ frame: String, adaptive: Bool, on ws: NWConnection) {
+        // Let the desktop coalesce output while away. Its control, target and
+        // permission changes still bypass frame throttling.
+        if adaptive && suspension != nil {
+            deferredFrame = frame
+            return
+        }
+        var ack: [String: Any] = ["seenFrame": frame]
+        if adaptive, frozen != nil || economyRouting { ack["economy"] = true }
+        send(ack, on: ws)
     }
 
     private func receive(on ws: NWConnection) {
@@ -2664,12 +2779,7 @@ final class Link: ObservableObject {
                 }
                 if let text = reply["screen"] as? String {
                     if let frame = reply["frameID"] as? String {
-                        var ack: [String: Any] = ["seenFrame": frame]
-                        if reply["adaptiveFrames"] as? Bool == true,
-                           self.frozen != nil || self.economyRouting {
-                            ack["economy"] = true
-                        }
-                        self.send(ack, on: ws)
+                        self.acknowledge(frame, adaptive: reply["adaptiveFrames"] as? Bool == true, on: ws)
                     }
                     // holdFrame updates liveFrame, so capture the outgoing session first.
                     if let next = reply["target"] as? String, next != self.target {
@@ -2927,7 +3037,7 @@ final class Link: ObservableObject {
     }
 
     func loadHistory(refresh: Bool = false) {
-        guard let ws = socket, canReadHistory, !loadingHistory, !switching, !missingSession,
+        guard suspension == nil, let ws = socket, canReadHistory, !loadingHistory, !switching, !missingSession,
               refresh || history?.before != "", let session = panes.first(where: { $0.id == target })?.session else { return }
         let ticket = UUID().uuidString
         replacingHistory = refresh
@@ -2993,7 +3103,7 @@ final class Link: ObservableObject {
     }
 
     func sendPhotos(_ images: [Data], to destination: String, key: DraftKey, oneOnly: Bool = false) {
-        guard !sending, key == composerDestination, destination == target, frozen == nil, !inputBusy, acceptsPhotos,
+        guard suspension == nil, !sending, key == composerDestination, destination == target, frozen == nil, !inputBusy, acceptsPhotos,
               target.utf8.count == 24, !images.isEmpty, images.count <= 6 else {
             error = "目标或权限已变化，请重新检查图片"
             return
@@ -3219,6 +3329,11 @@ final class Link: ObservableObject {
     }
 
     private func lost(_ reason: String, cause: DisconnectCause = .transport, retryable: Bool = true, automatic: Bool = false) {
+        if case .parked = suspension, retryable {
+            closeForBackground()
+            return
+        }
+        let returning = suspension != nil
         record(cause)
         let again = retryable && autoRetry && !sending
         let safe = !automatic && !sendingImage && [.transport, .network, .route, .timeout].contains(cause)
@@ -3240,7 +3355,7 @@ final class Link: ObservableObject {
         autoRetry = true
         attempts = min(5, attempts + 1)
         let fastFallback = preview != nil && attempts == 1 && saved?.preferredRoute == nil && (saved?.routes.count ?? 0) > 1
-        let delay = cause == .route || fastFallback ? 0 : min(30, 1 << attempts)
+        let delay = returning || cause == .route || fastFallback ? 0 : min(30, 1 << attempts)
         waitingForRoute = cause == .network && attempts == 1
         retryAt = Date().addingTimeInterval(TimeInterval(delay))
         // During backoff, recover promptly when a disconnected route comes back.
@@ -3261,6 +3376,7 @@ final class Link: ObservableObject {
     }
 
     func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false, keepReading: Bool = false, preservePreview: Bool = false) {
+        clearSuspension()
         if !preservePreview { retainPreview(nil) }
         relayHops = []
         desktopPath = ""

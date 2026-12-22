@@ -191,7 +191,7 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
     # --soak retains the real Console and measures the same process across reconnects.
     scene = scene or soak
     route_cycles = 100 if relay and "--repeat" in sys.argv else 2
-    cycles = 24 if soak else 8
+    cycles = 24 if soak else 9
     if sum((scene, overview, stress, relay)) > 1:
         raise SystemExit("Choose one of --scene, --overview, --relay or --stress")
     devices = json.loads(sim("list", "devices", "booted", "-j"))["devices"]
@@ -246,6 +246,15 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
                 suite = suite.replace("ROUTE_CYCLES", str(route_cycles))
                 content = link_file.read_text().replace("ProcessInfo.processInfo.isLowPowerModeEnabled",
                                                         "TrialRoutes.lowPower")
+                # Dropping metadata with an installed callback reports cancellation immediately.
+                # Simulate silence before registering any network callback.
+                probe = "let metadata = NWProtocolWebSocket.Metadata(opcode: .ping)"
+                assert content.count(probe) == 1
+                content = content.replace(probe, """if TrialRoutes.dropResumeProbe {
+            TrialRoutes.dropResumeProbe = false
+            return
+        }
+        """ + probe)
                 login = "self.send(login, on: ws)"
                 assert content.count(login) == 1
                 content = content.replace(login, """if TrialRoutes.interruptNextLogin {
@@ -303,7 +312,7 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
                 print(stage, flush=True)
                 if scene and stage != "PASS":
                     sim("launch", device, "com.apple.Preferences")
-                    time.sleep(1.3)
+                    time.sleep(32 if not soak and stage == "cycle8" else 1.3)
                 else:
                     sim("terminate", device, bundle)
         finally:

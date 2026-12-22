@@ -5,6 +5,7 @@ private enum TrialRoutes {
     static let second = "100.94.1.12"
     static var lowPower = false
     static var interruptNextLogin = false
+    static var dropResumeProbe = false
     static var offline = Set<String>()
     static func local(_ url: URL) -> URL {
         let target = url.host!
@@ -60,6 +61,12 @@ extension Link {
         TrialRoutes.lowPower = false
         stage("rapid path changes")
         let initial = socket!
+        background()
+        updatePath(initial, kind: "蜂窝网络", reachable: true, constrained: true)
+        precondition(!testingRoutes && scheduledTest == nil && retestOnReturn)
+        foreground()
+        await wait { self.control }
+        precondition(socket === initial && scheduledTest != nil && draft == "An unsent note")
         for i in 0..<12 {
             updatePath(initial, kind: "离线", reachable: false, constrained: false)
             let cellular = i.isMultiple(of: 2)
@@ -129,6 +136,17 @@ extension Link {
         precondition(saved?.host == home && saved?.preferredRoute == second && supportsHandover)
         updatePath(initial, kind: "离线", reachable: false, constrained: true)
         precondition(routeDescription != "离线")
+        stage("missing foreground probe with live output")
+        let beforePause = socket
+        background()
+        let probeStart = ContinuousClock.now
+        TrialRoutes.dropResumeProbe = true
+        foreground()
+        try? await Task.sleep(for: .milliseconds(400))
+        precondition(!TrialRoutes.dropResumeProbe && !control && socket === beforePause)
+        await wait { self.control && self.socket !== beforePause && self.currentRoute == second }
+        precondition(probeStart.duration(to: .now) >= .seconds(2))
+        precondition(saved?.preferredRoute == second && draft == "An unsent note")
         stage("manual relay offline")
         TrialRoutes.offline = [second]
         socket?.cancel()
