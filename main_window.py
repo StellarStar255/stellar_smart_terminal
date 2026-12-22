@@ -1463,25 +1463,21 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             WindowNavigatorPanel._save_edge_auto_hide(enabled)
 
     def _quick_command_palette_entries(self, config=None):
-        from recent_commands import palette_usage
+        from recent_commands import project_presets
         terminal = self._quick_command_terminal()
         if terminal is None:
             return
         target_is_current = self._quick_command_target_guard(terminal)
-        usage = palette_usage(config if config is not None else app_config.read_config(),
-                              self._window_cwd, self.local_presets)
-        for presets, group, cwd in (
-            (self.presets, t("palette.quick_commands_global"), None),
-            (self.local_presets, t("ctx.local_quick_commands"), self._window_cwd),
-        ):
-            for preset in presets:
-                if not isinstance(preset, dict):
-                    continue
-                entry = self._quick_command_entry(terminal, preset, cwd, group, target_is_current)
-                if entry is not None:
-                    if cwd:
-                        entry.usage = usage.get(id(preset), (0, 0))
-                    yield entry
+        groups = project_presets(config if config is not None else app_config.read_config(),
+                                 self._window_cwd, self.local_presets, self.presets)
+        for group in groups.values():
+            heading = t("ctx.local_quick_commands" if group.local else "palette.quick_commands_global")
+            entry = self._quick_command_entry(terminal, group.preset, self._window_cwd if group.local else None,
+                                              heading, target_is_current, merged=True)
+            if entry is not None:
+                entry.usage = group.usage
+                entry.search_text += "".join("\n" + str(name) for name in group.names if name != entry.title)
+                yield entry
 
     def _quick_command_target_guard(self, terminal):
         session = terminal._process_start_token
@@ -1498,7 +1494,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                     and (foreground is None or foreground == self._quick_command_foreground_group(backend)))
         return is_current
 
-    def _quick_command_entry(self, terminal, preset, cwd, group, target_is_current):
+    def _quick_command_entry(self, terminal, preset, cwd, group, target_is_current, *, merged=False):
         from command_palette import Command
         from recent_commands import remember_local_command
 
@@ -1507,10 +1503,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 or not all(isinstance(command, str) for command in commands)):
             return None
         displayed = commands.copy()
+        project = self._window_cwd
         title = str(preset.get("name") or t("common.unnamed"))
 
         def is_current():
-            if (target_is_current()
+            if (target_is_current() and project == self._window_cwd
                     and self._palette_preset_row(preset, cwd) is not None
                     and preset.get("commands") == displayed
                     and str(preset.get("name") or t("common.unnamed")) == title):
@@ -1523,18 +1520,22 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 return
             if terminal is not None and terminal._defer_native_paste_input(run):
                 return
-            if not confirm_preset_run(self, preset, displayed) or not is_current():
+            # A merged row must honor confirmation even if only an alias requires it.
+            policy = preset
+            if merged and any(isinstance(other, dict) and other.get("commands") == displayed
+                              and other.get("confirm_before_run") is True
+                              for presets in (self.local_presets, self.presets) for other in presets):
+                policy = dict(preset, confirm_before_run=True)
+            if not confirm_preset_run(self, policy, displayed) or not is_current():
                 return
             target = terminal
             if target is None:
                 self._new_terminal()
                 target = self.terminal
             target.setFocus()
-            if cwd is None:
-                target._execute_commands(displayed)
-            else:
-                name = preset.get("name")
-                target._execute_commands(displayed, on_delivered=lambda: remember_local_command(cwd, name, displayed))
+            name = preset.get("name")
+            target._execute_commands(displayed, on_delivered=lambda: remember_local_command(
+                project, name, displayed))
 
         category = category_name(preset.get("category")) if cwd is not None else ""
         return Command(title=title, run=run, group=group, search_text="\n".join(displayed),
@@ -1962,7 +1963,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("history",         "Ctrl+Shift+H",   "shortcuts.act.history",         "_show_history"),
         ("new_terminal",    "Ctrl+N",         "shortcuts.act.new_terminal",    "_new_terminal"),
         ("new_window",      "Ctrl+Shift+N",   "menu.new_window",              "_open_new_window"),
-        ("new_session",     "",               "shortcuts.act.new_session",     "_start_session"),
+        ("new_session",     "",               "shortcuts.act.new_session",     "_start_manual_session"),
         ("new_tab",         "Ctrl+T",         "shortcuts.act.new_tab",         "_new_terminal"),
         ("close_tab",       "Ctrl+W",         "shortcuts.act.close_tab",       "_close_tab_or_window"),
         ("next_tab", "Ctrl+Shift+Right", "shortcuts.act.next_tab", "_next_tab"),
@@ -4173,7 +4174,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 终端信号已在 _add_new_tab 中连接
         pass
 
-    def _start_session(self, cwd=None):
+    def _start_manual_session(self):
+        self._start_session(manual=True)
+
+    def _start_session(self, cwd=None, *, manual=False):
         """启动会话
 
         Args:
@@ -4215,7 +4219,13 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         working_dir = cwd or pane_layout.pending_directory(self.terminal) or self._window_cwd
 
         # 启动 shell 进程
-        self.terminal.start_process(shell_cmd.split(), cwd=working_dir, preset_commands=commands[1:])
+        options = {}
+        if manual and preset.get('commands'):
+            from functools import partial
+            from recent_commands import remember_local_command
+            options['on_preset_delivered'] = partial(
+                remember_local_command, working_dir, preset.get('name'), commands)
+        self.terminal.start_process(shell_cmd.split(), cwd=working_dir, preset_commands=commands[1:], **options)
 
         # 更新标签页名称 (预设名-文件夹名)
         tab_idx = self.tab_widget.currentIndex()

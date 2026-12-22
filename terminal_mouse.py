@@ -37,7 +37,8 @@ from PyQt6.QtWidgets import (
     QToolButton, QWidget, QWidgetAction,
 )
 from command_palette import Command, CommandSearchEdit, matching_commands
-from recent_commands import forget_local_command, recent_local_presets
+from recent_commands import forget_local_command, frequent_presets, project_presets
+from app_config import read_config
 from dialogs import confirm_preset_run
 from i18n import t
 from local_command_categories import category_name
@@ -843,13 +844,16 @@ class TerminalMenuMixin:
             screen = parent.screen() if isinstance(parent, QMenu) else menu.screen()
             available = screen.availableGeometry().width() - max(22, metrics.height() + 6) - 40
             label_width = max(1, min(440, available))
-            for preset in recent_local_presets(cwd, owner.local_presets):
-                entry = owner._quick_command_entry(target, preset, cwd, menu.title(), current)
+            for group in frequent_presets(cwd, owner.local_presets, owner.presets):
+                preset = group.preset
+                entry = owner._quick_command_entry(target, preset, cwd if group.local else None,
+                                                   menu.title(), current, merged=True)
                 if entry is None:
                     continue
 
-                def forget(checked=False, name=preset.get('name'), commands=preset['commands'].copy()):
-                    if forget_local_command(cwd, name, commands):
+                def forget(checked=False, name=preset.get('name'), commands=preset['commands'].copy(),
+                           aliases=tuple(group.names)):
+                    if forget_local_command(cwd, name, commands, aliases):
                         self._populate_recent_commands(menu)
                         menu.adjustSize()
                         # The next command may now sit under a stationary pointer.
@@ -901,12 +905,17 @@ class TerminalMenuMixin:
                          key=lambda preset: preset.get('pinned') is not True)
         has_commands = False
         owner, target, target_is_current = self._command_menu_target()
+        if owner is not None:
+            usage = project_presets(read_config(), owner._window_cwd, owner.local_presets, owner.presets)
         for preset in ordered:
             if owner is not None:
                 cwd = owner._window_cwd if local else None
                 command = owner._quick_command_entry(target, preset, cwd, group, target_is_current)
                 if command is None:
                     continue
+                ranked = usage.get(tuple(preset['commands']))
+                if ranked is not None:
+                    command.usage = ranked.usage
             else:
                 commands = preset.get('commands')
                 if not isinstance(commands, list) or not commands or not all(isinstance(c, str) for c in commands):

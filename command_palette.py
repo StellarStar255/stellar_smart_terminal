@@ -536,9 +536,9 @@ class CommandPalette(QWidget):
         query = query.strip().lower()
         commands = [*self._commands, *self._context_commands()]
         if not query:
-            # Most recently delivered project commands first.
+            # Use the same project ranking as the frequent commands submenu.
             items = sorted((c for c in commands if c.setting_state is None),
-                           key=lambda c: (-c.usage[1], (c.group or '').lower(), c.title.lower()))
+                           key=lambda c: (-c.usage[0], -c.usage[1], (c.group or '').lower(), c.title.lower()))
             return items[:limit]
         return matching_commands(query, commands)[:limit]
 

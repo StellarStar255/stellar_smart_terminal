@@ -1,4 +1,5 @@
-"""Remember local quick-command presets by project, ranked by usage count."""
+"""Count explicitly delivered preset batches per project, without saving command text."""
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
@@ -26,6 +27,8 @@ def _usage_counts(history):
 
 
 def remember_local_command(directory, name, commands):
+    if not directory or not commands or not any(cmd.strip() for cmd in commands):
+        return
     directory = _directory_key(directory)
     key = _preset_key(name, commands)
 
@@ -37,52 +40,87 @@ def remember_local_command(directory, name, commands):
         counts[key] = counts.pop(key, 0) + 1
         by_directory[directory] = counts
 
-    update_config_with(update, description='recent local quick command')
+    update_config_with(update, description='project quick command')
 
 
-def forget_local_command(directory, name, commands):
-    """Remove one preset's usage count without editing the local preset."""
+def forget_local_command(directory, name, commands, aliases=()):
+    """Forget all names contributing to this row, in this directory only."""
     directory = _directory_key(directory)
-    key = _preset_key(name, commands)
+    keys = {_preset_key(alias, commands) for alias in (name, *aliases)}
 
     def update(config):
         by_directory = config.get('recent_local_commands')
         if not isinstance(by_directory, dict):
             return False
         counts = _usage_counts(by_directory.get(directory))
-        if key not in counts:
+        if keys.isdisjoint(counts):
             return False
-        del counts[key]
+        for key in keys:
+            counts.pop(key, None)
         if counts:
             by_directory[directory] = counts
         else:
             del by_directory[directory]
 
-    return update_config_with(update, description='forget frequent local command')
+    return update_config_with(update, description='forget frequent command')
+
+
+@dataclass
+class PresetGroup:
+    preset: dict
+    local: bool
+    names: list = field(default_factory=list)
+    count: int = 0
+    last: int = 0
+
+    @property
+    def usage(self):
+        return self.count, self.last
+
+
+def project_presets(config, directory, local, global_presets=()):
+    """Group exact command sequences, preserving the original preset for execution.
+
+    History keys still include names for backwards compatibility. An identical
+    name and body appearing in both scopes represents one counter, not two.
+    Dict insertion order records the last delivery. Legacy lists lack counts
+    and reliable ordering, so retain preset order for their ties.
+    """
+    history = config.get('recent_local_commands')
+    stored = history.get(_directory_key(directory)) if directory and isinstance(history, dict) else None
+    counts = _usage_counts(stored)
+    order = {key: i for i, key in enumerate(counts, 1)} if isinstance(stored, dict) else {}
+    groups = {}
+    seen = set()
+    for presets, is_local in ((local, True), (global_presets, False)):
+        for preset in presets:
+            commands = preset.get('commands') if isinstance(preset, dict) else None
+            if not isinstance(commands, list) or not commands or not all(isinstance(c, str) for c in commands):
+                continue
+            name = preset.get('name')
+            key = _preset_key(name, commands)
+            if key in seen:
+                continue
+            seen.add(key)
+            group = groups.setdefault(tuple(commands), PresetGroup(preset, is_local))
+            group.names.append(name)
+            group.count += counts.get(key, 0)
+            if order.get(key, 0) > group.last:
+                group.last = order[key]
+                group.preset, group.local = preset, is_local
+    return groups
+
+
+def frequent_presets(directory, local, global_presets=()):
+    groups = project_presets(read_config(), directory, local, global_presets)
+    return sorted((g for g in groups.values() if g.count),
+                  key=lambda group: group.usage, reverse=True)[:20]
 
 
 def recent_local_presets(directory, presets):
-    by_directory = read_config().get('recent_local_commands')
-    if not isinstance(by_directory, dict):
-        return []
-    counts = _usage_counts(by_directory.get(_directory_key(directory)))
-    current = {_preset_key(p.get('name'), p['commands']): p for p in presets
-               if isinstance(p, dict) and isinstance(p.get('commands'), list)}
-    # Stable sorting keeps equally used commands in local preset order.
-    ranked = sorted((key for key in current if key in counts), key=counts.__getitem__, reverse=True)
-    return [current[key] for key in ranked[:20]]
+    return [g.preset for g in frequent_presets(directory, presets)]
+
 
 def palette_usage(config, directory, presets):
-    """Return frequency and last-use order without storing command text."""
-    history = config.get('recent_local_commands')
-    if not directory or not isinstance(history, dict):
-        return {}
-    counts = _usage_counts(history.get(_directory_key(directory)))
-    order = {key: i for i, key in enumerate(counts, 1)}
-    result = {}
-    for preset in presets:
-        if isinstance(preset, dict) and isinstance(preset.get('commands'), list):
-            key = _preset_key(preset.get('name'), preset['commands'])
-            if key in counts:
-                result[id(preset)] = (counts[key], order[key])
-    return result
+    groups = project_presets(config, directory, presets)
+    return {id(g.preset): g.usage for g in groups.values() if g.count}

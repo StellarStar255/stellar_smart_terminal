@@ -41,7 +41,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                     self.assertEqual(len(palette._rank(query)), 24)
                 self.assertEqual(palette._rank("书架 编目")[0].title, "编目21")
                 self.assertEqual(palette._rank("")[0].title, "编目21")
-                self.assertEqual(palette._rank("")[1].title, "编目22")
+                self.assertEqual(palette._rank("")[1].title, "编目23")
                 self.assertEqual(palette._rank("书架 编目")[1].title, "编目23")
                 palette.show()
                 self.assertTrue(QTest.qWaitForWindowExposed(palette))
@@ -78,11 +78,11 @@ class RecentLocalCommandTests(unittest.TestCase):
                     cwd=Path(__file__).resolve().parents[1])
                 return json.loads(output)
 
-            expected = [22, 5, 21] + [i for i in range(18) if i != 5]
+            expected = [22, 21, 5] + list(range(20, 5, -1)) + [4, 3]
             self.assertEqual(read_fresh(), [str(i) for i in expected])
             removed = presets[22]
             self.assertTrue(forget_local_command(folder, removed['name'], removed['commands']))
-            self.assertEqual(read_fresh(), [str(i) for i in [*expected[1:], 18]])
+            self.assertEqual(read_fresh(), [str(i) for i in [*expected[1:], 2]])
 
     def test_old_history_starts_each_used_preset_at_one(self):
         from app_config import update_config_with
@@ -299,7 +299,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                 with patch.object(QMenu, 'exec', exercise), patch.object(terminal, '_execute_commands') as execute:
                     bounds = window.screen().availableGeometry()
                     for x in (bounds.left() + 8, bounds.right() - 8):
-                        for preset in presets:
+                        for preset in reversed(presets):
                             forget_local_command(directory, preset['name'], preset['commands'])
                             remember_local_command(directory, preset['name'], preset['commands'])
                         execute.reset_mock()
@@ -311,7 +311,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                 app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 app.processEvents()
 
-    def test_only_delivered_local_presets_in_current_directory(self):
+    def test_only_delivered_presets_in_current_directory(self):
         app = self.app
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, STELLAR_DATA_DIR=directory):
             window = MainWindow()
@@ -334,7 +334,9 @@ class RecentLocalCommandTests(unittest.TestCase):
                         run(a, directory)
                     write.side_effect = [True, False]
                     run(a, directory)
-                    self.assertEqual(recent_local_presets(directory, [a, b]), [])
+                    self.assertEqual(recent_local_presets(directory, [a, b]), [a])
+                    from recent_commands import frequent_presets
+                    self.assertEqual(frequent_presets(directory, [a, b], [a])[0].count, 1)
                     write.side_effect = None
                     run(a, directory)
                     run(b, directory)
@@ -342,6 +344,8 @@ class RecentLocalCommandTests(unittest.TestCase):
                     self.assertEqual([item.text() for item in menu.actions()], ['A', 'B'])
                     menu.actions()[1].trigger()
                     self.assertEqual(recent_local_presets(directory, [a, b]), [b, a])
+                    self.assertEqual([g.usage for g in frequent_presets(directory, [a, b], [a])],
+                                     [(2, 2), (2, 1)])
                     run(a, directory)
                     self.assertEqual(recent_local_presets(directory, [a, b]), [a, b])
                     window._window_cwd = os.path.join(directory, 'other')
@@ -354,3 +358,162 @@ class RecentLocalCommandTests(unittest.TestCase):
                 window.deleteLater()
                 app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 app.processEvents()
+
+
+class ProjectCommandDeliveryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        isolated = patch.dict(os.environ, STELLAR_DATA_DIR=root.name)
+        isolated.start()
+        self.addCleanup(isolated.stop)
+        self.project = os.path.realpath(root.name)
+        self.win = MainWindow()
+        self.win._window_cwd = self.project
+        self.win.local_presets = []
+        self.win.presets = [{'name': 'Orchard', 'commands': ['echo apples']}]
+        self.win._populate_presets()
+        self.term = self.win.terminal
+
+    def tearDown(self):
+        self.win._force_closing = True
+        self.win.close()
+        self.win.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+
+    def groups(self, directory=None):
+        from recent_commands import frequent_presets
+        return frequent_presets(directory or self.project, self.win.local_presets, self.win.presets)
+
+    def test_global_menu_palette_frequency_remove_and_project_isolation(self):
+        from app_config import read_config
+        from terminal_mouse import _QuickCommandMenu
+        from i18n import t
+        one = self.win.presets[0]
+        alias = dict(one, name='Local orchard')
+        two = {'name': 'Market', 'commands': ['echo pears']}
+        self.win.local_presets = [alias, two]
+        other = str(Path(self.project) / 'elsewhere')
+        remember_local_command(other, one['name'], one['commands'])
+        with patch.object(self.term, 'is_running', return_value=True), \
+                patch.object(self.term, '_write_to_backend', return_value=True) as write:
+            quick = _QuickCommandMenu(t('ctx.quick_commands'), self.term)
+            self.term._populate_quick_command_presets(quick, self.win.presets, 'global')
+            quick.actions()[0].trigger()
+            self.assertEqual([g.count for g in self.groups()], [1])
+            self.assertFalse(self.groups()[0].local)
+            self.win._quick_command_entry(self.term, alias, self.project, '', lambda: True).run()
+            self.win._quick_command_entry(self.term, two, self.project, '', lambda: True).run()
+            self.assertEqual([g.count for g in self.groups()], [2, 1])
+            self.assertEqual(len(list(self.win._quick_command_palette_entries())), 2)
+            entry, = self.win.command_palette._rank('apples')
+            self.assertEqual(entry.usage[0], 2)
+            entry.run()
+            menu = _FrequentCommandMenu(self.term)
+            self.term._populate_recent_commands(menu)
+            self.assertEqual([a.text() for a in menu.actions()], ['Local orchard', 'Market'])
+            menu.actions()[0].trigger()
+            self.assertEqual(self.groups()[0].count, 4)
+            self.assertEqual(write.call_count, 5)
+            menu.actions()[0].defaultWidget().remove_button.click()
+            self.assertEqual([g.preset for g in self.groups()], [two])
+            self.assertEqual(self.groups(other)[0].count, 1)
+            self.assertEqual(self.win.presets, [one])
+            self.assertEqual(self.win.local_presets, [alias, two])
+            self.assertNotIn('apples', json.dumps(read_config()['recent_local_commands']))
+
+    def test_global_batch_refused_inserted_failed_or_stale_is_not_counted(self):
+        self.win.presets[0]['commands'] = ['echo a', 'echo b']
+        entry, = self.win._quick_command_palette_entries()
+        with patch.object(self.term, 'is_running', return_value=True), \
+                patch.object(self.term, '_write_to_backend', side_effect=[True, False]), \
+                patch.object(self.win, '_insert_palette_preset') as insert:
+            entry.insert()
+            insert.assert_called_once()
+            with patch('main_window.confirm_preset_run', return_value=False):
+                entry.run()
+            entry.run()
+            stale, = self.win._quick_command_palette_entries()
+            self.win._window_cwd = str(Path(self.project) / 'second')
+            stale.run()
+        self.assertFalse(self.groups())
+        self.assertFalse(self.groups(self.win._window_cwd))
+
+    def test_manual_start_only_counts_after_delivery(self):
+        preset = self.win.presets[0]
+        preset['commands'] = ['sh', 'echo red', 'echo green']
+        term = self.term
+        with patch.object(term, '_try_start_process'), patch.object(term, 'is_running', return_value=False):
+            self.win.launch_initial_session(self.project)
+            self.assertIsNone(term._preset_delivery)
+            term.stop_process()
+            with patch('main_window.confirm_preset_run', return_value=False):
+                self.win.start_btn.click()
+                self.assertIsNone(term._pending_process_start)
+            self.win.start_btn.click()
+            request = term._pending_process_start
+            self.assertTrue(callable(term._preset_delivery))
+            term._finish_process_start(request, False)
+            self.assertFalse(self.groups())
+            term.start_process(*term._failed_process_start)
+            request = term._pending_process_start
+        with patch.object(term, 'is_running', return_value=True), \
+                patch.object(term, '_send_text_now', side_effect=[True, False]) as send:
+            term._finish_process_start(request, True)
+            QTest.qWait(1000)
+            self.assertEqual(send.call_count, 2)
+        self.assertFalse(self.groups())
+
+    def test_real_shell_automatic_then_manual_start(self):
+        from dialogs import get_default_shell
+        shell = get_default_shell() if sys.platform == 'win32' else '/bin/sh'
+        preset = self.win.presets[0]
+        preset['commands'] = [shell, 'echo bloom > garden.txt']
+        output = Path(self.project) / 'garden.txt'
+        for manual in (False, True):
+            try:
+                if manual:
+                    self.win.start_btn.click()
+                else:
+                    self.win.launch_initial_session(self.project)
+                for _ in range(200):
+                    QTest.qWait(20)
+                    if output.exists() and output.stat().st_size:
+                        break
+                self.assertEqual(output.read_text().strip(), 'bloom')
+                self.assertEqual([g.count for g in self.groups()], [1] if manual else [])
+                output.unlink()
+            finally:
+                self.term.stop_process()
+
+    def test_manual_shell_only_and_shortcut(self):
+        self.win.presets[0]['commands'] = ['sh']
+        with patch.object(self.term, '_try_start_process'):
+            self.win.shortcut_actions['new_session'].trigger()
+            self.assertFalse(self.groups())
+            self.term._finish_process_start(self.term._pending_process_start, True)
+        self.assertEqual([g.count for g in self.groups()], [1])
+
+    def test_merged_actions_preserve_confirmation_from_either_scope(self):
+        preset = self.win.presets[0]
+        self.win.local_presets = [dict(preset)]
+        preset['confirm_before_run'] = True
+        remember_local_command(self.project, preset['name'], preset['commands'])
+        entry, = self.win._quick_command_palette_entries()
+        menu = _FrequentCommandMenu(self.term)
+        self.term._populate_recent_commands(menu)
+        with patch('main_window.confirm_preset_run', return_value=False) as confirm, \
+                patch.object(self.term, '_execute_commands') as execute:
+            entry.run()
+            menu.actions()[0].trigger()
+            self.assertEqual(confirm.call_count, 2)
+            for call in confirm.call_args_list:
+                self.assertIs(call.args[1]['confirm_before_run'], True)
+            execute.assert_not_called()
+        self.assertEqual(self.groups()[0].count, 1)
+        self.assertNotIn('confirm_before_run', self.win.local_presets[0])

@@ -612,6 +612,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._startup_input = []
         self._exec_notifier = None
         self._failed_process_start = None
+        self._preset_delivery = None
         self._pending_process_start = None
         self._ssh_recovery = None
         self._process_start_token = None
@@ -1474,7 +1475,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._working_dir = path
 
     def start_process(self, command: List[str], cwd: Optional[str] = None, preset_commands=(),
-                      quick_commands=(), quick_batches=(), *, ssh_recovery=None):
+                      quick_commands=(), quick_batches=(), on_preset_delivered=None, *, ssh_recovery=None):
         """启动子进程
 
         Args:
@@ -1497,6 +1498,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._startup_input.clear()
         self._retryable_quick_commands.clear()
         self._failed_process_start = None
+        self._preset_delivery = on_preset_delivered
         request = (list(command), cwd or os.getcwd(), tuple(preset_commands))
         self._preset_pending = bool(request[2])
         self._process_start_token = request
@@ -1608,13 +1610,16 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             from mobile_terminal import terminal_started
             terminal_started(self)
             preset_commands = request[2]
+            delivered, self._preset_delivery = self._preset_delivery, None
             queued, self._startup_input = self._startup_input, []
             self._retryable_quick_commands.clear()
             self.process_start_changed.emit()
             if self._process_start_token is not request:
                 return
             if preset_commands:
-                self._send_preset_commands(preset_commands)
+                self._send_preset_commands(preset_commands, delivered)
+            elif delivered is not None:
+                delivered()
             # 延迟再次更新终端大小（确保窗口布局完成）
             QTimer.singleShot(100, self._update_terminal_size)
             QTimer.singleShot(500, self._update_terminal_size)
@@ -1626,7 +1631,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             reason = getattr(self._backend, "start_error", "") or t("terminal.backend_start_failed")
             self._report_start_failure(request, reason)
 
-    def _send_preset_commands(self, commands):
+    def _send_preset_commands(self, commands, on_delivered=None):
         """向指定终端发送命令（使用闭包绑定终端引用）"""
         commands = list(commands)
         session_token = self._process_start_token
@@ -1642,23 +1647,29 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             if self._defer_native_paste_input(send_next):
                 return
             cmd = commands.pop(0)
-            if self._send_text_now(cmd + '\r') and commands:
+            accepted = self._send_text_now(cmd + '\r')
+            if self._process_start_token is not session_token:
+                return
+            if accepted and commands:
                 QTimer.singleShot(300, send_next)
-            elif self._process_start_token is session_token:
+            else:
                 self._preset_pending = False
+                if accepted and on_delivered is not None:
+                    on_delivered()
 
         # 延迟 500ms 等待 shell 初始化
         QTimer.singleShot(500, send_next)
 
     def _report_start_failure(self, request, reason):
         retry_commands = tuple(self._retryable_quick_commands)
+        delivered = self._preset_delivery
         recovery = self._ssh_recovery
         self.stop_process(keep_recovery=recovery is not None)
         if recovery is not None:
             self._pending_ssh_password = None
             recovery.finished(255)
         else:
-            self._failed_process_start = (*request, (), retry_commands)
+            self._failed_process_start = (*request, (), retry_commands, delivered)
         detail = "".join(ch if ch.isprintable() else " " for ch in reason)
         message = (f"{t('status.start_failed')}: {detail}" if recovery is not None
                    else t("terminal.start_failure_retry", reason=detail))
@@ -2515,6 +2526,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self._pending_ssh_password = None
         self._clear_exec_notifier()
         self._failed_process_start = None
+        self._preset_delivery = None
         self._startup_input.clear()
         self._retryable_quick_commands.clear()
         self._pending_process_start = None

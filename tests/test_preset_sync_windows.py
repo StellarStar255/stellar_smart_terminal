@@ -71,7 +71,7 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
             start.assert_not_called()
             prompt.return_value = QMessageBox.StandardButton.Yes
             entry.run()
-            execute.assert_called_once_with(preset['commands'])
+            execute.assert_called_once_with(preset['commands'], on_delivered=ANY)
 
     def test_history_insert_waits_for_enter(self):
         from dialogs import get_default_shell
@@ -318,7 +318,7 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
             execute.assert_not_called()
             current, = window.command_palette._rank('echo edited')
             current.run()
-            execute.assert_called_once_with(['echo edited'])
+            execute.assert_called_once_with(['echo edited'], on_delivered=ANY)
 
     def test_open_result_does_not_follow_tab_or_restarted_session(self):
         from i18n import t
@@ -375,11 +375,11 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
             execute.assert_not_called()
             terminal._backend = Mock(is_running=True)
             entry.run()
-            execute.assert_called_once_with(['echo ready'])
+            execute.assert_called_once_with(['echo ready'], on_delivered=ANY)
             live_entry, = window.command_palette._rank('echo ready')
             terminal._backend.is_running = False
             live_entry.run()
-            execute.assert_called_once_with(['echo ready'])
+            execute.assert_called_once_with(['echo ready'], on_delivered=ANY)
 
     def test_palette_preedit_does_not_run_current_result(self):
         from PyQt6.QtCore import Qt
@@ -404,7 +404,7 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
             self.app.sendEvent(field, commit)
             self.assertEqual(field.text(), 'IME验证')
             QTest.keyClick(field, Qt.Key.Key_Return)
-            execute.assert_called_once_with(['echo selected'])
+            execute.assert_called_once_with(['echo selected'], on_delivered=ANY)
 
     def test_palette_inserts_one_line_without_submitting(self):
         from PyQt6.QtCore import Qt
@@ -511,7 +511,7 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
             insert.assert_not_called()
             local, = window.command_palette._rank('echo target')
             local.run()
-            execute.assert_called_once_with(['echo target'])
+            execute.assert_called_once_with(['echo target'], on_delivered=ANY)
 
     def test_deferred_palette_input_rechecks_foreground_at_delivery(self):
         window = self.windows[0]
