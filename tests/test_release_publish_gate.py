@@ -105,8 +105,11 @@ def test_all_checks_gate_tag_publication():
     assert set(needs) == {'native_mac', 'native_win', 'native_linux', 'offscreen',
                           'check_mac', 'check_windows', 'check_linux', 'phone_ui'}
     phone = workflow.split('\n  phone_ui:\n')[1].split('\n  publish:')[0]
-    assert "check_phone_simulator.py --relay" in phone and "check_phone_menu.sh" in phone
-    assert "testLongStayAndRepeatedOpen" in phone and "testRecovery" in phone
+    assert "needs: phone_source" in phone
+    assert "python3 scripts/release_phone.py select" in workflow
+    assert "python scripts/release_phone.py test" in phone
+    assert "needs.phone_source.outputs.local == 'true' && 'ubuntu-22.04' || 'macos-26'" in phone
+    assert phone.count("if: needs.phone_source.outputs.local != 'true'") == 4
     assert workflow.count('contents: write') == 1 and 'contents: write' in publish
     assert 'gh release ' not in workflow.split('\n  publish:\n')[0]
 
@@ -120,3 +123,87 @@ def test_shards_are_deterministic_and_cover_new_modules():
     assert set(groups.values()) == set(range(1, SHARDS + 1))
     workflow = WORKFLOW.read_text(encoding='utf-8')
     assert f'shard: {list(range(1, SHARDS + 1))}' in workflow
+
+
+def test_local_phone_status_is_bound_to_tag_commit_and_pusher():
+    from scripts.release_phone import context, trusted, DESCRIPTION
+    args = ("v1.2.3", "a" * 40, "tester")
+    status = dict(context=context(*args[:2]), state="success",
+                  creator={"login": "tester"}, description=DESCRIPTION)
+    assert trusted([status], *args)
+    assert not trusted([], *args)
+    assert not trusted([status], "v1.2.4", *args[1:])
+    assert not trusted([status], args[0], "b" * 40, args[2])
+    for change in (dict(creator=None), dict(creator={"login": "other"}),
+                   dict(state="failure"), dict(state="pending"), dict(description="")):
+        assert not trusted([{**status, **change}, status], *args)
+
+
+@pytest.mark.parametrize("event,match", [("workflow_dispatch", False), ("push", True),
+                                         ("push", False)])
+def test_phone_source_selection(monkeypatch, tmp_path, event, match):
+    import json
+    from scripts import release_phone as phone
+    path = tmp_path / "outputs"
+    sha = "c" * 40
+    for key, value in dict(EVENT_NAME=event, REF_TYPE="tag", REF_NAME="v1.2.3",
+                           ACTOR="tester", REPOSITORY="example/demo", SHA=sha,
+                           OUTPUT=str(path)).items():
+        monkeypatch.setenv("GITHUB_" + key, value)
+
+    def read(*args):
+        assert event == "push"
+        assert args[-1] == f"repos/example/demo/commits/{sha}/statuses?per_page=100"
+        if not match:
+            raise subprocess.CalledProcessError(1, args)
+        return json.dumps([dict(context=phone.context("v1.2.3", sha),
+                                description=phone.DESCRIPTION, state="success",
+                                creator={"login": "tester"})])
+
+    monkeypatch.setattr(phone, "output", read)
+    phone.select()
+    assert path.read_text().strip() == ("local=true" if match else "local=false")
+
+
+@pytest.mark.parametrize("failure", [None, 1, 2, 3])
+def test_local_phone_record_only_after_complete_suite(monkeypatch, failure):
+    from scripts import release_phone as phone
+    calls = []
+    sha = "d" * 40
+    monkeypatch.setattr(phone, "output", lambda *args: "example/demo" if "repo" in args else sha)
+
+    def run(args, **kwargs):
+        assert kwargs["check"]
+        if args[0] in ("git", "tar"):
+            return
+        calls.append(args)
+        if len(calls) == failure:
+            raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    if failure:
+        with pytest.raises(subprocess.CalledProcessError):
+            phone.record("v1.2.3")
+        assert len(calls) == failure and all(args[0] != "gh" for args in calls)
+        return
+    phone.record("v1.2.3")
+    assert calls[0][1:] == ["scripts/check_phone_simulator.py"]
+    assert calls[1][1:] == ["scripts/check_phone_simulator.py", "--relay"]
+    assert calls[2][:2] == ["bash", "scripts/check_phone_menu.sh"]
+    assert calls[2][2:] == ["-only-testing:MenuTests/MenuTests/" + name for name in
+                            ("testLongStayAndRepeatedOpen", "testStaleSettings",
+                             "testRecovery", "testRotateAndLargeType", "testTransitions")]
+    assert calls[3][:3] == ["gh", "api", f"repos/example/demo/statuses/{sha}"]
+    assert "state=success" in calls[3]
+
+
+@pytest.mark.parametrize("mismatch", ["tag", "main"])
+def test_phone_record_rejects_unrelated_checkout(monkeypatch, mismatch):
+    from scripts import release_phone as phone
+    sha = "e" * 40
+    results = iter([sha, "f" * 40] if mismatch == "tag" else
+                   [sha, sha, "example/demo", "f" * 40])
+    monkeypatch.setattr(phone, "output", lambda *args: next(results))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected command"))
+    with pytest.raises(SystemExit, match="tag" if mismatch == "tag" else "main"):
+        phone.record("v1.2.3")

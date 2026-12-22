@@ -533,15 +533,39 @@ jobs:
             echo "no python crash report found"
           fi
 
-  phone_ui:
-    name: iPhone menu, input and relay recovery
+  phone_source:
+    name: Check for local iPhone verification
     if: ${{ !inputs.windows_only }}
-    runs-on: macos-26
-    timeout-minutes: 30
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      local: ${{ steps.source.outputs.local }}
     steps:
       - uses: actions/checkout@v5
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_phone.py select
+
+  phone_ui:
+    needs: phone_source
+    name: iPhone menu, input and relay recovery (${{ needs.phone_source.outputs.local == 'true' && 'local' || 'hosted' }})
+    runs-on: ${{ needs.phone_source.outputs.local == 'true' && 'ubuntu-22.04' || 'macos-26' }}
+    timeout-minutes: 30
+    steps:
+      - name: Report local simulator verification
+        if: needs.phone_source.outputs.local == 'true'
+        run: |
+          echo "Local iPhone simulator pass reported by $GITHUB_ACTOR for $GITHUB_REF_NAME ($GITHUB_SHA)." >> "$GITHUB_STEP_SUMMARY"
+          echo "Pairing, relay recovery and five menu tests." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v5
+        if: needs.phone_source.outputs.local != 'true'
       - uses: ./.github/actions/release-python
+        if: needs.phone_source.outputs.local != 'true'
       - name: Prepare simulator
+        if: needs.phone_source.outputs.local != 'true'
         run: |
           python -m pip install -r requirements.txt
           command -v xcodegen || brew install xcodegen
@@ -556,18 +580,9 @@ jobs:
           print(max(phones)[-1])')
           xcrun simctl bootstatus "$device" -b
           echo "SIMULATOR_UDID=$device" >> "$GITHUB_ENV"
-      - name: Exercise the phone against isolated desktop peers
-        run: |
-          python scripts/check_phone_simulator.py
-          python scripts/check_phone_simulator.py --relay
-      - name: Check menu scrolling, stale actions and draft recovery
-        run: |
-          bash scripts/check_phone_menu.sh \
-            -only-testing:MenuTests/MenuTests/testLongStayAndRepeatedOpen \
-            -only-testing:MenuTests/MenuTests/testStaleSettings \
-            -only-testing:MenuTests/MenuTests/testRecovery \
-            -only-testing:MenuTests/MenuTests/testRotateAndLargeType \
-            -only-testing:MenuTests/MenuTests/testTransitions
+      - name: Run the shared iPhone release suite
+        if: needs.phone_source.outputs.local != 'true'
+        run: python scripts/release_phone.py test
 
   publish:
     name: Publish complete release

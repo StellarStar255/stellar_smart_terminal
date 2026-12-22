@@ -38,6 +38,30 @@ gh run watch   # 可选:盯着跑完
 
 下文的手动流程仍然有效,作为 CI 不可用时的备份,或需要本地验证产物时使用。
 
+### 在本机完成 iPhone 发布检查
+
+当 GitHub 的 Mac 运行器紧张时，先推送版本提交到 main，在本地创建版本标签，**推送标签前**执行下面的命令。使用已安装项目依赖、Xcode 和 XcodeGen 的 Mac，启动竖屏 iPhone 模拟器。多台模拟器同时运行时请设置 SIMULATOR_UDID。登录 gh 的账号需要有提交状态写入权限，且须由同一账号推送标签。
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+tag=$(git describe --exact-match --tags HEAD)
+python scripts/release_phone.py record "$tag" && git push origin "refs/tags/$tag"
+```
+
+脚本从版本提交导出源码，依次运行配对、中继恢复及五项菜单测试。全部通过后才向该提交写入带标签和 SHA 的成功状态，不上传本机日志。仅试跑可用 `python scripts/release_phone.py test`，它使用当前工作树且不写 GitHub。
+
+Release 的 phone_source 只采信推送标签的维护者报告的匹配结果。这是维护者声明，GitHub 不会独立重放本机测试。缺少记录、身份不符、查询失败或手动全平台试跑时，phone_ui 使用托管 Mac。三平台测试、安装验证、公证和正式发布检查照常执行。
+
+推送后才补录不会改变已选的运行器。若仅因托管 Mac 不可用导致手机任务未完成，先按上面的 record 命令补测，不重复推送标签。确认原运行已经结束、其余所需检查全部成功、构建产物仍有效且版本尚未公开，再重新运行检查来源的任务及其下游。仅重跑失败任务会复用已成功的 phone_source。
+
+```bash
+# run_id 为目标标签的 Release 运行编号
+job=$(gh run view "$run_id" --json jobs --jq '.jobs[] | select(.name == "Check for local iPhone verification") | .databaseId')
+test -n "$job" && gh run rerun "$run_id" --job "$job"
+```
+
+仅适用于包含 phone_source 的版本。不要为消除红叉改写历史标签或覆盖公开附件。
+
 > 注:GitHub 托管的 macOS runner 均为 Apple Silicon,Intel mac 包需自备机器手动构建。
 
 ## 并行检查与试跑 / Parallel checks and dry runs

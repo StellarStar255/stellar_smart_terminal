@@ -143,8 +143,8 @@ def peer(folder, *, stress=False, relay=False, soak=False):
     app.exec()
 
 
-def sim(*args):
-    return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=35).strip()
+def sim(*args, timeout=35):
+    return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=timeout).strip()
 
 
 def relay_paths(port):
@@ -265,7 +265,9 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
                         "-scheme", "TerminalPhone", "-destination", "id=" + device,
                         "-derivedDataPath", str(build), "PRODUCT_BUNDLE_IDENTIFIER=" + bundle,
                         "build"], check=True, timeout=360)
-        sim("install", device, str(build / "Build/Products/Debug-iphonesimulator/TerminalPhone.app"))
+        # Cold hosted simulators can spend over 35 seconds installing the first app.
+        sim("install", device, str(build / "Build/Products/Debug-iphonesimulator/TerminalPhone.app"),
+            timeout=150)
         try:
             result = Path(sim("get_app_container", device, bundle, "data")) / "Documents/result"
             stages = [f"cycle{i}" for i in range(cycles)] if scene else ([] if overview or stress or relay else ["paired"])
