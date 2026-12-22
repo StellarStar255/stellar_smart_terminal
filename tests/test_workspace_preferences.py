@@ -1499,7 +1499,7 @@ class TestWorkspacePreferences(unittest.TestCase):
             recent = next((a.menu() for a in menu.actions() if a.text() == t('ctx.recent_commands')), None)
             self.assertIsNotNone(recent)
             recent.aboutToShow.emit()
-            self.assertEqual([a.text() for a in recent.actions()], [preset['name']])
+            self.assertEqual([a.text() for a in recent.actions()[:-2]], [preset['name']])
             recent.actions()[0].trigger()
 
         with patch.object(QMenu, 'exec', inspect), patch.object(w, '_start_empty_terminal_shell'), \

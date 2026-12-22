@@ -33,11 +33,11 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QMenu, QPushButton, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTabWidget,
+    QMenu, QMessageBox, QPushButton, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTabWidget,
     QToolButton, QWidget, QWidgetAction,
 )
 from command_palette import Command, CommandSearchEdit, matching_commands
-from recent_commands import forget_local_command, frequent_presets, project_presets
+from recent_commands import clear_project_commands, forget_local_command, frequent_presets, pin_command, project_presets
 from app_config import read_config
 from dialogs import confirm_preset_run
 from i18n import t
@@ -176,11 +176,14 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
         self.hovered_row = row
         if row is not None:
             row.remove_button.show()
+            row.pin_button.show()
 
     def clear_hover(self):
         self.hide_command_hint()
         if self.hovered_row is not None:
             self.hovered_row.remove_button.hide()
+            if not self.hovered_row.pinned:
+                self.hovered_row.pin_button.hide()
             self.hovered_row = None
 
     def mouseMoveEvent(self, event):
@@ -200,7 +203,7 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
 class _FrequentCommandRow(QWidget):
     """A normal menu action with an independent remove button at the trailing edge."""
 
-    def __init__(self, action, label, title, command, forget):
+    def __init__(self, action, label, title, command, forget, count, pinned, toggle_pin):
         super().__init__()
         self.action = action
         self.setMouseTracking(True)
@@ -211,8 +214,7 @@ class _FrequentCommandRow(QWidget):
         self.command_label = text
         text.setTextFormat(Qt.TextFormat.PlainText)
         text.setMouseTracking(True)
-        if label.strip() != command.strip():
-            text.setToolTip(command)
+        text.setToolTip(command)
         text.installEventFilter(self)
         text.setStyleSheet("color: #eaeaea; background: transparent;")
         layout.addWidget(text, 1)
@@ -236,6 +238,25 @@ class _FrequentCommandRow(QWidget):
         remove.installEventFilter(self)
         remove.hide()
         remove.clicked.connect(forget)
+        self.count_label = QLabel(count)
+        self.count_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.count_label.setStyleSheet("color: #bfc0d2; background: transparent;")
+        layout.addWidget(self.count_label)
+        pin = self.pin_button = QToolButton()
+        self.pinned = pinned
+        pin.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
+        pin.setText("★" if pinned else "☆")
+        pin.setAccessibleName(t("ctx.unpin_frequent" if pinned else "ctx.pin_frequent"))
+        pin.setToolTip(pin.accessibleName())
+        pin.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        pin.setFixedSize(extent, extent)
+        pin.setSizePolicy(policy)
+        pin.setStyleSheet(remove.styleSheet().replace("#c5c5d3", "#ffc86b" if pinned else "#c5c5d3"))
+        pin.clicked.connect(toggle_pin)
+        pin.installEventFilter(self)
+        if not pinned:
+            pin.hide()
+        layout.addWidget(pin)
         layout.addWidget(remove)
 
     def eventFilter(self, watched, event):
@@ -838,28 +859,39 @@ class TerminalMenuMixin:
         owner, target, current = self._command_menu_target()
         if owner is not None:
             cwd = owner._window_cwd
-            # Leave space for the remove button and menu margins on narrow screens.
+
+            def refresh(saved):
+                if not saved:
+                    owner.statusbar.showMessage(t("status.config_save_failed"), 5000)
+                    return
+                self._populate_recent_commands(menu)
+                menu.adjustSize()
+                menu.show_remove_at(menu.mapFromGlobal(QCursor.pos()))
+
+            # Reserve room for the count, star and remove button before eliding.
             metrics = menu.fontMetrics()
             parent = menu.parentWidget()
             screen = parent.screen() if isinstance(parent, QMenu) else menu.screen()
-            available = screen.availableGeometry().width() - max(22, metrics.height() + 6) - 40
-            label_width = max(1, min(440, available))
-            for group in frequent_presets(cwd, owner.local_presets, owner.presets):
+            available = screen.availableGeometry().width() - 2 * max(22, metrics.height() + 6) - 56
+            groups = frequent_presets(cwd, owner.local_presets, owner.presets, maintain=True)
+            for group in groups:
+                count = t("ctx.frequent_count", count=group.count)
+                label_width = max(1, min(440, available - metrics.horizontalAdvance(count)))
                 preset = group.preset
                 entry = owner._quick_command_entry(target, preset, cwd if group.local else None,
                                                    menu.title(), current, merged=True)
                 if entry is None:
                     continue
 
-                def forget(checked=False, name=preset.get('name'), commands=preset['commands'].copy(),
-                           aliases=tuple(group.names)):
-                    if forget_local_command(cwd, name, commands, aliases):
-                        self._populate_recent_commands(menu)
-                        menu.adjustSize()
-                        # The next command may now sit under a stationary pointer.
-                        menu.show_remove_at(menu.mapFromGlobal(QCursor.pos()))
-                    else:
-                        owner.statusbar.showMessage(t("status.config_save_failed"), 5000)
+                commands, aliases = tuple(preset['commands']), tuple(group.names)
+
+                def forget(checked=False, name=preset.get('name'), commands=commands, aliases=aliases):
+                    if owner._window_cwd == cwd:
+                        refresh(forget_local_command(cwd, name, commands, aliases))
+
+                def toggle_pin(checked=False, commands=commands, pinned=group.pinned, aliases=aliases):
+                    if owner._window_cwd == cwd:
+                        refresh(pin_command(cwd, commands, not pinned, aliases))
 
                 action = QWidgetAction(menu)
                 label = metrics.elidedText(entry.title, Qt.TextElideMode.ElideMiddle, label_width)
@@ -873,8 +905,32 @@ class TerminalMenuMixin:
                     entry.run()
 
                 action.triggered.connect(run)
-                action.setDefaultWidget(_FrequentCommandRow(action, label, entry.title, entry.search_text, forget))
+                source = " / ".join(t("ctx.local_quick_commands" if local else "palette.quick_commands_global")
+                                    for local in sorted(group.scopes, reverse=True))
+                hint = f"{source} · {count}\n{entry.search_text}"
+                action.setDefaultWidget(_FrequentCommandRow(action, label, entry.title, hint, forget,
+                                                            count, group.pinned, toggle_pin))
                 menu.addAction(action)
+
+            def clear_history():
+                if owner._window_cwd != cwd:
+                    return
+                box = owner._make_styled_message_box(
+                    QMessageBox.Icon.Question, t("ctx.recent_commands"), t("ctx.clear_frequent_confirm"),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+                box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+                box.setTextFormat(Qt.TextFormat.PlainText)
+                box.setInformativeText(str(cwd))
+                try:
+                    if box.exec() == QMessageBox.StandardButton.Yes and owner._window_cwd == cwd:
+                        if not clear_project_commands(cwd):
+                            owner.statusbar.showMessage(t("status.config_save_failed"), 5000)
+                finally:
+                    box.deleteLater()
+
+            if groups:
+                menu.addSeparator()
+                menu.addAction(t("ctx.clear_frequent"), clear_history)
         if not menu.actions():
             menu.addAction(t("ctx.no_recent_commands")).setEnabled(False)
 

@@ -176,8 +176,8 @@ class RecentLocalCommandTests(unittest.TestCase):
                 cursor.start()
                 try:
                     row = menu.actions()[1].defaultWidget()
-                    button = row.findChild(QToolButton)
-                    rows = [action.defaultWidget() for action in menu.actions()]
+                    button = row.remove_button
+                    rows = [action.defaultWidget() for action in menu.actions()[:-2]]
                     def assert_tooltip_dismissed():
                         self.assertTrue(menu.command_hint is None or not menu.command_hint.isVisible())
 
@@ -190,10 +190,13 @@ class RecentLocalCommandTests(unittest.TestCase):
                         app.processEvents()
 
                     request_tooltip(rows[0], rows[0].rect().center())
-                    assert_tooltip_dismissed()
+                    self.assertTrue(menu.command_hint.text().endswith("\nA & B"))
                     request_tooltip(row, row.rect().center())
                     self.assertTrue(menu.command_hint.isVisible())
-                    self.assertEqual(menu.command_hint.text(), presets[1]['commands'][0])
+                    self.assertTrue(menu.command_hint.text().endswith('\n' + presets[1]['commands'][0]))
+                    request_tooltip(row.pin_button, row.pin_button.rect().center())
+                    self.assertTrue(menu.command_hint.isVisible())
+                    self.assertEqual(menu.command_hint.text(), t("ctx.pin_frequent"))
                     request_tooltip(button, button.rect().center())
                     assert_tooltip_dismissed()
                     self.assertNotEqual(rows[2].action.text(), long_command)
@@ -201,7 +204,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                         request_tooltip(extra, extra.rect().center())
                         hint = menu.command_hint
                         self.assertTrue(hint.isVisible())
-                        self.assertEqual(hint.text(), command)
+                        self.assertTrue(hint.text().endswith('\n' + command))
                         self.assertTrue(hint.windowFlags() & Qt.WindowType.WindowTransparentForInput)
                         self.assertIs(app.activePopupWidget(), menu)
                         screen = menu.screen().availableGeometry()
@@ -219,7 +222,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                         QTest.qWait(420)
                         self.assertTrue(hint.isVisible())
                     request_tooltip(rows[0], rows[0].rect().center())
-                    assert_tooltip_dismissed()
+                    self.assertTrue(menu.command_hint.text().endswith("\nA & B"))
                     bounds = [widget.geometry() for widget in rows]
                     for index in (0, 2, 1, 0, 1, 2):
                         hovered = rows[index]
@@ -241,6 +244,19 @@ class RecentLocalCommandTests(unittest.TestCase):
 
                     move(cross)
                     assert_transparent_button()
+                    star = row.pin_button
+                    point = star.mapTo(menu, star.rect().center())
+                    QTest.mousePress(star, Qt.MouseButton.LeftButton, pos=star.rect().center())
+                    move(label)
+                    QTest.mouseRelease(star, Qt.MouseButton.LeftButton, pos=star.mapFrom(menu, label))
+                    self.assertFalse(row.pinned)
+                    self.assertIs(menu.actions()[1].defaultWidget(), row)
+                    QTest.mousePress(row, Qt.MouseButton.LeftButton, pos=row.mapFrom(menu, label))
+                    move(point)
+                    QTest.mouseRelease(row, Qt.MouseButton.LeftButton, pos=row.mapFrom(menu, point))
+                    self.assertTrue(menu.isVisible())
+                    execute.assert_not_called()
+                    move(cross)
                     for target, press, release in ((button, cross, label), (row, label, cross)):
                         QTest.mousePress(target, Qt.MouseButton.LeftButton, pos=target.mapFrom(menu, press))
                         if target is button:
@@ -252,7 +268,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                         execute.assert_not_called()
                     with patch('terminal_mouse.forget_local_command', return_value=False):
                         click(button)
-                        self.assertEqual(len(menu.actions()), 4)
+                        self.assertEqual(len(menu.actions()), 6)
                         execute.assert_not_called()
                     # After a removal, the next row moves under the stationary pointer.
                     with patch('terminal_mouse.QCursor.pos', return_value=menu.mapToGlobal(cross)):
@@ -341,7 +357,7 @@ class RecentLocalCommandTests(unittest.TestCase):
                     run(a, directory)
                     run(b, directory)
                     terminal._populate_recent_commands(menu)
-                    self.assertEqual([item.text() for item in menu.actions()], ['A', 'B'])
+                    self.assertEqual([item.text() for item in menu.actions()[:-2]], ['A', 'B'])
                     menu.actions()[1].trigger()
                     self.assertEqual(recent_local_presets(directory, [a, b]), [b, a])
                     self.assertEqual([g.usage for g in frequent_presets(directory, [a, b], [a])],
@@ -416,7 +432,7 @@ class ProjectCommandDeliveryTests(unittest.TestCase):
             entry.run()
             menu = _FrequentCommandMenu(self.term)
             self.term._populate_recent_commands(menu)
-            self.assertEqual([a.text() for a in menu.actions()], ['Local orchard', 'Market'])
+            self.assertEqual([a.text() for a in menu.actions()[:-2]], ['Local orchard', 'Market'])
             menu.actions()[0].trigger()
             self.assertEqual(self.groups()[0].count, 4)
             self.assertEqual(write.call_count, 5)
@@ -517,3 +533,160 @@ class ProjectCommandDeliveryTests(unittest.TestCase):
             execute.assert_not_called()
         self.assertEqual(self.groups()[0].count, 1)
         self.assertNotIn('confirm_before_run', self.win.local_presets[0])
+
+    def test_content_survives_rename_alias_removal_and_category_search(self):
+        preset = self.win.presets[0]
+        alias = dict(preset, name='Picnic', category='Harvest')
+        self.win.local_presets = [alias]
+        for item in (alias, preset):
+            remember_local_command(self.project, item['name'], item['commands'])
+        entry, = self.win.command_palette._rank('Harvest')
+        self.assertEqual(entry.title, preset['name'])
+        self.assertEqual(entry.usage[0], 2)
+        self.win.local_presets.clear()
+        preset['name'] = 'Cider'
+        self.assertEqual(self.groups()[0].count, 2)
+        preset['commands'] = ['echo grapes']
+        self.assertFalse(self.groups())
+
+    def test_old_alias_counts_migrate_once_on_preset_edit(self):
+        from app_config import update_config
+        from recent_commands import _preset_key, _directory_key, migrate_preset_history
+        preset = self.win.presets[0]
+        alias = dict(preset, name='Cider')
+        other = str(Path(self.project) / 'other')
+        counts = {_preset_key(p['name'], p['commands']): n for p, n in [(preset, 8), (alias, 2)]}
+        update_config({'recent_local_commands': {_directory_key(d): counts for d in (self.project, other)}})
+        for _ in range(2):
+            migrate_preset_history([alias], self.project)
+            migrate_preset_history([preset])
+        preset['name'] = 'Fruit'
+        self.assertEqual(self.groups()[0].count, 10)
+        self.assertEqual(self.groups(other)[0].count, 8)
+        remember_local_command(self.project, 'Fruit', preset['commands'])
+        self.assertEqual(self.groups()[0].count, 11)
+
+    def test_pin_count_hint_and_confirm_clear(self):
+        from PyQt6.QtWidgets import QMessageBox
+        from i18n import t
+        one = self.win.presets[0]
+        two = {'name': 'Bakery', 'commands': ['echo rye']}
+        self.win.local_presets = [two, dict(one, name='Pie')]
+        other = str(Path(self.project) / 'elsewhere')
+        remember_local_command(other, one['name'], one['commands'])
+        for p in [one, two, two]:
+            remember_local_command(self.project, p['name'], p['commands'])
+        menu = _FrequentCommandMenu(self.term)
+        self.term._populate_recent_commands(menu)
+        row = menu.actions()[1].defaultWidget()
+        self.assertEqual(row.count_label.text(), t('ctx.frequent_count', count=1))
+        for part in [t('ctx.local_quick_commands'), t('palette.quick_commands_global'), 'echo apples']:
+            self.assertIn(part, row.command_label.toolTip())
+        with patch.object(self.term, '_execute_commands') as execute:
+            row.pin_button.click()
+            self.assertTrue(self.groups()[0].pinned)
+            self.assertEqual(self.groups()[0].count, 1)
+            self.assertFalse(self.groups(other)[0].pinned)
+            menu.actions()[0].defaultWidget().pin_button.click()
+            self.assertEqual(self.groups()[0].count, 2)
+            menu.actions()[1].defaultWidget().pin_button.click()
+            self.assertEqual(menu.actions()[-1].text(), t('ctx.clear_frequent'))
+            with patch.object(QMessageBox, 'exec', return_value=QMessageBox.StandardButton.Cancel):
+                menu.actions()[-1].trigger()
+                self.assertEqual(len(self.groups()), 2)
+            with patch.object(QMessageBox, 'exec', return_value=QMessageBox.StandardButton.Yes):
+                menu.actions()[-1].trigger()
+            execute.assert_not_called()
+        self.assertFalse(self.groups())
+        self.assertEqual(self.groups(other)[0].count, 1)
+        self.assertEqual(self.win.presets, [one])
+        remember_local_command(self.project, one['name'], one['commands'])
+        self.assertFalse(self.groups()[0].pinned)
+
+
+    def test_two_windows_share_live_counts_and_clear(self):
+        from recent_commands import clear_project_commands
+        peer = MainWindow()
+        try:
+            peer._window_cwd = self.project
+            peer.presets = [dict(self.win.presets[0], name='Fruit')]
+            peer.local_presets = []
+            for window in [self.win, peer] * 5:
+                term = window.terminal
+                with patch.object(term, 'is_running', return_value=True), \
+                        patch.object(term, '_write_to_backend', return_value=True):
+                    entry, = window._quick_command_palette_entries()
+                    entry.run()
+            for window in (self.win, peer):
+                entry, = window._quick_command_palette_entries()
+                self.assertEqual(entry.usage[0], 10)
+            self.assertTrue(clear_project_commands(self.project))
+            entry, = peer._quick_command_palette_entries()
+            self.assertEqual(entry.usage, (0, 0))
+        finally:
+            peer._force_closing = True
+            peer.close()
+            peer.deleteLater()
+
+
+class ProjectHistoryTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.project = root.name
+        env = patch.dict(os.environ, STELLAR_DATA_DIR=root.name)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_expire_only_unavailable_after_grace_period(self):
+        from recent_commands import frequent_presets
+        a, b = [{'name': k, 'commands': ['echo ' + k]} for k in ('Elm', 'Ash')]
+        for p in [a, b]:
+            remember_local_command(self.project, p['name'], p['commands'])
+
+        def open_menu(day, presets):
+            with patch('recent_commands.time.time', return_value=1700000000 + day * 86400):
+                return frequent_presets(self.project, presets, maintain=True)
+
+        open_menu(0, [a])
+        self.assertEqual(len(open_menu(89, [a, b])), 2)
+        open_menu(90, [a])
+        open_menu(100, [a])
+        self.assertEqual(len(frequent_presets(self.project, [a, b])), 2)
+        open_menu(181, [a])
+        self.assertEqual([g.preset for g in open_menu(182, [a, b])], [a])
+
+    def test_pin_legacy_history_then_rename_and_forget(self):
+        from app_config import update_config
+        from recent_commands import _directory_key, _preset_key, pin_command, frequent_presets
+        commands = ['echo fern']
+        key = _preset_key('Leaf', commands)
+        update_config({'recent_local_commands': {_directory_key(self.project): {key: 8}}})
+        self.assertTrue(pin_command(self.project, commands, True, ['Leaf']))
+        renamed = {'name': 'Garden', 'commands': commands}
+        group, = frequent_presets(self.project, [renamed])
+        self.assertTrue(group.pinned)
+        self.assertEqual(group.count, 8)
+        self.assertTrue(forget_local_command(self.project, 'Garden', commands))
+        remember_local_command(self.project, 'Garden', commands)
+        group, = frequent_presets(self.project, [renamed])
+        self.assertFalse(group.pinned)
+        self.assertEqual(group.count, 1)
+
+    def test_simultaneous_writers_share_one_counter(self):
+        from recent_commands import frequent_presets
+        code = ("from recent_commands import remember_local_command as save; import sys; "
+                "assert all(save(sys.argv[1], sys.argv[2], ['echo elm']) for _ in range(25))")
+        jobs = [subprocess.Popen([sys.executable, '-c', code, self.project, str(i)],
+                                 cwd=Path(__file__).resolve().parents[1]) for i in range(4)]
+        self.assertEqual([job.wait(timeout=25) for job in jobs], [0] * 4)
+        group, = frequent_presets(self.project, [{'name': 'Tree', 'commands': ['echo elm']}])
+        self.assertEqual(group.count, 100)
+
+    def test_large_project_ranking(self):
+        from recent_commands import frequent_presets
+        presets = [{'name': str(i), 'commands': ['echo ' + str(i)]} for i in range(5000)]
+        for p in presets[-25:]:
+            remember_local_command(self.project, p['name'], p['commands'])
+        groups = frequent_presets(self.project, presets, maintain=True)
+        self.assertEqual([g.preset for g in groups], presets[:-21:-1])

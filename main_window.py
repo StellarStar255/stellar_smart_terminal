@@ -1477,6 +1477,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if entry is not None:
                 entry.usage = group.usage
                 entry.search_text += "".join("\n" + str(name) for name in group.names if name != entry.title)
+                entry.search_text += "".join("\n" + category for category in sorted(group.categories)
+                                             if category != entry.category)
                 yield entry
 
     def _quick_command_target_guard(self, terminal):
@@ -7412,16 +7414,21 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         finally:
             dialog.deleteLater()
 
+        from recent_commands import migrate_preset_history
         if not local:
+            migrated = migrate_preset_history(presets)
             self._apply_edited_presets(updated)
+            if not migrated:
+                self.statusbar.showMessage(t("status.config_save_failed"), 5000)
         elif self._window_cwd == cwd:
             if self.local_presets is not presets or self.local_command_categories is not categories:
                 self.statusbar.showMessage(t("preset.local_presets_changed"), 5000)
                 return
+            migrated = migrate_preset_history(presets, cwd)
             self.local_presets = updated
             self.local_command_categories = updated_categories
             if self._save_local_commands():
-                self.statusbar.showMessage(t("status.local_preset_saved"), 3000)
+                self.statusbar.showMessage(t("status.local_preset_saved" if migrated else "status.config_save_failed"), 3000)
                 self._broadcast_local_commands_reload()
             else:
                 self.local_presets = presets
