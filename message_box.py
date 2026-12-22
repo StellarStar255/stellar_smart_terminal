@@ -1,4 +1,6 @@
 """Application prompts. Keep Qt's native button roles, ordering and return codes."""
+import logging
+
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtWidgets import (QApplication, QDialogButtonBox, QLabel, QMessageBox,
@@ -76,7 +78,7 @@ class MessageBox(QMessageBox):
             while parent and not hasattr(parent, 'current_theme'):
                 parent = parent.parentWidget()
             if parent and hasattr(parent, '_message_box_qss'):
-                theme = parent.THEMES.get(parent.current_theme)
+                theme = getattr(parent, 'THEMES', {}).get(parent.current_theme)
                 if theme:
                     self.setStyleSheet(parent._message_box_qss(theme))
         if body == title:
@@ -205,6 +207,8 @@ class MessageBox(QMessageBox):
         # QMessageBox locks its initial size before our extra rows are laid out.
         # A wrapped QLabel needs heightForWidth, not the unwrapped size hint.
         layout = self.layout()
+        if layout is None or self.screen() is None:
+            return
         layout.activate()
         width = max(min(430, self.screen().availableGeometry().width() - 40),
                     layout.sizeHint().width(), self.minimumSizeHint().width())
@@ -218,11 +222,25 @@ class MessageBox(QMessageBox):
                       max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
 
     def setVisible(self, visible):
+        # Exceptions escaping a Python override invoked by Qt can terminate
+        # the process. A styling failure must still leave a usable prompt.
         if visible and not self._prepared:
-            self._prepare()
+            original = self.text(), self.informativeText()
+            try:
+                self._prepare()
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                logging.getLogger(__name__).exception("Could not style message box")
+                if not sip.isdeleted(self):
+                    self.setText(original[0])
+                    self.setInformativeText(original[1])
+        if sip.isdeleted(self):
+            return
         super().setVisible(visible)
         if visible and not sip.isdeleted(self):
-            self._fit_content()
+            try:
+                self._fit_content()
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                logging.getLogger(__name__).exception("Could not resize message box")
 
     @classmethod
     def _ask(cls, icon, parent, title, text, buttons=B.Ok, default=B.NoButton, *,

@@ -648,3 +648,243 @@ def test_move_redo_conflict_and_new_branch(panel, tmp_path):
     new.write_text('new')
     widget._handle_drop_move([str(new)], str(target))
     assert not widget._redo_history
+
+
+@pytest.mark.parametrize('method', ['drag', 'paste', 'redo'])
+def test_move_rejects_redirected_parent(panel, tmp_path, method):
+    widget, warning = panel
+    origin, target, other = [tmp_path / s for s in ('start', 'end', 'other')]
+    for folder in (origin, target, other):
+        folder.mkdir()
+    src = origin / 'parcel.txt'
+    src.write_text('original')
+    if method == 'drag':
+        widget._handle_drop_move([str(src)], str(target))
+    else:
+        widget._clipboard_paste_into(str(target), items=[('local', str(src))], move_mode=True)
+    if method == 'redo':
+        widget._undo_drop_move()
+    parent = target if method == 'redo' else origin
+    saved = tmp_path / 'saved'
+    parent.rename(saved)
+    try:
+        parent.symlink_to(other, target_is_directory=True)
+    except OSError:
+        pytest.skip('symlinks unavailable')
+    replay = widget._redo_drop_move if method == 'redo' else widget._undo_drop_move
+    replay()
+    assert warning.called and not list(other.iterdir())
+    parent.unlink()
+    saved.rename(parent)
+    replay()
+    assert (parent / src.name).read_text() == 'original'
+
+
+@pytest.mark.parametrize('change', ['source', 'target', 'missing'])
+def test_retry_copy_rejects_changed_path(panel, tmp_path, change):
+    widget, warning = panel
+    target = tmp_path / 'out'
+    sources = [tmp_path / name for name in ('rain', 'wind')]
+    for src in sources:
+        src.write_text(src.name)
+    original = ew.copy_local_entry
+
+    def fail_one(path, *args):
+        if path == str(sources[1]):
+            raise OSError('full')
+        return original(path, *args)
+
+    with patch.object(ew, 'copy_local_entry', fail_one):
+        widget._handle_drop_copy(list(map(str, sources)), str(target))
+    job, = widget.findChildren(ew.explorer_common.TransferProgressDialog)
+    assert set(job.failures()) == {1}
+    if change == 'source':
+        sources[1].rename(tmp_path / 'saved')
+        sources[1].write_text('replacement')
+    else:
+        target.rename(tmp_path / 'old')
+        if change == 'target':
+            target.mkdir()
+    job._retry()
+    assert not (target / sources[1].name).exists()
+    if change == 'missing':
+        assert not target.exists()
+    if change == 'source':
+        assert any(j.failures() for j in widget.findChildren(
+            ew.explorer_common.TransferProgressDialog) if j is not job)
+    else:
+        assert warning.called
+
+
+@pytest.mark.parametrize('event', ['resume', 'cancel', 'close', 'navigate', 'disconnect'])
+def test_local_batch_pause_and_lifecycle(panel, tmp_path, event):
+    from threading import Event
+    from PyQt6.QtCore import QTimer
+    widget, warning = panel
+    target = tmp_path / 'end'
+    alternate = tmp_path / 'other'
+    alternate.mkdir()
+    paths = [tmp_path / s for s in ('kite', 'wind')]
+    for p in paths:
+        p.write_text(p.name)
+    started, proceed = Event(), Event()
+    copy = ew._copy_file_reporting
+    observations = []
+    timer = QTimer(widget)
+
+    def gate(*args):
+        copy(*args)
+        if not started.is_set():
+            started.set()
+            if not proceed.wait(4):
+                raise OSError('gate timed out')
+
+    def check():
+        if not started.is_set():
+            return
+        job = widget._active_transfer_job()
+        if not observations:
+            job._pause_button.click()
+            observations.append(job._paused)
+            proceed.set()
+            timer.setInterval(60)
+            return
+        timer.stop()
+        observations.append(not (target / paths[0].name).exists())
+        if event == 'cancel':
+            job._request_cancel()
+        elif event == 'close':
+            widget.close()
+        else:
+            if event == 'navigate':
+                widget.set_root_path(str(alternate))
+            if event == 'disconnect':
+                target.rename(tmp_path / 'detached')
+                target.mkdir()
+            job._pause_button.click()
+
+    timer.timeout.connect(check)
+    timer.start(5)
+    with patch.object(ew, '_copy_file_reporting', gate):
+        widget._handle_drop_copy(list(map(str, paths)), str(target))
+    assert observations == [True, True]
+    assert all(p.read_text() == p.name for p in paths)
+    if event in ('cancel', 'close', 'disconnect'):
+        assert not list(target.iterdir())
+    else:
+        assert sorted(p.name for p in target.iterdir()) == ['kite', 'wind']
+    if event == 'navigate':
+        assert widget._current_path == str(alternate)
+    assert not warning.called
+
+
+def test_insufficient_space_before_copy(panel, tmp_path):
+    from types import SimpleNamespace
+    widget, warning = panel
+    paths = [tmp_path / s for s in ('a', 'b')]
+    for p in paths:
+        p.write_text('data')
+    target = tmp_path / 'out'
+    with patch.object(ew.shutil, 'disk_usage', return_value=SimpleNamespace(free=7)):
+        widget._handle_drop_copy(list(map(str, paths)), str(target))
+    assert warning.called and not list(target.iterdir())
+
+
+def test_shortcuts_file_info_hidden_enter_and_cancel(panel, files_clipboard, tmp_path):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    widget, warning = panel
+    tree = widget.tree_view
+    folder = tmp_path / 'folder'
+    folder.mkdir()
+    path = tmp_path / 'stone.txt'
+    path.write_text('rock')
+    widget.show()
+    widget.activateWindow()
+    tree.setFocus()
+    assert QTest.qWaitForWindowActive(widget)
+    QTest.qWait(80)
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    tree.setCurrentIndex(widget._proxy.mapFromSource(widget.model.index(str(path))))
+    with patch.object(ew.QMessageBox, 'information') as info:
+        QTest.keyClick(tree, Qt.Key.Key_I, ctrl)
+        assert '4 B' in info.call_args.args[2]
+    QTest.keyClick(tree, Qt.Key.Key_X, ctrl)
+    assert files_clipboard.is_cut()
+    QTest.keyClick(tree, Qt.Key.Key_Escape)
+    assert not files_clipboard.is_cut() and path.exists()
+    edits = []
+    widget.file_edit_requested.connect(lambda p, line: edits.append(p))
+    QTest.keyClick(tree, Qt.Key.Key_Down, ctrl)
+    assert edits == [str(path)]
+    before = widget.is_showing_hidden()
+    with patch.object(widget, '_save_show_hidden'):
+        QTest.keyClick(tree, Qt.Key.Key_Period, ctrl | Qt.KeyboardModifier.ShiftModifier)
+        assert widget.is_showing_hidden() != before
+    tree.setCurrentIndex(widget._proxy.mapFromSource(widget.model.index(str(folder))))
+    QTest.keyClick(tree, Qt.Key.Key_Down, ctrl)
+    assert widget._current_path == str(folder) and not warning.called
+
+
+def test_trash_failure_never_deletes(panel, tmp_path):
+    widget, _ = panel
+    folder = tmp_path / 'forest'
+    folder.mkdir()
+    path = folder / 'tree'
+    path.write_text('tree')
+    with patch.object(widget, '_macos_trash_via_finder', return_value=False), \
+            patch.object(ew.QFile, 'moveToTrash', return_value=False):
+        assert widget._send_to_trash_batch([str(folder)])
+        assert widget._send_to_trash_batch([str(path)])
+    assert path.read_text() == 'tree'
+
+
+def test_trash_shortcut_confirms_and_checks_replacement(panel, tmp_path):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    widget, warning = panel
+    path = tmp_path / 'journal.txt'
+    path.write_text('before')
+    widget.show()
+    widget.activateWindow()
+    tree = widget.tree_view
+    tree.setFocus()
+    assert QTest.qWaitForWindowActive(widget)
+    QTest.qWait(60)
+    tree.setCurrentIndex(widget._proxy.mapFromSource(widget.model.index(str(path))))
+
+    def replace(*args, **kwargs):
+        path.rename(tmp_path / 'saved')
+        path.write_text('replacement')
+        return ew.QMessageBox.StandardButton.Yes
+
+    with patch.object(ew.QMessageBox, 'question', replace), patch.object(widget, '_send_to_trash_batch') as trash:
+        QTest.keyClick(tree, Qt.Key.Key_Backspace, Qt.KeyboardModifier.ControlModifier)
+    assert warning.called and not trash.called and path.read_text() == 'replacement'
+
+
+def test_transfer_summary_distinguishes_cancel_and_skip(panel):
+    from i18n import t
+    widget, _ = panel
+    job = widget._begin_transfer_job(['a', 'b', 'c', 'd'], 'Batch', retry_failed=lambda rows: False)
+    job.enable_local_pause(TransferCancellation())
+    job.finish_row(0)
+    job.skip_row(1)
+    job.finish_row(2, 'disk full')
+    widget._end_transfer_job(job)
+    assert job.result_summary() == t('transfer.result', done=1, skipped=1, failed=1, canceled=1)
+    assert job.result_summary() in job.windowTitle()
+
+
+@pytest.mark.parametrize('hook', ['_prepare', '_fit_content'])
+def test_dialog_style_failure_keeps_prompt(panel, hook):
+    widget, _ = panel
+    box = ew.QMessageBox(widget)
+    box.setText('Keep the original?')
+    box.setStandardButtons(box.StandardButton.Yes | box.StandardButton.No)
+    box.setDefaultButton(box.StandardButton.No)
+    with patch.object(box, hook, side_effect=RuntimeError('style unavailable')):
+        box.show()
+        assert box.isVisible() and 'Keep the original?' in (box.text() + box.informativeText())
+        assert box.defaultButton() == box.button(box.StandardButton.No)
+        box.reject()

@@ -152,6 +152,9 @@ class TransferProgressDialog(QDialog):
         self._row_cancellations = None
         self._retry_failed = None
         self._can_cancel_running = True
+        self._pause_requests = []
+        self._paused = False
+        self._user_skipped = set()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
@@ -203,6 +206,10 @@ class TransferProgressDialog(QDialog):
         self._cancel_row_button.clicked.connect(self._cancel_selected)
         self._tree.itemSelectionChanged.connect(self._sync_row_actions)
         buttons.addWidget(self._cancel_row_button)
+        self._pause_button = QPushButton()
+        self._pause_button.hide()
+        self._pause_button.clicked.connect(lambda: self.set_paused(not self._paused))
+        buttons.addWidget(self._pause_button)
         self._retry_button = QPushButton()
         self._retry_button.hide()
         self._retry_button.clicked.connect(self._retry)
@@ -244,6 +251,31 @@ class TransferProgressDialog(QDialog):
         cancel_requests.atexit = False
         self.destroyed.connect(cancel_requests)
         self._sync_row_actions()
+
+    def enable_local_pause(self, preparation):
+        self._pause_requests = [preparation, *self._row_cancellations]
+        self._pause_button.show()
+        self.force_canceled.connect(self.cancel_local_tasks)
+        self.destroyed.connect(preparation.cancel)
+
+    def cancel_local_tasks(self):
+        if self._pause_requests:
+            _cancel_transfer_requests(self._pause_requests)
+            self.set_paused(False)
+
+    def set_paused(self, paused):
+        self._paused = paused and not (self._finished or self._canceled)
+        for request in self._pause_requests:
+            request.set_paused(self._paused)
+        self._pause_button.setText(t('transfer.resume' if self._paused else 'transfer.pause'))
+        self._pause_button.setEnabled(not self._canceled)
+        self._refresh_stage()
+
+    def result_summary(self):
+        skipped = self._states.count(STATE_SKIPPED)
+        return t('transfer.result', done=self._states.count(STATE_DONE),
+                 skipped=len(self._user_skipped), canceled=skipped - len(self._user_skipped),
+                 failed=len(self._errors))
 
     def has_task_actions(self):
         return self._row_cancellations is not None
@@ -407,6 +439,7 @@ class TransferProgressDialog(QDialog):
         if self._states[index] in (STATE_DONE, STATE_FAILED, STATE_SKIPPED):
             return
         self._states[index] = STATE_SKIPPED
+        self._user_skipped.add(index)
         self._set_status_text(index, ProgressText("transfer.state_skipped_user"))
         if index in self._active:
             self._active = [i for i in self._active if i != index]
@@ -475,6 +508,7 @@ class TransferProgressDialog(QDialog):
     def finish_all(self):
         """收尾：没失败就自动关窗；有失败则留窗（收起过也叫回来），按钮变「关闭」。"""
         self._finished = True
+        self._pause_button.hide()
         # 收尾时还挂在 pending/running 上的都是没做成的（取消/中途 break）——
         # 一律记「已取消」，绝不把没验证过的条目标成已完成
         for i, state in enumerate(self._states):
@@ -541,6 +575,7 @@ class TransferProgressDialog(QDialog):
         self._header.setText(str(self._header_text))
         self._hide_button.setText(t("transfer.hide"))
         self._cancel_row_button.setText(t('transfer.cancel_item'))
+        self._pause_button.setText(t('transfer.resume' if self._paused else 'transfer.pause'))
         self._retry_button.setText(t('transfer.retry_failed'))
         self._refresh_button()
         self._refresh_stage()
@@ -569,6 +604,12 @@ class TransferProgressDialog(QDialog):
         if self._canceled and not self._finished:
             self._stage.setText(t("transfer.finishing_current"))
             return
+        if self._finished and self._pause_requests:
+            self._stage.setText(self.result_summary())
+            return
+        if self._paused:
+            self._stage.setText(t("transfer.paused"))
+            return
         base = str(self._stage_base)
         if base and base == str(self._header_text):
             base = ""
@@ -586,8 +627,7 @@ class TransferProgressDialog(QDialog):
         return QColor("#ff7b72") if window.lightness() < 128 else QColor("#c0392b")
 
     def _settled_count(self) -> int:
-        return sum(1 for s in self._states
-                   if s in (STATE_DONE, STATE_FAILED, STATE_SKIPPED))
+        return len(self._states) - self._states.count(STATE_PENDING) - self._states.count(STATE_RUNNING)
 
     def _sync_summary(self):
         total = len(self._states) or 1
@@ -597,7 +637,9 @@ class TransferProgressDialog(QDialog):
         value = (settled + running * self._frac) / total
         self._bar.setValue(int(min(1.0, max(0.0, value)) * BAR_SCALE))
         failed = len(self._errors)
-        if failed:
+        if self._finished and self._pause_requests:
+            summary = self.result_summary()
+        elif failed:
             summary = t("transfer.summary_failed", done=settled,
                         total=len(self._states), failed=failed)
         else:
@@ -625,6 +667,11 @@ class TransferProgressDialog(QDialog):
         if self._canceled:
             return
         self._canceled = True
+        if self._pause_requests:
+            self._pause_requests[0].cancel()
+            if self._paused:
+                self.cancel_local_tasks()
+            self.set_paused(False)
         if self.has_task_actions():
             self._button.setEnabled(False)
             self._sync_row_actions()

@@ -31,9 +31,24 @@ class TransferCancellation:
 
     def __init__(self):
         self._event = threading.Event()
+        self._ready = threading.Event()
+        self._ready.set()
+
+    def set_paused(self, paused):
+        if paused:
+            self._ready.clear()
+        else:
+            self._ready.set()
+
+    def checkpoint(self):
+        if not self.cancelled():
+            self._ready.wait()
+        if self.cancelled():
+            raise TransferCancelledError()
 
     def cancel(self):
         self._event.set()
+        self._ready.set()
 
     def cancelled(self):
         return self._event.is_set()
@@ -56,8 +71,9 @@ def transfer_cancelled():
 
 
 def check_transfer_cancelled():
-    if transfer_cancelled():
-        raise TransferCancelledError()
+    request = _transfer_cancellation.get()
+    if request is not None:
+        request.checkpoint()
 
 
 class TransferTimeoutError(TimeoutError):
