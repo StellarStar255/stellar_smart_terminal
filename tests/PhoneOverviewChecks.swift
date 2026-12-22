@@ -2,6 +2,7 @@
 extension Console {
     func checkOverview() async {
         let result = URL.documentsDirectory.appending(path: "result")
+        guard !FileManager.default.fileExists(atPath: result.path) else { return }
         func stage(_ name: String) {
             try! name.write(to: result, atomically: true, encoding: .utf8)
         }
@@ -12,6 +13,7 @@ extension Console {
             }
             return false
         }
+        stage("starting overview")
         try? await Task.sleep(for: .seconds(1))
         stage("first peer")
         link.connect(#"TEST_INVITATION"#)
@@ -45,6 +47,27 @@ extension Console {
         // A true binding precedes UIKit presentation. Wait until the sheet can
         // actually be interacted with before requesting the next computer.
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        stage("background preview with sheet")
+        guard let window = scene.keyWindow, preview == .normal else { return }
+        for mode in [BackgroundPreview.normal, .blurred, .hidden, .normal] {
+            preview = mode
+            try? await Task.sleep(for: .milliseconds(150))
+            for _ in 0..<2 {
+                NotificationCenter.default.post(name: UIScene.willDeactivateNotification, object: scene)
+            }
+            let shields = window.subviews.compactMap { $0 as? PreviewShield }
+            if mode == .normal {
+                precondition(shields.isEmpty)
+            } else {
+                precondition(shields.count == 1 && window.subviews.last === shields.first)
+                let shield = shields[0]
+                precondition(shield.frame == window.bounds && !shield.isUserInteractionEnabled)
+                precondition((shield.effect is UIBlurEffect) == (mode == .blurred))
+                precondition((shield.backgroundColor == .black) == (mode == .hidden))
+            }
+            NotificationCenter.default.post(name: UIScene.didActivateNotification, object: scene)
+            precondition(!window.subviews.contains { $0 is PreviewShield })
+        }
         func presented() -> Bool {
             guard let sheet = scene.keyWindow?.rootViewController?.presentedViewController else { return false }
             return sheet.viewIfLoaded?.window != nil && !sheet.isBeingPresented && !sheet.isBeingDismissed
@@ -81,6 +104,14 @@ extension Console {
         guard await wait(until: { scene.windows.contains { editor(in: $0) != nil } }),
               let view = scene.windows.compactMap({ editor(in: $0) }).first else { return }
         try? await Task.sleep(for: .milliseconds(500))
+        stage("full editor preview")
+        preview = .hidden
+        try? await Task.sleep(for: .milliseconds(150))
+        NotificationCenter.default.post(name: UIScene.willDeactivateNotification, object: scene)
+        precondition(view.window?.subviews.last is PreviewShield)
+        NotificationCenter.default.post(name: UIScene.didActivateNotification, object: scene)
+        precondition(!window.subviews.contains { $0 is PreviewShield })
+        preview = .normal
         view.selectedRange = NSRange(location: 5, length: 0)
         view.insertText(" Leaf")
         guard await wait(until: { link.draft == "Maple Leaf" }) else { return }

@@ -688,7 +688,6 @@ struct OutputLines: View {
     @State private var anchor: Int?
     @State private var copied = false
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var phase
     private let focus: Int?
     init(_ text: String, focus: Int? = nil) {
         rows = text.components(separatedBy: "\n")
@@ -760,6 +759,6 @@ struct OutputLines: View {
                     copy(selected.sorted().map { rows[$0] }.joined(separator: "\n"))
                 }.disabled(selected.isEmpty)
             }
-        }.privacySensitive().overlay { if phase != .active { Color.black.ignoresSafeArea() } }
+        }.privacySensitive()
     }
 }

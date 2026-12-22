@@ -11,6 +11,42 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     }
 }
 
+enum BackgroundPreview: String, CaseIterable {
+    case normal, blurred, hidden
+    static let key = "phone.backgroundPreview"
+
+    var title: String {
+        switch self {
+        case .normal: "正常显示"
+        case .blurred: "模糊显示"
+        case .hidden: "完全隐藏"
+        }
+    }
+}
+
+// Cover the scene's windows during deactivation, including presented sheets.
+// Never capture terminal text in an image or hold a reference to the window.
+@MainActor
+private final class PreviewShield: UIVisualEffectView {
+    static func update(_ scene: UIWindowScene, mode: BackgroundPreview) {
+        for window in scene.windows where window.windowLevel == .normal {
+            let previous = window.subviews.compactMap { $0 as? PreviewShield }.first
+            guard mode != .normal, !window.isHidden else {
+                previous?.removeFromSuperview()
+                continue
+            }
+            let shield = previous ?? PreviewShield(effect: nil)
+            shield.isUserInteractionEnabled = false
+            shield.accessibilityElementsHidden = true
+            shield.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            shield.frame = window.bounds
+            shield.effect = mode == .blurred ? UIBlurEffect(style: .systemThickMaterialDark) : nil
+            shield.backgroundColor = mode == .hidden ? .black : .clear
+            window.addSubview(shield)
+        }
+    }
+}
+
 @main
 struct TerminalPhone: App {
     private let notifications = NotificationDelegate()
@@ -354,6 +390,7 @@ struct Console: View {
             else { fallbackSize = newValue }
         }
     }
+    @AppStorage(BackgroundPreview.key) private var preview = BackgroundPreview.normal
     @AppStorage("phone.wrap") private var wrap = true
 
     private var busy: Bool { link.inputSuspended || link.sending || link.switching || voice.active || preparingImage || composing }
@@ -1054,6 +1091,15 @@ struct Console: View {
                             Text("手机和电脑需在同一局域网内，或通过 Tailscale 互联。")
                                 .font(.footnote).foregroundStyle(Ink.muted)
                         }
+                        HStack {
+                            Label("后台预览", systemImage: "rectangle.on.rectangle")
+                            Spacer()
+                            Picker("后台预览", selection: $preview) {
+                                ForEach(BackgroundPreview.allCases, id: \.self) { mode in
+                                    Text(mode.title).tag(mode)
+                                }
+                            }.labelsHidden().tint(Ink.amber)
+                        }
                     }
                 }
                 .padding(.horizontal, 24).padding(.vertical, 12)
@@ -1278,8 +1324,13 @@ struct Console: View {
                 }
             ])
             fonts.preferredElementSize = .medium
+            let previews = UIMenu(title: "后台预览", image: UIImage(systemName: "rectangle.on.rectangle"),
+                                  options: .singleSelection, children: BackgroundPreview.allCases.map { mode in
+                action(mode.title, checked: preview == mode) { preview = mode }
+            })
+            previews.subtitle = preview.title
             rows.append(UIMenu(title: "终端显示", options: .displayInline,
-                               children: [toggle("适应屏幕宽度", $wrap), fonts]))
+                               children: [toggle("适应屏幕宽度", $wrap), previews, fonts]))
             if link.computers.contains(where: { $0.pin != link.activePin }) {
                 rows.append(action("切换电脑", "desktopcomputer", disabled: busy, available: idle) {
                     typing = false
@@ -2054,7 +2105,12 @@ struct Console: View {
             }
         }
         .privacySensitive()
-        .overlay { if phase != .active { Color.black.ignoresSafeArea() } }
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification)) { note in
+            if let scene = note.object as? UIWindowScene { PreviewShield.update(scene, mode: preview) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { note in
+            if let scene = note.object as? UIWindowScene { PreviewShield.update(scene, mode: .normal) }
+        }
         .onChange(of: phase) { _, new in
             if new == .inactive { link.flushDraft() }
             if new == .background {

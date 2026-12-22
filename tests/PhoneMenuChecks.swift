@@ -32,6 +32,24 @@ final class MenuTests: XCTestCase {
         }
     }
 
+    func testBackgroundPreview() {
+        for (expected, next) in [("正常显示", "模糊显示"), ("模糊显示", "完全隐藏"), ("完全隐藏", "正常显示")] {
+            let app = launch()
+            app.buttons["终端设置与断开连接"].firstMatch.tap()
+            scroll(app)
+            let menu = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH %@", "后台预览")).firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 3))
+            menu.tap()
+            let selected = item(expected, in: app)
+            XCTAssertTrue(selected.waitForExistence(timeout: 3))
+            XCTAssertTrue(selected.isSelected)
+            item(next, in: app).tap()
+            usleep(650000)
+            app.terminate()
+        }
+    }
+
     func testScrollAndRepeatSize() {
         let app = launch()
         app.buttons["终端设置与断开连接"].firstMatch.tap()

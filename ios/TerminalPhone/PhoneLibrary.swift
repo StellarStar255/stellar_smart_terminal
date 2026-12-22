@@ -663,7 +663,6 @@ struct DraftEditor: View {
     @ObservedObject var link: Link
     let key: DraftKey
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var phase
     @State private var editor = UITextView()
 
     var body: some View {
@@ -691,7 +690,7 @@ struct DraftEditor: View {
             }
         }
         .onChange(of: link.composerDestination, initial: true) { _, current in if current != key { dismiss() } }
-        .privacySensitive().overlay { if phase != .active { Color.black.ignoresSafeArea() } }
+        .privacySensitive()
     }
 
     private struct EditorField: UIViewRepresentable {
