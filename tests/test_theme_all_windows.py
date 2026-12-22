@@ -123,6 +123,37 @@ class TestThemeAppliesToAllWindows(unittest.TestCase):
         finally:
             self._teardown(wins)
 
+    def test_graphite_preserves_original_toolbar_fills_and_readable_labels(self):
+        from themes import THEMES
+
+        wins = self._make_windows(1)
+        try:
+            window = wins[0]
+            for name in ('石墨灰', '浅色', '石墨灰'):
+                window._apply_theme(name)
+                self.app.processEvents()
+                if name == '浅色':
+                    continue
+                for attr, color in {
+                    'explorer_toggle_btn': '#22c55e', 'git_toggle_btn': '#f97316',
+                    'remote_toggle_btn': '#38bdf8', 'vscode_open_btn': '#007acc',
+                    'cursor_open_btn': '#7c3aed', 'split_btn': '#5a4d7a',
+                    'split_v_btn': '#4d5a7a', 'close_split_btn': '#8b5a3a',
+                    'close_tab_btn': '#8b3a3a', 'history_btn': '#4a4360',
+                }.items():
+                    button = getattr(window, attr)
+                    button.setEnabled(True)
+                    if button.isCheckable():
+                        button.setChecked(False)
+                    self.assertEqual(button.palette().button().color().name(), color, attr)
+                for attr in ('gui_font_label', 'lang_label', 'opacity_label', 'preset_label',
+                             'theme_label', 'dir_label', 'window_nav_checkbox', 'icon_tint_checkbox'):
+                    label = getattr(window, attr)
+                    self.assertEqual(label.palette().color(label.foregroundRole()).name(),
+                                     THEMES[name]['toolbar_label'], attr)
+        finally:
+            self._teardown(wins)
+
     def test_icon_tint_change_updates_other_windows(self):
         wins = self._make_windows(2)
         try:

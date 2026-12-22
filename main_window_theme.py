@@ -170,7 +170,7 @@ def message_box_qss(theme: dict, check_image: str = "") -> str:
 
 def brand_button_qss(theme: dict, bg: str, hover: str, checked: str = None,
                      *, padding: str = "8px 15px", radius: str = "4px",
-                     extra: str = "", text_color: str = "white", role: str = "") -> str:
+                     extra: str = "", text_color: str = "white") -> str:
     """品牌色/功能色按钮（Explorer 绿、Git 橙、Split 紫…）的主题化样式。
 
     深色主题保留原有的彩色底（深底上一排彩块是有层次的）；浅色主题走
@@ -205,11 +205,6 @@ def brand_button_qss(theme: dict, bg: str, hover: str, checked: str = None,
             }}
             """
         return qss
-    colors = theme.get("toolbar_colors", {}).get(role)
-    if colors:
-        bg, hover, text_color = colors[:3]
-        if checked:
-            checked = colors[3]
     qss = f"""
         QPushButton {{
             background-color: {bg};
@@ -227,7 +222,6 @@ def brand_button_qss(theme: dict, bg: str, hover: str, checked: str = None,
         qss += f"""
         QPushButton:checked {{
             background-color: {checked};
-            color: {'white' if colors else text_color};
         }}
         QPushButton:checked:hover {{
             background-color: {QColor(checked).lighter(118).name()};
@@ -872,7 +866,7 @@ class ThemeMixin:
         # Explorer 切换按钮样式
         if hasattr(self, 'explorer_toggle_btn'):
             self.explorer_toggle_btn.setStyleSheet(
-                brand_button_qss(t, '#22c55e', '#4ade80', '#16a34a', role='explorer'))
+                brand_button_qss(t, '#22c55e', '#4ade80', '#16a34a'))
 
         # Git 面板样式
         if hasattr(self, 'git_panel'):
@@ -895,17 +889,17 @@ class ThemeMixin:
         # Git 切换按钮样式
         if hasattr(self, 'git_toggle_btn'):
             self.git_toggle_btn.setStyleSheet(
-                brand_button_qss(t, '#f97316', '#fb923c', '#ea580c', role='git'))
+                brand_button_qss(t, '#f97316', '#fb923c', '#ea580c'))
 
         # VS Code 打开按钮样式
         if hasattr(self, 'vscode_open_btn'):
             self.vscode_open_btn.setStyleSheet(
-                brand_button_qss(t, '#007ACC', '#1a8ad4', role='editor'))
+                brand_button_qss(t, '#007ACC', '#1a8ad4'))
 
         # Cursor 打开按钮样式
         if hasattr(self, 'cursor_open_btn'):
             self.cursor_open_btn.setStyleSheet(
-                brand_button_qss(t, '#7c3aed', '#8b5cf6', role='assistant'))
+                brand_button_qss(t, '#7c3aed', '#8b5cf6'))
 
         # 手机和设置按钮随主题调整图标颜色。
         for attr, icon in (('phone_btn', 'phone'), ('toolbar_settings_btn', 'gear')):
@@ -939,7 +933,7 @@ class ThemeMixin:
                       'gui_font_label', 'opacity_label'):
             _lbl = getattr(self, _name, None)
             if _lbl is not None:
-                _lbl.setStyleSheet(f"color: {t['text_dim']};")
+                _lbl.setStyleSheet(f"color: {t.get('toolbar_label', t['text_dim'])};")
 
         # 预设下拉框（构造样式见 _setup_toolbar，这里仅替换颜色）
         if hasattr(self, 'preset_combo'):
@@ -1104,7 +1098,7 @@ class ThemeMixin:
         # 指示器的 unchecked/checked 伪类必须整套重设，通用 QCheckBox 规则穿不透
         _checkbox_qss = f"""
             QCheckBox {{
-                color: {t['text_dim']};
+                color: {t.get('toolbar_label', t['text_dim'])};
                 font-size: 11px;
                 spacing: 8px;
             }}
@@ -1133,7 +1127,7 @@ class ThemeMixin:
         # Remote 切换按钮（深色：品牌色 + 固定白字；浅色：中性按钮）
         if hasattr(self, 'remote_toggle_btn'):
             self.remote_toggle_btn.setStyleSheet(
-                brand_button_qss(t, '#38bdf8', '#7dd3fc', '#0284c7', role='remote'))
+                brand_button_qss(t, '#38bdf8', '#7dd3fc', '#0284c7'))
 
         # 分屏管理组（Split / V-Split / Close Split / Close Tab）：构造时写死的
         # 紫/蓝/棕/红底以前从不随主题重设，浅色主题下是四块深色补丁
@@ -1145,8 +1139,7 @@ class ThemeMixin:
         ):
             _btn = getattr(self, _name, None)
             if _btn is not None:
-                role = 'close' if _name.startswith('close_') else 'split'
-                style = brand_button_qss(t, _bg, _hover, role=role, text_color=t.get('toolbar_action_text', t['text']))
+                style = brand_button_qss(t, _bg, _hover, text_color=t.get('toolbar_action_text', t['text']))
                 _btn.setStyleSheet(style + f"QPushButton:disabled {{ background-color: {t['bg_lighter']}; color: {t['text_dim']}; }}")
 
         if self.tab_widget.count() == 0:
@@ -1159,7 +1152,7 @@ class ThemeMixin:
             _llm.setIcon(_make_git_tool_icon(
                 'wizard_hat', t['accent'] if neutral_buttons(t) else 'white', 20))
             _llm.setStyleSheet(brand_button_qss(
-                t, '#7c3aed', '#8b5cf6', role='assistant', padding="0px", radius="6px"))
+                t, '#7c3aed', '#8b5cf6', padding="0px", radius="6px"))
 
         # 标签页 × 按钮与分屏手柄：构造时按当时主题生成，切主题后要整批重设
         from widgets import TabCloseButton
