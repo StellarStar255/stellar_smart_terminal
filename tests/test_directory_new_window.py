@@ -1120,7 +1120,8 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertTrue(win._ql_remove.isVisible())
             self.assertEqual(win._ql_remove_path, paths[1])
             self.assertEqual(background(2), '#3d3d5c')
-            win._ql_search.setText('riv')
+            # A checkout under /private also matches 'riv' in its parent path.
+            win._ql_search.setText('river')
             self.assertEqual(win._ql_remove_path, paths[3])
             self.assertTrue(win._ql_remove.isVisible())
             self.assertEqual(background(2), '#3d3d5c')

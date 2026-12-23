@@ -156,7 +156,10 @@ class MessageBox(QMessageBox):
         metrics = paths.fontMetrics()
         bounds = metrics.boundingRect(QRect(0, 0, available, 0), Qt.TextFlag.TextWrapAnywhere,
                                       '\n'.join(self._paths[:5]))
-        paths.setFixedHeight(min(5 * metrics.lineSpacing(), bounds.height()) + 1)
+        # Windows can round the editor's line box above boundingRect() at
+        # fractional DPI. Keep room for a full line without a spurious scrollbar.
+        line = max(metrics.height(), metrics.lineSpacing())
+        paths.setFixedHeight(max(24, copy.sizeHint().height(), min(5 * line, bounds.height()) + 4))
         return frame
 
     def _content(self, body, icon):
