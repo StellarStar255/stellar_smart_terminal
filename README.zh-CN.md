@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.43 更新说明](docs/releases/v1.36.43.md) — 新增鼠标诊断与恢复，支持快捷键移动文件、按项目查看常用命令，并优化石墨灰主题的按钮和输入框。
+[v1.36.44 更新说明](docs/releases/v1.36.44.md) — 移到回收站前可直接核对和复制完整路径。iPhone 端精简了终端名称，并支持短暂保留连接和设置后台预览。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.43 release notes](docs/releases/v1.36.43.md) — Diagnose blocked clicks, move files with a shortcut, and find frequently used commands by project. Graphite has clearer controls.
+[v1.36.44 release notes](docs/releases/v1.36.44.md) — Review and copy full paths before moving files to Trash. The iPhone companion adds shorter terminal names and options for switching apps.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
