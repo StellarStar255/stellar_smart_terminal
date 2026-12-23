@@ -398,6 +398,40 @@ extension Link {
                 precondition(positions.max()! - positions.min()! < 0.6)
             }
         }
+        stage("natural prose and structured output")
+        let sentence = String(repeating: "春日花园", count: 6) + "。"
+        for available: CGFloat in [365, 290, 145, 365] {
+            surface.frame.size.width = available
+            surface.render(sentence, cursor: 10, size: 12, holdCaret: false, width: available)
+            surface.layoutIfNeeded()
+            let view = surface.output
+            func position(_ index: Int) -> CGRect {
+                view.caretRect(for: view.position(from: view.beginningOfDocument, offset: index)!)
+            }
+            precondition(view.text == sentence && view.textStorage.attribute(.kern, at: 0, effectiveRange: nil) == nil)
+            precondition(position(10).minX < 125)
+            precondition(position(23).minY == position(24).minY)
+            if available == 365 { precondition(position(0).minY == position(24).minY) }
+        }
+        let samples = ["  书架说明。", "  • 这里有 Emoji ✅。", "", "```", "苹果", "```",
+                       "书刊    a", "abcd    b", "├── 绘本", "let title = 不变", "  继续阅读。"]
+        let sampleText = samples.joined(separator: "\n")
+        for available: CGFloat? in [365, nil] {
+            surface.frame.size.width = available ?? 600
+            surface.render(sampleText, colors: [[2, 2, 0xffcc00, -1]], cursor: sampleText.utf16.count,
+                           size: 12, holdCaret: false, width: available)
+            surface.layoutIfNeeded()
+            let storage = surface.output.textStorage
+            precondition(storage.string == sampleText)
+            for word in ["书架", "这里", "继续"] {
+                let start = (sampleText as NSString).range(of: word).location
+                precondition(storage.attribute(.kern, at: start, effectiveRange: nil) == nil)
+            }
+            for word in ["苹果", "书刊", "绘本", "不变"] {
+                let start = (sampleText as NSString).range(of: word).location
+                precondition(storage.attribute(.kern, at: start, effectiveRange: nil) != nil)
+            }
+        }
         stage("read only and preview")
         readOnly = true
         key("return")

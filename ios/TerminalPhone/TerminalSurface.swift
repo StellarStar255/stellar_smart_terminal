@@ -242,7 +242,7 @@ struct TerminalSurface: UIViewRepresentable {
                 let styled = NSMutableAttributedString(string: display, attributes: [
                     .font: font, .foregroundColor: UIColor(white: 0.92, alpha: 1), .paragraphStyle: style
                 ])
-                TerminalGrid.apply(to: styled, font: font, width: width)
+                TerminalGrid.apply(to: styled, font: font, width: width, style: style)
                 TerminalColors.apply(colors, source: text, to: styled)
                 output.attributedText = styled
                 input.font = font
@@ -290,19 +290,62 @@ enum TerminalGrid {
         }
     }
 
-    static func apply(to text: NSMutableAttributedString, font: UIFont, width: CGFloat?) {
+    // A terminal snapshot has no semantic markup. Require structural evidence
+    // before changing glyph advances. Indentation alone is common in prose.
+    static func codeRows(_ rows: [String]) -> IndexSet {
+        var code = IndexSet()
+        var fence: String?
+        for (i, row) in rows.enumerated() {
+            let line = row.drop(while: { $0 == " " || $0 == "\t" })
+            if let marker = fence {
+                code.insert(i)
+                if line.hasPrefix(marker) { fence = nil }
+            } else if line.hasPrefix("```") || line.hasPrefix("~~~") {
+                fence = String(line.prefix(3))
+                code.insert(i)
+            } else if line.hasPrefix("├─") || line.hasPrefix("└─") || line.hasPrefix("│")
+                        || (line.hasPrefix("|") && line.dropFirst().contains("|"))
+                        || line.contains(" = ") || line.hasSuffix("{") || line.hasSuffix(";")
+                        || line.hasPrefix("//") || line.hasPrefix("def ") || line.hasPrefix("func ") {
+                code.insert(i)
+            }
+        }
+        return code
+    }
+
+    private static func columnStart(_ row: String) -> Int? {
+        guard row.contains("  ") else { return nil }
+        var column = 0, gap = 0
+        for c in row {
+            if c == " " { gap += 1 }
+            else {
+                if gap >= 2 && column > gap { return column }
+                gap = 0
+            }
+            column += cells(c)
+        }
+        return nil
+    }
+
+    static func apply(to text: NSMutableAttributedString, font: UIFont, width: CGFloat?,
+                      style: NSParagraphStyle) {
         let rows = text.string.components(separatedBy: "\n")
         let advance = (" " as NSString).size(withAttributes: [.font: font]).width
+        var grid = codeRows(rows)
+        let columns = rows.map(columnStart)
+        for i in rows.indices.dropFirst() where columns[i] != nil && columns[i] == columns[i - 1] {
+            grid.insert(i - 1)
+            grid.insert(i)
+        }
         var scales = Array(repeating: CGFloat(1), count: rows.count)
-        if let width, width > 4, text.string.contains("───") {
-            // Only shrink slightly overflowing tables. A standalone divider
-            // must not change the font of the paragraphs around it.
+        if text.string.contains("───") {
             let lengths = rows.map { $0.reduce(0) { $0 + cells($1) } }
             for i in rows.indices where rows[i].contains("───") {
                 let rule = rows[i]
                 guard rule.allSatisfy({ $0 == "─" || $0 == " " }) else { continue }
-                let scale = (width - 3) / (CGFloat(lengths[i]) * advance)
-                guard scale < 1, scale >= 0.8 else { continue }
+                let fit = width.map { ($0 - 3) / (CGFloat(lengths[i]) * advance) } ?? 1
+                let scale = fit >= 0.8 && fit < 1 ? fit : 1
+                grid.insert(i)
                 scales[i] = scale
                 let parts = rule.split(separator: " ")
                 guard parts.count >= 2 else { continue }
@@ -322,6 +365,7 @@ enum TerminalGrid {
                 for direction in [-1, 1] {
                     var j = i + direction
                     while belongs(j) {
+                        grid.insert(j)
                         scales[j] = scale
                         j += direction
                     }
@@ -329,6 +373,8 @@ enum TerminalGrid {
             }
         }
         var offset = 0
+        let prose = style.mutableCopy() as! NSMutableParagraphStyle
+        prose.lineBreakMode = .byWordWrapping
         var adjustments: [CGFloat: [Character: CGFloat]] = [:]
         text.beginEditing()
         defer { text.endEditing() }
@@ -336,6 +382,13 @@ enum TerminalGrid {
             let scale = scales[i]
             if scale == 1 && row.utf8.allSatisfy({ $0 < 128 }) {
                 offset += row.utf8.count + 1
+                continue
+            }
+            guard grid.contains(i) else {
+                // Let TextKit keep closing punctuation with the preceding word.
+                let range = NSRange(location: offset, length: row.utf16.count)
+                text.addAttribute(.paragraphStyle, value: prose, range: range)
+                offset += range.length + 1
                 continue
             }
             let face = scale == 1 ? font : font.withSize(font.pointSize * scale)
@@ -371,10 +424,11 @@ enum TerminalColumns {
         var start = 0
         let space = measure(" ")
         guard space > 0 else { return (source, cursor) }
-        let columns = rows.map { line -> (step: Int, fields: [String])? in
+        let code = TerminalGrid.codeRows(rows)
+        let columns = rows.enumerated().map { i, line -> (step: Int, fields: [String])? in
             defer { start += line.utf16.count + 1 }
             if let cursor, (start ... start + line.utf16.count).contains(cursor) { return nil }
-            guard line.first != " ", !line.contains("───"), line.contains("  ") else { return nil }
+            guard !code.contains(i), line.first != " ", !line.contains("───"), line.contains("  ") else { return nil }
 
             // A full-width entry may leave only one separating space. Infer
             // the stride from the second word and verify subsequent gaps.
