@@ -254,6 +254,35 @@ extension Link {
             NotificationCenter.default.post(name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
             await until { cursorVisible() }
         }
+        stage("frozen viewport across keyboard resize")
+        let pausedAnchor = UnitPoint(x: 0, y: 0.35)
+        let paused = UIHostingController(rootView: TerminalReader(
+            screen: "fresh", colors: [], cursor: 0, enabled: false,
+            typing: .constant(false), composing: .constant(false), sendText: { _ in }, sendKey: { _ in },
+            size: .constant(14), wrap: true, swipe: { _ in }, frozen: .constant(caretSample),
+            restoredAnchor: pausedAnchor, inspect: { _, _ in }, remember: { _ in }))
+        container.addChild(paused)
+        paused.view.frame = CGRect(x: 0, y: 80, width: 320, height: 320)
+        container.view.addSubview(paused.view)
+        paused.didMove(toParent: container)
+        func visibleTop() -> CGFloat {
+            guard let view = findText(paused.view), view.text == caretSample else { return -1 }
+            return -view.convert(.zero as CGPoint, to: paused.view).y
+        }
+        await until { visibleTop() > 0 }
+        try? await Task.sleep(for: .milliseconds(250))
+        let beforeResize = visibleTop()
+        let expected = (findText(paused.view)!.bounds.height + 30 - 320) * pausedAnchor.y - 15
+        stage("restored top \(beforeResize) expected \(expected)")
+        precondition(abs(beforeResize - expected) < 4)
+        for height in [175, 460, 320] {
+            paused.view.frame.size.height = CGFloat(height)
+            paused.view.layoutIfNeeded()
+            NotificationCenter.default.post(name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
+            try? await Task.sleep(for: .milliseconds(180))
+            stage("reading top \(beforeResize) now \(visibleTop())")
+            precondition(abs(visibleTop() - beforeResize) < 4)
+        }
         window.isHidden = true
         window.rootViewController = nil
         stage("thumbnail")
@@ -352,6 +381,11 @@ extension Link {
         TerminalColors.apply([[5, 3, 0xf03030, -1], [Int.max, 9, 0, 0]], source: "树🌳  ABC", to: output)
         precondition(output.attribute(.foregroundColor, at: 4, effectiveRange: nil) != nil)
         stage("output actions")
+        let excerpt = ["one", "树🌳", "", "  apple", "last"]
+        for span in [OutputSelection.range(1, 3), OutputSelection.range(3, 1)] {
+            precondition(OutputSelection.text(excerpt, selected: Set(span)) == "树🌳\n\n  apple")
+        }
+        precondition(OutputSelection.text(excerpt, selected: [4, 1]) == "树🌳\nlast")
         let links = "https://example.invalid/a, https://example.invalid/b."
         precondition(OutputTargets.links(links).map(\.lastPathComponent) == ["a", "b"])
         precondition(OutputTargets.paths(links).isEmpty)
@@ -432,6 +466,37 @@ extension Link {
                 precondition(storage.attribute(.kern, at: start, effectiveRange: nil) != nil)
             }
         }
+        stage("long press after list reflow")
+        let listing = "maple    birch    cedar\npeach    olive    lemon\nnext"
+        for available: CGFloat in [110, 400, 70] {
+            surface.frame.size.width = available
+            surface.render(listing, cursor: listing.utf16.count, size: 12, holdCaret: false, width: available)
+            surface.layoutIfNeeded()
+            let view = surface.output
+            if available < 400 { precondition(view.text.components(separatedBy: "\n").count > 3) }
+            for (i, name) in ["maple", "birch", "cedar", "peach", "olive", "lemon", "next"].enumerated() {
+                let index = (view.text as NSString).range(of: name).location + 1
+                let pos = view.position(from: view.beginningOfDocument, offset: index)!
+                let rect = view.caretRect(for: pos)
+                precondition(surface.sourceRow(at: CGPoint(x: rect.minX, y: rect.midY)) == i / 3)
+            }
+        }
+        stage("prose equations and paths")
+        for value in ["总数 = 苹果加梨。", "https://example.invalid/garden/oranges", "/garden/fruits/pear.txt"] {
+            surface.frame.size.width = 130
+            surface.render(value, cursor: nil, size: 12, holdCaret: false, width: 130)
+            surface.layoutIfNeeded()
+            let storage = surface.output.textStorage
+            precondition(storage.string == value && storage.attribute(.kern, at: 0, effectiveRange: nil) == nil)
+            let paragraph = storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+            precondition(paragraph?.lineBreakMode == .byWordWrapping)
+        }
+        stage("table padding before font reduction")
+        surface.frame.size.width = 200
+        surface.render(table, cursor: nil, size: 14, holdCaret: false, width: 200)
+        surface.layoutIfNeeded()
+        let firstLabel = (table as NSString).range(of: "星云").location
+        precondition((surface.output.textStorage.attribute(.font, at: firstLabel, effectiveRange: nil) as? UIFont)?.pointSize == 14)
         stage("read only and preview")
         readOnly = true
         key("return")

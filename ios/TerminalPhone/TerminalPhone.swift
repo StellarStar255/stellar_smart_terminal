@@ -1044,6 +1044,16 @@ struct Console: View {
                         Text("可用连接编号核对电脑端记录。导出不含设备名、地址、配对信息或终端内容。")
                     }
                 }
+                Section("本机版本") {
+                    let info = Bundle.main.infoDictionary ?? [:]
+                    LabeledContent("版本", value: info["CFBundleShortVersionString"] as? String ?? "开发版")
+                    if let build = info["StellarBuildTime"] as? String {
+                        LabeledContent("构建时间", value: build)
+                    }
+                    if let revision = info["StellarRevision"] as? String {
+                        LabeledContent("Git 提交", value: revision).textSelection(.enabled)
+                    }
+                }
             }
             .onDisappear { link.cancelCheck() }
             .navigationTitle("连接诊断").navigationBarTitleDisplayMode(.inline)

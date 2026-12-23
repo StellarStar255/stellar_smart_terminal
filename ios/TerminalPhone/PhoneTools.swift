@@ -682,6 +682,16 @@ enum OutputTargets {
     }
 }
 
+enum OutputSelection {
+    static func range(_ start: Int, _ end: Int) -> ClosedRange<Int> {
+        min(start, end)...max(start, end)
+    }
+
+    static func text(_ rows: [String], selected: Set<Int>) -> String {
+        selected.sorted().map { rows[$0] }.joined(separator: "\n")
+    }
+}
+
 struct OutputLines: View {
     private let rows: [String]
     @State private var selected = Set<Int>()
@@ -702,6 +712,14 @@ struct OutputLines: View {
     @ViewBuilder private func actions(_ i: Int) -> some View {
         let row = rows[i]
         Button("复制此行") { copy(row) }
+        if let anchor, anchor != i {
+            let span = OutputSelection.range(anchor, i)
+            Button("复制到此行（共 \(span.count) 行）") {
+                selected = Set(span)
+                self.anchor = nil
+                copy(OutputSelection.text(rows, selected: selected))
+            }
+        }
         Button("从此行开始选择") {
             selected = [i]
             anchor = i
@@ -724,27 +742,32 @@ struct OutputLines: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if let focus, rows.indices.contains(focus) {
-                    Section("所选行") {
-                        Text(rows[focus]).font(.system(.footnote, design: .monospaced))
-                        actions(focus)
+            ScrollViewReader { proxy in
+                List {
+                    if let focus, rows.indices.contains(focus) {
+                        Section("所选行") {
+                            Text(rows[focus]).font(.system(.footnote, design: .monospaced))
+                            actions(focus)
+                        }
+                    }
+                    ForEach(rows.indices, id: \.self) { i in
+                        Button {
+                            copied = false
+                            if let anchor {
+                                selected = Set(OutputSelection.range(anchor, i))
+                                self.anchor = nil
+                            } else if !selected.insert(i).inserted { selected.remove(i) }
+                        } label: {
+                            HStack(alignment: .top) {
+                                Image(systemName: selected.contains(i) ? "checkmark.circle.fill" : "circle")
+                                Text(rows[i].isEmpty ? " " : rows[i]).font(.system(.footnote, design: .monospaced))
+                                    .foregroundStyle(.primary)
+                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }.contextMenu { actions(i) }.id(i)
                     }
                 }
-                ForEach(rows.indices, id: \.self) { i in
-                    Button {
-                        copied = false
-                        if let anchor {
-                            selected = Set(min(anchor, i)...max(anchor, i))
-                            self.anchor = nil
-                        } else if !selected.insert(i).inserted { selected.remove(i) }
-                    } label: {
-                        HStack(alignment: .top) {
-                            Image(systemName: selected.contains(i) ? "checkmark.circle.fill" : "circle")
-                            Text(rows[i].isEmpty ? " " : rows[i]).font(.system(.footnote, design: .monospaced))
-                                .foregroundStyle(.primary)
-                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.contextMenu { actions(i) }
+                .onChange(of: anchor) { _, start in
+                    if let start { proxy.scrollTo(start, anchor: .center) }
                 }
             }
             .navigationTitle(anchor != nil ? "点选结束行" : copied ? "已复制" : "点选多行，长按查看操作")
@@ -756,7 +779,7 @@ struct OutputLines: View {
                 }
                 Button("复制 \(selected.count) 行") {
                     anchor = nil
-                    copy(selected.sorted().map { rows[$0] }.joined(separator: "\n"))
+                    copy(OutputSelection.text(rows, selected: selected))
                 }.disabled(selected.isEmpty)
             }
         }.privacySensitive()

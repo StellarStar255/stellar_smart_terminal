@@ -151,12 +151,15 @@ struct TerminalSurface: UIViewRepresentable {
         let output = UITextView(usingTextLayoutManager: false)
         var inspect: (String, Int) -> Void = { _, _ in }
 
-        // TextKit wraps visually and may adjust column padding. Newlines
-        // still map one-to-one to rows of the unmodified source snapshot.
+        // TextKit soft wraps do not change the string. Directory reflow can
+        // insert hard breaks, which must not advance the source row.
+        private var insertedBreaks = IndexSet()
+
         func sourceRow(at point: CGPoint) -> Int? {
             guard let position = output.closestPosition(to: point) else { return nil }
             let index = output.offset(from: output.beginningOfDocument, to: position)
-            return output.text.utf16.prefix(index).filter { $0 == 10 }.count
+            let row = output.text.utf16.prefix(index).filter { $0 == 10 }.count
+            return row - insertedBreaks.count(in: 0..<row)
         }
 
         @objc private func inspectRow(_ gesture: UILongPressGestureRecognizer) {
@@ -227,9 +230,10 @@ struct TerminalSurface: UIViewRepresentable {
                 pointSize = size
                 let font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
                 let advance = (" " as NSString).size(withAttributes: [.font: font]).width
-                let (display, mapped) = TerminalColumns.fit(text, cursor: cursor, width: (width ?? 0) - 2) {
+                let (display, mapped, breaks) = TerminalColumns.fit(text, cursor: cursor, width: (width ?? 0) - 2) {
                     CGFloat($0.reduce(0) { $0 + TerminalGrid.cells($1) }) * advance
                 }
+                insertedBreaks = breaks
                 if !holdCaret { offset = mapped }
                 if sameWidth && !changedColors && colors.isEmpty && output.text == display && input.font == font {
                     setNeedsLayout()
@@ -305,7 +309,9 @@ enum TerminalGrid {
                 code.insert(i)
             } else if line.hasPrefix("├─") || line.hasPrefix("└─") || line.hasPrefix("│")
                         || (line.hasPrefix("|") && line.dropFirst().contains("|"))
-                        || line.contains(" = ") || line.hasSuffix("{") || line.hasSuffix(";")
+                        || line.hasSuffix("{") || line.hasSuffix(";")
+                        || line.range(of: #"^(?:(?:let|var|const|val) +)?[a-zA-Z_][a-zA-Z_0-9.]* += +"#,
+                                      options: .regularExpression) != nil && !line.hasSuffix("。")
                         || line.hasPrefix("//") || line.hasPrefix("def ") || line.hasPrefix("func ") {
                 code.insert(i)
             }
@@ -338,6 +344,7 @@ enum TerminalGrid {
             grid.insert(i)
         }
         var scales = Array(repeating: CGFloat(1), count: rows.count)
+        var compact: [Int: IndexSet] = [:]
         if text.string.contains("───") {
             let lengths = rows.map { $0.reduce(0) { $0 + cells($1) } }
             for i in rows.indices where rows[i].contains("───") {
@@ -362,13 +369,25 @@ enum TerminalGrid {
                     }
                     return false
                 }
+                var members = [i]
                 for direction in [-1, 1] {
                     var j = i + direction
                     while belongs(j) {
+                        members.append(j)
                         grid.insert(j)
-                        scales[j] = scale
                         j += direction
                     }
+                }
+                // Tighten only shared indentation and separator spaces. Keep
+                // one full cell between columns and leave copied text intact.
+                let gap = rule.dropFirst(boundary).prefix(while: { $0 == " " }).count
+                var padding = IndexSet(integersIn: 0..<indent.count)
+                if gap > 1 { padding.insert(integersIn: boundary..<(boundary + gap - 1)) }
+                let saved = fit < 1 ? CGFloat(padding.count) * 0.5 : 0
+                let ratio = fit * CGFloat(lengths[i]) / (CGFloat(lengths[i]) - saved)
+                for member in members {
+                    scales[member] = ratio >= 0.8 ? min(1, ratio) : 1
+                    if saved > 0 && ratio >= 0.8 { compact[member] = padding }
                 }
             }
         }
@@ -380,7 +399,9 @@ enum TerminalGrid {
         defer { text.endEditing() }
         for (i, row) in rows.enumerated() {
             let scale = scales[i]
-            if scale == 1 && row.utf8.allSatisfy({ $0 < 128 }) {
+            let padding = compact[i]
+            if scale == 1 && padding == nil && !row.contains("/") && !row.contains("\\")
+                && row.utf8.allSatisfy({ $0 < 128 }) {
                 offset += row.utf8.count + 1
                 continue
             }
@@ -396,8 +417,15 @@ enum TerminalGrid {
             if scale != 1 {
                 text.addAttribute(.font, value: face, range: NSRange(location: offset, length: row.utf16.count))
             }
+            var column = 0
             for c in row {
-                defer { offset += c.utf16.count }
+                defer {
+                    offset += c.utf16.count
+                    if padding != nil { column += cells(c) }
+                }
+                if c == " ", padding?.contains(column) == true {
+                    text.addAttribute(.kern, value: -cell / 2, range: NSRange(location: offset, length: 1))
+                }
                 guard !c.isASCII else { continue }
                 let delta: CGFloat
                 if let cached = adjustments[scale]?[c] { delta = cached }
@@ -418,12 +446,12 @@ enum TerminalGrid {
 // copying and translate the desktop UTF-16 caret past any replaced padding.
 enum TerminalColumns {
     static func fit(_ source: String, cursor: Int?, width: CGFloat,
-                    measure: (String) -> CGFloat) -> (String, Int?) {
-        guard width > 0, source.contains("  ") else { return (source, cursor) }
+                    measure: (String) -> CGFloat) -> (String, Int?, IndexSet) {
+        guard width > 0, source.contains("  ") else { return (source, cursor, []) }
         var rows = source.components(separatedBy: "\n")
         var start = 0
         let space = measure(" ")
-        guard space > 0 else { return (source, cursor) }
+        guard space > 0 else { return (source, cursor, []) }
         let code = TerminalGrid.codeRows(rows)
         let columns = rows.enumerated().map { i, line -> (step: Int, fields: [String])? in
             defer { start += line.utf16.count + 1 }
@@ -456,6 +484,7 @@ enum TerminalColumns {
         }
         var index = 0
         var original = 0
+        var inserted = IndexSet()
         var mapped = cursor
         while index < rows.count {
             let first = index
@@ -479,7 +508,10 @@ enum TerminalColumns {
                 var line = ""
                 for (j, item) in items.enumerated() {
                     if j > 0 {
-                        if j.isMultiple(of: count) { line += "\n" }
+                        if j.isMultiple(of: count) {
+                            inserted.insert(i + inserted.count)
+                            line += "\n"
+                        }
                         else {
                             let padding = Int(stride - ceil(measure(items[j - 1]) / space))
                             line += String(repeating: " ", count: padding)
@@ -493,7 +525,7 @@ enum TerminalColumns {
                 rows[i] = line
             }
         }
-        return (rows.joined(separator: "\n"), mapped)
+        return (rows.joined(separator: "\n"), mapped, inserted)
     }
 }
 
