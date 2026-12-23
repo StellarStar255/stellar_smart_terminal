@@ -97,6 +97,12 @@ extension Link {
             current = studio
             computers = [studio]
         }
+        if ProcessInfo.processInfo.arguments.contains("-ProjectPicker") {
+            let venue = Invite(v: 1, host: "venue.example.invalid", port: 8700, pin: "venue", secret: "", name: "Venue")
+            current = venue
+            computers = [venue]
+            projects = [Project(id: "studio", name: "/Samples/Studio")]
+        }
         if ProcessInfo.processInfo.arguments.contains("-LongPaneNames") {
             let window = "Orchestra (evening recording session)-Winter Suite"
             func track(_ id: String, _ tab: String, _ unread: Bool = false) -> Pane {

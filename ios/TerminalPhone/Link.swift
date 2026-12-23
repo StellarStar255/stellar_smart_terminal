@@ -1186,13 +1186,17 @@ final class Link: ObservableObject {
         return paneTitle(pane)
     }
 
-    func create(_ kind: String, project: String) {
-        guard frozen == nil else { return }
+    func create(_ kind: String, project: String) -> Bool {
+        guard frozen == nil, kind == "shell" || kind == "codex" else { return false }
         guard suspension == nil, !readOnly, let ws = socket, control || waitingForTerminal, !sending, !switching, !target.isEmpty,
-              projects.contains(where: { $0.id == project }) else { return }
+              projects.contains(where: { $0.id == project }) else {
+            warnMenu("当前无法启动，请检查连接和项目权限")
+            return false
+        }
         commandStarted = .now
         sending = true
         send(["launch": kind, "project": project, "target": target], on: ws)
+        return true
     }
 
     @Published private(set) var canLocate = false

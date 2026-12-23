@@ -228,6 +228,30 @@ final class MenuTests: XCTestCase {
         app.alerts.firstMatch.buttons["取消"].tap()
     }
 
+    func testProjectPicker() {
+        let app = launch(["-ProjectPicker"])
+        let add = app.buttons["pane.newTerminal"].firstMatch
+        if !add.waitForExistence(timeout: 1) {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()
+        }
+        XCTAssertTrue(add.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["可启动的项目"].exists)
+        add.tap()
+        let row = app.buttons["launch.project.studio"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 4))
+        app.buttons["收藏项目"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["取消收藏"].firstMatch.waitForExistence(timeout: 3))
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["启动 Codex"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["新建终端"].firstMatch.exists)
+        // Recent iOS versions dismiss a confirmation popover by tapping outside.
+        let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["取消", "Cancel"])).firstMatch
+        if cancel.exists { cancel.tap() }
+        else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.83)).tap() }
+        XCTAssertTrue(app.buttons["启动 Codex"].firstMatch.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+    }
+
     func testPickerEditAndPin() {
         let app = launch(["-PickerEdit"])
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()

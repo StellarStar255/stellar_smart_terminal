@@ -299,6 +299,7 @@ struct Console: View {
     @Environment(\.verticalSizeClass) private var verticalSize
     @StateObject private var link = Link()
     @State private var creating = false
+    @State private var launchChoice: (project: Project, origin: Link.MenuContext)?
     @State private var scanning = false
     @State private var renamingComputer: Invite?
     @State private var computerAlias = ""
@@ -818,6 +819,14 @@ struct Console: View {
             Picker("状态", selection: $filter) {
                 ForEach(Link.PaneFilter.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
             }
+            if !link.readOnly && !link.projects.isEmpty {
+                NavigationLink {
+                    projectChooser
+                } label: {
+                    Label("新建终端", systemImage: "plus").foregroundStyle(Ink.amber)
+                }
+                .accessibilityIdentifier("pane.newTerminal")
+            }
             if filter == .all && link.projectFilter == nil && paneQuery.isEmpty && !link.recentPanes.isEmpty {
                 Section("最近使用") {
                     ForEach(link.recentPanes.prefix(allRecents ? 8 : 3)) { pane in
@@ -833,29 +842,67 @@ struct Console: View {
                 Text(paneQuery.isEmpty && filter == .all ? (link.projectFilter == nil ? "暂无共享终端" : "该项目暂无共享终端") : "没有匹配的终端").foregroundStyle(Ink.muted)
             }
             ForEach(groups) { group in paneSection(group, titles: titles) }
-            if filter == .all && !link.readOnly && link.projectFilter == nil && !link.projects.isEmpty && paneQuery.isEmpty {
-                Section("可启动的项目") {
-                    ForEach(link.orderedProjects) { project in
-                        HStack {
-                            StableMenu(state: project) {
-                                Menu {
-                                    Button("新建终端", systemImage: "terminal") {
-                                        choosingPane = false
-                                        link.create("shell", project: project.id)
-                                    }
-                                    Button("启动 Codex", systemImage: "play.circle") {
-                                        choosingPane = false
-                                        link.create("codex", project: project.id)
-                                    }
-                                } label: { Label(project.name, systemImage: "folder") }
-                            }.equatable()
-                            .disabled(busy || link.frozen != nil)
-                            Spacer()
-                            favoriteButton(project)
+        }
+    }
+
+    private var launchBlocker: String? {
+        if link.frozen != nil { return "正在阅读历史，请先回到实时画面再新建终端。" }
+        if link.readOnly { return "手机处于只读模式，请先关闭只读模式。" }
+        if busy { return "当前操作尚未完成，请稍后再试。" }
+        if link.projects.isEmpty || (!link.control && !link.waitingForTerminal) {
+            return "请在电脑端「共享与权限」中允许从手机新建终端或启动 Codex，并添加项目目录。"
+        }
+        return nil
+    }
+
+    private func launchProject(_ kind: String, project: Project, origin: Link.MenuContext) {
+        guard link.acceptsMenu(origin, allowed: launchBlocker == nil && link.projects.contains(project)),
+              link.create(kind, project: project.id) else { return }
+        creating = false
+        choosingPane = false
+    }
+
+    private var projectChooser: some View {
+        List {
+            if let reason = launchBlocker {
+                Text(reason).font(.subheadline).foregroundStyle(Ink.amber)
+            }
+            ForEach(link.orderedProjects) { project in
+                HStack(spacing: 8) {
+                    Button {
+                        launchChoice = (project, link.menuContext)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder").foregroundStyle(Ink.amber)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text((project.name as NSString).lastPathComponent)
+                                    .font(.body.weight(.medium)).lineLimit(2)
+                                Text(project.name).font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
                         }
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain).disabled(launchBlocker != nil)
+                    .accessibilityIdentifier("launch.project." + project.id)
+                    favoriteButton(project)
                 }
             }
+        }
+        .navigationTitle("选择项目").navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) { menuWarning }
+        .confirmationDialog(launchChoice?.project.name ?? "", isPresented: Binding(
+            get: { launchChoice != nil }, set: { if !$0 { launchChoice = nil } }
+        ), titleVisibility: .visible, presenting: launchChoice) { choice in
+            Button("新建终端", systemImage: "terminal") {
+                launchProject("shell", project: choice.project, origin: choice.origin)
+            }
+            Button("启动 Codex", systemImage: "play.circle") {
+                launchProject("codex", project: choice.project, origin: choice.origin)
+            }
+            Button("取消", role: .cancel) {}
         }
     }
 
@@ -2010,31 +2057,7 @@ struct Console: View {
         }
         .sheet(isPresented: $creating) {
             NavigationStack {
-                List {
-                    if link.projects.isEmpty {
-                        Text("请在电脑的手机连接窗口允许输入，勾选「允许从手机新建终端或启动 Codex」，再确认项目目录。")
-                    }
-                    ForEach(link.orderedProjects) { project in
-                        Section {
-                            Button("新建终端", systemImage: "terminal") {
-                                creating = false
-                                link.create("shell", project: project.id)
-                            }
-                            Button("启动 Codex", systemImage: "play.circle") {
-                                creating = false
-                                link.create("codex", project: project.id)
-                            }
-                        } header: {
-                            HStack {
-                                Text(project.name).textCase(nil)
-                                Spacer()
-                                favoriteButton(project)
-                            }
-                        }
-                    }
-                }
-                .navigationTitle("选择项目").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("取消") { creating = false } }
+                projectChooser.toolbar { Button("取消") { creating = false } }
             }.tint(Ink.amber).presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $scanning) {
