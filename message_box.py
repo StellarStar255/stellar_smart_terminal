@@ -1,11 +1,12 @@
 """Application prompts. Keep Qt's native button roles, ordering and return codes."""
 import logging
+import math
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QRect, Qt, QTimer
+from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtGui import QTextOption
 from PyQt6.QtWidgets import (QApplication, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMessageBox,
-                             QPlainTextEdit, QPushButton, QTextBrowser, QToolButton)
+                             QPlainTextEdit, QPushButton, QTextBrowser, QTextEdit, QToolButton)
 from i18n import t
 
 B = QMessageBox.StandardButton
@@ -136,13 +137,12 @@ class MessageBox(QMessageBox):
         layout = QHBoxLayout(frame)
         layout.setContentsMargins(10, 6, 6, 6)
         layout.setSpacing(6)
-        paths = QPlainTextEdit(frame)
+        paths = QTextEdit(frame)
         paths.setReadOnly(True)
         paths.setTabChangesFocus(True)
         paths.setAccessibleName(self.details_label)
         paths.setWordWrapMode(QTextOption.WrapMode.WrapAnywhere)
         text = '\n'.join(self._paths)
-        paths.setPlainText(text)
         paths.document().setDocumentMargin(0)
         copy = QToolButton(frame)
         copy.setText(t('explorer.copy'))
@@ -151,15 +151,15 @@ class MessageBox(QMessageBox):
         layout.addWidget(copy, 0, Qt.AlignmentFlag.AlignTop)
         paths.ensurePolished()
         copy.ensurePolished()
-        # Measure wrapped paths at the narrowest width. Large selections scroll.
-        available = max(80, width - copy.sizeHint().width() - 30)
-        metrics = paths.fontMetrics()
-        bounds = metrics.boundingRect(QRect(0, 0, available, 0), Qt.TextFlag.TextWrapAnywhere,
-                                      '\n'.join(self._paths[:5]))
-        # Windows can round the editor's line box above boundingRect() at
-        # fractional DPI. Keep room for a full line without a spurious scrollbar.
-        line = max(metrics.height(), metrics.lineSpacing())
-        paths.setFixedHeight(max(24, copy.sizeHint().height(), min(5 * line, bounds.height()) + 4))
+        # Use the editor's layout, including fallback fonts and DPI rounding.
+        # Bound the measurement cost even for very large selections.
+        doc = paths.document()
+        doc.setPlainText('\n'.join(self._paths[:5]))
+        doc.setTextWidth(max(80, width - copy.sizeHint().width() - 30))
+        height = math.ceil(doc.size().height())
+        limit = 5 * max(paths.fontMetrics().lineSpacing(), paths.fontMetrics().height())
+        paths.setFixedHeight(max(24, copy.sizeHint().height(), min(limit, height) + 4))
+        paths.setPlainText(text)
         return frame
 
     def _content(self, body, icon):

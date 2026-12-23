@@ -114,7 +114,7 @@ def message_box_qss(theme: dict, check_image: str = "") -> str:
                 border: 1px solid {theme.get('border', '#b6b6bd')};
                 border-radius: 7px;
             }}
-            QMessageBox QFrame#pathPreview QPlainTextEdit {{
+            QMessageBox QFrame#pathPreview QTextEdit {{
                 background: transparent;
                 border: none;
                 padding: 0;

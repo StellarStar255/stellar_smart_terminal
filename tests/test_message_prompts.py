@@ -8,7 +8,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import pytest
 from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtTest import QSignalSpy, QTest
-from PyQt6.QtWidgets import QApplication, QPlainTextEdit, QPushButton, QTextBrowser, QToolButton
+from PyQt6.QtWidgets import QApplication, QPlainTextEdit, QPushButton, QTextBrowser, QTextEdit, QToolButton
 from i18n import get_language, set_language, SUPPORTED_LANGUAGES, t
 from main_window_theme import message_box_qss
 from message_box import MessageBox, notify
@@ -144,11 +144,13 @@ def test_trash_preview_and_safe_default(app, language, count, key):
     box = dialogs[0]
     assert box.icon() == MessageBox.Icon.NoIcon
     app.processEvents()
-    panel = box.findChild(QPlainTextEdit)
+    panel = box.findChild(QTextEdit)
     copy = box.findChild(QToolButton)
     assert panel.isVisible() and panel.isReadOnly()
     assert panel.toPlainText() == '\n'.join(paths)
-    assert (panel.verticalScrollBar().maximum() > 0) == (count > 1)
+    assert panel.horizontalScrollBar().maximum() == 0
+    assert (panel.verticalScrollBar().maximum() > 0) == (count > 1), (
+        panel.viewport().size(), panel.document().size(), panel.font().toString(), copy.size())
     assert not panel.geometry().intersects(copy.geometry())
     assert not any(b.text() == t('notice.details') for b in box.findChildren(QPushButton))
     assert box.defaultButton() == box.escapeButton() == box.button(B.No)

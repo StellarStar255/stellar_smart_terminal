@@ -117,6 +117,11 @@ jobs:
         env:
           QT_QPA_PLATFORM: windows
         run: python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_scroll_region.py tests/test_terminal_tui_selection_pty.py tests/test_terminal_reflow.py::TestShellResizeRedraw::test_conpty_delayed_full_repaint_after_shrink
+      - name: Explorer path preview in all languages (Windows offscreen)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q --timeout=40 --timeout-method=thread tests/test_message_prompts.py -k trash_preview
+
       - name: Mixed-scale window placement and Explorer clipboard and refresh
         env:
           QT_QPA_PLATFORM: offscreen
