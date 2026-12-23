@@ -625,6 +625,13 @@ extension Link {
         await until { !self.loadingHistory && self.screen?.contains("Maple earlier") == true }
         returnToBottom()
         await until { self.frozen == nil && self.screen?.contains("Maple current") == true }
+        stage("wheel reversal before acknowledgement")
+        for _ in 0..<8 {
+            readEarlier()
+            readNewer()
+            await until { !self.loadingHistory }
+            precondition(!remoteScrolling && frozen == nil && historyError.isEmpty)
+        }
         readOnly = true
         self.samples = ["First", "Second"]
         readEarlier()

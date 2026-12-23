@@ -479,6 +479,9 @@ class Pairing(QDialog):
         self.echo_timer = QTimer(self)
         self.echo_timer.setSingleShot(True)
         self.echo_timer.timeout.connect(self.refresh_if_connected)
+        self.wheel_tail = QTimer(self)
+        self.wheel_tail.setSingleShot(True)
+        self.wheel_tail.timeout.connect(self.refresh_if_connected)
         self.finished.connect(self.stop)
         owner.destroyed.connect(self.stop)
         layout = QVBoxLayout(self)
@@ -2214,7 +2217,11 @@ class Pairing(QDialog):
                     term._screen_lock.release()
         if ok:
             self.note_action()
-            self.echo_timer.start(55)
+            # Don't postpone the first paint during a burst. Also pick up
+            # the final TUI redraw if it arrives after that paint.
+            if not self.echo_timer.isActive():
+                self.echo_timer.start(24)
+            self.wheel_tail.start(90)
         socket.sendTextMessage(json.dumps({"history": ticket, "scrolled": ok}))
 
     def read_page(self, socket, message):
@@ -2708,6 +2715,7 @@ class Pairing(QDialog):
         if self.sharing_badge is not None:
             self.sharing_badge.hide()
         self.echo_timer.stop()
+        self.wheel_tail.stop()
         self.launch_timer.stop()
         self.pending_launch = None
         self.cancel_image()

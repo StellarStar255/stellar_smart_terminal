@@ -327,7 +327,16 @@ final class Link: ObservableObject {
         var metadata = reply
         for key in ["screen", "cursor", "colors", "frameID", "remaining"] { metadata[key] = nil }
         let next = metadata as NSDictionary
-        if readingMetadata == next && !remoteScrolling { return true }
+        if readingMetadata == next {
+            // Wheel frames redraw the viewport, not the pane list, permissions
+            // and input state. Always process metadata changes in full.
+            if remoteScrolling, let liveFrame {
+                colors = liveFrame.colors
+                cursor = liveFrame.cursor
+                screen = text
+            }
+            return true
+        }
         readingMetadata = next
         return false
     }
@@ -3144,6 +3153,18 @@ final class Link: ObservableObject {
     // to a program that may have switched modes during a gesture.
     private var wheelDepth = 0
     private var wheelUp = false
+    private var reverseAfterAck = false
+
+    // Keep only the last direction while one wheel request is in flight.
+    // Never replay a backlog after a direction change or connection delay.
+    private func deferWheel(up: Bool) -> Bool {
+        guard remoteScrolling else { return false }
+        returnBudget = 0
+        guard loadingHistory else { return false }
+        reverseAfterAck = canScrollApplication && up != wheelUp
+        return true
+    }
+
     private var returnBudget = 0
     var canScrollApplication: Bool {
         wheelEnabled && control && !inputBusy && !sending && !switching && canReadHistory &&
@@ -3177,6 +3198,7 @@ final class Link: ObservableObject {
     }
 
     func readNewer() {
+        if deferWheel(up: false) { return }
         guard inlineHistory, !loadingHistory, !switching else { return }
         if remoteScrolling {
             if canScrollApplication && wheelDepth > 0 { scrollApplication(up: false) }
@@ -3194,6 +3216,7 @@ final class Link: ObservableObject {
         // A TUI acknowledges delivery, not the actual distance scrolled.
         // Bound automatic input and allow a second tap to cancel immediately.
         if returnBudget > 0 { frozen = nil; return }
+        reverseAfterAck = false
         returnBudget = 12
         if !loadingHistory { scrollApplication(up: false) }
     }
@@ -3205,7 +3228,7 @@ final class Link: ObservableObject {
             return
         }
         let ticket = UUID().uuidString
-        remoteScrolling = true
+        if !remoteScrolling { remoteScrolling = true }
         wheelUp = up
         beginHistoryRequest(ticket)
         send(["history": ticket, "wheel": up ? "up" : "down", "altScreen": token,
@@ -3213,6 +3236,7 @@ final class Link: ObservableObject {
     }
 
     func readEarlier() {
+        if deferWheel(up: true) { return }
         guard canReadHistory, !loadingHistory, let current = screen,
               !switching, !missingSession, socket != nil, suspension == nil else { return }
         if !replay.isEmpty {
@@ -3238,6 +3262,7 @@ final class Link: ObservableObject {
         if !replay.isEmpty { replay = []; replayIndex = 0 }
         if remoteScrolling { remoteScrolling = false }
         wheelDepth = 0
+        reverseAfterAck = false
         returnBudget = 0
         if inlineHistory { inlineHistory = false }
         historyTimeout?.cancel()
@@ -3272,13 +3297,16 @@ final class Link: ObservableObject {
         historyTicket = nil
         loadingHistory = false
         if remoteScrolling {
+            let reverse = reverseAfterAck
+            reverseAfterAck = false
             guard reply["scrolled"] as? Bool == true else {
                 returnBudget = 0
                 historyError = "滚动未确认，请稍后重试"
                 return
             }
             wheelDepth = max(0, wheelDepth + (wheelUp ? 1 : -1))
-            if wheelDepth == 0 { frozen = nil }
+            if reverse && canScrollApplication { scrollApplication(up: !wheelUp) }
+            else if wheelDepth == 0 { frozen = nil }
             else if returnBudget > 0 {
                 if !wheelUp { returnBudget -= 1 }
                 if returnBudget > 0 { scrollApplication(up: false) }

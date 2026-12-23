@@ -29,6 +29,7 @@ struct TerminalReader: View {
     @State private var bottom: CGFloat = 0
     @State private var dragging = false
     @State private var wheelTranslation: CGFloat?
+    @State private var lastWheelUp = false
     @State private var followOutput = false
 
     private func moved(_ frame: CGRect, width: CGFloat, height: CGFloat) {
@@ -68,10 +69,10 @@ struct TerminalReader: View {
 
     private func earlier() {
         guard !historyBlocked, !composing, let link = historyLink else { return }
-        historyHint = true
+        if !link.canScrollApplication { historyHint = true }
         guard link.canReadHistory else { return }
         typing = false
-        guard !link.loadingHistory else { return }
+        guard !link.loadingHistory || link.remoteScrolling else { return }
         previousExtent = max(0, bottom - top)
         link.readEarlier()
     }
@@ -139,7 +140,7 @@ struct TerminalReader: View {
                         .id("screen")
                 }
                 .id(page?.revision)
-                .scrollBounceBehavior(.always, axes: .vertical)
+                .scrollBounceBehavior(historyLink?.canScrollApplication == true ? .basedOnSize : .always, axes: .vertical)
                 .overlay(alignment: .top) { historyStatus }
                 .task(id: historyHint) {
                     guard historyHint else { return }
@@ -179,12 +180,15 @@ struct TerminalReader: View {
                            abs(value.translation.height) > abs(value.translation.width) {
                             let dy = value.translation.height
                             let distance = dy - (wheelTranslation ?? 0)
-                            let threshold = wheelTranslation == nil ? 36.0 : 96.0
+                            let reversing = wheelTranslation != nil && (distance > 0) != lastWheelUp
+                            let threshold = wheelTranslation == nil || reversing ? 30.0 : 72.0
                             if distance >= threshold && top >= -4 {
                                 wheelTranslation = dy
+                                lastWheelUp = true
                                 earlier()
                             } else if distance <= -threshold && bottom <= 2 && link.remoteScrolling {
                                 wheelTranslation = dy
+                                lastWheelUp = false
                                 link.readNewer()
                             }
                         }

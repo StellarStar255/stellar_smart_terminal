@@ -3002,7 +3002,7 @@ def test_preflight_does_not_steal_session_and_stale_commit_is_rejected(share):
     a.abort()
 
 
-def test_phone_wheel_requires_live_mouse_screen_and_control(share):
+def test_phone_wheel_requires_live_mouse_screen_and_control(share, monkeypatch):
     import pyte
     from terminal_screen import CompatibleHistoryScreen
     from terminal_turn import local_input
@@ -3027,7 +3027,12 @@ def test_phone_wheel_requires_live_mouse_screen_and_control(share):
         wait_for(lambda: any("scrolled" in f for f in frames))
         return next(f["scrolled"] for f in frames if "scrolled" in f)
 
+    # Emulate two wheel events within a single paint interval.
+    deadlines = []
+    monkeypatch.setattr(dialog.echo_timer, "start", deadlines.append)
+    monkeypatch.setattr(dialog.echo_timer, "isActive", lambda: bool(deadlines))
     assert wheel(wheel="up") and wheel(wheel="down")
+    assert len(deadlines) == 1 and 0 < deadlines[0] <= 33
     assert writes == [b"\x1b[<64;22;4M" * 3, b"\x1b[<65;22;4M" * 3]
     writes.clear()
     assert not wheel(wheel="up", session="stale")
