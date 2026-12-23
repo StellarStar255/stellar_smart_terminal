@@ -614,26 +614,29 @@ extension Link {
         stage("alternate screen")
         precondition(canScrollApplication && self.samples.count == 1)
         readEarlier()
-        await until { !self.loadingHistory }
-        precondition(replay.count == 1 && !remoteScrolling && historyError.isEmpty)
-        scrollApplication(up: true)
-        scrollApplication(up: true)
+        precondition(remoteScrolling && replay.isEmpty && loadingHistory)
+        readEarlier() // Don't double-send while the first request is pending.
         await until { !self.loadingHistory && self.screen?.contains("Maple earlier") == true }
         precondition(remoteScrolling && historyError.isEmpty)
-        scrollApplication(up: false)
+        readNewer()
         await until { !self.loadingHistory && self.screen?.contains("Maple current") == true }
-        frozen = nil
-        precondition(!remoteScrolling && replay.isEmpty)
+        precondition(frozen == nil && !remoteScrolling && replay.isEmpty)
+        readEarlier()
+        await until { !self.loadingHistory && self.screen?.contains("Maple earlier") == true }
+        returnToBottom()
+        await until { self.frozen == nil && self.screen?.contains("Maple current") == true }
+        readOnly = true
         self.samples = ["First", "Second"]
         readEarlier()
         await until { !self.loadingHistory }
         precondition(replayIndex == 1 && replay[replayIndex] == "Second")
         readEarlier()
         precondition(replayIndex == 0 && !loadingHistory && !remoteScrolling)
-        stepReplay(older: false)
+        readNewer()
         precondition(replayIndex == 1)
         canReadHistory = false
         precondition(self.samples.isEmpty && replay.isEmpty && !canScrollApplication)
+        readOnly = false
         frozen = nil
         draft = "existing"
         type("Cedar\nNotes", to: target)

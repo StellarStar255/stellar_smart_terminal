@@ -28,6 +28,7 @@ struct TerminalReader: View {
     @State private var initialSize: Double?
     @State private var bottom: CGFloat = 0
     @State private var dragging = false
+    @State private var wheelTranslation: CGFloat?
     @State private var followOutput = false
 
     private func moved(_ frame: CGRect, width: CGFloat, height: CGFloat) {
@@ -62,7 +63,7 @@ struct TerminalReader: View {
 
     private var replayText: String? {
         guard let link = historyLink, link.replay.indices.contains(link.replayIndex) else { return nil }
-        return link.remoteScrolling ? screen : link.replay[link.replayIndex]
+        return link.replay[link.replayIndex]
     }
 
     private func earlier() {
@@ -76,19 +77,21 @@ struct TerminalReader: View {
     }
 
     @ViewBuilder private var historyStatus: some View {
-        if let link = historyLink, link.replay.isEmpty, historyHint || link.inlineHistory,
+        if let link = historyLink, historyHint || link.inlineHistory,
            top >= -4 || link.loadingHistory || !link.historyError.isEmpty || !link.canReadHistory {
             Group {
                 if !link.canReadHistory {
                     Text("请在电脑「共享与权限」中开启「允许读取回滚历史」")
+                } else if link.remoteScrolling {
+                    if !link.historyError.isEmpty { Text(link.historyError) }
+                } else if !link.replay.isEmpty {
+                    if historyHint && link.replay.count == 1 { Text("暂无更早内容") }
                 } else if link.loadingHistory {
                     Label("正在加载历史…", systemImage: "clock")
                 } else if !link.historyError.isEmpty {
                     Button(link.historyError + " · 重新加载", action: earlier)
-                } else if let page, page.before.isEmpty {
+                } else if historyHint, let page, page.before.isEmpty {
                     Text(page.limited ? "已达历史阅读上限" : "已到历史开头")
-                } else {
-                    Button("加载更早内容", action: earlier)
                 }
             }
             .font(.footnote).padding(8).background(.regularMaterial, in: Capsule()).padding(4)
@@ -99,7 +102,8 @@ struct TerminalReader: View {
         GeometryReader { area in
             ScrollViewReader { reader in
                 ScrollView(wrap ? .vertical : [.horizontal, .vertical]) {
-                    TerminalSurface(screen: replayText ?? page?.text ?? frozen ?? screen, colors: replayText == nil && page == nil ? colors : [], cursor: frozen == nil ? cursor : nil,
+                    TerminalSurface(screen: historyLink?.remoteScrolling == true ? screen : (replayText ?? page?.text ?? frozen ?? screen),
+                                    colors: historyLink?.remoteScrolling == true ? (historyLink?.colors ?? []) : (replayText == nil && page == nil ? colors : []), cursor: frozen == nil ? cursor : nil,
                                     holdCaret: typing && cursor == nil && !followOutput && frozen == nil,
                                     size: size, wrap: wrap, availableWidth: area.size.width - 28,
                                     enabled: enabled && frozen == nil,
@@ -168,11 +172,31 @@ struct TerminalReader: View {
                 .simultaneousGesture(DragGesture(minimumDistance: 4)
                     .onChanged { value in
                         dragging = true
+                        // Consume only vertical overscroll. Let SwiftUI pan the
+                        // visible content first, including wrapped wide rows.
+                        if let link = historyLink, link.canScrollApplication, page == nil,
+                           link.replay.isEmpty, !historyBlocked, !composing, initialSize == nil,
+                           abs(value.translation.height) > abs(value.translation.width) {
+                            let dy = value.translation.height
+                            let distance = dy - (wheelTranslation ?? 0)
+                            let threshold = wheelTranslation == nil ? 36.0 : 96.0
+                            if distance >= threshold && top >= -4 {
+                                wheelTranslation = dy
+                                earlier()
+                            } else if distance <= -threshold && bottom <= 2 && link.remoteScrolling {
+                                wheelTranslation = dy
+                                link.readNewer()
+                            }
+                        }
                         if page != nil { previousExtent = nil }
                         if value.translation.height > 6 && bottom - top > 1 && bottom > 1 && frozen == nil { frozen = screen }
                     }
                     .onEnded { value in
                         dragging = false
+                        if wheelTranslation != nil {
+                            wheelTranslation = nil
+                            return
+                        }
                         let delta = value.translation
                         if top >= -4 && delta.height > max(24, abs(delta.width)) && initialSize == nil {
                             earlier()
@@ -181,11 +205,10 @@ struct TerminalReader: View {
                         if wrap && frozen == nil && initialSize == nil && !typing && !composing {
                             swipe(value.translation)
                         }
-                        if let link = historyLink, !link.replay.isEmpty {
+                        if let link = historyLink, link.remoteScrolling || !link.replay.isEmpty {
                             if bottom <= 2 && -delta.height > max(24, abs(delta.width)) &&
                                 initialSize == nil && !historyBlocked && !composing {
-                                if link.remoteScrolling { link.scrollApplication(up: false) }
-                                else { link.stepReplay(older: false) }
+                                link.readNewer()
                             }
                         } else if value.translation.height < -6 && bottom <= 2 { frozen = nil }
                     })
@@ -233,12 +256,14 @@ struct TerminalReader: View {
                 .overlay(alignment: .bottomTrailing) {
                     if frozen != nil {
                         Button {
-                            frozen = nil
+                            if let link = historyLink { link.returnToBottom() }
+                            else { frozen = nil }
                             follow(reader)
                         } label: {
-                            Label(historyLink?.remoteScrolling == true ? "退出滚动" : "回到最新", systemImage: "arrow.down")
-                                .font(.footnote.bold()).padding(12)
-                                .background(.regularMaterial, in: Capsule())
+                            Image(systemName: "arrow.down.to.line")
+                                .font(.callout.bold()).frame(width: 44, height: 44)
+                                .background(.regularMaterial, in: Circle())
+                                .accessibilityLabel("回到底部")
                         }.padding(12)
                     }
                 }

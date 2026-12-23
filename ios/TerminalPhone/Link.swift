@@ -3140,6 +3140,11 @@ final class Link: ObservableObject {
     @Published private(set) var replay: [String] = []
     @Published private(set) var replayIndex = 0
     @Published private(set) var remoteScrolling = false
+    // Count only acknowledged wheel requests. Never send End or other keys
+    // to a program that may have switched modes during a gesture.
+    private var wheelDepth = 0
+    private var wheelUp = false
+    private var returnBudget = 0
     var canScrollApplication: Bool {
         wheelEnabled && control && !inputBusy && !sending && !switching && canReadHistory &&
         !missingSession && screenScope?.target == target && !(screenScope?.alternate ?? "").isEmpty
@@ -3150,7 +3155,7 @@ final class Link: ObservableObject {
         samples = []
         sampledAt = nil
         wheelEnabled = false
-        if !replay.isEmpty { resetHistory() }
+        if remoteScrolling || !replay.isEmpty { resetHistory() }
     }
 
     private func recordScreen(_ text: String, session: String?, alternate: String?, wheel: Bool) {
@@ -3171,29 +3176,54 @@ final class Link: ObservableObject {
         }
     }
 
-    func stepReplay(older: Bool) {
-        guard inlineHistory, !remoteScrolling, !loadingHistory, !replay.isEmpty else { return }
-        replayIndex = min(replay.count - 1, max(0, replayIndex + (older ? -1 : 1)))
+    func readNewer() {
+        guard inlineHistory, !loadingHistory, !switching else { return }
+        if remoteScrolling {
+            if canScrollApplication && wheelDepth > 0 { scrollApplication(up: false) }
+            else { frozen = nil }
+        } else if replayIndex + 1 < replay.count - 1 {
+            replayIndex += 1
+        } else {
+            frozen = nil
+        }
     }
 
-    func scrollApplication(up: Bool) {
-        guard inlineHistory, !replay.isEmpty, !loadingHistory, canScrollApplication,
-              let scope = screenScope, let token = scope.alternate, let ws = socket else { return }
+    func returnToBottom() {
+        guard remoteScrolling, canScrollApplication, historyError.isEmpty,
+              wheelDepth > 0 || loadingHistory else { frozen = nil; return }
+        // A TUI acknowledges delivery, not the actual distance scrolled.
+        // Bound automatic input and allow a second tap to cancel immediately.
+        if returnBudget > 0 { frozen = nil; return }
+        returnBudget = 12
+        if !loadingHistory { scrollApplication(up: false) }
+    }
+
+    private func scrollApplication(up: Bool) {
+        guard inlineHistory, !loadingHistory, canScrollApplication,
+              let scope = screenScope, let token = scope.alternate, let ws = socket else {
+            returnBudget = 0
+            return
+        }
         let ticket = UUID().uuidString
         remoteScrolling = true
+        wheelUp = up
         beginHistoryRequest(ticket)
         send(["history": ticket, "wheel": up ? "up" : "down", "altScreen": token,
               "target": target, "session": scope.session], on: ws)
     }
 
-    // A page already includes the live screen. Never concatenate two
-    // snapshots or save authorized history in a pane's frozen bookmark.
     func readEarlier() {
         guard canReadHistory, !loadingHistory, let current = screen,
               !switching, !missingSession, socket != nil, suspension == nil else { return }
         if !replay.isEmpty {
-            if remoteScrolling { scrollApplication(up: true) }
-            else { stepReplay(older: true) }
+            replayIndex = max(0, replayIndex - 1)
+            return
+        }
+        if remoteScrolling || (canScrollApplication && history == nil) {
+            guard canScrollApplication else { historyError = "当前无法滚动电脑"; return }
+            if frozen == nil { frozen = current }
+            inlineHistory = true
+            scrollApplication(up: true)
             return
         }
         let refresh = !inlineHistory || !historyError.isEmpty
@@ -3205,7 +3235,10 @@ final class Link: ObservableObject {
     }
 
     func resetHistory() {
-        if !replay.isEmpty { replay = []; replayIndex = 0; remoteScrolling = false }
+        if !replay.isEmpty { replay = []; replayIndex = 0 }
+        if remoteScrolling { remoteScrolling = false }
+        wheelDepth = 0
+        returnBudget = 0
         if inlineHistory { inlineHistory = false }
         historyTimeout?.cancel()
         historyTicket = nil
@@ -3215,7 +3248,7 @@ final class Link: ObservableObject {
     }
 
     func loadHistory(refresh: Bool = false) {
-        guard replay.isEmpty, suspension == nil, let ws = socket, canReadHistory, !loadingHistory, !switching, !missingSession,
+        guard !remoteScrolling, replay.isEmpty, suspension == nil, let ws = socket, canReadHistory, !loadingHistory, !switching, !missingSession,
               refresh || history?.before != "", let session = panes.first(where: { $0.id == target })?.session else { return }
         let ticket = UUID().uuidString
         replacingHistory = refresh
@@ -3239,8 +3272,16 @@ final class Link: ObservableObject {
         historyTicket = nil
         loadingHistory = false
         if remoteScrolling {
-            if reply["scrolled"] as? Bool != true {
-                historyError = "未确认滚动，请核对电脑画面"
+            guard reply["scrolled"] as? Bool == true else {
+                returnBudget = 0
+                historyError = "滚动未确认，请稍后重试"
+                return
+            }
+            wheelDepth = max(0, wheelDepth + (wheelUp ? 1 : -1))
+            if wheelDepth == 0 { frozen = nil }
+            else if returnBudget > 0 {
+                if !wheelUp { returnBudget -= 1 }
+                if returnBudget > 0 { scrollApplication(up: false) }
             }
             return
         }

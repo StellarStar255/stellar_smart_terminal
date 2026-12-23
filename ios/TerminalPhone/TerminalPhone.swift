@@ -1644,28 +1644,6 @@ struct Console: View {
         return "当前只读，请在电脑端「共享与权限」允许输入"
     }
 
-    private var replayBar: some View {
-        VStack(spacing: 2) {
-            HStack {
-                if link.remoteScrolling {
-                    Text("正在滚动电脑画面")
-                    Button("向上") { link.scrollApplication(up: true) }
-                        .disabled(!link.canScrollApplication)
-                    Button("向下") { link.scrollApplication(up: false) }
-                        .disabled(!link.canScrollApplication)
-                } else {
-                    Button("上一屏") { link.stepReplay(older: true) }.disabled(link.replayIndex == 0)
-                    Text(link.replay.count == 1 ? "暂无更早画面" : "快照 \(link.replayIndex + 1)/\(link.replay.count)")
-                    Button("下一屏") { link.stepReplay(older: false) }.disabled(link.replayIndex + 1 >= link.replay.count)
-                    if link.canScrollApplication {
-                        Button("滚动电脑 ↑") { link.scrollApplication(up: true) }
-                    }
-                }
-            }.buttonStyle(.bordered).disabled(busy || link.loadingHistory)
-            if !link.historyError.isEmpty { Text(link.historyError).foregroundStyle(Ink.amber) }
-        }.font(.footnote).padding(.vertical, 4)
-    }
-
     private func terminal(_ screen: String) -> some View {
         VStack(spacing: 0) {
             ConsoleLayer { header }
@@ -1692,11 +1670,7 @@ struct Console: View {
                     }
                 }
             }
-            if !link.replay.isEmpty {
-                replayBar
-            } else if link.frozen != nil {
-                Text(link.newOutput ? "有新内容 · 点「回到最新」查看" : "正在阅读历史画面，点「回到最新」后可发送和接管").font(.footnote).foregroundStyle(Ink.amber).padding(6)
-            } else if link.inputState != .idle {
+            if link.frozen == nil && link.inputState != .idle {
                 HStack {
                     switch link.inputState {
                     case .mine: Label("本机输入中", systemImage: "keyboard")
@@ -1888,9 +1862,7 @@ struct Console: View {
         ZStack {
             Ink.canvas.ignoresSafeArea()
             if let screen = link.screen, immersive {
-                reader(screen).safeAreaInset(edge: .bottom) {
-                    if !link.replay.isEmpty { replayBar }
-                }.overlay(alignment: .topTrailing) {
+                reader(screen).overlay(alignment: .topTrailing) {
                     Button("退出全屏", systemImage: "arrow.down.right.and.arrow.up.left") { immersive = false }
                         .labelStyle(.iconOnly).buttonStyle(.borderedProminent).padding(8)
                 }
