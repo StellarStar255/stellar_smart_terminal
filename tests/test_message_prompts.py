@@ -8,7 +8,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import pytest
 from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtTest import QSignalSpy, QTest
-from PyQt6.QtWidgets import QApplication, QPlainTextEdit, QPushButton, QTextBrowser
+from PyQt6.QtWidgets import QApplication, QPlainTextEdit, QPushButton, QTextBrowser, QToolButton
 from i18n import get_language, set_language, SUPPORTED_LANGUAGES, t
 from main_window_theme import message_box_qss
 from message_box import MessageBox, notify
@@ -121,6 +121,45 @@ def test_draft_escape_preserves_backup(app):
     QTimer.singleShot(0, lambda: QTest.keyClick(app.activeModalWidget(), Qt.Key.Key_Escape))
     assert MessageBox.question(None, 'Draft', 'Orchard', B.Yes | B.No | B.Cancel, B.Yes,
                                action='Restore', negative='Delete Backup') == B.Cancel
+
+
+@pytest.mark.parametrize('language', SUPPORTED_LANGUAGES)
+@pytest.mark.parametrize('count,key', [(1, Qt.Key.Key_Return), (25, Qt.Key.Key_Escape)])
+def test_trash_preview_and_safe_default(app, language, count, key):
+    set_language(language)
+    paths = [f'/Studio/Audio/Suite & Strings {i}' for i in range(count)]
+    copied = []
+    dialogs = []
+
+    def show(dialog):
+        dialogs.append(dialog)
+        dialog.setStyleSheet(message_box_qss(THEMES['暗夜紫' if count == 1 else '浅色']))
+        dialog.show()
+        return B.No
+
+    with patch.object(MessageBox, 'exec', show):
+        MessageBox.question(None, t('explorer.confirm_delete_title'),
+                            t('explorer.confirm_delete_many_msg', count=count),
+                            B.Yes | B.No, B.No, action=t('notice.trash'), danger=True, paths=paths)
+    box = dialogs[0]
+    assert box.icon() == MessageBox.Icon.NoIcon
+    app.processEvents()
+    panel = box.findChild(QPlainTextEdit)
+    copy = box.findChild(QToolButton)
+    assert panel.isVisible() and panel.isReadOnly()
+    assert panel.toPlainText() == '\n'.join(paths)
+    assert (panel.verticalScrollBar().maximum() > 0) == (count > 1)
+    assert not panel.geometry().intersects(copy.geometry())
+    assert not any(b.text() == t('notice.details') for b in box.findChildren(QPushButton))
+    assert box.defaultButton() == box.escapeButton() == box.button(B.No)
+    assert box.button(B.Yes).property('danger')
+    with patch.object(QApplication, 'clipboard', return_value=SimpleNamespace(setText=copied.append)):
+        copy.click()
+    assert copied == ['\n'.join(paths)] and box.isVisible()
+    finished = QSignalSpy(box.finished)
+    QTest.keyClick(box, key)
+    assert len(finished) or finished.wait(1000)
+    assert finished[0][0] == B.No
 
 
 def test_details_copy_and_collapse(app):

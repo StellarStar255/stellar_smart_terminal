@@ -2,7 +2,8 @@
 import logging
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, Qt, QTimer
+from PyQt6.QtCore import QEvent, QRect, Qt, QTimer
+from PyQt6.QtGui import QTextOption
 from PyQt6.QtWidgets import (QApplication, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMessageBox,
                              QPlainTextEdit, QPushButton, QTextBrowser, QToolButton)
 from i18n import t
@@ -139,11 +140,13 @@ class MessageBox(QMessageBox):
         paths.setReadOnly(True)
         paths.setTabChangesFocus(True)
         paths.setAccessibleName(self.details_label)
-        paths.setPlainText('\n'.join(self._paths))
+        paths.setWordWrapMode(QTextOption.WrapMode.WrapAnywhere)
+        text = '\n'.join(self._paths)
+        paths.setPlainText(text)
         paths.document().setDocumentMargin(0)
         copy = QToolButton(frame)
         copy.setText(t('explorer.copy'))
-        copy.clicked.connect(lambda: QApplication.clipboard().setText('\n'.join(self._paths)))
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(text))
         layout.addWidget(paths, 1)
         layout.addWidget(copy, 0, Qt.AlignmentFlag.AlignTop)
         paths.ensurePolished()
@@ -151,12 +154,9 @@ class MessageBox(QMessageBox):
         # Measure wrapped paths at the narrowest width. Large selections scroll.
         available = max(80, width - copy.sizeHint().width() - 30)
         metrics = paths.fontMetrics()
-        lines = 0
-        for path in self._paths:
-            lines += max(1, (metrics.horizontalAdvance(path) + available - 1) // available)
-            if lines >= 5:
-                break
-        paths.setFixedHeight(min(5, lines) * metrics.lineSpacing() + 6)
+        bounds = metrics.boundingRect(QRect(0, 0, available, 0), Qt.TextFlag.TextWrapAnywhere,
+                                      '\n'.join(self._paths[:5]))
+        paths.setFixedHeight(min(5 * metrics.lineSpacing(), bounds.height()) + 1)
         return frame
 
     def _content(self, body, icon):
@@ -194,7 +194,7 @@ class MessageBox(QMessageBox):
             grid.addWidget(view, row, 0, 1, grid.columnCount())
             row += 1
         if self._paths:
-            grid.addWidget(self._path_preview(width), row, 0, 1, grid.columnCount())
+            grid.addWidget(self._path_preview(width), row, col, 1, span)
             row += 1
         if self._details:
             toggle = QPushButton(self.details_label, self)
