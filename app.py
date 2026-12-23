@@ -23,6 +23,19 @@ from pathlib import Path
 # 添加当前目录到path
 sys.path.insert(0, str(Path(__file__).parent))
 
+if __name__ == '__main__' and sys.argv[1:2] == ['--session-probe']:
+    from session_host import probe
+    sys.exit(probe(sys.argv[2:]))
+
+if __name__ == '__main__' and sys.argv[1:2] == ['--sessions']:
+    from session_host import cli
+    sys.exit(cli(sys.argv[2:]))
+
+if __name__ == '__main__' and sys.argv[1:2] == ['--session-host']:
+    from session_host import run_host
+    run_host(sys.argv[2])
+    sys.exit(0)
+
 # 设置Qt插件路径 (解决macOS上的cocoa插件问题)
 def setup_qt_plugin_path():
     try:
@@ -35,6 +48,10 @@ def setup_qt_plugin_path():
         logger.debug("setup_qt_plugin_path: suppressed exception", exc_info=True)
 
 setup_qt_plugin_path()
+
+if __name__ == '__main__' and sys.argv[1:] == ['--session-tray']:
+    from session_ui import tray
+    sys.exit(tray())
 
 if __name__ == '__main__' and sys.argv[1:] == ['--render-markdown']:
     from markdown_export_worker import main as render_markdown
@@ -614,7 +631,10 @@ class SmartTerminalApplication(QApplication):
             conn.readyRead.disconnect(read_request)
             data = bytes(conn.readAll()).decode("utf-8", "ignore").strip()
             conn.disconnectFromServer()
-            if data and os.path.isdir(data):
+            if data.startswith('sessions:') and self._file_open_window is not None:
+                from session_ui import open_requested
+                open_requested(self._file_open_window, data[9:])
+            elif data and os.path.isdir(data):
                 self._open_dir(data)
             else:
                 self._focus_existing_window()
@@ -759,7 +779,8 @@ def main():
     # 单实例：已有实例在跑就把打开请求转发过去并退出，避免起一个孤立的
     # 第二进程（系统右键菜单在 Linux/Windows 是 subprocess 拉起，没有 macOS
     # 的 FileOpen 单实例语义，必须自己做 IPC 才能并入现有窗口/导航器）。
-    if app.try_forward_to_primary(cli_working_dir):
+    session_arg = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == '--sessions-open' else None
+    if app.try_forward_to_primary('sessions:' + session_arg if session_arg is not None else cli_working_dir):
         return
 
     app.setApplicationName(t("app.name"))
@@ -814,7 +835,12 @@ def main():
     # --working-dir 显式指定目录启动（Finder 右键等）时尊重用户意图，不恢复。
     if not MainWindow.restore_windows_after_update(window) and not cli_working_dir:
         MainWindow.restore_workspace_on_start(window)
+    if session_arg is not None:
+        from session_ui import open_requested
+        QTimer.singleShot(300, lambda: open_requested(window, session_arg))
 
+    from session_ui import notify_background
+    QTimer.singleShot(1500, lambda: notify_background(window))
     QTimer.singleShot(0, window._restore_navigator_on_startup)
 
     if not cli_working_dir:

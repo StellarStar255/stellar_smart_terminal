@@ -238,6 +238,13 @@ class MenusMixin:
     def _build_terminal_menu(self, menubar):
         menu = menubar.addMenu(t("menu.terminal"))
         self._shortcut_menu_action(menu, "new_session", "shortcuts.act.new_session")
+        from session_ui import populate
+        populate(menu, self)
+        from session_ui import tr
+        from session_update import quit_everything
+        menu.addAction(tr('结束全部终端并彻底退出…', 'Stop all terminals and exit…', 'Tout arrêter et quitter…'),
+                       lambda: quit_everything(self))
+        menu.addSeparator()
         self._own_action(menu, "menu.mobile_terminal", self._connect_phone)
         from mobile_terminal import management_menu
         menu.addMenu(management_menu(menu, self))

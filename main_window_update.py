@@ -9,6 +9,7 @@ type(self) 落在真正的 MainWindow 类上（多窗口共享，与拆分前一
 """
 import os
 import shutil
+import time
 
 from PyQt6.QtCore import Qt, QObject, QUrl
 from PyQt6.QtGui import QDesktopServices
@@ -203,7 +204,7 @@ class UpdateMixin:
         if result == UpdateDialog.OPEN_PAGE:
             QDesktopServices.openUrl(QUrl(app_updater.RELEASES_PAGE))
         elif can_install and result == UpdateDialog.DialogCode.Accepted:
-            self._start_update_download(info['asset'])
+            self._start_update_download(dict(info['asset'], session_protocol_v1='<!-- stellar-session-v1 -->' in notes))
         elif auto:
             # 自动提醒被取消：这个版本别再弹角标（出更新的版本会重新提醒）
             app_config.update_config({'update_skipped_tag': latest_tag},
@@ -264,15 +265,31 @@ class UpdateMixin:
                 reopen=bool(app_config.read_config().get('update_reopen_windows', True)))
             if self._exec_update_status(box):
                 reopen = box.reopen.isChecked()
+                from session_update import preflight
+                plan = preflight(self, asset.get('session_protocol_v1'), reopen, app_path=app_path)
+                if not plan:
+                    self._discard_update_workdir(dl)
+                    return
                 app_config.update_config({'update_reopen_windows': reopen},
                                          description='update reopen pref')
-                if reopen:
-                    self._stash_windows_for_restore()
+                if reopen and not self._stash_windows_for_restore():
+                    self._discard_update_workdir(dl)
+                    return
+                if not reopen and not app_config.update_config(
+                        {'update_restore_windows': {'skip': True, 'ts': time.time()}}):
+                    self._discard_update_workdir(dl)
+                    return
                 # workdir 交给换包脚本：装完由脚本删（脚本本体在 /tmp 单独
                 # 文件里、不在 workdir 内，末尾自删——见 app_updater 的模板）
                 if app_updater.install_and_restart(app_path, workdir=dl.workdir):
-                    self._close_all_windows_as_batch()
+                    cls = host_class(self)
+                    cls._exit_prepared = True
+                    try:
+                        self._close_all_windows_as_batch()
+                    finally:
+                        cls._exit_prepared = False
                     return
+                app_config.update_config({'update_restore_windows': None})
             # 用户取消重启（或本平台装不了）：下载好的包不会再用，当场清掉
             # 临时目录——否则几百 MB 的 update.zip + 解出的 .app 永远留在 /tmp
             self._discard_update_workdir(dl)

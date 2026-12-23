@@ -231,6 +231,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     # _QuitEventFilter 置位/复位。只有它为 True 时上面的时间戳才算数——
     # 用户手动一个个关窗口时每个都照常弹确认（以前 2 秒内一律跳过）。
     _batch_closing = False
+    _exit_prepared = False
     _workspace_restore_pending = False
     _quit_event_filter = None   # 应用级 Quit 探针，只装一次
 
@@ -1162,6 +1163,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             }
         """)
         self.new_tab_btn.clicked.connect(self._new_terminal)
+        from session_ui import context_menu
+        context_menu(self, self.new_tab_btn, preset=False)
         new_tab_layout.addWidget(self.new_tab_btn)
         self.tab_widget.setCornerWidget(self.new_tab_container, Qt.Corner.TopRightCorner)
 
@@ -4080,6 +4083,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 找到对应的标签页
         for idx, terminals in self.tab_terminals.items():
             if terminal in terminals:
+                if not self.tab_widget.tabIcon(idx).isNull():
+                    from session_ui import mark_tab
+                    mark_tab(self, idx)
                 # 如果所有终端都停止了，更新标签页标题
                 all_stopped = all(not t.is_running() for t in terminals)
                 if all_stopped:
@@ -4189,7 +4195,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _start_manual_session(self):
         self._start_session(manual=True)
 
-    def _start_session(self, cwd=None, *, manual=False):
+    def _start_session(self, cwd=None, *, manual=False, managed=None):
         """启动会话
 
         Args:
@@ -4232,6 +4238,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         # 启动 shell 进程
         options = {}
+        if managed is None and manual:
+            from session_ui import preset_options
+            managed = preset_options(preset, working_dir)
+        if managed is not None:
+            options['managed'] = managed
         if manual and preset.get('commands'):
             from functools import partial
             options['on_preset_delivered'] = partial(
@@ -5887,6 +5898,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                     if terms and 'pane_details' not in tab:
                         term = w.active_terminal if w.active_terminal in terms else terms[0]
                         tab.update(pane_layout.workspace_preferences(term, w._mouse_click_forward_enabled))
+                    from session_ui import save_session_ids
+                    save_session_ids(tab, page, terms)
                     tabs.append(tab)
             except Exception:
                 logger.debug("_collect_windows_snapshot: suppressed exception", exc_info=True)
@@ -5912,7 +5925,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         """升级重启前把所有打开的窗口快照进配置（工作目录/几何/颜色/标签页），
         供新版本首次启动时恢复（见 restore_windows_after_update）。"""
         entries = MainWindow._collect_windows_snapshot()
-        app_config.update_config(
+        return app_config.update_config(
             {'update_restore_windows': {'ts': time.time(), 'windows': entries}},
             description='stash windows for update restore')
 
@@ -6043,6 +6056,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return False
         if not math.isfinite(age) or age > MainWindow._UPDATE_RESTORE_MAX_AGE:
             return False
+        if pending.get('skip') is True:
+            return True
         windows = pending.get('windows')
         if not isinstance(windows, list):
             return False
@@ -6144,6 +6159,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             cur = int(current_idx)
         except (TypeError, ValueError):
             cur = 0
+        from session_ui import restore_tabs
+        if restore_tabs(self, tabs, cur):
+            return
         entry = tabs[cur] if 0 <= cur < len(tabs) else tabs[0]
         if not isinstance(entry, dict):
             return
@@ -6879,7 +6897,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         from task_guard import show_details, task_lines, task_message
         windows = ([w for w in QApplication.topLevelWidgets() if isinstance(w, MainWindow)]
                    if self._batch_closing else [self])
-        lines = task_lines(term for w in windows for group in w.tab_terminals.values() for term in group)
+        panes = [term for w in windows for group in w.tab_terminals.values() for term in group]
+        from session_ui import confirm_managed_close, managed_backend
+        if any(managed_backend(term) for term in panes):
+            return confirm_managed_close(self, panes, window=True)
+        lines = task_lines(panes)
         buttons = QMessageBox.StandardButton
         box = self._make_styled_message_box(
             QMessageBox.Icon.Warning if lines else QMessageBox.Icon.Question,
@@ -7644,7 +7666,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         except Exception:
             any_running = False
 
-        if any_running and not force_closing and not self._quit_recently_confirmed():
+        if any_running and not force_closing and not self._exit_prepared and not self._quit_recently_confirmed():
             message = t("msg.confirm_quit_processes" if self._batch_closing else "msg.confirm_exit_msg")
             if not self._confirm_window_close(message):
                 MainWindow._quit_confirmed_at = 0.0

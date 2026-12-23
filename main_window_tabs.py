@@ -68,7 +68,10 @@ class TabSplitMixin:
         return idx
 
     @staticmethod
-    def _start_split_process(target, new_terminal, current_cwd):
+    def _start_split_process(target, new_terminal, current_cwd, managed=None):
+        if managed is not None:
+            new_terminal.start_process([get_terminal_shell()], cwd=current_cwd, managed=managed)
+            return
         recovery = getattr(target, '_ssh_recovery', None)
         if recovery is not None:
             from ssh_recovery import SSHRecovery
@@ -324,7 +327,7 @@ class TabSplitMixin:
         outer.setSizes(drag_feedback.sizes(size, before, ratio))
         return outer
 
-    def _split_current_tab(self, whole_tab=False):
+    def _split_current_tab(self, whole_tab=False, *, managed=None):
         """左右分屏。
 
         默认只分裂当前活动终端所在的小窗口；按住 Shift（whole_tab=True）时
@@ -411,7 +414,7 @@ class TabSplitMixin:
         self._refresh_pane_handles(idx)
 
         # 启动 shell 在当前终端的工作目录
-        self._start_split_process(target, new_terminal, current_cwd)
+        self._start_split_process(target, new_terminal, current_cwd, **(dict(managed=managed) if managed else {}))
         from pane_layout import remember
         remember(self)
 
@@ -424,7 +427,7 @@ class TabSplitMixin:
         hint = drag_feedback.splitter_hint(new_terminal.parentWidget())
         self.statusbar.showMessage(hint + t(msg, count=count), 3000)
 
-    def _split_vertical_current_terminal(self, whole_tab=False):
+    def _split_vertical_current_terminal(self, whole_tab=False, *, managed=None):
         """上下分屏。
 
         默认只分裂当前活动终端所在的小窗口；按住 Shift（whole_tab=True）时
@@ -511,7 +514,7 @@ class TabSplitMixin:
         self._refresh_pane_handles(idx)
 
         # 启动新终端
-        self._start_split_process(target, new_terminal, current_cwd)
+        self._start_split_process(target, new_terminal, current_cwd, **(dict(managed=managed) if managed else {}))
         from pane_layout import remember
         remember(self)
 
@@ -2116,6 +2119,8 @@ class TabSplitMixin:
         if terminal is None or sip.isdeleted(terminal):
             return
         menu = QMenu(self)
+        from session_ui import populate
+        populate(menu, self, term=terminal)
         menu.setStyleSheet("""
             QMenu { background-color: #2d2d44; color: #eaeaea; border: 1px solid #3d3d5c;
                     border-radius: 4px; padding: 4px; }
@@ -3082,6 +3087,8 @@ class TabSplitMixin:
             }
         """)
 
+        from session_ui import populate
+        populate(menu, self, term=self._target_terminal_in_tab(self.tab_terminals.get(tab_index, [])))
         # 扩展为新窗口（等同拖出标签，但不需要手动拖拽）—— 放最上面，最常用
         detach_action = menu.addAction(t("tab.detach"))
         detach_action.setEnabled(self.tab_widget.count() > 1)

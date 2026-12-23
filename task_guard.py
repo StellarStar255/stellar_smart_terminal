@@ -239,6 +239,9 @@ def show_details(box, lines, theme):
 
 
 def confirm_close(window, panes, *, split=False):
+    from session_ui import confirm_managed_close, managed_backend
+    if any(managed_backend(term) for term in panes):
+        return confirm_managed_close(window, panes)
     if not panes or not app_config.read_config().get('task_close_guard', True):
         return True
     lines = task_lines(panes)

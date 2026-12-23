@@ -640,4 +640,10 @@ jobs:
               exit 1
             }
           done
+          # Advertise only a protocol supported by every installer in this release.
+          gh release view "$GITHUB_REF_NAME" --json body --jq '.body' > release-body.md
+          if ! grep -Fq '<!-- stellar-session-v1 -->' release-body.md; then
+            echo '<!-- stellar-session-v1 -->' >> release-body.md
+            gh release edit "$GITHUB_REF_NAME" --notes-file release-body.md
+          fi
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest

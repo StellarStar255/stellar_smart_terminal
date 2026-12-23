@@ -34,6 +34,7 @@ dependencies = [
     "qrcode>=8,<9",
     "zeroconf>=0.132,<1",
     "cryptography>=42",
+    "psutil>=6.0",
     "pyte>=0.8.0",
     "wcwidth>=0.2.13",
     "paramiko>=3.0.0",

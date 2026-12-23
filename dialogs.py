@@ -340,6 +340,16 @@ class PresetDialog(QDialog):
         self.confirm_checkbox.setEnabled(False)
         self.confirm_checkbox.clicked.connect(lambda checked: self._set_preset_flag("confirm_before_run", checked))
         right_layout.addWidget(self.confirm_checkbox)
+        from session_ui import durations, tr, warning
+        self.persistence = durations()
+        self.persistence.insertItem(0, tr('普通终端', 'Ordinary terminal', 'Terminal ordinaire'), None)
+        self.persistence.setCurrentIndex(0)
+        self.persistence.setToolTip(warning())
+        self.persistence.activated.connect(self._change_persistence)
+        persistence_row = QHBoxLayout()
+        persistence_row.addWidget(QLabel(tr('手动启动后保活', 'Keep manual starts', 'Persistance au lancement manuel')))
+        persistence_row.addWidget(self.persistence)
+        right_layout.addLayout(persistence_row)
 
         # 命令（多行）
         right_layout.addWidget(QLabel(t("preset.commands_label")))
@@ -564,6 +574,15 @@ class PresetDialog(QDialog):
         if self.presets:
             self.preset_list.setCurrentRow(0)
 
+    def _change_persistence(self):
+        preset = self._selected_preset()
+        if preset is not None:
+            ttl = self.persistence.currentData()
+            if ttl is None:
+                preset.pop('background_seconds', None)
+            else:
+                preset['background_seconds'] = ttl
+
     def _on_selection_changed(self, row):
         if self._closing:
             return
@@ -579,6 +598,8 @@ class PresetDialog(QDialog):
                 self.commands_edit.setPlainText('\n'.join(preset.get('commands', [])))
                 self.pin_checkbox.setChecked(preset.get('pinned') is True)
                 self.confirm_checkbox.setChecked(preset.get("confirm_before_run") is True)
+                self.persistence.setCurrentIndex(max(0, self.persistence.findData(preset.get('background_seconds'))))
+                self.persistence.setEnabled(True)
                 self.confirm_checkbox.setEnabled(True)
                 self.pin_checkbox.setEnabled(True)
                 self.name_edit.blockSignals(False)
@@ -589,6 +610,8 @@ class PresetDialog(QDialog):
         self.commands_edit.blockSignals(True)
         self.name_edit.clear()
         self.commands_edit.clear()
+        self.persistence.setCurrentIndex(0)
+        self.persistence.setEnabled(False)
         self.confirm_checkbox.setChecked(False)
         self.confirm_checkbox.setEnabled(False)
         self.pin_checkbox.setChecked(False)

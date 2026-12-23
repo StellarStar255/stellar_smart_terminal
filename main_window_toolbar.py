@@ -639,6 +639,8 @@ class ToolbarMixin:
         self.start_btn = QPushButton(t("toolbar.start"))
         self.start_btn.setObjectName("startBtn")
         self.start_btn.clicked.connect(self._start_manual_session)
+        from session_ui import context_menu
+        context_menu(self, self.start_btn, preset=True)
         toolbar.addWidget(self.start_btn)
 
         # 停止按钮

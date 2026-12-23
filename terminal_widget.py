@@ -1475,7 +1475,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._working_dir = path
 
     def start_process(self, command: List[str], cwd: Optional[str] = None, preset_commands=(),
-                      quick_commands=(), quick_batches=(), on_preset_delivered=None, *, ssh_recovery=None):
+                      quick_commands=(), quick_batches=(), on_preset_delivered=None, *, ssh_recovery=None, managed=None):
         """启动子进程
 
         Args:
@@ -1494,6 +1494,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self.stop_process(keep_recovery=ssh_recovery is not None)
 
         self._ssh_recovery = ssh_recovery
+        self._managed_options = managed
         self.attention_reset.emit()
         self._startup_input.clear()
         self._retryable_quick_commands.clear()
@@ -1532,7 +1533,11 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
         # 创建后端
         try:
-            self._backend = create_backend()
+            if self._managed_options is not None:
+                from session_host import ManagedBackend
+                self._backend = ManagedBackend(**self._managed_options)
+            else:
+                self._backend = create_backend()
             self._phone_input = None
         except OSError as exc:
             self._report_start_failure(request, str(exc))
@@ -1576,6 +1581,10 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._backend.on_output = on_output
         self._backend.on_exit = on_exit
 
+        if self._managed_options is not None:
+            from session_ui import start_async
+            start_async(self, backend, request)
+            return
         if getattr(type(backend), "begin_start", None) is not None:
             fd = backend.begin_start(command, cwd, self.term_cols, self.term_rows)
             if fd is None:
@@ -2552,7 +2561,10 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if self._backend:
             self._backend.on_output = None
             self._backend.on_exit = None
-            self._backend.stop()
+            if getattr(self._backend, 'sid', None) and self._cleaned_up:
+                self._backend.stop(detach=not getattr(self._backend, "end_on_cleanup", False))
+            else:
+                self._backend.stop()
             self._backend = None
         self._phone_input = None
         self._sync_process_input()
