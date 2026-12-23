@@ -3000,3 +3000,58 @@ def test_preflight_does_not_steal_session_and_stale_commit_is_rejected(share):
     wait_for(lambda: b.state() == QAbstractSocket.SocketState.UnconnectedState)
     assert dialog.phone is after and dialog.approved and not writes
     a.abort()
+
+
+def test_phone_wheel_requires_live_mouse_screen_and_control(share):
+    import pyte
+    from terminal_screen import CompatibleHistoryScreen
+    from terminal_turn import local_input
+
+    dialog, writes = share
+    term = dialog.terminal
+    term.screen = CompatibleHistoryScreen(42, 6, history=100)
+    stream = pyte.Stream(term.screen)
+    stream.feed("\x1b[?1049h\x1b[?1000h\x1b[?1006h")
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    dialog.scrollback.setChecked(True)
+    dialog.control.setChecked(True)
+    wait_for(lambda: any(f.get("wheelEnabled") for f in frames))
+    frame = next(f for f in frames if f.get("wheelEnabled"))
+    request = {k: frame[k] for k in ("target", "session", "altScreen")}
+
+    def wheel(**extra):
+        frames.clear()
+        phone.sendTextMessage(json.dumps(dict(request, history="test", **extra)))
+        wait_for(lambda: any("scrolled" in f for f in frames))
+        return next(f["scrolled"] for f in frames if "scrolled" in f)
+
+    assert wheel(wheel="up") and wheel(wheel="down")
+    assert writes == [b"\x1b[<64;22;4M" * 3, b"\x1b[<65;22;4M" * 3]
+    writes.clear()
+    assert not wheel(wheel="up", session="stale")
+    assert not wheel(wheel="up", target="other")
+    assert not wheel(wheel="invalid")
+    dialog.control.setChecked(False)
+    assert not wheel(wheel="up")
+    dialog.control.setChecked(True)
+    dialog.scrollback.setChecked(False)
+    assert not wheel(wheel="up")
+    dialog.scrollback.setChecked(True)
+    local_input(term, b"pending")
+    assert not wheel(wheel="up")
+    local_input(term, b"\r")
+    term._native_paste_queue = [object()]
+    assert not wheel(wheel="up")
+    term._native_paste_queue.clear()
+    stream.feed("\x1b[?1000l")
+    assert not wheel(wheel="up")
+    stream.feed("\x1b[?1006l")
+    assert not wheel(wheel="up")
+    stream.feed("\x1b[?1049l")
+    assert not wheel(wheel="up")
+    stream.feed("\x1b[?1049h\x1b[?1000h")
+    assert not wheel(wheel="up")
+    assert not writes
+    phone.abort()

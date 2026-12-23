@@ -327,7 +327,7 @@ final class Link: ObservableObject {
         var metadata = reply
         for key in ["screen", "cursor", "colors", "frameID", "remaining"] { metadata[key] = nil }
         let next = metadata as NSDictionary
-        if readingMetadata == next { return true }
+        if readingMetadata == next && !remoteScrolling { return true }
         readingMetadata = next
         return false
     }
@@ -2813,7 +2813,7 @@ final class Link: ObservableObject {
             return
         }
         var ack: [String: Any] = ["seenFrame": frame]
-        if adaptive, frozen != nil || economyRouting { ack["economy"] = true }
+        if adaptive, (frozen != nil && !remoteScrolling) || economyRouting { ack["economy"] = true }
         send(ack, on: ws)
     }
 
@@ -2955,6 +2955,8 @@ final class Link: ObservableObject {
                     self.updateEvents(reply["events"] as? [[String: String]] ?? [])
                     if self.screen == nil { self.attempts = 0; self.ping(ws) }
                     self.canReadHistory = !self.missingSession && reply["scrollback"] as? Bool == true
+                    self.recordScreen(text, session: sessionID, alternate: reply["altScreen"] as? String,
+                                      wheel: reply["wheelEnabled"] as? Bool == true)
                     self.colors = reply["colors"] as? [[Int]] ?? []
                     self.cursor = reply["cursor"] as? Int
                     self.previousPin = nil
@@ -3115,6 +3117,7 @@ final class Link: ObservableObject {
     }
     @Published private(set) var canReadHistory = false {
         didSet {
+            if !canReadHistory { clearScreens() }
             if !canReadHistory && (inlineHistory || history != nil || loadingHistory) {
                 resetHistory()
             }
@@ -3128,11 +3131,71 @@ final class Link: ObservableObject {
     private var replacingHistory = false
     private var historyTimeout: Task<Void, Never>?
 
+    // Older desktops do not label alternate buffers. Keep a bounded, volatile
+    // sample for those peers too, but only offer it after an alternate reply.
+    private var screenScope: (target: String, session: String, alternate: String?)?
+    private var samples: [String] = []
+    private var sampledAt: ContinuousClock.Instant?
+    private var wheelEnabled = false
+    @Published private(set) var replay: [String] = []
+    @Published private(set) var replayIndex = 0
+    @Published private(set) var remoteScrolling = false
+    var canScrollApplication: Bool {
+        wheelEnabled && control && !inputBusy && !sending && !switching && canReadHistory &&
+        !missingSession && screenScope?.target == target && !(screenScope?.alternate ?? "").isEmpty
+    }
+
+    private func clearScreens() {
+        screenScope = nil
+        samples = []
+        sampledAt = nil
+        wheelEnabled = false
+        if !replay.isEmpty { resetHistory() }
+    }
+
+    private func recordScreen(_ text: String, session: String?, alternate: String?, wheel: Bool) {
+        guard canReadHistory, let session, !target.isEmpty else { clearScreens(); return }
+        if screenScope?.target != target || screenScope?.session != session || screenScope?.alternate != alternate {
+            clearScreens()
+            if loadingHistory { resetHistory() }
+            screenScope = (target, session, alternate)
+        }
+        wheelEnabled = wheel
+        guard alternate != "", samples.last != text, text.utf8.count <= 128 * 1024 else { return }
+        let now = ContinuousClock.now
+        if let sampledAt, now - sampledAt < .seconds(1) { return }
+        sampledAt = now
+        samples.append(text)
+        while samples.count > 60 || samples.reduce(0, { $0 + $1.utf8.count }) > 1024 * 1024 {
+            samples.removeFirst()
+        }
+    }
+
+    func stepReplay(older: Bool) {
+        guard inlineHistory, !remoteScrolling, !loadingHistory, !replay.isEmpty else { return }
+        replayIndex = min(replay.count - 1, max(0, replayIndex + (older ? -1 : 1)))
+    }
+
+    func scrollApplication(up: Bool) {
+        guard inlineHistory, !replay.isEmpty, !loadingHistory, canScrollApplication,
+              let scope = screenScope, let token = scope.alternate, let ws = socket else { return }
+        let ticket = UUID().uuidString
+        remoteScrolling = true
+        beginHistoryRequest(ticket)
+        send(["history": ticket, "wheel": up ? "up" : "down", "altScreen": token,
+              "target": target, "session": scope.session], on: ws)
+    }
+
     // A page already includes the live screen. Never concatenate two
     // snapshots or save authorized history in a pane's frozen bookmark.
     func readEarlier() {
         guard canReadHistory, !loadingHistory, let current = screen,
               !switching, !missingSession, socket != nil, suspension == nil else { return }
+        if !replay.isEmpty {
+            if remoteScrolling { scrollApplication(up: true) }
+            else { stepReplay(older: true) }
+            return
+        }
         let refresh = !inlineHistory || !historyError.isEmpty
         if !inlineHistory { resetHistory() }
         loadHistory(refresh: refresh)
@@ -3142,6 +3205,7 @@ final class Link: ObservableObject {
     }
 
     func resetHistory() {
+        if !replay.isEmpty { replay = []; replayIndex = 0; remoteScrolling = false }
         if inlineHistory { inlineHistory = false }
         historyTimeout?.cancel()
         historyTicket = nil
@@ -3151,14 +3215,18 @@ final class Link: ObservableObject {
     }
 
     func loadHistory(refresh: Bool = false) {
-        guard suspension == nil, let ws = socket, canReadHistory, !loadingHistory, !switching, !missingSession,
+        guard replay.isEmpty, suspension == nil, let ws = socket, canReadHistory, !loadingHistory, !switching, !missingSession,
               refresh || history?.before != "", let session = panes.first(where: { $0.id == target })?.session else { return }
         let ticket = UUID().uuidString
         replacingHistory = refresh
+        beginHistoryRequest(ticket)
+        send(["history": ticket, "target": target, "session": session, "before": refresh ? "" : (history?.before ?? "")], on: ws)
+    }
+
+    private func beginHistoryRequest(_ ticket: String) {
         historyTicket = ticket
         historyError = ""
         loadingHistory = true
-        send(["history": ticket, "target": target, "session": session, "before": refresh ? "" : (history?.before ?? "")], on: ws)
         historyTimeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
             self?.receiveHistory(["error": "busy"], ticket: ticket)
@@ -3170,9 +3238,22 @@ final class Link: ObservableObject {
         historyTimeout?.cancel()
         historyTicket = nil
         loadingHistory = false
+        if remoteScrolling {
+            if reply["scrolled"] as? Bool != true {
+                historyError = "未确认滚动，请核对电脑画面"
+            }
+            return
+        }
         guard let rows = reply["rows"] as? [String], let before = reply["before"] as? String else {
             switch reply["error"] as? String {
-            case "alternate": historyError = "全屏程序未提供回滚历史"
+            case "alternate":
+                guard inlineHistory, let frozen else {
+                    historyError = "全屏程序请在终端顶部下拉，查看已接收的画面"
+                    return
+                }
+                replay = samples
+                if replay.last != frozen { replay.append(frozen) }
+                replayIndex = max(0, replay.count - 2)
             case "busy": historyError = history == nil ? "电脑忙或网络超时，请重试" : "电脑忙或网络超时，仍显示上次内容，请重试"
             case "size": historyError = "画面过大，请缩小电脑端终端窗口"
             default: historyError = "历史或权限已变化，请刷新"

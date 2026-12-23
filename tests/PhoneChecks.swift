@@ -611,6 +611,30 @@ extension Link {
         let originKey = draftKey!
         choose(other)
         await until { self.target == other.id && !self.switching }
+        stage("alternate screen")
+        precondition(canScrollApplication && self.samples.count == 1)
+        readEarlier()
+        await until { !self.loadingHistory }
+        precondition(replay.count == 1 && !remoteScrolling && historyError.isEmpty)
+        scrollApplication(up: true)
+        scrollApplication(up: true)
+        await until { !self.loadingHistory && self.screen?.contains("Maple earlier") == true }
+        precondition(remoteScrolling && historyError.isEmpty)
+        scrollApplication(up: false)
+        await until { !self.loadingHistory && self.screen?.contains("Maple current") == true }
+        frozen = nil
+        precondition(!remoteScrolling && replay.isEmpty)
+        self.samples = ["First", "Second"]
+        readEarlier()
+        await until { !self.loadingHistory }
+        precondition(replayIndex == 1 && replay[replayIndex] == "Second")
+        readEarlier()
+        precondition(replayIndex == 0 && !loadingHistory && !remoteScrolling)
+        stepReplay(older: false)
+        precondition(replayIndex == 1)
+        canReadHistory = false
+        precondition(self.samples.isEmpty && replay.isEmpty && !canScrollApplication)
+        frozen = nil
         draft = "existing"
         type("Cedar\nNotes", to: target)
         sendPhotos([photo, photo, photo], to: target, key: composerDestination!)

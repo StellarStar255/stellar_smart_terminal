@@ -80,6 +80,20 @@ def peer(folder, *, stress=False, relay=False, soak=False):
             return True
 
         panes[0]._write_to_backend = consume
+    elif not soak and not relay:
+        panes[1].screen = CompatibleHistoryScreen(60, 6, history=20)
+        application = pyte.Stream(panes[1].screen)
+        application.feed("\x1b[?1049h\x1b[?1000h\x1b[?1006hMaple current")
+        events = [(b"\x1b[<64;31;4M" * 3, "earlier"), (b"\x1b[<65;31;4M" * 3, "current")]
+
+        def wheel(data):
+            if not events or events[0][0] != data:
+                (folder / "unexpected-write").touch()
+                return False
+            application.feed("\rMaple " + events.pop(0)[1])
+            return True
+
+        panes[1]._write_to_backend = wheel
     # Reject the first attachment and interrupt a second pane mid-batch.
     replies = [False, True, False, True, True, True, True, True]
 

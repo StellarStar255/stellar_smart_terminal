@@ -2180,6 +2180,43 @@ class Pairing(QDialog):
         self.page_cursor = None
         self.refresh_if_active()
 
+    @staticmethod
+    def supports_phone_wheel(screen):
+        # 1006 alone selects the SGR encoding, without enabling mouse reports.
+        return (getattr(screen, "_in_alt_screen", False)
+                and bool(getattr(screen, "_active_mouse_modes", set()) & {1000, 1002, 1003}))
+
+    def scroll_application(self, socket, message):
+        """Forward only a bounded wheel event, never navigation keys or raw text."""
+        ticket = message.get("history")
+        if not isinstance(ticket, str) or len(ticket) > 64:
+            return
+        key = self.selected
+        ok = False
+        if (self.modern and key == message.get("target") and self.permits(socket, key)
+                and self.scrollback.isChecked() and message.get("session") == self.session_id(key)
+                and message["wheel"] in ("up", "down") and not self.pending_launch
+                and self.image_job is None and socket.bytesToWrite() < 65536):
+            term = self.targets[key][1]
+            if (not self.input_busy(term) and not getattr(term, "_native_paste_queue", None)
+                    and getattr(term, "_native_paste_process", None) is None
+                    and term._screen_lock.acquire(blocking=False)):
+                try:
+                    screen = term.screen
+                    token = getattr(screen, "_phone_alt_id", None)
+                    if (token and token == message.get("altScreen") and self.supports_phone_wheel(screen)
+                            and not getattr(term, "_is_selecting", False)):
+                        button = 64 if message["wheel"] == "up" else 65
+                        seq = f"\x1b[<{button};{screen.columns // 2 + 1};{screen.lines // 2 + 1}M"
+                        with phone_write(term):
+                            ok = bool(term._write_to_backend(seq.encode() * 3))
+                finally:
+                    term._screen_lock.release()
+        if ok:
+            self.note_action()
+            self.echo_timer.start(55)
+        socket.sendTextMessage(json.dumps({"history": ticket, "scrolled": ok}))
+
     def read_page(self, socket, message):
         ticket = message.get("history")
         if not isinstance(ticket, str) or len(ticket) > 64:
@@ -2325,6 +2362,9 @@ class Pairing(QDialog):
             socket.sendTextMessage('{"pong":true}')
             return
         self.prune()
+        if "wheel" in message:
+            self.scroll_application(socket, message)
+            return
         if "history" in message:
             self.read_page(socket, message)
             return
@@ -2585,6 +2625,14 @@ class Pairing(QDialog):
                 return
             try:
                 screen, cursor = phone_screen(term.screen, self.modern)
+                if frame.get("scrollback"):
+                    frame["altScreen"] = ""
+                    if getattr(term.screen, "_in_alt_screen", False):
+                        if not getattr(term.screen, "_phone_alt_id", None):
+                            term.screen._phone_alt_id = secrets.token_hex(12)
+                        frame["altScreen"] = term.screen._phone_alt_id
+                        if allowed and self.supports_phone_wheel(term.screen):
+                            frame["wheelEnabled"] = True
                 if self.modern and self.colors_enabled:
                     colors = screen_colors(term, screen)
             finally:

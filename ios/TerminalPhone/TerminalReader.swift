@@ -60,6 +60,11 @@ struct TerminalReader: View {
         return link.history
     }
 
+    private var replayText: String? {
+        guard let link = historyLink, link.replay.indices.contains(link.replayIndex) else { return nil }
+        return link.remoteScrolling ? screen : link.replay[link.replayIndex]
+    }
+
     private func earlier() {
         guard !historyBlocked, !composing, let link = historyLink else { return }
         historyHint = true
@@ -71,7 +76,7 @@ struct TerminalReader: View {
     }
 
     @ViewBuilder private var historyStatus: some View {
-        if let link = historyLink, historyHint || link.inlineHistory,
+        if let link = historyLink, link.replay.isEmpty, historyHint || link.inlineHistory,
            top >= -4 || link.loadingHistory || !link.historyError.isEmpty || !link.canReadHistory {
             Group {
                 if !link.canReadHistory {
@@ -94,7 +99,7 @@ struct TerminalReader: View {
         GeometryReader { area in
             ScrollViewReader { reader in
                 ScrollView(wrap ? .vertical : [.horizontal, .vertical]) {
-                    TerminalSurface(screen: page?.text ?? frozen ?? screen, colors: page == nil ? colors : [], cursor: frozen == nil ? cursor : nil,
+                    TerminalSurface(screen: replayText ?? page?.text ?? frozen ?? screen, colors: replayText == nil && page == nil ? colors : [], cursor: frozen == nil ? cursor : nil,
                                     holdCaret: typing && cursor == nil && !followOutput && frozen == nil,
                                     size: size, wrap: wrap, availableWidth: area.size.width - 28,
                                     enabled: enabled && frozen == nil,
@@ -176,7 +181,13 @@ struct TerminalReader: View {
                         if wrap && frozen == nil && initialSize == nil && !typing && !composing {
                             swipe(value.translation)
                         }
-                        if value.translation.height < -6 && bottom <= 2 { frozen = nil }
+                        if let link = historyLink, !link.replay.isEmpty {
+                            if bottom <= 2 && -delta.height > max(24, abs(delta.width)) &&
+                                initialSize == nil && !historyBlocked && !composing {
+                                if link.remoteScrolling { link.scrollApplication(up: false) }
+                                else { link.stepReplay(older: false) }
+                            }
+                        } else if value.translation.height < -6 && bottom <= 2 { frozen = nil }
                     })
                 .simultaneousGesture(MagnifyGesture()
                     .onChanged { value in
@@ -225,7 +236,7 @@ struct TerminalReader: View {
                             frozen = nil
                             follow(reader)
                         } label: {
-                            Label("回到最新", systemImage: "arrow.down")
+                            Label(historyLink?.remoteScrolling == true ? "退出滚动" : "回到最新", systemImage: "arrow.down")
                                 .font(.footnote.bold()).padding(12)
                                 .background(.regularMaterial, in: Capsule())
                         }.padding(12)

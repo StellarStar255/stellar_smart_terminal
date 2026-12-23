@@ -640,6 +640,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         # Several switches can land in one frame. The final screen mode
         # alone cannot tell the renderer that every row was replaced.
         self.dirty.update(range(self.lines))
+        self._phone_alt_id = None  # Invalidate delayed wheel requests on each TUI entry.
         self._in_alt_screen = True
         self.hyperlink = ''
         # 清空当前缓冲区作为备用屏幕
