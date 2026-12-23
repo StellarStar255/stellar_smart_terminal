@@ -3,8 +3,8 @@ import logging
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, Qt, QTimer
-from PyQt6.QtWidgets import (QApplication, QDialogButtonBox, QLabel, QMessageBox,
-                             QPlainTextEdit, QPushButton, QTextBrowser)
+from PyQt6.QtWidgets import (QApplication, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMessageBox,
+                             QPlainTextEdit, QPushButton, QTextBrowser, QToolButton)
 from i18n import t
 
 B = QMessageBox.StandardButton
@@ -22,6 +22,7 @@ class MessageBox(QMessageBox):
         self.details_label = t("notice.details")
         self._prepared = False
         self._details = ''
+        self._paths = None
         self._heading = ''
         self._danger = None
         self._labels = {}
@@ -127,6 +128,37 @@ class MessageBox(QMessageBox):
                     break
         self._content(body, icon)
 
+    def _path_preview(self, width):
+        frame = QFrame(self)
+        frame.setObjectName('pathPreview')
+        frame.setMinimumWidth(width)
+        layout = QHBoxLayout(frame)
+        layout.setContentsMargins(10, 6, 6, 6)
+        layout.setSpacing(6)
+        paths = QPlainTextEdit(frame)
+        paths.setReadOnly(True)
+        paths.setTabChangesFocus(True)
+        paths.setAccessibleName(self.details_label)
+        paths.setPlainText('\n'.join(self._paths))
+        paths.document().setDocumentMargin(0)
+        copy = QToolButton(frame)
+        copy.setText(t('explorer.copy'))
+        copy.clicked.connect(lambda: QApplication.clipboard().setText('\n'.join(self._paths)))
+        layout.addWidget(paths, 1)
+        layout.addWidget(copy, 0, Qt.AlignmentFlag.AlignTop)
+        paths.ensurePolished()
+        copy.ensurePolished()
+        # Measure wrapped paths at the narrowest width. Large selections scroll.
+        available = max(80, width - copy.sizeHint().width() - 30)
+        metrics = paths.fontMetrics()
+        lines = 0
+        for path in self._paths:
+            lines += max(1, (metrics.horizontalAdvance(path) + available - 1) // available)
+            if lines >= 5:
+                break
+        paths.setFixedHeight(min(5, lines) * metrics.lineSpacing() + 6)
+        return frame
+
     def _content(self, body, icon):
         long = len(body) > 450 or body.count('\n') > 7 or any(len(w) > 52 for w in body.split())
         if (long and icon in (self.Icon.Warning, self.Icon.Critical) and not self._details
@@ -136,7 +168,7 @@ class MessageBox(QMessageBox):
             body = preview + ('…' if len(preview) < len(body.strip()) else '')
             long = any(len(w) > 52 for w in body.split())
         self.setInformativeText('' if long else body)
-        if not (long or self.task_html or self._details):
+        if not (long or self.task_html or self._details or self._paths):
             return
         grid = self.layout()
         buttons = self.findChild(QDialogButtonBox)
@@ -160,6 +192,9 @@ class MessageBox(QMessageBox):
             body_height = min(230, int(view.document().size().height()) + 14)
             view.setFixedHeight(body_height)
             grid.addWidget(view, row, 0, 1, grid.columnCount())
+            row += 1
+        if self._paths:
+            grid.addWidget(self._path_preview(width), row, 0, 1, grid.columnCount())
             row += 1
         if self._details:
             toggle = QPushButton(self.details_label, self)
@@ -244,10 +279,11 @@ class MessageBox(QMessageBox):
 
     @classmethod
     def _ask(cls, icon, parent, title, text, buttons=B.Ok, default=B.NoButton, *,
-             action=None, danger=False, negative=None, details=''):
+             action=None, danger=False, negative=None, details='', paths=None):
         box = cls(parent)
         box.setWindowTitle(title)
-        box.setIcon(icon)
+        box._paths = paths
+        box.setIcon(cls.Icon.NoIcon if paths else icon)
         box.setText(text)
         box.setStandardButtons(buttons)
         if default:

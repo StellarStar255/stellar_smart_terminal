@@ -109,6 +109,28 @@ def message_box_qss(theme: dict, check_image: str = "") -> str:
                 border-radius: 6px;
                 padding: 4px;
             }}
+            QMessageBox QFrame#pathPreview {{
+                background-color: {theme.get('bg_medium', '#ffffff')};
+                border: 1px solid {theme.get('border', '#b6b6bd')};
+                border-radius: 7px;
+            }}
+            QMessageBox QFrame#pathPreview QPlainTextEdit {{
+                background: transparent;
+                border: none;
+                padding: 0;
+                font-size: 12px;
+            }}
+            QMessageBox QFrame#pathPreview QToolButton {{
+                color: {theme.get('text', '#333333')};
+                background: transparent;
+                border: none;
+                border-radius: 4px;
+                font-size: 12px;
+                padding: 3px 6px;
+            }}
+            QMessageBox QFrame#pathPreview QToolButton:hover, QMessageBox QFrame#pathPreview QToolButton:focus {{
+                background: {theme.get('bg_hover', '#ddd')};
+            }}
             QMessageBox QCheckBox {{
                 color: {theme.get('text', '#333333')};
                 spacing: 6px;

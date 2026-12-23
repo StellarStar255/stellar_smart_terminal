@@ -3086,7 +3086,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
             action=t("notice.trash"), danger=True,
-            details="\n".join(os.path.abspath(p) for p in valid),
+            paths=[os.path.abspath(p) for p in valid],
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
