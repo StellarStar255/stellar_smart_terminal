@@ -335,6 +335,7 @@ final class Link: ObservableObject {
     @Published var frozen: String? {
         didSet {
             guard frozen != nil else {
+                if inlineHistory { resetHistory() }
                 if let frame = liveFrame { screen = frame.text; cursor = frame.cursor; colors = frame.colors }
                 frozenColors = []
                 readingMetadata = nil
@@ -2954,7 +2955,6 @@ final class Link: ObservableObject {
                     self.updateEvents(reply["events"] as? [[String: String]] ?? [])
                     if self.screen == nil { self.attempts = 0; self.ping(ws) }
                     self.canReadHistory = !self.missingSession && reply["scrollback"] as? Bool == true
-                    if !self.canReadHistory && (self.history != nil || self.loadingHistory) { self.resetHistory() }
                     self.colors = reply["colors"] as? [[Int]] ?? []
                     self.cursor = reply["cursor"] as? Int
                     self.previousPin = nil
@@ -3113,7 +3113,14 @@ final class Link: ObservableObject {
             return rows[(mark + 1)..<end].joined(separator: "\n").trimmingCharacters(in: .newlines)
         }
     }
-    @Published private(set) var canReadHistory = false
+    @Published private(set) var canReadHistory = false {
+        didSet {
+            if !canReadHistory && (inlineHistory || history != nil || loadingHistory) {
+                resetHistory()
+            }
+        }
+    }
+    @Published private(set) var inlineHistory = false
     @Published private(set) var history: History?
     @Published private(set) var historyError = ""
     @Published private(set) var loadingHistory = false
@@ -3121,7 +3128,21 @@ final class Link: ObservableObject {
     private var replacingHistory = false
     private var historyTimeout: Task<Void, Never>?
 
+    // A page already includes the live screen. Never concatenate two
+    // snapshots or save authorized history in a pane's frozen bookmark.
+    func readEarlier() {
+        guard canReadHistory, !loadingHistory, let current = screen,
+              !switching, !missingSession, socket != nil, suspension == nil else { return }
+        let refresh = !inlineHistory || !historyError.isEmpty
+        if !inlineHistory { resetHistory() }
+        loadHistory(refresh: refresh)
+        guard loadingHistory else { return }
+        if frozen == nil { frozen = current }
+        inlineHistory = true
+    }
+
     func resetHistory() {
+        if inlineHistory { inlineHistory = false }
         historyTimeout?.cancel()
         historyTicket = nil
         history = nil

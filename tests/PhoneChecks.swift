@@ -189,6 +189,32 @@ extension Link {
         let original = target
         let other = panes.first { $0.id != original }!
         let snapshot = screen!
+        stage("inline scrollback")
+        precondition(canReadHistory)
+        readEarlier()
+        let firstRequest = historyTicket
+        readEarlier()
+        precondition(firstRequest != nil && historyTicket == firstRequest && inlineHistory && frozen != nil)
+        await until { self.history?.rows.count == 126 }
+        precondition(history?.rows.first == "Birch row 122")
+        let fixed = frozen
+        readEarlier()
+        await until { self.history?.rows.count == 246 }
+        readEarlier()
+        await until { self.history?.before == "" }
+        precondition(frozen == fixed && history?.rows.first == "Birch row 0")
+        readEarlier()
+        precondition(!loadingHistory)
+        frozen = nil
+        precondition(!inlineHistory && history == nil && historyTicket == nil)
+        readEarlier()
+        let cancelledPage = historyTicket!
+        canReadHistory = false
+        receiveHistory(["rows": ["stale"], "before": ""], ticket: cancelledPage)
+        readEarlier()
+        precondition(!inlineHistory && !loadingHistory && history == nil && historyTicket == nil)
+        frozen = nil
+        canReadHistory = true
         stage("scrollback")
         precondition(canReadHistory)
         loadHistory()

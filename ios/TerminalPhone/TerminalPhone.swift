@@ -1742,7 +1742,8 @@ struct Console: View {
                            pressedRow = row
                            linesVisible = true
                        },
-                       remember: { link.scrolled(to: $0, target: destination) })
+                       remember: { link.scrolled(to: $0, target: destination) },
+                       historyLink: link, historyBlocked: busy || copying || linesVisible || editingDraft)
             .id(link.target)
     }
 
@@ -2116,6 +2117,13 @@ struct Console: View {
         }
         .onChange(of: link.inputAction) { _, new in
             if let changingInput, changingInput != new { self.changingInput = nil }
+        }
+        .onChange(of: link.canReadHistory) { _, allowed in
+            if !allowed && linesVisible {
+                linesVisible = false
+                pressedRow = nil
+                snapshot = ""
+            }
         }
         .onChange(of: link.frozen != nil) { _, reading in
             if reading {

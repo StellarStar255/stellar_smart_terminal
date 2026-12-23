@@ -19,15 +19,31 @@ struct TerminalReader: View {
     let restoredAnchor: UnitPoint?
     let inspect: (String, Int) -> Void
     let remember: (UnitPoint) -> Void
+    var historyLink: Link? = nil
+    var historyBlocked = false
+    @State private var top: CGFloat = 0
+    @State private var previousExtent: CGFloat?
+    @State private var horizontal: CGFloat = 0
+    @State private var historyHint = false
     @State private var initialSize: Double?
     @State private var bottom: CGFloat = 0
     @State private var dragging = false
     @State private var followOutput = false
-    @Namespace private var viewport
 
-    private struct End: PreferenceKey {
-        static var defaultValue = CGRect.zero
-        static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
+    private func moved(_ frame: CGRect, width: CGFloat, height: CGFloat) {
+        let distance = frame.maxY - height
+        top = frame.minY
+        if !wrap {
+            horizontal = min(1, max(0, -frame.minX / max(1, frame.width - width)))
+        }
+        bottom = distance
+        if dragging && distance > 10 && frozen == nil && frame.height > height + 1 { frozen = screen }
+        if distance <= 1 && dragging && initialSize == nil && historyLink?.inlineHistory != true { frozen = nil }
+        if frozen != nil && page == nil && frame.height > height {
+            let x = -frame.minX / max(1, frame.width - width)
+            let y = -frame.minY / (frame.height - height)
+            remember(UnitPoint(x: min(1, max(0, x)), y: min(1, max(0, y))))
+        }
     }
 
     private func follow(_ reader: ScrollViewProxy) {
@@ -39,11 +55,46 @@ struct TerminalReader: View {
         }
     }
 
+    private var page: Link.History? {
+        guard frozen != nil, let link = historyLink, link.inlineHistory, link.canReadHistory else { return nil }
+        return link.history
+    }
+
+    private func earlier() {
+        guard !historyBlocked, !composing, let link = historyLink else { return }
+        historyHint = true
+        guard link.canReadHistory else { return }
+        typing = false
+        guard !link.loadingHistory else { return }
+        previousExtent = max(0, bottom - top)
+        link.readEarlier()
+    }
+
+    @ViewBuilder private var historyStatus: some View {
+        if let link = historyLink, historyHint || link.inlineHistory,
+           top >= -4 || link.loadingHistory || !link.historyError.isEmpty || !link.canReadHistory {
+            Group {
+                if !link.canReadHistory {
+                    Text("请在电脑「共享与权限」中开启「允许读取回滚历史」")
+                } else if link.loadingHistory {
+                    Label("正在加载历史…", systemImage: "clock")
+                } else if !link.historyError.isEmpty {
+                    Button(link.historyError + " · 重新加载", action: earlier)
+                } else if let page, page.before.isEmpty {
+                    Text(page.limited ? "已达历史阅读上限" : "已到历史开头")
+                } else {
+                    Button("加载更早内容", action: earlier)
+                }
+            }
+            .font(.footnote).padding(8).background(.regularMaterial, in: Capsule()).padding(4)
+        }
+    }
+
     var body: some View {
         GeometryReader { area in
             ScrollViewReader { reader in
                 ScrollView(wrap ? .vertical : [.horizontal, .vertical]) {
-                    TerminalSurface(screen: frozen ?? screen, colors: colors, cursor: frozen == nil ? cursor : nil,
+                    TerminalSurface(screen: page?.text ?? frozen ?? screen, colors: page == nil ? colors : [], cursor: frozen == nil ? cursor : nil,
                                     holdCaret: typing && cursor == nil && !followOutput && frozen == nil,
                                     size: size, wrap: wrap, availableWidth: area.size.width - 28,
                                     enabled: enabled && frozen == nil,
@@ -62,11 +113,13 @@ struct TerminalReader: View {
                                 .allowsHitTesting(false)
                         }
                         .padding(.horizontal, 14).padding(.vertical, 15)
+                        .padding(.top, page == nil ? 0 : 44)
                         .frame(minWidth: area.size.width, minHeight: area.size.height, alignment: .topLeading)
-                        .background(GeometryReader { content in
-                            Color.clear.preference(key: End.self,
-                                value: content.frame(in: .named(viewport)))
-                        })
+                        .onGeometryChange(for: CGRect.self) { content in
+                            content.frame(in: .scrollView)
+                        } action: { frame in
+                            moved(frame, width: area.size.width, height: area.size.height)
+                        }
                         .contentShape(Rectangle())
                         .simultaneousGesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { result in
                             switch result {
@@ -76,38 +129,54 @@ struct TerminalReader: View {
                         })
                         .id("screen")
                 }
-                .coordinateSpace(name: viewport)
+                .id(page?.revision)
+                .scrollBounceBehavior(.always, axes: .vertical)
+                .overlay(alignment: .top) { historyStatus }
+                .task(id: historyHint) {
+                    guard historyHint else { return }
+                    try? await Task.sleep(for: .seconds(4))
+                    if !Task.isCancelled { historyHint = false }
+                }
                 .defaultScrollAnchor(typing ? .topLeading : .bottomLeading)
                 .scrollDismissesKeyboard(.interactively)
                 .task {
-                    if let restoredAnchor, frozen != nil {
+                    if let restoredAnchor, frozen != nil, page == nil {
                         await Task.yield()
                         guard !Task.isCancelled, frozen != nil, !dragging else { return }
                         reader.scrollTo("screen", anchor: restoredAnchor)
                     }
                 }
-                .onPreferenceChange(End.self) { frame in
-                    let distance = frame.maxY - area.size.height
-                    bottom = distance
-                    if dragging && distance > 10 && frozen == nil { frozen = screen }
-                    if distance <= 1 && dragging && initialSize == nil { frozen = nil }
-                    if frozen != nil && frame.height > area.size.height {
-                        let x = -frame.minX / max(1, frame.width - area.size.width)
-                        let y = -frame.minY / (frame.height - area.size.height)
-                        remember(UnitPoint(x: min(1, max(0, x)), y: min(1, max(0, y))))
-                    }
+                // Wait for the new content frame and the pull gesture's bounce
+                // to settle. Scrolling from the preference callback itself is
+                // overwritten by the scroll view's layout pass on iOS.
+                .task(id: page?.revision) {
+                    guard page != nil, let previousExtent else { return }
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    guard !dragging, self.previousExtent != nil else { return }
+                    self.previousExtent = nil
+                    let extent = bottom - top
+                    guard extent > 0 else { return }
+                    let reveal = min(area.size.height / 3, size * 6)
+                    let y = max(0, 1 - (previousExtent + reveal) / extent)
+                    reader.scrollTo("screen", anchor: UnitPoint(x: wrap ? 0 : horizontal, y: y))
                 }
                 .simultaneousGesture(DragGesture(minimumDistance: 4)
                     .onChanged { value in
                         dragging = true
-                        if value.translation.height > 6 && bottom > 1 && frozen == nil { frozen = screen }
+                        if page != nil { previousExtent = nil }
+                        if value.translation.height > 6 && bottom - top > 1 && bottom > 1 && frozen == nil { frozen = screen }
                     }
                     .onEnded { value in
                         dragging = false
+                        let delta = value.translation
+                        if top >= -4 && delta.height > max(24, abs(delta.width)) && initialSize == nil {
+                            earlier()
+                            return
+                        }
                         if wrap && frozen == nil && initialSize == nil && !typing && !composing {
                             swipe(value.translation)
                         }
-                        if value.translation.height < 0 && bottom <= 2 { frozen = nil }
+                        if value.translation.height < -6 && bottom <= 2 { frozen = nil }
                     })
                 .simultaneousGesture(MagnifyGesture()
                     .onChanged { value in
@@ -124,6 +193,13 @@ struct TerminalReader: View {
                     guard typing && cursor == nil else { return }
                     followOutput = true
                     follow(reader)
+                }
+                .onChange(of: frozen == nil) { _, live in
+                    if live {
+                        historyHint = false
+                        previousExtent = nil
+                        follow(reader)
+                    }
                 }
                 .onChange(of: typing) { _, focused in
                     if focused { frozen = nil }
