@@ -414,6 +414,8 @@ jobs:
           name: installers-macos
           path: dist
       - run: ditto -x -k dist/*.zip dist
+      - name: Verify background session across package replacement
+        run: python scripts/check_session_replacement.py "dist/Stellar Smart Terminal.app/Contents/MacOS/StellarSmartTerminal"
       - name: Verify packaged Markdown export and native editing (Cocoa)
         env:
           QT_QPA_PLATFORM: cocoa
@@ -435,6 +437,8 @@ jobs:
           name: installers-windows
           path: dist
       - run: Expand-Archive -Path dist/*.zip -DestinationPath dist
+      - name: Verify background session across package replacement
+        run: python scripts/check_session_replacement.py "dist/StellarSmartTerminal/StellarSmartTerminal.exe"
       - name: Verify packaged Markdown export and native editing (Windows)
         env:
           QT_QPA_PLATFORM: windows
@@ -476,6 +480,8 @@ jobs:
               python3 scripts/check_linux_installed_drag.py
           done
 
+      - name: Verify background session across package replacement
+        run: python scripts/check_session_replacement.py "/opt/StellarSmartTerminal/StellarSmartTerminal"
       - name: Verify packaged Markdown export and native editing (X11)
         env:
           QT_QPA_PLATFORM: xcb

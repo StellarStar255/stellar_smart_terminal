@@ -3060,3 +3060,106 @@ def test_phone_wheel_requires_live_mouse_screen_and_control(share, monkeypatch):
     assert not wheel(wheel="up")
     assert not writes
     phone.abort()
+
+
+def test_background_authorization_and_lease_change(share, tmp_path, monkeypatch):
+    import session_host as host
+    import sys
+    monkeypatch.setenv('STELLAR_SESSION_HOME', str(tmp_path / 'hosts'))
+    dialog, writes = share
+    client, replies = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: replies)
+    dialog.approve()
+    dialog.control.setChecked(True)
+    dialog.launch.setChecked(True)
+    folder = tmp_path.resolve()
+    dialog.add_project(folder)
+    wait_for(lambda: replies[-1].get("projects"))
+    b = host.ManagedBackend(title='Orchard', tray=False)
+    sid = b.sid
+
+    def request(token, kind, ok):
+        replies.clear()
+        client.sendTextMessage(json.dumps(dict(launch=kind, target=dialog.selected, project=token)))
+        wait_for(lambda: any(r.get('accepted') is ok for r in replies))
+
+    try:
+        assert b.start([sys.executable, '-c', 'input()'], str(folder), 80, 24)
+        b.stop(detach=True)
+        wait_for(lambda: not host.request(sid, 'status')['attached'])
+        row = host.request(sid, 'status')
+        request(sid, 'end', False)
+        dialog.set_background_grant(row, True)
+        dialog.refresh_if_active()
+        wait_for(lambda: any(r.get('backgroundSessions') for r in replies))
+        entry = next(r['backgroundSessions'][0] for r in replies if r.get('backgroundSessions'))
+        token = entry['id']
+        assert sid not in str(entry) and row['lease'] not in str(entry)
+        request(token, 'extend', True)
+        assert host.request(sid, 'status')['deadline'] == row['deadline'] + 7200
+        b = host.ManagedBackend(sid=sid, lease=row['lease'])
+        assert b.start([], str(folder), 80, 24)
+        b.stop(detach=True)
+        wait_for(lambda: not host.request(sid, 'status')['attached'])
+        request(token, 'end', False)
+        dialog.set_background_grant(host.request(sid, 'status'), True)
+        token = next(iter(dialog.background_grants))
+        dialog.launch.setChecked(False)
+        request(token, 'end', False)
+        assert not dialog.background_grants and not writes
+        dialog.launch.setChecked(True)
+        dialog.add_project(folder)
+        dialog.set_background_grant(host.request(sid, 'status'), True)
+        request(next(iter(dialog.background_grants)), 'end', True)
+        wait_for(lambda: not host.credential(sid).exists())
+    finally:
+        b.stop()
+        if host.credential(sid).exists():
+            try:
+                host.request(sid, 'end')
+            except host.ERRORS:
+                pass
+
+
+def test_phone_attaches_exact_background_process(share, tmp_path, monkeypatch):
+    import session_host as host
+    from terminal_widget import TerminalWidget
+    import sys
+    monkeypatch.setenv('STELLAR_SESSION_HOME', str(tmp_path / 'hosts'))
+    dialog, _ = share
+    owner = dialog.parent()
+    child = TerminalWidget(owner)
+    dialog.terminal.get_split_label = lambda: None
+    owner.tab_terminals = {0: [dialog.terminal], 1: [child]}
+    owner.active_terminal = None
+    owner.tab_widget = SimpleNamespace(currentWidget=lambda: None, tabText=lambda i: "Garden")
+    owner._owns_terminal = lambda item: item in (dialog.terminal, child)
+    owner._add_new_tab = lambda **kwargs: 1
+    client, replies = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: replies)
+    dialog.approve()
+    dialog.control.setChecked(True)
+    dialog.launch.setChecked(True)
+    folder = tmp_path.resolve()
+    dialog.add_project(folder)
+    b = host.ManagedBackend(title='Orchard', tray=False)
+    try:
+        assert b.start([sys.executable, '-c', 'print("leaf");input()'], str(folder), 80, 24)
+        b.stop(detach=True)
+        wait_for(lambda: not host.request(b.sid, 'status')['attached'])
+        dialog.set_background_grant(host.request(b.sid, 'status'), True)
+        token = next(iter(dialog.background_grants))
+        client.sendTextMessage(json.dumps(dict(launch='attach', project=token, target=dialog.selected)))
+        wait_for(lambda: any(r.get('created') for r in replies))
+        assert child._backend._child_pid == b._child_pid
+        assert dialog.targets[dialog.selected][1] is child
+        assert not dialog.background_grants
+        wait_for(lambda: 'leaf' in str(child.screen.display))
+    finally:
+        child.stop_process()
+        child.cleanup()
+        if host.credential(b.sid).exists():
+            try:
+                host.request(b.sid, 'end')
+            except host.ERRORS:
+                pass

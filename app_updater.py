@@ -495,11 +495,18 @@ xattr -dr com.apple.quarantine "$NEW_APP" 2>/dev/null
 STAGE="$BUNDLE.updating.$$"
 rm -rf "$STAGE"
 if mv "$BUNDLE" "$STAGE" && mv "$NEW_APP" "$BUNDLE"; then
-  rm -rf "$STAGE"
-else
-  mv "$STAGE" "$BUNDLE" 2>/dev/null
+  if open "$BUNDLE"; then
+    rm -rf "$STAGE"
+    exit 0
+  fi
+  # Launch Services rejected the new bundle. Preserve the old copy on any error.
+  mv "$BUNDLE" "$NEW_APP" || exit 1
+fi
+if [ -d "$STAGE" ] && [ ! -e "$BUNDLE" ]; then
+  mv "$STAGE" "$BUNDLE" || exit 1
 fi
 open "$BUNDLE"
+exit 1
 """
 
 
@@ -586,8 +593,17 @@ for _ in $(seq 1 120); do
   sleep 0.5
 done
 kill -0 "$PID" 2>/dev/null && exit 1
-command -v pkexec >/dev/null 2>&1 || exit 1
-pkexec apt-get install -y "$DEB" || exit 1
+# Only reopen an unchanged executable after a failed or cancelled install.
+previous=$(stat -Lc '%d:%i:%s:%y' "$EXE" 2>/dev/null)
+(
+  command -v pkexec >/dev/null 2>&1 || exit 1
+  pkexec apt-get install -y "$DEB" || exit 1
+) || {{
+  if [ -n "$previous" ] && [ -x "$EXE" ] && [ "$previous" = "$(stat -Lc '%d:%i:%s:%y' "$EXE" 2>/dev/null)" ]; then
+    "$EXE" >/dev/null 2>&1 &
+  fi
+  exit 1
+}}
 # Keep user desktop overrides, including the Qt backend selected in Exec.
 DESKTOP="${{XDG_DATA_HOME:-$HOME/.local/share}}/applications/stellar-smart-terminal.desktop"
 if [ -f "$DESKTOP" ] && command -v gio >/dev/null 2>&1; then

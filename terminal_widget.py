@@ -24,7 +24,7 @@ from pyte.screens import wcwidth
 
 # screen 层已拆到 terminal_screen（此处再导出，保持既有 import 路径可用）
 from terminal_screen import (
-    CompatibleHistoryScreen,
+    CompatibleHistoryScreen, INTERACTION_MARKERS,
     reflow_rows, map_reflow_position,  # noqa: F401 —— 再导出：测试与旧代码从这里导入
 )
 
@@ -325,6 +325,7 @@ class _MarkScrollBar(QScrollBar):
 class TerminalSignalBridge(QThread):
     """信号桥：将后端回调转换为 Qt 信号（线程安全）"""
     output_received = pyqtSignal(bytes)
+    host_frame = pyqtSignal(object, object)
     process_finished = pyqtSignal(int)
 
 
@@ -2027,20 +2028,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self._debug_capture_enabled = True
             logger.info(f"[Terminal] Debug capture ENABLED → {capture_path}")
 
-    # 交互等待页脚标记：只在程序等待用户操作期间显示、回答后即消失的文案
-    # （Claude Code 确认框的 "Esc to cancel"、CLI 的 y/n 询问等）。
-    # 不能用问题正文（如 "Do you want"）做标记——回答后正文会残留在回显里。
-    # 注意不要加 "esc to interrupt"，那是 Claude 运行中显示的，不是等待操作。
-    _INTERACTION_MARKERS = (
-        'esc to cancel',
-        'esc to exit',
-        'enter to confirm',
-        'press enter to continue',
-        '(y/n',
-        '[y/n',
-        'y/n)',
-        'yes/no',
-    )
+    _INTERACTION_MARKERS = INTERACTION_MARKERS
 
     def _detect_interaction_prompt(self):
         """检测可见屏幕底部是否有等待用户操作的交互提示。
@@ -2561,6 +2549,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if self._backend:
             self._backend.on_output = None
             self._backend.on_exit = None
+            if getattr(self._backend, 'sid', None):
+                self._backend.on_frame = None
             if getattr(self._backend, 'sid', None) and self._cleaned_up:
                 self._backend.stop(detach=not getattr(self._backend, "end_on_cleanup", False))
             else:

@@ -79,7 +79,8 @@ def test_cmd_shift_next_cycle_uses_action_owner_during_activation(windows, monke
         app.processEvents()
         nav = MainWindow._iter_navigators()[0]
         monkeypatch.setattr(nav, '_ordered_main_windows', lambda _: [first, second, third])
-        monkeypatch.setattr(app, 'activeWindow', lambda: first)
+        # An instance patch leaves a bound method shadowing later class patches.
+        monkeypatch.setattr(QApplication, 'activeWindow', staticmethod(lambda: first))
         activate = Mock()
         monkeypatch.setattr(WindowNavigatorPanel, '_activate_window', activate)
         monkeypatch.setattr(WindowNavigatorPanel, '_focus_window_terminal', Mock())

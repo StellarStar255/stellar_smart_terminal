@@ -122,6 +122,7 @@ def restore_tabs(win, tabs, cur):
             pane_layout.restore_details(page, item.get('pane_details'))
         for pane, info in zip(pane_layout.workspace_panes(page), matches):
             if info:
+                pane._restoring_session = True
                 attach(pane, info)
     win.tab_widget.setCurrentIndex(current)
     return True
@@ -130,11 +131,53 @@ def restore_tabs(win, tabs, cur):
 def attach(term, info):
     term.set_working_dir(info['cwd'])
     # Never replay a preset on reattach, including when the host is gone.
-    term.start_process([], cwd=info['cwd'], managed=dict(sid=info['id']))
+    options = dict(sid=info['id'])
+    if info.get('lease'):
+        options['lease'] = info['lease']
+    term.start_process([], cwd=info['cwd'], managed=options)
 
 
 def start_async(term, backend, request):
     size = term.term_cols, term.term_rows
+    bridge = term._signal_bridge
+
+    def replace_frame(frame, done):
+        if sip.isdeleted(term) or term._cleaned_up or term._backend is not backend:
+            done.set()
+            return
+        if term._reflow_inflight:
+            QTimer.singleShot(20, lambda: replace_frame(frame, done))
+            return
+        try:
+            from session_screen import restore
+            with term._screen_lock:
+                term.screen, term.stream = restore(frame, term.term_cols, term.term_rows)
+                term.screen.process_input_writer = term._forward_process_input
+                term._mouse_mode = term.screen._mouse_mode
+                term._focus_report_mode = term.screen._focus_report
+                term._history_count_cached = term._history_count_locked()
+                term._tracked_mode_gen_seen = term.screen._tracked_mode_gen
+            term._clear_selection()
+            term._invalidate_render_cache()
+            term.update()
+        except Exception as exc:
+            backend.stop(detach=True)
+            term._report_start_failure(request, str(exc))
+            term._failed_process_start = None
+        finally:
+            done.set()
+
+    def on_frame(frame):
+        done = threading.Event()
+        try:
+            bridge.host_frame.emit(frame, done)
+        except RuntimeError:
+            return
+        while not done.wait(.1) and backend.is_running:
+            pass
+
+    bridge.host_frame.connect(replace_frame)
+    backend.on_frame = on_frame
     thread = threading.Thread(target=backend.start, args=(*request[:2], *size), daemon=True)
     thread.start()
 
@@ -170,6 +213,11 @@ def start_async(term, backend, request):
         term._finish_process_start(request, True)
         win = getattr(term, '_owner_window', None)
         if win is not None:
+            if getattr(term, '_restoring_session', False):
+                term._restoring_session = False
+                win._restored_hosts = getattr(win, '_restored_hosts', 0) + 1
+                win.statusbar.showMessage(tr('已恢复终端', 'Restored terminals', 'Terminaux restaurés')
+                                          + f' ({win._restored_hosts})', 10000)
             win._checkpoint_workspace()
             idx = win._find_tab_of_terminal(term)
             if idx is not None:
@@ -193,6 +241,36 @@ def mark_tab(win, idx):
     painter.drawEllipse(4, 4, 8, 8)
     painter.end()
     win.tab_widget.setTabIcon(idx, QIcon(pix))
+
+
+def project_key(cwd):
+    return os.path.normcase(os.path.realpath(cwd))
+
+
+def project_options(cwd, name='Shell'):
+    import app_config
+    settings = app_config.read_config().get('project_background', {})
+    if cwd and isinstance(settings, dict):
+        return preset_options(dict(name=name, background_seconds=settings.get(project_key(cwd))), cwd)
+
+
+def set_project(parent, cwd, enabled):
+    import app_config
+    current = project_options(cwd) or {}
+    ttl = choose(parent, current.get('ttl', host.DEFAULT_TTL)) if enabled else None
+    if enabled and ttl is None:
+        return
+
+    def apply(config):
+        settings = config.setdefault('project_background', {})
+        if not isinstance(settings, dict):
+            settings = config['project_background'] = {}
+        if enabled:
+            settings[project_key(cwd)] = ttl
+        else:
+            settings.pop(project_key(cwd), None)
+    if not app_config.update_config_with(apply):
+        QMessageBox.warning(parent, heading(), tr('保存失败', 'Cannot save', 'Échec de sauvegarde'))
 
 
 def preset_options(preset, cwd):
@@ -228,11 +306,93 @@ def context_menu(win, button, preset):
     button.customContextMenuRequested.connect(show)
 
 
-def resume_codex(win):
-    from dialogs import get_terminal_shell
+def job_args(cmd):
+    if not cmd.strip():
+        return []
+    if os.name != 'nt':
+        import shlex
+        return shlex.split(cmd)
+    import ctypes
+    split = ctypes.windll.shell32.CommandLineToArgvW
+    split.argtypes = (ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int))
+    split.restype = ctypes.POINTER(ctypes.c_wchar_p)
+    argc = ctypes.c_int()
+    argv = split(cmd.strip(), ctypes.byref(argc))
+    if not argv:
+        raise ValueError('Invalid command')
+    try:
+        return argv[:argc.value]
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
+
+
+def run_job(win, cwd):
+    from PyQt6.QtWidgets import QInputDialog
+    cmd, ok = QInputDialog.getText(win, heading(), tr(
+        '直接运行程序和参数，进程退出后自动回收（不经过 Shell）',
+        'Program and arguments. Stops on exit. No shell expansion.',
+        'Programme et arguments. Arrêt à la sortie, sans shell.'))
+    try:
+        args = job_args(cmd) if ok else []
+    except ValueError as exc:
+        QMessageBox.warning(win, heading(), str(exc))
+        return
+    if not args or not args[0]:
+        return
+    ttl = choose(win)
+    if ttl is None:
+        return
+    title = os.path.basename(args[0]) + ' · ' + os.path.basename(cwd)
+    win._add_new_tab(tab_name=title, tab_cwd=cwd)
+    win.terminal.start_process(args, cwd=cwd, managed=dict(title=title, ttl=ttl))
+
+
+def resume_by_id(win):
+    from PyQt6.QtWidgets import QInputDialog
+    import app_config
+    import re
     cwd = (win.terminal.get_cwd() if win.terminal else None) or win._window_cwd
+    key = project_key(cwd)
+    config = app_config.read_config().get('codex_resume_ids', {})
+    ids = config.get(key) if isinstance(config, dict) else []
+    valid = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+    ids = [s for s in ids if isinstance(s, str) and valid.fullmatch(s)] if isinstance(ids, list) else []
+    value, ok = QInputDialog.getItem(win, 'Codex', tr(
+        '选择或粘贴会话 ID（此目录记住最近 10 个）', 'Session ID (last 10 saved here)',
+        'ID de session (10 derniers mémorisés ici)'), ids, 0, True)
+    if not ok:
+        return
+    value = value.strip().lower()
+    if not valid.fullmatch(value):
+        QMessageBox.warning(win, 'Codex', tr('会话 ID 无效', 'Invalid session ID', 'ID invalide'))
+        return
+    def save(c):
+        if not isinstance(c.get('codex_resume_ids'), dict):
+            c['codex_resume_ids'] = {}
+        c['codex_resume_ids'][key] = [value] + [x for x in ids if x != value][:9]
+    app_config.update_config_with(save)
+    resume_codex(win, value, cwd)
+
+
+def resume_codex(win, session_id=None, cwd=None):
+    from dialogs import get_terminal_shell
+    cwd = cwd or (win.terminal.get_cwd() if win.terminal else None) or win._window_cwd
+    if session_id:
+        from uuid import UUID
+        session_id = str(UUID(session_id))
+        for window in QApplication.topLevelWidgets():
+            for idx, group in getattr(window, 'tab_terminals', {}).items():
+                for pane in group:
+                    if getattr(pane, '_resume_id', None) == session_id and (pane.is_starting() or pane.is_running()):
+                        window.show()
+                        window.raise_()
+                        window.activateWindow()
+                        window._focus_terminal_tab(idx, preferred=pane)
+                        return
     win._add_new_tab(tab_name='Codex', tab_cwd=cwd)
-    win.terminal.start_process([get_terminal_shell()], cwd=cwd, preset_commands=['codex resume'])
+    win.terminal._resume_id = session_id
+    command = 'codex resume' + (' ' + session_id if session_id else '')
+    win.terminal.start_process([get_terminal_shell()], cwd=cwd, preset_commands=[command])
 
 
 def populate(menu, win, *, preset=False, term=None):
@@ -241,8 +401,40 @@ def populate(menu, win, *, preset=False, term=None):
         if b:
             menu.addAction(tr('下次关闭时结束', 'End when closed', 'Arrêter à la fermeture'),
                            lambda: end_on_close(win, term, b))
-            menu.addAction(duration(b.ttl) + '…', lambda: renew(win, b.sid, b.ttl, b))
+            menu.addAction(tr('修改期限', 'Duration', 'Durée') + ' · ' + duration(b.ttl) + '…', lambda: renew(win, b.sid, b.ttl, b))
     menu.addAction(create_text(), lambda: create(win, preset))
+
+    def active_folder():
+        current = term if term is not None else win.terminal
+        if current is not None and (sip.isdeleted(current) or getattr(current, '_ssh_recovery', None)):
+            return None
+        return (current.get_cwd() if current else None) or win._window_cwd
+
+    def one_job():
+        cwd = active_folder()
+        if cwd and os.path.isdir(cwd):
+            run_job(win, cwd)
+
+    if not preset:
+        job = menu.addAction(tr('运行单个任务，退出后回收…', 'Run until exit…', 'Exécuter jusqu’à la sortie…'), one_job)
+        menu.aboutToShow.connect(lambda: job.setEnabled(bool(active_folder())))
+    project = menu.addMenu(tr('此目录新建终端', 'New terminals here', 'Nouveaux terminaux ici'))
+
+    def project_menu():
+        project.clear()
+        cwd = active_folder()
+        if not cwd or not os.path.isdir(cwd):
+            project.addAction(tr('无本地目录', 'No local folder', 'Aucun dossier local')).setEnabled(False)
+            return
+        project.addAction(cwd.replace('&', '&&')).setEnabled(False)
+        opt = project_options(cwd)
+        normal = project.addAction(tr('普通终端', 'Ordinary', 'Normal'), lambda: set_project(win, cwd, False))
+        keep = project.addAction((duration(opt['ttl']) if opt else heading()) + '…',
+                                 lambda: set_project(win, cwd, True))
+        for action, checked in ((normal, not opt), (keep, bool(opt))):
+            action.setCheckable(True)
+            action.setChecked(checked)
+    project.aboutToShow.connect(project_menu)
     if not preset:
         submenu = menu.addMenu(tr('新建保活分屏', 'Persistent split', 'Volet persistant'))
         submenu.addAction(tr('左右', 'Side by side', 'Côte à côte'),
@@ -253,6 +445,8 @@ def populate(menu, win, *, preset=False, term=None):
     if not preset and term is None:
         menu.addAction(tr('选择 Codex 对话继续…', 'Resume a Codex conversation…', 'Reprendre une conversation Codex…'),
                        lambda: resume_codex(win))
+        menu.addAction(tr('按 ID 恢复 Codex…', 'Resume Codex by ID…', 'Reprendre Codex par ID…'),
+                       lambda: resume_by_id(win))
     menu.addSeparator()
 
 
@@ -306,32 +500,45 @@ def deadline(info):
     return time.strftime('%m-%d %H:%M', time.localtime(ts)) if ts else duration(0)
 
 
-def renew(parent, sid, ttl, backend=None):
+def renew(parent, sid, ttl, backend=None, *, lease=None):
     value = choose(parent, ttl)
     if value is not None:
         try:
-            host.request(sid, 'renew', ttl=value)
+            host.request(sid, 'renew', ttl=value, lease=lease)
             if backend:
                 backend.ttl = value
+            for window in QApplication.topLevelWidgets():
+                for index, panes in getattr(window, 'tab_terminals', {}).items():
+                    for pane in panes:
+                        active = managed_backend(pane)
+                        if active and active.sid == sid:
+                            active.ttl = value
+                            window.tab_widget.setTabToolTip(index, heading() + ' · ' + duration(value))
         except host.ERRORS as exc:
             QMessageBox.warning(parent, heading(), str(exc))
 
 
 def notify_background(win):
-    if sip.isdeleted(win) or not any(host.directory().glob('*.key')):
+    if sip.isdeleted(win) or not host.directory().is_dir():
         return
 
     def check():
         pending = [s for s in host.sessions() if detached(s)]
-        count.append(len(pending))
+        lost = sum(i['outcome'] == 'lost' for i in host.recent_exits())
+        count.append((len(pending), lost))
     count = []
     def report():
         if sip.isdeleted(win):
             return
         if not count:
             QTimer.singleShot(200, report)
-        elif count[0]:
-            win.statusbar.showMessage(f'{heading()} ({count[0]})', 10000)
+        else:
+            pending, lost = count[0]
+            if pending or lost:
+                msg = f'{heading()} ({pending})'
+                if lost:
+                    msg += ' · ' + tr('近 24 小时失联', 'Lost in 24 h', 'Perdus sur 24 h') + f' ({lost})'
+                win.statusbar.showMessage(msg, 10000)
     threading.Thread(target=check, daemon=True).start()
     QTimer.singleShot(300, report)
 
@@ -347,7 +554,7 @@ def end_sessions(parent, items):
         return
     for info in items:
         try:
-            host.request(info['id'], 'end')
+            host.request(info['id'], 'end', lease=info.get('lease'))
         except host.ERRORS as exc:
             QMessageBox.warning(parent, heading(), str(exc))
 
@@ -377,9 +584,26 @@ def locate(win, info):
                     w.activateWindow()
                     w._focus_terminal_tab(idx, preferred=term)
                     return
-    if not info.get('attached'):
+    if detached(info):
         win._add_new_tab(tab_name=info['title'], tab_cwd=info['cwd'])
         attach(win.terminal, info)
+
+
+def state(info):
+    outcomes = {'lost': tr('宿主失联', 'Host lost', 'Hôte perdu'),
+                'failed': tr('异常退出', 'Failed', 'Échec'),
+                'completed': tr('已完成', 'Completed', 'Terminé'),
+                'expired': tr('已到期', 'Expired', 'Expiré'),
+                'ended': tr('已结束', 'Stopped', 'Arrêté')}
+    if info.get('error'):
+        return outcomes.get(info.get('outcome'), tr('连接待恢复', 'Unavailable', 'Indisponible'))
+    if info.get('ending'):
+        return tr('结束中', 'Stopping', 'Arrêt en cours')
+    if info.get('waiting'):
+        return tr('可能等待输入', 'May need input', 'Saisie possible')
+    if info.get('shell_only'):
+        return tr('仅 Shell', 'Shell only', 'Shell seul')
+    return tr('运行中', 'Running', 'En cours')
 
 
 def manager(win):
@@ -390,7 +614,8 @@ def manager(win):
     tree = QTreeWidget()
     tree.setRootIsDecorated(False)
     tree.setHeaderLabels([heading(), tr('到期', 'Expires', 'Échéance'), tr('运行', 'Uptime', 'Durée'),
-                          'CPU', tr('内存', 'Memory', 'Mémoire'), tr('最后输出', 'Last output', 'Dernière sortie')])
+                          'CPU', tr('内存', 'Memory', 'Mémoire'), tr('最后输出', 'Last output', 'Dernière sortie'),
+                          tr('状态', 'State', 'État')])
     tree.setColumnWidth(0, 320)
     tree.setColumnWidth(1, 150)
     layout.addWidget(tree)
@@ -434,9 +659,27 @@ def manager(win):
 
     open_btn = action(tr('接管 / 定位', 'Attach / Locate', 'Reprendre / Localiser'), take)
     preview_btn = action(tr('预览', 'Preview', 'Aperçu'), preview)
-    change = action(tr('修改期限', 'Duration', 'Durée'), lambda i: renew(dialog, i['id'], i['ttl']))
+    change = action(tr('修改期限', 'Duration', 'Durée'), lambda i: renew(dialog, i['id'], i['ttl'], lease=i.get('lease')))
     extend = action('+2 h', lambda i: extend_session(dialog, i))
     end = action(tr('结束', 'End', 'Arrêter'), lambda i: end_sessions(dialog, [i]))
+    controls = QHBoxLayout()
+    layout.addLayout(controls)
+    def batch(take):
+        targets = [s for s in items.values() if detached(s)]
+        if take:
+            dialog.accept()
+        for item in targets:
+            if take:
+                locate(win, item)
+            elif item['deadline']:
+                extend_session(dialog, item)
+
+    take_all = QPushButton(tr('全部接管', 'Attach all', 'Tout reprendre'))
+    take_all.clicked.connect(lambda: batch(True))
+    plus_all = QPushButton(tr('全部续时 +2 h', 'Extend all +2 h', 'Prolonger tous +2 h'))
+    plus_all.clicked.connect(lambda: batch(False))
+    controls.addWidget(take_all)
+    controls.addWidget(plus_all)
     controls.addStretch()
     all_btn = QPushButton(tr('结束全部后台终端…', 'End all detached…', 'Arrêter tous les terminaux détachés…'))
     all_btn.clicked.connect(lambda: end_sessions(dialog, [i for i in items.values() if detached(i)]))
@@ -450,12 +693,16 @@ def manager(win):
         end.setEnabled(valid and detached(info))
         extend.setEnabled(valid and detached(info) and bool(info['deadline']))
         all_btn.setEnabled(any(detached(item) for item in items.values()))
+        take_all.setEnabled(all_btn.isEnabled())
+        plus_all.setEnabled(any(detached(i) and i['deadline'] for i in items.values()))
 
     def refresh(rows):
         now = time.time()
         nodes = {tree.topLevelItem(n).data(0, Qt.ItemDataRole.UserRole): tree.topLevelItem(n)
                  for n in range(tree.topLevelItemCount())}
         items.clear()
+        live = {i['id'] for i in rows}
+        rows.extend(i for i in host.recent_exits() if i['id'] not in live)
         for i in sorted(rows, key=lambda x: x.get('deadline') or float('inf')):
             sid = i['id']
             items[sid] = i
@@ -463,10 +710,14 @@ def manager(win):
             if node is None:
                 node = QTreeWidgetItem(tree)
                 node.setData(0, Qt.ItemDataRole.UserRole, sid)
-            node.setText(0, label(i))
+            node.setText(6, state(i))
+            node.setText(0, label(i) if not i.get('outcome') else '#' + sid[:6])
             node.setToolTip(0, i.get('error') or i['cwd'])
             if i.get('error'):
-                node.setText(1, tr('连接待恢复', 'Unavailable', 'Indisponible'))
+                for col in range(1, 6):
+                    node.setText(col, '')
+                if i.get('stamp'):
+                    node.setText(1, time.strftime('%m-%d %H:%M', time.localtime(i['stamp'])))
                 continue
             node.setText(1, deadline(i))
             if i.get('last_output'):
@@ -476,9 +727,11 @@ def manager(win):
             if sid in last and 'cpu_time' in i:
                 ts, cpu = last[sid]
                 node.setText(3, f"{max(0, i['cpu_time'] - cpu) * 100 / max(.01, now - ts):.1f}%")
-            if 'rss' in i:
+            if 'rss' in i and 'cpu_time' in i:
                 last[sid] = now, i['cpu_time']
                 node.setText(4, f"{i['rss']/1048576:.1f} MiB")
+        for sid in last.keys() - live:
+            del last[sid]
         for node in nodes.values():
             tree.takeTopLevelItem(tree.indexOfTopLevelItem(node))
         enable()
@@ -496,7 +749,7 @@ def detached(item):
 
 def extend_session(parent, item):
     try:
-        host.request(item['id'], 'renew', ttl=7200, extend=True)
+        host.request(item['id'], 'renew', ttl=7200, extend=True, lease=item.get('lease'))
     except host.ERRORS as exc:
         QMessageBox.warning(parent, heading(), str(exc))
 
@@ -521,6 +774,36 @@ def poll(parent, op, callback, interval):
     tick()
 
 
+class ResourceAlerts:
+    def __init__(self):
+        self.samples = {}
+        self.notified = set()
+
+    def check(self, rows, now):
+        busy = set()
+        if len(rows) >= 8:
+            busy.add('count')
+        samples = {}
+        for row in rows:
+            sid = row['id']
+            if 'cpu_time' not in row:
+                continue
+            cpu = row['cpu_time']
+            last, before, since = self.samples.get(sid, (now, cpu, None))
+            high = row.get('rss', 0) >= 2 * 1024 ** 3 or (now > last and cpu - before >= .8 * (now - last))
+            if not high or now - last > 20:
+                since = None
+            elif since is None:
+                since = now
+            elif now - since >= 60:
+                busy.add(sid)
+            samples[sid] = now, cpu, since
+        self.samples = samples
+        new = busy - self.notified
+        self.notified = busy
+        return new
+
+
 def tray():
     from PyQt6.QtCore import QLockFile
     from PyQt6.QtWidgets import QSystemTrayIcon
@@ -540,6 +823,7 @@ def tray():
     menu = QMenu()
     icon.setContextMenu(menu)
     warned = set()
+    alerts = ResourceAlerts()
 
     def reopen(sid=''):
         try:
@@ -551,16 +835,27 @@ def tray():
         if menu.isVisible() or app.activeModalWidget():
             return
         background = [i for i in rows if detached(i)]
+        if not background and any(i.get('error') for i in rows):
+            return
         if not background:
             icon.hide()
             app.quit()
             return
         icon.setToolTip(f'{heading()} ({len(background)})')
+        icon.show()
         menu.clear()
+        warned.intersection_update((i['id'], i['deadline']) for i in background)
+        high = alerts.check(background, time.monotonic())
+        if high:
+            names = [label(i) for i in background if i['id'] in high]
+            icon.showMessage(heading(), tr('后台终端较多或资源占用较高', 'Many sessions or high resource use',
+                                          'Nombre ou charge élevés') + ' · ' + (', '.join(names) or str(len(background))))
         for i in background:
             group = menu.addMenu(label(i) + '   ' + deadline(i))
+            if i['deadline']:
+                group.addAction('+2 h', lambda _, x=i: extend_session(None, x))
             group.addAction(tr('接管', 'Attach', 'Reprendre'), lambda _, x=i: reopen(x['id']))
-            group.addAction(tr('修改期限', 'Duration', 'Durée'), lambda _, x=i: renew(None, x['id'], x['ttl']))
+            group.addAction(tr('修改期限', 'Duration', 'Durée'), lambda _, x=i: renew(None, x['id'], x['ttl'], lease=x.get('lease')))
             group.addAction(tr('结束…', 'End…', 'Arrêter…'), lambda _, x=i: end_sessions(None, [x]))
             key = i['id'], i['deadline']
             if i['deadline'] and i['deadline'] - time.time() <= 300 and key not in warned:
@@ -570,8 +865,8 @@ def tray():
         menu.addAction(heading() + '…', lambda: reopen())
         menu.addAction(tr('结束全部后台终端…', 'End all detached…', 'Tout arrêter…'),
                        lambda: end_sessions(None, background))
-        icon.show()
-    poll(app, 'status', update, 3000)
+    icon.messageClicked.connect(lambda: reopen())
+    poll(app, 'metrics', update, 5000)
     app.exec()
 
 

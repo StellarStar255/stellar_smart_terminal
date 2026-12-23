@@ -4239,8 +4239,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 启动 shell 进程
         options = {}
         if managed is None and manual:
-            from session_ui import preset_options
-            managed = preset_options(preset, working_dir)
+            from session_ui import preset_options, project_options
+            managed = preset_options(preset, working_dir) or project_options(working_dir, preset.get('name'))
         if managed is not None:
             options['managed'] = managed
         if manual and preset.get('commands'):

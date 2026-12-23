@@ -408,3 +408,267 @@ def test_repeated_immediate_reconnect(home):
             b.listen()
     finally:
         b.stop()
+
+
+def test_close_policy_allows_upgrade_and_verified_shutdown(home):
+    from types import SimpleNamespace
+    from session_update import describe, tracked_processes, wait_for_shutdown
+    application()
+    b = launch(home)
+    try:
+        assert b.transmit(b'C')
+        b.keep = False
+        plan = [(SimpleNamespace(_backend=b), b, 'Orchard')], list(h.sessions())
+        for quit_all in (False, True):
+            assert len(describe(plan, True, True, quit_all=quit_all)) == 1
+        tracked = tracked_processes(plan)
+        b.stop(detach=True)
+        assert wait_for_shutdown(None, tracked, plan[1])
+        assert not tracked
+        assert list(h.recent_exits())[0]['outcome'] == 'ended'
+    finally:
+        b.stop()
+
+
+def test_slow_reader_coalesces_without_losing_lease(monkeypatch):
+    from terminal_sequences import TerminalSequenceBuffer
+    import queue
+    import codecs
+    host = h.Host('a' * 32)
+    host.decoder = codecs.getincrementaldecoder('utf-8')('replace')
+    host.framer = TerminalSequenceBuffer()
+    host.screen, host.stream = new_screen(80, 24)
+    host.owner = queue.SimpleQueue()
+    host.can_sync = host.end_on_loss = True
+    monkeypatch.setattr(h, 'LIMIT', 12)
+    host.output(b'first')
+    host.output(b' second third')
+    host.output(b' fourth')
+    assert host.resync and host.owner and not host.ending
+    packets = []
+
+    class Receiver:
+        def send_bytes(self, packet):
+            packets.append(packet)
+            if len(packets) == 1:
+                host.output(b' next')
+                host.owner.put(None)
+
+    host.pump(Receiver(), host.owner)
+    assert [p[:1] for p in packets] == [b'S', b'O', b'X']
+    screen, _ = restore(json.loads(packets[0][9:]), 80, 24)
+    assert screen.display[0].startswith('first second third fourth')
+    assert int.from_bytes(packets[1][1:9], 'big') == 4
+    assert not host.resync and host.pending == 0
+
+
+def test_resource_reminders_are_sustained_and_reset():
+    from session_ui import ResourceAlerts
+    alarms = ResourceAlerts()
+    row = dict(id='pear', rss=2 * 1024**3, cpu_time=0)
+    for t in range(0, 60, 5):
+        assert not alarms.check([row], t)
+    assert alarms.check([row], 60) == {'pear'}
+    assert not alarms.check([row], 65)
+    assert not alarms.check([], 70)
+    assert alarms.check([dict(id=str(i)) for i in range(8)], 75) == {'count'}
+    for t in range(80, 145, 5):
+        assert not alarms.check([dict(row, rss=0, cpu_time=t)], t)
+    assert alarms.check([dict(row, rss=0, cpu_time=145)], 145) == {'pear'}
+
+
+def test_project_default_and_history_expiry(home, monkeypatch):
+    import app_config
+    import session_ui
+    config = {}
+    monkeypatch.setattr(app_config, 'read_config', lambda: config)
+    monkeypatch.setattr(app_config, 'update_config_with', lambda fn: (fn(config), True)[1])
+    monkeypatch.setattr(session_ui, 'choose', lambda p, t: 1800)
+    session_ui.set_project(None, home, True)
+    assert session_ui.project_options(home)['ttl'] == 1800
+    assert session_ui.project_options(os.path.join(home, 'other')) is None
+    session_ui.set_project(None, home, False)
+    assert session_ui.project_options(home) is None
+    file = h.credential('b' * 32)
+    h.record_exit(file, 'lost')
+    assert list(h.recent_exits())[0]['outcome'] == 'lost'
+    os.utime(file.with_suffix('.exit'), (1, 1))
+    assert not list(h.recent_exits())
+
+
+def test_codex_exact_id_does_not_replay_or_interpolate(home, monkeypatch):
+    from unittest.mock import Mock
+    import session_ui
+    application()
+    win = Mock()
+    win.terminal.get_cwd.return_value = home
+    sid = '11111111-1111-4111-8111-111111111111'
+    with pytest.raises(ValueError):
+        session_ui.resume_codex(win, sid + ' && echo bad')
+    win._add_new_tab.assert_not_called()
+    session_ui.resume_codex(win, sid)
+    assert win.terminal.start_process.call_args.kwargs['preset_commands'] == ['codex resume ' + sid]
+
+
+def test_gui_cell_replacement(home):
+    import threading
+    from main_window import MainWindow
+    app = application()
+    win = MainWindow()
+    t = win.terminal
+    t.start_process([sys.executable, '-c', 'print("green");input()'], cwd=home,
+                    managed=dict(title='Leaf', tray=False))
+    try:
+        wait(lambda: t.is_running() and 'green' in str(t.screen.display), app)
+        frame, stream = new_screen(t.term_cols, t.term_rows)
+        stream.feed('orchard')
+        worker = threading.Thread(target=t._backend.on_frame, args=(snapshot(frame),))
+        worker.start()
+        wait(lambda: not worker.is_alive(), app)
+        assert 'orchard' in str(t.screen.display)
+    finally:
+        t.stop_process()
+
+
+def test_one_shot_completion_and_prompt(home):
+    import session_ui
+    assert session_ui.job_args('plant "two words"') == ['plant', 'two words']
+    b = h.ManagedBackend(title='Orchard', tray=False)
+    try:
+        assert b.start([sys.executable, '-u', '-c', 'print("Continue? [Y/n]");input()'], home, 80, 24)
+        b.listen()
+        wait(lambda: h.request(b.sid, 'metrics').get('waiting'))
+        b.write(b'y\r')
+        wait(lambda: list(h.recent_exits()))
+        assert list(h.recent_exits())[0]['outcome'] == 'completed'
+        assert not list(h.sessions())
+    finally:
+        b.stop()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='bash updater')
+def test_launch_failure_rolls_back_isolated_bundle(tmp_path):
+    import app_updater
+    bundle, new = tmp_path / 'Old.app', tmp_path / 'Next.app'
+    bundle.mkdir()
+    new.mkdir()
+    (bundle / 'original').touch()
+    script = app_updater.build_updater_script(99999999, str(bundle), str(new), workdir='')
+    # Substitute verification and launch only within this disposable script.
+    script = script.replace('/usr/bin/codesign', 'fake_sign')
+    setup = ('fake_sign() { echo TeamIdentifier=' + app_updater.MAC_TEAM_ID + '; }\n'
+             'xattr() { true; }\nopen() { test -e "$1/original" && touch "$1/reopened"; }\n')
+    path = tmp_path / 'run.sh'
+    path.write_text(setup + script)
+    result = subprocess.run(['bash', str(path)], timeout=8)
+    assert result.returncode == 1
+    assert (bundle / 'reopened').is_file() and (bundle / 'original').exists()
+    assert new.is_dir()
+
+
+def test_runtime_prune_is_conservative(home):
+    root = h.private_dir()
+    current, old, unrelated = [root / ('runtime-' + name) for name in ('current', 'old', 'unrelated')]
+    for folder in current, old, unrelated:
+        folder.mkdir()
+        if folder != unrelated:
+            marker = folder / '.stellar-runtime'
+            marker.touch()
+            os.utime(marker, (1, 1))
+    key = h.credential('a' * 32)
+    key.touch()
+    h.prune_runtimes(current)
+    assert old.exists()
+    key.unlink()
+    h.prune_runtimes(current)
+    assert not old.exists() and current.exists() and unrelated.exists()
+
+
+def test_project_menu_tracks_active_tab(home, monkeypatch):
+    import session_ui
+    from main_window import MainWindow
+    from PyQt6.QtWidgets import QMenu
+    from pathlib import Path
+    application()
+    win = MainWindow()
+    menu = QMenu(win)
+    session_ui.populate(menu, win)
+    project = next(action.menu() for action in menu.actions() if action.menu())
+    second = Path(home) / 'Garden'
+    second.mkdir()
+    for folder in [home, str(second)]:
+        monkeypatch.setattr(win.terminal, 'get_cwd', lambda: folder)
+        project.aboutToShow.emit()
+        assert project.actions()[0].text() == folder
+
+
+def test_quit_all_checks_detached_and_attached(home, monkeypatch):
+    import session_update as update
+    from main_window import MainWindow
+    app = application()
+    win = MainWindow()
+    term = win.terminal
+    detached = launch(home)
+    detached.stop(detach=True)
+    wait(lambda: not h.request(detached.sid, 'status')['attached'])
+    term.start_process([sys.executable, '-c', 'input()'], cwd=home,
+                       managed=dict(title='Leaf', tray=False))
+    wait(term.is_running, app)
+    closed = []
+    warnings = []
+    monkeypatch.setattr(update, 'windows', lambda _: [win])
+    monkeypatch.setattr(update, 'confirm', lambda *a: True)
+    monkeypatch.setattr(update.QMessageBox, 'warning', lambda *a: warnings.append(a))
+    monkeypatch.setattr(MainWindow, '_write_workspace_snapshot', staticmethod(lambda: None))
+    monkeypatch.setattr(win, '_close_all_windows_as_batch', lambda: closed.append(list(h.sessions())))
+    try:
+        update.quit_everything(win)
+        assert not warnings
+        assert closed == [[]]
+        assert not term.is_running()
+    finally:
+        term.stop_process()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='bash updater')
+@pytest.mark.parametrize('changed', [True, False])
+def test_cancelled_linux_update_only_reopens_intact_app(tmp_path, changed):
+    import app_updater
+    exe = tmp_path / 'app'
+    exe.write_text('#!/bin/bash\ntouch "$0.reopened"\n')
+    exe.chmod(0o700)
+    script = app_updater.build_updater_sh_linux(99999999, str(tmp_path / 'pkg.deb'), str(exe))
+    # Stand in for GNU stat and the package manager on every Unix test host.
+    setup = ('stat() { cat "$EXE"; }\npkexec() { '
+             + ('echo changed >> "$EXE"; ' if changed else '') + 'return 1; }\n')
+    path = tmp_path / 'run.sh'
+    path.write_text(setup + script)
+    result = subprocess.run(['bash', str(path)], timeout=8)
+    assert result.returncode == 1
+    if changed:
+        assert not (tmp_path / 'app.reopened').exists()
+    else:
+        wait(lambda: (tmp_path / 'app.reopened').exists())
+
+
+def test_output_burst_real_ipc_resumes_deltas(home, monkeypatch):
+    from pathlib import Path
+    launcher = Path(home) / 'tiny_queue.py'
+    launcher.write_text('import sys\nsys.path.insert(0, ' + repr(str(Path(h.__file__).parent)) +
+                        ')\nimport session_host as host\nhost.LIMIT = 128\nhost.run_host(sys.argv[-1])\n')
+    monkeypatch.setattr(h, 'runtime', lambda: [sys.executable, str(launcher)])
+    b = h.ManagedBackend(title='Orchard', tray=False)
+    frames, output = [], []
+    b.on_frame = frames.append
+    b.on_output = output.append
+    command = [sys.executable, '-u', '-c', 'input();print("g"*2048);input();print("mint");input()']
+    try:
+        assert b.start(command, home, 80, 24)
+        b.listen()
+        assert b.write(b'run\r')
+        wait(lambda: bool(frames))
+        assert b.write(b'next\r')
+        wait(lambda: b'mint' in b''.join(output))
+        assert h.request(b.sid, 'status')['attached']
+    finally:
+        b.stop()

@@ -32,7 +32,7 @@ def signature(plan):
     tasks, sessions = plan
     return (set((id(t), id(b), bool(managed_backend(t))) for t, b, _ in tasks),
             {s['id']: (s.get('attached'), s.get('deadline'), s.get('ttl'), s.get('ending'),
-                       s.get('error'), s.get('protocol')) for s in sessions})
+                       s.get('error'), s.get('protocol'), s.get('pid'), s.get('host'), s.get('lease')) for s in sessions})
 
 
 def describe(plan, compatible, reopen, *, quit_all=False):
@@ -46,12 +46,12 @@ def describe(plan, compatible, reopen, *, quit_all=False):
     seen = set()
     stops = tr('将结束', 'Will stop', 'Arrêt')
     for term, backend, title in tasks:
-        if managed_backend(term):
+        if isinstance(backend, host.ManagedBackend):
             info = live.get(backend.sid, {})
             if not info.get('attached') or info.get('pid') != backend._child_pid:
                 raise ValueError(unknown)
             seen.add(backend.sid)
-            if not quit_all:
+            if not quit_all and backend.keep:
                 action = tr('重新接管', 'Reconnect', 'Reprise') if reopen else duration(info['ttl'])
                 lines.append(action + '   ' + label(info))
                 continue
@@ -110,26 +110,92 @@ def preflight(parent, compatible, reopen, *, quit_all=False, app_path=None):
         return False
 
 
+def tracked_processes(plan):
+    import psutil
+    tasks, sessions = plan
+    ids = {s[k] for s in sessions for k in ('host', 'pid')}
+    ids.update(getattr(b, '_child_pid', None) for _, b, _ in tasks)
+    tracked = set()
+    for pid in ids:
+        if not isinstance(pid, int) or pid <= 0:
+            continue
+        try:
+            p = psutil.Process(pid)
+            tracked.add(p)
+            tracked.update(p.children(recursive=True))
+        except psutil.NoSuchProcess:
+            continue
+    return tracked
+
+
+def wait_for_shutdown(parent, tracked, sessions):
+    import psutil
+    import time
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QProgressDialog
+    progress = QProgressDialog(tr('正在结束终端…', 'Stopping terminals…', 'Arrêt des terminaux…'),
+                               '', 0, 0, parent)
+    progress.setCancelButton(None)
+    progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+    progress.setMinimumDuration(300)
+    until = time.monotonic() + 18
+    try:
+        while True:
+            for p in list(tracked):
+                try:
+                    if not p.is_running() or p.status() == psutil.STATUS_ZOMBIE:
+                        tracked.remove(p)
+                except psutil.NoSuchProcess:
+                    tracked.remove(p)
+            files = [host.directory() / (s['id'] + '.key') for s in sessions]
+            if not tracked and not any(f.exists() for f in files):
+                return True
+            if time.monotonic() >= until:
+                return False
+            progress.setValue(0)
+            QApplication.processEvents()
+            time.sleep(.05)
+    finally:
+        progress.close()
+        progress.deleteLater()
+
+
 def quit_everything(parent):
     plan = preflight(parent, True, False, quit_all=True)
     if not plan:
         return
+    import psutil
     tasks, sessions = plan
+    try:
+        tracked = tracked_processes(plan)
+    except psutil.Error as exc:
+        QMessageBox.warning(parent, 'Stellar Terminal', str(exc))
+        return
     for info in sessions:
         if not info['attached']:
             try:
-                host.request(info['id'], 'end')
+                host.request(info['id'], 'end', lease=info.get('lease'))
             except host.ERRORS as exc:
                 QMessageBox.warning(parent, 'Stellar Terminal', str(exc))
                 return
-    for term, backend, _ in tasks:
-        if managed_backend(term):
-            backend.end_on_cleanup = True
     from window_host import host_class
     cls = host_class(parent)
     cls._exit_prepared = True
     try:
         cls._write_workspace_snapshot()
+        for term, backend, _ in tasks:
+            if term._backend is backend:
+                term.stop_process()
+        try:
+            stopped = wait_for_shutdown(parent, tracked, sessions) and not any(inventory(parent))
+        except (OSError, ValueError, psutil.Error):
+            stopped = False
+        if not stopped:
+            details = ', '.join(str(pid) for pid in sorted(p.pid for p in tracked))
+            QMessageBox.warning(parent, 'Stellar Terminal', tr(
+                '仍有进程未确认退出，请检查后台终端。', 'Some processes may still be running. Check background terminals.',
+                'Vérifiez les processus restants.') + ('\nPID ' + details if details else ''))
+            return
         parent._close_all_windows_as_batch()
     finally:
         cls._exit_prepared = False

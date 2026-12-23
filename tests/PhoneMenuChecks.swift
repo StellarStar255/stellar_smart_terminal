@@ -228,6 +228,21 @@ final class MenuTests: XCTestCase {
         app.alerts.firstMatch.buttons["取消"].tap()
     }
 
+    func testBackgroundGrant() {
+        let app = launch(["-ProjectPicker", "-BackgroundGrant"])
+        let row = app.buttons["Studio Mix"].firstMatch
+        if !row.waitForExistence(timeout: 1) {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 4))
+        row.tap()
+        XCTAssertTrue(app.buttons["接管"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["续时 2 小时"].firstMatch.exists)
+        app.buttons["结束…"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["结束终端及其进程"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["未保存的工作可能丢失。"].firstMatch.exists)
+    }
+
     func testProjectPicker() {
         let app = launch(["-ProjectPicker"])
         let add = app.buttons["pane.newTerminal"].firstMatch

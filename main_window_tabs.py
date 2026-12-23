@@ -64,7 +64,13 @@ class TabSplitMixin:
         cwd = terminal.get_cwd() if terminal else None
         cwd = cwd or pane_layout.pending_directory(terminal) or self._window_cwd
         idx = self._add_new_tab(tab_cwd=cwd)
-        self._start_empty_terminal_shell()
+        from session_ui import project_options
+        options = project_options(cwd)
+        if options:
+            self.terminal.set_working_dir(cwd)
+            self.terminal.start_process([get_terminal_shell()], cwd=cwd, managed=options)
+        else:
+            self._start_empty_terminal_shell()
         return idx
 
     @staticmethod

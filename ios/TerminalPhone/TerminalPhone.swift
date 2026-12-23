@@ -299,6 +299,8 @@ struct Console: View {
     @Environment(\.verticalSizeClass) private var verticalSize
     @StateObject private var link = Link()
     @State private var creating = false
+    @State private var endingBackground: (project: Project, origin: Link.MenuContext)?
+    @State private var backgroundChoice: (project: Project, origin: Link.MenuContext)?
     @State private var launchChoice: (project: Project, origin: Link.MenuContext)?
     @State private var scanning = false
     @State private var renamingComputer: Invite?
@@ -801,6 +803,30 @@ struct Console: View {
         }
     }
 
+    private func manageBackground(_ kind: String, _ session: Project, _ origin: Link.MenuContext) {
+        guard link.acceptsMenu(origin, allowed: launchBlocker == nil && link.backgroundSessions.contains(session))
+        else { return }
+        _ = link.create(kind, project: session.id)
+    }
+
+    @ViewBuilder private var backgroundSection: some View {
+        if !link.readOnly && !link.backgroundSessions.isEmpty {
+            Section("后台终端") {
+                ForEach(link.backgroundSessions) { session in
+                    Button {
+                        backgroundChoice = (session, link.menuContext)
+                    } label: {
+                        HStack {
+                            Text(session.name).lineLimit(2).multilineTextAlignment(.leading)
+                            Spacer()
+                            Image(systemName: "ellipsis.circle")
+                        }
+                    }.disabled(launchBlocker != nil)
+                }
+            }
+        }
+    }
+
     private func paneList(_ titles: Link.PaneTitles) -> some View {
         List {
             if link.missingSession {
@@ -819,6 +845,7 @@ struct Console: View {
             Picker("状态", selection: $filter) {
                 ForEach(Link.PaneFilter.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
             }
+            backgroundSection
             if !link.readOnly && !link.projects.isEmpty {
                 NavigationLink {
                     projectChooser
@@ -912,6 +939,24 @@ struct Console: View {
             paneList(titles)
             .safeAreaInset(edge: .bottom, spacing: 0) { menuWarning }
             .searchable(text: $paneQuery, prompt: "搜索终端、项目或已看过的输出")
+            .confirmationDialog(backgroundChoice?.project.name ?? "", isPresented: Binding(
+                get: { backgroundChoice != nil }, set: { if !$0 { backgroundChoice = nil } }
+            ), titleVisibility: .visible, presenting: backgroundChoice) { choice in
+                Button("接管") { manageBackground("attach", choice.project, choice.origin) }
+                if choice.project.id.hasPrefix("timed-") {
+                    Button("续时 2 小时") { manageBackground("extend", choice.project, choice.origin) }
+                }
+                Button("结束…", role: .destructive) { endingBackground = choice }
+                Button("取消", role: .cancel) {}
+            }
+            .alert(endingBackground?.project.name ?? "", isPresented: Binding(
+                get: { endingBackground != nil }, set: { if !$0 { endingBackground = nil } }
+            ), presenting: endingBackground) { choice in
+                Button("结束终端及其进程", role: .destructive) {
+                    manageBackground("end", choice.project, choice.origin)
+                }
+                Button("取消", role: .cancel) {}
+            } message: { _ in Text("未保存的工作可能丢失。") }
             .confirmationDialog(paneOptions?.title ?? "", isPresented: Binding(
                 get: { paneOptions != nil }, set: { if !$0 { paneOptions = nil } }
             ), titleVisibility: .visible, presenting: paneOptions) { option in

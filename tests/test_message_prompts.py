@@ -437,7 +437,7 @@ def test_update_dialog_layout(app, language, can_install):
     parent.deleteLater()
 
 
-@pytest.mark.parametrize('action', ['install', 'page', 'escape', 'manual', 'fallback'])
+@pytest.mark.parametrize('action', ['install', 'compatible', 'page', 'escape', 'manual', 'fallback'])
 def test_update_dialog_actions(app, action):
     from main_window_update import UpdateMixin
     from PyQt6.QtWidgets import QWidget
@@ -450,6 +450,8 @@ def test_update_dialog_actions(app, action):
     window.statusbar = Mock()
     window._start_update_download = Mock()
     info = dict(tag='v99.2', asset=None if action == 'fallback' else {'size': 42})
+    if action == 'compatible':
+        info['notes'] = '<!-- stellar-session-v1 -->'
     seen = []
 
     def choose():
@@ -458,7 +460,7 @@ def test_update_dialog_actions(app, action):
         if action in ('escape', 'manual'):
             QTest.keyClick(box, Qt.Key.Key_Escape)
         else:
-            key = 'update.download_install' if action == 'install' else 'update.open_page'
+            key = 'update.download_install' if action in ('install', 'compatible') else 'update.open_page'
             for button in box.findChildren(QPushButton):
                 if button.text() == t(key):
                     button.click()
@@ -473,8 +475,9 @@ def test_update_dialog_actions(app, action):
         assert seen == [None]
         assert page.called == (action in ('page', 'fallback'))
         assert update.called == (action == 'escape')
-        if action == 'install':
-            window._start_update_download.assert_called_once_with(info['asset'])
+        if action in ('install', 'compatible'):
+            window._start_update_download.assert_called_once_with(
+                dict(info['asset'], session_protocol_v1=action == 'compatible'))
         else:
             window._start_update_download.assert_not_called()
     window.deleteLater()
@@ -592,7 +595,8 @@ def test_update_cancel_before_queued_completion(app, tmp_path, cancel):
 
 
 @pytest.mark.parametrize('saved', [None, False, True])
-def test_update_download_retry_and_restart_preference(app, saved):
+def test_update_download_retry_and_restart_preference(app, saved, tmp_path, monkeypatch):
+    monkeypatch.setenv('STELLAR_SESSION_HOME', str(tmp_path / 'hosts'))
     from unittest.mock import Mock
     from PyQt6.QtWidgets import QWidget
     from main_window_update import UpdateMixin
@@ -603,6 +607,8 @@ def test_update_download_retry_and_restart_preference(app, saved):
 
     window = Window()
     window.statusbar = Mock()
+    window.tab_terminals = {}
+    window._finish_recording_saves = Mock(return_value=True)
     window._stash_windows_for_restore = Mock()
     window._close_all_windows_as_batch = Mock()
     config = {} if saved is None else {'update_reopen_windows': saved}
@@ -633,7 +639,10 @@ def test_update_download_retry_and_restart_preference(app, saved):
         second.finished_ok.emit('example.zip')
         second.finished.emit()
         assert seen == [saved is not False]
-        assert save.call_args.args[0] == {'update_reopen_windows': not seen[0]}
+        window._finish_recording_saves.assert_called_once_with(can_cancel=True)
+        assert save.call_args_list[0].args[0] == {'update_reopen_windows': not seen[0]}
+        if seen[0]:
+            assert save.call_args.args[0]['update_restore_windows']['skip'] is True
         assert window._stash_windows_for_restore.called == (not seen[0])
         install.assert_called_once()
         window._close_all_windows_as_batch.assert_called_once()

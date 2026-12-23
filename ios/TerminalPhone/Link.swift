@@ -840,6 +840,7 @@ final class Link: ObservableObject {
         }
     }
     @Published var projects: [Project] = []
+    @Published private(set) var backgroundSessions: [Project] = []
     @Published private var favorites: Set<String> = []
 
     var orderedProjects: [Project] {
@@ -1187,9 +1188,10 @@ final class Link: ObservableObject {
     }
 
     func create(_ kind: String, project: String) -> Bool {
-        guard frozen == nil, kind == "shell" || kind == "codex" else { return false }
+        let background = ["attach", "extend", "end"].contains(kind)
+        guard frozen == nil, background || kind == "shell" || kind == "codex" else { return false }
         guard suspension == nil, !readOnly, let ws = socket, control || waitingForTerminal, !sending, !switching, !target.isEmpty,
-              projects.contains(where: { $0.id == project }) else {
+              (background ? backgroundSessions : projects).contains(where: { $0.id == project }) else {
             warnMenu("当前无法启动，请检查连接和项目权限")
             return false
         }
@@ -2943,6 +2945,10 @@ final class Link: ObservableObject {
                             self.visitedOrder.removeAll { !live.contains($0) }
                             self.visitedScreens = self.visitedScreens.filter { live.contains($0.key) }
                         }
+                        self.backgroundSessions = (reply["backgroundSessions"] as? [[String: String]] ?? []).compactMap { row in
+                            guard let id = row["id"], let title = row["name"] else { return nil }
+                            return Project(id: id, name: title)
+                        }
                         self.projects = (reply["projects"] as? [[String: String]] ?? []).compactMap { row in
                             guard let key = row["id"], let path = row["name"] else { return nil }
                             return Project(id: key, name: path)
@@ -3010,6 +3016,9 @@ final class Link: ObservableObject {
                     }
                 }
                 if let ok = reply["accepted"] as? Bool {
+                    if ok, let result = reply["backgroundResult"] as? String {
+                        self.showDelivery(result == "extend" ? "已续时 2 小时" : "已请求结束终端", temporary: true)
+                    }
                     let changedLine = ok && reply["inputRevision"] != nil && self.returnRetry != nil
                     if ok, let revision = reply["inputRevision"] as? String {
                         self.inputState = revision.isEmpty ? .idle : .mine
@@ -3719,6 +3728,7 @@ final class Link: ObservableObject {
         events = []
         notice = nil
         projects = []
+        backgroundSessions = []
         panes = []
         lastTyped = nil
         typingTicket = nil

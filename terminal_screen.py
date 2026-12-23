@@ -24,6 +24,21 @@ from pyte.screens import Char, StaticDefaultDict, wcwidth
 
 from terminal_graphics import TerminalGraphics
 
+# 交互等待页脚标记：只在程序等待用户操作期间显示、回答后即消失的文案
+# （Claude Code 确认框的 "Esc to cancel"、CLI 的 y/n 询问等）。
+# 不能用问题正文（如 "Do you want"）做标记——回答后正文会残留在回显里。
+# 注意不要加 "esc to interrupt"，那是 Claude 运行中显示的，不是等待操作。
+INTERACTION_MARKERS = (
+    'esc to cancel',
+    'esc to exit',
+    'enter to confirm',
+    'press enter to continue',
+    '(y/n',
+    '[y/n',
+    'y/n)',
+    'yes/no',
+)
+
 # 只给 OSC 8 覆盖的单元格附加地址。滚动和重排沿用原有的字符对象。
 LinkedChar = namedtuple("LinkedChar", (*Char._fields, "hyperlink"))
 

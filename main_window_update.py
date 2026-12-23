@@ -193,6 +193,9 @@ class UpdateMixin:
             return
 
         notes = (info.get('notes') or '').strip()
+        marker = '<!-- stellar-session-v1 -->'
+        supports_sessions = marker in notes
+        notes = notes.replace(marker, '').strip()
         # 打包版（mac/Windows）且该 release 带对应平台产物才提供一键安装
         can_install = (app_updater.can_self_update()
                        and info.get('asset') is not None)
@@ -204,7 +207,7 @@ class UpdateMixin:
         if result == UpdateDialog.OPEN_PAGE:
             QDesktopServices.openUrl(QUrl(app_updater.RELEASES_PAGE))
         elif can_install and result == UpdateDialog.DialogCode.Accepted:
-            self._start_update_download(dict(info['asset'], session_protocol_v1='<!-- stellar-session-v1 -->' in notes))
+            self._start_update_download(dict(info['asset'], session_protocol_v1=supports_sessions))
         elif auto:
             # 自动提醒被取消：这个版本别再弹角标（出更新的版本会重新提醒）
             app_config.update_config({'update_skipped_tag': latest_tag},

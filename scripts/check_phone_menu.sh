@@ -102,6 +102,9 @@ extension Link {
             current = venue
             computers = [venue]
             projects = [Project(id: "studio", name: "/Samples/Studio")]
+            if ProcessInfo.processInfo.arguments.contains("-BackgroundGrant") {
+                backgroundSessions = [Project(id: "timed-mix", name: "Studio Mix")]
+            }
         }
         if ProcessInfo.processInfo.arguments.contains("-LongPaneNames") {
             let window = "Orchestra (evening recording session)-Winter Suite"

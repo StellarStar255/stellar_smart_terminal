@@ -121,9 +121,35 @@ def retire_dead_host(file):
             return False
         file.unlink(missing_ok=True)
         record.unlink(missing_ok=True)
+        record_exit(file, "lost")
         return True
     except (OSError, ValueError, TypeError, psutil.Error):
         return False
+
+
+def record_exit(file, reason):
+    # Keep only an opaque id and a reason. Never persist command or screen data.
+    try:
+        with file.with_suffix('.exit').open('x') as stream:
+            stream.write(reason)
+    except OSError:
+        pass
+
+
+def recent_exits():
+    for path in directory().glob('*.exit'):
+        if not re.fullmatch('[a-f0-9]{32}', path.stem) or path.is_symlink():
+            continue
+        try:
+            stamp = path.stat().st_mtime
+            if time.time() - stamp > 86400:
+                path.unlink()
+                continue
+            reason = path.read_text() if path.stat().st_size < 32 else ''
+            if reason in ('lost', 'completed', 'expired', 'ended', 'failed'):
+                yield dict(id=path.stem, error=reason, outcome=reason, stamp=stamp)
+        except (OSError, UnicodeError):
+            continue
 
 
 def sessions(op='status'):
@@ -132,13 +158,39 @@ def sessions(op='status'):
             yield request(file.stem, op)
         except ERRORS as exc:
             if file.exists() and not retire_dead_host(file):
-                yield dict(id=file.stem, error=str(exc))
+                yield dict(id=file.stem, error=str(exc) or type(exc).__name__)
 
 
 def executable():
     if getattr(sys, 'frozen', False):
         return [sys.executable]
     return [sys.executable, str(Path(__file__).with_name('app.py').absolute())]
+
+
+def prune_runtimes(root):
+    """Only remove marked copies, and fail closed for unidentified hosts."""
+    import psutil
+    directory = root.parent
+    try:
+        keep = {root.resolve()}
+        for file in directory.glob('*.key'):
+            pid, created = json.loads(file.with_suffix('.owner').read_text())
+            proc = psutil.Process(pid)
+            if proc.create_time() != created:
+                return
+            keep.update(Path(proc.exe()).resolve().parents)
+        lock = directory / 'tray.lock'
+        if lock.exists():
+            pid = int(lock.read_text().splitlines()[0])
+            keep.update(Path(psutil.Process(pid).exe()).resolve().parents)
+        for old in directory.glob('runtime-*'):
+            marker = old / '.stellar-runtime'
+            if (old.is_symlink() or old.resolve() in keep or marker.is_symlink()
+                    or not marker.is_file() or time.time() - marker.stat().st_mtime < 86400):
+                continue
+            shutil.rmtree(old, ignore_errors=True)
+    except (OSError, psutil.Error, ValueError, IndexError, TypeError, RuntimeError):
+        return
 
 
 def runtime():
@@ -151,11 +203,7 @@ def runtime():
     version = re.sub(r'[^a-zA-Z0-9_.-]', '_', str(get_current_version()))
     root = private_dir() / ('runtime-' + version + '-' + str(exe.stat().st_mtime_ns))
     target = root / src.name / exe.relative_to(src)
-    # Only clean old private copies when no live host or tray references them.
-    if not any(private_dir().glob('*.key')) and not (private_dir() / 'tray.lock').exists():
-        for old in private_dir().glob('runtime-*'):
-            if old != root and not old.is_symlink() and (old / '.stellar-runtime').is_file():
-                shutil.rmtree(old, ignore_errors=True)
+    prune_runtimes(root)
     if not target.exists():
         staging = root.with_name('stage-' + secrets.token_hex(8))
         try:
@@ -191,9 +239,12 @@ class Host:
         self.done = threading.Event()
         self.drained = threading.Event()
         self.ending = False
+        self.lease = None
         self.end_on_loss = False
         self.status = 0
         self.backend = None
+        self.resync = False
+        self.can_sync = False
         self.pending = 0
         self.seq = 0
         self.started = time.time()
@@ -240,20 +291,27 @@ class Host:
                 self.screen, self.stream = new_screen(self.screen.columns, self.screen.lines)
             self.seq += 1
             self.last_output = time.time()
-            if self.owner:
+            if self.owner and not self.resync:
                 encoded = text.encode()
                 self.pending += len(encoded)
                 if self.pending > LIMIT:
-                    # A stalled GUI must not block PTY reads. Resync on reattach.
-                    self.detach()
+                    if self.can_sync:
+                        # Keep the lease and replace stale deltas with one cell frame.
+                        self.resync = True
+                        self.owner.put((self.seq, b''))
+                    else:
+                        # Legacy readers cannot decode cell frames. Overload is
+                        # never an intentional request to end a live task.
+                        self.detach(overload=True)
                 else:
                     self.owner.put((self.seq, encoded))
 
-    def detach(self):
+    def detach(self, *, overload=False):
         if self.owner:
             self.owner.put(None)
         self.owner = None
-        if self.end_on_loss:
+        self.lease = secrets.token_hex(16)
+        if self.end_on_loss and not overload:
             self.ending = True
         self.deadline = time.time() + self.ttl if self.ttl else None
         if self.tray and not self.done.is_set() and not self.ending:
@@ -264,16 +322,25 @@ class Host:
                 pass
 
     def info(self, metrics=False):
-        result = dict(id=self.sid, protocol=PROTOCOL, title=self.title, cwd=self.cwd,
+        result = dict(id=self.sid, protocol=PROTOCOL, lease=self.lease, title=self.title, cwd=self.cwd,
                       attached=self.owner is not None, ttl=self.ttl, deadline=self.deadline,
                       pid=self.process.pid, started=self.started, ending=self.ending,
                       host=os.getpid(), last_output=self.last_output)
         if metrics:
             import psutil
+            from terminal_screen import INTERACTION_MARKERS
+            if self.last_output and time.time() - self.last_output >= 1:
+                # A new terminal may have only one prompt above many blank rows.
+                lines = [line.lower() for line in self.screen.display if line.strip()]
+                result['waiting'] = any(marker in line for line in lines[-15:]
+                                        for marker in INTERACTION_MARKERS)
             try:
                 processes = [self.process] + self.process.children(recursive=True)
-                result['rss'] = sum(p.memory_info().rss for p in processes)
-                result['cpu_time'] = sum(sum(p.cpu_times()[:2]) for p in processes)
+                if len(processes) == 1 and self.process.name().lower() in (
+                        'bash', 'zsh', 'sh', 'fish', 'cmd.exe', 'pwsh.exe', 'powershell.exe'):
+                    result['shell_only'] = True
+                result.update(rss=sum(p.memory_info().rss for p in processes),
+                              cpu_time=sum(sum(p.cpu_times()[:2]) for p in processes))
             except psutil.Error:
                 pass
         return result
@@ -320,12 +387,19 @@ class Host:
                     return
                 args = receive(c)
             with self.lock:
+                if self.deadline is not None and time.time() >= self.deadline and not self.owner:
+                    raise OSError('Session expired')
+                if args.get('lease') is not None and (self.owner or args['lease'] != self.lease):
+                    raise OSError('Background session changed')
                 if args['op'] != 'attach':
                     reply = self.action(args)
                 else:
                     if self.owner or self.ending or self.done.is_set() or args['protocol'] != PROTOCOL:
                         raise OSError('Session unavailable or already attached')
+                    self.lease = None
                     owner = self.owner = queue.SimpleQueue()
+                    self.can_sync = args.get("cell_sync") is True
+                    self.resync = False
                     self.pending = 0
                     self.drained.clear()
                     self.deadline = None
@@ -379,10 +453,26 @@ class Host:
                     self.drained.set()
                     return
                 seq, data = item
-                c.send_bytes(b'O' + seq.to_bytes(8, 'big') + data)
+                frame = None
                 with self.lock:
-                    if owner is self.owner:
+                    if owner is not self.owner:
+                        break
+                    if self.resync:
+                        from session_screen import snapshot
+                        seq = self.seq
+                        frame = snapshot(self.screen)
+                        while not owner.empty():
+                            if owner.get_nowait() is None:
+                                owner.put(None)
+                                break
+                        self.pending = 0
+                        self.resync = False
+                    else:
                         self.pending -= len(data)
+                if frame is not None:
+                    data = json.dumps(frame, ensure_ascii=False).encode()
+                c.send_bytes((b'S' if frame is not None else b'O') + seq.to_bytes(8, 'big') + data)
+            c.send_bytes(b"X-1")
         except ERRORS:
             pass
 
@@ -413,6 +503,7 @@ class Host:
             return
         threading.Thread(target=self.serve, args=(c, args), daemon=True).start()
         threading.Thread(target=self.accept, args=(listener,), daemon=True).start()
+        expired = False
         while not self.done.wait(.1):
             with self.lock:
                 expired = self.deadline is not None and time.time() >= self.deadline
@@ -426,6 +517,10 @@ class Host:
                 self.owner.put(None)
         if self.owner:
             self.drained.wait(.5)
+        if self.ending:
+            self.outcome = 'expired' if expired else 'ended'
+        else:
+            self.outcome = 'completed' if self.status == 0 else 'failed'
 
     def terminate(self):
         import psutil
@@ -484,17 +579,20 @@ def run_host(sid):
             host.backend.stop()
         file.unlink(missing_ok=True)
         owner.unlink(missing_ok=True)
+        if getattr(host, 'process', None):
+            record_exit(file, getattr(host, "outcome", "lost"))
 
 
 class ManagedBackend:
     """The connection itself is the write lease. A lost lease never retries input."""
-    def __init__(self, *, sid=None, title='', ttl=DEFAULT_TTL, tray=True):
+    def __init__(self, *, sid=None, title='', ttl=DEFAULT_TTL, tray=True, lease=None):
+        self.lease = lease
         self.sid = sid or secrets.token_hex(16)
         self.existing = bool(sid)
         self.title, self.ttl, self.tray = title, ttl, tray
         self.is_running = False
         self.start_error = ''
-        self.on_output = self.on_exit = None
+        self.on_output = self.on_exit = self.on_frame = None
         self.channel = None
         self.keep = True
         self.write_lock = threading.Lock()
@@ -532,7 +630,7 @@ class ManagedBackend:
             if self.cancelled.is_set():
                 c.close()
                 return False
-            send(c, dict(op='attach', protocol=PROTOCOL, command=command, cwd=cwd,
+            send(c, dict(op='attach', protocol=PROTOCOL, lease=self.lease, cell_sync=self.on_frame is not None, command=command, cwd=cwd,
                          title=self.title, ttl=self.ttl, tray=self.tray, size=[cols, rows]))
             if not c.poll(15):
                 raise TimeoutError('Terminal host timed out')
@@ -567,6 +665,14 @@ class ManagedBackend:
                 if packet[:1] == b'X':
                     status = int(packet[1:])
                     break
+                if packet[:1] == b'S':
+                    callback = self.on_frame
+                    seq = int.from_bytes(packet[1:9], 'big')
+                    if callback is None or seq <= self.seq:
+                        break
+                    self.seq = seq
+                    callback(json.loads(packet[9:]))
+                    continue
                 if packet[:1] != b'O' or int.from_bytes(packet[1:9], 'big') != self.seq + 1:
                     break
                 self.seq += 1
