@@ -369,6 +369,35 @@ extension Link {
                                            offset: "树🌳换行测试 Maple Grove\n".utf16.count)!
         let caret = surface.output.caretRect(for: line)
         precondition(surface.sourceRow(at: CGPoint(x: 3, y: caret.midY)) == 1)
+        stage("terminal cell alignment")
+        let rule = "  ──────────  ──────────"
+        let labels = ["  abcdefgh    ", "  星云绘本    ", "  ✅测试ab    ", "  e\u{301}de👩‍💻你a    "]
+        let table = (["Orchard", rule] + labels.map { $0 + "B" } + [rule, "Notes"]).joined(separator: "\n")
+        for size: CGFloat in [11, 14, 18] {
+            for width: CGFloat? in [190 * size / 14, 460, nil] {
+                surface.frame.size.width = width ?? 600
+                surface.render(table, cursor: table.utf16.count, size: size, holdCaret: false, width: width)
+                surface.layoutIfNeeded()
+                precondition(surface.output.text == table)
+                let storage = surface.output.textStorage
+                for i in [0, storage.length - 1] {
+                    precondition((storage.attribute(.font, at: i, effectiveRange: nil) as? UIFont)?.pointSize == size)
+                }
+                let layout = surface.output.layoutManager
+                layout.ensureLayout(for: surface.output.textContainer)
+                var lines = 0
+                layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs)) {
+                    _, _, _, _, _ in lines += 1
+                }
+                precondition(lines == 8)
+                let positions = labels.map { label -> CGFloat in
+                    let index = NSMaxRange((table as NSString).range(of: label))
+                    let pos = surface.output.position(from: surface.output.beginningOfDocument, offset: index)!
+                    return surface.output.caretRect(for: pos).minX
+                }
+                precondition(positions.max()! - positions.min()! < 0.6)
+            }
+        }
         stage("read only and preview")
         readOnly = true
         key("return")

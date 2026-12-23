@@ -218,6 +218,7 @@ struct TerminalSurface: UIViewRepresentable {
 
         func render(_ text: String, colors: [[Int]] = [], cursor: Int?, size: CGFloat, holdCaret: Bool, width: CGFloat?) {
             let changedColors = colors != lastColors
+            let sameWidth = lastWidth == width
             if changedColors || content != text || pointSize != size || lastWidth != width || lastCursor != cursor {
                 lastColors = colors
                 lastWidth = width
@@ -225,15 +226,12 @@ struct TerminalSurface: UIViewRepresentable {
                 content = text
                 pointSize = size
                 let font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
-                var widths: [String: CGFloat] = [:]
+                let advance = (" " as NSString).size(withAttributes: [.font: font]).width
                 let (display, mapped) = TerminalColumns.fit(text, cursor: cursor, width: (width ?? 0) - 2) {
-                    if let measured = widths[$0] { return measured }
-                    let measured = ($0 as NSString).size(withAttributes: [.font: font]).width
-                    widths[$0] = measured
-                    return measured
+                    CGFloat($0.reduce(0) { $0 + TerminalGrid.cells($1) }) * advance
                 }
                 if !holdCaret { offset = mapped }
-                if !changedColors && colors.isEmpty && output.text == display && input.font == font {
+                if sameWidth && !changedColors && colors.isEmpty && output.text == display && input.font == font {
                     setNeedsLayout()
                     return
                 }
@@ -244,6 +242,7 @@ struct TerminalSurface: UIViewRepresentable {
                 let styled = NSMutableAttributedString(string: display, attributes: [
                     .font: font, .foregroundColor: UIColor(white: 0.92, alpha: 1), .paragraphStyle: style
                 ])
+                TerminalGrid.apply(to: styled, font: font, width: width)
                 TerminalColors.apply(colors, source: text, to: styled)
                 output.attributedText = styled
                 input.font = font
@@ -274,6 +273,94 @@ struct TerminalSurface: UIViewRepresentable {
     }
 }
 
+// UIKit substitutes proportional fallback fonts even in a monospaced run.
+// Keep each grapheme intact and adjust its advance, never the source offsets.
+enum TerminalGrid {
+    static func cells(_ character: Character) -> Int {
+        if character.isASCII { return 1 }
+        let scalars = character.unicodeScalars
+        let first = scalars.first!
+        if first.properties.isEmojiPresentation || scalars.contains("\u{fe0f}") { return 2 }
+        switch first.value {
+        case 0x1100...0x115f, 0x2329...0x232a, 0x2e80...0x303e, 0x3040...0xa4cf,
+             0xac00...0xd7a3, 0xf900...0xfaff, 0xfe10...0xfe19, 0xfe30...0xfe6f,
+             0xff01...0xff60, 0xffe0...0xffe6, 0x1b000...0x1b2ff, 0x20000...0x3fffd:
+            return 2
+        default: return 1
+        }
+    }
+
+    static func apply(to text: NSMutableAttributedString, font: UIFont, width: CGFloat?) {
+        let rows = text.string.components(separatedBy: "\n")
+        let advance = (" " as NSString).size(withAttributes: [.font: font]).width
+        var scales = Array(repeating: CGFloat(1), count: rows.count)
+        if let width, width > 4, text.string.contains("───") {
+            // Only shrink slightly overflowing tables. A standalone divider
+            // must not change the font of the paragraphs around it.
+            let lengths = rows.map { $0.reduce(0) { $0 + cells($1) } }
+            for i in rows.indices where rows[i].contains("───") {
+                let rule = rows[i]
+                guard rule.allSatisfy({ $0 == "─" || $0 == " " }) else { continue }
+                let scale = (width - 3) / (CGFloat(lengths[i]) * advance)
+                guard scale < 1, scale >= 0.8 else { continue }
+                scales[i] = scale
+                let parts = rule.split(separator: " ")
+                guard parts.count >= 2 else { continue }
+                let indent = rule.prefix(while: { $0 == " " })
+                let boundary = indent.count + parts[0].count
+                func belongs(_ index: Int) -> Bool {
+                    guard rows.indices.contains(index), lengths[index] > boundary,
+                          lengths[index] <= lengths[i], rows[index].hasPrefix(indent),
+                          !rows[index].contains("───") else { return false }
+                    var column = 0
+                    for c in rows[index] {
+                        if column >= boundary { return column == boundary && c == " " }
+                        column += cells(c)
+                    }
+                    return false
+                }
+                for direction in [-1, 1] {
+                    var j = i + direction
+                    while belongs(j) {
+                        scales[j] = scale
+                        j += direction
+                    }
+                }
+            }
+        }
+        var offset = 0
+        var adjustments: [CGFloat: [Character: CGFloat]] = [:]
+        text.beginEditing()
+        defer { text.endEditing() }
+        for (i, row) in rows.enumerated() {
+            let scale = scales[i]
+            if scale == 1 && row.utf8.allSatisfy({ $0 < 128 }) {
+                offset += row.utf8.count + 1
+                continue
+            }
+            let face = scale == 1 ? font : font.withSize(font.pointSize * scale)
+            let cell = scale == 1 ? advance : (" " as NSString).size(withAttributes: [.font: face]).width
+            if scale != 1 {
+                text.addAttribute(.font, value: face, range: NSRange(location: offset, length: row.utf16.count))
+            }
+            for c in row {
+                defer { offset += c.utf16.count }
+                guard !c.isASCII else { continue }
+                let delta: CGFloat
+                if let cached = adjustments[scale]?[c] { delta = cached }
+                else {
+                    delta = CGFloat(cells(c)) * cell - (String(c) as NSString).size(withAttributes: [.font: face]).width
+                    adjustments[scale, default: [:]][c] = delta
+                }
+                if abs(delta) > 0.001 {
+                    text.addAttribute(.kern, value: delta, range: NSRange(location: offset, length: c.utf16.count))
+                }
+            }
+            offset += 1
+        }
+    }
+}
+
 // Reflow only runs of aligned columns. Keep the source snapshot intact for
 // copying and translate the desktop UTF-16 caret past any replaced padding.
 enum TerminalColumns {
@@ -287,7 +374,7 @@ enum TerminalColumns {
         let columns = rows.map { line -> (step: Int, fields: [String])? in
             defer { start += line.utf16.count + 1 }
             if let cursor, (start ... start + line.utf16.count).contains(cursor) { return nil }
-            guard line.first != " ", line.contains("  ") else { return nil }
+            guard line.first != " ", !line.contains("───"), line.contains("  ") else { return nil }
 
             // A full-width entry may leave only one separating space. Infer
             // the stride from the second word and verify subsequent gaps.
