@@ -213,6 +213,21 @@ final class MenuTests: XCTestCase {
         stable(item("分段阅读", in: app), samples: 4)
     }
 
+    func testLongPaneNames() {
+        let app = launch(["-LongPaneNames", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()
+        let mix = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Orchestra")).firstMatch
+        XCTAssertTrue(mix.waitForExistence(timeout: 3))
+        XCTAssertFalse(mix.label.contains("Winter Suite"))
+        XCTAssertTrue(mix.label.contains("evening recording session"))
+        app.buttons["更多操作"].firstMatch.tap()
+        XCTAssertTrue(item("编辑终端备注", in: app).waitForExistence(timeout: 3))
+        XCTAssertTrue(item("收藏置顶", in: app).exists)
+        item("编辑终端备注", in: app).tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 3))
+        app.alerts.firstMatch.buttons["取消"].tap()
+    }
+
     func testPaneMenu() {
         let app = launch()
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()

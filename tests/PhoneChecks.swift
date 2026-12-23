@@ -453,6 +453,17 @@ extension Link {
         precondition(paneTitle(firstPane) != paneTitle(other))
         let titles = paneTitles
         precondition(panes.allSatisfy { titles.title($0) == paneTitle($0) })
+        let concertWindow = "Live rehearsal-evening-suite"
+        let track = Pane(session: "solo", id: "a", name: concertWindow + " · Solo-evening-suite · 1",
+                         window: concertWindow, project: "evening-suite")
+        let duet = Pane(session: "duet", id: "b", name: concertWindow + " · Solo-evening-suite · 2",
+                          window: concertWindow, project: "evening-suite")
+        let plain = Pane(session: "plain", id: "c", name: "Solo")
+        let compact = PaneTitles([track, duet, plain], aliases: [:])
+        precondition(compact.listTitle(track) == "Solo #1" && compact.listTitle(plain) == "Solo #2")
+        precondition(compact.listTitle(duet) == "Solo · 2")
+        precondition(PaneTitles([track], aliases: ["solo": "Intro"]).listTitle(track) == "Intro")
+        precondition(Pane(session: "custom", id: "d", name: "Act · I", window: "Act").listName == "Act · I")
         let many = (0..<256).map { Pane(session: String($0), id: String($0), name: "Flute") }
         let numbered = PaneTitles(many, aliases: ["1": "Viola"])
         precondition(numbered.title(many[1]) == "Viola" && numbered.needsContext(many[1]))

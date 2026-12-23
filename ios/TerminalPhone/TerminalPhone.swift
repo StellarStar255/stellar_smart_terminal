@@ -340,6 +340,7 @@ struct Console: View {
     @State private var showingIncidents = false
     @State private var choosingPane = false
     @State private var paneHeight: PresentationDetent = .large
+    @State private var paneOptions: (pane: Pane, state: PaneMenuState)?
     @State private var renamePane: (pane: Pane, origin: Link.MenuContext)?
     @State private var paneAlias = ""
     @State private var paneQuery = ""
@@ -674,13 +675,17 @@ struct Console: View {
         }
     }
 
-    private func paneActions(_ pane: Pane) -> some View {
+    private func paneMenuState(_ pane: Pane) -> PaneMenuState {
         let shortcut = link.shortcut(for: pane)
-        let state = PaneMenuState(origin: link.menuContext, session: pane.session, id: pane.id,
+        return PaneMenuState(origin: link.menuContext, session: pane.session, id: pane.id,
             project: pane.project, folder: pane.launchFolder, shortcut: shortcut,
             saved: shortcut.map { item in link.projectLinks.contains { $0.id == item.id } } ?? false,
             pinned: link.pinned(pane), current: pane.id == link.target, busy: busy,
             locate: link.canLocate && link.control, copyPath: link.projectPath(pane) != nil)
+    }
+
+    private func paneActions(_ pane: Pane, state: PaneMenuState) -> some View {
+        let shortcut = state.shortcut
         return StableMenu(state: state) {
             copyActions(pane)
             Button(state.pinned ? "取消收藏" : "收藏置顶", systemImage: state.pinned ? "star.slash" : "star") {
@@ -715,21 +720,29 @@ struct Console: View {
         }.equatable()
     }
 
-    private func paneRow(_ pane: Pane, titles: Link.PaneTitles) -> some View {
-        HStack {
+    private func paneRow(_ pane: Pane, titles: Link.PaneTitles, group: String = "", recent: Bool = false) -> some View {
+        let selected = pane.id == link.target && !link.missingSession
+        let state = paneMenuState(pane)
+        let pinned = state.pinned
+        let project = pane.project.isEmpty ? pane.window : pane.project
+        let context = [link.alias(pane).isEmpty ? "" : pane.listName, project == group ? "" : project]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(spacing: 4) {
             Button {
                 choosingPane = false
                 link.choose(pane)
             } label: {
-                HStack {
-                    Image(systemName: pane.id == link.target && !link.missingSession ? "checkmark" : "terminal")
+                HStack(spacing: 12) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : recent ? "clock" : pinned ? "star.fill" : "terminal")
+                        .font(.body).frame(width: 24)
+                        .foregroundStyle(selected ? Ink.live : pinned ? Ink.amber : Ink.muted)
                     VStack(alignment: .leading, spacing: 4) {
-                        if !link.alias(pane).isEmpty {
-                            Text(titles.title(pane)).font(.headline)
-                        }
-                        Text(link.alias(pane).isEmpty ? titles.title(pane) : pane.name).foregroundStyle(link.alias(pane).isEmpty ? Color.white : Ink.muted)
-                        if titles.needsContext(pane) {
-                            Text(link.paneContext(pane)).font(.caption).foregroundStyle(Ink.muted)
+                        Text(titles.listTitle(pane))
+                            .font(.body.weight(.medium)).foregroundStyle(.primary)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                        if !context.isEmpty {
+                            Text(context).font(.subheadline).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
                         }
                         if let excerpt = link.outputMatch(pane, query: paneQuery) {
                             Text((pane.id == link.target ? "当前画面 · " : "上次查看 · ") + excerpt)
@@ -738,122 +751,133 @@ struct Console: View {
                         if let status = pane.inputStatus {
                             Label(status, systemImage: "keyboard").font(.caption).foregroundStyle(Ink.amber)
                         }
-                        HStack {
-                            if pane.unread { Label("新输出", systemImage: "circle.fill").foregroundStyle(Ink.amber) }
-                            if let activity = pane.activity {
-                                Text(activity).foregroundStyle(pane.state == "waiting" ? Ink.amber : Ink.muted)
-                            }
-                        }.font(.caption)
+                        if pane.unread || pane.activity != nil {
+                            HStack(spacing: 6) {
+                                if pane.unread {
+                                    Circle().frame(width: 6, height: 6).foregroundStyle(Ink.amber)
+                                    Text("新输出").foregroundStyle(Ink.amber)
+                                }
+                                if let activity = pane.activity {
+                                    Text(activity).foregroundStyle(pane.state == "waiting" ? Ink.amber : Ink.muted)
+                                }
+                            }.font(.caption)
+                        }
                     }
-                    Spacer()
-                }.contentShape(Rectangle())
-            }.buttonStyle(.borderless).disabled(busy)
-                .contextMenu { paneActions(pane) }
-            Button {
-                paneAlias = link.alias(pane)
-                renamePane = (pane, link.menuContext)
-            } label: {
-                Image(systemName: "pencil").frame(width: 36, height: 44)
-            }.buttonStyle(.borderless).accessibilityLabel("终端备注")
-            Button { link.togglePin(pane) } label: {
-                Image(systemName: link.pinned(pane) ? "star.fill" : "star")
-                    .foregroundStyle(link.pinned(pane) ? Ink.amber : Ink.muted)
-                    .frame(width: 44, height: 44)
-            }.buttonStyle(.borderless)
-            .accessibilityLabel(link.pinned(pane) ? "取消收藏终端" : "收藏终端")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .multilineTextAlignment(.leading)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(busy)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .contextMenu { paneActions(pane, state: state) }
+            Button { paneOptions = (pane, state) } label: {
+                Image(systemName: "ellipsis").font(.body.bold()).foregroundStyle(Ink.muted)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.buttonStyle(.borderless).accessibilityLabel("更多操作")
+        }
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 6))
+    }
+
+    private func paneSection(_ group: PaneGroup, titles: Link.PaneTitles) -> some View {
+        let searching = !paneQuery.isEmpty || filter != .all
+        let folded = !searching && link.foldedGroup(group.id, mode: grouping)
+        return Section {
+            if !folded { ForEach(group.panes) { paneRow($0, titles: titles, group: group.title) } }
+        } header: {
+            Button { link.toggleGroup(group.id, mode: grouping) } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: folded ? "chevron.right" : "chevron.down")
+                        .font(.caption.bold()).frame(width: 14).foregroundStyle(.secondary)
+                    Text(group.title).font(.subheadline.weight(.semibold))
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Text(String(group.panes.count)).font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(.quaternary, in: Capsule())
+                }.textCase(nil).foregroundStyle(.primary).contentShape(Rectangle())
+            }.disabled(searching || !link.computers.contains { $0.pin == link.activePin })
+        }
+    }
+
+    private func paneList(_ titles: Link.PaneTitles) -> some View {
+        List {
+            if link.missingSession {
+                Text("上次的终端已结束或不再共享，请重新选择。同名终端也需要确认。").foregroundStyle(Ink.amber)
+            }
+            if let filter = link.projectFilter {
+                Button("项目 · " + filter.name + "（显示全部）", systemImage: "xmark.circle") {
+                    link.clearProjectFilter()
+                }
+            }
+            Picker("分组", selection: $grouping) {
+                Text("窗口").tag("window")
+                Text("项目").tag("project")
+                Text("全部").tag("all")
+            }.pickerStyle(.segmented)
+            Picker("状态", selection: $filter) {
+                ForEach(Link.PaneFilter.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
+            }
+            if filter == .all && link.projectFilter == nil && paneQuery.isEmpty && !link.recentPanes.isEmpty {
+                Section("最近使用") {
+                    ForEach(link.recentPanes.prefix(allRecents ? 8 : 3)) { pane in
+                        paneRow(pane, titles: titles, recent: true)
+                    }
+                    if link.recentPanes.count > 3 {
+                        Button(allRecents ? "收起" : "显示更多最近使用的终端") { allRecents.toggle() }
+                    }
+                }
+            }
+            let groups = link.paneGroups(paneQuery, by: grouping, filter: filter)
+            if groups.isEmpty {
+                Text(paneQuery.isEmpty && filter == .all ? (link.projectFilter == nil ? "暂无共享终端" : "该项目暂无共享终端") : "没有匹配的终端").foregroundStyle(Ink.muted)
+            }
+            ForEach(groups) { group in paneSection(group, titles: titles) }
+            if filter == .all && !link.readOnly && link.projectFilter == nil && !link.projects.isEmpty && paneQuery.isEmpty {
+                Section("可启动的项目") {
+                    ForEach(link.orderedProjects) { project in
+                        HStack {
+                            StableMenu(state: project) {
+                                Menu {
+                                    Button("新建终端", systemImage: "terminal") {
+                                        choosingPane = false
+                                        link.create("shell", project: project.id)
+                                    }
+                                    Button("启动 Codex", systemImage: "play.circle") {
+                                        choosingPane = false
+                                        link.create("codex", project: project.id)
+                                    }
+                                } label: { Label(project.name, systemImage: "folder") }
+                            }.equatable()
+                            .disabled(busy || link.frozen != nil)
+                            Spacer()
+                            favoriteButton(project)
+                        }
+                    }
+                }
+            }
         }
     }
 
     private var sharedItems: some View {
         let titles = link.paneTitles
         return NavigationStack {
-            List {
-                if link.missingSession {
-                    Text("上次的终端已结束或不再共享，请重新选择。同名终端也需要确认。").foregroundStyle(Ink.amber)
-                }
-                if let filter = link.projectFilter {
-                    Button("项目 · " + filter.name + "（显示全部）", systemImage: "xmark.circle") {
-                        link.clearProjectFilter()
-                    }
-                }
-                Picker("分组", selection: $grouping) {
-                    Text("窗口").tag("window")
-                    Text("项目").tag("project")
-                    Text("全部").tag("all")
-                }.pickerStyle(.segmented)
-                Picker("状态", selection: $filter) {
-                    ForEach(Link.PaneFilter.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
-                }
-                if filter == .all && link.projectFilter == nil && paneQuery.isEmpty && !link.recentPanes.isEmpty {
-                    Section("最近使用") {
-                        ForEach(link.recentPanes.prefix(allRecents ? 8 : 3)) { pane in
-                            Button {
-                                choosingPane = false
-                                link.choose(pane)
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    Label(link.paneLabel(pane), systemImage: "clock.arrow.circlepath")
-                                        .lineLimit(1).truncationMode(.middle)
-                                    if titles.needsContext(pane) {
-                            Text(link.paneContext(pane)).font(.caption).foregroundStyle(Ink.muted)
-                        }
-                        if let excerpt = link.outputMatch(pane, query: paneQuery) {
-                            Text((pane.id == link.target ? "当前画面 · " : "上次查看 · ") + excerpt)
-                                .font(.caption.monospaced()).lineLimit(2).foregroundStyle(Ink.muted)
-                        }
-                        if let status = pane.inputStatus {
-                                        Text(status).font(.caption).foregroundStyle(Ink.amber)
-                                    }
-                                }
-                            }.disabled(busy).contextMenu { paneActions(pane) }
-                        }
-                        if link.recentPanes.count > 3 {
-                            Button(allRecents ? "收起" : "显示更多最近使用的终端") { allRecents.toggle() }
-                        }
-                    }
-                }
-                let groups = link.paneGroups(paneQuery, by: grouping, filter: filter)
-                if groups.isEmpty {
-                    Text(paneQuery.isEmpty && filter == .all ? (link.projectFilter == nil ? "暂无共享终端" : "该项目暂无共享终端") : "没有匹配的终端").foregroundStyle(Ink.muted)
-                }
-                ForEach(groups) { group in
-                    let searching = !paneQuery.isEmpty || filter != .all
-                    let folded = !searching && link.foldedGroup(group.id, mode: grouping)
-                    Section {
-                        if !folded { ForEach(group.panes) { paneRow($0, titles: titles) } }
-                    } header: {
-                        Button { link.toggleGroup(group.id, mode: grouping) } label: {
-                            Label(group.title + " · " + String(group.panes.count), systemImage: folded ? "chevron.right" : "chevron.down")
-                                .textCase(nil).lineLimit(2).truncationMode(.middle)
-                        }.disabled(searching || !link.computers.contains { $0.pin == link.activePin })
-                    }
-                }
-                if filter == .all && !link.readOnly && link.projectFilter == nil && !link.projects.isEmpty && paneQuery.isEmpty {
-                    Section("可启动的项目") {
-                        ForEach(link.orderedProjects) { project in
-                            HStack {
-                                StableMenu(state: project) {
-                                    Menu {
-                                        Button("新建终端", systemImage: "terminal") {
-                                            choosingPane = false
-                                            link.create("shell", project: project.id)
-                                        }
-                                        Button("启动 Codex", systemImage: "play.circle") {
-                                            choosingPane = false
-                                            link.create("codex", project: project.id)
-                                        }
-                                    } label: { Label(project.name, systemImage: "folder") }
-                                }.equatable()
-                                .disabled(busy || link.frozen != nil)
-                                Spacer()
-                                favoriteButton(project)
-                            }
-                        }
-                    }
-                }
-            }
+            paneList(titles)
             .safeAreaInset(edge: .bottom, spacing: 0) { menuWarning }
             .searchable(text: $paneQuery, prompt: "搜索终端、项目或已看过的输出")
+            .confirmationDialog(paneOptions?.pane.listName ?? "", isPresented: Binding(
+                get: { paneOptions != nil }, set: { if !$0 { paneOptions = nil } }
+            ), titleVisibility: .visible, presenting: paneOptions) { option in
+                Button(option.state.pinned ? "取消收藏" : "收藏置顶") {
+                    guard link.acceptsPane(option.pane, from: option.state.origin),
+                          link.pinned(option.pane) == option.state.pinned else { return }
+                    link.togglePin(option.pane)
+                }
+                Button("编辑终端备注") {
+                    guard link.acceptsPane(option.pane, from: option.state.origin) else { return }
+                    paneAlias = link.alias(option.pane)
+                    renamePane = (option.pane, option.state.origin)
+                }
+                Button("取消", role: .cancel) {}
+            }
             .alert("终端备注", isPresented: Binding(get: { renamePane != nil }, set: { if !$0 { renamePane = nil } }), presenting: renamePane) { request in
                 TextField("留空恢复原名", text: $paneAlias)
                 Button("保存") {
@@ -862,8 +886,18 @@ struct Console: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: { _ in Text("仅在本机显示，最多 60 个字。") }
-            .navigationTitle(link.activeName ?? "项目与终端").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { choosingPane = false } }
+            .navigationTitle("项目与终端").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 1) {
+                        Text("项目与终端").font(.headline)
+                        if let name = link.activeName {
+                            Text(name).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { choosingPane = false } }
+            }
         }.presentationDetents([.medium, .large], selection: $paneHeight)
     }
 

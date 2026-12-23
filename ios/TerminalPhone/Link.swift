@@ -174,6 +174,28 @@ struct Pane: Identifiable {
     }
     let id: String
     let name: String
+    // Desktop composes window · tab · split. Keep the original for search and copy.
+    var listName: String {
+        let prefix = window + " · "
+        guard !window.isEmpty, name.hasPrefix(prefix) else { return name }
+        let rest = String(name.dropFirst(prefix.count))
+        guard let separator = rest.range(of: " · ", options: .backwards) else { return name }
+        var tab = String(rest[..<separator.lowerBound])
+        let split = String(rest[separator.upperBound...])
+        guard !tab.isEmpty, !split.isEmpty else { return name }
+        // Desktop limits the tab to 48 characters, sometimes cutting the folder name.
+        let suffix = "-" + project
+        if !project.isEmpty, tab.hasSuffix(suffix) {
+            tab.removeLast(suffix.count)
+        } else if !project.isEmpty, tab.unicodeScalars.count == 48, window.hasPrefix(tab),
+                  let range = window.range(of: suffix, options: .backwards),
+                  window[..<range.lowerBound].count < tab.count {
+            tab = String(window[..<range.lowerBound])
+        }
+        guard !tab.isEmpty else { return rest }
+        return split == "1" ? tab : tab + " · " + split
+    }
+
     var window = ""
     var windowID = ""
     var project = ""
@@ -877,6 +899,8 @@ final class Link: ObservableObject {
         private var counts: [String: Int] = [:]
         private var positions: [String: Int] = [:]
         private var names: [String: Int] = [:]
+        private var compactCounts: [String: Int] = [:]
+        private var compactPositions: [String: Int] = [:]
         private let aliases: [String: String]
 
         init(_ panes: [Pane], aliases: [String: String]) {
@@ -886,7 +910,16 @@ final class Link: ObservableObject {
                 counts[title, default: 0] += 1
                 positions[pane.id] = counts[title]
                 names[pane.name, default: 0] += 1
+                let compact = aliases[pane.session] ?? pane.listName
+                compactCounts[compact, default: 0] += 1
+                compactPositions[pane.id] = compactCounts[compact]
             }
+        }
+
+        func listTitle(_ pane: Pane) -> String {
+            let title = aliases[pane.session] ?? pane.listName
+            guard compactCounts[title, default: 0] > 1, let number = compactPositions[pane.id] else { return title }
+            return title + " #\(number)"
         }
 
         func title(_ pane: Pane) -> String {
@@ -1040,6 +1073,15 @@ final class Link: ObservableObject {
             else {
                 indices[id] = groups.count
                 groups.append(PaneGroup(id: id, title: title, panes: [pane]))
+            }
+        }
+        if mode == "window" {
+            for index in groups.indices {
+                let group = groups[index]
+                guard let first = group.panes.first, group.id == first.windowID,
+                      !first.project.isEmpty, group.title.contains("-" + first.project),
+                      group.panes.allSatisfy({ $0.project == first.project }) else { continue }
+                groups[index] = PaneGroup(id: group.id, title: first.project, panes: group.panes)
             }
         }
         let totals = Dictionary(grouping: groups, by: \.title)

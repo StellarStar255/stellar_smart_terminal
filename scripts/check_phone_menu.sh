@@ -92,6 +92,15 @@ extension Link {
         screen = "Playing"
         panes = [Pane(session: "music", id: target, name: "Piano")]
         panes.append(Pane(session: "strings", id: "violin", name: "Violin"))
+        if ProcessInfo.processInfo.arguments.contains("-LongPaneNames") {
+            let window = "Orchestra (evening recording session)-Winter Suite"
+            func track(_ id: String, _ tab: String, _ unread: Bool = false) -> Pane {
+                Pane(session: id, unread: unread, id: id, name: window + " · " + String(tab.prefix(48)) + " · 1",
+                     window: window, windowID: "concert", project: "Winter Suite", projectID: "suite")
+            }
+            panes += [track("mix", window), track("drums", "Percussion", true),
+                      track("audio", "Live recording and acoustic calibration for the rehearsal")]
+        }
         func event(_ i: Int) -> PhoneEvent {
             PhoneEvent(["id": String(i), "target": target, "kind": i == 0 ? "idle" : i >= 24 ? "alert" : "waiting",
                         "time": String(100000 + i)])!
