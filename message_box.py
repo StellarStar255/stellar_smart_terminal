@@ -25,6 +25,7 @@ class MessageBox(QMessageBox):
         self._prepared = False
         self._details = ''
         self._paths = None
+        self._path_view = None
         self._heading = ''
         self._danger = None
         self._labels = {}
@@ -133,7 +134,7 @@ class MessageBox(QMessageBox):
     def _path_preview(self, width):
         frame = QFrame(self)
         frame.setObjectName('pathPreview')
-        frame.setMinimumWidth(width)
+        frame.setFixedWidth(width)
         layout = QHBoxLayout(frame)
         layout.setContentsMargins(10, 6, 6, 6)
         layout.setSpacing(6)
@@ -151,21 +152,9 @@ class MessageBox(QMessageBox):
         layout.addWidget(copy, 0, Qt.AlignmentFlag.AlignTop)
         paths.ensurePolished()
         copy.ensurePolished()
-        # Use the editor's layout, including fallback fonts and DPI rounding.
-        # Bound the measurement cost even for very large selections.
-        # A hidden QTextEdit resets its document to the pre-layout viewport.
-        # Measure a detached document with the same font and wrapping instead.
-        doc = paths.document().clone()
-        doc.setDefaultFont(paths.font())
-        doc.setDocumentMargin(0)
-        doc.setPlainText('\n'.join(self._paths[:5]))
-        doc.setTextWidth(max(80, width - copy.sizeHint().width() - 30))
-        height = math.ceil(doc.size().height())
-        limit = 5 * max(paths.fontMetrics().lineSpacing(), paths.fontMetrics().height())
-        paths.setFixedHeight(max(24, copy.sizeHint().height(), min(limit, height) + 4))
-        if height < paths.height():
-            paths.setViewportMargins(0, (paths.height() - height) // 2, 0, 0)
         paths.setPlainText(text)
+        paths.setFixedHeight(5 * max(paths.fontMetrics().lineSpacing(), paths.fontMetrics().height()) + 4)
+        self._path_view = paths, copy
         return frame
 
     def _content(self, body, icon):
@@ -258,6 +247,18 @@ class MessageBox(QMessageBox):
                     layout.sizeHint().width(), self.minimumSizeHint().width())
         height = max(layout.totalHeightForWidth(width), layout.minimumSize().height())
         self.setFixedSize(width, height if height > 0 else layout.sizeHint().height())
+        if self._path_view:
+            # The final width depends on the translated Copy button, screen
+            # scale and native dialog margins. Measure after Qt lays them out.
+            paths, copy = self._path_view
+            paths.parentWidget().layout().activate()
+            content = math.ceil(paths.document().size().height())
+            limit = 5 * max(paths.fontMetrics().lineSpacing(), paths.fontMetrics().height())
+            paths.setFixedHeight(max(24, copy.height(), min(limit, content) + 4))
+            paths.setViewportMargins(0, max(0, (paths.height() - content) // 2), 0, 0)
+            paths.parentWidget().layout().activate()
+            layout.activate()
+            self.setFixedHeight(max(layout.totalHeightForWidth(width), layout.minimumSize().height()))
         # Expanding details keeps the top-left fixed, even near a screen edge.
         area = self.screen().availableGeometry()
         frame = self.frameGeometry()

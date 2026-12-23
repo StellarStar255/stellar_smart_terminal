@@ -1,4 +1,5 @@
 """Exercise the real prompt widgets, including the Qt modal event loop."""
+import math
 import os
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -152,7 +153,10 @@ def test_trash_preview_and_safe_default(app, language, count, key):
     assert (panel.verticalScrollBar().maximum() > 0) == (count > 1), (
         panel.viewport().size(), panel.document().size(), panel.font().toString(), copy.size())
     if count == 1:
-        assert panel.height() <= max(copy.height(), 24, panel.fontMetrics().height() * 2)
+        # Even one path may wrap on a narrow screen with a long Copy label.
+        content = math.ceil(panel.document().size().height())
+        assert content <= panel.viewport().height()
+        assert panel.height() <= max(copy.height(), 24, content + 4)
     assert not panel.geometry().intersects(copy.geometry())
     assert not any(b.text() == t('notice.details') for b in box.findChildren(QPushButton))
     assert box.defaultButton() == box.escapeButton() == box.button(B.No)
