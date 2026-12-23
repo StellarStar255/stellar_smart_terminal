@@ -41,6 +41,22 @@ systemctl --user status stellar-relay-PORT.service
 python3 -I ~/.local/share/stellar-relay/PORT/server.py uninstall
 ```
 
+## Running from source without relay management
+
+The desktop can start without the optional `mobile_relay.py` module. If you don't need relay management, run this once from the repository root. Skip this step if you already use sparse checkout because `set` replaces existing patterns.
+
+```sh
+git sparse-checkout set --no-cone '/*' '!/mobile_relay.py'
+```
+
+This affects only the current worktree. Git no longer reports the file as deleted and normally leaves it out during pulls. Git still downloads the underlying objects, so check that your organization permits this.
+
+Restore the full checkout before managing relays, building the app, or running the full test suite.
+
+```sh
+git sparse-checkout disable
+```
+
 ## 中文说明
 
 适合手机和电脑各自到一台 Linux 主机都很快、彼此连接却很慢的情况。电脑原地址也可能经由 DERP。请比较实际耗时。
@@ -57,3 +73,19 @@ python3 -I ~/.local/share/stellar-relay/PORT/server.py uninstall
 
 10. 自动测速遇到输入繁忙时会延后，手机显示切换或保留线路的原因。切换前保留原连接，先核对新线路的电脑证书。新版桌面还会验证配对和当前会话。预检失败会保留原连接和原线路偏好。手动切换收到第一帧画面后才保存新偏好。交接期间连接中断时会尝试重连一次原线路，能否恢复取决于当时的网络。
 11. 服务空闲时点「安装 / 更新」，在「状态与流量」查看最近一次转发失败的时间、方向和原因。端口占用会自动重试，单条配置损坏只影响对应端口。整个配置文件无法读取时会暂停转发，恢复后自动重开。流量统计最多延后约 8 秒。
+
+### 从源码运行时可选的中继管理模块
+
+桌面端无需 `mobile_relay.py` 也能正常启动。如果不需要管理中继，在仓库根目录执行一次以下命令即可。若已启用稀疏检出，请跳过这一步，以免 `set` 覆盖现有规则。
+
+```sh
+git sparse-checkout set --no-cone '/*' '!/mobile_relay.py'
+```
+
+设置只影响当前工作区。Git 不再将该文件标记为已删除，正常 Pull 时也不会重新检出它。Git 仍会下载对应的文件对象，请确认这符合所在组织的安全政策。
+
+需要管理中继、构建应用或运行完整测试套件时，先恢复完整工作区。
+
+```sh
+git sparse-checkout disable
+```
