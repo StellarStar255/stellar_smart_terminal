@@ -51,6 +51,34 @@ extension Link {
         stage("PASS")
     }
 
+    private func checkPickerNames() {
+        let picker = Link()
+        func voice(_ id: String, _ title: String, _ split: Int, _ window: String, _ project: String = "Suite") -> Pane {
+            Pane(session: id, id: id, name: "Stage-Suite · " + title + "-" + project + " · " + String(split),
+                 window: "Stage-Suite", windowID: window, project: project, projectID: project)
+        }
+        picker.panes = [voice("a", "Violin", 1, "stage-a"), voice("b", "Violin", 1, "stage-b"),
+                        voice("c", "Violin #1", 1, "stage-b"), voice("d", "Violin", 2, "stage-a")]
+        let titles = picker.paneTitles
+        precondition(picker.panes.map(titles.listTitle) == ["Violin #2", "Violin #3", "Violin #1", "Violin · 2"])
+        for pane in picker.panes {
+            precondition(picker.matchingPanes(titles.listTitle(pane)).map(\.id) == [pane.id])
+        }
+        precondition(picker.matchingPanes("Violin-Suite").count == 3)
+        precondition(picker.paneGroups("", by: "window").map(\.title) == ["Suite #1", "Suite #2"])
+        precondition(picker.paneGroups("Violin #3", by: "window").map(\.title) == ["Suite #2"])
+        precondition(picker.paneGroups("Suite #2", by: "window").first?.panes.map(\.id) == ["b", "c"])
+        picker.panes[1].state = "waiting"
+        precondition(picker.paneGroups("", by: "window", filter: .waiting).map(\.title) == ["Suite #2"])
+        picker.panes.append(voice("e", "Brass", 1, "stage-b", "Concert"))
+        precondition(picker.paneGroups("Violin #3", by: "window").map(\.title) == ["Stage-Suite"])
+        precondition(picker.paneGroups("", by: "project").map(\.title) == ["Suite", "Concert"])
+        precondition(picker.paneGroups("", by: "all").first?.panes.count == 5)
+        let large = (0..<256).map { voice(String($0), $0 < 128 ? "Bass" : "Bass #" + String($0 - 127), 1, "stage") }
+        let numbered = PaneTitles(large, aliases: [:])
+        precondition(Set(large.map(numbered.listTitle)).count == large.count)
+    }
+
     func runChecks(scene: Bool = false) async {
         let url = URL.documentsDirectory.appending(path: "result")
         func stage(_ value: String) { try! value.write(to: url, atomically: true, encoding: .utf8) }
@@ -453,6 +481,7 @@ extension Link {
         precondition(paneTitle(firstPane) != paneTitle(other))
         let titles = paneTitles
         precondition(panes.allSatisfy { titles.title($0) == paneTitle($0) })
+        checkPickerNames()
         let concertWindow = "Live rehearsal-evening-suite"
         let track = Pane(session: "solo", id: "a", name: concertWindow + " · Solo-evening-suite · 1",
                          window: concertWindow, project: "evening-suite")

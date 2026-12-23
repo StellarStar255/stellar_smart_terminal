@@ -92,6 +92,11 @@ extension Link {
         screen = "Playing"
         panes = [Pane(session: "music", id: target, name: "Piano")]
         panes.append(Pane(session: "strings", id: "violin", name: "Violin"))
+        if ProcessInfo.processInfo.arguments.contains("-PickerEdit") {
+            let studio = Invite(v: 1, host: "studio.example.invalid", port: 8700, pin: "studio", secret: "", name: "Studio")
+            current = studio
+            computers = [studio]
+        }
         if ProcessInfo.processInfo.arguments.contains("-LongPaneNames") {
             let window = "Orchestra (evening recording session)-Winter Suite"
             func track(_ id: String, _ tab: String, _ unread: Bool = false) -> Pane {

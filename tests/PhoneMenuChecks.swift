@@ -228,6 +228,36 @@ final class MenuTests: XCTestCase {
         app.alerts.firstMatch.buttons["取消"].tap()
     }
 
+    func testPickerEditAndPin() {
+        let app = launch(["-PickerEdit"])
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()
+        let options = app.buttons["更多操作"].firstMatch
+        XCTAssertTrue(options.waitForExistence(timeout: 3))
+        options.tap()
+        item("编辑终端备注", in: app).tap()
+        let field = app.alerts.firstMatch.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.tap()
+        field.typeText("Encore")
+        app.alerts.firstMatch.buttons["保存"].tap()
+        let renamed = app.cells.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Encore")).firstMatch
+        XCTAssertTrue(renamed.waitForExistence(timeout: 3))
+        options.tap()
+        XCTAssertTrue(app.staticTexts["Encore"].firstMatch.waitForExistence(timeout: 3))
+        item("收藏置顶", in: app).tap()
+        let favorites = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "收藏")).firstMatch
+        XCTAssertTrue(favorites.waitForExistence(timeout: 3))
+        favorites.tap()
+        XCTAssertTrue(renamed.waitForNonExistence(timeout: 3))
+        stable(favorites, samples: 4)
+        XCTAssertFalse(renamed.exists)
+        favorites.tap()
+        XCTAssertTrue(renamed.waitForExistence(timeout: 3))
+        options.tap()
+        item("取消收藏", in: app).tap()
+        XCTAssertTrue(favorites.waitForNonExistence(timeout: 3))
+    }
+
     func testPaneMenu() {
         let app = launch()
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()

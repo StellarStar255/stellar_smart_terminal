@@ -899,27 +899,41 @@ final class Link: ObservableObject {
         private var counts: [String: Int] = [:]
         private var positions: [String: Int] = [:]
         private var names: [String: Int] = [:]
-        private var compactCounts: [String: Int] = [:]
-        private var compactPositions: [String: Int] = [:]
+        private let compact: [String: String]
         private let aliases: [String: String]
+
+        // Reserve literal names before numbering duplicates, including names like "Solo #1".
+        static func uniqueTitles(_ entries: [(String, String)]) -> [String: String] {
+            var totals: [String: Int] = [:]
+            for (_, title) in entries { totals[title, default: 0] += 1 }
+            var positions: [String: Int] = [:]
+            var result: [String: String] = [:]
+            for (id, title) in entries {
+                var candidate = title
+                if totals[title, default: 0] > 1 {
+                    repeat {
+                        positions[title, default: 0] += 1
+                        candidate = title + " #" + String(positions[title, default: 0])
+                    } while totals[candidate] != nil
+                }
+                result[id] = candidate
+            }
+            return result
+        }
 
         init(_ panes: [Pane], aliases: [String: String]) {
             self.aliases = aliases
+            compact = Self.uniqueTitles(panes.map { ($0.id, aliases[$0.session] ?? $0.listName) })
             for pane in panes {
                 let title = aliases[pane.session] ?? pane.name
                 counts[title, default: 0] += 1
                 positions[pane.id] = counts[title]
                 names[pane.name, default: 0] += 1
-                let compact = aliases[pane.session] ?? pane.listName
-                compactCounts[compact, default: 0] += 1
-                compactPositions[pane.id] = compactCounts[compact]
             }
         }
 
         func listTitle(_ pane: Pane) -> String {
-            let title = aliases[pane.session] ?? pane.listName
-            guard compactCounts[title, default: 0] > 1, let number = compactPositions[pane.id] else { return title }
-            return title + " #\(number)"
+            compact[pane.id] ?? aliases[pane.session] ?? pane.listName
         }
 
         func title(_ pane: Pane) -> String {
@@ -1024,13 +1038,17 @@ final class Link: ObservableObject {
         return String(output[start...].prefix(96)).replacingOccurrences(of: "\n", with: " ")
     }
 
-    func matchingPanes(_ query: String) -> [Pane] {
+    func matchingPanes(_ query: String, titles: PaneTitles? = nil,
+                       groupTitle: (Pane) -> String = { _ in "" }) -> [Pane] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let display = text.isEmpty ? nil : (titles ?? paneTitles)
         let matches = panes.filter { pane in
             if let projectFilter, projectFilter.pin != current?.pin || pane.projectID != projectFilter.project { return false }
             return text.isEmpty || pane.name.localizedStandardContains(text) ||
                 pane.project.localizedStandardContains(text) || pane.window.localizedStandardContains(text) ||
-                alias(pane).localizedStandardContains(text) || outputMatch(pane, query: text) != nil
+                groupTitle(pane).localizedStandardContains(text) ||
+                display?.listTitle(pane).localizedStandardContains(text) == true ||
+                pane.listName.localizedStandardContains(text) || outputMatch(pane, query: text) != nil
         }
         let favorites = pinnedPanes.compactMap { session in matches.first { $0.session == session } }
         return favorites + matches.filter { !pinned($0) }
@@ -1060,37 +1078,47 @@ final class Link: ObservableObject {
         UserDefaults.standard.set(Array(folded), forKey: "phone.folded")
     }
 
-    func paneGroups(_ query: String, by mode: String, filter: PaneFilter = .all) -> [PaneGroup] {
+    func paneGroups(_ query: String, by mode: String, filter: PaneFilter = .all,
+                    titles: PaneTitles? = nil) -> [PaneGroup] {
+        func groupKey(_ pane: Pane) -> (String, String) {
+            if mode == "project" { return (pane.projectID, pane.project.isEmpty ? "未指定项目" : pane.project) }
+            if mode == "window" && !pane.windowID.isEmpty {
+                return (pane.windowID, pane.window.isEmpty ? "窗口" : pane.window)
+            }
+            return ("all", "共享终端")
+        }
+
+        // Resolve window labels before filtering so a search or pin cannot rename a group.
+        var keys: [(String, String)] = []
+        var projects: [String: String] = [:]
+        for pane in panes {
+            let (id, title) = groupKey(pane)
+            if let project = projects[id] {
+                if project != pane.project { projects[id] = "" }
+            } else {
+                keys.append((id, title))
+                projects[id] = pane.project
+            }
+        }
+        let labels = PaneTitles.uniqueTitles(keys.map { id, title in
+            guard mode == "window", let project = projects[id], !project.isEmpty,
+                  title.hasSuffix("-" + project) || title.contains("-" + project + " - ") else {
+                return (id, title)
+            }
+            return (id, project)
+        })
         var groups: [PaneGroup] = []
         var indices: [String: Int] = [:]
-        for pane in matchingPanes(query) where filter.includes(pane.state) {
-            let (id, title): (String, String)
-            if pinned(pane) { (id, title) = ("favorites", "收藏") }
-            else if mode == "project" { (id, title) = (pane.projectID, pane.project.isEmpty ? "未指定项目" : pane.project) }
-            else if mode == "window" && !pane.windowID.isEmpty { (id, title) = (pane.windowID, pane.window.isEmpty ? "窗口" : pane.window) }
-            else { (id, title) = ("all", "共享终端") }
+        let matches = matchingPanes(query, titles: titles) { labels[groupKey($0).0] ?? "" }
+        for pane in matches where filter.includes(pane.state) {
+            let id = pinned(pane) ? "favorites" : groupKey(pane).0
             if let i = indices[id] { groups[i].panes.append(pane) }
             else {
                 indices[id] = groups.count
-                groups.append(PaneGroup(id: id, title: title, panes: [pane]))
+                groups.append(PaneGroup(id: id, title: labels[id] ?? "收藏", panes: [pane]))
             }
         }
-        if mode == "window" {
-            for index in groups.indices {
-                let group = groups[index]
-                guard let first = group.panes.first, group.id == first.windowID,
-                      !first.project.isEmpty, group.title.contains("-" + first.project),
-                      group.panes.allSatisfy({ $0.project == first.project }) else { continue }
-                groups[index] = PaneGroup(id: group.id, title: first.project, panes: group.panes)
-            }
-        }
-        let totals = Dictionary(grouping: groups, by: \.title)
-        return groups.map { group in
-            guard (totals[group.title]?.count ?? 0) > 1 else { return group }
-            let suffix = group.panes.first?.window ?? ""
-            let title = group.title + (suffix.isEmpty || group.title == suffix ? "" : " · " + suffix)
-            return PaneGroup(id: group.id, title: title + " · " + String(group.id.prefix(5)), panes: group.panes)
-        }
+        return groups
     }
 
     @Published var events: [PhoneEvent] = []

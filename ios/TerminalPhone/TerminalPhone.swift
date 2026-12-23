@@ -340,7 +340,7 @@ struct Console: View {
     @State private var showingIncidents = false
     @State private var choosingPane = false
     @State private var paneHeight: PresentationDetent = .large
-    @State private var paneOptions: (pane: Pane, state: PaneMenuState)?
+    @State private var paneOptions: (pane: Pane, state: PaneMenuState, title: String)?
     @State private var renamePane: (pane: Pane, origin: Link.MenuContext)?
     @State private var paneAlias = ""
     @State private var paneQuery = ""
@@ -769,7 +769,7 @@ struct Console: View {
             }.buttonStyle(.plain).disabled(busy)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .contextMenu { paneActions(pane, state: state) }
-            Button { paneOptions = (pane, state) } label: {
+            Button { paneOptions = (pane, state, titles.listTitle(pane)) } label: {
                 Image(systemName: "ellipsis").font(.body.bold()).foregroundStyle(Ink.muted)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }.buttonStyle(.borderless).accessibilityLabel("更多操作")
@@ -794,7 +794,9 @@ struct Console: View {
                         .foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 3)
                         .background(.quaternary, in: Capsule())
                 }.textCase(nil).foregroundStyle(.primary).contentShape(Rectangle())
-            }.disabled(searching || !link.computers.contains { $0.pin == link.activePin })
+            }
+            .buttonStyle(.plain)
+            .disabled(searching || !link.computers.contains { $0.pin == link.activePin })
         }
     }
 
@@ -826,7 +828,7 @@ struct Console: View {
                     }
                 }
             }
-            let groups = link.paneGroups(paneQuery, by: grouping, filter: filter)
+            let groups = link.paneGroups(paneQuery, by: grouping, filter: filter, titles: titles)
             if groups.isEmpty {
                 Text(paneQuery.isEmpty && filter == .all ? (link.projectFilter == nil ? "暂无共享终端" : "该项目暂无共享终端") : "没有匹配的终端").foregroundStyle(Ink.muted)
             }
@@ -863,7 +865,7 @@ struct Console: View {
             paneList(titles)
             .safeAreaInset(edge: .bottom, spacing: 0) { menuWarning }
             .searchable(text: $paneQuery, prompt: "搜索终端、项目或已看过的输出")
-            .confirmationDialog(paneOptions?.pane.listName ?? "", isPresented: Binding(
+            .confirmationDialog(paneOptions?.title ?? "", isPresented: Binding(
                 get: { paneOptions != nil }, set: { if !$0 { paneOptions = nil } }
             ), titleVisibility: .visible, presenting: paneOptions) { option in
                 Button(option.state.pinned ? "取消收藏" : "收藏置顶") {
