@@ -153,12 +153,18 @@ class MessageBox(QMessageBox):
         copy.ensurePolished()
         # Use the editor's layout, including fallback fonts and DPI rounding.
         # Bound the measurement cost even for very large selections.
-        doc = paths.document()
+        # A hidden QTextEdit resets its document to the pre-layout viewport.
+        # Measure a detached document with the same font and wrapping instead.
+        doc = paths.document().clone()
+        doc.setDefaultFont(paths.font())
+        doc.setDocumentMargin(0)
         doc.setPlainText('\n'.join(self._paths[:5]))
         doc.setTextWidth(max(80, width - copy.sizeHint().width() - 30))
         height = math.ceil(doc.size().height())
         limit = 5 * max(paths.fontMetrics().lineSpacing(), paths.fontMetrics().height())
         paths.setFixedHeight(max(24, copy.sizeHint().height(), min(limit, height) + 4))
+        if height < paths.height():
+            paths.setViewportMargins(0, (paths.height() - height) // 2, 0, 0)
         paths.setPlainText(text)
         return frame
 

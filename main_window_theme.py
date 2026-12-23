@@ -115,6 +115,7 @@ def message_box_qss(theme: dict, check_image: str = "") -> str:
                 border-radius: 7px;
             }}
             QMessageBox QFrame#pathPreview QTextEdit {{
+                color: {theme.get('text', '#333333')};
                 background: transparent;
                 border: none;
                 padding: 0;

@@ -151,6 +151,8 @@ def test_trash_preview_and_safe_default(app, language, count, key):
     assert panel.horizontalScrollBar().maximum() == 0
     assert (panel.verticalScrollBar().maximum() > 0) == (count > 1), (
         panel.viewport().size(), panel.document().size(), panel.font().toString(), copy.size())
+    if count == 1:
+        assert panel.height() <= max(copy.height(), 24, panel.fontMetrics().height() * 2)
     assert not panel.geometry().intersects(copy.geometry())
     assert not any(b.text() == t('notice.details') for b in box.findChildren(QPushButton))
     assert box.defaultButton() == box.escapeButton() == box.button(B.No)
