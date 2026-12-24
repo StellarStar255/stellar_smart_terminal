@@ -553,7 +553,7 @@ def install_session_status(win):
 
         # Share a single asynchronous scan across windows. No host or service
         # is started by the UI, and no metrics are read for hidden windows.
-        poll(app, 'metrics', update, 3000, active=active)
+        app._refresh_sessions = poll(app, 'metrics', update, 3000, active=active)
     show_session_summary(win, *app._session_summary)
 
 
@@ -808,7 +808,15 @@ def run_requests(parent, jobs, success=None, *, skipped=0):
                 read_sessions(parent, ids, review)
             else:
                 run_requests(parent, failed)
-        batch_result(parent, len(results), errors, skipped, retry)
+        if all(op == 'end' for _, op, _ in jobs):
+            if results:
+                for target in (parent, QApplication.instance()):
+                    refresh = getattr(target, '_refresh_sessions', None)
+                    if refresh:
+                        refresh()
+            batch_result(parent, len(results), errors, skipped, retry, stopping=True)
+        else:
+            batch_result(parent, len(results), errors, skipped, retry)
 
     worker = threading.Thread(target=work, daemon=True)
     worker.start()
@@ -836,8 +844,10 @@ def read_sessions(parent, ids, callback):
     QTimer.singleShot(60, finish)
 
 
-def batch_result(parent, count, errors, skipped, retry):
-    summary = (tr('成功', 'Succeeded', 'Réussi') + f' {count}  ·  '
+def batch_result(parent, count, errors, skipped, retry, *, stopping=False):
+    # An end response acknowledges the request. Only the host can confirm exit.
+    title = tr('已请求结束', 'Stop requested', 'Arrêt demandé') if stopping else tr('成功', 'Succeeded', 'Réussi')
+    summary = (title + f' {count}  ·  '
                + tr('失败', 'Failed', 'Échec') + f' {len(errors)}  ·  '
                + tr('跳过', 'Skipped', 'Ignoré') + f' {skipped}')
     if hasattr(parent, 'session_result'):
@@ -1273,7 +1283,7 @@ def manager(win, focus_sid=None):
                 if i.get('stamp'):
                     node.setText(1, time.strftime('%m-%d %H:%M', time.localtime(i['stamp'])))
                 continue
-            remaining = max(0, int((i['deadline'] - now + 59) // 60)) if i['deadline'] else 0
+            remaining = max(0, int((i['deadline'] - now + 59) // 60)) if i['deadline'] and not i.get('ending') else 0
             node.setText(1, f'{remaining // 60}h {remaining % 60}m' if remaining else deadline(i))
             node.setToolTip(1, deadline(i))
             node.setText(3, '')
@@ -1309,7 +1319,7 @@ def manager(win, focus_sid=None):
     tree.itemSelectionChanged.connect(enable)
     tree.itemDoubleClicked.connect(lambda: open_btn.click())
     enable()
-    poll(dialog, 'metrics', refresh, 2000, history=True)
+    dialog._refresh_sessions = poll(dialog, 'metrics', refresh, 2000, history=True)
     dialog.exec()
     view = dict(size=[dialog.width(), dialog.height()],
                 widths=[tree.columnWidth(c) for c in range(tree.columnCount())],
@@ -1345,14 +1355,27 @@ def poll(parent, op, callback, interval, *, history=False, active=None):
     timer = QTimer(parent)
     result = []
     pending = False
+    requested = False
+
+    def refresh():
+        nonlocal requested
+        # Don't start overlapping scans or publish a pre-stop snapshot.
+        requested = pending
+        if not pending:
+            timer.start(1)
 
     def tick():
-        nonlocal pending
+        nonlocal pending, requested
         if result:
             pending = False
-            timer.setInterval(interval)
-            callback(result.pop())
-        elif not pending:
+            rows = result.pop()
+            if not requested:
+                stopping = isinstance(parent, QDialog) and any(row.get('ending') for row in rows)
+                timer.setInterval(250 if stopping else interval)
+                callback(rows)
+                return
+            requested = False
+        if not pending:
             if active is not None and not active():
                 timer.setInterval(interval)
                 return
@@ -1364,6 +1387,7 @@ def poll(parent, op, callback, interval, *, history=False, active=None):
             threading.Thread(target=collect, daemon=True).start()
     timer.timeout.connect(tick)
     timer.start(50)
+    return refresh
 
 
 def memory_limit(config):

@@ -56,6 +56,8 @@ jobs:
           tests/test_session_host.py::test_real_window_reconnect
           tests/test_session_host.py::test_upgrade_checks_identity_and_protocol
           tests/test_session_host.py::test_confirmed_end_rejects_later_renewal
+          tests/test_session_host.py::test_manager_stops_interactive_shell_promptly
+          tests/test_session_host.py::test_background_stop_allows_child_cleanup
           tests/test_session_host.py::test_retry_targets_only_failed_session
           tests/test_session_host.py::test_disconnected_job_exits_without_waiting_for_expiry
           tests/test_session_host.py::test_bulk_protection
@@ -152,6 +154,8 @@ jobs:
           tests/test_session_host.py::test_real_window_reconnect
           tests/test_session_host.py::test_upgrade_checks_identity_and_protocol
           tests/test_session_host.py::test_confirmed_end_rejects_later_renewal
+          tests/test_session_host.py::test_manager_stops_interactive_shell_promptly
+          tests/test_session_host.py::test_background_stop_allows_child_cleanup
           tests/test_session_host.py::test_retry_targets_only_failed_session
           tests/test_session_host.py::test_disconnected_job_exits_without_waiting_for_expiry
           tests/test_session_host.py::test_bulk_protection

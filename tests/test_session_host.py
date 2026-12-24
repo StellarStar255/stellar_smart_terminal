@@ -1413,3 +1413,87 @@ def test_background_toolbar_visibility_and_layout(home):
         win.hide()
         win.deleteLater()
         app.processEvents()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX interactive shells')
+@pytest.mark.parametrize('shell,flags', [('/bin/bash', ['--noprofile', '--norc', '-i']),
+                                         ('/bin/zsh', ['-fi'])])
+def test_manager_stops_interactive_shell_promptly(home, monkeypatch, shell, flags):
+    from PyQt6.QtCore import QTimer, Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QPushButton, QTreeWidget
+    import session_ui as ui
+    if not os.path.isfile(shell):
+        pytest.skip('Shell unavailable')
+    app = application()
+    monkeypatch.setenv('HOME', home)
+    monkeypatch.setenv('ZDOTDIR', home)
+    monkeypatch.setattr(ui, 'confirm', lambda *_: True)
+    b = h.ManagedBackend(title='Orchard', ttl=7200, tray=False)
+    assert b.start([shell, *flags], home, 80, 24)
+    b.listen()
+    wait(lambda: h.request(b.sid, 'metrics').get('last_output'))
+    b.stop(detach=True)
+    wait(lambda: not h.request(b.sid, 'status')['attached'])
+    process = psutil.Process(h.request(b.sid, 'status')['pid'])
+    elapsed = []
+    started = None
+    timer = QTimer()
+    timeout = time.monotonic() + 5
+
+    def inspect():
+        nonlocal started
+        dialog = app.activeModalWidget()
+        if not dialog:
+            return
+        if time.monotonic() >= timeout:
+            dialog.reject()
+            return
+        tree = dialog.findChild(QTreeWidget)
+        if not tree:
+            return
+        if started is None and tree.topLevelItemCount():
+            tree.setCurrentItem(tree.topLevelItem(0))
+            end = next(btn for btn in dialog.findChildren(QPushButton)
+                       if btn.text() == ui.tr('结束', 'End', 'Arrêter'))
+            started = time.monotonic()
+            QTest.mouseClick(end, Qt.MouseButton.LeftButton)
+        elif started and not any(not tree.topLevelItem(i).isHidden() for i in range(tree.topLevelItemCount())):
+            elapsed.append(time.monotonic() - started)
+            dialog.reject()
+
+    timer.timeout.connect(inspect)
+    timer.start(20)
+    try:
+        ui.manager(None)
+    finally:
+        timer.stop()
+    assert elapsed and elapsed[0] < 1.9
+    wait(lambda: not process.is_running() and not h.credential(b.sid).exists())
+    assert h.credential(b.sid).with_suffix('.exit').read_text() == 'ended'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX TERM handler')
+def test_background_stop_allows_child_cleanup(home):
+    from pathlib import Path
+    script = """import signal, time
+from pathlib import Path
+def save(*args):
+    time.sleep(.6)
+    Path('saved').touch()
+    raise SystemExit()
+signal.signal(signal.SIGTERM, save)
+Path('ready').touch()
+time.sleep(30)
+"""
+    b = h.ManagedBackend(title='Garden', ttl=7200, tray=False)
+    assert b.start(['/bin/bash', '--norc', '-i'], home, 80, 24)
+    b.listen()
+    import shlex
+    b.write((shlex.join([sys.executable, '-c', script]) + '\n').encode())
+    wait(lambda: (Path(home) / 'ready').exists())
+    b.stop(detach=True)
+    wait(lambda: not h.request(b.sid, 'status')['attached'])
+    h.request(b.sid, 'end', **h.end_args(h.request(b.sid, 'metrics')))
+    wait(lambda: not h.credential(b.sid).exists())
+    assert (Path(home) / 'saved').exists()

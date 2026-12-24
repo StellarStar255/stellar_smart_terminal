@@ -8,6 +8,7 @@ from multiprocessing import AuthenticationError
 import queue
 import re
 import secrets
+import signal
 import shutil
 import subprocess
 import sys
@@ -182,8 +183,8 @@ def interactive_shell_args(argv):
         return False
     name = os.path.basename(argv[0]).lower().lstrip('-').removesuffix('.exe')
     if name in ('bash', 'zsh', 'sh', 'fish'):
-        return all(arg in ('-i', '-l', '-il', '-li', '--login', '--interactive',
-                           '--noprofile', '--norc') for arg in argv[1:])
+        return all(arg in ('--login', '--interactive', '--noprofile', '--norc')
+                   or re.fullmatch(r'-[ilf]+', arg) for arg in argv[1:])
     if name == 'cmd':
         return all(arg.lower() in ('/d', '/q') for arg in argv[1:])
     if name in ('pwsh', 'powershell'):
@@ -277,6 +278,17 @@ def spawn(args):
                             stderr=subprocess.DEVNULL, env=env, cwd=str(private_dir()),
                             start_new_session=not WINDOWS,
                             creationflags=0x08000000 if WINDOWS else 0)
+
+
+def _zombie(process):
+    # is_running() also reports exited processes waiting to be reaped.
+    import psutil
+    try:
+        return process.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.Error:
+        return False
 
 
 class Host:
@@ -637,8 +649,25 @@ class Host:
                 pass
         # Poll without waitpid: the PTY reader is the only child reaper.
         until = time.monotonic() + 15
-        while time.monotonic() < until and any(p.is_running() for p in tasks):
-            time.sleep(.1)
+        hung_up = False
+        while time.monotonic() < until:
+            alive = [p for p in tasks if p.is_running() and not _zombie(p)]
+            if not alive:
+                return
+            # Interactive shells often ignore TERM. Once their jobs have
+            # finished, give the shell the normal terminal hangup signal.
+            # Never signal a process group or cut short a job's grace period.
+            if not WINDOWS and not hung_up and alive == [self.process]:
+                hung_up = True
+                try:
+                    argv = self.process.cmdline()
+                    if (self.process.name() in ('sh', 'bash', 'zsh', 'fish')
+                            and interactive_shell_args(argv)
+                            and not self.process.children()):
+                        self.process.send_signal(signal.SIGHUP)
+                except psutil.Error:
+                    pass
+            time.sleep(.05)
         for p in tasks:
             try:
                 if p.is_running():
