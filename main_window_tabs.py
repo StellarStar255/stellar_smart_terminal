@@ -142,6 +142,9 @@ class TabSplitMixin:
         idx = self.tab_widget.addTab(splitter, tab_name)
         self.tab_splitters[idx] = splitter
         self.tab_terminals[idx] = terminals
+        if external_terminals:
+            from session_ui import mark_tab
+            mark_tab(self, idx)
         self.tab_sessions[idx] = session
         self.tab_cwds[idx] = tab_cwd if tab_cwd else self._window_cwd  # 存储独立工作目录
 
@@ -2173,6 +2176,8 @@ class TabSplitMixin:
                 pass  # 终端 C++ 对象已销毁
         from pane_layout import refresh_locks
         refresh_locks(self.tab_widget.widget(idx))
+        from session_ui import mark_tab
+        mark_tab(self, idx)
 
     def _pane_at(self, global_pos, exclude=None):
         """本窗口当前页里光标下的那个窗格（TerminalWidget），没有则 None。"""

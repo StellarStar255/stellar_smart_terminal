@@ -266,6 +266,8 @@ class ToolbarMixin:
         # 工具栏按钮
         if hasattr(self, 'start_btn'):
             self.start_btn.setText(t("toolbar.start"))
+            from session_ui import refresh_session_controls
+            refresh_session_controls(self)
         if hasattr(self, 'stop_btn'):
             self.stop_btn.setText(t("toolbar.stop"))
             self.stop_btn.setToolTip(t("toolbar.stop_tooltip"))
@@ -641,7 +643,10 @@ class ToolbarMixin:
         self.start_btn.clicked.connect(self._start_manual_session)
         from session_ui import context_menu
         context_menu(self, self.start_btn, preset=True)
-        toolbar.addWidget(self.start_btn)
+        from session_ui import setup_session_controls
+        setup_session_controls(self)
+        toolbar.addWidget(self.start_group)
+        toolbar.addWidget(self.background_btn)
 
         # 停止按钮
         self.stop_btn = QPushButton(t("toolbar.stop"))
@@ -658,7 +663,8 @@ class ToolbarMixin:
             self._preset_combo_container,
             self.preset_switch_btn,
             self.manage_preset_btn,
-            self.start_btn,
+            self.start_group,
+            self.background_btn,
             self.stop_btn,
         ]
 
@@ -1253,7 +1259,7 @@ class ToolbarMixin:
             "preset_combo": self._preset_combo_container,
             "preset_switch_btn": self.preset_switch_btn,
             "manage_preset_btn": self.manage_preset_btn,
-            "start_btn": self.start_btn,
+            "start_btn": self.start_group,
             "stop_btn": self.stop_btn,
             "command_palette": self.command_palette,
             "image_prefix_checkbox": self.image_prefix_checkbox,

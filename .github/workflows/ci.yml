@@ -66,6 +66,9 @@ jobs:
           tests/test_session_host.py::test_task_mute_requires_current_lease
           tests/test_session_host.py::test_tray_notifications_route_and_mute
           tests/test_session_host.py::test_notification_delivery_rechecks_detachment
+          tests/test_session_host.py::test_start_dropdown_and_manager_entries
+          tests/test_session_host.py::test_shared_background_indicator_and_attach
+          tests/test_session_host.py::test_background_usage_excludes_attached_and_expired
           tests/test_session_host.py::test_quit_all_checks_detached_and_attached
           tests/test_session_host.py::test_recovery_report_omits_titles_and_paths
           tests/test_mobile_terminal.py::test_independent_background_preview
@@ -156,6 +159,9 @@ jobs:
           tests/test_session_host.py::test_task_mute_requires_current_lease
           tests/test_session_host.py::test_tray_notifications_route_and_mute
           tests/test_session_host.py::test_notification_delivery_rechecks_detachment
+          tests/test_session_host.py::test_start_dropdown_and_manager_entries
+          tests/test_session_host.py::test_shared_background_indicator_and_attach
+          tests/test_session_host.py::test_background_usage_excludes_attached_and_expired
           tests/test_session_host.py::test_quit_all_checks_detached_and_attached
           tests/test_session_host.py::test_recovery_report_omits_titles_and_paths
           tests/test_mobile_terminal.py::test_independent_background_preview

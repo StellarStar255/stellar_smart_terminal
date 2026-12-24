@@ -1961,6 +1961,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self.statusbar = QStatusBar()
         self.setStatusBar(self.statusbar)
         self.statusbar.showMessage(t("status.ready"))
+        from session_ui import install_session_status
+        install_session_status(self)
 
     def _check_pointer(self):
         from pointer_diagnostics import show_check
@@ -4177,8 +4179,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         worst = term
                 self.tab_widget.widget(idx)._scrollback_level = level
                 self._refresh_tab_badge(idx)
-                self.tab_widget.setTabToolTip(
-                    idx, worst.scrollback_tooltip() if worst is not None else "")
+                from session_ui import tab_hint
+                self.tab_widget.setTabToolTip(idx, tab_hint(terminals, worst))
                 break
         except Exception as e:
             logger.warning(f"[Scrollback] update tab indicator failed: {e}")
@@ -4195,7 +4197,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _start_manual_session(self):
         self._start_session(manual=True)
 
-    def _start_session(self, cwd=None, *, manual=False, managed=None):
+    def _start_session(self, cwd=None, *, manual=False, managed=None, ordinary=False):
         """启动会话
 
         Args:
@@ -4238,7 +4240,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         # 启动 shell 进程
         options = {}
-        if managed is None and manual:
+        if managed is None and manual and not ordinary:
             from session_ui import preset_options, project_options
             managed = preset_options(preset, working_dir) or project_options(working_dir, preset.get('name'))
         if managed is not None:

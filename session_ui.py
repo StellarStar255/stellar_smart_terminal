@@ -222,18 +222,37 @@ def start_async(term, backend, request):
             win._checkpoint_workspace()
             idx = win._find_tab_of_terminal(term)
             if idx is not None:
-                win.tab_widget.setTabToolTip(idx, heading() + ' · ' + duration(backend.ttl))
                 mark_tab(win, idx)
     QTimer.singleShot(20, ready)
 
 
+def tab_hint(terms, worst=None):
+    live = [b for term in terms if (b := managed_backend(term))]
+    lines = []
+    if live:
+        lines.append(tr('保活', 'Persistent', 'Persistant') + ' · ' +
+                     ', '.join(dict.fromkeys(duration(b.ttl) for b in live)))
+    if worst is not None:
+        lines.append(worst.scrollback_tooltip())
+    return '\n'.join(lines)
+
+
 def mark_tab(win, idx):
     from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
-    if not any(managed_backend(t) for t in win.tab_terminals.get(idx, [])):
-        win.tab_widget.setTabIcon(idx, QIcon())
-        win.tab_widget.setTabToolTip(idx, '')
+    terms = win.tab_terminals.get(idx, [])
+    marked = not win.tab_widget.tabIcon(idx).isNull()
+    persistent = any(managed_backend(t) for t in terms)
+    if not persistent and not marked:
         return
-    pix = QPixmap(16, 16)
+    if terms:
+        win._on_scrollback_pressure(terms[0])
+    if not persistent:
+        win.tab_widget.setTabIcon(idx, QIcon())
+        return
+    if marked:
+        return
+    pix = QPixmap(32, 32)
+    pix.setDevicePixelRatio(2)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -295,6 +314,117 @@ def create(win, preset=False, split=None):
         win._add_new_tab(tab_cwd=cwd)
         win.terminal.start_process([get_terminal_shell()], cwd=cwd,
                                    managed=dict(title=f'Shell · {os.path.basename(cwd)}', ttl=ttl))
+
+
+def setup_session_controls(win):
+    from PyQt6.QtWidgets import QWidget
+    win.start_group = QWidget()
+    row = QHBoxLayout(win.start_group)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(1)
+    row.addWidget(win.start_btn)
+    win.start_options = QPushButton('▾')
+    win.start_options.setObjectName('startOptions')
+    win.start_options.setFixedWidth(26)
+    menu = QMenu(win.start_options)
+    win.start_options.setMenu(menu)
+    win.ordinary_action = menu.addAction('', lambda: win._start_session(manual=True, ordinary=True))
+    win.persistent_action = menu.addAction('', lambda: create(win, preset=True))
+    row.addWidget(win.start_options)
+    win.background_btn = QPushButton()
+    win.background_btn.setObjectName('backgroundTerminals')
+    win.background_btn.clicked.connect(lambda: manager(win))
+    win._session_summary = (0, '', False)
+    refresh_session_controls(win)
+
+
+def refresh_session_controls(win):
+    win.ordinary_action.setText(tr('本次普通启动', 'Start without persistence', 'Démarrer sans persistance'))
+    win.persistent_action.setText(tr('保活启动…', 'Start persistent session…', 'Démarrer en mode persistant…'))
+    options = tr('选择启动方式', 'Choose start mode', 'Choisir le mode de démarrage')
+    win.start_options.setToolTip(options)
+    win.start_options.setAccessibleName(options)
+    win.start_btn.setToolTip(tr('按预设和目录设置启动', 'Start using preset and folder settings',
+                                'Démarrer selon le préréglage et le dossier'))
+    show_session_summary(win, *win._session_summary)
+
+
+def show_session_summary(win, count, resources, unknown):
+    win._session_summary = count, resources, unknown
+    number = (f'{count}+' if count else '?') if unknown else str(count)
+    text = tr('后台终端', 'Background', 'Arrière-plan') + ' · ' + number
+    hint = heading() + ' · ' + number + resources
+    if unknown:
+        hint += '\n' + tr('部分终端暂时无法连接', 'Some terminals are unreachable', 'Certains terminaux sont injoignables')
+    win.background_btn.setText(text)
+    win.background_btn.setToolTip(hint)
+    if hasattr(win, 'session_status'):
+        win.session_status.setText(text + resources)
+        win.session_status.setToolTip(hint)
+
+
+class SessionUsage:
+    def __init__(self):
+        self.previous = {}
+
+    def sample(self, rows):
+        now = time.monotonic()
+        active = [i for i in rows if detached(i)]
+        current = {}
+        cpu = []
+        for i in active:
+            if 'cpu_time' not in i:
+                continue
+            key = i['id'], i.get('lease')
+            current[key] = now, i['cpu_time']
+            if key in self.previous:
+                ts, before = self.previous[key]
+                cpu.append(100 * max(0, i['cpu_time'] - before) / max(.01, now - ts))
+        self.previous = current
+        resources = ''
+        if active:
+            percent = f'{sum(cpu):.0f}%' if len(cpu) == len(active) else '—'
+            memory = (f"{sum(i['rss'] for i in active) / 1048576:.0f} MiB"
+                      if all('rss' in i for i in active) else '—')
+            resources = f'   CPU {percent} · {memory}'
+        return len(active), resources, any(i.get('error') for i in rows)
+
+
+def install_session_status(win):
+    win.session_status = QPushButton()
+    win.session_status.setObjectName('sessionStatus')
+    win.session_status.setCursor(Qt.CursorShape.PointingHandCursor)
+    win.session_status.clicked.connect(lambda: manager(win))
+    win.statusbar.addPermanentWidget(win.session_status)
+    app = QApplication.instance()
+    if not hasattr(app, '_session_usage'):
+        app._session_usage = SessionUsage()
+        app._session_summary = (0, '', False)
+
+        def windows():
+            return [w for w in app.topLevelWidgets() if hasattr(w, 'session_status')]
+
+        def update(rows):
+            summary = app._session_usage.sample(rows)
+            if app._session_summary == summary:
+                return
+            app._session_summary = summary
+            for w in windows():
+                show_session_summary(w, *app._session_summary)
+
+        def active():
+            if not any(w.isVisible() and not w.isMinimized() for w in windows()):
+                return False
+            if host.directory().is_dir():
+                return True
+            if app._session_summary != (0, '', False):
+                update([])
+            return False
+
+        # Share a single asynchronous scan across windows. No host or service
+        # is started by the UI, and no metrics are read for hidden windows.
+        poll(app, 'metrics', update, 3000, active=active)
+    show_session_summary(win, *app._session_summary)
 
 
 def context_menu(win, button, preset):
@@ -617,7 +747,7 @@ def renew(parent, sid, ttl, backend=None, *, lease=None, expected=None):
                     active = managed_backend(pane)
                     if active and active.sid == sid:
                         active.ttl = value
-                        window.tab_widget.setTabToolTip(index, heading() + ' · ' + duration(value))
+                        mark_tab(window, index)
     run_requests(parent, [(sid, 'renew', dict(ttl=value, lease=lease, expected=expected))], updated)
 
 
@@ -1074,7 +1204,7 @@ def extend_many(parent, items):
     run_requests(parent, jobs, skipped=len(items) - len(jobs))
 
 
-def poll(parent, op, callback, interval, *, history=False):
+def poll(parent, op, callback, interval, *, history=False, active=None):
     def collect():
         rows = list(host.sessions(op))
         if history:
@@ -1093,6 +1223,9 @@ def poll(parent, op, callback, interval, *, history=False):
             timer.setInterval(interval)
             callback(result.pop())
         elif not pending:
+            if active is not None and not active():
+                timer.setInterval(interval)
+                return
             if isinstance(parent, QDialog) and (parent.isMinimized() or not parent.isVisible()):
                 timer.setInterval(500)
                 return

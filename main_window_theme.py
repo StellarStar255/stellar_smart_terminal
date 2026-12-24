@@ -419,11 +419,27 @@ class ThemeMixin:
             QToolBar QPushButton:hover {{
                 background-color: {t['bg_hover']};
             }}
-            QToolBar QPushButton#startBtn {{
+            QToolBar QPushButton#startBtn, QToolBar QPushButton#startOptions {{
                 background-color: {t.get('toolbar_start', t['success'])};
                 color: {t.get('toolbar_start_text', t['text'])};
             }}
-            QToolBar QPushButton#startBtn:hover {{
+            QToolBar QPushButton#startBtn {{
+                border-top-right-radius: 0px;
+                border-bottom-right-radius: 0px;
+                padding-right: 10px;
+            }}
+            QToolBar QPushButton#startOptions {{
+                border-top-left-radius: 0px;
+                border-bottom-left-radius: 0px;
+                padding-left: 0px;
+                padding-right: 0px;
+            }}
+            QToolBar QPushButton#startOptions::menu-indicator {{
+                image: none;
+                width: 0;
+            }}
+            QToolBar QPushButton#startBtn:hover, QToolBar QPushButton#startOptions:hover,
+            QToolBar QPushButton#startOptions:pressed {{
                 background-color: {t.get('toolbar_start_hover', t['success_hover'])};
             }}
             QToolBar QPushButton#stopBtn {{
@@ -451,6 +467,16 @@ class ThemeMixin:
             }}
             QToolBar QLabel {{
                 color: {t.get('toolbar_label', t['text_dim'])};
+            }}
+            QStatusBar QPushButton#sessionStatus {{
+                color: {t['text']};
+                background: transparent;
+                border: none;
+                border-radius: 4px;
+                padding: 2px 8px;
+            }}
+            QStatusBar QPushButton#sessionStatus:hover {{
+                background-color: {t['bg_hover']};
             }}
             QStatusBar {{
                 background-color: {t['bg_medium']};

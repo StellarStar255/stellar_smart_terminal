@@ -1115,3 +1115,108 @@ def test_notification_delivery_rechecks_detachment(home, monkeypatch):
     assert not attached and reviewed == [sid]
     ui.open_requested(None, sid + '@120.5')
     assert attached == [live]
+
+
+def test_start_dropdown_and_manager_entries(home, monkeypatch):
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtCore import Qt, QTimer
+    from main_window import MainWindow
+    import main_window
+    import session_ui as ui
+    app = application()
+    win = MainWindow()
+    win.resize(1250, 730)
+    win.show()
+    QTest.qWait(120)
+    calls = []
+    opened = []
+    monkeypatch.setattr(ui, 'manager', lambda w: opened.append(w))
+    monkeypatch.setattr(main_window, 'confirm_preset_run', lambda *_: True)
+    monkeypatch.setattr(win.terminal, 'start_process', lambda *a, **kw: calls.append(kw))
+    monkeypatch.setattr(ui, 'choose', lambda *_: 7200)
+    win.presets = [dict(name='Garden', commands=['sh'], background_seconds=1800)]
+    win.preset_combo.setCurrentIndex(0)
+    try:
+        for pinned in (True, False, True):
+            win.pin_row2_checkbox.setChecked(pinned)
+            QTest.qWait(60)
+            assert win.background_btn.isVisible() and win.start_options.isVisible()
+            assert win.start_btn.height() == win.start_options.height()
+            assert win.start_btn.geometry().right() < win.start_options.geometry().left()
+        for b in (win.background_btn, win.session_status):
+            QTest.mouseClick(b, Qt.MouseButton.LeftButton)
+        assert opened == [win, win]
+        QTest.mouseClick(win.start_btn, Qt.MouseButton.LeftButton)
+        assert calls[-1]['managed']['ttl'] == 1800
+        menu = win.start_options.menu()
+        seen = []
+
+        def pick():
+            seen.append(menu.isVisible())
+            QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(win.ordinary_action).center())
+            menu.close()
+
+        QTimer.singleShot(100, pick)
+        QTest.mouseClick(win.start_options, Qt.MouseButton.LeftButton)
+        QTest.qWait(120)
+        assert seen == [True] and len(calls) == 2 and 'managed' not in calls[-1]
+        win.persistent_action.trigger()
+        assert calls[-1]['managed']['ttl'] == 7200
+        monkeypatch.setattr(ui, 'choose', lambda *_: None)
+        win.persistent_action.trigger()
+        assert len(calls) == 3 and win.presets[0]['background_seconds'] == 1800
+    finally:
+        win.hide()
+        win.deleteLater()
+        app.processEvents()
+
+
+def test_shared_background_indicator_and_attach(home):
+    from main_window import MainWindow
+    import session_ui as ui
+    app = application()
+    first, second = MainWindow(), MainWindow()
+    first.show()
+    second.show()
+    b = launch(home)
+    try:
+        b.stop(detach=True)
+        wait(lambda: first._session_summary[0] == second._session_summary[0] == 1, app, timeout=9)
+        assert 'MiB' in first.session_status.text()
+        assert first.background_btn.text() == second.background_btn.text()
+        wait(lambda: '%' in second.session_status.text(), app, timeout=8)
+        row = h.request(b.sid, 'status')
+        ui.attach(first.terminal, row)
+        idx = first.tab_widget.currentIndex()
+        wait(lambda: not first.tab_widget.tabIcon(idx).isNull(), app)
+        assert first.tab_widget.tabToolTip(idx)
+        wait(lambda: first._session_summary[0] == second._session_summary[0] == 0, app, timeout=8)
+        assert 'MiB' not in second.session_status.text()
+        term = first.terminal
+        first._add_new_tab(tab_name='Garden')
+        moved = second._adopt_tab_from(first, idx)
+        assert moved >= 0 and term in second.tab_terminals[moved]
+        assert not second.tab_widget.tabIcon(moved).isNull()
+        assert ui.tab_hint([term]) in second.tab_widget.tabToolTip(moved)
+        ui.end_on_close(second, term, term._backend)
+        assert second.tab_widget.tabIcon(moved).isNull()
+    finally:
+        first.terminal.stop_process()
+        second.terminal.stop_process()
+        for win in (first, second):
+            win.hide()
+            win.deleteLater()
+        app.processEvents()
+
+
+def test_background_usage_excludes_attached_and_expired(monkeypatch):
+    import session_ui as ui
+    sample = ui.SessionUsage().sample
+    clock = iter([2, 4, 5, 7])
+    monkeypatch.setattr(ui, 'time', type('Clock', (), {'monotonic': lambda: next(clock)}))
+    task = dict(id='garden', lease='first', cpu_time=2, rss=5 * 1048576)
+    others = [dict(task, attached=True), dict(task, ending=True)]
+    assert sample([task, *others]) == (1, '   CPU — · 5 MiB', False)
+    assert sample([dict(task, cpu_time=3), *others]) == (1, '   CPU 50% · 5 MiB', False)
+    assert sample([dict(task, lease='second'), dict(error='offline')]) == (1, '   CPU — · 5 MiB', True)
+    assert sample(others) == (0, '', False)
