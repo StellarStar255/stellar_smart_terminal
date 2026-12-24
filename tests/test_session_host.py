@@ -213,6 +213,9 @@ def test_multitab_mixed_split_restore(home):
     first.cleanup()
     second.cleanup()
     wait(lambda: all(not h.request(sid, 'status')['attached'] for sid in ids), app)
+    info['tabs'][1]['name'] = 'Old title'
+    lease = h.request(ids[1], 'status')['lease']
+    h.request(ids[1], 'rename', lease=lease, name='New title')
     dst = MainWindow()
     dst.show()
     dst._restore_tabs_from_snapshot(info['tabs'], 1)
@@ -220,6 +223,7 @@ def test_multitab_mixed_split_restore(home):
     assert len(restored) == 3 and not restored[1].has_started()
     wait(lambda: all(t.is_running() and not t.is_starting() for t in restored[::2]), app)
     assert [t._backend.sid for t in restored[::2]] == ids
+    assert dst.tab_widget.widget(1)._custom_tab_name == 'New title'
     for t in restored[::2]:
         t.stop_process()
     wait(lambda: not list(h.sessions()), app)
@@ -742,8 +746,11 @@ def test_manager_filters_batch_and_numeric_sort(home, monkeypatch):
         tree.selectAll()
         dialog.findChild(QLineEdit).setText('ap')
         for button in dialog.findChildren(QPushButton):
-            if '+2 h' in button.text():
-                button.click()
+            if button.menu():
+                button.menu().aboutToShow.emit()
+                for action in button.menu().actions():
+                    if '+2 h' in action.text():
+                        action.trigger()
         dialog.reject()
     QTimer.singleShot(100, inspect)
     ui.manager(None)
@@ -1681,7 +1688,7 @@ def test_manager_freezes_idle_targets_and_confirms_force(home, monkeypatch):
         refresh[0]([idle, slow])
         summaries.extend(label.text() for label in dialog.findChildren(ui.QLabel))
         buttons = dialog.findChildren(QPushButton)
-        menu = next(b.menu() for b in buttons if b.menu())
+        menu = next(b.menu() for b in buttons if b.text() == '⚙')
         menu.aboutToShow.emit()
         refresh[0]([idle, slow, dict(idle, id='orange')])
         menu.actions()[-1].trigger()
@@ -1698,3 +1705,177 @@ def test_manager_freezes_idle_targets_and_confirms_force(home, monkeypatch):
     assert len(calls) == 2 and len(calls[0]) == 1
     assert calls[0][0][0] == 'apple' and calls[0][0][2]['idle_only']
     assert calls[1] == [('pear', 'force', {'lease': 'second'})]
+
+
+def test_poll_retries_without_publishing_empty_state(monkeypatch):
+    from PyQt6.QtCore import QObject
+    import session_ui as ui
+    app = application()
+    parent = QObject()
+    calls, results = [], []
+
+    def scan(op):
+        calls.append(op)
+        if len(calls) == 1:
+            raise OSError('temporary failure')
+        return [dict(id='leaf')]
+
+    monkeypatch.setattr(h, 'sessions', scan)
+    ui.poll(parent, 'metrics', results.append, 3000)
+    wait(lambda: results, app, timeout=3)
+    assert results == [[dict(id='leaf')]]
+    parent.deleteLater()
+
+
+def test_parallel_scans_isolate_timeouts(tmp_path, monkeypatch):
+    monkeypatch.setenv('STELLAR_SESSION_HOME', str(tmp_path / 'hosts'))
+    import threading
+    gate = threading.Barrier(3, timeout=3)
+    for key in 'abc':
+        h.credential(key * 32).touch()
+
+    def query(sid, op):
+        gate.wait()
+        if sid.startswith('a'):
+            raise TimeoutError()
+        return dict(id=sid)
+
+    monkeypatch.setattr(h, 'request', query)
+    rows = sorted(h.sessions('metrics'), key=lambda row: row['id'])
+    assert len(rows) == 3 and rows[0]['unresponsive']
+    assert all('error' not in row for row in rows[1:])
+
+
+def test_incomplete_stop_is_visible(home):
+    from unittest.mock import Mock
+    host = h.Host('d' * 32)
+    process = host.process = Mock()
+    process.children.return_value = []
+    process.kill.side_effect = psutil.AccessDenied()
+    host.force_stop.set()
+    assert not host.terminate()
+    h.record_exit(h.credential(host.sid), 'unverified', notify=True)
+    assert next(h.recent_exits())['outcome'] == 'unverified'
+
+
+def test_background_settings_follow_session_and_reject_old_lease(home):
+    b = launch(home)
+    b.stop(detach=True)
+    wait(lambda: not h.request(b.sid, 'status')['attached'])
+    lease = h.request(b.sid, 'status')['lease']
+    with pytest.raises(OSError):
+        h.request(b.sid, 'auto_idle', lease=lease, enabled=True)
+    with pytest.raises(OSError):
+        h.request(b.sid, 'rename', lease='old', name='Other')
+    h.request(b.sid, 'rename', lease=lease, name='Fruit')
+    h.request(b.sid, 'favorite', lease=lease, enabled=True)
+    row = h.request(b.sid, 'metrics')
+    assert row['favorite'] and row['tab_name'] == 'Fruit' and not row['auto_idle']
+
+
+def test_idle_policy_requires_continuous_idle(monkeypatch):
+    item = h.Host('a' * 32)
+    info = dict(idle_verified=True, cpu_time=1, last_output=time.time()-4000)
+    monkeypatch.setattr(item, 'info', lambda metrics=False: info)
+    item.lease = 'fruit'
+    assert not item.idle_due(9999)
+    item.action(dict(op='auto_idle', lease='fruit', enabled=True))
+    start = item.idle_since
+    assert not item.idle_due(start+3589)
+    assert item.idle_due(start+3600)
+    info['cpu_time'] = 2
+    assert not item.idle_due(start+3610) and item.idle_since is None
+
+
+def test_expiry_click_confirms_original_deadline(home, monkeypatch):
+    from unittest.mock import Mock
+    import session_ui as ui
+    application()
+    app, tray, poll = Mock(), Mock(), Mock()
+    app.activeModalWidget.return_value = None
+    monkeypatch.setattr(ui, 'QApplication', lambda _: app)
+    monkeypatch.setattr(ui, 'poll', poll)
+    monkeypatch.setattr('PyQt6.QtWidgets.QSystemTrayIcon', tray)
+    monkeypatch.setattr('i18n.set_language', lambda _: None)
+    monkeypatch.setattr(h, 'spawn', Mock())
+    extend = Mock()
+    monkeypatch.setattr(ui, 'extend_session', extend)
+    monkeypatch.setattr(ui, 'confirm', lambda *_: True)
+    ui.tray()
+    update = poll.call_args.args[2]
+    clicked = tray.return_value.messageClicked.connect.call_args.args[0]
+    row = dict(id='b'*32, lease='original', title='Harvest', deadline=time.time()+100, ttl=7200)
+    update([row])
+    clicked()
+    extend.assert_called_once_with(None, dict(id=row['id'], lease='original', deadline=row['deadline']))
+    clicked()
+    assert extend.call_count == 1
+
+
+def test_group_shortcuts_and_filtered_batch(home, monkeypatch):
+    import session_ui as ui
+    from PyQt6.QtWidgets import QPushButton, QTreeWidget, QCheckBox
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtCore import Qt, QTimer
+    app = application()
+    calls, checks = [], []
+    rows = [dict(id=name, title=name, cwd='/garden/'+name, lease=name, favorite=False, started=time.time(),
+                 deadline=time.time()+300, jobs=[1, 2, 3]) for name in ('pear', 'apple')]
+    monkeypatch.setattr(ui, 'poll', lambda p, op, cb, *a, **kw: cb(rows))
+    monkeypatch.setattr(ui, 'run_requests', lambda p, jobs, **kw: calls.append(jobs))
+    monkeypatch.setattr(ui, 'end_sessions', lambda p, chosen: checks.append(chosen[0]['id']))
+    monkeypatch.setattr(ui, 'attach_group', lambda p, chosen: checks.append(chosen[0]['id']))
+
+    def inspect():
+        dialog = app.activeModalWidget()
+        groups = dialog.findChildren(QCheckBox)[1]
+        groups.setChecked(True)
+        tree = dialog.findChild(QTreeWidget)
+        node = rows[0]['node']
+        checks.append(node.text(9))
+        tree.setCurrentItem(node)
+        QTest.keyClick(tree, Qt.Key.Key_Delete)
+        node.parent().setExpanded(False)
+        menu = next(b.menu() for b in dialog.findChildren(QPushButton)
+                    if b.text() == ui.tr('更多', 'More', 'Plus'))
+        menu.aboutToShow.emit()
+        next(a for a in menu.actions() if '+2 h' in a.text()).trigger()
+        groups.setChecked(False)
+        tree.setCurrentItem(rows[1]['node'])
+        QTest.keyClick(tree, Qt.Key.Key_Return)
+        dialog.reject()
+    QTimer.singleShot(100, inspect)
+    ui.manager(None)
+    assert checks == ['2', 'pear', 'apple']
+    assert len(calls) == 1 and [j[0] for j in calls[0]] == ['apple']
+
+
+def test_hover_preview_checks_current_row(home, monkeypatch):
+    from PyQt6.QtCore import QEvent, QTimer
+    from PyQt6.QtGui import QCursor, QHelpEvent
+    from PyQt6.QtWidgets import QTreeWidget, QToolTip
+    import session_ui as ui
+    app = application()
+    previews = []
+    rows = [dict(id=name, title=name, cwd='/garden', lease=name, started=time.time(), deadline=None)
+            for name in ('pear', 'apple')]
+    monkeypatch.setattr(ui, 'poll', lambda p, op, cb, *a, **kw: cb(rows))
+    monkeypatch.setattr(h, 'request', lambda *args, **kwargs: dict(lines=['old', '2', '3', '4', '5', '<fruit>']))
+    monkeypatch.setattr(QToolTip, 'showText', lambda pos, text, *a: previews.append(text))
+    cursor = []
+    monkeypatch.setattr(QCursor, 'pos', lambda: cursor[0])
+
+    def inspect():
+        dialog = app.activeModalWidget()
+        tree = dialog.findChild(QTreeWidget)
+        v = tree.viewport()
+        pts = [tree.visualItemRect(r['node']).center() for r in rows]
+        cursor.append(v.mapToGlobal(pts[0]))
+        app.sendEvent(v, QHelpEvent(QEvent.Type.ToolTip, pts[0], cursor[0]))
+        cursor[0] = v.mapToGlobal(pts[1])
+        QTimer.singleShot(160, lambda: app.sendEvent(v, QHelpEvent(QEvent.Type.ToolTip, pts[1], cursor[0])))
+        QTimer.singleShot(380, dialog.reject)
+    QTimer.singleShot(150, inspect)
+    ui.manager(None)
+    assert len(previews) == 1 and 'apple' in previews[0]
+    assert 'old' not in previews[0] and '&lt;fruit&gt;' in previews[0]

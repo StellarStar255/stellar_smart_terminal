@@ -154,7 +154,7 @@ def record_exit(file, reason, *, notify=False):
     try:
         with file.with_suffix('.exit').open('x') as stream:
             stream.write(reason)
-        if notify and reason in ('completed', 'failed', 'lost'):
+        if notify and reason in ('completed', 'failed', 'lost', 'unverified'):
             file.with_suffix('.notice').touch()
     except OSError:
         pass
@@ -171,7 +171,7 @@ def recent_exits():
                 path.with_suffix('.notice').unlink(missing_ok=True)
                 continue
             reason = path.read_text() if path.stat().st_size < 32 else ''
-            if reason in ('lost', 'completed', 'expired', 'ended', 'failed'):
+            if reason in ('lost', 'completed', 'expired', 'ended', 'failed', 'unverified', 'idle'):
                 yield dict(id=path.stem, error=reason, outcome=reason, stamp=stamp)
         except (OSError, UnicodeError):
             continue
@@ -203,12 +203,23 @@ def end_args(info):
 
 
 def sessions(op='status'):
-    for file in directory().glob('*.key'):
+    def query(file):
         try:
-            yield request(file.stem, op)
+            return request(file.stem, op)
         except ERRORS as exc:
             if file.exists() and not retire_dead_host(file):
-                yield dict(id=file.stem, error=str(exc) or type(exc).__name__)
+                return dict(id=file.stem, error=str(exc) or type(exc).__name__,
+                            unresponsive=isinstance(exc, TimeoutError))
+        return None
+
+    files = list(directory().glob('*.key'))
+    if len(files) < 2 or op != 'metrics':
+        yield from filter(None, map(query, files))
+        return
+    # Limit simultaneous connections. Keep registry order for stable selections.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(4, len(files))) as pool:
+        yield from filter(None, pool.map(query, files))
 
 
 def executable():
@@ -297,6 +308,7 @@ class Host:
         self.lock = threading.RLock()
         self.owner = None
         self.deadline = time.time() + 30
+        self.finished = threading.Event()
         self.done = threading.Event()
         self.drained = threading.Event()
         self.ending = False
@@ -304,6 +316,11 @@ class Host:
         self.force_stop = threading.Event()
         self.received_input = False
         self.tab_name = ''
+        self.favorite = False
+        self.idle_since = None
+        self.idle_cpu = None
+        self.idle_seq = None
+        self.next_idle_check = 0
         self.lease = None
         self.detached_at = None
         self.last_extend = None
@@ -400,7 +417,7 @@ class Host:
                       pid=self.process.pid, started=self.started, ending=self.ending,
                       host=os.getpid(), last_output=self.last_output,
                       detached_at=None if self.owner else self.detached_at)
-        result['tab_name'] = self.tab_name
+        result.update(tab_name=self.tab_name, favorite=self.favorite, auto_idle=self.idle_since is not None)
         if not self.owner and not self.ending:
             import psutil
             try:
@@ -467,6 +484,30 @@ class Host:
             return dict(ending=True)
         if self.ending or self.done.is_set():
             raise OSError('Session ending')
+        if op in ('rename', 'favorite', 'auto_idle'):
+            if self.owner or not self.lease or args.get('lease') != self.lease:
+                raise OSError('Background session changed')
+            if op == 'rename':
+                name = args['name']
+                if not isinstance(name, str) or len(name) > 128 or any(not c.isprintable() for c in name):
+                    raise ValueError('Invalid terminal name')
+                self.tab_name = name.strip()
+            else:
+                enabled = args.get('enabled')
+                if type(enabled) is not bool:
+                    raise ValueError('Invalid setting')
+                if op == 'favorite':
+                    self.favorite = enabled
+                elif enabled:
+                    info = self.info(True)
+                    if not info.get('idle_verified') or 'cpu_time' not in info:
+                        raise OSError('Shell is no longer idle')
+                    self.idle_since = time.monotonic()
+                    self.idle_cpu = info['cpu_time']
+                    self.idle_seq = self.seq
+                else:
+                    self.idle_since = None
+            return self.info()
         if op == 'notifications':
             if self.owner or not self.lease or args.get('lease') != self.lease or type(args.get('enabled')) is not bool:
                 raise ValueError('Invalid notification request')
@@ -540,6 +581,7 @@ class Host:
                     if self.owner or self.ending or self.done.is_set() or args['protocol'] != PROTOCOL:
                         raise OSError('Session unavailable or already attached')
                     self.lease = None
+                    self.idle_since = None
                     self.notify_exit = False
                     owner = self.owner = queue.SimpleQueue()
                     self.can_sync = args.get("cell_sync") is True
@@ -624,14 +666,26 @@ class Host:
             pass
 
     def accept(self, listener):
-        while not self.done.is_set():
+        while not self.finished.is_set():
             try:
                 c = listener.accept()
             except (OSError, EOFError):
-                if self.done.wait(.1):
+                if self.finished.wait(.1):
                     return
                 continue
             threading.Thread(target=self.serve, args=(c, None), daemon=True).start()
+
+    def idle_due(self, now):
+        # Called under lock. Cancel on activity, reattachment or incomplete metrics.
+        if self.idle_since is None or now < self.next_idle_check:
+            return False
+        self.next_idle_check = now + 10
+        info = self.info(True)
+        if (not info.get('idle_verified') or info.get('cpu_time') != self.idle_cpu
+                or self.seq != self.idle_seq):
+            self.idle_since = None
+            return False
+        return now - self.idle_since >= 3600
 
     def run(self, listener):
         # Fork on the host main thread before creating any server threads.
@@ -650,30 +704,37 @@ class Host:
             return
         threading.Thread(target=self.serve, args=(c, args), daemon=True).start()
         threading.Thread(target=self.accept, args=(listener,), daemon=True).start()
-        expired = False
+        expired = idle = False
         while not self.done.wait(.1):
             with self.lock:
                 expired = self.deadline is not None and time.time() >= self.deadline
-                if self.ending or expired:
+                idle = not self.ending and not expired and self.idle_due(time.monotonic())
+                if self.ending or expired or idle:
                     self.ending = True
                     break
-        if self.ending:
-            self.terminate()
+        verified = not self.ending or self.terminate()
+        self.finished.set()
         with self.lock:
             if self.owner:
                 self.owner.put(None)
         if self.owner:
             self.drained.wait(.5)
-        if self.ending:
+        if not verified:
+            self.outcome = 'unverified'
+        elif idle:
+            self.outcome = 'idle'
+        elif self.ending:
             self.outcome = 'expired' if expired else 'ended'
         else:
             self.outcome = 'completed' if self.status == 0 else 'failed'
 
     def terminate(self):
         import psutil
+        inspected = True
         try:
             children = self.process.children(recursive=True)
         except psutil.Error:
+            inspected = False
             children = []
         tasks = children + [self.process]
         for p in tasks:
@@ -687,7 +748,7 @@ class Host:
         while time.monotonic() < until:
             alive = [p for p in tasks if p.is_running() and not _zombie(p)]
             if not alive:
-                return
+                return inspected
             # Interactive shells often ignore TERM. Once their jobs have
             # finished, give the shell the normal terminal hangup signal.
             # Never signal a process group or cut short a job's grace period.
@@ -709,6 +770,13 @@ class Host:
                     p.kill()
             except psutil.Error:
                 pass
+        # The PTY reader owns waitpid. Check the original psutil identities only.
+        until = time.monotonic() + 1
+        while any(p.is_running() and not _zombie(p) for p in tasks):
+            if time.monotonic() >= until:
+                return False
+            time.sleep(.025)
+        return inspected
 
 
 def _abandon(file):

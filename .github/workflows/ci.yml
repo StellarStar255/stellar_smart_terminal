@@ -76,6 +76,12 @@ jobs:
           tests/test_session_host.py::test_background_toolbar_visibility_and_layout
           tests/test_session_host.py::test_quick_background_right_click_never_attaches
           tests/test_session_host.py::test_background_manager_shortcut
+          tests/test_session_host.py::test_group_shortcuts_and_filtered_batch
+          tests/test_session_host.py::test_poll_retries_without_publishing_empty_state
+          tests/test_session_host.py::test_parallel_scans_isolate_timeouts
+          tests/test_session_host.py::test_expiry_click_confirms_original_deadline
+          tests/test_session_host.py::test_idle_policy_requires_continuous_idle
+          tests/test_session_host.py::test_incomplete_stop_is_visible
           tests/test_session_host.py::test_quit_all_checks_detached_and_attached
           tests/test_session_host.py::test_recovery_report_omits_titles_and_paths
           tests/test_mobile_terminal.py::test_independent_background_preview
@@ -176,6 +182,12 @@ jobs:
           tests/test_session_host.py::test_background_toolbar_visibility_and_layout
           tests/test_session_host.py::test_quick_background_right_click_never_attaches
           tests/test_session_host.py::test_background_manager_shortcut
+          tests/test_session_host.py::test_group_shortcuts_and_filtered_batch
+          tests/test_session_host.py::test_poll_retries_without_publishing_empty_state
+          tests/test_session_host.py::test_parallel_scans_isolate_timeouts
+          tests/test_session_host.py::test_expiry_click_confirms_original_deadline
+          tests/test_session_host.py::test_idle_policy_requires_continuous_idle
+          tests/test_session_host.py::test_incomplete_stop_is_visible
           tests/test_session_host.py::test_quit_all_checks_detached_and_attached
           tests/test_session_host.py::test_recovery_report_omits_titles_and_paths
           tests/test_mobile_terminal.py::test_independent_background_preview
