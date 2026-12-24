@@ -600,24 +600,30 @@ def test_project_menu_tracks_active_tab(home, monkeypatch):
     project = next(action.menu() for action in menu.actions() if action.menu())
     second = Path(home) / 'Garden'
     second.mkdir()
-    for folder in [home, str(second)]:
-        monkeypatch.setattr(win.terminal, 'get_cwd', lambda: folder)
-        project.aboutToShow.emit()
-        assert project.actions()[0].text() == folder
+    try:
+        for folder in [home, str(second)]:
+            monkeypatch.setattr(win.terminal, 'get_cwd', lambda: folder)
+            project.aboutToShow.emit()
+            assert project.actions()[0].text() == folder
+    finally:
+        win._force_closing = True
+        win.close()
+        win.deleteLater()
 
 
 def test_quit_all_checks_detached_and_attached(home, monkeypatch):
     import session_update as update
     from main_window import MainWindow
     app = application()
-    win = MainWindow()
-    term = win.terminal
     detached = launch(home)
     detached.stop(detach=True)
     wait(lambda: not h.request(detached.sid, 'status')['attached'])
-    term.start_process([sys.executable, '-c', 'input()'], cwd=home,
-                       managed=dict(title='Leaf', tray=False))
-    wait(lambda: term.is_running() and not term.is_starting(), app)
+    # Finish the window's initial layout before starting the attached PTY.
+    # No Qt events are pumped during the synchronous detached launch above.
+    win = MainWindow()
+    win.show()
+    app.processEvents()
+    term = win.terminal
     closed = []
     warnings = []
     monkeypatch.setattr(update, 'windows', lambda _: [win])
@@ -626,12 +632,21 @@ def test_quit_all_checks_detached_and_attached(home, monkeypatch):
     monkeypatch.setattr(MainWindow, '_write_workspace_snapshot', staticmethod(lambda: None))
     monkeypatch.setattr(win, '_close_all_windows_as_batch', lambda: closed.append(list(h.sessions())))
     try:
+        term.start_process([sys.executable, '-c', 'input()'], cwd=home,
+                           managed=dict(title='Leaf', tray=False))
+        wait(lambda: not term.is_starting(), app)
+        assert term.is_running(), getattr(term._backend, 'start_error', 'Backend removed')
+        assert h.request(term._backend.sid, 'status')['attached']
+        assert not h.request(detached.sid, 'status')['attached']
         update.quit_everything(win)
         assert not warnings
         assert closed == [[]]
         assert not term.is_running()
     finally:
         term.stop_process()
+        win._force_closing = True
+        win.close()
+        win.deleteLater()
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='bash updater')
