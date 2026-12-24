@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.48 更新说明](docs/releases/v1.36.48.md) — 可让指定终端在关闭窗口后继续运行，随时从「后台终端」接管。iPhone 支持在顶部下拉查看历史输出，新建终端时可选择项目。
+[v1.36.49 更新说明](docs/releases/v1.36.49.md) — 可让指定终端在关闭窗口后继续运行，随时从「后台终端」接管。iPhone 支持在顶部下拉查看历史输出，新建终端时可选择项目。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

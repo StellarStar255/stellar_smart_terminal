@@ -3241,8 +3241,11 @@ final class Link: ObservableObject {
     private func recordScreen(_ text: String, session: String?, alternate: String?, wheel: Bool) {
         guard canReadHistory, let session, !target.isEmpty else { clearScreens(); return }
         if screenScope?.target != target || screenScope?.session != session || screenScope?.alternate != alternate {
+            // A permission reset already discarded the old request. The first
+            // frame after reauthorization establishes the scope for the new one.
+            let replacingScope = screenScope != nil
             clearScreens()
-            if loadingHistory { resetHistory() }
+            if replacingScope && loadingHistory { resetHistory() }
             screenScope = (target, session, alternate)
         }
         wheelEnabled = wheel

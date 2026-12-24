@@ -218,6 +218,10 @@ extension Link {
         stage("scrollback")
         precondition(canReadHistory)
         loadHistory()
+        let renewedTicket = historyTicket
+        recordScreen(snapshot, session: panes.first { $0.id == target }?.session,
+                     alternate: "", wheel: false)
+        precondition(renewedTicket != nil && historyTicket == renewedTicket && loadingHistory)
         await until { self.history != nil }
         precondition(history?.rows.count == 126)
         stage("history viewport")
