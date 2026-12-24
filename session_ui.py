@@ -5,7 +5,7 @@ import time
 from typing import NamedTuple
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, Qt, QTimer
+from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSlot
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox,
                              QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout)
@@ -352,7 +352,7 @@ class StartOptionsButton(QPushButton):
 
 
 def setup_session_controls(win):
-    from PyQt6.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QSizePolicy, QWidget
     win.start_group = QWidget()
     row = QHBoxLayout(win.start_group)
     row.setContentsMargins(0, 0, 0, 0)
@@ -366,6 +366,12 @@ def setup_session_controls(win):
     menu.installEventFilter(win.start_options)
     win.ordinary_action = menu.addAction('', lambda: win._start_session(manual=True, ordinary=True))
     win.persistent_action = menu.addAction('', lambda: create(win, preset=True))
+    # Qt can give the text button and the empty menu button different
+    # size hints. Let both fill the same row across fonts and styles.
+    for button in (win.start_btn, win.start_options):
+        policy = button.sizePolicy()
+        policy.setVerticalPolicy(QSizePolicy.Policy.Minimum)
+        button.setSizePolicy(policy)
     row.addWidget(win.start_options)
     win.start_group.installEventFilter(win.start_options)
     win.background_btn = QPushButton()
@@ -1940,112 +1946,119 @@ def extend_many(parent, items):
     run_requests(parent, jobs, skipped=len(items) - len(jobs))
 
 
-def poll(parent, op, callback, interval, *, history=False, active=None, wall_clock=time.time):
-    from collections import deque
-    partial = getattr(parent, '_partial_sessions', None)
-    incomplete = getattr(parent, '_incomplete_sessions', None)
-    slow = False
-    updates = deque()
+def _collect_sessions(op, history, updates, result):
+    try:
+        rows = list(host.sessions(op, progress=updates.append) if updates is not None else host.sessions(op))
+        if history:
+            live = {i['id'] for i in rows}
+            rows.extend(i for i in host.recent_exits() if i['id'] not in live)
+    except Exception:
+        # Always release pending. A failed scan must not look like an empty list.
+        import logging
+        logging.getLogger(__name__).warning('Session scan failed, retrying', exc_info=True)
+        rows = None
+    result.append(rows)
 
-    def collect():
-        try:
-            rows = list(host.sessions(op, progress=updates.append) if partial else host.sessions(op))
-            if history:
-                live = {i['id'] for i in rows}
-                rows.extend(i for i in host.recent_exits() if i['id'] not in live)
-        except Exception:
-            # Always release pending. A failed scan must not look like an empty list.
-            import logging
-            logging.getLogger(__name__).warning('Session scan failed, retrying', exc_info=True)
-            rows = None
-        result.append(rows)
 
-    timer = QTimer(parent)
-    closed = False
+class _SessionPoll(QTimer):
+    """Keep the timeout receiver and timer on the same Qt lifetime."""
 
-    def stop():
-        nonlocal closed
-        closed = True
-        timer.stop()
+    def __init__(self, parent, op, callback, interval, history, active, wall_clock):
+        from collections import deque
+        super().__init__(parent)
+        self.op = op
+        self.callback = callback
+        self.history = history
+        self.interval_ms = interval
+        self.active_check = active
+        self.wall_clock = wall_clock
+        self.partial = getattr(parent, '_partial_sessions', None)
+        self.incomplete = getattr(parent, '_incomplete_sessions', None)
+        self.updates = deque() if self.partial else None
+        self.result = []
+        self.closed = self.pending = self.requested = self.slow = False
+        self.next_scan = 0
+        self.last_tick = wall_clock()
+        if isinstance(parent, QDialog):
+            parent.finished.connect(self.shutdown)
+        self.timeout.connect(self.tick)
+        self.start(50)
 
-    if isinstance(parent, QDialog):
-        # exec() returns before deleteLater runs. Never dispatch a stale
-        # scan or rearm this manager from a late command completion.
-        parent.finished.connect(stop)
-    result = []
-    pending = False
-    requested = False
+    @pyqtSlot()
+    def shutdown(self):
+        self.closed = True
+        self.stop()
 
-    next_scan = 0
-    last_tick = wall_clock()
-
-    def refresh():
-        nonlocal requested, next_scan
-        if closed:
+    def refresh(self):
+        if sip.isdeleted(self) or self.closed:
             return
-        next_scan = 0
+        self.next_scan = 0
         # Don't start overlapping scans or publish a pre-stop snapshot.
-        requested = pending
-        if not pending:
-            timer.start(1)
+        self.requested = self.pending
+        if not self.pending:
+            self.start(1)
 
-    def tick():
-        nonlocal pending, requested, last_tick, next_scan, slow
-        if closed:
+    @pyqtSlot()
+    def tick(self):
+        if sip.isdeleted(self) or self.closed:
             return
-        now = wall_clock()
+        parent = self.parent()
+        now = self.wall_clock()
         # A gap in wall time also detects wake on systems that pause monotonic time.
-        resumed = now < last_tick or now - last_tick > 3
-        last_tick = now
+        resumed = now < self.last_tick or now - self.last_tick > 3
+        self.last_tick = now
         if resumed:
-            next_scan = 0
-            requested = pending
-        if not pending and now < next_scan:
-            timer.setInterval(max(1, min(1000, int((next_scan - now) * 1000))))
+            self.next_scan = 0
+            self.requested = self.pending
+        if not self.pending and now < self.next_scan:
+            self.setInterval(max(1, min(1000, int((self.next_scan - now) * 1000))))
             return
         # Fast polls replace the previous complete snapshot in a single tick.
-        if pending and not result and not slow and incomplete:
-            slow = True
-            incomplete()
-        if pending and not result and updates and not requested:
-            partial([updates.popleft() for _ in range(len(updates))])
-        if result:
-            updates.clear()
-            pending = False
-            rows = result.pop()
+        if self.pending and not self.result and not self.slow and self.incomplete:
+            self.slow = True
+            self.incomplete()
+        if self.pending and not self.result and self.updates and not self.requested:
+            self.partial([self.updates.popleft() for _ in range(len(self.updates))])
+        if self.result:
+            if self.updates is not None:
+                self.updates.clear()
+            self.pending = False
+            rows = self.result.pop()
             if rows is None:
-                if incomplete:
-                    incomplete(failed=True)
-                timer.setInterval(1000)
-                requested = False
+                if self.incomplete:
+                    self.incomplete(failed=True)
+                self.setInterval(1000)
+                self.requested = False
                 return
-            if not requested:
+            if not self.requested:
                 stopping = isinstance(parent, QDialog) and any(row.get('ending') for row in rows)
                 if stopping:
-                    timer.setInterval(250)
+                    self.setInterval(250)
                 elif not rows and not isinstance(parent, QDialog):
-                    next_scan = now + max(interval, 10000) / 1000
-                    timer.setInterval(1000)
+                    self.next_scan = now + max(self.interval_ms, 10000) / 1000
+                    self.setInterval(1000)
                 else:
-                    next_scan = now + interval / 1000
-                    timer.setInterval(min(interval, 1000))
-                callback(rows)
+                    self.next_scan = now + self.interval_ms / 1000
+                    self.setInterval(min(self.interval_ms, 1000))
+                self.callback(rows)
                 return
-            requested = False
-        if not pending:
-            if active is not None and not active():
-                timer.setInterval(interval)
+            self.requested = False
+        if not self.pending:
+            if self.active_check is not None and not self.active_check():
+                self.setInterval(self.interval_ms)
                 return
             if isinstance(parent, QDialog) and (parent.isMinimized() or not parent.isVisible()):
-                timer.setInterval(500)
+                self.setInterval(500)
                 return
-            pending = True
-            slow = False
-            timer.setInterval(100)
-            threading.Thread(target=collect, daemon=True).start()
-    timer.timeout.connect(tick)
-    timer.start(50)
-    return refresh
+            self.pending = True
+            self.slow = False
+            self.setInterval(100)
+            threading.Thread(target=_collect_sessions, daemon=True,
+                             args=(self.op, self.history, self.updates, self.result)).start()
+
+
+def poll(parent, op, callback, interval, *, history=False, active=None, wall_clock=time.time):
+    return _SessionPoll(parent, op, callback, interval, history, active, wall_clock).refresh
 
 
 def memory_limit(config):

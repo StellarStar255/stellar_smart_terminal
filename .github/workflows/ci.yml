@@ -60,6 +60,8 @@ jobs:
           tests/test_session_host.py::test_background_stop_allows_child_cleanup
           tests/test_session_host.py::test_retry_targets_only_failed_session
           tests/test_session_host.py::test_disconnected_job_exits_without_waiting_for_expiry
+          tests/test_session_host.py::test_start_controls_share_height_with_unequal_size_hints
+          tests/test_session_host.py::test_managed_process_drains_final_output_and_exit_status
           tests/test_session_host.py::test_bulk_protection
           tests/test_session_host.py::test_quiet_shell_read_is_not_prompt
           tests/test_session_host.py::test_shell_idle_command_scope
@@ -95,6 +97,7 @@ jobs:
           tests/test_session_host.py::test_legacy_pending_expiry_is_scoped
           tests/test_session_host.py::test_manager_delete_locked_screen_hides_preview
           tests/test_session_host.py::test_closed_manager_discards_late_scan_and_refresh
+          tests/test_session_host.py::test_late_refresh_after_poll_owner_destroyed
           tests/test_session_host.py::test_residual_recheck_ignores_reused_pid
           tests/test_session_host.py::test_manager_attach_in_new_window
           tests/test_session_host.py::test_manager_favorite_sort_and_resource_color
@@ -182,6 +185,8 @@ jobs:
           tests/test_session_host.py::test_background_stop_allows_child_cleanup
           tests/test_session_host.py::test_retry_targets_only_failed_session
           tests/test_session_host.py::test_disconnected_job_exits_without_waiting_for_expiry
+          tests/test_session_host.py::test_start_controls_share_height_with_unequal_size_hints
+          tests/test_session_host.py::test_managed_process_drains_final_output_and_exit_status
           tests/test_session_host.py::test_bulk_protection
           tests/test_session_host.py::test_quiet_shell_read_is_not_prompt
           tests/test_session_host.py::test_shell_idle_command_scope
@@ -217,6 +222,7 @@ jobs:
           tests/test_session_host.py::test_legacy_pending_expiry_is_scoped
           tests/test_session_host.py::test_manager_delete_locked_screen_hides_preview
           tests/test_session_host.py::test_closed_manager_discards_late_scan_and_refresh
+          tests/test_session_host.py::test_late_refresh_after_poll_owner_destroyed
           tests/test_session_host.py::test_residual_recheck_ignores_reused_pid
           tests/test_session_host.py::test_manager_attach_in_new_window
           tests/test_session_host.py::test_manager_favorite_sort_and_resource_color

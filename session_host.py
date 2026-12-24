@@ -480,7 +480,7 @@ class Host:
         self.decoder = codecs.getincrementaldecoder('utf-8')('replace')
         self.framer = TerminalSequenceBuffer()
         self.screen, self.stream = new_screen(*args['size'])
-        self.backend = create_backend()
+        self.backend = create_backend(managed=True)
         self.backend.on_output = self.output
         self.backend.on_exit = self.exit
         if not self.backend.start(args['command'], self.cwd, *args['size']):
@@ -856,13 +856,14 @@ class Host:
         # Called under lock. Cancel on activity, reattachment or incomplete metrics.
         if self.idle_since is None or now < self.next_idle_check:
             return False
-        self.next_idle_check = min(now + 10, self.idle_since + IDLE_TIMEOUT)
+        deadline = self.idle_since + IDLE_TIMEOUT
+        self.next_idle_check = min(now + 10, deadline)
         info = self.info(True)
         if (not info.get('idle_verified') or info.get('cpu_time') != self.idle_cpu
                 or self.seq != self.idle_seq):
             self.idle_since = None
             return False
-        return now - self.idle_since >= IDLE_TIMEOUT
+        return now >= deadline
 
     def run(self, listener):
         # Fork on the host main thread before creating any server threads.

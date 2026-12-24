@@ -398,8 +398,9 @@ if IS_WINDOWS:
     class WindowsBackend(TerminalBackend):
         """Windows 终端后端 - 使用 ConPTY Passthrough 模式（与 Windows Terminal 相同）"""
 
-        def __init__(self):
+        def __init__(self, *, managed=False):
             super().__init__()
+            self._managed = managed
             self._console_lock = threading.Lock()
             self._exit_watcher = None
             self._hpc = None          # PseudoConsole handle
@@ -581,10 +582,11 @@ if IS_WINDOWS:
                     daemon=True
                 )
                 self._reader_thread.start()
-                if os.path.basename(command[0]).lower() in ('ssh', 'ssh.exe'):
-                    # ConPTY can keep stdout open after ssh.exe exits. Close the
-                    # console on a separate thread while the reader drains stderr.
-                    self._exit_watcher = threading.Thread(target=self._watch_ssh_exit, daemon=True)
+                if self._managed or os.path.basename(command[0]).lower() in ('ssh', 'ssh.exe'):
+                    # ConPTY can keep the output pipe open after the process
+                    # exits. Detached hosts have no GUI to notice that exit.
+                    # Close in parallel while the reader drains final output.
+                    self._exit_watcher = threading.Thread(target=self._watch_process_exit, daemon=True)
                     self._exit_watcher.start()
 
                 return True
@@ -597,7 +599,7 @@ if IS_WINDOWS:
                 self._cleanup()
                 return False
 
-        def _watch_ssh_exit(self):
+        def _watch_process_exit(self):
             handle = wintypes.HANDLE(self._h_process)
             while self._running:
                 result = kernel32.WaitForSingleObject(handle, 200)
@@ -1194,9 +1196,9 @@ else:
             return self._running and self._child_pid is not None
 
 
-def create_backend() -> TerminalBackend:
+def create_backend(*, managed=False) -> TerminalBackend:
     """创建适合当前平台的终端后端"""
     if IS_WINDOWS:
-        return WindowsBackend()
+        return WindowsBackend(managed=managed)
     else:
         return UnixBackend()

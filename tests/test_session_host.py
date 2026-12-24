@@ -1774,6 +1774,8 @@ def test_background_settings_follow_session_and_reject_old_lease(home):
 
 
 def test_idle_policy_requires_continuous_idle(monkeypatch):
+    # Subtracting this start from its exact deadline rounds below one hour.
+    monkeypatch.setattr(time, 'monotonic', lambda: 500.07)
     item = h.Host('a' * 32)
     info = dict(idle_verified=True, cpu_time=1, last_output=time.time()-4000)
     monkeypatch.setattr(item, 'info', lambda metrics=False: info)
@@ -2417,3 +2419,60 @@ def test_closed_manager_discards_late_scan_and_refresh(home, monkeypatch):
     finally:
         release.set()
         dialog.deleteLater()
+
+
+def test_start_controls_share_height_with_unequal_size_hints():
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QPushButton
+    import session_ui as ui
+
+    app = application()
+    win = SimpleNamespace(start_btn=QPushButton('Start'))
+    ui.setup_session_controls(win)
+    try:
+        win.start_group.show()
+        for primary, arrow in [(8, 2), (2, 8)]:
+            win.start_btn.setStyleSheet(f'padding: {primary}px')
+            win.start_options.setStyleSheet(f'padding: {arrow}px')
+            win.start_group.adjustSize()
+            app.processEvents()
+            assert win.start_btn.height() == win.start_options.height()
+            assert win.start_btn.y() == win.start_options.y()
+            assert win.start_options.width() == 20
+    finally:
+        win.start_group.close()
+        win.start_group.deleteLater()
+        win.background_btn.deleteLater()
+
+
+@pytest.mark.parametrize('status', [0, 7])
+def test_managed_process_drains_final_output_and_exit_status(home, status):
+    from terminal_backend import create_backend
+    backend = create_backend(managed=True)
+    output, exits = [], []
+    backend.on_output = output.append
+    backend.on_exit = exits.append
+    script = f'print("Orchard ready", flush=True);raise SystemExit({status})'
+    try:
+        assert backend.start([sys.executable, '-u', '-c', script], home, 80, 24)
+        wait(lambda: exits)
+        assert exits == [status]
+        assert b'Orchard ready' in b''.join(output)
+    finally:
+        backend.stop()
+
+
+def test_late_refresh_after_poll_owner_destroyed(monkeypatch):
+    from PyQt6 import sip
+    from PyQt6.QtCore import QObject
+    from PyQt6.QtTest import QTest
+    import session_ui as ui
+    application()
+    owner = QObject()
+    calls = []
+    monkeypatch.setattr(h, 'sessions', lambda op: calls.append(op) or [])
+    refresh = ui.poll(owner, 'metrics', calls.append, 1000)
+    sip.delete(owner)
+    refresh()
+    QTest.qWait(100)
+    assert calls == []
