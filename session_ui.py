@@ -238,7 +238,7 @@ def tab_hint(terms, worst=None):
 
 
 def mark_tab(win, idx):
-    from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
+    from PyQt6.QtGui import QIcon
     terms = win.tab_terminals.get(idx, [])
     marked = not win.tab_widget.tabIcon(idx).isNull()
     persistent = any(managed_backend(t) for t in terms)
@@ -251,16 +251,21 @@ def mark_tab(win, idx):
         return
     if marked:
         return
+    win.tab_widget.setTabIcon(idx, session_dot())
+
+
+def session_dot(color='#31c998'):
+    from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
     pix = QPixmap(32, 32)
     pix.setDevicePixelRatio(2)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor('#31c998'))
+    painter.setBrush(QColor(color))
     painter.drawEllipse(4, 4, 8, 8)
     painter.end()
-    win.tab_widget.setTabIcon(idx, QIcon(pix))
+    return QIcon(pix)
 
 
 def project_key(cwd):
@@ -362,7 +367,7 @@ def setup_session_controls(win):
     win.start_group.installEventFilter(win.start_options)
     win.background_btn = QPushButton()
     win.background_btn.setObjectName('backgroundTerminals')
-    win.background_btn.clicked.connect(lambda: manager(win))
+    win.background_btn.clicked.connect(lambda: open_background(win))
     win._session_summary = (0, '', False)
     refresh_session_controls(win)
 
@@ -392,13 +397,92 @@ def show_session_summary(win, count, resources, unknown):
         win.session_status.setToolTip(hint)
 
 
+def quick_attach(win, snapshot):
+    # Recheck ownership off the UI thread. A session can detach again with
+    # the same ID while the menu is open, invalidating the original lease.
+    expected = {row['id']: (row.get('lease'), row.get('detached_at')) for row in snapshot}
+
+    def review(rows):
+        targets = [r for r in rows if detached(r) and r['id'] in expected
+                   and expected[r['id']] == (r.get('lease'), r.get('detached_at'))]
+        if targets:
+            attach_group(win, targets, len(expected) - len(targets))
+        else:
+            win.statusbar.showMessage(tr('后台终端状态已变化，请重新选择',
+                                         'Background sessions changed. Please select again.',
+                                         'Les sessions ont changé. Sélectionnez à nouveau.'), 6000)
+
+    read_sessions(win, expected, review)
+
+
+def background_menu(win, rows):
+    from collections import Counter
+    from html import escape
+
+    menu = QMenu(win.background_btn)
+    menu.setToolTipsVisible(True)
+    now = time.time()
+    recent = sorted(rows, key=lambda r: (-(r.get('detached_at') or 0), r['id']))
+    visible = recent[:8]
+    metrics = menu.fontMetrics()
+
+    def caption(row):
+        program = row.get('program') or row.get('title') or '?'
+        folder = os.path.basename(os.path.normpath(row.get('cwd') or os.sep))
+        name = ' · '.join(dict.fromkeys(filter(None, (program, folder))))
+        return metrics.elidedText(' '.join(name.split()), Qt.TextElideMode.ElideMiddle, 300)
+
+    names = [caption(r) for r in visible]
+    counts = Counter(names)
+    icons = {False: session_dot(), True: session_dot('#ffab47')}
+
+    for row, name in zip(visible, names):
+        if counts[name] > 1:
+            name += '  #' + row['id'][:6]
+        mins = max(0, int((now - row.get('started', now)) / 60))
+        elapsed = f'{mins // 60}h {mins % 60}m' if mins >= 60 else f'{mins}m' if mins else '<1m'
+        left = row.get('deadline')
+        soon = bool(left and left - now <= 300)
+        suffix = tr('即将到期', 'Expiring', 'Expire bientôt') if soon else elapsed
+        action = menu.addAction(icons[soon], name.replace('&', '&&') + '\t' + suffix)
+        action.setIconVisibleInMenu(True)
+        ram = f"{row['rss'] / 1048576:.0f} MiB" if 'rss' in row else '—'
+        details = [row.get('title', ''), row.get('cwd', ''),
+                   tr('已运行', 'Uptime', 'Durée') + ' ' + elapsed + ' · ' + deadline(row),
+                   f"CPU {row.get('cpu_percent', '—')} · {ram}"]
+        action.setToolTip('<qt>' + '<br>'.join(escape(s) for s in details) + '</qt>')
+        action.triggered.connect(lambda _, r=row: quick_attach(win, [r]))
+    menu.addSeparator()
+    if len(recent) > 1:
+        menu.addAction(tr('全部接管', 'Attach all', 'Tout reprendre') + f' ({len(recent)})',
+                       lambda: quick_attach(win, recent))
+    manage = (tr('查看全部', 'View all', 'Tout afficher') + f' ({len(recent)})…' if len(recent) > 8 else
+              tr('管理后台终端…', 'Manage background terminals…', 'Gérer les terminaux…'))
+    menu.addAction(manage, lambda: manager(win))
+    return menu
+
+
+def open_background(win):
+    rows = QApplication.instance()._session_usage.rows
+    if not rows:
+        manager(win)
+        return
+    # Freeze actions and their targets until dismissal, even across polls.
+    menu = background_menu(win, rows)
+    menu.aboutToHide.connect(menu.deleteLater)
+    button = win.background_btn
+    menu.popup(button.mapToGlobal(button.rect().bottomLeft()))
+
+
 class SessionUsage:
     def __init__(self):
         self.previous = {}
+        self.rows = []
 
     def sample(self, rows):
         now = time.monotonic()
-        active = [i for i in rows if detached(i)]
+        active = [dict(i) for i in rows if detached(i)]
+        self.rows = active
         current = {}
         cpu = []
         for i in active:
@@ -409,6 +493,7 @@ class SessionUsage:
             if key in self.previous:
                 ts, before = self.previous[key]
                 cpu.append(100 * max(0, i['cpu_time'] - before) / max(.01, now - ts))
+                i['cpu_percent'] = f'{cpu[-1]:.0f}%'
         self.previous = current
         resources = ''
         if active:

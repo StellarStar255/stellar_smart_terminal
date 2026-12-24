@@ -1128,6 +1128,8 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
     win = MainWindow()
     win.resize(1250, 730)
     win.show()
+    win.raise_()
+    win.activateWindow()
     QTest.qWait(120)
     calls = []
     opened = []
@@ -1150,18 +1152,22 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
             contents = win.start_btn.style().subElementRect(
                 QStyle.SubElement.SE_PushButtonContents, opt, win.start_btn)
             assert abs(contents.center().x() - win.start_group.rect().center().x()) <= 1
+        # Earlier window tests share QApplication. Target this window directly
+        # and let the shared sampler finish switching to the empty test home.
+        wait(lambda: not app._session_usage.rows, app, timeout=8)
+
+        def hover(button):
+            QTest.mouseMove(win.windowHandle(), button.mapTo(win, button.rect().center()))
+            QTest.qWait(50)
+
         geometry = win.start_group.geometry()
-        QTest.mouseMove(win.background_btn)
-        QTest.qWait(50)
+        hover(win.background_btn)
         idle = win.start_options.grab().toImage()
-        QTest.mouseMove(win.start_btn)
-        QTest.qWait(50)
+        hover(win.start_btn)
         assert win.start_options.grab().toImage() != idle
-        QTest.mouseMove(win.start_options)
-        QTest.qWait(50)
+        hover(win.start_options)
         assert win.start_group.underMouse()
-        QTest.mouseMove(win.background_btn)
-        QTest.qWait(50)
+        hover(win.background_btn)
         assert win.start_options.grab().toImage() == idle
         assert win.start_group.geometry() == geometry
         for b in (win.background_btn, win.session_status):
@@ -1188,8 +1194,7 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
         QTest.mouseClick(win.start_options, Qt.MouseButton.LeftButton)
         QTest.qWait(120)
         assert seen == [True] and len(calls) == 2 and 'managed' not in calls[-1]
-        QTest.mouseMove(win.background_btn)
-        QTest.qWait(50)
+        hover(win.background_btn)
         assert win.start_options.grab().toImage() == idle
         win.persistent_action.trigger()
         assert calls[-1]['managed']['ttl'] == 7200
@@ -1216,8 +1221,17 @@ def test_shared_background_indicator_and_attach(home):
         assert 'MiB' in first.session_status.text()
         assert first.background_btn.text() == second.background_btn.text()
         wait(lambda: '%' in second.session_status.text(), app, timeout=8)
-        row = h.request(b.sid, 'status')
-        ui.attach(first.terminal, row)
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtCore import Qt
+        first.raise_()
+        first.activateWindow()
+        QTest.mouseClick(first.background_btn, Qt.MouseButton.LeftButton)
+        menu = app.activePopupWidget()
+        assert menu and len(menu.actions()) == 3
+        action = menu.actions()[0]
+        assert home in action.toolTip() and '%' in action.toolTip()
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
+        wait(lambda: getattr(first.terminal._backend, 'sid', None) == b.sid, app)
         idx = first.tab_widget.currentIndex()
         wait(lambda: not first.tab_widget.tabIcon(idx).isNull(), app)
         assert first.tab_widget.tabToolTip(idx)
@@ -1251,3 +1265,87 @@ def test_background_usage_excludes_attached_and_expired(monkeypatch):
     assert sample([dict(task, cpu_time=3), *others]) == (1, '   CPU 50% · 5 MiB', False)
     assert sample([dict(task, lease='second'), dict(error='offline')]) == (1, '   CPU — · 5 MiB', True)
     assert sample(others) == (0, '', False)
+
+
+def test_quick_background_snapshot_and_stale_targets(home, monkeypatch):
+    import session_ui as ui
+    from main_window import MainWindow
+    app = application()
+    win = MainWindow()
+    now = time.time()
+    rows = [dict(id=f'{i:06d}', title='Atlas', program='Survey & Map', cwd=home,
+                 detached_at=now-i, started=now-4200, deadline=now+120 if not i else None,
+                 lease='original', rss=1048576, cpu_time=0) for i in range(10)]
+    usage = ui.SessionUsage()
+    usage.sample(rows[::-1])
+    menu = ui.background_menu(win, usage.rows)
+    calls = []
+    monkeypatch.setattr(ui, 'read_sessions', lambda parent, ids, callback: callback(
+        [row for row in rows if row['id'] in ids]))
+    monkeypatch.setattr(ui, 'attach_group', lambda parent, targets, skipped: calls.append((targets, skipped)))
+    monkeypatch.setattr(ui, 'manager', lambda parent: calls.append(parent))
+    try:
+        actions = menu.actions()
+        assert len(actions) == 11 and actions[8].isSeparator()
+        assert '#000000' in actions[0].text() and '&&' in actions[0].text()
+        assert '1h 10m' in actions[1].text()
+        assert '1 MiB' in actions[1].toolTip()
+        assert actions[0].icon().cacheKey() != actions[1].icon().cacheKey()
+        assert '(10)' in actions[-1].text()
+        rows[0]['lease'] = 'replacement'
+        rows[1]['attached'] = True
+        rows[2]['ending'] = True
+        rows.pop(3)
+        rows.append(dict(rows[-1], id='extra'))
+        usage.sample(rows)
+        assert menu.actions() == actions
+        for action in actions[:4]:
+            action.trigger()
+        assert not calls and win.statusbar.currentMessage()
+        actions[4].trigger()
+        assert calls.pop() == ([rows[3]], 0)
+        actions[-2].trigger()
+        assert calls.pop() == (rows[3:-1], 4)
+        actions[-1].trigger()
+        assert calls == [win]
+    finally:
+        win.deleteLater()
+        app.processEvents()
+
+
+def test_quick_background_cancel_and_attach_all(home):
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtCore import Qt
+    from main_window import MainWindow
+    app = application()
+    win = MainWindow()
+    win.show()
+    win.raise_()
+    win.activateWindow()
+    ids = set()
+    try:
+        for _ in range(2):
+            backend = launch(home)
+            ids.add(backend.sid)
+            backend.stop(detach=True)
+        wait(lambda: {r['id'] for r in app._session_usage.rows} == ids, app, timeout=10)
+        count = win.tab_widget.count()
+        QTest.mouseClick(win.background_btn, Qt.MouseButton.LeftButton)
+        menu = app.activePopupWidget()
+        QTest.keyClick(menu, Qt.Key.Key_Escape)
+        QTest.qWait(100)
+        assert app.activePopupWidget() is None and win.tab_widget.count() == count
+        QTest.mouseClick(win.background_btn, Qt.MouseButton.LeftButton)
+        menu = app.activePopupWidget()
+        pos = menu.actionGeometry(menu.actions()[-2]).center()
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=pos)
+        wait(lambda: all(h.request(sid, 'status')['attached'] for sid in ids), app, timeout=10)
+        assert win.tab_widget.count() == count + 2
+        wait(lambda: win._session_summary[0] == 0, app, timeout=8)
+    finally:
+        for panes in win.tab_terminals.values():
+            for term in panes:
+                term.stop_process()
+        win.hide()
+        win.deleteLater()
+        app.processEvents()
