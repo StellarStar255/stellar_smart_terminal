@@ -316,16 +316,35 @@ def create(win, preset=False, split=None):
                                    managed=dict(title=f'Shell · {os.path.basename(cwd)}', ttl=ttl))
 
 
+class StartOptionsButton(QPushButton):
+    """Keep the menu target wide enough without a full-height split line."""
+
+    def paintEvent(self, event):
+        from PyQt6.QtCore import QPointF
+        from PyQt6.QtGui import QPainter, QPalette, QPen
+
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(self.palette().color(QPalette.ColorRole.ButtonText), 1.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        x, y = self.width() / 2 - 2, self.height() / 2
+        painter.drawPolyline(QPointF(x - 3.5, y - 1.5), QPointF(x, y + 2), QPointF(x + 3.5, y - 1.5))
+        painter.end()
+
+
 def setup_session_controls(win):
     from PyQt6.QtWidgets import QWidget
     win.start_group = QWidget()
     row = QHBoxLayout(win.start_group)
     row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(1)
+    row.setSpacing(0)
     row.addWidget(win.start_btn)
-    win.start_options = QPushButton('▾')
+    win.start_options = StartOptionsButton()
     win.start_options.setObjectName('startOptions')
-    win.start_options.setFixedWidth(26)
+    win.start_options.setFixedWidth(22)
     menu = QMenu(win.start_options)
     win.start_options.setMenu(menu)
     win.ordinary_action = menu.addAction('', lambda: win._start_session(manual=True, ordinary=True))

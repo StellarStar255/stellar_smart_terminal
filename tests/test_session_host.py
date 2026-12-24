@@ -1142,7 +1142,8 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
             QTest.qWait(60)
             assert win.background_btn.isVisible() and win.start_options.isVisible()
             assert win.start_btn.height() == win.start_options.height()
-            assert win.start_btn.geometry().right() < win.start_options.geometry().left()
+            assert win.start_btn.geometry().right() + 1 == win.start_options.geometry().left()
+            assert win.start_options.width() == 22
         for b in (win.background_btn, win.session_status):
             QTest.mouseClick(b, Qt.MouseButton.LeftButton)
         assert opened == [win, win]
