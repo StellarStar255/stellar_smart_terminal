@@ -1351,6 +1351,10 @@ def manager(win, focus_sid=None):
     controls = QHBoxLayout()
     layout.addLayout(controls)
     items = {}
+    # None indicates a complete snapshot. Keep old rows visible during a
+    # slow scan, but never silently reduce a selection to a subset of rows.
+    received = None
+    scan_failed = False
     groups = {}
     last = {}
     hover_busy = False
@@ -1360,7 +1364,7 @@ def manager(win, focus_sid=None):
         from html import escape
         from PyQt6.QtGui import QCursor
         from PyQt6.QtWidgets import QToolTip
-        if hover_busy:
+        if hover_busy or (received is not None and row['id'] not in received):
             return
         hover_busy = True
         sid, lease = row['id'], row['lease']
@@ -1394,12 +1398,17 @@ def manager(win, focus_sid=None):
         QTimer.singleShot(50, display)
 
     def visible():
+        if received is not None:
+            return []
         return [i for i in items.values() if detached(i) and not i['node'].isHidden()
                 and (not i['node'].parent() or i['node'].parent().isExpanded())]
 
     def selected():
-        return [items[n.data(0, Qt.ItemDataRole.UserRole)] for n in tree.selectedItems()
+        rows = [items[n.data(0, Qt.ItemDataRole.UserRole)] for n in tree.selectedItems()
                 if not n.isHidden() and n.data(0, Qt.ItemDataRole.UserRole) in items]
+        if received is not None and (len(rows) != 1 or rows[0]['id'] not in received):
+            return []
+        return rows
 
     def action(text, fn, multi=False):
         button = QPushButton(text)
@@ -1488,9 +1497,9 @@ def manager(win, focus_sid=None):
     def toggle_capture(row):
         enabled = not row['capture']
         if enabled and not confirm(dialog, label(row) + '\n' + tr(
-                '仅本次后台有效。每 5 秒将可见画面（最多 100 行，可能含敏感内容）以明文保存在本机。接管、关闭此功能或正常结束时删除。异常退出后可在 24 小时内查看。',
-                'Save up to 100 visible lines locally as plain text every 5 seconds? May contain secrets. Deleted on attach, disable or normal exit. Available for 24 h after failure.',
-                'Enregistrer localement en clair jusqu’à 100 lignes toutes les 5 s ? Données potentiellement sensibles. Suppression à la reprise, à la désactivation ou à la fin normale. Disponible 24 h après un échec.')):
+                '仅本次后台有效。每 5 秒将可见画面（最多 100 行，可能含敏感内容）以明文保存在本机。接管、关闭此功能或正常结束时删除。异常退出后仅能查看保存未满 24 小时的画面。',
+                'Save up to 100 visible lines locally as plain text every 5 seconds? May contain secrets. Deleted on attach, disable or normal exit. After failure, only snapshots under 24 h old can be viewed.',
+                'Enregistrer localement en clair jusqu’à 100 lignes toutes les 5 s ? Données potentiellement sensibles. Suppression à la reprise, à la désactivation ou à la fin normale. Après un échec, seules les captures de moins de 24 h sont accessibles.')):
             return
         set_option(row, 'capture', enabled=enabled)
 
@@ -1596,6 +1605,11 @@ def manager(win, focus_sid=None):
     cleanup.triggered.connect(lambda: end_sessions(dialog, idle_targets, idle_only=True))
 
     def update_summary():
+        if received is not None:
+            summary.setText(tr('刷新失败，正在重试…', 'Refresh failed, retrying…', 'Échec, nouvelle tentative…')
+                            if scan_failed else tr('正在刷新，已返回 {} 项…', 'Refreshing, {} received…',
+                                                   'Actualisation, {} reçus…').format(len(received)))
+            return
         background = [i for i in items.values() if detached(i)]
         cpu = [i['node'].values[3] for i in background if i['node'].values[3] >= 0]
         ram = [i['rss'] for i in background if 'rss' in i]
@@ -1640,6 +1654,11 @@ def manager(win, focus_sid=None):
         stoppable = bool(picked) and all(map(detached, picked))
         end.setEnabled(force or stoppable)
         extend.setEnabled(valid or (stoppable and any(i['deadline'] for i in picked)))
+        if received is not None:
+            for action in (all_btn, take_all, plus_all, cleanup):
+                action.setEnabled(False)
+            if len(picked_targets) > 1:
+                plus.setEnabled(False)
         if actions.isVisible() or durations_menu.isVisible():
             return
         change.setEnabled(valid)
@@ -1669,6 +1688,8 @@ def manager(win, focus_sid=None):
         tree.clearSelection()
         tree.setCurrentItem(node)
         node.setSelected(True)
+        if not selected():
+            return
         row = items[node.data(0, Qt.ItemDataRole.UserRole)]
         menu = QMenu(tree)
         for button, fn in ((open_btn, lambda: take([row])), (preview_btn, lambda: preview(row)),
@@ -1747,9 +1768,22 @@ def manager(win, focus_sid=None):
                 tree.takeTopLevelItem(tree.indexOfTopLevelItem(group))
                 del groups[folder]
 
+    def incomplete(failed=False):
+        nonlocal received, scan_failed
+        received = set()
+        scan_failed = failed
+        update_summary()
+        enable()
+
     def refresh(rows, *, partial=False):
-        nonlocal focus_sid
-        if not partial:
+        nonlocal focus_sid, received, scan_failed
+        if partial:
+            if received is None or scan_failed:
+                incomplete()
+            received.update(row['id'] for row in rows)
+        else:
+            received = None
+            scan_failed = False
             publish = getattr(QApplication.instance(), '_publish_session_summary', None)
             if win and publish:
                 publish([{k: v for k, v in i.items() if k != 'node'} for i in rows if not i.get('outcome')])
@@ -1839,8 +1873,6 @@ def manager(win, focus_sid=None):
         update_summary()
         tree.setSortingEnabled(True)
         apply_filter()
-        if partial:
-            summary.setText(summary.text() + tr('  ·  正在刷新…', '  ·  Refreshing…', '  ·  Actualisation…'))
         if focus_sid in items:
             history.setChecked(True)
             if items[focus_sid]['node'].parent():
@@ -1872,6 +1904,7 @@ def manager(win, focus_sid=None):
     for button in dialog.findChildren(QPushButton):
         button.setAutoDefault(False)
     enable()
+    dialog._incomplete_sessions = incomplete
     dialog._partial_sessions = lambda rows: refresh(rows, partial=True)
     app = QApplication.instance()
     dialog._refresh_sessions = poll(dialog, 'metrics', refresh, 2000, history=True)
@@ -1909,6 +1942,8 @@ def extend_many(parent, items):
 def poll(parent, op, callback, interval, *, history=False, active=None, wall_clock=time.time):
     from collections import deque
     partial = getattr(parent, '_partial_sessions', None)
+    incomplete = getattr(parent, '_incomplete_sessions', None)
+    slow = False
     updates = deque()
 
     def collect():
@@ -1941,7 +1976,7 @@ def poll(parent, op, callback, interval, *, history=False, active=None, wall_clo
             timer.start(1)
 
     def tick():
-        nonlocal pending, requested, last_tick, next_scan
+        nonlocal pending, requested, last_tick, next_scan, slow
         now = wall_clock()
         # A gap in wall time also detects wake on systems that pause monotonic time.
         resumed = now < last_tick or now - last_tick > 3
@@ -1952,6 +1987,10 @@ def poll(parent, op, callback, interval, *, history=False, active=None, wall_clo
         if not pending and now < next_scan:
             timer.setInterval(max(1, min(1000, int((next_scan - now) * 1000))))
             return
+        # Fast polls replace the previous complete snapshot in a single tick.
+        if pending and not result and not slow and incomplete:
+            slow = True
+            incomplete()
         if pending and not result and updates and not requested:
             partial([updates.popleft() for _ in range(len(updates))])
         if result:
@@ -1959,6 +1998,8 @@ def poll(parent, op, callback, interval, *, history=False, active=None, wall_clo
             pending = False
             rows = result.pop()
             if rows is None:
+                if incomplete:
+                    incomplete(failed=True)
                 timer.setInterval(1000)
                 requested = False
                 return
@@ -1983,6 +2024,7 @@ def poll(parent, op, callback, interval, *, history=False, active=None, wall_clo
                 timer.setInterval(500)
                 return
             pending = True
+            slow = False
             timer.setInterval(100)
             threading.Thread(target=collect, daemon=True).start()
     timer.timeout.connect(tick)
@@ -2079,6 +2121,10 @@ class ExpiryContext(NamedTuple):
     deadline: float
     title: str
     idle_revision: int | None = None
+
+    def policy_key(self):
+        # The wall-clock projection of the same idle policy can shift on wake.
+        return (self.lease, self.idle_revision, self.deadline if self.idle_revision is None else None)
 
 
 class TaskContext(NamedTuple):
@@ -2185,7 +2231,9 @@ def tray():
 
         def current(sid, context):
             if isinstance(context, ExpiryContext):
-                return expiry.get(sid) == context and context.deadline > time.time()
+                latest = expiry.get(sid)
+                return (latest is not None and latest.policy_key() == context.policy_key()
+                        and 0 < latest.deadline - time.time() <= 300)
             return contexts.get(sid) == context
 
         if target and not current(target, target_context):
@@ -2195,6 +2243,7 @@ def tray():
         for sid, message in tasks.events(rows):
             queued[:] = [entry for entry in queued if entry[2] != sid or isinstance(entry[3], ExpiryContext)]
             notify(heading() + ' #' + sid[:6], message, sid, contexts[sid])
+        warned.intersection_update((sid, ctx.policy_key()) for sid, ctx in expiry.items())
         if not background:
             icon.setToolTip(heading() + ' (0)')
             menu.clear()
@@ -2210,7 +2259,6 @@ def tray():
         icon.setToolTip(f'{heading()} ({len(background)})')
         icon.show()
         menu.clear()
-        warned.intersection_update((i['id'], effective_deadline(i)) for i in background)
         enabled = [i for i in background if i.get('notifications', True)]
         due = alerts.forgotten(enabled, time.time())
         for idle in alerts.idle_shells(background, time.time()):
@@ -2250,7 +2298,7 @@ def tray():
             group.addAction(tr('修改期限', 'Duration', 'Durée'), lambda _, x=i: renew(None, x['id'], x['ttl'], lease=x.get('lease'), expected=x['deadline']))
             group.addAction(tr('结束…', 'End…', 'Arrêter…'), lambda _, x=i: end_sessions(None, [x]))
             context = expiry.get(i['id'])
-            key = i['id'], effective_deadline(i)
+            key = i['id'], context.policy_key() if context else None
             if context and 0 < context.deadline - time.time() <= 300 and key not in warned:
                 warned.add(key)
                 message = (tr('即将空闲回收，点击取消回收', 'Idle cleanup soon. Click to cancel',

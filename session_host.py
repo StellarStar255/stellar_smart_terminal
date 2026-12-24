@@ -17,6 +17,7 @@ import time
 
 PROTOCOL = 1
 DEFAULT_TTL = 8 * 3600
+IDLE_TIMEOUT = 3600
 LIMIT = 8 * 1024 * 1024
 WINDOWS = os.name == 'nt'
 ERRORS = (OSError, EOFError, AuthenticationError, ValueError)
@@ -162,8 +163,50 @@ def save_local(sid, suffix, data):
         Path(name).unlink(missing_ok=True)
 
 
+RECORD_LIFETIME = 24 * 3600
+SCREEN_OUTCOMES = ('failed', 'lost', 'unverified')
+
+
+def discard_checkpoint(path):
+    # A locked file (e.g. on Windows) may outlive its host. Suppress previews
+    # across a crash and retry on the next scan, even if the exit was abnormal.
+    marker = path.with_suffix('.discard')
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        try:
+            marker.touch(exist_ok=False)
+        except OSError:
+            pass
+        raise
+    marker.unlink(missing_ok=True)
+
+
+def screen_available(path):
+    # Discovery of a lost host can occur days after its last checkpoint.
+    try:
+        if path.is_symlink() or not path.is_file() or path.with_suffix('.discard').exists():
+            return False
+        expiry = path.stat().st_mtime + RECORD_LIFETIME
+        record = path.with_suffix('.exit')
+        if record.exists():
+            if (record.is_symlink() or record.stat().st_size >= 32
+                    or record.read_text() not in SCREEN_OUTCOMES):
+                return False
+            expiry = min(expiry, record.stat().st_mtime + RECORD_LIFETIME)
+        if time.time() < expiry:
+            return True
+        if not path.with_suffix('.key').exists():
+            path.unlink(missing_ok=True)
+    except (OSError, UnicodeError):
+        pass
+    return False
+
+
 def read_local(sid, suffix):
     path = credential(sid).with_suffix(suffix)
+    if suffix == '.screen' and not screen_available(path):
+        raise ValueError('Screen unavailable')
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 1048576:
         raise ValueError('No local record')
     return json.loads(path.read_text(encoding='utf-8'))
@@ -189,9 +232,9 @@ def check_remaining(sid):
 
 def record_exit(file, reason, *, notify=False):
     # Exit records themselves contain only a reason.
-    if reason not in ('failed', 'lost', 'unverified'):
+    if reason not in SCREEN_OUTCOMES:
         try:
-            file.with_suffix('.screen').unlink(missing_ok=True)
+            discard_checkpoint(file.with_suffix('.screen'))
         except OSError:
             pass
     try:
@@ -204,12 +247,24 @@ def record_exit(file, reason, *, notify=False):
 
 
 def recent_exits():
-    for path in directory().glob('*.exit'):
-        if not re.fullmatch('[a-f0-9]{32}', path.stem) or path.is_symlink():
+    for path in directory().glob('*'):
+        if path.suffix not in ('.exit', '.discard', '.screen') or not re.fullmatch('[a-f0-9]{32}', path.stem):
             continue
         try:
+            if path.suffix == '.discard':
+                if not path.with_suffix('.key').exists():
+                    discard_checkpoint(path.with_suffix('.screen'))
+                continue
+            if path.suffix == '.screen':
+                # Collect old orphan files even if exit recording failed.
+                if (time.time() - path.lstat().st_mtime >= RECORD_LIFETIME
+                        and not path.with_suffix('.key').exists()):
+                    path.unlink(missing_ok=True)
+                continue
+            if path.is_symlink():
+                continue
             stamp = path.stat().st_mtime
-            if time.time() - stamp > 86400:
+            if time.time() - stamp >= RECORD_LIFETIME:
                 for suffix in ('.notice', '.screen', '.check'):
                     path.with_suffix(suffix).unlink(missing_ok=True)
                 path.unlink()
@@ -217,7 +272,7 @@ def recent_exits():
             reason = path.read_text() if path.stat().st_size < 32 else ''
             if reason in ('lost', 'completed', 'expired', 'ended', 'failed', 'unverified', 'idle'):
                 row = dict(id=path.stem, error=reason, outcome=reason, stamp=stamp)
-                if reason in ('failed', 'lost', 'unverified') and path.with_suffix('.screen').is_file():
+                if reason in SCREEN_OUTCOMES and screen_available(path.with_suffix('.screen')):
                     row['saved_screen'] = True
                 yield row
         except (OSError, UnicodeError):
@@ -370,6 +425,7 @@ class Host:
         self.tab_name = ''
         self.favorite = False
         self.capture = False
+        self.cleanup_pending = False
         self.capture_seq = -1
         self.next_capture = 0
         self.idle_since = None
@@ -466,6 +522,13 @@ class Host:
             except OSError:
                 pass
 
+    def discard_screen(self):
+        self.capture = False
+        self.cleanup_pending = True
+        self.next_capture = time.monotonic() + 5
+        discard_checkpoint(credential(self.sid).with_suffix('.screen'))
+        self.cleanup_pending = False
+
     def checkpoint(self):
         if self.capture and self.capture_seq != self.seq:
             lines = [line.rstrip()[:1500] for line in self.screen.display[-100:]]
@@ -482,7 +545,8 @@ class Host:
         result.update(tab_name=self.tab_name, favorite=self.favorite, auto_idle=self.idle_since is not None,
                       capture=self.capture, features=['idle_deadline', 'capture', 'renew_cancels_idle'])
         if self.idle_since is not None:
-            result['idle_deadline'] = self.idle_wall
+            # Reproject monotonic time after sleep or a wall clock adjustment.
+            result['idle_deadline'] = time.time() + (self.idle_since + IDLE_TIMEOUT - time.monotonic())
         if not self.owner and not self.ending:
             import psutil
             try:
@@ -562,16 +626,18 @@ class Host:
                 if type(enabled) is not bool:
                     raise ValueError('Invalid setting')
                 if op == 'capture':
-                    self.capture = enabled
-                    self.capture_seq = -1
                     if enabled:
+                        if self.cleanup_pending:
+                            self.discard_screen()
+                        self.capture = True
+                        self.capture_seq = -1
                         try:
                             self.checkpoint()
                         except OSError:
                             self.capture = False
                             raise
                     else:
-                        credential(self.sid).with_suffix('.screen').unlink(missing_ok=True)
+                        self.discard_screen()
                 elif op == 'favorite':
                     self.favorite = enabled
                 elif 'revision' in args and self.policy_revision != args['revision']:
@@ -581,7 +647,7 @@ class Host:
                     if not info.get('idle_verified') or 'cpu_time' not in info:
                         raise OSError('Shell is no longer idle')
                     self.idle_since = time.monotonic()
-                    self.idle_wall = time.time() + 3600
+                    self.next_idle_check = 0
                     self.idle_cpu = info['cpu_time']
                     self.idle_seq = self.seq
                 else:
@@ -665,9 +731,8 @@ class Host:
                 else:
                     if self.owner or self.ending or self.done.is_set() or args['protocol'] != PROTOCOL:
                         raise OSError('Session unavailable or already attached')
-                    if self.capture:
-                        credential(self.sid).with_suffix('.screen').unlink(missing_ok=True)
-                        self.capture = False
+                    if self.capture or self.cleanup_pending:
+                        self.discard_screen()
                     self.lease = None
                     self.idle_since = None
                     self.notify_exit = False
@@ -767,13 +832,13 @@ class Host:
         # Called under lock. Cancel on activity, reattachment or incomplete metrics.
         if self.idle_since is None or now < self.next_idle_check:
             return False
-        self.next_idle_check = now + 10
+        self.next_idle_check = min(now + 10, self.idle_since + IDLE_TIMEOUT)
         info = self.info(True)
         if (not info.get('idle_verified') or info.get('cpu_time') != self.idle_cpu
                 or self.seq != self.idle_seq):
             self.idle_since = None
             return False
-        return now - self.idle_since >= 3600
+        return now - self.idle_since >= IDLE_TIMEOUT
 
     def run(self, listener):
         # Fork on the host main thread before creating any server threads.
@@ -795,9 +860,12 @@ class Host:
         expired = idle = False
         while not self.done.wait(.1):
             with self.lock:
-                if self.capture and time.monotonic() >= self.next_capture:
+                if (self.capture or self.cleanup_pending) and time.monotonic() >= self.next_capture:
                     try:
-                        self.checkpoint()
+                        if self.cleanup_pending:
+                            self.discard_screen()
+                        else:
+                            self.checkpoint()
                     except OSError:
                         self.next_capture = time.monotonic() + 30
                 expired = self.deadline is not None and time.time() >= self.deadline

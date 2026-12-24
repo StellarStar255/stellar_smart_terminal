@@ -1,4 +1,5 @@
 """Exercise real PTYs and fresh client processes in a disposable registry."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,10 @@ def reconnect(root, identities):
     assert {r['id'] for r in rows} == set(identities)
     for row in rows:
         assert row['pid'] == identities[row['id']]
+        args = dict(ttl=7200, extend=True, lease=row['lease'], expected=row['deadline'])
+        for _ in range(2):
+            renewed = host.request(row['id'], 'renew', **args)
+            assert renewed['deadline'] == row['deadline'] + 7200
         backend = host.ManagedBackend(sid=row['id'], lease=row['lease'], tray=False)
         assert backend.start([], root, 80, 24), backend.start_error
         try:
@@ -65,13 +70,15 @@ def run(root):
                 wait_for(ready)
             print(count, 'sessions, scan ms', samples, flush=True)
     finally:
-        for sid in identities:
+        def stop(sid):
             try:
                 row = host.request(sid, 'metrics')
                 if not row['attached']:
                     host.request(sid, 'end', **host.end_args(row))
             except host.ERRORS:
                 pass
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(stop, identities))
         wait_for(lambda: not list(host.directory().glob('*.key')) and all(not p.is_running() for p in children))
         print('Verified cleanup', len(children), flush=True)
 

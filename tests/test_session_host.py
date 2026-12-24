@@ -2086,6 +2086,11 @@ def test_idle_expiry_notice_cancels_only_matching_policy(home, monkeypatch):
                auto_idle=True, idle_deadline=time.time()+200, revision=7)
     assert ui.effective_deadline(row) == row['idle_deadline']
     update([row])
+    with monkeypatch.context() as patch:
+        later = time.monotonic() + 15
+        patch.setattr(time, 'monotonic', lambda: later)
+        update([dict(row, idle_deadline=time.time() + 185)])
+    assert tray.return_value.showMessage.call_count == 1
     tray.return_value.messageClicked.connect.call_args.args[0]()
     send.assert_called_once_with(None, [(row['id'], 'auto_idle', dict(lease='original', enabled=False, revision=7))])
 
@@ -2126,3 +2131,135 @@ def test_hover_privacy_prevents_preview_requests(home, monkeypatch):
     QTimer.singleShot(100, inspect)
     ui.manager(None)
     request.assert_not_called()
+
+
+def test_old_screen_not_revived_by_late_crash_discovery(home):
+    sid = 'e' * 32
+    key = h.credential(sid)
+    key.touch()
+    h.save_local(sid, '.screen', ['orchard'])
+    screen = key.with_suffix('.screen')
+    old = time.time() - 2 * 86400
+    for path in (key, screen):
+        os.utime(path, (old, old))
+    assert not list(h.recent_exits()) and screen.exists()
+    assert h.retire_dead_host(key)
+    assert not next(h.recent_exits()).get('saved_screen')
+    assert not screen.exists()
+
+
+@pytest.mark.parametrize('suffix', ['.screen', '.exit'])
+def test_screen_read_checks_age_before_next_scan(home, suffix):
+    sid = 'a' * 32
+    key = h.credential(sid)
+    h.save_local(sid, '.screen', ['orchard'])
+    h.record_exit(key, 'lost')
+    old = time.time() - 90000
+    os.utime(key.with_suffix(suffix), (old, old))
+    with pytest.raises(ValueError):
+        h.read_local(sid, '.screen')
+    assert not key.with_suffix('.screen').exists()
+
+
+def test_orphan_checkpoint_cleanup(home):
+    sid = 'b' * 32
+    h.save_local(sid, '.screen', ['orchard'])
+    path = h.credential(sid).with_suffix('.screen')
+    old = time.time() - 90000
+    os.utime(path, (old, old))
+    assert not list(h.recent_exits()) and not path.exists()
+
+
+@pytest.mark.parametrize('crashed', [False, True])
+def test_capture_disable_retries_failed_delete(home, monkeypatch, crashed):
+    from pathlib import Path
+    server = h.Host('c' * 32)
+    server.lease = 'plum'
+    server.capture = True
+    h.save_local(server.sid, '.screen', ['orchard'])
+    with monkeypatch.context() as patch:
+        def denied(*args, **kwargs):
+            raise PermissionError()
+        patch.setattr(Path, 'unlink', denied)
+        with pytest.raises(PermissionError):
+            server.action(dict(op='capture', enabled=False, lease=server.lease))
+        assert server.cleanup_pending and not server.capture
+        if crashed:
+            h.record_exit(h.credential(server.sid), 'lost')
+            assert not next(h.recent_exits()).get('saved_screen')
+            with pytest.raises(ValueError):
+                h.read_local(server.sid, '.screen')
+    if crashed:
+        list(h.recent_exits())
+    else:
+        server.discard_screen()
+        assert not server.cleanup_pending
+    for suffix in ('.discard', '.screen'):
+        assert not h.credential(server.sid).with_suffix(suffix).exists()
+
+
+@pytest.mark.parametrize('shift', [-7200, 7200])
+def test_idle_deadline_follows_elapsed_time(home, monkeypatch, shift):
+    server = h.Host('f' * 32)
+    server.process = psutil.Process()
+    server.title = server.cwd = home
+    server.ttl = 7200
+    server.started = server.last_output = time.time()
+    server.idle_since = time.monotonic()
+    wall = time.time() + shift
+    monkeypatch.setattr(time, 'time', lambda: wall)
+    monkeypatch.setattr(time, 'monotonic', lambda: server.idle_since + 600)
+    assert server.info()['idle_deadline'] == pytest.approx(wall + 3000, abs=.01)
+    monkeypatch.setattr(server, 'info', lambda metrics: dict(idle_verified=True, cpu_time=1))
+    server.idle_cpu, server.idle_seq = 1, server.seq
+    assert not server.idle_due(server.idle_since + 3599)
+    assert server.idle_due(server.idle_since + 3600)
+
+
+def test_manager_partial_scan_guards_batch_actions(home, monkeypatch):
+    import session_ui as ui
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QTreeWidget, QPushButton
+    app = application()
+    callbacks, checks = [], []
+    monkeypatch.setattr(ui, 'poll', lambda parent, op, cb, *a, **kw: callbacks.append(cb))
+    rows = [dict(id=name, title=name, lease=name, started=time.time(), idle_verified=True,
+                 deadline=time.time()+600) for name in ('fig', 'lime')]
+
+    def inspect():
+        dialog = app.activeModalWidget()
+        try:
+            tree = dialog.findChild(QTreeWidget)
+            callbacks[0](rows)
+            buttons = dialog.findChildren(QPushButton)
+            more = next(b.menu() for b in buttons if b.text() == ui.tr('更多', 'More', 'Plus'))
+            settings = next(b.menu() for b in buttons if b.text() == '⚙')
+            end = next(b for b in buttons if b.property('role') == 'end')
+
+            def batch():
+                more.aboutToShow.emit()
+                settings.aboutToShow.emit()
+                return [a.isEnabled() for a in more.actions()[-3:] + settings.actions()[-1:]]
+
+            checks.append(batch())
+            tree.setCurrentItem(rows[1]['node'])
+            dialog._partial_sessions([dict(rows[0])])
+            checks.append(batch())
+            checks.append(end.isEnabled())
+            tree.setCurrentItem(rows[0]['node'])
+            checks.append(end.isEnabled())
+            rows[1]['node'].setSelected(True)
+            checks.append(end.isEnabled())
+            checks.append(any(ui.tr('正在刷新，已返回 {} 项…', 'Refreshing, {} received…',
+                                    'Actualisation, {} reçus…').format(1) == label.text()
+                              for label in dialog.findChildren(ui.QLabel)))
+            dialog._incomplete_sessions(failed=True)
+            checks.append(batch())
+            callbacks[0](rows)
+            checks.append(batch())
+        finally:
+            dialog.reject()
+
+    QTimer.singleShot(80, inspect)
+    ui.manager(None)
+    assert checks == [[True]*4, [False]*4, False, True, False, True, [False]*4, [True]*4]

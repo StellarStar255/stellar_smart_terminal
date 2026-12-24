@@ -84,6 +84,12 @@ jobs:
           tests/test_session_host.py::test_incomplete_stop_is_visible
           tests/test_session_host.py::test_explicit_renew_cancels_idle_reclaim
           tests/test_session_host.py::test_progress_before_slow_host
+          tests/test_session_host.py::test_old_screen_not_revived_by_late_crash_discovery
+          tests/test_session_host.py::test_screen_read_checks_age_before_next_scan
+          tests/test_session_host.py::test_orphan_checkpoint_cleanup
+          tests/test_session_host.py::test_capture_disable_retries_failed_delete
+          tests/test_session_host.py::test_idle_deadline_follows_elapsed_time
+          tests/test_session_host.py::test_manager_partial_scan_guards_batch_actions
           tests/test_session_host.py::test_residual_recheck_ignores_reused_pid
           tests/test_session_host.py::test_manager_attach_in_new_window
           tests/test_session_host.py::test_manager_favorite_sort_and_resource_color
@@ -195,6 +201,12 @@ jobs:
           tests/test_session_host.py::test_incomplete_stop_is_visible
           tests/test_session_host.py::test_explicit_renew_cancels_idle_reclaim
           tests/test_session_host.py::test_progress_before_slow_host
+          tests/test_session_host.py::test_old_screen_not_revived_by_late_crash_discovery
+          tests/test_session_host.py::test_screen_read_checks_age_before_next_scan
+          tests/test_session_host.py::test_orphan_checkpoint_cleanup
+          tests/test_session_host.py::test_capture_disable_retries_failed_delete
+          tests/test_session_host.py::test_idle_deadline_follows_elapsed_time
+          tests/test_session_host.py::test_manager_partial_scan_guards_batch_actions
           tests/test_session_host.py::test_residual_recheck_ignores_reused_pid
           tests/test_session_host.py::test_manager_attach_in_new_window
           tests/test_session_host.py::test_manager_favorite_sort_and_resource_color
