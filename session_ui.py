@@ -335,19 +335,27 @@ class StartOptionsButton(QPushButton):
     def paintEvent(self, event):
         from PyQt6.QtCore import QPointF
         from PyQt6.QtGui import QPainter, QPalette, QPen
+        from PyQt6.QtWidgets import QStyle, QStyleOptionButton, QStylePainter
 
-        super().paintEvent(event)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        # Match the primary button's hover fill across the seam.
+        hovered = self.parentWidget().underMouse()
+        if hovered:
+            option.state |= QStyle.StateFlag.State_MouseOver
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
         # The popup takes pointer focus until it closes.
-        if not (self.parentWidget().underMouse() or self.menu().isVisible()):
+        if not (hovered or self.menu().isVisible()):
+            painter.end()
             return
-        painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pen = QPen(self.palette().color(QPalette.ColorRole.ButtonText), 1.5)
+        pen = QPen(self.palette().color(QPalette.ColorRole.ButtonText), 1.2)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
         x, y = self.width() / 2, self.height() / 2
-        painter.drawPolyline(QPointF(x - 3, y - 1.5), QPointF(x, y + 1.5), QPointF(x + 3, y - 1.5))
+        painter.drawPolyline(QPointF(x - 2.5, y - 1.25), QPointF(x, y + 1.25), QPointF(x + 2.5, y - 1.25))
         painter.end()
 
 

@@ -1182,13 +1182,23 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
             QTest.mouseMove(win.windowHandle(), button.mapTo(win, button.rect().center()))
             QTest.qWait(50)
 
+        def seam_colors():
+            image = win.start_group.grab().toImage()
+            scale = image.devicePixelRatio()
+            return tuple(image.pixel(round((win.start_options.x() + dx) * scale),
+                                     image.height() // 2) for dx in (-2, 2))
+
         geometry = win.start_group.geometry()
         hover(win.manage_preset_btn)
         idle = win.start_options.grab().toImage()
         hover(win.start_btn)
         assert win.start_options.grab().toImage() != idle
+        left, right = seam_colors()
+        assert left == right
         hover(win.start_options)
         assert win.start_group.underMouse()
+        left, right = seam_colors()
+        assert left != right
         hover(win.manage_preset_btn)
         assert win.start_options.grab().toImage() == idle
         assert win.start_group.geometry() == geometry
