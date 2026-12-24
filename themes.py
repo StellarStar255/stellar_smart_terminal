@@ -123,7 +123,6 @@ THEMES = {
         "toolbar_action_hover": "#5a5370",
         "toolbar_action_text": "#f0e6ff",
         "toolbar_label": "#c9cdd2",
-        "toolbar_path": "#85ccef",
         "toolbar_start": "#16a34a",
         "toolbar_start_hover": "#16ab4d",
         "toolbar_start_pressed": "#12883e",

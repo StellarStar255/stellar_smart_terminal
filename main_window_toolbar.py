@@ -228,19 +228,6 @@ class FoldoutToolBar(QToolBar):
         super().hideEvent(event)
 
 
-class _DirectoryLabel(QLabel):
-    def setText(self, text):
-        if text == self.text():
-            return
-        super().setText(text)
-        # QToolBar may keep the action width from a short startup path.
-        # Recompute overflow even when the toolbar itself hasn't resized.
-        parent = self.parentWidget()
-        if isinstance(parent, QToolBar):
-            parent.layout().invalidate()
-            parent.layout().activate()
-
-
 class ToolbarMixin:
 
     _flow_height_event = QEvent.Type(QEvent.registerEventType())
@@ -1349,6 +1336,7 @@ class ToolbarMixin:
 
         # 工作目录标签
         self.dir_label = QLabel(t("dir.label"))
+        self.dir_label.setToolTip(t("dir.current", cwd=self._window_cwd))
         self.dir_label.setStyleSheet("color: #888; font-size: 12px;")
         self.dir_toolbar.addWidget(self.dir_label)
 
@@ -1479,12 +1467,6 @@ class ToolbarMixin:
         self.open_dir_window_btn.clicked.connect(self._open_directory_in_new_window)
         self.dir_toolbar.addWidget(self.open_dir_window_btn)
 
-        # 当前目录显示
-        self._dir_separator = self.dir_toolbar.addSeparator()
-        self.current_dir_label = _DirectoryLabel(t("dir.current", cwd=self._window_cwd))
-        self.current_dir_label.setStyleSheet("color: #667eea; font-size: 11px;")
-        self.current_dir_label.setToolTip(self._window_cwd)
-        self.dir_toolbar.addWidget(self.current_dir_label)
         self.dir_toolbar.installEventFilter(self)
 
         # 工具栏所有按钮已就绪 → 注册到命令面板
@@ -1495,8 +1477,7 @@ class ToolbarMixin:
         sc.activated.connect(self.command_palette.focus_search)
 
     def _fit_directory_input(self):
-        # Reserve the action buttons and the overflow arrow. The current path
-        # can move into overflow, so neither it nor history determines width.
+        # Reserve the action buttons and overflow arrow independently of path length.
         bar = self.dir_toolbar
         controls = (self.dir_label, self.dir_dropdown_btn, self.dir_back_btn,
                     self.browse_btn, self.open_dir_window_btn)
@@ -1508,10 +1489,7 @@ class ToolbarMixin:
             # A fixed-width history button can be wider than its icon-based hint.
             hint = widget.sizeHint().width()
             widths.append(max(widget.minimumWidth(), min(widget.maximumWidth(), hint)))
-        separator = bar.widgetForAction(self._dir_separator)
-        if separator is not None:
-            remaining -= separator.sizeHint().width()
-        remaining -= (len(controls) + 2) * bar.layout().spacing()
+        remaining -= (len(controls) + 1) * bar.layout().spacing()
         remaining -= sum(widths)
         # When the row is full, Qt may squeeze a fixed-width editor under
         # its neighbour to fit the extension. Leave the trailing actions

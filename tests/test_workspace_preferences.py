@@ -492,23 +492,19 @@ class TestWorkspacePreferences(unittest.TestCase):
             self.assertTrue(w._pin_toolbar_row2)
             self.assertTrue(w._pinned_flow_toolbar.isVisible())
 
-        # Supply a directory label that really needs overflow, regardless of font
-        # metrics or the directory from which pytest was launched.
+        # Force the last action into overflow independently of path and font.
         hover(w.terminal)
-        long_path = Path(self.tmp.name).joinpath(*(["workspace-with-long-directory-names"] * 4))
-        long_path.mkdir(parents=True)
-        w.working_dir_combo.setCurrentText(str(long_path))
-        w._apply_working_dir()
         w.sidebar_splitter.moveSplitter(220, 1)
+        w.open_dir_window_btn.setMinimumWidth(600)
         directory = w.dir_toolbar
         extension = directory.findChild(QToolButton, "qt_toolbar_ext_button")
         for _ in range(60):
-            if extension.isVisible() and not w.current_dir_label.isVisible():
+            if extension.isVisible() and not w.open_dir_window_btn.isVisible():
                 break
             QTest.qWait(20)
         self.assertTrue(extension.isVisible())
         actions = directory.actions()
-        self.assertFalse(w.current_dir_label.isVisible())
+        self.assertFalse(w.open_dir_window_btn.isVisible())
         w.activateWindow()
         self.assertTrue(QTest.qWaitForWindowActive(w))
         if self.app.platformName() == "offscreen":
@@ -524,7 +520,7 @@ class TestWorkspacePreferences(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(editor.hasFocus(), self.app.focusWidget())
         hover(extension)
-        self.assertTrue(w.current_dir_label.isVisible())
+        self.assertTrue(w.open_dir_window_btn.isVisible())
         if check_focus:
             self.assertTrue(editor.hasFocus(), self.app.focusWidget())
         self.assertTrue(w.working_dir_combo.isVisible())
@@ -532,7 +528,7 @@ class TestWorkspacePreferences(unittest.TestCase):
         if check_focus:
             self.assertTrue(editor.hasFocus(), self.app.focusWidget())
         self.assertEqual(directory.actions(), actions)
-        self.assertFalse(w.current_dir_label.isVisible())
+        self.assertFalse(w.open_dir_window_btn.isVisible())
 
     def test_keyboard_overflow_skips_disabled_controls_and_escape_closes_it(self):
         from PyQt6.QtGui import QCursor

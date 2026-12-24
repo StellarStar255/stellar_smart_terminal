@@ -2645,11 +2645,8 @@ class TabSplitMixin:
         if tab_cwd and (tab_cwd == getattr(self, '_validated_tab_dir', None) or os.path.isdir(tab_cwd)):
             cwd_changed = (tab_cwd != self._window_cwd)
             self._window_cwd = tab_cwd
-            if hasattr(self, 'current_dir_label'):
-                self.current_dir_label.setText(t("dir.current", cwd=tab_cwd))
-                self.current_dir_label.setToolTip(tab_cwd)
-            # 让 "Directory:" 输入框也跟随当前标签页（之前只更新 Current 标签，
-            # 导致分离标签页后输入框仍停留在被分离标签的目录上、与 Current 不一致）。
+            if hasattr(self, 'dir_label'):
+                self.dir_label.setToolTip(t("dir.current", cwd=tab_cwd))
             if hasattr(self, 'working_dir_combo'):
                 self.working_dir_combo.blockSignals(True)
                 self.working_dir_combo.setCurrentText(tab_cwd)

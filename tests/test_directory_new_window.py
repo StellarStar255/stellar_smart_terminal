@@ -145,24 +145,20 @@ class DirectoryNewWindowTest(unittest.TestCase):
         else:
             self.fail((scroll.size(), w._toolbar_host.sizeHint(), w.dir_toolbar.size()))
 
-    def test_directory_label_reflows_without_resizing_toolbar(self):
+    def test_directory_draft_keeps_current_path_in_label_tooltip(self):
         w = self.win
         w.resize(1500, 780)
-        label = w.current_dir_label
-        label.setText("/oak")
+        path = Path(self.tmp.name).joinpath(*(['archive'] * 20))
+        path.mkdir(parents=True)
+        w.working_dir_combo.setCurrentText(str(path))
+        w._apply_working_dir()
         self.wait_for_directory_layout()
-        self.assertTrue(label.isVisible())
-        width = w.dir_toolbar.width()
-        for _ in range(2):
-            label.setText("/archive" * 80)
-            self.wait_for_directory_layout()
-            self.assertEqual(w.dir_toolbar.width(), width)
-            self.assertFalse(label.isVisible())
-            self.assertTrue(w.dir_toolbar._extension.isVisible())
-            label.setText("/oak")
-            self.wait_for_directory_layout()
-            self.assertEqual(w.dir_toolbar.width(), width)
-            self.assertTrue(label.isVisible())
+        self.assertFalse(w.dir_toolbar._extension.isVisible())
+        self.assertIs(w.dir_toolbar.widgetForAction(w.dir_toolbar.actions()[-1]), w.open_dir_window_btn)
+        editor = w.working_dir_combo.lineEdit()
+        editor.setText('draft')
+        self.assertEqual(editor.toolTip(), 'draft')
+        self.assertIn(str(path), w.dir_label.toolTip())
 
     def test_directory_width_tracks_available_space_only(self):
         w = self.win
@@ -183,13 +179,11 @@ class DirectoryNewWindowTest(unittest.TestCase):
             return combo.width(), w.dir_dropdown_btn.x(), w.open_dir_window_btn.x()
 
         w.resize(1600, 800)
-        w.current_dir_label.setText('/archive')
         wide = geometry()
         self.assertEqual(wide[0], 600)
         w.working_dir_history = [long_path]
         w._populate_working_dirs()
         combo.setCurrentText(long_path)
-        w.current_dir_label.setText(long_path)
         self.assertEqual(geometry(), wide)
         self.assertEqual(editor.toolTip(), long_path)
         editor.home(False)
@@ -205,7 +199,6 @@ class DirectoryNewWindowTest(unittest.TestCase):
         self.assertLess(narrow[0], 600)
         self.assertGreaterEqual(narrow[0], 240)
         combo.setCurrentText('/archive')
-        w.current_dir_label.setText('/archive')
         self.assertEqual(geometry(), narrow)
         self.assertEqual(editor.toolTip(), '/archive')
         for size in (1600, 1000, 1600, 1000, 1600):
@@ -229,7 +222,6 @@ class DirectoryNewWindowTest(unittest.TestCase):
         w._toggle_explorer_panel()
         bar = w.dir_toolbar
         combo = w.working_dir_combo
-        w.current_dir_label.setText('/archive/' * 60)
         # The Windows offscreen font can make the German action alone 300 px
         # wide. Sweep across the overflow threshold for the actual font.
         controls = (w.dir_label, w.dir_dropdown_btn, w.dir_back_btn,

@@ -1784,16 +1784,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if self._cwd_from_detached_tab:
             # 更新 UI 显示当前的工作目录
             self.working_dir_combo.setCurrentText(self._window_cwd)
-            self.current_dir_label.setText(t("dir.current", cwd=self._window_cwd))
-            self.current_dir_label.setToolTip(self._window_cwd)
+            self.dir_label.setToolTip(t("dir.current", cwd=self._window_cwd))
             return
 
         if self.last_working_dir and os.path.isdir(self.last_working_dir):
             # 使用窗口级别的工作目录，不调用 os.chdir()
             self._window_cwd = self.last_working_dir
             self.working_dir_combo.setCurrentText(self.last_working_dir)
-            self.current_dir_label.setText(t("dir.current", cwd=self.last_working_dir))
-            self.current_dir_label.setToolTip(self.last_working_dir)
+            self.dir_label.setToolTip(t("dir.current", cwd=self.last_working_dir))
             # 首个 tab 在 _setup_ui() 里先于本方法创建，其 tab_cwds 记录的是启动时的
             # os.getcwd()（即 app.py 所在目录）。这里恢复成实际工作目录后必须同步覆盖，
             # 否则切换/分离 tab 时 _on_tab_changed 会读到这条陈旧记录，把窗口目录拉回
@@ -1878,8 +1876,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         self._window_cwd = dir_path
         self._update_dir_back_button()
         self._add_to_dir_history(dir_path)
-        self.current_dir_label.setText(t("dir.current", cwd=dir_path))
-        self.current_dir_label.setToolTip(dir_path)
+        self.dir_label.setToolTip(t("dir.current", cwd=dir_path))
         self.statusbar.showMessage(t("status.switched_dir", path=dir_path), 3000)
 
         # 更新 Explorer 面板根目录
@@ -6574,6 +6571,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         # 目录工具栏
         if hasattr(self, 'dir_label'):
             self.dir_label.setText(t("dir.label"))
+            self.dir_label.setToolTip(t("dir.current", cwd=self._window_cwd))
         if hasattr(self, 'browse_btn'):
             self.browse_btn.setText(t("dir.browse"))
         if hasattr(self, 'dir_back_btn'):
@@ -6585,8 +6583,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if hasattr(self, 'open_dir_window_btn'):
             self.open_dir_window_btn.setText(t("dir.open_new_window"))
             self.open_dir_window_btn.setToolTip(t("dir.open_new_window_tooltip"))
-        if hasattr(self, 'current_dir_label'):
-            self.current_dir_label.setText(t("dir.current", cwd=self._window_cwd))
 
         # 新建标签页按钮
         if hasattr(self, 'new_tab_btn'):

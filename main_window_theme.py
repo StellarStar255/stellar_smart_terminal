@@ -737,9 +737,6 @@ class ThemeMixin:
             t, t['accent'], t['accent_hover'],
             padding="4px 12px", radius="4px", extra=directory_button_metrics))
 
-        # 当前目录标签样式
-        self.current_dir_label.setStyleSheet(f"color: {t.get('toolbar_path', t['accent'])}; font-size: 11px;")
-
         # 历史目录按钮样式（浅色主题走中性按钮）
         self.dir_dropdown_btn.setStyleSheet(brand_button_qss(
             t, t['accent'], t['accent_hover'],
