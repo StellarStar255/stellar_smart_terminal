@@ -500,18 +500,25 @@ def deadline(info):
     return time.strftime('%m-%d %H:%M', time.localtime(ts)) if ts else duration(0)
 
 
-def run_requests(parent, jobs, success=None):
+def run_requests(parent, jobs, success=None, *, skipped=0):
     # Snapshot targets before starting work. Qt objects stay on the GUI thread.
     if not jobs:
         return
     results = []
     errors = []
+    failed = []
 
     def work():
         for sid, op, args in jobs:
             try:
+                if op == 'end' and 'revision' not in args:
+                    # Older hosts cannot check the policy atomically.
+                    live = host.request(sid, 'status', lease=args['lease'])
+                    if live['deadline'] != args['expected']:
+                        raise OSError('Deadline changed. Review before stopping.')
                 results.append(host.request(sid, op, **args))
             except host.ERRORS as exc:
+                failed.append((sid, op, args))
                 errors.append(f'#{sid[:6]} · {exc}')
 
     def finish():
@@ -520,14 +527,74 @@ def run_requests(parent, jobs, success=None):
             return
         if parent is not None and sip.isdeleted(parent):
             return
-        if errors:
-            QMessageBox.warning(parent, heading(), '\n'.join(errors))
-        elif success:
-            success(results[0])
+        if success:
+            if errors:
+                QMessageBox.warning(parent, heading(), '\n'.join(errors))
+            else:
+                success(results[0])
+            return
+        def retry():
+            if failed[0][1] == 'end':
+                def review(rows):
+                    current = [i for i in rows if detached(i) and i['id'] in ids]
+                    if current:
+                        end_sessions(parent, current)
+                    else:
+                        QMessageBox.information(parent, heading(), tr('没有可结束的后台任务', 'No detached tasks', 'Aucune tâche détachée'))
+                ids = {sid for sid, _, _ in failed}
+                read_sessions(parent, ids, review)
+            else:
+                run_requests(parent, failed)
+        batch_result(parent, len(results), errors, skipped, retry)
 
     worker = threading.Thread(target=work, daemon=True)
     worker.start()
     QTimer.singleShot(50, finish)
+
+
+def read_sessions(parent, ids, callback):
+    rows = []
+    def work():
+        for sid in ids:
+            try:
+                rows.append(host.request(sid, 'metrics'))
+            except host.ERRORS:
+                continue
+
+    def finish():
+        if parent is not None and sip.isdeleted(parent):
+            return
+        if worker.is_alive():
+            QTimer.singleShot(60, finish)
+        else:
+            callback(rows)
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    QTimer.singleShot(60, finish)
+
+
+def batch_result(parent, count, errors, skipped, retry):
+    summary = (tr('成功', 'Succeeded', 'Réussi') + f' {count}  ·  '
+               + tr('失败', 'Failed', 'Échec') + f' {len(errors)}  ·  '
+               + tr('跳过', 'Skipped', 'Ignoré') + f' {skipped}')
+    if hasattr(parent, 'session_result'):
+        parent.session_result.setText(summary)
+    elif hasattr(parent, 'statusbar'):
+        parent.statusbar.showMessage(summary, 12000)
+    elif not errors and count + skipped > 1:
+        QMessageBox.information(parent, heading(), summary)
+    if errors:
+        box = QMessageBox(parent)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setWindowTitle(heading())
+        box.setText(summary)
+        box.setInformativeText('\\n'.join(errors[:8]))
+        button = box.addButton(tr('重试失败项', 'Retry failed', 'Réessayer les échecs'), QMessageBox.ButtonRole.ActionRole)
+        box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Close))
+        box.exec()
+        if box.clickedButton() == button:
+            retry()
+        box.deleteLater()
 
 
 def renew(parent, sid, ttl, backend=None, *, lease=None, expected=None):
@@ -583,14 +650,53 @@ def end_sessions(parent, items):
                   'Arrêter ces terminaux ? Les modifications non enregistrées seront perdues.')
     question += '\n' + tr('15 秒后将强制结束仍未退出的进程。', 'Remaining processes will be forced to stop after 15 seconds.',
                             'Arrêt forcé après 15 secondes.')
-    active = [i for i in items if not i.get('shell_only') or i.get('waiting')]
-    if active:
-        question += '\n\n' + tr('以下任务可能仍在运行或等待输入', 'Possibly running or awaiting input',
-                                'Possiblement actifs ou en attente') + f' ({len(active)})'
-    lines = [f"{label(i)} · {i.get('program', '')} · {state(i)}" for i in sorted(
-        items, key=lambda i: bool(i.get('shell_only') and not i.get('waiting')))]
-    if confirm(parent, question + '\n' + '\n'.join(lines)):
-        run_requests(parent, [(i['id'], 'end', dict(lease=i.get('lease'))) for i in items])
+    if len(items) == 1:
+        i = items[0]
+        detail = f"{label(i)} · {i.get('program', '')} · {state(i)} · {deadline(i)}"
+        if not confirm(parent, question + '\n' + detail):
+            return
+        picked = items
+    else:
+        picked = choose_end_targets(parent, items, question)
+        if not picked:
+            return
+    run_requests(parent, [(i['id'], 'end', host.end_args(i)) for i in picked],
+                 skipped=len(items) - len(picked))
+
+
+def choose_end_targets(parent, items, question):
+    from PyQt6.QtWidgets import QListWidget, QListWidgetItem
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(heading())
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(QLabel(question))
+    layout.addWidget(QLabel(tr('只默认勾选空闲 Shell。请逐项确认其他任务。',
+                               'Only idle shells are preselected. Review other tasks individually.',
+                               'Seuls les shells inactifs sont cochés. Vérifiez les autres tâches.')))
+    view = QListWidget()
+    layout.addWidget(view)
+    for i in items:
+        node = QListWidgetItem(f"{label(i)} · {i.get('program', '')} · {state(i)} · {deadline(i)}", view)
+        quiet = time.time() - (i.get('last_output') or 0) >= 5
+        node.setCheckState(Qt.CheckState.Checked if quiet and i.get('shell_only') and not i.get('waiting')
+                           else Qt.CheckState.Unchecked)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+    stop = buttons.addButton(tr('结束选中项', 'Stop selected', 'Arrêter la sélection'),
+                             QDialogButtonBox.ButtonRole.DestructiveRole)
+    stop.setAutoDefault(False)
+    buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
+    buttons.rejected.connect(dialog.reject)
+    stop.clicked.connect(dialog.accept)
+    layout.addWidget(buttons)
+
+    def checked():
+        return [i for n, i in enumerate(items) if view.item(n).checkState() == Qt.CheckState.Checked]
+    view.itemChanged.connect(lambda: stop.setEnabled(bool(checked())))
+    stop.setEnabled(bool(checked()))
+    dialog.resize(620, 360)
+    result = checked() if dialog.exec() else []
+    dialog.deleteLater()
+    return result
 
 
 def confirm(parent, text):
@@ -617,10 +723,43 @@ def locate(win, info):
                     w.raise_()
                     w.activateWindow()
                     w._focus_terminal_tab(idx, preferred=term)
-                    return
+                    return term
     if detached(info):
         win._add_new_tab(tab_name=info['title'], tab_cwd=info['cwd'])
         attach(win.terminal, info)
+        return win.terminal
+
+
+def attach_group(win, rows, skipped=0):
+    targets = {row['id']: locate(win, row) for row in rows}
+    until = time.monotonic() + 20
+
+    def complete():
+        if sip.isdeleted(win):
+            return
+        failed = set()
+        for sid, term in targets.items():
+            if term is not None and not sip.isdeleted(term):
+                if term.is_starting() and time.monotonic() < until:
+                    QTimer.singleShot(150, complete)
+                    return
+                if term.is_running() and getattr(term._backend, 'sid', None) == sid:
+                    continue
+            failed.add(sid)
+        errors = ['#' + sid[:6] + ' · ' + tr('未接管', 'Not attached', 'Non repris') for sid in failed]
+        batch_result(win, len(rows) - len(failed), errors, skipped, lambda: retry_attach(win, failed))
+    QTimer.singleShot(150, complete)
+
+
+def retry_attach(win, ids):
+    def review(rows):
+        available = [row for row in rows if detached(row)]
+        if available:
+            attach_group(win, available, len(ids) - len(available))
+        else:
+            QMessageBox.information(win, heading(), tr('任务已退出、已被接管或无法连接。', 'Exited, attached or unavailable.',
+                                                       'Terminé, repris ou inaccessible.'))
+    read_sessions(win, ids, review)
 
 
 def state(info):
@@ -638,6 +777,10 @@ def state(info):
     if info.get('shell_only'):
         return tr('仅 Shell', 'Shell only', 'Shell seul')
     return tr('运行中', 'Running', 'En cours')
+
+
+def high_usage(info, cpu):
+    return cpu >= 80 or info.get('rss', 0) >= 2 * 1024 ** 3
 
 
 def manager(win):
@@ -663,8 +806,32 @@ def manager(win):
         if ok and not app_config.update_config({'session_limit': value}):
             QMessageBox.warning(dialog, heading(), tr('保存失败', 'Save failed', 'Échec de sauvegarde'))
     limit.clicked.connect(set_limit)
-    for widget in (search, history, limit):
+    quick = QComboBox()
+    quick.addItems([tr('全部状态', 'All states', 'Tous les états'),
+                    tr('5 分钟内到期', 'Expires in 5 min', 'Expire dans 5 min'),
+                    tr('可能等待输入', 'May need input', 'Saisie possible'),
+                    tr('高资源占用', 'High usage', 'Charge élevée')])
+    memory = QPushButton(tr('内存提醒…', 'Memory alert…', 'Alerte mémoire…'))
+
+    def set_memory():
+        value, ok = QInputDialog.getInt(dialog, memory.text(),
+            tr('后台总内存上限（MiB），0 关闭提醒。仅提醒，不结束任务。',
+               'Total detached memory (MiB). 0 disables alerts. No tasks are stopped.',
+               'Mémoire totale détachée (Mio). 0 désactive les alertes. Aucun arrêt.'),
+            memory_limit(app_config.read_config()), 0, 1048576)
+        if ok and not app_config.update_config({'session_memory_mib': value}):
+            QMessageBox.warning(dialog, heading(), tr('保存失败', 'Save failed', 'Échec de sauvegarde'))
+    memory.clicked.connect(set_memory)
+    for widget in (search, quick, history, limit, memory):
         filters.addWidget(widget)
+
+    summary = QLabel()
+    dialog.session_result = QLabel()
+    totals = QHBoxLayout()
+    totals.addWidget(summary)
+    totals.addStretch()
+    totals.addWidget(dialog.session_result)
+    layout.addLayout(totals)
 
     class Row(QTreeWidgetItem):
         def __lt__(self, other):
@@ -683,6 +850,19 @@ def manager(win):
     tree.sortByColumn(1, Qt.SortOrder.AscendingOrder)
     tree.setColumnWidth(0, 320)
     tree.setColumnWidth(1, 150)
+    prefs = app_config.read_config().get('session_manager_view')
+    if isinstance(prefs, dict):
+        size = prefs.get('size')
+        if isinstance(size, list) and len(size) == 2 and all(type(v) is int and 300 <= v <= 8192 for v in size):
+            dialog.resize(*size)
+        widths = prefs.get('widths')
+        if isinstance(widths, list) and len(widths) == tree.columnCount():
+            for col, width in enumerate(widths):
+                if type(width) is int and 40 <= width <= 4096:
+                    tree.setColumnWidth(col, width)
+        col = prefs.get('column')
+        if type(col) is int and 0 <= col < tree.columnCount():
+            tree.sortByColumn(col, Qt.SortOrder.DescendingOrder if prefs.get('desc') else Qt.SortOrder.AscendingOrder)
     layout.addWidget(tree)
     controls = QHBoxLayout()
     layout.addLayout(controls)
@@ -705,8 +885,7 @@ def manager(win):
 
     def take(rows):
         dialog.accept()
-        for info in rows:
-            locate(win, info)
+        attach_group(win, rows)
 
     def preview(info):
         run_requests(dialog, [(info['id'], 'preview', dict(lease=info.get('lease')))],
@@ -737,8 +916,7 @@ def manager(win):
         targets = visible()
         if take:
             dialog.accept()
-            for item in targets:
-                locate(win, item)
+            attach_group(win, targets)
         else:
             extend_many(dialog, targets)
 
@@ -749,6 +927,14 @@ def manager(win):
     controls.addWidget(take_all)
     controls.addWidget(plus_all)
     controls.addStretch()
+    from app_updater import bundle_path
+    bundle = bundle_path()
+    if bundle:
+        from session_update import backup_candidates, manage_backups
+        if backup_candidates(bundle):
+            backups = QPushButton(tr('旧版副本…', 'Previous versions…', 'Versions précédentes…'))
+            backups.clicked.connect(lambda: manage_backups(dialog, bundle))
+            controls.addWidget(backups)
     all_btn = QPushButton(tr('结束全部后台终端…', 'End all detached…', 'Arrêter tous les terminaux détachés…'))
     all_btn.clicked.connect(lambda: end_sessions(dialog, visible()))
     controls.addWidget(all_btn)
@@ -771,6 +957,13 @@ def manager(win):
             node = i['node']
             text = ' '.join([node.text(c) for c in (0, 6, 7, 8)] + [i.get('cwd', '')])
             hidden = bool(i.get('outcome') and not history.isChecked()) or query not in text.casefold()
+            mode = quick.currentIndex()
+            if mode == 1:
+                hidden |= not (detached(i) and bool(i.get('deadline')) and i['deadline'] <= time.time() + 300)
+            elif mode == 2:
+                hidden |= not i.get('waiting', False)
+            elif mode == 3:
+                hidden |= not high_usage(i, node.values[3])
             if hidden:
                 node.setSelected(False)
             node.setHidden(hidden)
@@ -778,6 +971,7 @@ def manager(win):
 
     search.textChanged.connect(apply_filter)
     history.toggled.connect(apply_filter)
+    quick.currentIndexChanged.connect(apply_filter)
 
     def refresh(rows):
         now = time.time()
@@ -827,6 +1021,12 @@ def manager(win):
             del last[sid]
         for node in nodes.values():
             tree.takeTopLevelItem(tree.indexOfTopLevelItem(node))
+        background = [i for i in items.values() if detached(i)]
+        cpu = [i['node'].values[3] for i in background if i['node'].values[3] >= 0]
+        ram = [i['rss'] for i in background if 'rss' in i]
+        cpu_text = f'{sum(cpu):.1f}%' if len(cpu) == len(background) else '—'
+        ram_text = f'{sum(ram) / 1048576:.1f} MiB' if len(ram) == len(background) else '—'
+        summary.setText(f'{heading()} {len(background)}  ·  CPU {cpu_text}  ·  {ram_text}')
         tree.setSortingEnabled(True)
         apply_filter()
     tree.itemSelectionChanged.connect(enable)
@@ -834,6 +1034,12 @@ def manager(win):
     enable()
     poll(dialog, 'metrics', refresh, 2000, history=True)
     dialog.exec()
+    view = dict(size=[dialog.width(), dialog.height()],
+                widths=[tree.columnWidth(c) for c in range(tree.columnCount())],
+                column=tree.header().sortIndicatorSection(),
+                desc=tree.header().sortIndicatorOrder() == Qt.SortOrder.DescendingOrder)
+    if view != prefs:
+        app_config.update_config({'session_manager_view': view})
     dialog.deleteLater()
 
 
@@ -846,8 +1052,9 @@ def extend_session(parent, item):
 
 
 def extend_many(parent, items):
-    run_requests(parent, [(i['id'], 'renew', dict(ttl=7200, extend=True, lease=i.get('lease'),
-                                                 expected=i['deadline'])) for i in items if i['deadline']])
+    jobs = [(i['id'], 'renew', dict(ttl=7200, extend=True, lease=i.get('lease'),
+                                   expected=i['deadline'])) for i in items if i['deadline']]
+    run_requests(parent, jobs, skipped=len(items) - len(jobs))
 
 
 def poll(parent, op, callback, interval, *, history=False):
@@ -869,12 +1076,19 @@ def poll(parent, op, callback, interval, *, history=False):
             timer.setInterval(interval)
             callback(result.pop())
         elif not pending:
+            if isinstance(parent, QDialog) and (parent.isMinimized() or not parent.isVisible()):
+                timer.setInterval(500)
+                return
             pending = True
             timer.setInterval(100)
             threading.Thread(target=collect, daemon=True).start()
     timer.timeout.connect(tick)
-    timer.start(100)
-    tick()
+    timer.start(50)
+
+
+def memory_limit(config):
+    value = config.get('session_memory_mib')
+    return value if type(value) is int and 0 <= value <= 1048576 else 0
 
 
 class ResourceAlerts:
@@ -882,6 +1096,33 @@ class ResourceAlerts:
         self.samples = {}
         self.notified = set()
         self.reminded = {}
+        self.waiting = {}
+        self.over_limit = False
+
+    def memory_crossed(self, rows, limit):
+        total = sum(i.get('rss', 0) for i in rows)
+        over = bool(limit and total >= limit * 1048576)
+        notify = over and not self.over_limit
+        if over or not limit or all('rss' in i for i in rows):
+            self.over_limit = over
+        return notify
+
+    def waiting_too_long(self, rows, now):
+        current = {}
+        due = []
+        for row in rows:
+            if not row.get('waiting'):
+                continue
+            key = row['id'], row.get('lease')
+            start, last, sent = self.waiting.get(key, (now, now, False))
+            if now - last > 30:
+                start, sent = now, False
+            if not sent and now - start >= 900:
+                due.append(row)
+                sent = True
+            current[key] = start, now, sent
+        self.waiting = current
+        return due
 
     def forgotten(self, rows, now):
         periods = {i['lease']: int((now - i['detached_at']) // 86400) for i in rows
@@ -901,7 +1142,7 @@ class ResourceAlerts:
                 continue
             cpu = row['cpu_time']
             last, before, since = self.samples.get(sid, (now, cpu, None))
-            high = row.get('rss', 0) >= 2 * 1024 ** 3 or (now > last and cpu - before >= .8 * (now - last))
+            high = high_usage(row, 100 * (cpu - before) / (now - last) if now > last else 0)
             if not high or now - last > 20:
                 since = None
             elif since is None:
@@ -964,6 +1205,13 @@ def tray():
         if soon:
             menu.addAction(tr('即将到期', 'Expiring soon', 'Expiration proche') + f' ({len(soon)}) +2 h',
                            lambda: extend_many(None, soon))
+        limit = memory_limit(app_config.read_config())
+        if alerts.memory_crossed(background, limit):
+            icon.showMessage(heading(), tr('后台总内存达到', 'Detached memory reached', 'Mémoire détachée à') + f' {limit} MiB')
+        waiting = alerts.waiting_too_long(background, time.monotonic())
+        if waiting:
+            icon.showMessage(heading(), tr('可能已等待输入 15 分钟', 'May need input for 15 min',
+                                           'Saisie attendue depuis 15 min') + ' · ' + ', '.join(map(label, waiting)))
         high = alerts.check(background, time.monotonic())
         if high:
             names = [label(i) for i in background if i['id'] in high]
@@ -985,7 +1233,7 @@ def tray():
         menu.addAction(tr('结束全部后台终端…', 'End all detached…', 'Tout arrêter…'),
                        lambda: end_sessions(None, background))
     icon.messageClicked.connect(lambda: reopen())
-    poll(app, 'metrics', update, 5000)
+    poll(app, 'metrics', update, 10000)
     app.exec()
 
 

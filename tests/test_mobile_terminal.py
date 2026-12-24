@@ -3099,7 +3099,15 @@ def test_background_authorization_and_lease_change(share, tmp_path, monkeypatch)
         request(token, 'preview', True)
         assert any(r.get('project') == token and 'preview' in r for r in replies)
         assert host.request(sid, 'status')['lease'] == row['lease']
+        assert entry['rights'] == 'preview'
+        for kind in ('attach', 'extend', 'end'):
+            request(token, kind, False)
+        dialog.set_background_grant(row, True, {'extend'})
+        request(token, 'preview', False)
+        token = next(iter(dialog.background_grants))
+        request(token, 'preview', False)
         request(token, 'extend', True)
+        assert next(iter(dialog.background_grants.values()))['rights'] == {'extend'}
         request(token, 'extend', False)
         assert host.request(sid, 'status')['deadline'] == row['deadline'] + 7200
         b = host.ManagedBackend(sid=sid, lease=row['lease'])
@@ -3114,7 +3122,7 @@ def test_background_authorization_and_lease_change(share, tmp_path, monkeypatch)
         assert not dialog.background_grants and not writes
         dialog.launch.setChecked(True)
         dialog.add_project(folder)
-        dialog.set_background_grant(host.request(sid, 'status'), True)
+        dialog.set_background_grant(host.request(sid, 'metrics'), True, {'end'})
         request(next(iter(dialog.background_grants)), 'end', True)
         wait_for(lambda: not host.credential(sid).exists())
     finally:
@@ -3152,7 +3160,7 @@ def test_phone_attaches_exact_background_process(share, tmp_path, monkeypatch):
         assert b.start([sys.executable, '-c', 'print("leaf");input()'], str(folder), 80, 24)
         b.stop(detach=True)
         wait_for(lambda: not host.request(b.sid, 'status')['attached'])
-        dialog.set_background_grant(host.request(b.sid, 'status'), True)
+        dialog.set_background_grant(host.request(b.sid, 'metrics'), True, {'attach'})
         token = next(iter(dialog.background_grants))
         client.sendTextMessage(json.dumps(dict(launch='attach', project=token, target=dialog.selected)))
         wait_for(lambda: any(r.get('created') for r in replies))

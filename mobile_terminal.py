@@ -1141,15 +1141,16 @@ class Pairing(QDialog):
                 current = live.get(row["lease"])
                 if not current or current["id"] != row["id"]:
                     del self.background_grants[token]
-                elif current["deadline"] != row["deadline"]:
-                    self.set_background_grant(current, True)
+                elif (current["deadline"] != row["deadline"] or current.get("revision") != row.get("revision")
+                      or ("end" in row["rights"] and current.get("jobs") != row.get("jobs"))):
+                    self.set_background_grant(current, True, row["rights"])
                 else:
                     now = time.monotonic()
                     if "cpu_time" in current and "sample" in row and now > row["sample"]:
                         current["cpu"] = max(0, current["cpu_time"] - row["cpu_time"]) * 100 / (now - row["sample"])
                     if "cpu_time" in current:
                         current["sample"] = now
-                    self.background_grants[token] = current
+                    self.background_grants[token] = dict(current, rights=row["rights"])
 
         self.read_background(update)
 
@@ -1167,7 +1168,7 @@ class Pairing(QDialog):
         if not self.isVisible() or not self.permits_launch(socket, key):
             return
         menu = QMenu(self)
-        menu.addAction(label("本次连接可预览、接管、续时、结束，取消勾选即撤销", "Preview, attach, extend, stop · uncheck to revoke")).setEnabled(False)
+        menu.addAction(label("选择终端设置权限，仅本次连接有效", "Choose permissions per terminal for this connection")).setEnabled(False)
         revoke = menu.addAction(label("撤销全部后台权限", "Revoke all background access"))
         choices = {}
         for row in rows or []:
@@ -1175,36 +1176,73 @@ class Pairing(QDialog):
                 continue
             if Path(row["cwd"]) not in self.projects.values():
                 continue
-            action = menu.addAction(session_label(row).replace("&", "&&"))
-            action.setCheckable(True)
-            action.setChecked(any(g["lease"] == row["lease"] for g in self.background_grants.values()))
+            granted = any(g["lease"] == row["lease"] for g in self.background_grants.values())
+            action = menu.addAction(("✓ " if granted else "") + session_label(row).replace("&", "&&") + "…")
             choices[action] = row
         if not choices:
             menu.addAction(label("授权目录中没有可用的后台终端", "No detached terminals in approved folders")).setEnabled(False)
         chosen = menu.exec(self.background_button.mapToGlobal(self.background_button.rect().bottomLeft()))
         menu.deleteLater()
+        if socket is not self.phone or not self.permits_launch(socket, key):
+            return
         if chosen == revoke:
             self.background_grants.clear()
-        elif chosen in choices and self.permits_launch(socket, key):
-            self.set_background_grant(choices[chosen], chosen.isChecked())
+        elif chosen in choices:
+            row = choices[chosen]
+            rights = self.choose_background_rights(row)
+            if rights is not None and self.permits_launch(socket, key):
+                self.set_background_grant(row, bool(rights), rights)
         self.refresh_if_active()
 
-    def set_background_grant(self, info, enabled):
+    def choose_background_rights(self, row):
+        from PyQt6.QtWidgets import QDialogButtonBox
+        from session_ui import label as session_label
+        dialog = QDialog(self)
+        dialog.setWindowTitle(session_label(row))
+        layout = QVBoxLayout(dialog)
+        current = next((g["rights"] for g in self.background_grants.values()
+                        if g["lease"] == row["lease"]), {"preview"})
+        options = {"preview": label("只读预览", "Read-only preview"),
+                   "extend": label("续时 2 小时", "Extend by 2 hours"),
+                   "attach": label("接管并操作终端", "Attach and control the terminal"),
+                   "end": label("结束终端及其进程", "Stop terminal and its processes")}
+        checks = {}
+        for kind, text in options.items():
+            check = QCheckBox(text)
+            check.setEnabled(kind != "extend" or bool(row["deadline"]))
+            check.setChecked(check.isEnabled() and kind in current)
+            checks[kind] = check
+            layout.addWidget(check)
+        layout.addWidget(QLabel(label("接管后可输入命令，包括退出命令。", "After attaching, commands including exit can be sent.")))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.addButton(label("撤销", "Revoke"), QDialogButtonBox.ButtonRole.DestructiveRole).clicked.connect(lambda: dialog.done(2))
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        result = dialog.exec()
+        rights = {kind for kind, check in checks.items() if check.isChecked()}
+        dialog.deleteLater()
+        return rights if result == 1 else set() if result == 2 else None
+
+    def set_background_grant(self, info, enabled, rights=("preview",)):
         for token, row in list(self.background_grants.items()):
             if row["id"] == info["id"]:
                 del self.background_grants[token]
-        if enabled and info.get("lease") and Path(info["cwd"]) in self.projects.values():
+        allowed = frozenset(rights).intersection({"attach", "preview", "extend", "end"})
+        if not info["deadline"]:
+            allowed = allowed.difference({"extend"})
+        if enabled and allowed and info.get("lease") and Path(info["cwd"]) in self.projects.values():
             if "cpu_time" in info:
                 info = dict(info, sample=time.monotonic())
             token = ("timed-" if info["deadline"] else "manual-") + secrets.token_hex(16)
-            self.background_grants[token] = info
+            self.background_grants[token] = dict(info, rights=allowed)
 
     def background_action(self, socket, message):
         import session_host
         key, kind, token = (message.get(k) for k in ("target", "launch", "project"))
         row = self.background_grants.get(token) if isinstance(token, str) else None
         def authorized():
-            return (token in self.background_grants and self.modern and not self.pending_launch
+            return (token in self.background_grants and kind in row["rights"] and self.modern and not self.pending_launch
                     and not self.image_job and self.permits_launch(socket, key)
                     and Path(row["cwd"]) in self.projects.values())
 
@@ -1225,7 +1263,9 @@ class Pairing(QDialog):
             if kind == "extend" and row["deadline"]:
                 return session_host.request(row["id"], "renew", ttl=7200, extend=True,
                                             expected=row["deadline"], **args)
-            if kind in ("end", "preview"):
+            if kind == "end":
+                return session_host.request(row["id"], kind, **session_host.end_args(row))
+            if kind == "preview":
                 return session_host.request(row["id"], kind, **args)
 
         def finish(result):
@@ -1240,7 +1280,9 @@ class Pairing(QDialog):
                 if kind == "preview":
                     reply.update(project=token, preview="\n".join(result["lines"]).rstrip()[-16384:])
                 elif kind == "extend":
-                    self.set_background_grant(result, True)
+                    if "jobs" in row:
+                        result["jobs"] = row["jobs"]
+                    self.set_background_grant(result, True, row["rights"])
                 elif kind == "end":
                     del self.background_grants[token]
                 self.note_action()
@@ -1251,7 +1293,7 @@ class Pairing(QDialog):
         def dispatch(live):
             if (not live or not authorized() or live.get("lease") != row["lease"]
                     or live["attached"] or live["ending"] or live["cwd"] != row["cwd"]
-                    or (kind == "extend" and live["deadline"] != row["deadline"])):
+                    or (kind in ("extend", "end") and live["deadline"] != row["deadline"])):
                 finish(None)
             elif kind == "attach":
                 self._background_busy = False
@@ -2804,7 +2846,8 @@ class Pairing(QDialog):
             if allowed and self.background_grants and self.permits_launch(self.phone, self.selected):
                 self.refresh_background()
                 frame["backgroundSessions"] = [
-                    {"id": token, "name": row["title"] + " · " + token[-5:], "preview": "1",
+                    {"id": token, "name": row["title"] + " · " + token[-5:],
+                     "rights": ",".join(sorted(row["rights"])), "preview": "1" if "preview" in row["rights"] else "0",
                      "expires": str(row["deadline"] or 0),
                      "memory": str(round(row["rss"] / 1048576)) if "rss" in row else "",
                      "cpu": str(round(row["cpu"])) if "cpu" in row else ""}

@@ -173,6 +173,14 @@ def recent_exits():
             continue
 
 
+def end_args(info):
+    args = dict(lease=info['lease'], expected=info['deadline'])
+    for key in ('revision', 'jobs'):
+        if key in info:
+            args[key] = info[key]
+    return args
+
+
 def sessions(op='status'):
     for file in directory().glob('*.key'):
         try:
@@ -269,6 +277,7 @@ class Host:
         self.resync = False
         self.can_sync = False
         self.pending = 0
+        self.policy_revision = 0
         self.seq = 0
         self.started = time.time()
         self.last_output = None
@@ -347,7 +356,7 @@ class Host:
                 pass
 
     def info(self, metrics=False):
-        result = dict(id=self.sid, protocol=PROTOCOL, lease=self.lease, title=self.title, cwd=self.cwd,
+        result = dict(id=self.sid, protocol=PROTOCOL, revision=self.policy_revision, lease=self.lease, title=self.title, cwd=self.cwd,
                       attached=self.owner is not None, ttl=self.ttl, deadline=self.deadline,
                       pid=self.process.pid, started=self.started, ending=self.ending,
                       host=os.getpid(), last_output=self.last_output,
@@ -362,6 +371,7 @@ class Host:
                                         for marker in INTERACTION_MARKERS)
             try:
                 processes = [self.process] + self.process.children(recursive=True)
+                result['jobs'] = sorted(p.pid for p in processes)
                 names = [p.name() for p in processes]
                 result['program'] = next((n for n in names if n.lower().removesuffix('.exe')
                                           in ('codex', 'claude', 'ssh', 'gemini')), names[-1])
@@ -406,11 +416,16 @@ class Host:
                     return self.info()
                 self.last_extend = (self.deadline, ttl, self.deadline + ttl)
                 self.extended_at = time.monotonic()
+            self.policy_revision += 1
             if not self.owner:
                 base = self.deadline if args.get('extend') and self.deadline else time.time()
                 self.deadline = base + ttl if ttl else None
             return self.info()
         if op == 'end' and not self.owner:
+            if ('expected' in args and args['expected'] != self.deadline
+                    or 'revision' in args and args['revision'] != self.policy_revision
+                    or 'jobs' in args and args['jobs'] != self.info(True).get('jobs')):
+                raise OSError('Session changed. Review before stopping.')
             self.ending = True
             return dict(ending=True)
         raise OSError('Session busy or unknown operation')
@@ -617,12 +632,14 @@ def run_host(sid):
             host.watchdog = watchdog
             host.run(listener)
     finally:
-        if host.backend:
-            host.backend.stop()
-        file.unlink(missing_ok=True)
-        owner.unlink(missing_ok=True)
-        if getattr(host, 'process', None):
-            record_exit(file, getattr(host, "outcome", "lost"))
+        try:
+            if host.backend:
+                host.backend.stop()
+        finally:
+            file.unlink(missing_ok=True)
+            owner.unlink(missing_ok=True)
+            if getattr(host, 'process', None):
+                record_exit(file, getattr(host, "outcome", "lost"))
 
 
 class ManagedBackend:

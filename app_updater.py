@@ -493,7 +493,8 @@ if ! /usr/bin/codesign --verify --deep --strict "$NEW_APP" 2>/dev/null \\
 fi
 xattr -dr com.apple.quarantine "$NEW_APP" 2>/dev/null
 STAGE="$BUNDLE.updating.$$"
-rm -rf "$STAGE"
+# Never overwrite a retained copy when the system recycles a PID.
+while [ -e "$STAGE" ] || [ -L "$STAGE" ]; do STAGE="$BUNDLE.updating.$$.$RANDOM"; done
 if mv "$BUNDLE" "$STAGE" && mv "$NEW_APP" "$BUNDLE"; then
   if [ "{health}" = 1 ]; then
     CHECK=$(mktemp -d /tmp/stellar-health-XXXXXXXX)

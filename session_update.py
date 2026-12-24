@@ -7,7 +7,7 @@ from pathlib import Path
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 import session_host as host
-from session_ui import confirm, deadline, duration, label, managed_backend, tr
+from session_ui import confirm, deadline, duration, label, managed_backend, state, tr
 
 
 def windows(parent):
@@ -32,7 +32,7 @@ def signature(plan):
     tasks, sessions = plan
     return (set((id(t), id(b), bool(managed_backend(t))) for t, b, _ in tasks),
             {s['id']: (s.get('attached'), s.get('deadline'), s.get('ttl'), s.get('ending'),
-                       s.get('error'), s.get('protocol'), s.get('pid'), s.get('host'), s.get('lease')) for s in sessions})
+                       s.get('error'), s.get('revision'), s.get('protocol'), s.get('pid'), s.get('host'), s.get('lease')) for s in sessions})
 
 
 def describe(plan, compatible, reopen, *, quit_all=False):
@@ -174,7 +174,7 @@ def quit_everything(parent):
     for info in sessions:
         if not info['attached']:
             try:
-                host.request(info['id'], 'end', lease=info.get('lease'))
+                host.request(info['id'], 'end', **host.end_args(info))
             except host.ERRORS as exc:
                 QMessageBox.warning(parent, 'Stellar Terminal', str(exc))
                 return
@@ -218,8 +218,10 @@ def recovery_issues(expected, rows, attached):
     issues = []
     for sid, reconnect in expected.items():
         row = live.get(sid)
-        if not row or row.get('ending'):
-            reason = tr('已退出或找不到宿主', 'Exited or host missing', 'Hôte absent ou arrêté')
+        if row and (row.get('outcome') or row.get('ending')):
+            reason = state(row)
+        elif not row:
+            reason = tr('找不到宿主', 'Host missing', 'Hôte absent')
         elif row.get('error'):
             reason = tr('无法连接宿主', 'Host unreachable', 'Hôte inaccessible')
         elif reconnect and (not row.get('attached') or sid not in attached):
@@ -247,7 +249,11 @@ def check_recovery(window, check_dir, rollback):
             del cfg['update_restore_windows']
 
     def collect():
-        results.append(list(host.sessions()) if expected else [])
+        rows = list(host.sessions()) if expected else []
+        missing = expected.keys() - {row['id'] for row in rows}
+        if missing:
+            rows.extend(row for row in host.recent_exits() if row['id'] in missing)
+        results.append(rows)
 
     def verify():
         if sip.isdeleted(window):
@@ -257,11 +263,13 @@ def check_recovery(window, check_dir, rollback):
             return
         attached = {b.sid for w in windows(window) for group in w.tab_terminals.values()
                     for term in group if term.is_running() and (b := managed_backend(term))}
-        issues = recovery_issues(expected, results.pop(), attached)
+        rows = results.pop()
+        issues = recovery_issues(expected, rows, attached)
         recovered = len(expected) - len(issues)
         if not pending:
             issues.append(tr('缺少恢复记录', 'Recovery plan missing', 'Plan de reprise manquant'))
-        if issues and expected and time.monotonic() < until:
+        finished = {row['id'] for row in rows if row['id'] in expected and (row.get('outcome') or row.get('ending'))}
+        if len(issues) > len(finished) and expected and time.monotonic() < until:
             QTimer.singleShot(1000, sample)
             return
         if check_dir:
@@ -280,11 +288,21 @@ def check_recovery(window, check_dir, rollback):
             title = tr('新版启动失败，已恢复旧版', 'Startup failed. Previous version restored',
                        'Échec du démarrage. Version précédente restaurée')
         summary = f'{title} · {recovered}/{len(expected)}' if expected else title
+        names = {row['id']: label(row) for row in rows if row['id'] in expected
+                 and not row.get('error') and not row.get('ending')}
+        active = [names[s] for s in names if s in attached]
+        detached = [names[r['id']] for r in rows if r['id'] in names and not r.get('attached')]
+        if active:
+            summary += ' · ' + tr('已接管', 'Attached', 'Repris') + ' ' + ', '.join(active)
+        if detached:
+            summary += ' · ' + tr('仍在后台', 'Detached', 'En arrière-plan') + ' ' + ', '.join(detached)
         if issues or rollback:
             if issues and check_dir:
                 issues.append(tr('已保留旧版副本，请检查后台终端。', 'Previous copy retained. Check Background Terminals.',
                                  'Ancienne copie conservée. Vérifiez les terminaux.'))
-            QMessageBox.warning(window, title, '\n'.join([summary, *issues]))
+            retry = {names.get(sid, '#' + sid[:6]): sid for sid, reconnect in expected.items()
+                     if reconnect and sid not in attached and sid not in finished}
+            show_recovery(window, title, '\n'.join([summary, *issues]), retry)
         else:
             window.statusbar.showMessage(summary, 15000)
 
@@ -292,3 +310,100 @@ def check_recovery(window, check_dir, rollback):
         threading.Thread(target=collect, daemon=True).start()
         QTimer.singleShot(100, verify)
     QTimer.singleShot(3000, sample)
+
+
+def show_recovery(window, title, text, retry):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QInputDialog
+    from session_ui import retry_attach
+    box = QMessageBox(window)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setWindowTitle(title)
+    box.setText(text)
+    box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Close))
+    if retry:
+        action = box.addButton(tr('重试接管…', 'Retry attach…', 'Réessayer…'), QMessageBox.ButtonRole.ActionRole)
+    box.exec()
+    if retry and box.clickedButton() == action:
+        key, ok = QInputDialog.getItem(window, title, tr('选择终端', 'Choose terminal', 'Choisir un terminal'),
+                                       list(retry), editable=False)
+        if ok:
+            retry_attach(window, {retry[key]})
+    box.deleteLater()
+
+
+def backup_candidates(bundle):
+    import plistlib
+    import re
+    import psutil
+    matches = []
+    try:
+        identity = plistlib.loads((bundle / 'Contents/Info.plist').read_bytes())['CFBundleIdentifier']
+        paths = list(bundle.parent.iterdir())
+    except (OSError, ValueError, TypeError, KeyError, plistlib.InvalidFileException):
+        return []
+    for path in paths:
+        match = re.fullmatch(re.escape(bundle.name) + r'\.updating\.(\d{1,10})(?:\.\d+)?', path.name)
+        if not match or path.is_symlink() or not path.is_dir():
+            continue
+        try:
+            pid = int(match[1])
+            if pid > 2147483647 or psutil.pid_exists(pid):
+                continue
+            plist = path / 'Contents/Info.plist'
+            if plist.is_symlink() or (path / 'Contents').is_symlink():
+                continue
+            info = plistlib.loads(plist.read_bytes())
+            if info['CFBundleIdentifier'] == identity and info['CFBundleExecutable'] == 'StellarSmartTerminal':
+                matches.append((path, str(info.get('CFBundleShortVersionString', '?'))))
+        except (OSError, KeyError, ValueError, TypeError, plistlib.InvalidFileException):
+            continue
+    return matches
+
+
+def manage_backups(parent, bundle):
+    import threading
+    import psutil
+    from PyQt6 import sip
+    from PyQt6.QtCore import QFile, QTimer
+    from PyQt6.QtWidgets import QInputDialog
+    from app_updater import verify_mac_app_signature
+    options = {f'{version} · {path.name}': path for path, version in backup_candidates(bundle)}
+    title = tr('旧版副本', 'Previous versions', 'Versions précédentes')
+    if not options:
+        QMessageBox.information(parent, title, tr('没有旧版副本', 'No previous copies', 'Aucune copie'))
+        return
+    key, ok = QInputDialog.getItem(parent, title, str(bundle.parent), list(options), editable=False)
+    if not ok:
+        return
+    path = options[key]
+    if not confirm(parent, tr('将此旧版副本移到废纸篓？', 'Move this previous copy to Trash?', 'Mettre la copie à la corbeille ?')
+                   + '\n' + str(path)):
+        return
+    moved = []
+
+    def work():
+        try:
+            original = path.stat()
+            if (verify_mac_app_signature(str(path)) or path not in dict(backup_candidates(bundle))
+                    or any(path in Path(p.info['exe']).parents for p in psutil.process_iter(['exe']) if p.info['exe'])
+                    or not os.path.samestat(original, path.lstat())):
+                return
+            moved.append(QFile.moveToTrash(str(path))[0])
+        except (OSError, psutil.Error):
+            return
+
+    def finish():
+        if sip.isdeleted(parent):
+            return
+        if worker.is_alive():
+            QTimer.singleShot(150, finish)
+        elif not any(moved):
+            QMessageBox.warning(parent, title, tr('副本正在使用、无法验证或无法移到废纸篓。',
+                                                  'Copy in use, unverified or cannot move to Trash.',
+                                                  'Copie active, non vérifiée ou impossible à déplacer.'))
+        else:
+            parent.session_result.setText(tr('已移到废纸篓', 'Moved to Trash', 'Mis à la corbeille'))
+    worker = threading.Thread(target=work)
+    worker.start()
+    QTimer.singleShot(150, finish)

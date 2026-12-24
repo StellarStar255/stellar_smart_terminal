@@ -729,7 +729,7 @@ def test_manager_filters_batch_and_numeric_sort(home, monkeypatch):
             for i, (title, rss) in enumerate([('Apple', 12), ('Apricot', 9), ('Pear', 20)])]
     rows.append(dict(id='old', error='ended', outcome='ended', stamp=time.time()))
     monkeypatch.setattr(ui, 'poll', lambda dialog, op, callback, *a, **kw: callback(rows))
-    monkeypatch.setattr(ui, 'run_requests', lambda parent, jobs: calls.append(jobs))
+    monkeypatch.setattr(ui, 'run_requests', lambda parent, jobs, **kwargs: calls.append(jobs))
 
     def inspect():
         dialog = app.activeModalWidget()
@@ -782,3 +782,180 @@ def test_startup_handshake_rollback(tmp_path, signal):
     assert result.returncode == (0 if signal == 'ready' else 1)
     assert (bundle / 'reopened').exists() == (signal == 'crash')
     assert bool(list(tmp_path.glob('Prior.app.updating.*'))) == (signal == 'incomplete')
+
+
+def test_confirmed_end_rejects_later_renewal(home):
+    b = launch(home)
+    b.stop(detach=True)
+    wait(lambda: not h.request(b.sid, 'status')['attached'])
+    before = h.request(b.sid, 'metrics')
+    after = h.request(b.sid, 'renew', extend=True, ttl=7200, expected=before['deadline'])
+    with pytest.raises(OSError, match='changed'):
+        h.request(b.sid, 'end', expected=before['deadline'], lease=before['lease'])
+    assert not h.request(b.sid, 'status')['ending']
+    assert h.request(b.sid, 'end', expected=after['deadline'], lease=before['lease'])['ending']
+
+
+def test_guard_rejects_changed_process_tree_and_policy(home):
+    b = launch(home, 0)
+    b.stop(detach=True)
+    wait(lambda: not h.request(b.sid, 'status')['attached'])
+    original = h.end_args(h.request(b.sid, 'metrics'))
+    with pytest.raises(OSError, match='changed'):
+        h.request(b.sid, 'end', **dict(original, jobs=[]))
+    h.request(b.sid, 'renew', ttl=1800)
+    h.request(b.sid, 'renew', ttl=0)
+    with pytest.raises(OSError, match='changed'):
+        h.request(b.sid, 'end', **original)
+    assert not h.request(b.sid, 'status')['ending']
+
+
+def test_bulk_protection(home):
+    import session_ui as ui
+    from PyQt6.QtWidgets import QListWidget
+    from PyQt6.QtCore import QTimer
+    app = application()
+    rows = [dict(id=str(n), title='Rain', deadline=None, **flags) for n, flags in enumerate(
+            [{}, {'shell_only': True}, {'shell_only': True, 'waiting': True}, {'program': 'ssh'}])]
+    observed = []
+
+    def check():
+        box = app.activeModalWidget()
+        view = box.findChild(QListWidget)
+        observed.extend(view.item(i).checkState().value for i in range(view.count()))
+        box.accept()
+    QTimer.singleShot(50, check)
+    assert ui.choose_end_targets(None, rows, 'Orchard') == [rows[1]]
+    assert observed == [0, 2, 0, 0]
+
+
+def test_threshold_and_input_reminders():
+    from session_ui import memory_limit, ResourceAlerts
+    alerts = ResourceAlerts()
+    assert memory_limit({'session_memory_mib': True}) == memory_limit({}) == 0
+    rows = [dict(id=sid, rss=512 * 1048576, waiting=True) for sid in ('lime', 'apple')]
+    assert not alerts.memory_crossed(rows, 0)
+    assert alerts.memory_crossed(rows, 1024)
+    assert not alerts.memory_crossed(rows, 1024)
+    assert not alerts.memory_crossed(rows[:1], 1024)
+    assert alerts.memory_crossed(rows, 1024)
+    for now in range(0, 900, 10):
+        assert not alerts.waiting_too_long(rows, now)
+    assert alerts.waiting_too_long(rows, 900) == rows
+    assert not alerts.waiting_too_long(rows, 910)
+    assert not alerts.waiting_too_long([], 920)
+    assert not alerts.waiting_too_long(rows, 2000)
+
+
+def test_disconnected_job_exits_without_waiting_for_expiry(home):
+    b = h.ManagedBackend(title='Harvest', ttl=0, tray=False)
+    assert b.start([sys.executable, '-c', 'import time;time.sleep(.7)'], home, 80, 24)
+    b.listen()
+    b.stop(detach=True)
+    wait(lambda: not h.request(b.sid, 'status')['attached'])
+    wait(lambda: any(r['id'] == b.sid and r['outcome'] == 'completed' for r in h.recent_exits()))
+    assert not h.credential(b.sid).exists()
+    assert not h.credential(b.sid).with_suffix('.owner').exists()
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS bundles')
+def test_backup_candidates_ignore_unrelated_links_and_active_updater(tmp_path):
+    import plistlib
+    import session_update
+    bundle = tmp_path / 'Example.app'
+    def create(path, identity='example.orchard'):
+        info = path / 'Contents/Info.plist'
+        info.parent.mkdir(parents=True)
+        info.write_bytes(plistlib.dumps(dict(CFBundleIdentifier=identity, CFBundleExecutable='StellarSmartTerminal')))
+        return path
+    create(bundle)
+    keep = create(tmp_path / 'Example.app.updating.99999999')
+    create(tmp_path / 'Example.app.updating.99999998', 'example.other')
+    create(tmp_path / f'Example.app.updating.{os.getpid()}')
+    (tmp_path / 'Example.app.updating.99999997').symlink_to(keep)
+    assert session_update.backup_candidates(bundle) == [(keep, '?')]
+
+
+def test_retry_targets_only_failed_session(home, monkeypatch):
+    import session_ui as ui
+    from PyQt6.QtWidgets import QWidget
+    app = application()
+    win = QWidget()
+    calls = []
+    monkeypatch.setattr(ui, 'attach_group', lambda w, rows, skipped: calls.append(([i['id'] for i in rows], skipped)))
+    b = launch(home)
+    b.stop(detach=True)
+    wait(lambda: not h.request(b.sid, 'status')['attached'])
+    ui.retry_attach(win, [b.sid, 'f' * 32])
+    wait(lambda: calls, app)
+    assert calls == [([b.sid], 1)]
+
+
+def test_manager_quick_filters_and_saved_view(home, monkeypatch):
+    import app_config
+    import session_ui as ui
+    from PyQt6.QtWidgets import QTreeWidget, QComboBox
+    from PyQt6.QtCore import QTimer, Qt
+    app = application()
+    config = {}
+    monkeypatch.setattr(app_config, 'read_config', lambda: config)
+    monkeypatch.setattr(app_config, 'update_config', lambda patch: config.update(patch) or True)
+    checks = []
+    now = time.time()
+
+    def populate(dialog, op, callback, *args, **kwargs):
+        callback([dict(id=str(n), lease=str(n), attached=False, title=name, cwd='/fruit',
+                       deadline=now + (60 if n == 0 else 7200), started=now, waiting=n == 1,
+                       rss=3 * 1024 ** 3 if n == 2 else 1024)
+                  for n, name in enumerate(['Orange', 'Pear', 'Grape'])])
+
+    def inspect():
+        dialog = app.activeModalWidget()
+        tree = dialog.findChild(QTreeWidget)
+        combo = dialog.findChild(QComboBox)
+        if not checks:
+            for mode in (1, 2, 3):
+                combo.setCurrentIndex(mode)
+                checks.append([tree.topLevelItem(i).text(0).split()[0] for i in range(3)
+                               if not tree.topLevelItem(i).isHidden()])
+            tree.setColumnWidth(0, 213)
+            tree.sortItems(4, Qt.SortOrder.DescendingOrder)
+        else:
+            checks.append((tree.columnWidth(0), tree.sortColumn(), tree.header().sortIndicatorOrder()))
+        dialog.reject()
+    monkeypatch.setattr(ui, 'poll', populate)
+    for _ in range(2):
+        QTimer.singleShot(60, inspect)
+        ui.manager(None)
+    assert checks == [['Orange'], ['Pear'], ['Grape'], (213, 4, Qt.SortOrder.DescendingOrder)]
+
+
+def test_retry_skips_successful_extensions(home, monkeypatch):
+    import session_ui as ui
+    app = application()
+    counts = []
+    attempts = []
+    def request(sid, op, **args):
+        attempts.append(sid)
+        if sid == 'pear' and attempts.count(sid) == 1:
+            raise OSError('Offline')
+        return {}
+    def result(parent, count, errors, skipped, retry):
+        counts.append((count, len(errors), skipped))
+        if errors:
+            retry()
+    monkeypatch.setattr(ui, 'batch_result', result)
+    monkeypatch.setattr(h, 'request', request)
+    ui.extend_many(None, [dict(id='apple', deadline=1), dict(id='pear', deadline=2), dict(id='lime', deadline=None)])
+    wait(lambda: len(counts) == 2, app)
+    assert counts == [(1, 1, 1), (1, 0, 0)]
+    assert attempts == ['apple', 'pear', 'pear']
+
+
+def test_recovery_distinguishes_exit_from_host_loss():
+    from session_ui import state
+    from session_update import recovery_issues
+    exit_row = dict(id='lemon', error='completed', outcome='completed')
+    issues = recovery_issues({'lemon': True, 'pear': True}, [exit_row], set())
+    assert issues[0] == '#lemon ' + state(exit_row)
+    assert state(exit_row) not in issues[1]

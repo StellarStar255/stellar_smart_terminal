@@ -103,7 +103,8 @@ extension Link {
             computers = [venue]
             projects = [Project(id: "studio", name: "/Samples/Studio")]
             if ProcessInfo.processInfo.arguments.contains("-BackgroundGrant") {
-                updateBackground([["id": "timed-mix", "name": "Studio Mix", "preview": "1", "memory": "64", "cpu": "2"]])
+                let rights = ProcessInfo.processInfo.arguments.contains("-PreviewOnly") ? "preview" : "attach,end,extend,preview"
+                updateBackground([["id": "timed-mix", "rights": rights, "name": "Studio Mix", "preview": "1", "memory": "64", "cpu": "2"]])
             }
         }
         if ProcessInfo.processInfo.arguments.contains("-LongPaneNames") {

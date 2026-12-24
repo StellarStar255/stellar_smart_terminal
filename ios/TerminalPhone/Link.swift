@@ -860,6 +860,15 @@ final class Link: ObservableObject {
         if backgroundSessions != sessions { backgroundSessions = sessions }
     }
 
+    func allowsBackground(_ action: String, _ id: String) -> Bool {
+        guard let row = backgroundInfo[id] else { return false }
+        if action == "extend" && !id.hasPrefix("timed-") { return false }
+        if let rights = row["rights"] {
+            return rights.split(separator: ",").contains(Substring(action))
+        }
+        return action == "preview" ? row["preview"] == "1" : ["attach", "extend", "end"].contains(action)
+    }
+
     func backgroundDetails(_ id: String) -> String {
         guard let row = backgroundInfo[id] else { return "" }
         var parts: [String] = []
@@ -1219,7 +1228,7 @@ final class Link: ObservableObject {
 
     func create(_ kind: String, project: String) -> Bool {
         let background = ["attach", "extend", "end", "preview"].contains(kind)
-        guard frozen == nil, background || kind == "shell" || kind == "codex" else { return false }
+        guard frozen == nil, (background && allowsBackground(kind, project)) || kind == "shell" || kind == "codex" else { return false }
         guard suspension == nil, !readOnly, let ws = socket, control || waitingForTerminal, !sending, !switching, !target.isEmpty,
               (background ? backgroundSessions : projects).contains(where: { $0.id == project }) else {
             warnMenu("当前无法启动，请检查连接和项目权限")
@@ -3045,7 +3054,7 @@ final class Link: ObservableObject {
                 if let ok = reply["accepted"] as? Bool {
                     if ok, let result = reply["backgroundResult"] as? String {
                         if result == "preview", let id = reply["project"] as? String,
-                           let text = reply["preview"] as? String, self.backgroundInfo[id] != nil,
+                           let text = reply["preview"] as? String, self.allowsBackground("preview", id),
                            !self.readOnly, self.suspension == nil {
                             self.backgroundPreview = BackgroundPreview(id: id, text: text)
                         } else if result != "preview" {

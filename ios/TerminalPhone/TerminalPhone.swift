@@ -964,14 +964,18 @@ struct Console: View {
             .confirmationDialog(backgroundChoice?.project.name ?? "", isPresented: Binding(
                 get: { backgroundChoice != nil }, set: { if !$0 { backgroundChoice = nil } }
             ), titleVisibility: .visible, presenting: backgroundChoice) { choice in
-                if link.backgroundInfo[choice.project.id]?["preview"] == "1" {
+                if link.allowsBackground("preview", choice.project.id) {
                     Button("只读预览") { manageBackground("preview", choice.project, choice.origin) }
                 }
-                Button("接管") { manageBackground("attach", choice.project, choice.origin) }
-                if choice.project.id.hasPrefix("timed-") {
+                if link.allowsBackground("attach", choice.project.id) {
+                    Button("接管") { manageBackground("attach", choice.project, choice.origin) }
+                }
+                if link.allowsBackground("extend", choice.project.id) {
                     Button("续时 2 小时") { manageBackground("extend", choice.project, choice.origin) }
                 }
-                Button("结束…", role: .destructive) { endingBackground = choice }
+                if link.allowsBackground("end", choice.project.id) {
+                    Button("结束…", role: .destructive) { endingBackground = choice }
+                }
                 Button("取消", role: .cancel) {}
             }
             .alert(endingBackground?.project.name ?? "", isPresented: Binding(
