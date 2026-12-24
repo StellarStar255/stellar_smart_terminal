@@ -25,14 +25,15 @@ def inventory(parent):
                 if term.is_running():
                     title = f'{win.tab_widget.tabText(index)} · {n}'
                     tasks.append((term, term._backend, title))
-    return tasks, list(host.sessions())
+    return tasks, list(host.sessions('metrics'))
 
 
 def signature(plan):
     tasks, sessions = plan
     return (set((id(t), id(b), bool(managed_backend(t))) for t, b, _ in tasks),
             {s['id']: (s.get('attached'), s.get('deadline'), s.get('ttl'), s.get('ending'),
-                       s.get('error'), s.get('revision'), s.get('protocol'), s.get('pid'), s.get('host'), s.get('lease')) for s in sessions})
+                       s.get('error'), s.get('revision'), s.get('protocol'), s.get('pid'), s.get('host'), s.get('lease'),
+                       s.get('jobs') if not s.get('attached') else None) for s in sessions})
 
 
 def describe(plan, compatible, reopen, *, quit_all=False):
@@ -201,7 +202,7 @@ def quit_everything(parent):
         cls._exit_prepared = False
 
 
-def arm_recovery(plan, reopen):
+def arm_recovery(plan, reopen, target_version=''):
     import app_config
     tasks, sessions = plan
     keep = {b.sid for _, b, _ in tasks if isinstance(b, host.ManagedBackend) and b.keep}
@@ -210,6 +211,7 @@ def arm_recovery(plan, reopen):
 
     def store(cfg):
         cfg['update_restore_windows']['recovery'] = expected
+        cfg['update_restore_windows']['target_version'] = target_version
     return app_config.update_config_with(store, description='save recovery targets')
 
 
@@ -230,6 +232,40 @@ def recovery_issues(expected, rows, attached):
             continue
         issues.append(f'#{sid[:6]} {reason}')
     return issues
+
+
+def save_report(text):
+    import app_config
+    import time
+    return app_config.update_config({'last_update_report': time.strftime('%Y-%m-%d %H:%M') + '\n' + text})
+
+
+def last_report(parent):
+    import app_config
+    from PyQt6.QtCore import Qt
+    box = QMessageBox(parent)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setWindowTitle(tr('升级恢复报告', 'Update recovery report', 'Rapport de reprise'))
+    box.setText(app_config.read_config().get('last_update_report') or
+                tr('暂无报告', 'No report yet', 'Aucun rapport'))
+    box.exec()
+
+
+def installation_issue(pending):
+    from app_updater import get_current_version, parse_version
+    from utils import get_data_dir
+    path = get_data_dir() / 'installer-result.txt'
+    try:
+        if path.stat().st_mtime >= float(pending.get('ts', 0)) and path.stat().st_size < 64:
+            code = path.read_text('ascii').strip()
+            path.unlink()
+            return tr('安装或重新启动失败', 'Install or relaunch failed', 'Installation ou relance impossible') + ' · ' + code
+    except (OSError, UnicodeError, ValueError, TypeError):
+        pass
+    target = pending.get('target_version')
+    if isinstance(target, str) and parse_version(target) and parse_version(target) != parse_version(get_current_version()):
+        return tr('未启动目标版本', 'Target version not running', 'Version cible non démarrée') + ' · ' + target
+    return ''
 
 
 def check_recovery(window, check_dir, rollback):
@@ -272,6 +308,9 @@ def check_recovery(window, check_dir, rollback):
         if len(issues) > len(finished) and expected and time.monotonic() < until:
             QTimer.singleShot(1000, sample)
             return
+        failure = installation_issue(pending) if not rollback else ''
+        if failure:
+            issues.append(failure)
         if check_dir:
             path = Path(check_dir)
             try:
@@ -292,6 +331,13 @@ def check_recovery(window, check_dir, rollback):
                  and not row.get('error') and not row.get('ending')}
         active = [names[s] for s in names if s in attached]
         detached = [names[r['id']] for r in rows if r['id'] in names and not r.get('attached')]
+        # Persist short IDs only. Titles and working directories stay in memory.
+        report = [summary]
+        for sid in names:
+            status = tr('已接管', 'Attached', 'Repris') if sid in attached else tr('仍在后台', 'Detached', 'En arrière-plan')
+            report.append('#' + sid[:6] + ' · ' + status)
+        if not save_report('\n'.join(report + issues)):
+            issues.append(tr('报告保存失败', 'Report not saved', 'Rapport non enregistré'))
         if active:
             summary += ' · ' + tr('已接管', 'Attached', 'Repris') + ' ' + ', '.join(active)
         if detached:

@@ -148,11 +148,13 @@ def retire_dead_host(file):
         return False
 
 
-def record_exit(file, reason):
+def record_exit(file, reason, *, notify=False):
     # Keep only an opaque id and a reason. Never persist command or screen data.
     try:
         with file.with_suffix('.exit').open('x') as stream:
             stream.write(reason)
+        if notify and reason in ('completed', 'failed', 'lost'):
+            file.with_suffix('.notice').touch()
     except OSError:
         pass
 
@@ -165,6 +167,7 @@ def recent_exits():
             stamp = path.stat().st_mtime
             if time.time() - stamp > 86400:
                 path.unlink()
+                path.with_suffix('.notice').unlink(missing_ok=True)
                 continue
             reason = path.read_text() if path.stat().st_size < 32 else ''
             if reason in ('lost', 'completed', 'expired', 'ended', 'failed'):
@@ -175,6 +178,8 @@ def recent_exits():
 
 def end_args(info):
     args = dict(lease=info['lease'], expected=info['deadline'])
+    if info.get('shell_only'):
+        args['shell_output'] = info.get('last_output')
     for key in ('revision', 'jobs'):
         if key in info:
             args[key] = info[key]
@@ -282,6 +287,8 @@ class Host:
         self.started = time.time()
         self.last_output = None
         self.tray = False
+        self.notifications = True
+        self.notify_exit = False
 
     def start(self, args):
         from terminal_backend import create_backend
@@ -348,7 +355,8 @@ class Host:
         if self.end_on_loss and not overload:
             self.ending = True
         self.deadline = time.time() + self.ttl if self.ttl else None
-        if self.tray and not self.done.is_set() and not self.ending:
+        self.notify_exit = self.tray and not self.done.is_set() and not self.ending
+        if self.notify_exit:
             try:
                 child = spawn(executable() + ['--session-tray'])
                 threading.Thread(target=child.wait, daemon=True).start()
@@ -362,13 +370,17 @@ class Host:
                       host=os.getpid(), last_output=self.last_output,
                       detached_at=None if self.owner else self.detached_at)
         if metrics:
+            result['notifications'] = self.notifications
             import psutil
             from terminal_screen import INTERACTION_MARKERS
-            if self.last_output and time.time() - self.last_output >= 1:
+            if self.last_output:
                 # A new terminal may have only one prompt above many blank rows.
                 lines = [line.lower() for line in self.screen.display if line.strip()]
-                result['waiting'] = any(marker in line for line in lines[-15:]
-                                        for marker in INTERACTION_MARKERS)
+                result['working'] = any('esc to interrupt' in line for line in lines[-8:])
+                result['worked'] = any('worked for ' in line for line in lines[-15:])
+                if time.time() - self.last_output >= 1:
+                    result['waiting'] = any(marker in line for line in lines[-15:]
+                                            for marker in INTERACTION_MARKERS)
             try:
                 processes = [self.process] + self.process.children(recursive=True)
                 result['jobs'] = sorted(p.pid for p in processes)
@@ -378,6 +390,10 @@ class Host:
                 if len(processes) == 1 and self.process.name().lower() in (
                         'bash', 'zsh', 'sh', 'fish', 'cmd.exe', 'pwsh.exe', 'powershell.exe'):
                     result['shell_only'] = True
+                    # Silence alone does not distinguish a prompt from a shell builtin (e.g. read).
+                    cursor = self.screen.cursor
+                    line = self.screen.display[cursor.y].rstrip()
+                    result['prompt'] = bool(re.search(r'[$%#❯➜>]$', line))
                 result.update(rss=sum(p.memory_info().rss for p in processes),
                               cpu_time=sum(sum(p.cpu_times()[:2]) for p in processes))
             except psutil.Error:
@@ -390,6 +406,11 @@ class Host:
             return self.info(op == 'metrics')
         if self.ending or self.done.is_set():
             raise OSError('Session ending')
+        if op == 'notifications':
+            if self.owner or not self.lease or args.get('lease') != self.lease or type(args.get('enabled')) is not bool:
+                raise ValueError('Invalid notification request')
+            self.notifications = args['enabled']
+            return self.info()
         if op == 'probe':
             from session_screen import snapshot
             return dict(protocol=PROTOCOL, screen=snapshot(self.screen))
@@ -424,6 +445,7 @@ class Host:
         if op == 'end' and not self.owner:
             if ('expected' in args and args['expected'] != self.deadline
                     or 'revision' in args and args['revision'] != self.policy_revision
+                    or 'shell_output' in args and args['shell_output'] != self.last_output
                     or 'jobs' in args and args['jobs'] != self.info(True).get('jobs')):
                 raise OSError('Session changed. Review before stopping.')
             self.ending = True
@@ -454,6 +476,7 @@ class Host:
                     if self.owner or self.ending or self.done.is_set() or args['protocol'] != PROTOCOL:
                         raise OSError('Session unavailable or already attached')
                     self.lease = None
+                    self.notify_exit = False
                     owner = self.owner = queue.SimpleQueue()
                     self.can_sync = args.get("cell_sync") is True
                     self.resync = False
@@ -636,10 +659,11 @@ def run_host(sid):
             if host.backend:
                 host.backend.stop()
         finally:
+            if getattr(host, 'process', None):
+                record_exit(file, getattr(host, "outcome", "lost"),
+                            notify=host.notify_exit and host.notifications)
             file.unlink(missing_ok=True)
             owner.unlink(missing_ok=True)
-            if getattr(host, 'process', None):
-                record_exit(file, getattr(host, "outcome", "lost"))
 
 
 class ManagedBackend:

@@ -3176,3 +3176,45 @@ def test_phone_attaches_exact_background_process(share, tmp_path, monkeypatch):
                 host.request(b.sid, 'end')
             except host.ERRORS:
                 pass
+
+
+def test_independent_background_preview(share, tmp_path, monkeypatch):
+    import session_host as host
+    import sys
+    monkeypatch.setenv('STELLAR_SESSION_HOME', str(tmp_path / 'hosts'))
+    dialog, writes = share
+    client, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    dialog.control.setChecked(False)
+    assert not dialog.launch.isChecked() and not dialog.projects
+    b = host.ManagedBackend(title='Garden', tray=False)
+    try:
+        assert b.start([sys.executable, '-u', '-c', 'print("pears"); input()'], str(tmp_path.resolve()), 80, 24)
+        b.stop(detach=True)
+        wait_for(lambda: not host.request(b.sid, 'status')['attached'] and
+                 'pears' in str(host.request(b.sid, 'preview')))
+        row = host.request(b.sid, 'metrics')
+        dialog.set_background_grant(row, True, {'preview', 'attach', 'extend', 'end'})
+        dialog.refresh_if_active()
+        wait_for(lambda: any(f.get('backgroundSessions') for f in frames))
+        frame = next(f for f in frames if f.get('backgroundSessions'))
+        assert not frame['control'] and not frame['projects']
+        item = frame['backgroundSessions'][0]
+        assert item['rights'] == 'preview'
+        for index, kind in enumerate(['preview', 'shell', 'codex', 'end', 'extend', 'attach', 'preview']):
+            if index == 6:
+                dialog.set_background_grant(row, False)
+            frames.clear()
+            client.sendTextMessage(json.dumps(dict(launch=kind, target=dialog.selected, project=item['id'])))
+            wait_for(lambda: any('accepted' in f for f in frames))
+            result = next(f for f in frames if 'accepted' in f)
+            if index == 0:
+                assert result['accepted'] and 'pears' in result['preview']
+            else:
+                assert not result['accepted'] and 'preview' not in result
+        assert not writes and host.request(b.sid, 'status')['lease'] == row['lease']
+    finally:
+        b.stop()
+        if host.credential(b.sid).exists():
+            host.request(b.sid, 'end')

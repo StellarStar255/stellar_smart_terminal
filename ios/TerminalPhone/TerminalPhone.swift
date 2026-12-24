@@ -804,15 +804,16 @@ struct Console: View {
     }
 
     private func manageBackground(_ kind: String, _ session: Project, _ origin: Link.MenuContext) {
-        guard link.acceptsMenu(origin, allowed: launchBlocker == nil && link.backgroundSessions.contains(session))
+        guard link.acceptsMenu(origin, allowed: !busy && link.frozen == nil && link.backgroundSessions.contains(session) && link.allowsBackground(kind, session.id))
         else { return }
         _ = link.create(kind, project: session.id)
     }
 
     @ViewBuilder private var backgroundSection: some View {
-        if !link.readOnly && !link.backgroundSessions.isEmpty {
+        let sessions = link.backgroundSessions.filter { !link.readOnly || link.allowsBackground("preview", $0.id) }
+        if !sessions.isEmpty {
             Section("后台终端") {
-                ForEach(link.backgroundSessions) { session in
+                ForEach(sessions) { session in
                     Button {
                         backgroundChoice = (session, link.menuContext)
                     } label: {
@@ -827,7 +828,7 @@ struct Console: View {
                             Spacer()
                             Image(systemName: "ellipsis.circle")
                         }
-                    }.disabled(launchBlocker != nil)
+                    }.disabled(busy || link.frozen != nil)
                     .accessibilityLabel(session.name)
                     .accessibilityValue(link.backgroundDetails(session.id))
                 }

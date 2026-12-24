@@ -98,12 +98,18 @@ extension Link {
             computers = [studio]
         }
         if ProcessInfo.processInfo.arguments.contains("-ProjectPicker") {
+            readOnly = false
             let venue = Invite(v: 1, host: "venue.example.invalid", port: 8700, pin: "venue", secret: "", name: "Venue")
             current = venue
             computers = [venue]
             projects = [Project(id: "studio", name: "/Samples/Studio")]
             if ProcessInfo.processInfo.arguments.contains("-BackgroundGrant") {
                 let rights = ProcessInfo.processInfo.arguments.contains("-PreviewOnly") ? "preview" : "attach,end,extend,preview"
+                if rights == "preview" {
+                    remoteControl = false
+                    projects = []
+                    readOnly = true
+                }
                 updateBackground([["id": "timed-mix", "rights": rights, "name": "Studio Mix", "preview": "1", "memory": "64", "cpu": "2"]])
             }
         }

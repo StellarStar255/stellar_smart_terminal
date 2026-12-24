@@ -289,6 +289,18 @@ class _DigestMismatch(Exception):
     """落盘内容的 sha256 与 API 声明不符：被篡改或损坏，不重试、不安装。"""
 
 
+def require_space(folder, needed):
+    import shutil
+    if needed <= 0:
+        return
+    free = shutil.disk_usage(folder).free
+    reserve = 32 * 1024 ** 2
+    if free < needed + reserve:
+        from session_ui import tr
+        raise RuntimeError(tr('升级空间不足', 'Insufficient update space', 'Espace insuffisant') +
+                           f' · {folder} · {free // 1048576} MiB < {(needed + reserve + 1048575) // 1048576} MiB')
+
+
 class UpdateDownloader(QThread):
     """下载 zip 并用 ditto 解出 .app。finished 携带解压出的 .app 路径。"""
     progress = pyqtSignal(int, int)          # done_bytes, total_bytes
@@ -327,6 +339,7 @@ class UpdateDownloader(QThread):
             # 丢掉或伪造它，故不作为首选）
             expected = self._expected_size or int(
                 resp.headers.get('Content-Length') or 0)
+            require_space(Path(dl_path).parent, expected)
             done = 0
             hasher = hashlib.sha256() if self._sha256 else None
             while True:
@@ -396,12 +409,21 @@ class UpdateDownloader(QThread):
                 return
             if last_err is not None:
                 raise last_err
+            target = (bundle_path() or Path(sys.executable)).parent
             if is_installer:
+                # Estimate unpacked size. The installer performs the final check.
+                require_space(target, os.path.getsize(dl_path) * 3)
                 # Windows：Inno 安装包本身就是安装载体，无需解包
                 keep = True
                 self.finished_ok.emit(dl_path)
                 return
             # macOS zip：zipfile 会丢符号链接/可执行位，必须用 ditto
+            import zipfile
+            if zipfile.is_zipfile(dl_path):
+                with zipfile.ZipFile(dl_path) as archive:
+                    unpacked = sum(i.file_size for i in archive.infolist())
+                require_space(workdir, unpacked)
+                require_space(target, unpacked * (2 if os.stat(workdir).st_dev == target.stat().st_dev else 1))
             extract_dir = os.path.join(workdir, 'extracted')
             subprocess.run(['/usr/bin/ditto', '-x', '-k', dl_path, extract_dir],
                            check=True, capture_output=True)
@@ -555,14 +577,28 @@ _UPDATER_BAT = """@echo off
 set tries=0
 :wait
 set /a tries+=1
-if %tries% GEQ 120 exit /b 1
+if %tries% GEQ 120 goto timeout
 tasklist /FI "PID eq {pid}" 2>NUL | find "{pid}" >NUL
 if errorlevel 1 goto install
 ping -n 2 127.0.0.1 >NUL
 goto wait
 :install
 "{setup}" /SILENT /NORESTART
+set "result=%errorlevel%"
+if not "%result%"=="0" goto failed
+if not exist "{exe}" goto missing
 start "" "{exe}"
+if errorlevel 1 goto missing
+goto cleanup
+:timeout
+set "result=timeout"
+goto failed
+:missing
+set "result=launch"
+:failed
+if defined STELLAR_UPDATE_RESULT >"%STELLAR_UPDATE_RESULT%" echo %result%
+powershell.exe -NoProfile -NonInteractive -Command "Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show('Update failed (%result%). Recovery data retained. Please reopen Stellar Terminal.', 'Stellar Terminal')"
+:cleanup
 del /q "{setup}"
 if not "{workdir}"=="" rd /s /q "{workdir}"
 (goto) 2>nul & del "%~f0"
@@ -592,7 +628,9 @@ def _install_and_restart_windows(setup_path: str,
     # 给 cmd 一个隐形控制台，子命令全部继承，全程无窗。cmd 是独立进程，
     # 本进程退出后它继续运行，不需要 detach。
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-    subprocess.Popen(['cmd', '/c', bat_path], creationflags=flags,
+    from utils import get_data_dir
+    env = dict(os.environ, STELLAR_UPDATE_RESULT=str(get_data_dir() / 'installer-result.txt'))
+    subprocess.Popen(['cmd', '/d', '/c', bat_path], creationflags=flags, env=env,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return True
 

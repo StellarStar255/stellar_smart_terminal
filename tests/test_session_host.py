@@ -613,7 +613,7 @@ def test_quit_all_checks_detached_and_attached(home, monkeypatch):
     wait(lambda: not h.request(detached.sid, 'status')['attached'])
     term.start_process([sys.executable, '-c', 'input()'], cwd=home,
                        managed=dict(title='Leaf', tray=False))
-    wait(term.is_running, app)
+    wait(lambda: term.is_running() and not term.is_starting(), app)
     closed = []
     warnings = []
     monkeypatch.setattr(update, 'windows', lambda _: [win])
@@ -816,17 +816,19 @@ def test_bulk_protection(home):
     from PyQt6.QtCore import QTimer
     app = application()
     rows = [dict(id=str(n), title='Rain', deadline=None, **flags) for n, flags in enumerate(
-            [{}, {'shell_only': True}, {'shell_only': True, 'waiting': True}, {'program': 'ssh'}])]
+            [{'shell_only': True, 'last_output': 1}, {'shell_only': True, 'prompt': True, 'last_output': 1},
+             {'shell_only': True, 'prompt': True, 'last_output': 1, 'waiting': True}, {'program': 'ssh'}])]
     observed = []
 
     def check():
         box = app.activeModalWidget()
         view = box.findChild(QListWidget)
         observed.extend(view.item(i).checkState().value for i in range(view.count()))
+        box.findChild(ui.QPushButton).click()
         box.accept()
     QTimer.singleShot(50, check)
     assert ui.choose_end_targets(None, rows, 'Orchard') == [rows[1]]
-    assert observed == [0, 2, 0, 0]
+    assert observed == [0, 0, 0, 0]
 
 
 def test_threshold_and_input_reminders():
@@ -959,3 +961,111 @@ def test_recovery_distinguishes_exit_from_host_loss():
     issues = recovery_issues({'lemon': True, 'pear': True}, [exit_row], set())
     assert issues[0] == '#lemon ' + state(exit_row)
     assert state(exit_row) not in issues[1]
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='bash builtin')
+def test_quiet_shell_read_is_not_prompt(home):
+    b = h.ManagedBackend(title='Garden', tray=False)
+    try:
+        assert b.start(['/bin/bash', '--noprofile', '--norc', '-c',
+                        'printf "Enter batch name: "; read name'], home, 80, 24)
+        b.listen()
+        wait(lambda: 'batch' in str(h.request(b.sid, 'preview')))
+        b.stop(detach=True)
+        wait(lambda: not h.request(b.sid, 'status')['attached'])
+        row = h.request(b.sid, 'metrics')
+        assert row['shell_only'] and not row['prompt']
+        args = h.end_args(row)
+        with pytest.raises(OSError, match='changed'):
+            h.request(b.sid, 'end', **dict(args, shell_output=0))
+    finally:
+        b.stop()
+
+
+def test_task_events_and_exit_once(home):
+    from session_ui import TaskAlerts
+    h.private_dir()
+    alerts = TaskAlerts()
+    sid = 'a' * 32
+
+    def events(**kw):
+        return list(alerts.events([dict(id=sid, lease='orchard', notifications=True, **kw)]))
+
+    assert not events(working=True)
+    assert events(worked=True)[0][0] == sid
+    assert not events(worked=True)
+    assert events(waiting=True)
+    assert not events(waiting=True)
+    assert not events(jobs=[10, 11])
+    assert events(prompt=True, shell_only=True)
+    assert not events(prompt=True, shell_only=True)
+    h.record_exit(h.credential(sid), 'failed', notify=True)
+    assert list(alerts.events(h.recent_exits()))[0][0] == sid
+    assert not list(alerts.events(h.recent_exits()))
+
+
+def test_task_mute_requires_current_lease(home):
+    b = launch(home)
+    b.stop(detach=True)
+    wait(lambda: not h.request(b.sid, 'status')['attached'])
+    row = h.request(b.sid, 'metrics')
+    assert row['notifications']
+    with pytest.raises(OSError):
+        h.request(b.sid, 'notifications', lease='stale', enabled=False)
+    h.request(b.sid, 'notifications', lease=row['lease'], enabled=False)
+    assert not h.request(b.sid, 'metrics')['notifications']
+
+
+def test_recovery_report_omits_titles_and_paths(tmp_path, monkeypatch):
+    home = str(tmp_path)
+    import app_config
+    import session_update as update
+    from PyQt6.QtWidgets import QWidget
+    from unittest.mock import Mock
+    app = application()
+    win = QWidget()
+    win.statusbar = Mock()
+    sid = 'beeabc' + 'd' * 26
+    win._update_recovery = {'recovery': {sid: False}}
+    monkeypatch.setattr(update, 'windows', lambda _: [])
+    monkeypatch.setattr(h, 'sessions', lambda: [dict(id=sid, attached=False, title='Orchard', cwd=home)])
+    cfg = {}
+    monkeypatch.setattr(app_config, 'update_config', lambda patch: cfg.update(patch) or True)
+    update.check_recovery(win, '', False)
+    wait(lambda: 'last_update_report' in cfg, app)
+    text = cfg['last_update_report']
+    assert '1/1' in text and '#beeabc' in text
+    assert 'Orchard' not in text and home not in text and sid not in text
+    win.deleteLater()
+
+
+def test_tray_notifications_route_and_mute(home, monkeypatch):
+    from unittest.mock import Mock
+    import session_ui as ui
+    application()
+    app = Mock()
+    app.activeModalWidget.return_value = None
+    tray = Mock()
+    spawn = Mock()
+    poll = Mock()
+    monkeypatch.setattr(ui, 'QApplication', lambda _: app)
+    monkeypatch.setattr(ui, 'poll', poll)
+    monkeypatch.setattr('PyQt6.QtWidgets.QSystemTrayIcon', tray)
+    monkeypatch.setattr('i18n.set_language', lambda _: None)
+    monkeypatch.setattr(h, 'spawn', spawn)
+    ui.tray()
+    update = poll.call_args.args[2]
+    icon = tray.return_value
+    clicked = icon.messageClicked.connect.call_args.args[0]
+    first = dict(id='a' * 32, lease='a', deadline=None, ttl=0, notifications=True, waiting=True)
+    second = dict(first, id='b' * 32, lease='b')
+    update([first, second])
+    icon.showMessage.assert_called_once()
+    clicked()
+    assert spawn.call_args.args[0][-2:] == ['--sessions-open', first['id']]
+    clock = time.monotonic()
+    monkeypatch.setattr(ui, 'time', Mock(time=time.time, monotonic=lambda: clock + 15))
+    update([first, dict(second, notifications=False)])
+    icon.showMessage.assert_called_once()
+    update([])
+    app.quit.assert_called_once()

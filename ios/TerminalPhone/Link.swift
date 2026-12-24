@@ -862,6 +862,7 @@ final class Link: ObservableObject {
 
     func allowsBackground(_ action: String, _ id: String) -> Bool {
         guard let row = backgroundInfo[id] else { return false }
+        if action != "preview" && (readOnly || (!control && !waitingForTerminal)) { return false }
         if action == "extend" && !id.hasPrefix("timed-") { return false }
         if let rights = row["rights"] {
             return rights.split(separator: ",").contains(Substring(action))
@@ -1229,7 +1230,8 @@ final class Link: ObservableObject {
     func create(_ kind: String, project: String) -> Bool {
         let background = ["attach", "extend", "end", "preview"].contains(kind)
         guard frozen == nil, (background && allowsBackground(kind, project)) || kind == "shell" || kind == "codex" else { return false }
-        guard suspension == nil, !readOnly, let ws = socket, control || waitingForTerminal, !sending, !switching, !target.isEmpty,
+        let canSend = kind == "preview" || (!readOnly && (control || waitingForTerminal))
+        guard suspension == nil, canSend, let ws = socket, !sending, !switching, !target.isEmpty,
               (background ? backgroundSessions : projects).contains(where: { $0.id == project }) else {
             warnMenu("当前无法启动，请检查连接和项目权限")
             return false
@@ -3055,7 +3057,7 @@ final class Link: ObservableObject {
                     if ok, let result = reply["backgroundResult"] as? String {
                         if result == "preview", let id = reply["project"] as? String,
                            let text = reply["preview"] as? String, self.allowsBackground("preview", id),
-                           !self.readOnly, self.suspension == nil {
+                           self.suspension == nil {
                             self.backgroundPreview = BackgroundPreview(id: id, text: text)
                         } else if result != "preview" {
                             let notice = result == "extend" ? "已续时 2 小时" : (result == "attach" ? "已接管后台终端" : "已请求结束终端")

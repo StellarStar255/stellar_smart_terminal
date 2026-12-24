@@ -443,6 +443,8 @@ def populate(menu, win, *, preset=False, term=None):
                           lambda: create(win, split=win._split_vertical_current_terminal))
     menu.addAction(heading() + '…', lambda: manager(win))
     if not preset and term is None:
+        from session_update import last_report
+        menu.addAction(tr('升级恢复报告…', 'Update recovery report…', 'Rapport de reprise…'), lambda: last_report(win))
         menu.addAction(tr('选择 Codex 对话继续…', 'Resume a Codex conversation…', 'Reprendre une conversation Codex…'),
                        lambda: resume_codex(win))
         menu.addAction(tr('按 ID 恢复 Codex…', 'Resume Codex by ID…', 'Reprendre Codex par ID…'),
@@ -670,16 +672,24 @@ def choose_end_targets(parent, items, question):
     dialog.setWindowTitle(heading())
     layout = QVBoxLayout(dialog)
     layout.addWidget(QLabel(question))
-    layout.addWidget(QLabel(tr('只默认勾选空闲 Shell。请逐项确认其他任务。',
-                               'Only idle shells are preselected. Review other tasks individually.',
-                               'Seuls les shells inactifs sont cochés. Vérifiez les autres tâches.')))
+    layout.addWidget(QLabel(tr('默认不选择任务。空闲状态由提示符推测，请核对后再结束。',
+                               'Nothing selected by default. Review inferred idle shells before stopping.',
+                               'Aucune sélection par défaut. Vérifiez les shells présumés inactifs.')))
+    idle = QPushButton(tr('选择空闲终端', 'Select idle terminals', 'Sélectionner les terminaux inactifs'))
+    idle.setAutoDefault(False)
+    layout.addWidget(idle)
     view = QListWidget()
     layout.addWidget(view)
     for i in items:
         node = QListWidgetItem(f"{label(i)} · {i.get('program', '')} · {state(i)} · {deadline(i)}", view)
-        quiet = time.time() - (i.get('last_output') or 0) >= 5
-        node.setCheckState(Qt.CheckState.Checked if quiet and i.get('shell_only') and not i.get('waiting')
-                           else Qt.CheckState.Unchecked)
+        node.setCheckState(Qt.CheckState.Unchecked)
+
+    def select_idle():
+        for n, info in enumerate(items):
+            quiet = info.get('last_output') and time.time() - info['last_output'] >= 5
+            candidate = quiet and info.get('shell_only') and info.get('prompt') and not info.get('waiting')
+            view.item(n).setCheckState(Qt.CheckState.Checked if candidate else Qt.CheckState.Unchecked)
+    idle.clicked.connect(select_idle)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
     stop = buttons.addButton(tr('结束选中项', 'Stop selected', 'Arrêter la sélection'),
                              QDialogButtonBox.ButtonRole.DestructiveRole)
@@ -783,7 +793,7 @@ def high_usage(info, cpu):
     return cpu >= 80 or info.get('rss', 0) >= 2 * 1024 ** 3
 
 
-def manager(win):
+def manager(win, focus_sid=None):
     dialog = QDialog(win)
     dialog.setWindowTitle(heading())
     import app_config
@@ -974,6 +984,7 @@ def manager(win):
     quick.currentIndexChanged.connect(apply_filter)
 
     def refresh(rows):
+        nonlocal focus_sid
         now = time.time()
         tree.setSortingEnabled(False)
         nodes = {tree.topLevelItem(n).data(0, Qt.ItemDataRole.UserRole): tree.topLevelItem(n)
@@ -1029,6 +1040,11 @@ def manager(win):
         summary.setText(f'{heading()} {len(background)}  ·  CPU {cpu_text}  ·  {ram_text}')
         tree.setSortingEnabled(True)
         apply_filter()
+        if focus_sid in items:
+            history.setChecked(True)
+            tree.setCurrentItem(items[focus_sid]['node'])
+            tree.scrollToItem(items[focus_sid]['node'])
+            focus_sid = None
     tree.itemSelectionChanged.connect(enable)
     tree.itemDoubleClicked.connect(lambda: open_btn.click())
     enable()
@@ -1156,6 +1172,36 @@ class ResourceAlerts:
         return new
 
 
+class TaskAlerts:
+    def __init__(self):
+        self.previous = {}
+
+    def events(self, rows):
+        current = {}
+        for row in rows:
+            sid = row['id']
+            if row.get('outcome'):
+                marker = host.credential(sid).with_suffix('.notice')
+                try:
+                    marker.unlink()
+                except OSError:
+                    continue
+                if time.time() - row['stamp'] < 300:
+                    yield sid, state(row)
+                continue
+            if not detached(row) or not row.get('notifications'):
+                continue
+            key = sid, row.get('lease')
+            old = self.previous.get(key, {})
+            current[key] = row
+            if row.get('waiting') and not old.get('waiting'):
+                yield sid, state(row)
+            elif (old.get('working') and row.get('worked') and not row.get('working')
+                  or old.get('jobs') and not old.get('shell_only') and row.get('prompt')):
+                yield sid, tr('任务已返回提示符', 'Task returned to prompt', 'Retour à l’invite')
+        self.previous = current
+
+
 def tray():
     from PyQt6.QtCore import QLockFile
     from PyQt6.QtWidgets import QSystemTrayIcon
@@ -1176,6 +1222,22 @@ def tray():
     icon.setContextMenu(menu)
     warned = set()
     alerts = ResourceAlerts()
+    tasks = TaskAlerts()
+    queued = []
+    target = ''
+    until = 0
+
+    def notify(title, text, sid=''):
+        if icon.supportsMessages():
+            queued.append((title, text, sid))
+
+    def deliver():
+        nonlocal target, until
+        if queued and time.monotonic() >= until:
+            title, text, target = queued.pop(0)
+            until = time.monotonic() + 10
+            icon.show()
+            icon.showMessage(title, text)
 
     def reopen(sid=''):
         try:
@@ -1187,7 +1249,20 @@ def tray():
         if menu.isVisible() or app.activeModalWidget():
             return
         background = [i for i in rows if detached(i)]
-        if not background and any(i.get('error') for i in rows):
+        # Drop stale prompts after a mute, attach or exit. The tray click
+        # signal carries no message ID, so display one notification at a time.
+        enabled = {i['id'] for i in background if i.get('notifications')}
+        enabled.update(i['id'] for i in rows if i.get('outcome'))
+        queued[:] = [entry for entry in queued if not entry[2] or entry[2] in enabled]
+        for sid, message in tasks.events(rows):
+            queued[:] = [entry for entry in queued if entry[2] != sid]
+            notify(heading() + ' #' + sid[:6], message, sid)
+        if not background:
+            menu.clear()
+            menu.addAction(heading() + '…', lambda: reopen(target))
+            deliver()
+        if not background and (queued or time.monotonic() < until or
+                               any(i.get('error') and not i.get('outcome') for i in rows)):
             return
         if not background:
             icon.hide()
@@ -1199,7 +1274,7 @@ def tray():
         warned.intersection_update((i['id'], i['deadline']) for i in background)
         due = alerts.forgotten(background, time.time())
         if due:
-            icon.showMessage(heading(), tr('已在后台运行至少一天', 'Detached for at least one day',
+            notify(heading(), tr('已在后台运行至少一天', 'Detached for at least one day',
                                           'Détachés depuis au moins un jour') + ' · ' + ', '.join(map(label, due)))
         soon = [i for i in background if i['deadline'] and i['deadline'] - time.time() <= 300]
         if soon:
@@ -1207,33 +1282,40 @@ def tray():
                            lambda: extend_many(None, soon))
         limit = memory_limit(app_config.read_config())
         if alerts.memory_crossed(background, limit):
-            icon.showMessage(heading(), tr('后台总内存达到', 'Detached memory reached', 'Mémoire détachée à') + f' {limit} MiB')
-        waiting = alerts.waiting_too_long(background, time.monotonic())
+            notify(heading(), tr('后台总内存达到', 'Detached memory reached', 'Mémoire détachée à') + f' {limit} MiB')
+        waiting = alerts.waiting_too_long([i for i in background if i.get('notifications', True)], time.monotonic())
         if waiting:
-            icon.showMessage(heading(), tr('可能已等待输入 15 分钟', 'May need input for 15 min',
+            notify(heading(), tr('可能已等待输入 15 分钟', 'May need input for 15 min',
                                            'Saisie attendue depuis 15 min') + ' · ' + ', '.join(map(label, waiting)))
         high = alerts.check(background, time.monotonic())
         if high:
             names = [label(i) for i in background if i['id'] in high]
-            icon.showMessage(heading(), tr('后台终端较多或资源占用较高', 'Many sessions or high resource use',
+            notify(heading(), tr('后台终端较多或资源占用较高', 'Many sessions or high resource use',
                                           'Nombre ou charge élevés') + ' · ' + (', '.join(names) or str(len(background))))
         for i in background:
             group = menu.addMenu(label(i) + '   ' + deadline(i))
             if i['deadline']:
                 group.addAction('+2 h', lambda _, x=i: extend_session(None, x))
+            if 'notifications' in i:
+                toggle = group.addAction(tr('任务通知', 'Task notifications', 'Notifications de tâche'))
+                toggle.setCheckable(True)
+                toggle.setChecked(i['notifications'])
+                toggle.triggered.connect(lambda checked, x=i: run_requests(
+                    None, [(x['id'], 'notifications', dict(lease=x['lease'], enabled=checked))]))
             group.addAction(tr('接管', 'Attach', 'Reprendre'), lambda _, x=i: reopen(x['id']))
             group.addAction(tr('修改期限', 'Duration', 'Durée'), lambda _, x=i: renew(None, x['id'], x['ttl'], lease=x.get('lease'), expected=x['deadline']))
             group.addAction(tr('结束…', 'End…', 'Arrêter…'), lambda _, x=i: end_sessions(None, [x]))
             key = i['id'], i['deadline']
             if i['deadline'] and i['deadline'] - time.time() <= 300 and key not in warned:
                 warned.add(key)
-                icon.showMessage(label(i), tr('即将到期', 'Expires soon', 'Expiration imminente') + ' · ' + deadline(i))
+                notify(label(i), tr('即将到期', 'Expires soon', 'Expiration imminente') + ' · ' + deadline(i))
         menu.addSeparator()
         menu.addAction(heading() + '…', lambda: reopen())
         menu.addAction(tr('结束全部后台终端…', 'End all detached…', 'Tout arrêter…'),
                        lambda: end_sessions(None, background))
-    icon.messageClicked.connect(lambda: reopen())
-    poll(app, 'metrics', update, 10000)
+        deliver()
+    icon.messageClicked.connect(lambda: reopen(target))
+    poll(app, 'metrics', update, 3000, history=True)
     app.exec()
 
 
@@ -1245,4 +1327,4 @@ def open_requested(win, sid):
             return
         except host.ERRORS:
             pass
-    manager(win)
+    manager(win, sid)

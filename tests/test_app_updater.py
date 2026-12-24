@@ -145,7 +145,11 @@ class TestWindowsUpdaterScript(unittest.TestCase):
             4242, r"C:\Temp\update.exe", r"C:\Apps\StellarSmartTerminal.exe")
         # 等待退出 + 超时守卫
         self.assertIn('tasklist /FI "PID eq 4242"', bat)
-        self.assertIn("GEQ 120 exit /b 1", bat)
+        self.assertIn("GEQ 120 goto timeout", bat)
+        self.assertLess(bat.index('if not "%result%"=="0" goto failed'), bat.index('start ""'))
+        self.assertIn('if not exist', bat)
+        self.assertIn('STELLAR_UPDATE_RESULT', bat)
+        self.assertNotIn('start ""', bat.split(':failed')[1])
         # 静默原地升级 + 重启
         self.assertIn('/SILENT /NORESTART', bat)
         self.assertIn('start "" "C:\\Apps\\StellarSmartTerminal.exe"', bat)
@@ -210,7 +214,7 @@ class TestWindowsUpdaterRegression(unittest.TestCase):
                 app_updater.install_and_restart("C:/Temp/update.exe"))
             self.assertEqual(recorded['flags'], 0x08000000,
                              "must be CREATE_NO_WINDOW only")
-            self.assertEqual(list(recorded['args'][0][:2]), ['cmd', '/c'])
+            self.assertEqual(list(recorded['args'][0][:3]), ['cmd', '/d', '/c'])
         finally:
             sp.Popen = old_popen
             if not had_detached:
@@ -500,3 +504,44 @@ class TestDownloadTruncation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_disk_precheck_cleans_without_downloading(monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    stream = BytesIO(b'apple')
+    monkeypatch.setattr(app_updater, '_urlopen', lambda url: stream)
+    monkeypatch.setattr('shutil.disk_usage', lambda folder: SimpleNamespace(free=4))
+    dl = app_updater.UpdateDownloader(_TRUSTED + 'setup.exe', expected_size=5)
+    errors = []
+    dl.error.connect(errors.append)
+    dl.run()
+    assert len(errors) == 1 and 'MiB' in errors[0] and dl.workdir is None
+
+
+def test_installer_outcome_and_stale_marker(monkeypatch, tmp_path):
+    from session_update import installation_issue
+    monkeypatch.setattr('utils.get_data_dir', lambda: tmp_path)
+    monkeypatch.setattr(app_updater, 'get_current_version', lambda: '2.0.0')
+    path = tmp_path / 'installer-result.txt'
+    path.write_text('17\n')
+    assert not installation_issue(dict(ts=path.stat().st_mtime + 5, target_version='v2.0.0'))
+    assert '17' in installation_issue(dict(ts=0))
+    assert not path.exists()
+    assert 'v2.0.1' in installation_issue(dict(target_version='v2.0.1'))
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='native cmd.exe')
+def test_windows_failed_setup_never_relaunches(tmp_path):
+    import subprocess
+    marker = tmp_path / 'result.txt'
+    bat = tmp_path / 'test.bat'
+    script = app_updater.build_updater_bat(12345, 'setup.exe', 'app.exe')
+    script = script.replace('set tries=0', 'goto install').replace('"setup.exe" /SILENT /NORESTART', 'cmd /c exit 7')
+    script = script.replace('start "" "app.exe"', 'echo started>launched')
+    script = '\n'.join(line for line in script.splitlines() if not line.startswith('powershell.exe'))
+    bat.write_text(script)
+    subprocess.run(['cmd', '/d', '/c', bat.name], cwd=tmp_path, timeout=10,
+                   env=dict(os.environ, STELLAR_UPDATE_RESULT=str(marker)))
+    assert marker.read_text().strip() == '7'
+    assert not (tmp_path / 'launched').exists()

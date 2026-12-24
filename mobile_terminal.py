@@ -420,7 +420,6 @@ class Pairing(QDialog):
         self.background_check_pending = False
         self.background_button = QPushButton(label("授权管理后台终端…", "Grant background access…"))
         self.background_button.clicked.connect(self.grant_background)
-        self.background_button.setEnabled(False)
         self.launch = QCheckBox(label("允许从手机新建终端或启动 Codex", "Allow new terminals and Codex from phone"))
         self.launch.setEnabled(False)
         self.launch.toggled.connect(self.launch_changed)
@@ -1034,7 +1033,6 @@ class Pairing(QDialog):
             self.launch.setChecked(False)
 
     def launch_changed(self, enabled):
-        self.background_button.setEnabled(enabled)
         self.background_grants.clear()
         self.projects.clear()
         self.project_picker.setVisible(enabled)
@@ -1156,16 +1154,16 @@ class Pairing(QDialog):
 
     def grant_background(self):
         socket, key = self.phone, self.selected
-        if not self.modern or not self.permits_launch(socket, key):
-            QMessageBox.information(self, "Stellar Terminal", label("请先连接并批准手机控制", "Connect and approve a phone first"))
+        if not self.modern or not self.permits_preview(socket, key):
+            QMessageBox.information(self, "Stellar Terminal", label("请先连接并批准手机查看", "Connect and approve viewing first"))
             return
         self.background_button.setEnabled(False)
         self.read_background(lambda rows: self.background_menu(socket, key, rows))
 
     def background_menu(self, socket, key, rows):
         from session_ui import label as session_label
-        self.background_button.setEnabled(self.launch.isChecked())
-        if not self.isVisible() or not self.permits_launch(socket, key):
+        self.background_button.setEnabled(True)
+        if not self.isVisible() or not self.permits_preview(socket, key):
             return
         menu = QMenu(self)
         menu.addAction(label("选择终端设置权限，仅本次连接有效", "Choose permissions per terminal for this connection")).setEnabled(False)
@@ -1174,23 +1172,21 @@ class Pairing(QDialog):
         for row in rows or []:
             if not row.get("lease") or row.get("ending") or row.get("attached"):
                 continue
-            if Path(row["cwd"]) not in self.projects.values():
-                continue
             granted = any(g["lease"] == row["lease"] for g in self.background_grants.values())
             action = menu.addAction(("✓ " if granted else "") + session_label(row).replace("&", "&&") + "…")
             choices[action] = row
         if not choices:
-            menu.addAction(label("授权目录中没有可用的后台终端", "No detached terminals in approved folders")).setEnabled(False)
+            menu.addAction(label("没有可用的后台终端", "No detached terminals")).setEnabled(False)
         chosen = menu.exec(self.background_button.mapToGlobal(self.background_button.rect().bottomLeft()))
         menu.deleteLater()
-        if socket is not self.phone or not self.permits_launch(socket, key):
+        if socket is not self.phone or not self.permits_preview(socket, key):
             return
         if chosen == revoke:
             self.background_grants.clear()
         elif chosen in choices:
             row = choices[chosen]
             rights = self.choose_background_rights(row)
-            if rights is not None and self.permits_launch(socket, key):
+            if rights is not None and self.permits_preview(socket, key):
                 self.set_background_grant(row, bool(rights), rights)
         self.refresh_if_active()
 
@@ -1206,10 +1202,13 @@ class Pairing(QDialog):
                    "extend": label("续时 2 小时", "Extend by 2 hours"),
                    "attach": label("接管并操作终端", "Attach and control the terminal"),
                    "end": label("结束终端及其进程", "Stop terminal and its processes")}
+        manage = self.permits_launch(self.phone, self.selected) and Path(row["cwd"]) in self.projects.values()
+        if not manage:
+            layout.addWidget(QLabel(label("仅授权查看此终端，不允许输入或新建。", "Preview only. No input or launch permission.")))
         checks = {}
         for kind, text in options.items():
             check = QCheckBox(text)
-            check.setEnabled(kind != "extend" or bool(row["deadline"]))
+            check.setEnabled(kind == "preview" or (manage and (kind != "extend" or bool(row["deadline"]))))
             check.setChecked(check.isEnabled() and kind in current)
             checks[kind] = check
             layout.addWidget(check)
@@ -1231,7 +1230,9 @@ class Pairing(QDialog):
         allowed = frozenset(rights).intersection({"attach", "preview", "extend", "end"})
         if not info["deadline"]:
             allowed = allowed.difference({"extend"})
-        if enabled and allowed and info.get("lease") and Path(info["cwd"]) in self.projects.values():
+        if not self.permits_launch(self.phone, self.selected) or Path(info["cwd"]) not in self.projects.values():
+            allowed = allowed.intersection({"preview"})
+        if enabled and allowed and info.get("lease"):
             if "cpu_time" in info:
                 info = dict(info, sample=time.monotonic())
             token = ("timed-" if info["deadline"] else "manual-") + secrets.token_hex(16)
@@ -1243,8 +1244,9 @@ class Pairing(QDialog):
         row = self.background_grants.get(token) if isinstance(token, str) else None
         def authorized():
             return (token in self.background_grants and kind in row["rights"] and self.modern and not self.pending_launch
-                    and not self.image_job and self.permits_launch(socket, key)
-                    and Path(row["cwd"]) in self.projects.values())
+                    and not self.image_job and self.permits_preview(socket, key)
+                    and (kind == "preview" or (self.permits_launch(socket, key)
+                                               and Path(row["cwd"]) in self.projects.values())))
 
         if (not row or not authorized() or self._background_busy
                 or set(message) != {"launch", "target", "project"}):
@@ -2278,15 +2280,22 @@ class Pairing(QDialog):
             return {"accepted": False, "inputBusy": True, "reason": "输入行已保留，请核对终端并确认接管输入"}
         return {"accepted": False, "inputBusy": True, "reason": "另一部手机正在输入，请核对终端后再试"}
 
-    def can_control(self, socket, key):
+    def approved_connection(self, socket, key):
         return (not self.expired() and not self.temporary_read_only and not controls_paused()
-                and self.approved and self.control.isChecked() and socket is self.phone
+                and self.approved and socket is self.phone
                 and socket in self.clients and self.valid() and time.monotonic() < self.deadline
                 and self.selected == key)
+
+    def can_control(self, socket, key):
+        return self.control.isChecked() and self.approved_connection(socket, key)
 
     def permits(self, socket, key):
         return (self.can_control(socket, key) and key in self.targets
                 and self.target_valid(self.targets[key]))
+
+    def permits_preview(self, socket, key):
+        return (self.modern and self.approved_connection(socket, key)
+                and (key not in self.targets or self.target_valid(self.targets[key])))
 
     def permits_launch(self, socket, key):
         return (self.launch.isChecked() and self.can_control(socket, key)
@@ -2843,7 +2852,7 @@ class Pairing(QDialog):
                 self.missing_session = False
                 frame["session"] = self.session_id(self.selected)
             frame["target"] = self.selected
-            if allowed and self.background_grants and self.permits_launch(self.phone, self.selected):
+            if self.background_grants and self.permits_preview(self.phone, self.selected):
                 self.refresh_background()
                 frame["backgroundSessions"] = [
                     {"id": token, "name": row["title"] + " · " + token[-5:],
@@ -2851,7 +2860,9 @@ class Pairing(QDialog):
                      "expires": str(row["deadline"] or 0),
                      "memory": str(round(row["rss"] / 1048576)) if "rss" in row else "",
                      "cpu": str(round(row["cpu"])) if "cpu" in row else ""}
-                    for token, row in self.background_grants.items() if Path(row["cwd"]) in self.projects.values()]
+                    for token, row in self.background_grants.items()
+                    if row["rights"] == {"preview"} or (allowed and self.launch.isChecked()
+                                                         and Path(row["cwd"]) in self.projects.values())]
             frame["projects"] = ([{"id": key, "name": str(path)} for key, path in self.projects.items()]
                                  if self.launch.isChecked() and allowed else [])
         if self.modern and self.frame_ack:

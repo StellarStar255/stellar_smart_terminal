@@ -58,6 +58,14 @@ jobs:
           tests/test_session_host.py::test_confirmed_end_rejects_later_renewal
           tests/test_session_host.py::test_retry_targets_only_failed_session
           tests/test_session_host.py::test_disconnected_job_exits_without_waiting_for_expiry
+          tests/test_session_host.py::test_bulk_protection
+          tests/test_session_host.py::test_quiet_shell_read_is_not_prompt
+          tests/test_session_host.py::test_task_events_and_exit_once
+          tests/test_session_host.py::test_task_mute_requires_current_lease
+          tests/test_session_host.py::test_tray_notifications_route_and_mute
+          tests/test_session_host.py::test_quit_all_checks_detached_and_attached
+          tests/test_session_host.py::test_recovery_report_omits_titles_and_paths
+          tests/test_mobile_terminal.py::test_independent_background_preview
 
       - name: Ruff
         run: python -m ruff check .
@@ -136,6 +144,14 @@ jobs:
           tests/test_session_host.py::test_confirmed_end_rejects_later_renewal
           tests/test_session_host.py::test_retry_targets_only_failed_session
           tests/test_session_host.py::test_disconnected_job_exits_without_waiting_for_expiry
+          tests/test_session_host.py::test_bulk_protection
+          tests/test_session_host.py::test_quiet_shell_read_is_not_prompt
+          tests/test_session_host.py::test_task_events_and_exit_once
+          tests/test_session_host.py::test_task_mute_requires_current_lease
+          tests/test_session_host.py::test_tray_notifications_route_and_mute
+          tests/test_session_host.py::test_quit_all_checks_detached_and_attached
+          tests/test_session_host.py::test_recovery_report_omits_titles_and_paths
+          tests/test_mobile_terminal.py::test_independent_background_preview
 
       - name: Terminal scroll regions, resize and ConPTY
         env:

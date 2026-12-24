@@ -212,6 +212,7 @@ class UpdateMixin:
             asset = dict(info['asset'], session_protocol_v1=supports_sessions)
             if health:
                 asset['startup_health'] = True
+                asset['target_version'] = latest_tag
             self._start_update_download(asset)
         elif auto:
             # 自动提醒被取消：这个版本别再弹角标（出更新的版本会重新提醒）
@@ -292,14 +293,18 @@ class UpdateMixin:
                 options = {}
                 if asset.get('startup_health'):
                     from session_update import arm_recovery
-                    if not arm_recovery(plan, reopen):
+                    if not arm_recovery(plan, reopen, asset.get('target_version', '')):
                         app_config.update_config({'update_restore_windows': None})
                         self._discard_update_workdir(dl)
                         if self._retry_update("update.download_failed", "Could not save session recovery plan"):
                             self._start_update_download(asset)
                         return
                     options['health'] = True
-                if app_updater.install_and_restart(app_path, workdir=dl.workdir, **options):
+                try:
+                    started = app_updater.install_and_restart(app_path, workdir=dl.workdir, **options)
+                except OSError:
+                    started = False
+                if started:
                     cls = host_class(self)
                     cls._exit_prepared = True
                     try:
@@ -307,7 +312,13 @@ class UpdateMixin:
                     finally:
                         cls._exit_prepared = False
                     return
-                app_config.update_config({'update_restore_windows': None})
+                from session_update import save_report, tr
+                message = tr('无法启动安装程序，已保留恢复记录。', 'Installer did not start. Recovery data retained.',
+                             'Installation impossible. Données de reprise conservées.')
+                save_report(message)
+                self._discard_update_workdir(dl)
+                self._exec_update_status(UpdateStatusDialog(self, t('update.title'), message))
+                return
             # 用户取消重启（或本平台装不了）：下载好的包不会再用，当场清掉
             # 临时目录——否则几百 MB 的 update.zip + 解出的 .app 永远留在 /tmp
             self._discard_update_workdir(dl)
