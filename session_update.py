@@ -41,6 +41,16 @@ def describe(plan, compatible, reopen, *, quit_all=False):
     unknown = tr('无法确认后台终端兼容性，请稍后更新。', 'Cannot verify session compatibility. Update later.',
                  'Compatibilité inconnue. Réessayez plus tard.')
     live = {i['id']: i for i in sessions}
+    for row in sessions:
+        prefix = '#' + row['id'][:6] + ' · '
+        if row.get('error'):
+            raise ValueError(prefix + tr('无法连接宿主，请检查后台终端。', 'Host unreachable. Check background terminals.',
+                                         'Hôte inaccessible. Vérifiez les terminaux.'))
+        if row.get('ending'):
+            raise ValueError(prefix + tr('正在结束，请稍后重试。', 'Stopping. Try again shortly.', 'Arrêt en cours. Réessayez.'))
+        if row.get('protocol') != host.PROTOCOL:
+            raise ValueError(prefix + tr('保活协议不兼容，请先保存工作。', 'Incompatible session protocol. Save your work first.',
+                                         'Protocole incompatible. Enregistrez votre travail.'))
     if sessions and not compatible and not quit_all:
         raise ValueError(unknown)
     lines = []
@@ -58,8 +68,6 @@ def describe(plan, compatible, reopen, *, quit_all=False):
                 continue
         lines.append(stops + '   ' + title)
     for i in sessions:
-        if i.get('error') or i.get('ending') or i.get('protocol') != host.PROTOCOL:
-            raise ValueError(unknown)
         if i['attached'] and i['id'] not in seen:
             raise ValueError(unknown)
         if not i['attached']:
@@ -222,6 +230,9 @@ def recovery_issues(expected, rows, attached):
         row = live.get(sid)
         if row and (row.get('outcome') or row.get('ending')):
             reason = state(row)
+            if row.get('outcome') in ('failed', 'expired', 'lost'):
+                from session_ui import session_detail
+                reason += ' · ' + session_detail(row)
         elif not row:
             reason = tr('找不到宿主', 'Host missing', 'Hôte absent')
         elif row.get('error'):

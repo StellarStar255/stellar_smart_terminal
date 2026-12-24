@@ -300,6 +300,10 @@ class Host:
         self.done = threading.Event()
         self.drained = threading.Event()
         self.ending = False
+        self.stop_started = None
+        self.force_stop = threading.Event()
+        self.received_input = False
+        self.tab_name = ''
         self.lease = None
         self.detached_at = None
         self.last_extend = None
@@ -396,6 +400,17 @@ class Host:
                       pid=self.process.pid, started=self.started, ending=self.ending,
                       host=os.getpid(), last_output=self.last_output,
                       detached_at=None if self.owner else self.detached_at)
+        result['tab_name'] = self.tab_name
+        if not self.owner and not self.ending:
+            import psutil
+            try:
+                cwd = self.process.cwd()
+                if os.path.isabs(cwd):
+                    result['current_cwd'] = cwd
+            except (psutil.Error, OSError, NotImplementedError):
+                pass
+        if self.stop_started is not None:
+            result['can_force'] = time.monotonic() - self.stop_started >= 3 and not self.force_stop.is_set()
         if metrics:
             result['notifications'] = self.notifications
             import psutil
@@ -431,12 +446,25 @@ class Host:
                               cpu_time=sum(sum(p.cpu_times()[:2]) for p in processes))
             except psutil.Error:
                 pass
+        if metrics and not self.owner and not self.ending:
+            # A prompt alone can be misleading (e.g. a shell builtin reading input).
+            result['idle_verified'] = bool(
+                not self.received_input and result.get('prompt') and not result.get('waiting')
+                and not result.get('working') and self.last_output
+                and time.time() - self.last_output >= 5 and result.get('jobs') == [result['pid']])
         return result
 
     def action(self, args):
         op = args['op']
         if op in ('status', 'metrics'):
             return self.info(op == 'metrics')
+        if op == 'force':
+            if (self.owner or not self.lease or args.get('lease') != self.lease or not self.ending
+                    or self.stop_started is None or time.monotonic() - self.stop_started < 3
+                    or self.force_stop.is_set()):
+                raise OSError('Session cannot be forced to stop')
+            self.force_stop.set()
+            return dict(ending=True)
         if self.ending or self.done.is_set():
             raise OSError('Session ending')
         if op == 'notifications':
@@ -476,11 +504,14 @@ class Host:
                 self.deadline = base + ttl if ttl else None
             return self.info()
         if op == 'end' and not self.owner:
+            if args.get('idle_only') and not self.info(True).get('idle_verified'):
+                raise OSError('Shell activity changed. Review before stopping.')
             if ('expected' in args and args['expected'] != self.deadline
                     or 'revision' in args and args['revision'] != self.policy_revision
                     or 'shell_output' in args and args['shell_output'] != self.last_output
                     or 'jobs' in args and args['jobs'] != self.info(True).get('jobs')):
                 raise OSError('Session changed. Review before stopping.')
+            self.stop_started = time.monotonic()
             self.ending = True
             return dict(ending=True)
         raise OSError('Session busy or unknown operation')
@@ -528,8 +559,11 @@ class Host:
                     if self.owner is not owner:
                         break
                     if packet[:1] == b'W':
+                        self.received_input = True
                         if not self.backend.write(packet[1:]):
                             break
+                    elif packet[:1] == b'T':
+                        self.tab_name = packet[1:].decode('utf-8', 'replace')[:512]
                     elif packet == b'C':
                         self.end_on_loss = True
                     elif packet[:1] == b'R':
@@ -667,7 +701,8 @@ class Host:
                         self.process.send_signal(signal.SIGHUP)
                 except psutil.Error:
                     pass
-            time.sleep(.05)
+            if self.force_stop.wait(.05):
+                break
         for p in tasks:
             try:
                 if p.is_running():
@@ -772,6 +807,7 @@ class ManagedBackend:
             info = reply['info']
             self._child_pid = info['pid']
             self.title, self.ttl = info['title'], info['ttl']
+            self.can_name = 'tab_name' in info
             self.initial = reply['screen']
             self.seq = reply['seq']
             self.is_running = True
@@ -836,6 +872,11 @@ class ManagedBackend:
 
     def resize(self, cols, rows):
         return self.transmit(b'R' + json.dumps([cols, rows]).encode())
+
+    def set_tab_name(self, name):
+        # An unknown packet detaches old hosts, so negotiate via the attach reply.
+        if self.is_running and getattr(self, 'can_name', False):
+            self.transmit(b'T' + name[:512].encode('utf-8'))
 
     def stop(self, *, detach=False):
         self.cancelled.set()

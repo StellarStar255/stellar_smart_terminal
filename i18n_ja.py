@@ -17,6 +17,7 @@ TRANSLATIONS = {
     "layout.vertical": "上下分割",
     "layout.persist": "フォルダ変更をテンプレートに保存",
     "pointer.ignore": "このセッションではこのアプリを無視",
+    "sessions.title": "バックグラウンド端末",
     "pointer.title": "マウスの診断と復旧",
     "pointer.ok": "画面は応答しています。",
     "pointer.restored": "マウスまたはフォーカスをリセットしました。",

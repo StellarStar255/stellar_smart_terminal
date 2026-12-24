@@ -239,7 +239,7 @@ class MenusMixin:
         menu = menubar.addMenu(t("menu.terminal"))
         self._shortcut_menu_action(menu, "new_session", "shortcuts.act.new_session")
         from session_ui import populate
-        populate(menu, self)
+        populate(menu, self, shortcut=True)
         from session_ui import tr
         from session_update import quit_everything
         menu.addAction(tr('结束全部终端并彻底退出…', 'Stop all terminals and exit…', 'Tout arrêter et quitter…'),

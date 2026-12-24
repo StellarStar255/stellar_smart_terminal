@@ -17,6 +17,7 @@ TRANSLATIONS = {
     "layout.vertical": "Друг над другом",
     "layout.persist": "Сохранить папки в шаблоне",
     "pointer.ignore": "Игнорировать приложение в этом сеансе",
+    "sessions.title": "Фоновые терминалы",
     "pointer.title": "Диагностика и восстановление мыши",
     "pointer.ok": "Интерфейс отвечает.",
     "pointer.restored": "Состояние мыши или фокус сброшены.",

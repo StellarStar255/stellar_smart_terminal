@@ -17,6 +17,7 @@ TRANSLATIONS = {
     "layout.vertical": "上下分割",
     "layout.persist": "將目錄修改儲存至範本",
     "pointer.ignore": "本次工作階段忽略此應用程式",
+    "sessions.title": "背景終端機",
     "pointer.title": "滑鼠診斷與復原",
     "pointer.ok": "介面正在回應。",
     "pointer.restored": "已重設滑鼠或焦點狀態。",

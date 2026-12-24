@@ -1497,3 +1497,204 @@ time.sleep(30)
     h.request(b.sid, 'end', **h.end_args(h.request(b.sid, 'metrics')))
     wait(lambda: not h.credential(b.sid).exists())
     assert (Path(home) / 'saved').exists()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX signal handling')
+def test_force_requires_delay_and_matching_lease(home):
+    b = h.ManagedBackend(title='Garden', tray=False)
+    script = 'import time,signal;signal.signal(signal.SIGTERM,signal.SIG_IGN);print("ready");time.sleep(30)'
+    assert b.start([sys.executable, '-u', '-c', script], home, 80, 24)
+    b.listen()
+    wait(lambda: 'ready' in str(h.request(b.sid, 'preview')))
+    b.stop(detach=True)
+    wait(lambda: not h.request(b.sid, 'status')['attached'])
+    info = h.request(b.sid, 'metrics')
+    with pytest.raises(OSError):
+        h.request(b.sid, 'end', idle_only=True, **h.end_args(info))
+    h.request(b.sid, 'end', **h.end_args(info))
+    with pytest.raises(OSError):
+        h.request(b.sid, 'force', lease=info['lease'])
+    wait(lambda: h.request(b.sid, 'metrics')['can_force'])
+    with pytest.raises(OSError):
+        h.request(b.sid, 'force', lease='old')
+    h.request(b.sid, 'force', lease=info['lease'])
+    wait(lambda: not h.credential(b.sid).exists(), timeout=2)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='bash prompt')
+def test_verified_idle_and_custom_tab_restore(home, monkeypatch):
+    from pathlib import Path
+    import session_ui as ui
+    monkeypatch.setenv('PS1', 'Garden$ ')
+    b = h.ManagedBackend(title='Garden', tray=False)
+    assert b.start(['/bin/bash', '--noprofile', '--norc', '-i'], home, 80, 24)
+    b.listen()
+    wait(lambda: 'Garden$' in str(h.request(b.sid, 'preview')))
+    b.set_tab_name('Harvest')
+    b.stop(detach=True)
+    wait(lambda: not h.request(b.sid, 'status')['attached'])
+    wait(lambda: h.request(b.sid, 'metrics')['idle_verified'], timeout=8)
+    row = h.request(b.sid, 'metrics')
+    assert row['tab_name'] == 'Harvest'
+    jobs = []
+    monkeypatch.setattr(ui, 'confirm', lambda *_: pytest.fail('unexpected confirmation'))
+    monkeypatch.setattr(ui, 'run_requests', lambda _, batch, **kw: jobs.extend(batch))
+    ui.end_sessions(None, [row])
+    assert jobs[0][2]['idle_only']
+    (Path(home) / 'fruit').mkdir()
+    resumed = h.ManagedBackend(sid=b.sid, lease=row['lease'], tray=False)
+    assert resumed.start([], home, 80, 24)
+    resumed.listen()
+    resumed.write(b'cd fruit\n')
+    wait(lambda: 'cd fruit' in str(h.request(b.sid, 'preview')))
+    resumed.stop(detach=True)
+    wait(lambda: not h.request(b.sid, 'status')['attached'])
+    wait(lambda: Path(h.request(b.sid, 'status')['current_cwd']).name == 'fruit')
+    with pytest.raises(OSError):
+        h.request(b.sid, 'end', **jobs[0][2])
+    newer = h.request(b.sid, 'metrics')
+    assert not newer['idle_verified'] and newer['tab_name'] == 'Harvest'
+
+
+def test_quick_background_right_click_never_attaches(home, monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QPushButton
+    import session_ui as ui
+    app = application()
+    button = QPushButton()
+    row = dict(id='orchard', title='Garden', lease='lease', deadline=None, idle_verified=True)
+    calls = []
+    monkeypatch.setattr(ui, 'end_sessions', lambda _, targets, **kw: calls.append((targets, kw)))
+    monkeypatch.setattr(ui, 'quick_attach', lambda *_: calls.append('attach'))
+    win = type('Window', (), {'background_btn': button})()
+    menu = ui.background_menu(win, [row])
+    menu.popup(button.mapToGlobal(button.rect().center()))
+    app.processEvents()
+    QTest.mouseClick(menu, Qt.MouseButton.RightButton, pos=menu.actionGeometry(menu.actions()[0]).center())
+    assert calls == [([row], dict(review=True))]
+    button.deleteLater()
+
+
+def test_idle_reminder_muted_and_reset():
+    from session_ui import ResourceAlerts
+    alerts = ResourceAlerts()
+    row = dict(id='garden', lease='one', idle_verified=True, detached_at=100, last_output=200)
+    assert not alerts.idle_shells([row], 3799)
+    assert not alerts.idle_shells([dict(row, notifications=False)], 3800)
+    assert alerts.idle_shells([row], 3801) == [row]
+    assert not alerts.idle_shells([row], 8000)
+    assert not alerts.idle_shells([dict(row, lease='two', idle_verified=False)], 8001)
+    assert alerts.idle_shells([dict(row, lease='two')], 8002)
+
+
+def test_background_manager_shortcut(home, monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from main_window import MainWindow
+    import session_ui as ui
+    app = application()
+    calls = []
+    monkeypatch.setattr(ui, 'manager', lambda win: calls.append(win))
+    win = MainWindow()
+    try:
+        win.show()
+        win.activateWindow()
+        win.terminal.setFocus()
+        QTest.qWait(150)
+        QTest.keyClick(win.terminal, Qt.Key.Key_B, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+        app.processEvents()
+        assert calls == [win]
+        win._custom_shortcuts = {'new_window': 'Ctrl+Alt+B'}
+        assert not win._effective_shortcut('background_sessions', 'Ctrl+Alt+B')
+    finally:
+        win.hide()
+        win.deleteLater()
+        app.processEvents()
+
+
+def test_batch_stop_bounded_and_failure_count(home, monkeypatch):
+    import threading
+    import session_ui as ui
+    from PyQt6.QtWidgets import QDialog
+    app = application()
+    parent = QDialog()
+    events = []
+    parent.mark_stopping = lambda jobs, flag: events.append(flag)
+    monkeypatch.setattr(ui, 'batch_result', lambda _, count, errors, skipped, retry, **kw:
+                        events.append((count, errors, skipped)))
+    lock = threading.Lock()
+    active = maximum = 0
+
+    def request(sid, op, **args):
+        nonlocal active, maximum
+        with lock:
+            active += 1
+            maximum = max(maximum, active)
+        time.sleep(.05)
+        with lock:
+            active -= 1
+        if sid == 'fruit2':
+            raise OSError('changed')
+        return dict(ending=True)
+
+    monkeypatch.setattr(h, 'request', request)
+    ui.run_requests(parent, [(f'fruit{i}', 'end', dict(revision=1)) for i in range(9)], skipped=2)
+    assert events == [True]
+    wait(lambda: len(events) == 3, app)
+    assert 1 < maximum <= 4
+    assert events == [True, False, (8, ['#fruit2 · changed'], 2)]
+    parent.deleteLater()
+
+
+def test_preflight_failure_identifies_session_without_command():
+    from session_update import describe
+    messages = set()
+    for issue in (dict(ending=True), dict(protocol=-1), dict(error='private details')):
+        row = dict(id='garden123', title='private title', **issue)
+        with pytest.raises(ValueError) as exc:
+            describe(([], [row]), True, True)
+        assert '#garden' in str(exc.value) and 'private' not in str(exc.value)
+        messages.add(str(exc.value))
+    assert len(messages) == 3
+
+
+def test_manager_freezes_idle_targets_and_confirms_force(home, monkeypatch):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QPushButton, QTreeWidget
+    import session_ui as ui
+    app = application()
+    now = time.time()
+    idle = dict(id='apple', title='Garden', lease='first', deadline=None, started=now, idle_verified=True)
+    slow = dict(id='pear', title='Fruit', lease='second', deadline=None, started=now, ending=True, can_force=True)
+    calls = []
+    prompts = []
+    summaries = []
+    refresh = []
+    monkeypatch.setattr(ui, 'poll', lambda parent, op, cb, *a, **kw: refresh.append(cb))
+    monkeypatch.setattr(ui, 'run_requests', lambda parent, jobs, **kw: calls.append(jobs))
+    monkeypatch.setattr(ui, 'confirm', lambda parent, text: prompts.append(text) or len(prompts) == 2)
+
+    def inspect():
+        dialog = app.activeModalWidget()
+        tree = dialog.findChild(QTreeWidget)
+        refresh[0]([idle, slow])
+        summaries.extend(label.text() for label in dialog.findChildren(ui.QLabel))
+        buttons = dialog.findChildren(QPushButton)
+        menu = next(b.menu() for b in buttons if b.menu())
+        menu.aboutToShow.emit()
+        refresh[0]([idle, slow, dict(idle, id='orange')])
+        menu.actions()[-1].trigger()
+        tree.setCurrentItem(slow['node'])
+        force = next(b for b in buttons if b.text() == ui.tr('强制结束…', 'Force stop…', 'Forcer l’arrêt…'))
+        force.click()
+        force.click()
+        dialog.reject()
+
+    QTimer.singleShot(100, inspect)
+    ui.manager(None)
+    assert any(ui.state(slow) + ' 1' in text for text in summaries)
+    assert len(prompts) == 2
+    assert len(calls) == 2 and len(calls[0]) == 1
+    assert calls[0][0][0] == 'apple' and calls[0][0][2]['idle_only']
+    assert calls[1] == [('pear', 'force', {'lease': 'second'})]

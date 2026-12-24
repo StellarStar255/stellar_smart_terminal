@@ -17,6 +17,7 @@ TRANSLATIONS = {
     "layout.vertical": "Üst üste",
     "layout.persist": "Dizin değişikliklerini şablona kaydet",
     "pointer.ignore": "Bu oturumda bu uygulamayı yoksay",
+    "sessions.title": "Arka plan terminalleri",
     "pointer.title": "Fare tanılama ve kurtarma",
     "pointer.ok": "Arayüz yanıt veriyor.",
     "pointer.restored": "Fare veya odak sıfırlandı.",

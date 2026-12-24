@@ -3206,6 +3206,10 @@ class TabSplitMixin:
         name = (name or "").strip()
         page = self.tab_widget.widget(index)
         page._custom_tab_name = name or None
+        for terminal in self.tab_terminals.get(index, ()):
+            update = getattr(getattr(terminal, '_backend', None), 'set_tab_name', None)
+            if update:
+                update(name)
         if name:
             title = name
             self._remember_label_name(name)

@@ -17,6 +17,7 @@ TRANSLATIONS = {
     "layout.vertical": "상하 분할",
     "layout.persist": "폴더 변경을 템플릿에 저장",
     "pointer.ignore": "이번 세션에서 이 앱 무시",
+    "sessions.title": "백그라운드 터미널",
     "pointer.title": "마우스 진단 및 복구",
     "pointer.ok": "화면이 응답합니다.",
     "pointer.restored": "마우스 또는 포커스를 초기화했습니다.",

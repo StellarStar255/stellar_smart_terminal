@@ -1961,6 +1961,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         from session_ui import install_session_status
         install_session_status(self)
 
+    def _background_sessions(self):
+        from session_ui import manager
+        manager(self)
+
     def _check_pointer(self):
         from pointer_diagnostics import show_check
         show_check(self)
@@ -1968,6 +1972,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     # 可在「键盘快捷键」设置里自定义的 GUI 快捷键。
     # (action_id, 默认键序列, i18n标签key, 触发方法名)
     _SHORTCUT_SPECS = [
+        ("background_sessions", "Ctrl+Alt+B", "sessions.title", "_background_sessions"),
         ("check_pointer", "Ctrl+Alt+Shift+R", "pointer.title", "_check_pointer"),
         ("toggle_editor",   "Ctrl+E",         "shortcuts.act.toggle_editor",   "_toggle_editor_collapsed"),
         ("toggle_word_wrap","Alt+Z",          "shortcuts.act.toggle_word_wrap","_toggle_word_wrap"),
@@ -2085,7 +2090,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         for action_id, default_seq, _label_key, slot_name in self._SHORTCUT_SPECS:
             action = QAction(self)
             if action_id.startswith("pane_") or action_id in (
-                    "toggle_navigator", "search_windows", "prev_window", "next_window", "check_pointer"):
+                    "toggle_navigator", "search_windows", "prev_window", "next_window", "check_pointer", "background_sessions"):
                 action.setAutoRepeat(False)
             action.setShortcuts(self._shortcut_keys(action_id, default_seq))
             if action_id == "close_tab":
@@ -2317,7 +2322,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         overrides = self._custom_shortcuts or {}
         # Explicit shortcuts saved before these defaults take priority.
         new_navigation_default = action_id in (
-            "search_windows", "prev_window", "next_window", "prev_tab", "next_tab", "opacity_up", "opacity_down", "check_pointer")
+            "search_windows", "prev_window", "next_window", "prev_tab", "next_tab", "opacity_up", "opacity_down", "check_pointer", "background_sessions")
         if ((action_id.startswith(("focus_tab_", "pane_focus_")) or new_navigation_default)
                 and action_id not in overrides and default_seq):
             if any(QKeySequence(seq) == QKeySequence(default_seq) for seq in overrides.values()):

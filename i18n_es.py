@@ -17,6 +17,7 @@ TRANSLATIONS = {
     "layout.vertical": "Apilados",
     "layout.persist": "Guardar directorios en la plantilla",
     "pointer.ignore": "Ignorar esta aplicación durante esta sesión",
+    "sessions.title": "Terminales en segundo plano",
     "pointer.title": "Diagnóstico y recuperación del ratón",
     "pointer.ok": "La interfaz responde.",
     "pointer.restored": "Se restableció el ratón o el foco.",
