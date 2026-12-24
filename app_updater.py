@@ -495,7 +495,27 @@ xattr -dr com.apple.quarantine "$NEW_APP" 2>/dev/null
 STAGE="$BUNDLE.updating.$$"
 rm -rf "$STAGE"
 if mv "$BUNDLE" "$STAGE" && mv "$NEW_APP" "$BUNDLE"; then
-  if open "$BUNDLE"; then
+  if [ "{health}" = 1 ]; then
+    CHECK=$(mktemp -d /tmp/stellar-health-XXXXXXXX)
+    if [ -n "$CHECK" ]; then
+      PYINSTALLER_RESET_ENVIRONMENT=1 STELLAR_UPDATE_CHECK="$CHECK" "$BUNDLE/Contents/MacOS/StellarSmartTerminal" &
+      CHILD=$!
+      for _ in $(seq 1 90); do
+        kill -0 "$CHILD" 2>/dev/null || break
+        if [ -f "$CHECK/ready" ]; then
+          sleep 1
+          kill -0 "$CHILD" 2>/dev/null || break
+          rm -rf "$CHECK" "$STAGE"
+          exit 0
+        fi
+        [ -f "$CHECK/incomplete" ] && break
+        sleep 0.5
+      done
+      rm -rf "$CHECK"
+      # A responsive but partially recovered GUI may already own new work.
+      kill -0 "$CHILD" 2>/dev/null && exit 1
+    fi
+  elif open "$BUNDLE"; then
     rm -rf "$STAGE"
     exit 0
   fi
@@ -505,14 +525,18 @@ fi
 if [ -d "$STAGE" ] && [ ! -e "$BUNDLE" ]; then
   mv "$STAGE" "$BUNDLE" || exit 1
 fi
-open "$BUNDLE"
+if [ "{health}" = 1 ]; then
+  open "$BUNDLE" --args --stellar-rollback
+else
+  open "$BUNDLE"
+fi
 exit 1
 """
 
 
 def build_updater_script(pid: int, bundle: str, new_app: str,
-                         workdir: str | None = None) -> str:
-    return _UPDATER_SCRIPT.format(pid=pid, bundle=bundle, new_app=new_app,
+                         workdir: str | None = None, *, health=False) -> str:
+    return _UPDATER_SCRIPT.format(pid=pid, health=int(health), bundle=bundle, new_app=new_app,
                                   team_id=MAC_TEAM_ID,
                                   workdir=_workdir_for_script(new_app, workdir))
 
@@ -632,7 +656,7 @@ def _install_and_restart_linux(deb_path: str,
     return True
 
 
-def install_and_restart(new_app_path: str, workdir: str | None = None) -> bool:
+def install_and_restart(new_app_path: str, workdir: str | None = None, *, health=False) -> bool:
     """写换装脚本并以独立进程启动。返回 True 后调用方应立即退出应用。
 
     macOS 传解包出的 .app 路径（分阶段换包）；Windows 传 Inno 安装包
@@ -650,7 +674,7 @@ def install_and_restart(new_app_path: str, workdir: str | None = None) -> bool:
     if bundle is None:
         return False
     script = build_updater_script(os.getpid(), str(bundle), new_app_path,
-                                  workdir=workdir)
+                                  workdir=workdir, health=health)
     fd, script_path = tempfile.mkstemp(prefix='stellar_updater_', suffix='.sh')
     with os.fdopen(fd, 'w') as f:
         f.write(script)

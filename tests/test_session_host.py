@@ -672,3 +672,113 @@ def test_output_burst_real_ipc_resumes_deltas(home, monkeypatch):
         assert h.request(b.sid, 'status')['attached']
     finally:
         b.stop()
+
+
+def test_duplicate_extension_and_same_policy(home):
+    b = launch(home, 28800)
+    b.stop(detach=True)
+    wait(lambda: not h.request(b.sid, 'status')['attached'])
+    info = h.request(b.sid, 'metrics')
+    assert info['program'] and info['detached_at']
+    start = info['deadline']
+    def extend(ts):
+        return h.request(b.sid, 'renew', ttl=7200, expected=ts, extend=True, lease=info['lease'])['deadline']
+    assert extend(start) == extend(start) == start + 7200
+    assert h.request(b.sid, 'renew', ttl=28800)['deadline'] == start + 7200
+    assert extend(start + 7200) == start + 14400
+    with pytest.raises(OSError):
+        extend(start)
+
+
+def test_session_cap_keeps_existing_attachable(home, monkeypatch):
+    import app_config
+    monkeypatch.setattr(app_config, 'read_config', lambda: {'session_limit': 1})
+    b = launch(home)
+    try:
+        extra = h.ManagedBackend(tray=False)
+        assert not extra.start([], home, 80, 24)
+        assert 'limit' in extra.start_error
+        b.stop(detach=True)
+        wait(lambda: not h.request(b.sid, 'status')['attached'])
+        b = h.ManagedBackend(sid=b.sid)
+        assert b.start([], home, 80, 24)
+    finally:
+        b.stop()
+
+
+def test_reminder_once_per_detached_day():
+    from session_ui import ResourceAlerts
+    alerts = ResourceAlerts()
+    item = dict(lease='fruit', detached_at=10)
+    assert not alerts.forgotten([item], 86409)
+    assert alerts.forgotten([item], 86410) == [item]
+    assert not alerts.forgotten([item], 86411)
+    assert alerts.forgotten([item], 172810) == [item]
+    assert not alerts.forgotten([], 172811)
+
+
+def test_manager_filters_batch_and_numeric_sort(home, monkeypatch):
+    from PyQt6.QtWidgets import QTreeWidget, QLineEdit, QPushButton, QCheckBox
+    from PyQt6.QtCore import QTimer, Qt
+    import session_ui as ui
+    app = application()
+    calls = []
+    seen = []
+    rows = [dict(id=str(i), lease=str(i), attached=False, title=title, cwd='/garden',
+                 deadline=time.time()+1800, started=time.time(), cpu_time=0, rss=rss*1048576)
+            for i, (title, rss) in enumerate([('Apple', 12), ('Apricot', 9), ('Pear', 20)])]
+    rows.append(dict(id='old', error='ended', outcome='ended', stamp=time.time()))
+    monkeypatch.setattr(ui, 'poll', lambda dialog, op, callback, *a, **kw: callback(rows))
+    monkeypatch.setattr(ui, 'run_requests', lambda parent, jobs: calls.append(jobs))
+
+    def inspect():
+        dialog = app.activeModalWidget()
+        tree = dialog.findChild(QTreeWidget)
+        tree.sortItems(4, Qt.SortOrder.AscendingOrder)
+        seen.append(tree.topLevelItem(1).text(0))
+        seen.append(tree.topLevelItem(0).isHidden())
+        dialog.findChild(QCheckBox).click()
+        seen.append(tree.topLevelItem(0).isHidden())
+        tree.selectAll()
+        dialog.findChild(QLineEdit).setText('ap')
+        for button in dialog.findChildren(QPushButton):
+            if '+2 h' in button.text():
+                button.click()
+        dialog.reject()
+    QTimer.singleShot(100, inspect)
+    ui.manager(None)
+    assert 'Apricot' in seen[0] and seen[1:] == [True, False]
+    assert len(calls) == 2
+    assert all({sid for sid, _, _ in jobs} == {'0', '1'} for jobs in calls)
+
+
+def test_recovery_requires_live_local_attach():
+    from session_update import recovery_issues
+    expected = {'a': True, 'b': False}
+    rows = [dict(id='a', attached=True), dict(id='b', attached=False)]
+    assert not recovery_issues(expected, rows, {'a'})
+    assert len(recovery_issues(expected, rows, set())) == 1
+    assert len(recovery_issues(expected, [dict(id='a', error='gone')], {'a'})) == 2
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS app bundle')
+@pytest.mark.parametrize('signal', ['crash', 'ready', 'incomplete'])
+def test_startup_handshake_rollback(tmp_path, signal):
+    import app_updater
+    bundle, new = tmp_path / 'Prior.app', tmp_path / 'Candidate.app'
+    bundle.mkdir()
+    (bundle / 'original').touch()
+    exe = new / 'Contents/MacOS/StellarSmartTerminal'
+    exe.parent.mkdir(parents=True)
+    exe.write_text('#!/bin/bash\n' + ('exit 2\n' if signal == 'crash' else
+                   f'touch "$STELLAR_UPDATE_CHECK/{signal}"\nsleep 2\n'))
+    exe.chmod(0o700)
+    script = app_updater.build_updater_script(99999999, str(bundle), str(new), workdir='', health=True)
+    setup = ('fake_sign() { echo TeamIdentifier=' + app_updater.MAC_TEAM_ID + '; }\n'
+             'xattr() { true; }\nopen() { test -e "$1/original" && touch "$1/reopened"; }\n')
+    path = tmp_path / 'run.sh'
+    path.write_text(setup + script.replace('/usr/bin/codesign', 'fake_sign'))
+    result = subprocess.run(['bash', str(path)], timeout=8)
+    assert result.returncode == (0 if signal == 'ready' else 1)
+    assert (bundle / 'reopened').exists() == (signal == 'crash')
+    assert bool(list(tmp_path.glob('Prior.app.updating.*'))) == (signal == 'incomplete')

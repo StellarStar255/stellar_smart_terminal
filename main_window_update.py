@@ -195,7 +195,9 @@ class UpdateMixin:
         notes = (info.get('notes') or '').strip()
         marker = '<!-- stellar-session-v1 -->'
         supports_sessions = marker in notes
-        notes = notes.replace(marker, '').strip()
+        health_marker = '<!-- stellar-startup-health-v1 -->'
+        health = health_marker in notes
+        notes = notes.replace(marker, '').replace(health_marker, '').strip()
         # 打包版（mac/Windows）且该 release 带对应平台产物才提供一键安装
         can_install = (app_updater.can_self_update()
                        and info.get('asset') is not None)
@@ -207,7 +209,10 @@ class UpdateMixin:
         if result == UpdateDialog.OPEN_PAGE:
             QDesktopServices.openUrl(QUrl(app_updater.RELEASES_PAGE))
         elif can_install and result == UpdateDialog.DialogCode.Accepted:
-            self._start_update_download(dict(info['asset'], session_protocol_v1=supports_sessions))
+            asset = dict(info['asset'], session_protocol_v1=supports_sessions)
+            if health:
+                asset['startup_health'] = True
+            self._start_update_download(asset)
         elif auto:
             # 自动提醒被取消：这个版本别再弹角标（出更新的版本会重新提醒）
             app_config.update_config({'update_skipped_tag': latest_tag},
@@ -284,7 +289,17 @@ class UpdateMixin:
                     return
                 # workdir 交给换包脚本：装完由脚本删（脚本本体在 /tmp 单独
                 # 文件里、不在 workdir 内，末尾自删——见 app_updater 的模板）
-                if app_updater.install_and_restart(app_path, workdir=dl.workdir):
+                options = {}
+                if asset.get('startup_health'):
+                    from session_update import arm_recovery
+                    if not arm_recovery(plan, reopen):
+                        app_config.update_config({'update_restore_windows': None})
+                        self._discard_update_workdir(dl)
+                        if self._retry_update("update.download_failed", "Could not save session recovery plan"):
+                            self._start_update_download(asset)
+                        return
+                    options['health'] = True
+                if app_updater.install_and_restart(app_path, workdir=dl.workdir, **options):
                     cls = host_class(self)
                     cls._exit_prepared = True
                     try:

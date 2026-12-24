@@ -3095,7 +3095,12 @@ def test_background_authorization_and_lease_change(share, tmp_path, monkeypatch)
         entry = next(r['backgroundSessions'][0] for r in replies if r.get('backgroundSessions'))
         token = entry['id']
         assert sid not in str(entry) and row['lease'] not in str(entry)
+        assert float(entry['expires']) == row['deadline']
+        request(token, 'preview', True)
+        assert any(r.get('project') == token and 'preview' in r for r in replies)
+        assert host.request(sid, 'status')['lease'] == row['lease']
         request(token, 'extend', True)
+        request(token, 'extend', False)
         assert host.request(sid, 'status')['deadline'] == row['deadline'] + 7200
         b = host.ManagedBackend(sid=sid, lease=row['lease'])
         assert b.start([], str(folder), 80, 24)

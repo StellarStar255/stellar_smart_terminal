@@ -6045,8 +6045,12 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             if 'update_restore_windows' not in cfg:
                 return False
             del cfg['update_restore_windows']
-        app_config.update_config_with(
-            _consume, description='consume update restore stash')
+        if isinstance(pending, dict) and isinstance(pending.get('recovery'), dict):
+            primary._update_recovery = pending
+        # Leave the one-shot snapshot available if the monitored process crashes.
+        if not getattr(primary, '_update_check_dir', ''):
+            app_config.update_config_with(
+                _consume, description='consume update restore stash')
 
         if not isinstance(pending, dict):
             return False

@@ -415,6 +415,7 @@ class Pairing(QDialog):
         self.follow_ssh.toggled.connect(self.follow_changed)
         self.projects = {}
         self.background_grants = {}
+        self._background_busy = False
         self.background_check_at = 0.0
         self.background_check_pending = False
         self.background_button = QPushButton(label("授权管理后台终端…", "Grant background access…"))
@@ -1097,13 +1098,16 @@ class Pairing(QDialog):
             self.finish_launch(False)
         self.refresh_if_active()
 
-    def read_background(self, callback):
+    def read_background(self, callback, work=None):
         import threading
         import session_host
         result = []
 
         def fetch():
-            result.append(list(session_host.sessions()))
+            try:
+                result.append(work() if work else list(session_host.sessions("metrics")))
+            except session_host.ERRORS:
+                result.append(None)
 
         def ready():
             if sip.isdeleted(self):
@@ -1120,13 +1124,15 @@ class Pairing(QDialog):
         QTimer.singleShot(80, ready)
 
     def refresh_background(self):
-        if self.background_check_pending or time.monotonic() < self.background_check_at:
+        if self._background_busy or self.background_check_pending or time.monotonic() < self.background_check_at:
             return
         self.background_check_pending = True
         grants = self.background_grants.copy()
 
         def update(rows):
             self.background_check_pending = False
+            if rows is None or self._background_busy:
+                return
             self.background_check_at = time.monotonic() + 5
             live = {s.get("lease"): s for s in rows if s.get("lease") and not s.get("ending")}
             for token, row in grants.items():
@@ -1135,9 +1141,14 @@ class Pairing(QDialog):
                 current = live.get(row["lease"])
                 if not current or current["id"] != row["id"]:
                     del self.background_grants[token]
-                elif bool(current["deadline"]) != bool(row["deadline"]):
+                elif current["deadline"] != row["deadline"]:
                     self.set_background_grant(current, True)
                 else:
+                    now = time.monotonic()
+                    if "cpu_time" in current and "sample" in row and now > row["sample"]:
+                        current["cpu"] = max(0, current["cpu_time"] - row["cpu_time"]) * 100 / (now - row["sample"])
+                    if "cpu_time" in current:
+                        current["sample"] = now
                     self.background_grants[token] = current
 
         self.read_background(update)
@@ -1156,10 +1167,10 @@ class Pairing(QDialog):
         if not self.isVisible() or not self.permits_launch(socket, key):
             return
         menu = QMenu(self)
-        menu.addAction(label("仅本次连接，可接管、续时和结束", "This connection only · attach, extend and stop")).setEnabled(False)
+        menu.addAction(label("本次连接可预览、接管、续时、结束，取消勾选即撤销", "Preview, attach, extend, stop · uncheck to revoke")).setEnabled(False)
         revoke = menu.addAction(label("撤销全部后台权限", "Revoke all background access"))
         choices = {}
-        for row in rows:
+        for row in rows or []:
             if not row.get("lease") or row.get("ending") or row.get("attached"):
                 continue
             if Path(row["cwd"]) not in self.projects.values():
@@ -1183,6 +1194,8 @@ class Pairing(QDialog):
             if row["id"] == info["id"]:
                 del self.background_grants[token]
         if enabled and info.get("lease") and Path(info["cwd"]) in self.projects.values():
+            if "cpu_time" in info:
+                info = dict(info, sample=time.monotonic())
             token = ("timed-" if info["deadline"] else "manual-") + secrets.token_hex(16)
             self.background_grants[token] = info
 
@@ -1190,38 +1203,66 @@ class Pairing(QDialog):
         import session_host
         key, kind, token = (message.get(k) for k in ("target", "launch", "project"))
         row = self.background_grants.get(token) if isinstance(token, str) else None
-        if (not row or not self.modern or self.pending_launch or self.image_job
-                or not self.permits_launch(socket, key) or Path(row["cwd"]) not in self.projects.values()
+        def authorized():
+            return (token in self.background_grants and self.modern and not self.pending_launch
+                    and not self.image_job and self.permits_launch(socket, key)
+                    and Path(row["cwd"]) in self.projects.values())
+
+        if (not row or not authorized() or self._background_busy
                 or set(message) != {"launch", "target", "project"}):
             socket.sendTextMessage('{"accepted":false}')
             return
-        try:
-            folder = Path(row["cwd"])
+        self._background_busy = True
+        folder = Path(row["cwd"])
+
+        def check():
             if folder.resolve(strict=True) != folder or not folder.is_dir():
-                raise OSError()
-            live = session_host.request(row["id"], "status", lease=row["lease"])
-            if live.get("lease") != row["lease"] or live["attached"] or live["ending"] or live["cwd"] != row["cwd"]:
-                raise OSError()
-            if kind == "attach":
-                del self.background_grants[token]
-                self.open_phone_tab(socket, key, folder, row["title"], [], row)
+                return None
+            return session_host.request(row["id"], "status", lease=row["lease"])
+
+        def perform():
+            args = dict(lease=row["lease"])
+            if kind == "extend" and row["deadline"]:
+                return session_host.request(row["id"], "renew", ttl=7200, extend=True,
+                                            expected=row["deadline"], **args)
+            if kind in ("end", "preview"):
+                return session_host.request(row["id"], kind, **args)
+
+        def finish(result):
+            self._background_busy = False
+            if socket is not self.phone or socket not in self.clients:
                 return
-            if kind == "extend" and live["deadline"]:
-                self.background_grants[token] = session_host.request(
-                    row["id"], "renew", ttl=7200, extend=True, lease=row["lease"])
-            elif kind == "end":
-                session_host.request(row["id"], "end", lease=row["lease"])
-                del self.background_grants[token]
+            if not result or not authorized():
+                self.background_grants.pop(token, None)
+                socket.sendTextMessage(json.dumps({"accepted": False, "reason": "后台终端已变化，请重新授权"}))
             else:
-                raise OSError()
-        except (RuntimeError, *session_host.ERRORS):
-            self.background_grants.pop(token, None)
-            socket.sendTextMessage(json.dumps({"accepted": False, "reason": "后台终端已变化，请重新授权"}))
-        else:
-            self.note_action()
-            self.record_share(label("手机管理后台终端", "Phone managed background terminal") + " · " + kind)
-            socket.sendTextMessage(json.dumps({"accepted": True, "backgroundResult": kind}))
-        self.refresh_if_active()
+                reply = {"accepted": True, "backgroundResult": kind}
+                if kind == "preview":
+                    reply.update(project=token, preview="\n".join(result["lines"]).rstrip()[-16384:])
+                elif kind == "extend":
+                    self.set_background_grant(result, True)
+                elif kind == "end":
+                    del self.background_grants[token]
+                self.note_action()
+                self.record_share(label("手机管理后台终端", "Phone managed background terminal") + " · " + kind)
+                socket.sendTextMessage(json.dumps(reply))
+            self.refresh_if_active()
+
+        def dispatch(live):
+            if (not live or not authorized() or live.get("lease") != row["lease"]
+                    or live["attached"] or live["ending"] or live["cwd"] != row["cwd"]
+                    or (kind == "extend" and live["deadline"] != row["deadline"])):
+                finish(None)
+            elif kind == "attach":
+                self._background_busy = False
+                del self.background_grants[token]
+                try:
+                    self.open_phone_tab(socket, key, folder, row["title"], [], row)
+                except (RuntimeError, *session_host.ERRORS):
+                    finish(None)
+            else:
+                self.read_background(finish, perform)
+        self.read_background(dispatch, check)
 
     def start_tab(self, socket, message):
         from dialogs import get_terminal_shell
@@ -1300,7 +1341,10 @@ class Pairing(QDialog):
             self.targets[self.selected] = (self.parent(), term, term._backend)
             self.sync_watches()
             self.refresh_if_active()
-            socket.sendTextMessage(json.dumps({"accepted": True, "created": self.selected}))
+            reply = {"accepted": True, "created": self.selected}
+            if getattr(term._backend, "existing", False):
+                reply["backgroundResult"] = "attach"
+            socket.sendTextMessage(json.dumps(reply))
         else:
             socket.sendTextMessage(json.dumps({"accepted": False, "reason": "未接入新终端，请检查电脑端状态"}))
 
@@ -2517,13 +2561,16 @@ class Pairing(QDialog):
             socket.sendTextMessage('{"pong":true}')
             return
         self.prune()
+        if self._background_busy:
+            socket.sendTextMessage('{"accepted":false}')
+            return
         if "wheel" in message:
             self.scroll_application(socket, message)
             return
         if "history" in message:
             self.read_page(socket, message)
             return
-        if message.get("launch") in ("attach", "extend", "end"):
+        if message.get("launch") in ("attach", "extend", "end", "preview"):
             self.background_action(socket, message)
             return
         if "launch" in message:
@@ -2757,7 +2804,10 @@ class Pairing(QDialog):
             if allowed and self.background_grants and self.permits_launch(self.phone, self.selected):
                 self.refresh_background()
                 frame["backgroundSessions"] = [
-                    {"id": token, "name": row["title"] + " · " + token[-5:]}
+                    {"id": token, "name": row["title"] + " · " + token[-5:], "preview": "1",
+                     "expires": str(row["deadline"] or 0),
+                     "memory": str(round(row["rss"] / 1048576)) if "rss" in row else "",
+                     "cpu": str(round(row["cpu"])) if "cpu" in row else ""}
                     for token, row in self.background_grants.items() if Path(row["cwd"]) in self.projects.values()]
             frame["projects"] = ([{"id": key, "name": str(path)} for key, path in self.projects.items()]
                                  if self.launch.isChecked() and allowed else [])

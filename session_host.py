@@ -41,6 +41,27 @@ def credential(sid):
     return private_dir() / (sid + '.key')
 
 
+def reserve_session(file):
+    import app_config
+    from PyQt6.QtCore import QLockFile
+    lock = QLockFile(str(file.parent / 'reserve.lock'))
+    if not lock.tryLock(3000):
+        raise OSError('Session registry busy')
+    try:
+        limit = session_limit(app_config.read_config())
+        if limit and sum(not retire_dead_host(p) for p in file.parent.glob('*.key')) >= limit:
+            raise OSError(f'Managed terminal limit reached ({limit})')
+        with file.open('xb') as stream:
+            stream.write(secrets.token_bytes(32))
+    finally:
+        lock.unlock()
+
+
+def session_limit(config):
+    limit = config.get('session_limit')
+    return limit if type(limit) is int and 0 < limit <= 999 else 0
+
+
 def address(sid):
     if WINDOWS:
         return r'\\.\pipe\stellar-' + sid
@@ -240,6 +261,8 @@ class Host:
         self.drained = threading.Event()
         self.ending = False
         self.lease = None
+        self.detached_at = None
+        self.last_extend = None
         self.end_on_loss = False
         self.status = 0
         self.backend = None
@@ -311,6 +334,8 @@ class Host:
             self.owner.put(None)
         self.owner = None
         self.lease = secrets.token_hex(16)
+        self.detached_at = time.time()
+        self.last_extend = None
         if self.end_on_loss and not overload:
             self.ending = True
         self.deadline = time.time() + self.ttl if self.ttl else None
@@ -325,7 +350,8 @@ class Host:
         result = dict(id=self.sid, protocol=PROTOCOL, lease=self.lease, title=self.title, cwd=self.cwd,
                       attached=self.owner is not None, ttl=self.ttl, deadline=self.deadline,
                       pid=self.process.pid, started=self.started, ending=self.ending,
-                      host=os.getpid(), last_output=self.last_output)
+                      host=os.getpid(), last_output=self.last_output,
+                      detached_at=None if self.owner else self.detached_at)
         if metrics:
             import psutil
             from terminal_screen import INTERACTION_MARKERS
@@ -336,6 +362,9 @@ class Host:
                                         for marker in INTERACTION_MARKERS)
             try:
                 processes = [self.process] + self.process.children(recursive=True)
+                names = [p.name() for p in processes]
+                result['program'] = next((n for n in names if n.lower().removesuffix('.exe')
+                                          in ('codex', 'claude', 'ssh', 'gemini')), names[-1])
                 if len(processes) == 1 and self.process.name().lower() in (
                         'bash', 'zsh', 'sh', 'fish', 'cmd.exe', 'pwsh.exe', 'powershell.exe'):
                     result['shell_only'] = True
@@ -360,10 +389,23 @@ class Host:
             ttl = int(args['ttl'])
             if ttl not in (0, 1800, 7200, 28800, 86400):
                 raise ValueError('Invalid duration')
+            if 'expected' in args and args['expected'] != self.deadline:
+                if args.get('extend') and self.last_extend == (args['expected'], ttl, self.deadline):
+                    return self.info()
+                raise OSError('Deadline changed. Refresh and retry.')
             if not args.get('extend'):
+                if self.ttl == ttl:
+                    return self.info()
                 self.ttl = ttl
-            elif self.owner or not self.deadline:
+                self.last_extend = None
+            elif self.owner or not self.deadline or not ttl:
                 raise OSError('Not a timed background session')
+            else:
+                if ('expected' not in args and self.last_extend and self.last_extend[1] == ttl
+                        and time.monotonic() - self.extended_at < 1):
+                    return self.info()
+                self.last_extend = (self.deadline, ttl, self.deadline + ttl)
+                self.extended_at = time.monotonic()
             if not self.owner:
                 base = self.deadline if args.get('extend') and self.deadline else time.time()
                 self.deadline = base + ttl if ttl else None
@@ -609,8 +651,7 @@ class ManagedBackend:
                 if self.cancelled.is_set():
                     return False
                 file = credential(self.sid)
-                with file.open('xb') as f:
-                    f.write(secrets.token_bytes(32))
+                reserve_session(file)
                 try:
                     child = spawn(exe + ['--session-host', self.sid])
                     threading.Thread(target=child.wait, daemon=True).start()

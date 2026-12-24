@@ -199,3 +199,96 @@ def quit_everything(parent):
         parent._close_all_windows_as_batch()
     finally:
         cls._exit_prepared = False
+
+
+def arm_recovery(plan, reopen):
+    import app_config
+    tasks, sessions = plan
+    keep = {b.sid for _, b, _ in tasks if isinstance(b, host.ManagedBackend) and b.keep}
+    expected = {s['id']: bool(reopen and s['attached']) for s in sessions
+                if not s['attached'] or s['id'] in keep}
+
+    def store(cfg):
+        cfg['update_restore_windows']['recovery'] = expected
+    return app_config.update_config_with(store, description='save recovery targets')
+
+
+def recovery_issues(expected, rows, attached):
+    live = {s['id']: s for s in rows}
+    issues = []
+    for sid, reconnect in expected.items():
+        row = live.get(sid)
+        if not row or row.get('ending'):
+            reason = tr('已退出或找不到宿主', 'Exited or host missing', 'Hôte absent ou arrêté')
+        elif row.get('error'):
+            reason = tr('无法连接宿主', 'Host unreachable', 'Hôte inaccessible')
+        elif reconnect and (not row.get('attached') or sid not in attached):
+            reason = tr('未重新接管', 'Not reattached', 'Non repris')
+        else:
+            continue
+        issues.append(f'#{sid[:6]} {reason}')
+    return issues
+
+
+def check_recovery(window, check_dir, rollback):
+    import threading
+    import time
+    import app_config
+    from PyQt6 import sip
+    from PyQt6.QtCore import QTimer
+    pending = getattr(window, '_update_recovery', {})
+    expected = {sid: reconnect for sid, reconnect in pending.get('recovery', {}).items()
+                if isinstance(sid, str) and isinstance(reconnect, bool)}
+    until = time.monotonic() + 20
+    results = []
+
+    def consume(cfg):
+        if pending and cfg.get('update_restore_windows') == pending:
+            del cfg['update_restore_windows']
+
+    def collect():
+        results.append(list(host.sessions()) if expected else [])
+
+    def verify():
+        if sip.isdeleted(window):
+            return
+        if not results:
+            QTimer.singleShot(100, verify)
+            return
+        attached = {b.sid for w in windows(window) for group in w.tab_terminals.values()
+                    for term in group if term.is_running() and (b := managed_backend(term))}
+        issues = recovery_issues(expected, results.pop(), attached)
+        recovered = len(expected) - len(issues)
+        if not pending:
+            issues.append(tr('缺少恢复记录', 'Recovery plan missing', 'Plan de reprise manquant'))
+        if issues and expected and time.monotonic() < until:
+            QTimer.singleShot(1000, sample)
+            return
+        if check_dir:
+            path = Path(check_dir)
+            try:
+                if (path.parent != Path('/tmp') or not path.name.startswith('stellar-health-')
+                        or path.is_symlink() or path.stat().st_uid != os.getuid()
+                        or path.stat().st_mode & 0o077):
+                    raise OSError()
+                (path / ('incomplete' if issues else 'ready')).touch(exist_ok=False)
+            except OSError:
+                issues.append(tr('启动验证超时', 'Startup check timed out', 'Délai de vérification dépassé'))
+            QTimer.singleShot(1800, lambda: app_config.update_config_with(consume))
+        title = tr('升级后终端检查', 'Post-update terminals', 'Terminaux après mise à jour')
+        if rollback:
+            title = tr('新版启动失败，已恢复旧版', 'Startup failed. Previous version restored',
+                       'Échec du démarrage. Version précédente restaurée')
+        summary = f'{title} · {recovered}/{len(expected)}' if expected else title
+        if issues or rollback:
+            if issues and check_dir:
+                issues.append(tr('已保留旧版副本，请检查后台终端。', 'Previous copy retained. Check Background Terminals.',
+                                 'Ancienne copie conservée. Vérifiez les terminaux.'))
+            QMessageBox.warning(window, title, '\n'.join([summary, *issues]))
+        else:
+            window.statusbar.showMessage(summary, 15000)
+
+    def sample():
+        threading.Thread(target=collect, daemon=True).start()
+        QTimer.singleShot(100, verify)
+    QTimer.singleShot(3000, sample)

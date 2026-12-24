@@ -237,6 +237,7 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 4))
         row.tap()
         XCTAssertTrue(app.buttons["接管"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["只读预览"].firstMatch.exists)
         XCTAssertTrue(app.buttons["续时 2 小时"].firstMatch.exists)
         app.buttons["结束…"].firstMatch.tap()
         XCTAssertTrue(app.buttons["结束终端及其进程"].firstMatch.waitForExistence(timeout: 3))

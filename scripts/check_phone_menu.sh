@@ -103,7 +103,7 @@ extension Link {
             computers = [venue]
             projects = [Project(id: "studio", name: "/Samples/Studio")]
             if ProcessInfo.processInfo.arguments.contains("-BackgroundGrant") {
-                backgroundSessions = [Project(id: "timed-mix", name: "Studio Mix")]
+                updateBackground([["id": "timed-mix", "name": "Studio Mix", "preview": "1", "memory": "64", "cpu": "2"]])
             }
         }
         if ProcessInfo.processInfo.arguments.contains("-LongPaneNames") {

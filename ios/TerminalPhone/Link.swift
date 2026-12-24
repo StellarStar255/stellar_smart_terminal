@@ -841,6 +841,36 @@ final class Link: ObservableObject {
     }
     @Published var projects: [Project] = []
     @Published private(set) var backgroundSessions: [Project] = []
+    @Published private(set) var backgroundInfo: [String: [String: String]] = [:]
+    struct BackgroundPreview: Identifiable {
+        let id: String
+        let text: String
+    }
+    @Published var backgroundPreview: BackgroundPreview?
+
+    func updateBackground(_ rows: [[String: String]]) {
+        var info: [String: [String: String]] = [:]
+        let sessions: [Project] = rows.compactMap { row in
+            guard let id = row["id"], let name = row["name"], info[id] == nil else { return nil }
+            info[id] = row
+            return Project(id: id, name: name)
+        }
+        if let preview = backgroundPreview, info[preview.id] == nil { backgroundPreview = nil }
+        if backgroundInfo != info { backgroundInfo = info }
+        if backgroundSessions != sessions { backgroundSessions = sessions }
+    }
+
+    func backgroundDetails(_ id: String) -> String {
+        guard let row = backgroundInfo[id] else { return "" }
+        var parts: [String] = []
+        if let ts = Double(row["expires"] ?? ""), ts.isFinite {
+            let minutes = min(999999, max(0, ceil((ts - Date().timeIntervalSince1970) / 60)))
+            parts.append(ts == 0 ? "手动结束" : "剩余 \(Int(minutes) / 60)h \(Int(minutes) % 60)m")
+        }
+        if let cpu = Int(row["cpu"] ?? "") { parts.append("CPU \(cpu)%") }
+        if let mb = Int(row["memory"] ?? "") { parts.append("\(mb) MiB") }
+        return parts.joined(separator: " · ")
+    }
     @Published private var favorites: Set<String> = []
 
     var orderedProjects: [Project] {
@@ -1188,7 +1218,7 @@ final class Link: ObservableObject {
     }
 
     func create(_ kind: String, project: String) -> Bool {
-        let background = ["attach", "extend", "end"].contains(kind)
+        let background = ["attach", "extend", "end", "preview"].contains(kind)
         guard frozen == nil, background || kind == "shell" || kind == "codex" else { return false }
         guard suspension == nil, !readOnly, let ws = socket, control || waitingForTerminal, !sending, !switching, !target.isEmpty,
               (background ? backgroundSessions : projects).contains(where: { $0.id == project }) else {
@@ -2945,10 +2975,7 @@ final class Link: ObservableObject {
                             self.visitedOrder.removeAll { !live.contains($0) }
                             self.visitedScreens = self.visitedScreens.filter { live.contains($0.key) }
                         }
-                        self.backgroundSessions = (reply["backgroundSessions"] as? [[String: String]] ?? []).compactMap { row in
-                            guard let id = row["id"], let title = row["name"] else { return nil }
-                            return Project(id: id, name: title)
-                        }
+                        self.updateBackground(reply["backgroundSessions"] as? [[String: String]] ?? [])
                         self.projects = (reply["projects"] as? [[String: String]] ?? []).compactMap { row in
                             guard let key = row["id"], let path = row["name"] else { return nil }
                             return Project(id: key, name: path)
@@ -3017,7 +3044,15 @@ final class Link: ObservableObject {
                 }
                 if let ok = reply["accepted"] as? Bool {
                     if ok, let result = reply["backgroundResult"] as? String {
-                        self.showDelivery(result == "extend" ? "已续时 2 小时" : "已请求结束终端", temporary: true)
+                        if result == "preview", let id = reply["project"] as? String,
+                           let text = reply["preview"] as? String, self.backgroundInfo[id] != nil,
+                           !self.readOnly, self.suspension == nil {
+                            self.backgroundPreview = BackgroundPreview(id: id, text: text)
+                        } else if result != "preview" {
+                            let notice = result == "extend" ? "已续时 2 小时" : (result == "attach" ? "已接管后台终端" : "已请求结束终端")
+                            self.warnMenu(notice)
+                            self.showDelivery(notice, temporary: true)
+                        }
                     }
                     let changedLine = ok && reply["inputRevision"] != nil && self.returnRetry != nil
                     if ok, let revision = reply["inputRevision"] as? String {
@@ -3728,7 +3763,7 @@ final class Link: ObservableObject {
         events = []
         notice = nil
         projects = []
-        backgroundSessions = []
+        updateBackground([])
         panes = []
         lastTyped = nil
         typingTicket = nil

@@ -817,13 +817,34 @@ struct Console: View {
                         backgroundChoice = (session, link.menuContext)
                     } label: {
                         HStack {
-                            Text(session.name).lineLimit(2).multilineTextAlignment(.leading)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(session.name).lineLimit(2).multilineTextAlignment(.leading)
+                                let details = link.backgroundDetails(session.id)
+                                if !details.isEmpty {
+                                    Text(details).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
                             Spacer()
                             Image(systemName: "ellipsis.circle")
                         }
                     }.disabled(launchBlocker != nil)
+                    .accessibilityLabel(session.name)
+                    .accessibilityValue(link.backgroundDetails(session.id))
                 }
             }
+        }
+    }
+
+    private var backgroundPreviewSheet: some View {
+        NavigationStack {
+            ScrollView([.horizontal, .vertical]) {
+                Text(verbatim: link.backgroundPreview?.text ?? "")
+                    .font(.system(.footnote, design: .monospaced))
+                    .textSelection(.enabled).padding()
+            }
+            .navigationTitle("只读预览")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { link.backgroundPreview = nil } }
         }
     }
 
@@ -939,9 +960,13 @@ struct Console: View {
             paneList(titles)
             .safeAreaInset(edge: .bottom, spacing: 0) { menuWarning }
             .searchable(text: $paneQuery, prompt: "搜索终端、项目或已看过的输出")
+            .sheet(item: $link.backgroundPreview) { _ in backgroundPreviewSheet }
             .confirmationDialog(backgroundChoice?.project.name ?? "", isPresented: Binding(
                 get: { backgroundChoice != nil }, set: { if !$0 { backgroundChoice = nil } }
             ), titleVisibility: .visible, presenting: backgroundChoice) { choice in
+                if link.backgroundInfo[choice.project.id]?["preview"] == "1" {
+                    Button("只读预览") { manageBackground("preview", choice.project, choice.origin) }
+                }
                 Button("接管") { manageBackground("attach", choice.project, choice.origin) }
                 if choice.project.id.hasPrefix("timed-") {
                     Button("续时 2 小时") { manageBackground("extend", choice.project, choice.origin) }

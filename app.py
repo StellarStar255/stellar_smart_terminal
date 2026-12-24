@@ -754,6 +754,10 @@ def _configure_linux_qt_platform():
 
 def main():
     """主函数"""
+    check_dir = os.environ.pop('STELLAR_UPDATE_CHECK', '')
+    rollback = sys.argv[1:] == ['--stellar-rollback']
+    if rollback:
+        sys.argv.pop()
     # 尽早初始化日志系统，保证后续所有模块的 logger 输出有处可去
     setup_logging()
     configure_gui_thread_scheduling()
@@ -833,11 +837,16 @@ def main():
     # 「升级后自动重新打开当前这些窗口」，快照一次性消费，无快照零开销）。
     # 未走升级恢复时，按设置恢复上次工作区（窗口/标签布局，运行期持续快照）。
     # --working-dir 显式指定目录启动（Finder 右键等）时尊重用户意图，不恢复。
+    window._update_check_dir = check_dir
     if not MainWindow.restore_windows_after_update(window) and not cli_working_dir:
         MainWindow.restore_workspace_on_start(window)
     if session_arg is not None:
         from session_ui import open_requested
         QTimer.singleShot(300, lambda: open_requested(window, session_arg))
+
+    if check_dir or rollback or getattr(window, '_update_recovery', None):
+        from session_update import check_recovery
+        check_recovery(window, check_dir, rollback)
 
     from session_ui import notify_background
     QTimer.singleShot(1500, lambda: notify_background(window))
