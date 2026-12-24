@@ -5,7 +5,7 @@ import time
 from typing import NamedTuple
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox,
                              QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout)
@@ -319,11 +319,18 @@ def create(win, preset=False, split=None):
 class StartOptionsButton(QPushButton):
     """Keep the menu target wide enough without a full-height split line."""
 
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.Enter, QEvent.Type.Leave):
+            self.update()
+        return super().eventFilter(obj, event)
+
     def paintEvent(self, event):
         from PyQt6.QtCore import QPointF
         from PyQt6.QtGui import QPainter, QPalette, QPen
 
         super().paintEvent(event)
+        if not self.parentWidget().underMouse():
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         pen = QPen(self.palette().color(QPalette.ColorRole.ButtonText), 1.5)
@@ -350,6 +357,7 @@ def setup_session_controls(win):
     win.ordinary_action = menu.addAction('', lambda: win._start_session(manual=True, ordinary=True))
     win.persistent_action = menu.addAction('', lambda: create(win, preset=True))
     row.addWidget(win.start_options)
+    win.start_group.installEventFilter(win.start_options)
     win.background_btn = QPushButton()
     win.background_btn.setObjectName('backgroundTerminals')
     win.background_btn.clicked.connect(lambda: manager(win))

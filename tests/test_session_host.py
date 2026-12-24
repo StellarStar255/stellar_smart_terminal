@@ -1144,6 +1144,20 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
             assert win.start_btn.height() == win.start_options.height()
             assert win.start_btn.geometry().right() + 1 == win.start_options.geometry().left()
             assert win.start_options.width() == 22
+        geometry = win.start_group.geometry()
+        QTest.mouseMove(win.background_btn)
+        QTest.qWait(50)
+        idle = win.start_options.grab().toImage()
+        QTest.mouseMove(win.start_btn)
+        QTest.qWait(50)
+        assert win.start_options.grab().toImage() != idle
+        QTest.mouseMove(win.start_options)
+        QTest.qWait(50)
+        assert win.start_group.underMouse()
+        QTest.mouseMove(win.background_btn)
+        QTest.qWait(50)
+        assert win.start_options.grab().toImage() == idle
+        assert win.start_group.geometry() == geometry
         for b in (win.background_btn, win.session_status):
             QTest.mouseClick(b, Qt.MouseButton.LeftButton)
         assert opened == [win, win]
