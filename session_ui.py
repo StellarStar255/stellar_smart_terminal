@@ -1505,10 +1505,11 @@ def manager(win, focus_sid=None):
 
     def remove_screen(row):
         try:
-            host.credential(row['id']).with_suffix('.screen').unlink(missing_ok=True)
-            dialog._refresh_sessions()
+            host.discard_checkpoint(host.credential(row['id']).with_suffix('.screen'))
         except OSError as exc:
             QMessageBox.warning(dialog, heading(), str(exc))
+        finally:
+            dialog._refresh_sessions()
 
     def check_processes(row):
         try:
@@ -1960,6 +1961,17 @@ def poll(parent, op, callback, interval, *, history=False, active=None, wall_clo
         result.append(rows)
 
     timer = QTimer(parent)
+    closed = False
+
+    def stop():
+        nonlocal closed
+        closed = True
+        timer.stop()
+
+    if isinstance(parent, QDialog):
+        # exec() returns before deleteLater runs. Never dispatch a stale
+        # scan or rearm this manager from a late command completion.
+        parent.finished.connect(stop)
     result = []
     pending = False
     requested = False
@@ -1969,6 +1981,8 @@ def poll(parent, op, callback, interval, *, history=False, active=None, wall_clo
 
     def refresh():
         nonlocal requested, next_scan
+        if closed:
+            return
         next_scan = 0
         # Don't start overlapping scans or publish a pre-stop snapshot.
         requested = pending
@@ -1977,6 +1991,8 @@ def poll(parent, op, callback, interval, *, history=False, active=None, wall_clo
 
     def tick():
         nonlocal pending, requested, last_tick, next_scan, slow
+        if closed:
+            return
         now = wall_clock()
         # A gap in wall time also detects wake on systems that pause monotonic time.
         resumed = now < last_tick or now - last_tick > 3
@@ -2079,7 +2095,7 @@ class ResourceAlerts:
             key = i['id'], i.get('lease')
             if (i.get('idle_verified') and i.get('notifications', True) and key not in self.idle_notified
                     and i.get('detached_at') and i.get('last_output')
-                    and now - max(i['detached_at'], i['last_output']) >= 3600):
+                    and i.get('idle_seconds', now - max(i['detached_at'], i['last_output'])) >= host.IDLE_TIMEOUT):
                 self.idle_notified.add(key)
                 due.append(i)
         return due

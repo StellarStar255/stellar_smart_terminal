@@ -90,6 +90,11 @@ jobs:
           tests/test_session_host.py::test_capture_disable_retries_failed_delete
           tests/test_session_host.py::test_idle_deadline_follows_elapsed_time
           tests/test_session_host.py::test_manager_partial_scan_guards_batch_actions
+          tests/test_session_host.py::test_interrupted_screen_write_is_collected
+          tests/test_session_host.py::test_idle_probe_uses_elapsed_time_since_output
+          tests/test_session_host.py::test_legacy_pending_expiry_is_scoped
+          tests/test_session_host.py::test_manager_delete_locked_screen_hides_preview
+          tests/test_session_host.py::test_closed_manager_discards_late_scan_and_refresh
           tests/test_session_host.py::test_residual_recheck_ignores_reused_pid
           tests/test_session_host.py::test_manager_attach_in_new_window
           tests/test_session_host.py::test_manager_favorite_sort_and_resource_color
@@ -207,6 +212,11 @@ jobs:
           tests/test_session_host.py::test_capture_disable_retries_failed_delete
           tests/test_session_host.py::test_idle_deadline_follows_elapsed_time
           tests/test_session_host.py::test_manager_partial_scan_guards_batch_actions
+          tests/test_session_host.py::test_interrupted_screen_write_is_collected
+          tests/test_session_host.py::test_idle_probe_uses_elapsed_time_since_output
+          tests/test_session_host.py::test_legacy_pending_expiry_is_scoped
+          tests/test_session_host.py::test_manager_delete_locked_screen_hides_preview
+          tests/test_session_host.py::test_closed_manager_discards_late_scan_and_refresh
           tests/test_session_host.py::test_residual_recheck_ignores_reused_pid
           tests/test_session_host.py::test_manager_attach_in_new_window
           tests/test_session_host.py::test_manager_favorite_sort_and_resource_color

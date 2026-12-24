@@ -2263,3 +2263,157 @@ def test_manager_partial_scan_guards_batch_actions(home, monkeypatch):
     QTimer.singleShot(80, inspect)
     ui.manager(None)
     assert checks == [[True]*4, [False]*4, False, True, False, True, [False]*4, [True]*4]
+
+
+def test_interrupted_screen_write_is_collected(home):
+    sid = 'a' * 32
+    key = h.credential(sid)
+    key.touch()
+    code = """
+import os, session_host as h
+def interrupt(*args):
+    os._exit(23)
+os.replace = interrupt
+h.save_local('a' * 32, '.screen', ['Orchard menu'])
+"""
+    result = subprocess.run([sys.executable, '-c', code], cwd=os.path.dirname(h.__file__), timeout=10)
+    assert result.returncode == 23
+    pending, = h.directory().glob('.pending-*')
+    assert 'Orchard menu' in pending.read_text()
+    list(h.recent_exits())
+    assert pending.exists()
+    key.unlink()
+    h.record_exit(key, 'lost')
+    assert not list(h.recent_exits())[0].get('saved_screen')
+    assert not pending.exists()
+
+
+def test_idle_probe_uses_elapsed_time_since_output(home, monkeypatch):
+    from unittest.mock import Mock
+    from terminal_sequences import TerminalSequenceBuffer
+    import codecs
+    server = h.Host('d' * 32)
+    server.cwd = home
+    server.title, server.ttl = 'Orchard', 1800
+    server.screen, server.stream = new_screen(80, 24)
+    server.decoder = codecs.getincrementaldecoder('utf-8')('replace')
+    server.framer = TerminalSequenceBuffer()
+    server.process = Mock(pid=42)
+    server.process.children.return_value = []
+    server.process.name.return_value = 'bash'
+    server.process.cmdline.return_value = ['bash', '-i']
+    server.process.cpu_times.return_value = (0, 0)
+    server.process.memory_info.return_value = Mock(rss=100)
+    server.process.cwd.return_value = home
+    wall = time.time()
+    tick = time.monotonic()
+    server.output(b'Garden$ ')
+    server.detach()
+    monkeypatch.setattr(time, 'time', lambda: wall + 3600)
+    assert not server.info(True)['idle_verified']
+    monkeypatch.setattr(time, 'monotonic', lambda: tick + 7)
+    import session_ui as ui
+    alerts = ui.ResourceAlerts()
+    assert not alerts.idle_shells([server.info(True)], wall + 7200)
+    monkeypatch.setattr(time, 'time', lambda: wall - 3600)
+    assert server.info(True)['idle_verified']
+    monkeypatch.setattr(time, 'monotonic', lambda: tick + 3601)
+    row = server.info(True)
+    assert alerts.idle_shells([row], wall - 3600) == [row]
+    assert not alerts.idle_shells([row], wall + 7200)
+
+
+def test_legacy_pending_expiry_is_scoped(home):
+    root = h.private_dir()
+    fresh = root / '.pending-abcd1234'
+    old = root / '.pending-a123_xyz'
+    unrelated = root / '.pending-user-notes'
+    stamp = time.time() - 90000
+    for path in (fresh, old, unrelated):
+        path.touch()
+        if path != fresh:
+            os.utime(path, (stamp, stamp))
+    assert not list(h.recent_exits())
+    assert fresh.exists() and unrelated.exists() and not old.exists()
+
+
+def test_manager_delete_locked_screen_hides_preview(home, monkeypatch):
+    import session_ui as ui
+    from pathlib import Path
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QTreeWidget, QPushButton, QCheckBox
+    app = application()
+    sid = 'f' * 32
+    h.save_local(sid, '.screen', ['Orchard'])
+    key = h.credential(sid)
+    screen = key.with_suffix('.screen')
+    h.record_exit(key, 'failed')
+    calls = []
+    def poll(parent, op, callback, *a, **kw):
+        def refresh():
+            rows = list(h.recent_exits())
+            calls.append(bool(rows[0].get('saved_screen')))
+            callback(rows)
+        refresh()
+        return refresh
+    monkeypatch.setattr(ui, 'poll', poll)
+    monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *a: None)
+    unlink = Path.unlink
+    def locked(path, **kw):
+        if path == screen:
+            raise PermissionError('busy')
+        return unlink(path, **kw)
+    def inspect():
+        dialog = app.activeModalWidget()
+        try:
+            dialog.findChildren(QCheckBox)[0].setChecked(True)
+            tree = dialog.findChild(QTreeWidget)
+            tree.setCurrentItem(tree.topLevelItem(0))
+            menu = next(b.menu() for b in dialog.findChildren(QPushButton)
+                        if b.text() == ui.tr('更多', 'More', 'Plus'))
+            menu.aboutToShow.emit()
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, 'unlink', locked)
+                next(a for a in menu.actions() if a.text() == ui.tr(
+                    '删除保存的画面', 'Delete saved screen', 'Supprimer la capture')).trigger()
+        finally:
+            dialog.reject()
+    QTimer.singleShot(80, inspect)
+    ui.manager(None)
+    assert calls == [True, False]
+    assert not list(h.recent_exits())[0].get('saved_screen')
+    assert not screen.exists()
+
+
+def test_closed_manager_discards_late_scan_and_refresh(home, monkeypatch):
+    import threading
+    import session_ui as ui
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QDialog
+    from PyQt6.QtCore import QTimer
+    app = application()
+    started, release = threading.Event(), threading.Event()
+    results = []
+
+    def blocked(op='status'):
+        if op == 'status':
+            return []
+        started.set()
+        release.wait(timeout=3)
+        return [dict(id='pear')]
+
+    monkeypatch.setattr(h, 'sessions', blocked)
+    dialog = QDialog()
+    dialog.show()
+    refresh = ui.poll(dialog, 'metrics', results.append, 2000)
+    try:
+        wait(started.is_set, app)
+        dialog.reject()
+        release.set()
+        refresh()
+        QTest.qWait(300)
+        assert not results
+        assert not any(timer.isActive() for timer in dialog.findChildren(QTimer))
+    finally:
+        release.set()
+        dialog.deleteLater()

@@ -154,7 +154,7 @@ def save_local(sid, suffix, data):
     """Atomic private sidecar. Screen capture requires an explicit per-detach opt-in."""
     import tempfile
     path = credential(sid).with_suffix(suffix)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.pending-')
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f'.pending-{sid}-')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             json.dump(data, stream, ensure_ascii=False)
@@ -248,6 +248,22 @@ def record_exit(file, reason, *, notify=False):
 
 def recent_exits():
     for path in directory().glob('*'):
+        # A killed writer never runs save_local's finally block. Only remove
+        # identified temp files after the host is gone. Older builds used
+        # anonymous mkstemp names, so give those the full retention period.
+        pending = re.fullmatch(r'\.pending-(?:([a-f0-9]{32})-)?[a-z0-9_]{8}', path.name)
+        if pending:
+            sid = pending[1]
+            try:
+                if sid:
+                    if path.with_name(sid + '.key').exists():
+                        continue
+                elif time.time() - path.lstat().st_mtime < RECORD_LIFETIME:
+                    continue
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
         if path.suffix not in ('.exit', '.discard', '.screen') or not re.fullmatch('[a-f0-9]{32}', path.stem):
             continue
         try:
@@ -434,6 +450,7 @@ class Host:
         self.next_idle_check = 0
         self.lease = None
         self.detached_at = None
+        self.detached_tick = None
         self.last_extend = None
         self.end_on_loss = False
         self.status = 0
@@ -445,6 +462,7 @@ class Host:
         self.seq = 0
         self.started = time.time()
         self.last_output = None
+        self.last_output_tick = None
         self.tray = False
         self.notifications = True
         self.notify_exit = False
@@ -489,6 +507,7 @@ class Host:
                 self.screen, self.stream = new_screen(self.screen.columns, self.screen.lines)
             self.seq += 1
             self.last_output = time.time()
+            self.last_output_tick = time.monotonic()
             if self.owner and not self.resync:
                 encoded = text.encode()
                 self.pending += len(encoded)
@@ -510,6 +529,7 @@ class Host:
         self.owner = None
         self.lease = secrets.token_hex(16)
         self.detached_at = time.time()
+        self.detached_tick = time.monotonic()
         self.last_extend = None
         if self.end_on_loss and not overload:
             self.ending = True
@@ -561,12 +581,16 @@ class Host:
             result['notifications'] = self.notifications
             import psutil
             from terminal_screen import INTERACTION_MARKERS
+            now = time.monotonic()
+            quiet = 0 if self.last_output_tick is None else now - self.last_output_tick
+            if not self.owner and self.detached_tick is not None:
+                result['idle_seconds'] = min(quiet, now - self.detached_tick)
             if self.last_output:
                 # A new terminal may have only one prompt above many blank rows.
                 lines = [line.lower() for line in self.screen.display if line.strip()]
                 result['working'] = any('esc to interrupt' in line for line in lines[-8:])
                 result['worked'] = any('worked for ' in line for line in lines[-15:])
-                if time.time() - self.last_output >= 1:
+                if quiet >= 1:
                     result['waiting'] = any(marker in line for line in lines[-15:]
                                             for marker in INTERACTION_MARKERS)
             try:
@@ -597,7 +621,7 @@ class Host:
             result['idle_verified'] = bool(
                 not self.received_input and result.get('prompt') and not result.get('waiting')
                 and not result.get('working') and self.last_output
-                and time.time() - self.last_output >= 5 and result.get('jobs') == [result['pid']])
+                and quiet >= 5 and result.get('jobs') == [result['pid']])
         return result
 
     def action(self, args):
