@@ -320,7 +320,7 @@ class StartOptionsButton(QPushButton):
     """Keep the menu target wide enough without a full-height split line."""
 
     def eventFilter(self, obj, event):
-        if event.type() in (QEvent.Type.Enter, QEvent.Type.Leave):
+        if event.type() in (QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.Show, QEvent.Type.Hide):
             self.update()
         return super().eventFilter(obj, event)
 
@@ -329,7 +329,8 @@ class StartOptionsButton(QPushButton):
         from PyQt6.QtGui import QPainter, QPalette, QPen
 
         super().paintEvent(event)
-        if not self.parentWidget().underMouse():
+        # The popup takes pointer focus until it closes.
+        if not (self.parentWidget().underMouse() or self.menu().isVisible()):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -337,7 +338,7 @@ class StartOptionsButton(QPushButton):
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
-        x, y = self.width() / 2 - 2, self.height() / 2
+        x, y = self.width() / 2, self.height() / 2
         painter.drawPolyline(QPointF(x - 3.5, y - 1.5), QPointF(x, y + 2), QPointF(x + 3.5, y - 1.5))
         painter.end()
 
@@ -351,9 +352,10 @@ def setup_session_controls(win):
     row.addWidget(win.start_btn)
     win.start_options = StartOptionsButton()
     win.start_options.setObjectName('startOptions')
-    win.start_options.setFixedWidth(22)
+    win.start_options.setFixedWidth(20)
     menu = QMenu(win.start_options)
     win.start_options.setMenu(menu)
+    menu.installEventFilter(win.start_options)
     win.ordinary_action = menu.addAction('', lambda: win._start_session(manual=True, ordinary=True))
     win.persistent_action = menu.addAction('', lambda: create(win, preset=True))
     row.addWidget(win.start_options)

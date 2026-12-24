@@ -1118,6 +1118,7 @@ def test_notification_delivery_rechecks_detachment(home, monkeypatch):
 
 
 def test_start_dropdown_and_manager_entries(home, monkeypatch):
+    from PyQt6.QtWidgets import QStyle, QStyleOptionButton
     from PyQt6.QtTest import QTest
     from PyQt6.QtCore import Qt, QTimer
     from main_window import MainWindow
@@ -1143,7 +1144,12 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
             assert win.background_btn.isVisible() and win.start_options.isVisible()
             assert win.start_btn.height() == win.start_options.height()
             assert win.start_btn.geometry().right() + 1 == win.start_options.geometry().left()
-            assert win.start_options.width() == 22
+            assert win.start_options.width() == 20
+            opt = QStyleOptionButton()
+            win.start_btn.initStyleOption(opt)
+            contents = win.start_btn.style().subElementRect(
+                QStyle.SubElement.SE_PushButtonContents, opt, win.start_btn)
+            assert abs(contents.center().x() - win.start_group.rect().center().x()) <= 1
         geometry = win.start_group.geometry()
         QTest.mouseMove(win.background_btn)
         QTest.qWait(50)
@@ -1167,14 +1173,24 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
         seen = []
 
         def pick():
-            seen.append(menu.isVisible())
-            QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(win.ordinary_action).center())
+            pos = menu.actionGeometry(win.ordinary_action).center()
+            QTest.mouseMove(menu, pos)
+            QTest.qWait(50)
+            # Check the chevron itself, ignoring changes to the pressed background.
+            image = win.start_options.grab().toImage()
+            x, y = image.width() // 2, image.height() // 2
+            seen.append(menu.isVisible() and any(
+                image.pixel(i, y) != image.pixel(2, y) for i in range(x // 2, x + x // 2)))
+            QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=pos)
             menu.close()
 
         QTimer.singleShot(100, pick)
         QTest.mouseClick(win.start_options, Qt.MouseButton.LeftButton)
         QTest.qWait(120)
         assert seen == [True] and len(calls) == 2 and 'managed' not in calls[-1]
+        QTest.mouseMove(win.background_btn)
+        QTest.qWait(50)
+        assert win.start_options.grab().toImage() == idle
         win.persistent_action.trigger()
         assert calls[-1]['managed']['ttl'] == 7200
         monkeypatch.setattr(ui, 'choose', lambda *_: None)

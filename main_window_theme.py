@@ -426,7 +426,8 @@ class ThemeMixin:
             QToolBar QPushButton#startBtn {{
                 border-top-right-radius: 0px;
                 border-bottom-right-radius: 0px;
-                padding-right: 4px;
+                padding-left: 20px;
+                padding-right: 0px;
             }}
             QToolBar QPushButton#startOptions {{
                 border-top-left-radius: 0px;
