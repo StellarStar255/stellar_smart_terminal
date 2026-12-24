@@ -60,12 +60,16 @@ jobs:
           tests/test_session_host.py::test_disconnected_job_exits_without_waiting_for_expiry
           tests/test_session_host.py::test_bulk_protection
           tests/test_session_host.py::test_quiet_shell_read_is_not_prompt
+          tests/test_session_host.py::test_shell_idle_command_scope
+          tests/test_session_host.py::test_interactive_shell_prompt_still_recognized
           tests/test_session_host.py::test_task_events_and_exit_once
           tests/test_session_host.py::test_task_mute_requires_current_lease
           tests/test_session_host.py::test_tray_notifications_route_and_mute
+          tests/test_session_host.py::test_notification_delivery_rechecks_detachment
           tests/test_session_host.py::test_quit_all_checks_detached_and_attached
           tests/test_session_host.py::test_recovery_report_omits_titles_and_paths
           tests/test_mobile_terminal.py::test_independent_background_preview
+          tests/test_mobile_terminal.py::test_pending_phone_stop_expires_on_shell_activity
 
       - name: Ruff
         run: python -m ruff check .
@@ -146,12 +150,16 @@ jobs:
           tests/test_session_host.py::test_disconnected_job_exits_without_waiting_for_expiry
           tests/test_session_host.py::test_bulk_protection
           tests/test_session_host.py::test_quiet_shell_read_is_not_prompt
+          tests/test_session_host.py::test_shell_idle_command_scope
+          tests/test_session_host.py::test_interactive_shell_prompt_still_recognized
           tests/test_session_host.py::test_task_events_and_exit_once
           tests/test_session_host.py::test_task_mute_requires_current_lease
           tests/test_session_host.py::test_tray_notifications_route_and_mute
+          tests/test_session_host.py::test_notification_delivery_rechecks_detachment
           tests/test_session_host.py::test_quit_all_checks_detached_and_attached
           tests/test_session_host.py::test_recovery_report_omits_titles_and_paths
           tests/test_mobile_terminal.py::test_independent_background_preview
+          tests/test_mobile_terminal.py::test_pending_phone_stop_expires_on_shell_activity
 
       - name: Terminal scroll regions, resize and ConPTY
         env:

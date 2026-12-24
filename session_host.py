@@ -176,6 +176,21 @@ def recent_exits():
             continue
 
 
+def interactive_shell_args(argv):
+    """Only plain shell launches can qualify for the idle shortcut."""
+    if not argv:
+        return False
+    name = os.path.basename(argv[0]).lower().lstrip('-').removesuffix('.exe')
+    if name in ('bash', 'zsh', 'sh', 'fish'):
+        return all(arg in ('-i', '-l', '-il', '-li', '--login', '--interactive',
+                           '--noprofile', '--norc') for arg in argv[1:])
+    if name == 'cmd':
+        return all(arg.lower() in ('/d', '/q') for arg in argv[1:])
+    if name in ('pwsh', 'powershell'):
+        return all(arg.lower() in ('-nologo', '-noprofile') for arg in argv[1:])
+    return False
+
+
 def end_args(info):
     args = dict(lease=info['lease'], expected=info['deadline'])
     if info.get('shell_only'):
@@ -393,7 +408,13 @@ class Host:
                     # Silence alone does not distinguish a prompt from a shell builtin (e.g. read).
                     cursor = self.screen.cursor
                     line = self.screen.display[cursor.y].rstrip()
-                    result['prompt'] = bool(re.search(r'[$%#❯➜>]$', line))
+                    result['prompt'] = False
+                    if re.search(r'[$%#❯➜>]$', line):
+                        try:
+                            result['prompt'] = interactive_shell_args(self.process.cmdline())
+                        except psutil.Error:
+                            # Unverifiable shells stay unselected. Still collect resource metrics.
+                            pass
                 result.update(rss=sum(p.memory_info().rss for p in processes),
                               cpu_time=sum(sum(p.cpu_times()[:2]) for p in processes))
             except psutil.Error:

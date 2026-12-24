@@ -1125,6 +1125,7 @@ class Pairing(QDialog):
         if self._background_busy or self.background_check_pending or time.monotonic() < self.background_check_at:
             return
         self.background_check_pending = True
+        from session_host import end_args
         grants = self.background_grants.copy()
 
         def update(rows):
@@ -1140,7 +1141,9 @@ class Pairing(QDialog):
                 if not current or current["id"] != row["id"]:
                     del self.background_grants[token]
                 elif (current["deadline"] != row["deadline"] or current.get("revision") != row.get("revision")
-                      or ("end" in row["rights"] and current.get("jobs") != row.get("jobs"))):
+                      or ("end" in row["rights"] and end_args(current) != end_args(row))):
+                    # Invalidate the phone's pending confirmation whenever the
+                    # host's stop guard changes, including output from builtins.
                     self.set_background_grant(current, True, row["rights"])
                 else:
                     now = time.monotonic()

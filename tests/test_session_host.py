@@ -964,11 +964,12 @@ def test_recovery_distinguishes_exit_from_host_loss():
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='bash builtin')
-def test_quiet_shell_read_is_not_prompt(home):
+@pytest.mark.parametrize('suffix', [':', '>', '$'])
+def test_quiet_shell_read_is_not_prompt(home, suffix):
     b = h.ManagedBackend(title='Garden', tray=False)
     try:
         assert b.start(['/bin/bash', '--noprofile', '--norc', '-c',
-                        'printf "Enter batch name: "; read name'], home, 80, 24)
+                        f'printf "Enter batch name{suffix} "; read name'], home, 80, 24)
         b.listen()
         wait(lambda: 'batch' in str(h.request(b.sid, 'preview')))
         b.stop(detach=True)
@@ -1039,7 +1040,8 @@ def test_recovery_report_omits_titles_and_paths(tmp_path, monkeypatch):
     win.deleteLater()
 
 
-def test_tray_notifications_route_and_mute(home, monkeypatch):
+@pytest.mark.parametrize('change', [dict(notifications=False), dict(lease='new', waiting=False), dict(waiting=False)])
+def test_tray_notifications_route_and_mute(home, monkeypatch, change):
     from unittest.mock import Mock
     import session_ui as ui
     application()
@@ -1057,15 +1059,59 @@ def test_tray_notifications_route_and_mute(home, monkeypatch):
     update = poll.call_args.args[2]
     icon = tray.return_value
     clicked = icon.messageClicked.connect.call_args.args[0]
-    first = dict(id='a' * 32, lease='a', deadline=None, ttl=0, notifications=True, waiting=True)
+    first = dict(id='a' * 32, lease='a', detached_at=time.time(), deadline=None, ttl=0, notifications=True, waiting=True)
     second = dict(first, id='b' * 32, lease='b')
     update([first, second])
     icon.showMessage.assert_called_once()
     clicked()
-    assert spawn.call_args.args[0][-2:] == ['--sessions-open', first['id']]
+    assert spawn.call_args.args[0][-2:] == ['--sessions-open', first['id'] + '@' + str(first['detached_at'])]
     clock = time.monotonic()
     monkeypatch.setattr(ui, 'time', Mock(time=time.time, monotonic=lambda: clock + 15))
-    update([first, dict(second, notifications=False)])
+    update([dict(first, lease='replaced', waiting=False), dict(second, **change)])
     icon.showMessage.assert_called_once()
+    clicked()
+    assert spawn.call_args.args[0][-2:] == ['--sessions-open', '']
     update([])
     app.quit.assert_called_once()
+
+
+@pytest.mark.parametrize('shell, flags, script', [
+    ('bash', ['-il'], ['-lc', 'read batch']),
+    ('zsh', ['-l'], ['orchard.sh']),
+    ('fish', ['--interactive'], ['-c', 'read batch']),
+    ('cmd.exe', ['/D'], ['/K', 'orchard.cmd']),
+    ('pwsh.exe', ['-NoLogo'], ['-Command', 'Read-Host']),
+    ('powershell.exe', ['-NoProfile'], ['-File', 'orchard.ps1']),
+])
+def test_shell_idle_command_scope(shell, flags, script):
+    assert h.interactive_shell_args([shell, *flags])
+    assert not h.interactive_shell_args([shell, *script])
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='bash prompt')
+def test_interactive_shell_prompt_still_recognized(home, monkeypatch):
+    monkeypatch.setenv('PS1', 'Garden$ ')
+    b = h.ManagedBackend(title='Garden', tray=False)
+    try:
+        assert b.start(['/bin/bash', '--noprofile', '--norc', '-i'], home, 80, 24)
+        b.listen()
+        wait(lambda: 'Garden$' in str(h.request(b.sid, 'preview')))
+        b.stop(detach=True)
+        wait(lambda: not h.request(b.sid, 'status')['attached'])
+        assert h.request(b.sid, 'metrics')['prompt']
+    finally:
+        b.stop()
+
+
+def test_notification_delivery_rechecks_detachment(home, monkeypatch):
+    import session_ui as ui
+    sid = 'c' * 32
+    live = dict(id=sid, lease='new', detached_at=120.5)
+    attached, reviewed = [], []
+    monkeypatch.setattr(h, 'request', lambda key, op: live if key == sid else None)
+    monkeypatch.setattr(ui, 'locate', lambda _, row: attached.append(row))
+    monkeypatch.setattr(ui, 'manager', lambda _, key: reviewed.append(key))
+    ui.open_requested(None, sid + '@119.0')
+    assert not attached and reviewed == [sid]
+    ui.open_requested(None, sid + '@120.5')
+    assert attached == [live]

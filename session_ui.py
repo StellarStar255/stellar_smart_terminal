@@ -2,6 +2,7 @@
 import os
 import threading
 import time
+from typing import NamedTuple
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer
@@ -1172,6 +1173,13 @@ class ResourceAlerts:
         return new
 
 
+class TaskContext(NamedTuple):
+    lease: str | None
+    waiting: bool
+    working: bool
+    detached_at: float | None
+
+
 class TaskAlerts:
     def __init__(self):
         self.previous = {}
@@ -1225,38 +1233,48 @@ def tray():
     tasks = TaskAlerts()
     queued = []
     target = ''
+    target_context = None
     until = 0
 
-    def notify(title, text, sid=''):
+    def notify(title, text, sid='', context=None):
         if icon.supportsMessages():
-            queued.append((title, text, sid))
+            queued.append((title, text, sid, context))
 
     def deliver():
-        nonlocal target, until
+        nonlocal target, target_context, until
         if queued and time.monotonic() >= until:
-            title, text, target = queued.pop(0)
+            title, text, target, target_context = queued.pop(0)
             until = time.monotonic() + 10
             icon.show()
             icon.showMessage(title, text)
 
-    def reopen(sid=''):
+    def reopen(sid='', detached_at=None):
+        # Pass a timestamp, never the lease secret, through argv and GUI forwarding.
+        if sid and detached_at is not None:
+            sid = f'{sid}@{detached_at}'
         try:
             host.spawn(host.original_app() + ['--sessions-open', sid])
         except OSError as exc:
             QMessageBox.warning(None, heading(), str(exc))
 
     def update(rows):
+        nonlocal target
         if menu.isVisible() or app.activeModalWidget():
             return
         background = [i for i in rows if detached(i)]
         # Drop stale prompts after a mute, attach or exit. The tray click
         # signal carries no message ID, so display one notification at a time.
-        enabled = {i['id'] for i in background if i.get('notifications')}
-        enabled.update(i['id'] for i in rows if i.get('outcome'))
-        queued[:] = [entry for entry in queued if not entry[2] or entry[2] in enabled]
+        contexts = {i['id']: TaskContext(i.get('lease'), bool(i.get('waiting')),
+                                         bool(i.get('working')), i.get('detached_at'))
+                    for i in background if i.get('notifications')}
+        contexts.update((i['id'], i['outcome']) for i in rows if i.get('outcome'))
+        if target and contexts.get(target) != target_context:
+            # An older notification must never attach a newly detached session.
+            target = ''
+        queued[:] = [entry for entry in queued if not entry[2] or contexts.get(entry[2]) == entry[3]]
         for sid, message in tasks.events(rows):
             queued[:] = [entry for entry in queued if entry[2] != sid]
-            notify(heading() + ' #' + sid[:6], message, sid)
+            notify(heading() + ' #' + sid[:6], message, sid, contexts[sid])
         if not background:
             menu.clear()
             menu.addAction(heading() + '…', lambda: reopen(target))
@@ -1302,7 +1320,7 @@ def tray():
                 toggle.setChecked(i['notifications'])
                 toggle.triggered.connect(lambda checked, x=i: run_requests(
                     None, [(x['id'], 'notifications', dict(lease=x['lease'], enabled=checked))]))
-            group.addAction(tr('接管', 'Attach', 'Reprendre'), lambda _, x=i: reopen(x['id']))
+            group.addAction(tr('接管', 'Attach', 'Reprendre'), lambda _, x=i: reopen(x['id'], x.get('detached_at')))
             group.addAction(tr('修改期限', 'Duration', 'Durée'), lambda _, x=i: renew(None, x['id'], x['ttl'], lease=x.get('lease'), expected=x['deadline']))
             group.addAction(tr('结束…', 'End…', 'Arrêter…'), lambda _, x=i: end_sessions(None, [x]))
             key = i['id'], i['deadline']
@@ -1314,17 +1332,23 @@ def tray():
         menu.addAction(tr('结束全部后台终端…', 'End all detached…', 'Tout arrêter…'),
                        lambda: end_sessions(None, background))
         deliver()
-    icon.messageClicked.connect(lambda: reopen(target))
+    def open_notification():
+        stamp = target_context.detached_at if isinstance(target_context, TaskContext) else None
+        reopen(target, stamp)
+
+    icon.messageClicked.connect(open_notification)
     poll(app, 'metrics', update, 3000, history=True)
     app.exec()
 
 
 def open_requested(win, sid):
+    sid, stamped, expected = sid.partition('@')
     if sid:
         try:
             info = host.request(sid, 'status')
-            locate(win, info)
-            return
+            if not stamped or (detached(info) and info.get('lease') and str(info.get('detached_at')) == expected):
+                locate(win, info)
+                return
         except host.ERRORS:
             pass
     manager(win, sid)

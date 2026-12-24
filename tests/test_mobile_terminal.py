@@ -3218,3 +3218,24 @@ def test_independent_background_preview(share, tmp_path, monkeypatch):
         b.stop()
         if host.credential(b.sid).exists():
             host.request(b.sid, 'end')
+
+
+def test_pending_phone_stop_expires_on_shell_activity(share, tmp_path, monkeypatch):
+    dialog, _ = share
+    folder = tmp_path.resolve()
+    monkeypatch.setattr(dialog, 'permits_launch', lambda *_: True)
+    dialog.projects['garden'] = folder
+    row = dict(id='a' * 32, cwd=str(folder), title='Garden', deadline=None,
+               lease='spring', jobs=[25], shell_only=True, last_output=10)
+    dialog.set_background_grant(row, True, {'end', 'preview'})
+    original = next(iter(dialog.background_grants))
+    latest = dict(row)
+    monkeypatch.setattr(dialog, 'read_background', lambda callback: callback([latest]))
+    for activity in (10, 11):
+        latest['last_output'] = activity
+        dialog.background_check_at = 0
+        dialog.refresh_background()
+        assert (original in dialog.background_grants) == (activity == 10)
+    fresh, = dialog.background_grants.values()
+    assert fresh['rights'] == {'end', 'preview'}
+    assert fresh['last_output'] == 11
