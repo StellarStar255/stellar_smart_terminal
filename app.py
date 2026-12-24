@@ -23,6 +23,10 @@ from pathlib import Path
 # 添加当前目录到path
 sys.path.insert(0, str(Path(__file__).parent))
 
+if __name__ == '__main__' and os.name == 'posix' and sys.argv[1:2] == ['--pty-exec']:
+    from pty_launcher import launch
+    launch(sys.argv[2], sys.argv[3:])
+
 if __name__ == '__main__' and sys.argv[1:2] == ['--session-probe']:
     from session_host import probe
     sys.exit(probe(sys.argv[2:]))

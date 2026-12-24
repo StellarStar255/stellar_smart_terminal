@@ -1,6 +1,6 @@
 """
 跨平台终端后端抽象层
-支持 Unix (pty/fork) 和 Windows (ConPTY passthrough via ctypes)
+支持 Unix (pty/posix_spawn) 和 Windows (ConPTY passthrough via ctypes)
 """
 import os
 import errno
@@ -790,7 +790,7 @@ else:
     import termios
 
     class UnixBackend(TerminalBackend):
-        """Unix 终端后端 - 使用 pty/fork"""
+        """Unix 终端后端 - 使用 pty/posix_spawn"""
 
         def __init__(self):
             super().__init__()
@@ -819,7 +819,7 @@ else:
             return self.finish_start()
 
         def begin_start(self, command, cwd, cols, rows) -> Optional[int]:
-            """Fork and return the exec-status fd. Readability signals completion."""
+            """Spawn a clean interpreter and return the exec-status pipe."""
             if self._child_pid is not None:
                 return None
 
@@ -840,20 +840,17 @@ else:
                 self._wake_r, self._wake_w = os.pipe()
                 self._master_fd, slave_fd = pty.openpty()
 
-                # The non-inheritable write end closes on exec. A child that cannot
-                # start reports its OS error here before the parent announces success.
+                # No Python code executes between fork and exec in the GUI.
+                # The helper becomes the shell in place, retaining PID ownership.
                 try:
                     self._set_pty_size(slave_fd, cols, rows)
                     self._exec_status_fd, error_write = os.pipe()
+                    self._exec_status = bytearray()
                     try:
-                        self._child_pid = os.fork()
-                        if self._child_pid == 0:
-                            try:
-                                self._child_exec(slave_fd, command, cwd, env)
-                            except BaseException as exc:
-                                os.write(error_write, str(exc).encode("utf-8", "replace")[:1024])
-                            finally:
-                                os._exit(127)
+                        argv = [*self._launcher_command(), cwd or '', *command]
+                        actions = [(os.POSIX_SPAWN_DUP2, slave_fd, fd) for fd in (0, 1, 2)]
+                        actions.append((os.POSIX_SPAWN_DUP2, error_write, 3))
+                        self._child_pid = os.posix_spawn(argv[0], argv, env, file_actions=actions)
                     finally:
                         os.close(error_write)
                 finally:
@@ -864,12 +861,29 @@ else:
                 self._cleanup()
                 return None
 
-        def finish_start(self) -> bool:
+        @staticmethod
+        def _launcher_command():
+            if getattr(sys, 'frozen', False):
+                return [sys.executable, '--pty-exec']
+            # Ignore user startup hooks and PYTHONPATH until the actual exec.
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pty_launcher.py')
+            return [sys.executable, '-I', '-S', script]
+
+        def finish_start(self, *, blocking=True) -> Optional[bool]:
             try:
-                error = os.read(self._exec_status_fd, 1024)
+                os.set_blocking(self._exec_status_fd, blocking)
+                while True:
+                    try:
+                        data = os.read(self._exec_status_fd, 1025)
+                    except BlockingIOError:
+                        return None  # Qt will notify again on error or close-on-exec.
+                    if not data:
+                        break
+                    self._exec_status.extend(data)
                 os.close(self._exec_status_fd)
                 self._exec_status_fd = None
-                if error:
+                if self._exec_status != b'\0':
+                    error = self._exec_status.lstrip(b'\0') or b'PTY launcher exited before exec'
                     raise RuntimeError(error.decode("utf-8", "replace"))
                 self._running = True
                 self._input_closed = False
@@ -937,27 +951,6 @@ else:
                 env.pop(var, None)
 
             return env
-
-        def _child_exec(self, slave_fd, command, cwd, env):
-            """fork 之后的子进程：接管 PTY、设环境、exec。只会以 exec 或异常结束。"""
-            os.close(self._master_fd)
-            os.setsid()
-
-            fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
-
-            os.dup2(slave_fd, 0)
-            os.dup2(slave_fd, 1)
-            os.dup2(slave_fd, 2)
-
-            if slave_fd > 2:
-                os.close(slave_fd)
-
-            # 切换工作目录
-            if cwd:
-                os.chdir(cwd)
-
-            # execvpe 失败会抛异常，由调用方统一 os._exit(127)
-            os.execvpe(command[0], command, env)
 
         def _set_pty_size(self, fd: int, cols: int, rows: int):
             """设置 PTY 大小"""

@@ -1597,8 +1597,14 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             def exec_ready():
                 if self._pending_process_start is not request:
                     return
+                # finish_start closes the descriptor on both success and failure.
+                notifier.setEnabled(False)
+                started = backend.finish_start(blocking=False)
+                if started is None:
+                    notifier.setEnabled(True)
+                    return
                 self._clear_exec_notifier()
-                self._finish_process_start(request, backend.finish_start())
+                self._finish_process_start(request, started)
 
             notifier.activated.connect(exec_ready)
         else:

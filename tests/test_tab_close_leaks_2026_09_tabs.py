@@ -93,14 +93,12 @@ class TestCloseLastTab(_WindowCase):
         win = self.win
         self._ensure_tabs(2)
         term = win.terminal
-        child_exec = UnixBackend._child_exec
-
-        def delayed_exec(backend, *args):
-            time.sleep(0.2)
-            child_exec(backend, *args)
-
+        launcher = UnixBackend._launcher_command()
+        delayed = [*launcher[:-1], "-c",
+                   "import time,runpy,sys; time.sleep(.2); sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')",
+                   launcher[-1]]
         with tempfile.TemporaryDirectory() as cwd:
-            with mock.patch.object(UnixBackend, "_child_exec", delayed_exec):
+            with mock.patch.object(UnixBackend, "_launcher_command", return_value=delayed):
                 term.start_process(["/bin/sh"], cwd)
             QTest.keyClicks(term, "echo firsx")
             QTest.keyClick(term, Qt.Key.Key_Backspace)
@@ -136,47 +134,40 @@ class TestCloseLastTab(_WindowCase):
 
     @unittest.skipIf(os.name == "nt", "Requires a POSIX shell")
     def test_slow_start_allows_switching_tabs_and_cancellation(self):
-        import select
-        import signal
         from terminal_backend import UnixBackend
 
         win = self.win
         self._ensure_tabs(2)
         term = win.terminal
-        child_exec = UnixBackend._child_exec
-        read_fd, write_fd = os.pipe()
-
-        def delayed_exec(backend, *args):
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            os.close(write_fd)
-            # Hold the forked child before exec until the GUI has requested stop.
-            select.select([read_fd], [], [], 5)
-            child_exec(backend, *args)
-
+        launcher = UnixBackend._launcher_command()
+        # Stall the actual spawned helper while it ignores a graceful stop.
+        delayed = [*launcher[:-1], "-c",
+                   "import time,signal,runpy,sys,pathlib; signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+                   "pathlib.Path(sys.argv[2], 'ready').touch(); "
+                   "time.sleep(3); sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')",
+                   launcher[-1]]
         with tempfile.TemporaryDirectory() as cwd:
-            try:
-                with mock.patch.object(UnixBackend, "_child_exec", delayed_exec):
-                    term.start_process(["/bin/sh", "-c", "touch launched"], cwd)
-                pid = term._backend._child_pid
-                timer_states = []
-                QTimer.singleShot(0, lambda: timer_states.append(term.is_starting()))
-                win.tab_widget.setCurrentIndex(0)
-                deadline = time.monotonic() + 3
-                while not timer_states and time.monotonic() < deadline:
-                    QTest.qWait(10)
-                self.assertEqual(timer_states, [True])
-                win.tab_widget.setCurrentIndex(1)
-                self.assertTrue(win.stop_btn.isEnabled())
-                self.assertTrue(win._stop_session_action.isEnabled())
-                win.stop_btn.click()
-                self.assertEqual(win.tab_widget.count(), 2)
-                self.assertIs(win.terminal, term)
-                self.assertFalse(term.is_starting())
-                self.assertFalse(win.stop_btn.isEnabled())
-                self.assertFalse(win._stop_session_action.isEnabled())
-            finally:
-                os.close(read_fd)
-                os.close(write_fd)
+            with mock.patch.object(UnixBackend, "_launcher_command", return_value=delayed):
+                term.start_process(["/bin/sh", "-c", "touch launched"], cwd)
+            pid = term._backend._child_pid
+            timer_states = []
+            QTimer.singleShot(0, lambda: timer_states.append(term.is_starting()))
+            win.tab_widget.setCurrentIndex(0)
+            deadline = time.monotonic() + 3
+            ready = Path(cwd, "ready")
+            while (not timer_states or not ready.exists()) and time.monotonic() < deadline:
+                QTest.qWait(10)
+            self.assertTrue(ready.exists())
+            self.assertEqual(timer_states, [True])
+            win.tab_widget.setCurrentIndex(1)
+            self.assertTrue(win.stop_btn.isEnabled())
+            self.assertTrue(win._stop_session_action.isEnabled())
+            win.stop_btn.click()
+            self.assertEqual(win.tab_widget.count(), 2)
+            self.assertIs(win.terminal, term)
+            self.assertFalse(term.is_starting())
+            self.assertFalse(win.stop_btn.isEnabled())
+            self.assertFalse(win._stop_session_action.isEnabled())
 
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
