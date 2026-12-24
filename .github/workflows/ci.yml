@@ -82,6 +82,11 @@ jobs:
           tests/test_session_host.py::test_expiry_click_confirms_original_deadline
           tests/test_session_host.py::test_idle_policy_requires_continuous_idle
           tests/test_session_host.py::test_incomplete_stop_is_visible
+          tests/test_session_host.py::test_explicit_renew_cancels_idle_reclaim
+          tests/test_session_host.py::test_progress_before_slow_host
+          tests/test_session_host.py::test_residual_recheck_ignores_reused_pid
+          tests/test_session_host.py::test_manager_attach_in_new_window
+          tests/test_session_host.py::test_manager_favorite_sort_and_resource_color
           tests/test_session_host.py::test_quit_all_checks_detached_and_attached
           tests/test_session_host.py::test_recovery_report_omits_titles_and_paths
           tests/test_mobile_terminal.py::test_independent_background_preview
@@ -188,6 +193,11 @@ jobs:
           tests/test_session_host.py::test_expiry_click_confirms_original_deadline
           tests/test_session_host.py::test_idle_policy_requires_continuous_idle
           tests/test_session_host.py::test_incomplete_stop_is_visible
+          tests/test_session_host.py::test_explicit_renew_cancels_idle_reclaim
+          tests/test_session_host.py::test_progress_before_slow_host
+          tests/test_session_host.py::test_residual_recheck_ignores_reused_pid
+          tests/test_session_host.py::test_manager_attach_in_new_window
+          tests/test_session_host.py::test_manager_favorite_sort_and_resource_color
           tests/test_session_host.py::test_quit_all_checks_detached_and_attached
           tests/test_session_host.py::test_recovery_report_omits_titles_and_paths
           tests/test_mobile_terminal.py::test_independent_background_preview

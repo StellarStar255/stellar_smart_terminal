@@ -1879,3 +1879,250 @@ def test_hover_preview_checks_current_row(home, monkeypatch):
     ui.manager(None)
     assert len(previews) == 1 and 'apple' in previews[0]
     assert 'old' not in previews[0] and '&lt;fruit&gt;' in previews[0]
+
+
+@pytest.mark.parametrize('args', [dict(ttl=7200, extend=True), dict(ttl=7200), dict(ttl=0)])
+def test_explicit_renew_cancels_idle_reclaim(monkeypatch, args):
+    item = h.Host('c'*32)
+    item.lease = 'initial'
+    item.ttl = 7200
+    item.deadline = time.time()+7200
+    monkeypatch.setattr(item, 'info', lambda metrics=False: dict(idle_verified=True, cpu_time=1))
+    item.action(dict(op='auto_idle', lease=item.lease, enabled=True))
+    start = item.idle_since
+    before = item.policy_revision
+    item.action(dict(op='renew', expected=item.deadline, **args))
+    assert item.policy_revision > before and item.idle_since is None
+    assert not item.idle_due(start+3601)
+
+
+def test_progress_before_slow_host(tmp_path, monkeypatch):
+    import threading
+    import session_ui as ui
+    from PyQt6.QtWidgets import QDialog
+    monkeypatch.setenv('STELLAR_SESSION_HOME', str(tmp_path / 'hosts'))
+    for key in 'ab':
+        h.credential(key*32).touch()
+    gate = threading.Event()
+    def query(sid, op):
+        if sid.startswith('b'):
+            gate.wait(timeout=3)
+        return dict(id=sid)
+    app = application()
+    dialog = QDialog()
+    dialog.show()
+    chunks, complete = [], []
+    dialog._partial_sessions = chunks.append
+    monkeypatch.setattr(h, 'request', query)
+    ui.poll(dialog, 'metrics', complete.append, 2000)
+    try:
+        wait(lambda: chunks, app, timeout=1.5)
+        assert chunks == [[{'id': 'a'*32}]] and not complete
+        gate.set()
+        wait(lambda: complete, app)
+        assert len(complete[0]) == 2
+    finally:
+        gate.set()
+        dialog.close()
+        dialog.deleteLater()
+
+
+def test_private_opt_in_screen_survives_host_loss(home):
+    backend = launch(home)
+    backend.stop(detach=True)
+    sid = backend.sid
+    wait(lambda: not h.request(sid, 'status')['attached'])
+    row = h.request(sid, 'status')
+    screen = h.credential(sid).with_suffix('.screen')
+    assert not row['capture'] and not screen.exists()
+    wait(lambda: 'ready' in str(h.request(sid, 'preview')))
+    h.request(sid, 'capture', lease=row['lease'], enabled=True)
+    assert 'ready' in str(h.read_local(sid, '.screen'))
+    if os.name != 'nt':
+        assert not screen.stat().st_mode & 0o077
+    h.request(sid, 'capture', lease=row['lease'], enabled=False)
+    assert not screen.exists()
+    h.request(sid, 'capture', lease=row['lease'], enabled=True)
+    resumed = h.ManagedBackend(sid=sid, lease=row['lease'], tray=False)
+    assert resumed.start([], home, 80, 24)
+    assert not screen.exists()
+    resumed.stop(detach=True)
+    wait(lambda: not h.request(sid, 'status')['attached'])
+    row = h.request(sid, 'status')
+    h.request(sid, 'capture', lease=row['lease'], enabled=True)
+    psutil.Process(row['host']).kill()
+    wait(lambda: not list(h.sessions()))
+    assert next(h.recent_exits())['saved_screen']
+    assert 'ready' in str(h.read_local(sid, '.screen'))
+    old = time.time()-90000
+    os.utime(screen.with_suffix('.exit'), (old, old))
+    assert not list(h.recent_exits()) and not screen.exists()
+
+
+def test_residual_recheck_ignores_reused_pid(home):
+    sid = 'd'*32
+    p = psutil.Process()
+    h.save_local(sid, '.check', dict(complete=True, tasks=[[p.pid, p.create_time()-1]]))
+    assert h.check_remaining(sid) == ([], False)
+    h.save_local(sid, '.check', dict(complete=False, tasks=[[p.pid, p.create_time()]]))
+    assert h.check_remaining(sid) == ([(p.pid, p.name())], True)
+
+
+def test_manager_attach_in_new_window(home, monkeypatch):
+    from main_window import MainWindow
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QTreeWidget, QPushButton
+    import session_ui as ui
+    app = application()
+    original = MainWindow()
+    original.show()
+    created = []
+    new = original._open_new_window
+
+    def create(**kw):
+        created.append(new(**kw))
+        return created[-1]
+
+    monkeypatch.setattr(original, '_open_new_window', create)
+    backend = launch(home)
+    backend.stop(detach=True)
+    wait(lambda: not h.request(backend.sid, 'status')['attached'])
+    timer = QTimer()
+    def inspect():
+        dialog = app.activeModalWidget()
+        if not dialog:
+            return
+        tree = dialog.findChild(QTreeWidget)
+        if not tree or not tree.topLevelItemCount():
+            return
+        timer.stop()
+        node = tree.topLevelItem(0)
+        tree.setCurrentItem(node.child(0) if node.childCount() else node)
+        more = next(b.menu() for b in dialog.findChildren(QPushButton) if b.text() == ui.tr('更多', 'More', 'Plus'))
+        more.aboutToShow.emit()
+        next(a for a in more.actions() if a.text() == ui.tr('在新窗口接管', 'Attach in new window',
+                                                              'Reprendre dans une nouvelle fenêtre')).trigger()
+        dialog.reject()
+
+    timer.timeout.connect(inspect)
+    timer.start(50)
+    try:
+        ui.manager(original)
+        win = created[0]
+        wait(lambda: win.terminal and win.terminal.is_running(), app)
+        assert win.terminal._backend.sid == backend.sid
+        assert win.terminal._backend._child_pid == backend._child_pid
+        assert not original.terminal.has_started()
+    finally:
+        timer.stop()
+        for w in [original, *created]:
+            if w and w.terminal:
+                w.terminal.stop_process()
+            if w:
+                w.hide()
+                w.deleteLater()
+        app.processEvents()
+
+
+def test_manager_favorite_sort_and_resource_color(home, monkeypatch):
+    import session_ui as ui
+    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtWidgets import QTreeWidget
+    import app_config
+    app = application()
+    monkeypatch.setattr(app_config, 'read_config', lambda: {})
+    now = time.time()
+    rows = [dict(id=str(n), title='Orchard', cwd=home, deadline=now+100*n, started=now,
+                 rss=n*1024**3, favorite=n == 2, cpu_time=0) for n in (1, 2)]
+    monkeypatch.setattr(ui, 'poll', lambda p, op, cb, *a, **kw: cb(rows))
+    checks = []
+
+    def inspect():
+        dialog = app.activeModalWidget()
+        tree = dialog.findChild(QTreeWidget)
+        for direction in (Qt.SortOrder.AscendingOrder, Qt.SortOrder.DescendingOrder):
+            tree.sortItems(4, direction)
+            checks.append(tree.topLevelItem(0) is rows[1]['node'])
+        checks.append(rows[0]['node'].foreground(4) != rows[1]['node'].foreground(4))
+        dialog.reject()
+
+    QTimer.singleShot(100, inspect)
+    ui.manager(None)
+    assert checks == [True, True, True]
+
+
+def test_resume_refreshes_before_empty_backoff(monkeypatch):
+    import session_ui as ui
+    from PyQt6.QtCore import QObject
+    app = application()
+    parent = QObject()
+    clock = [100.]
+    monkeypatch.setattr(h, 'sessions', lambda _: [])
+    rows = []
+    ui.poll(parent, 'metrics', rows.append, 10000, wall_clock=lambda: clock[0])
+    wait(lambda: rows, app)
+    clock[0] += 5
+    wait(lambda: len(rows) == 2, app, timeout=2.5)
+    parent.deleteLater()
+
+
+def test_idle_expiry_notice_cancels_only_matching_policy(home, monkeypatch):
+    from unittest.mock import Mock
+    import session_ui as ui
+    application()
+    app, tray, poll = Mock(), Mock(), Mock()
+    app.activeModalWidget.return_value = None
+    monkeypatch.setattr(ui, 'QApplication', lambda _: app)
+    monkeypatch.setattr(ui, 'poll', poll)
+    monkeypatch.setattr('PyQt6.QtWidgets.QSystemTrayIcon', tray)
+    monkeypatch.setattr('i18n.set_language', lambda _: None)
+    monkeypatch.setattr(h, 'spawn', Mock())
+    send = Mock()
+    monkeypatch.setattr(ui, 'run_requests', send)
+    monkeypatch.setattr(ui, 'confirm', lambda *_: True)
+    ui.tray()
+    update = poll.call_args.args[2]
+    row = dict(id='c'*32, lease='original', title='Harvest', deadline=None, ttl=0,
+               auto_idle=True, idle_deadline=time.time()+200, revision=7)
+    assert ui.effective_deadline(row) == row['idle_deadline']
+    update([row])
+    tray.return_value.messageClicked.connect.call_args.args[0]()
+    send.assert_called_once_with(None, [(row['id'], 'auto_idle', dict(lease='original', enabled=False, revision=7))])
+
+
+def test_legacy_renew_warns_about_idle_policy(monkeypatch):
+    import session_ui as ui
+    from unittest.mock import Mock
+    app = application()
+    warning = Mock()
+    monkeypatch.setattr(ui.QMessageBox, 'warning', warning)
+    monkeypatch.setattr(h, 'request', lambda *a, **kw: dict(id='garden', auto_idle=True))
+    ui.run_requests(None, [('garden', 'renew', dict(ttl=7200))])
+    wait(lambda: warning.called, app)
+    assert '#garden' in warning.call_args.args[2]
+
+
+def test_hover_privacy_prevents_preview_requests(home, monkeypatch):
+    from PyQt6.QtCore import QEvent, QTimer
+    from PyQt6.QtGui import QHelpEvent
+    from PyQt6.QtWidgets import QTreeWidget
+    from unittest.mock import Mock
+    import app_config
+    import session_ui as ui
+    app = application()
+    monkeypatch.setattr(app_config, 'read_config', lambda: {'session_hover_preview': False})
+    row = dict(id='tree', title='Market', cwd=home, lease='fruit', started=time.time(), deadline=None)
+    monkeypatch.setattr(ui, 'poll', lambda p, op, cb, *a, **kw: cb([row]))
+    request = Mock(return_value=dict(lines=['Fruit']))
+    monkeypatch.setattr(h, 'request', request)
+
+    def inspect():
+        dialog = app.activeModalWidget()
+        tree = dialog.findChild(QTreeWidget)
+        pos = tree.visualItemRect(row['node']).center()
+        viewport = tree.viewport()
+        app.sendEvent(viewport, QHelpEvent(QEvent.Type.ToolTip, pos, viewport.mapToGlobal(pos)))
+        QTimer.singleShot(100, dialog.reject)
+    QTimer.singleShot(100, inspect)
+    ui.manager(None)
+    request.assert_not_called()

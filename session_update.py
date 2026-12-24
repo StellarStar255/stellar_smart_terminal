@@ -71,7 +71,8 @@ def describe(plan, compatible, reopen, *, quit_all=False):
         if i['attached'] and i['id'] not in seen:
             raise ValueError(unknown)
         if not i['attached']:
-            lines.append((stops if quit_all else deadline(i)) + '   ' + label(i))
+            keep = tr('保留在后台', 'Keep detached', 'Conserver en arrière-plan')
+            lines.append((stops if quit_all else keep + ' · ' + deadline(i)) + '   ' + label(i))
     return lines
 
 
@@ -99,6 +100,10 @@ def preflight(parent, compatible, reopen, *, quit_all=False, app_path=None):
         plan = inventory(parent)
         lines = describe(plan, compatible, reopen, quit_all=quit_all)
         verify_decoder(plan, app_path)
+        if plan[1] and not quit_all:
+            lines.insert(0, tr('保活协议兼容。以下为预计恢复安排，任务仍可能自行退出。',
+                               'Session protocol compatible. Planned recovery assumes tasks remain running.',
+                               'Protocole compatible. Reprise prévue si les tâches restent actives.'))
         before = signature(plan)
         if lines:
             action = (tr('结束所有终端并退出？', 'End all terminals and quit?', 'Tout arrêter et quitter ?')

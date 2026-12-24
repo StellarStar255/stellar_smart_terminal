@@ -483,7 +483,7 @@ def background_menu(win, rows):
             name += '  #' + row['id'][:6]
         mins = max(0, int((now - row.get('started', now)) / 60))
         elapsed = f'{mins // 60}h {mins % 60}m' if mins >= 60 else f'{mins}m' if mins else '<1m'
-        left = row.get('deadline')
+        left = effective_deadline(row)
         soon = bool(left and left - now <= 300)
         suffix = tr('即将到期', 'Expiring', 'Expire bientôt') if soon else elapsed
         action = menu.addAction(icons[soon], name.replace('&', '&&') + '\t' + suffix)
@@ -545,7 +545,7 @@ class SessionUsage:
             memory = (f"{sum(i['rss'] for i in active) / 1048576:.0f} MiB"
                       if all('rss' in i for i in active) else '—')
             resources = f'   CPU {percent} · {memory}'
-        expiring = any(i.get('deadline') and i['deadline'] - time.time() <= 300 for i in active)
+        expiring = any(effective_deadline(i) and effective_deadline(i) - time.time() <= 300 for i in active)
         return len(active), resources, any(i.get('error') for i in rows), expiring
 
 
@@ -571,10 +571,17 @@ def install_session_status(win):
             for w in windows():
                 show_session_summary(w, *app._session_summary)
 
+        app._publish_session_summary = update
+
         def active():
+            if getattr(app, '_manager_sampling', False):
+                return False
             if not any(w.isVisible() and not w.isMinimized() for w in windows()):
                 return False
             if host.directory().is_dir():
+                watcher = app._session_watcher
+                if not watcher.directories():
+                    watcher.addPath(str(host.directory()))
                 return True
             if app._session_summary != (0, '', False, False):
                 update([])
@@ -583,6 +590,11 @@ def install_session_status(win):
         # Share a single asynchronous scan across windows. No host or service
         # is started by the UI, and no metrics are read for hidden windows.
         app._refresh_sessions = poll(app, 'metrics', update, 3000, active=active)
+        app.applicationStateChanged.connect(lambda _: app._refresh_sessions())
+        from PyQt6.QtCore import QFileSystemWatcher
+        app._session_watcher = QFileSystemWatcher(app)
+        app._session_watcher.directoryChanged.connect(
+            lambda _: app._refresh_sessions() if not app._session_usage.rows else None)
     show_session_summary(win, *app._session_summary)
 
 
@@ -786,13 +798,24 @@ def confirm_managed_close(win, panes, window=False):
     return box.clickedButton() is keep
 
 
+def effective_deadline(info):
+    return min(filter(None, (info.get('deadline'), info.get('idle_deadline'))), default=None)
+
+
 def deadline(info):
-    ts = info.get('deadline')
+    ts = effective_deadline(info)
     if info.get('ending'):
         return tr('结束中', 'Stopping', 'Arrêt en cours')
     if info.get('attached'):
         return tr('前台', 'Attached', 'Actif')
-    return time.strftime('%m-%d %H:%M', time.localtime(ts)) if ts else duration(0)
+    if info.get('auto_idle') and not info.get('idle_deadline'):
+        return tr('旧版宿主 · 回收时间未知', 'Older host · cleanup time unknown', 'Ancien hôte · délai inconnu')
+    if not ts:
+        return duration(0)
+    stamp = time.strftime('%m-%d %H:%M', time.localtime(ts))
+    if ts == info.get('idle_deadline'):
+        return tr('空闲回收', 'Idle cleanup', 'Arrêt automatique') + ' ' + stamp
+    return stamp
 
 
 def run_requests(parent, jobs, success=None, *, skipped=0):
@@ -839,6 +862,17 @@ def run_requests(parent, jobs, success=None, *, skipped=0):
             return
         if parent is not None and sip.isdeleted(parent):
             return
+        if jobs[0][1] == 'renew':
+            refresh = getattr(parent, '_refresh_sessions', None)
+            if refresh:
+                refresh()
+            affected = [r['id'][:6] for r in results if isinstance(r, dict) and r.get('auto_idle')]
+            if affected:
+                QMessageBox.warning(parent, heading(), tr(
+                    '旧版宿主已续时，但空闲回收仍然有效。请在「更多」中取消自动回收或重新接管。',
+                    'Older host extended the deadline but idle cleanup is still on. Disable it under More or reattach.',
+                    'Ancien hôte : arrêt automatique toujours actif. Désactivez-le dans Plus ou reprenez la session.')
+                    + '\n#' + ', #'.join(affected))
         if success:
             if errors:
                 QMessageBox.warning(parent, heading(), '\n'.join(errors))
@@ -1135,7 +1169,12 @@ def session_detail(info):
     }
     if info.get('error'):
         return reasons.get(info.get('outcome'), state(info) if info.get('outcome') else str(info['error']))
-    return '\n'.join(filter(None, [label(info), info.get('title') if info.get('tab_name') else '', info.get('cwd')]))
+    lines = [label(info), info.get('title') if info.get('tab_name') else '', info.get('current_cwd') or info.get('cwd')]
+    if 'features' not in info:
+        lines.append(tr('旧版宿主，部分操作不可用。新建保活终端可使用全部功能。',
+                        'Older host. Start a new persistent terminal for all features.',
+                        'Ancien hôte. Créez un terminal persistant pour toutes les fonctions.'))
+    return '\n'.join(filter(None, lines))
 
 
 def high_usage(info, cpu):
@@ -1185,6 +1224,15 @@ def manager(win, focus_sid=None):
     settings.setToolTip(settings.accessibleName())
     options = QMenu(settings)
     settings.setMenu(options)
+    hover = options.addAction(tr('悬停预览输出', 'Preview output on hover', 'Aperçu au survol'))
+    hover.setCheckable(True)
+    hover.setChecked(app_config.read_config().get('session_hover_preview', True) is True)
+
+    def toggle_hover(enabled):
+        if not app_config.update_config({'session_hover_preview': enabled}):
+            QMessageBox.warning(dialog, heading(), tr('保存失败', 'Save failed', 'Échec de sauvegarde'))
+    hover.triggered.connect(toggle_hover)
+    options.addSeparator()
     limit = options.addAction(tr('托管数量上限…', 'Session limit…', 'Limite de sessions…'))
 
     def set_limit():
@@ -1226,8 +1274,22 @@ def manager(win, focus_sid=None):
     layout.addLayout(totals)
 
     class Row(QTreeWidgetItem):
+        def setText(self, col, text):
+            if self.text(col) != text:
+                super().setText(col, text)
+
+        def setToolTip(self, col, text):
+            if self.toolTip(col) != text:
+                super().setToolTip(col, text)
+
+        def setForeground(self, col, color):
+            if self.foreground(col).color() != color:
+                super().setForeground(col, color)
+
         def __lt__(self, other):
             col = self.treeWidget().sortColumn()
+            if self.favorite != other.favorite:
+                return self.favorite == (self.treeWidget().header().sortIndicatorOrder() == Qt.SortOrder.AscendingOrder)
             if col in (1, 2, 3, 4, 5, 9):
                 return self.values[col] < other.values[col]
             return self.text(col).casefold() < other.text(col).casefold()
@@ -1248,7 +1310,7 @@ def manager(win, focus_sid=None):
             if event.type() == QEvent.Type.ToolTip:
                 node = self.itemAt(event.pos())
                 row = items.get(node.data(0, Qt.ItemDataRole.UserRole)) if node else None
-                if row and detached(row) and row.get('lease'):
+                if hover.isChecked() and row and detached(row) and row.get('lease'):
                     hover_preview(row, event.globalPos())
                     return True
             return super().viewportEvent(event)
@@ -1321,7 +1383,7 @@ def manager(win, focus_sid=None):
             hover_busy = False
             current = items.get(sid)
             node = tree.itemAt(tree.viewport().mapFromGlobal(QCursor.pos()))
-            if (current and detached(current) and current.get('lease') == lease
+            if (hover.isChecked() and current and detached(current) and current.get('lease') == lease
                     and current['node'] is node and dialog.isActiveWindow()):
                 body = session_detail(current) + '\n\n' + '\n'.join(lines)
                 QToolTip.showText(pos, '<pre>' + escape(body.rstrip()) + '</pre>', tree.viewport(),
@@ -1351,6 +1413,16 @@ def manager(win, focus_sid=None):
         attach_group(win, rows)
 
     def preview(info):
+        if info.get('saved_screen'):
+            try:
+                lines = host.read_local(info['id'], '.screen')
+                if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+                    raise ValueError()
+            except host.ERRORS:
+                QMessageBox.warning(dialog, heading(), tr('画面已失效', 'Screen unavailable', 'Écran indisponible'))
+                return
+            show_output(info, lines)
+            return
         run_requests(dialog, [(info['id'], 'preview', dict(lease=info.get('lease')))],
                      lambda result: show_output(info, result['lines']))
 
@@ -1385,6 +1457,15 @@ def manager(win, focus_sid=None):
     favorite.setCheckable(True)
     auto_idle = actions.addAction(tr('空闲一小时自动回收', 'Stop after one idle hour', 'Arrêt après une heure d’inactivité'))
     auto_idle.setCheckable(True)
+    capture = actions.addAction(tr('异常退出时保留画面…', 'Keep screen on failure…', 'Conserver l’écran en cas d’échec…'))
+    capture.setCheckable(True)
+    recheck = actions.addAction(tr('重新检查残留进程…', 'Check remaining processes…', 'Vérifier les processus…'))
+    erase = actions.addAction(tr('删除保存的画面', 'Delete saved screen', 'Supprimer la capture'))
+    actions.addSeparator()
+    new_window = actions.addAction(tr('在新窗口接管', 'Attach in new window', 'Reprendre dans une nouvelle fenêtre'))
+    project = actions.addAction(tr('打开项目目录', 'Open project folder', 'Ouvrir le dossier du projet'))
+    copy_cwd = actions.addAction(tr('复制工作目录', 'Copy working directory', 'Copier le dossier courant'))
+    copy_pid = actions.addAction(tr('复制进程 ID', 'Copy process ID', 'Copier le PID'))
     actions.addSeparator()
 
     def set_option(row, op, **kwargs):
@@ -1403,6 +1484,50 @@ def manager(win, focus_sid=None):
                 'Stop after one idle hour? Activity or reattaching cancels this setting.',
                 'Arrêt après une heure inactive ? Toute activité ou reprise annule ce réglage.')):
             set_option(row, 'auto_idle', enabled=not row.get('auto_idle'))
+
+    def toggle_capture(row):
+        enabled = not row['capture']
+        if enabled and not confirm(dialog, label(row) + '\n' + tr(
+                '仅本次后台有效。每 5 秒将可见画面（最多 100 行，可能含敏感内容）以明文保存在本机。接管、关闭此功能或正常结束时删除。异常退出后可在 24 小时内查看。',
+                'Save up to 100 visible lines locally as plain text every 5 seconds? May contain secrets. Deleted on attach, disable or normal exit. Available for 24 h after failure.',
+                'Enregistrer localement en clair jusqu’à 100 lignes toutes les 5 s ? Données potentiellement sensibles. Suppression à la reprise, à la désactivation ou à la fin normale. Disponible 24 h après un échec.')):
+            return
+        set_option(row, 'capture', enabled=enabled)
+
+    def remove_screen(row):
+        try:
+            host.credential(row['id']).with_suffix('.screen').unlink(missing_ok=True)
+            dialog._refresh_sessions()
+        except OSError as exc:
+            QMessageBox.warning(dialog, heading(), str(exc))
+
+    def check_processes(row):
+        try:
+            processes, unknown = host.check_remaining(row['id'])
+        except (TypeError, KeyError, *host.ERRORS):
+            processes, unknown = [], True
+        lines = [f'{pid} · {name}' for pid, name in processes]
+        if unknown:
+            lines.append(tr('无法核实完整进程树，请检查系统进程列表。', 'Check the system process list. Some identities could not be verified.',
+                            'Vérifiez la liste des processus du système.'))
+        elif not lines:
+            lines.append(tr('已记录的进程均已退出。', 'All recorded processes have exited.', 'Tous les processus enregistrés sont arrêtés.'))
+        show_output(row, lines)
+
+    def attach_new(row):
+        window = win._open_new_window(empty=True)
+        if window is None:
+            QMessageBox.warning(dialog, heading(), tr('无法打开窗口', 'Cannot open window', 'Ouverture impossible'))
+            return
+        dialog.accept()
+        quick_attach(window, [row])
+
+    def open_project(row):
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        path = row['cwd']
+        if not os.path.isdir(path) or not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+            QMessageBox.warning(dialog, heading(), tr('无法打开项目目录', 'Cannot open project folder', 'Dossier inaccessible'))
 
     def change_duration(i):
         renew(dialog, i['id'], i['ttl'], lease=i.get('lease'), expected=i['deadline'])
@@ -1449,6 +1574,14 @@ def manager(win, focus_sid=None):
     rename.triggered.connect(lambda: rename_row(picked_targets[0]))
     favorite.triggered.connect(lambda checked: set_option(picked_targets[0], 'favorite', enabled=checked))
     auto_idle.triggered.connect(lambda: toggle_idle(picked_targets[0]))
+    capture.triggered.connect(lambda: toggle_capture(picked_targets[0]))
+    recheck.triggered.connect(lambda: check_processes(picked_targets[0]))
+    erase.triggered.connect(lambda: remove_screen(picked_targets[0]))
+    new_window.triggered.connect(lambda: attach_new(picked_targets[0]))
+    project.triggered.connect(lambda: open_project(picked_targets[0]))
+    copy_cwd.triggered.connect(lambda: QApplication.clipboard().setText(
+        picked_targets[0].get('current_cwd') or picked_targets[0]['cwd']))
+    copy_pid.triggered.connect(lambda: QApplication.clipboard().setText(str(picked_targets[0]['pid'])))
     options.addSeparator()
     cleanup = options.addAction('')
     idle_targets = []
@@ -1470,6 +1603,9 @@ def manager(win, focus_sid=None):
         ram_text = f'{sum(ram) / 1048576:.1f} MiB' if len(ram) == len(background) else '—'
         stopping = sum(bool(i.get('ending')) for i in items.values())
         counts = f'{heading()} {len(background)}'
+        legacy = sum('features' not in i for i in background)
+        if legacy:
+            counts += '  ·  ' + tr('旧版宿主', 'Older hosts', 'Anciens hôtes') + f' {legacy}'
         if stopping:
             counts += '  ·  ' + tr('结束中', 'Stopping', 'Arrêt en cours') + f' {stopping}'
         summary.setText(counts + (f'  ·  CPU {cpu_text}  ·  {ram_text}' if background else ''))
@@ -1495,7 +1631,10 @@ def manager(win, focus_sid=None):
         picked = selected()
         valid = len(picked) == 1 and not picked[0].get('error') and not picked[0].get('ending')
         open_btn.setEnabled(valid or (bool(picked) and all(map(detached, picked))))
-        preview_btn.setEnabled(valid)
+        single = picked[0] if len(picked) == 1 else {}
+        preview_btn.setEnabled(valid or bool(single.get('saved_screen')))
+        preview_btn.setToolTip(tr('只读查看上次保存的画面', 'View saved screen (read only)', 'Voir la capture en lecture seule')
+                               if single.get('saved_screen') else '')
         force = len(picked) == 1 and bool(picked[0].get('can_force'))
         end.setText(tr('强制结束…', 'Force stop…', 'Forcer l’arrêt…') if force else end_text)
         stoppable = bool(picked) and all(map(detached, picked))
@@ -1506,6 +1645,14 @@ def manager(win, focus_sid=None):
         change.setEnabled(valid)
         plus.setEnabled(stoppable and any(i['deadline'] for i in picked))
         editable = valid and stoppable and 'favorite' in picked[0]
+        capture.setEnabled(editable and 'capture' in single)
+        capture.setChecked(bool(single.get('capture')))
+        recheck.setVisible(single.get('outcome') == 'unverified')
+        erase.setVisible(bool(single.get('saved_screen')))
+        new_window.setEnabled(bool(win and valid and stoppable))
+        project.setEnabled(valid and bool(single.get('cwd')))
+        copy_cwd.setEnabled(valid and bool(single.get('current_cwd') or single.get('cwd')))
+        copy_pid.setEnabled(valid and bool(single.get('pid')))
         rename.setEnabled(editable)
         favorite.setEnabled(editable)
         favorite.setChecked(bool(editable and picked[0].get('favorite')))
@@ -1528,6 +1675,12 @@ def manager(win, focus_sid=None):
                            (plus, lambda: extend_many(dialog, [row])), (change, lambda: change_duration(row)),
                            (end, lambda: stop([row]))):
             menu.addAction(button.text(), fn).setEnabled(button.isEnabled())
+        if new_window.isEnabled():
+            menu.addAction(new_window.text(), lambda: attach_new(row))
+        if project.isEnabled():
+            menu.addAction(project.text(), lambda: open_project(row))
+        if row.get('outcome') == 'unverified':
+            menu.addAction(recheck.text(), lambda: check_processes(row))
         if detached(row) and 'favorite' in row:
             menu.addAction(rename.text(), lambda: rename_row(row))
             star = menu.addAction(favorite.text(), lambda: set_option(row, 'favorite', enabled=not row['favorite']))
@@ -1547,7 +1700,7 @@ def manager(win, focus_sid=None):
             hidden = bool(i.get('outcome') and i['outcome'] != 'unverified' and not history.isChecked()) or query not in text.casefold()
             mode = quick.currentIndex()
             if mode == 1:
-                hidden |= not (detached(i) and bool(i.get('deadline')) and i['deadline'] <= time.time() + 300)
+                hidden |= not (detached(i) and bool(effective_deadline(i)) and effective_deadline(i) <= time.time() + 300)
             elif mode == 2:
                 hidden |= not i.get('waiting', False)
             elif mode == 3:
@@ -1594,20 +1747,29 @@ def manager(win, focus_sid=None):
                 tree.takeTopLevelItem(tree.indexOfTopLevelItem(group))
                 del groups[folder]
 
-    def refresh(rows):
+    def refresh(rows, *, partial=False):
         nonlocal focus_sid
+        if not partial:
+            publish = getattr(QApplication.instance(), '_publish_session_summary', None)
+            if win and publish:
+                publish([{k: v for k, v in i.items() if k != 'node'} for i in rows if not i.get('outcome')])
         now = time.time()
         tree.setSortingEnabled(False)
         nodes = {sid: i['node'] for sid, i in items.items()}
         tree.setRootIsDecorated(grouped.isChecked())
-        items.clear()
+        if not partial:
+            items.clear()
         live = {i['id'] for i in rows}
-        for i in sorted(rows, key=lambda x: x.get('deadline') or float('inf')):
+        for i in sorted(rows, key=lambda x: effective_deadline(x) or float('inf')):
             sid = i['id']
             if (sid, i.get('lease')) in pending:
                 i.update(ending=True, can_force=False)
             items[sid] = i
             node = nodes.pop(sid, None)
+            # The final scan includes the same dictionaries already delivered
+            # incrementally. Don't sample CPU twice or repaint unchanged rows.
+            if node is not None and i.get('node') is node:
+                continue
             parent = project_parent(i)
             if node is not None and (node.parent() or tree.invisibleRootItem()) is not parent:
                 old_parent = node.parent() or tree.invisibleRootItem()
@@ -1617,7 +1779,8 @@ def manager(win, focus_sid=None):
                 node = Row(parent)
                 node.setData(0, Qt.ItemDataRole.UserRole, sid)
             i['node'] = node
-            node.values = {1: i.get('deadline') or float('inf'), 2: now - i.get('started', now),
+            node.favorite = bool(i.get('favorite'))
+            node.values = {1: effective_deadline(i) or float('inf'), 2: now - i.get('started', now),
                            3: -1, 4: i.get('rss', -1), 5: i.get('last_output') or 0,
                            9: len(i['jobs']) - 1 if i.get('jobs') else -1}
             node.setText(9, str(node.values[9]) if node.values[9] >= 0 else '—')
@@ -1644,12 +1807,14 @@ def manager(win, focus_sid=None):
                 if i.get('stamp'):
                     node.setText(1, time.strftime('%m-%d %H:%M', time.localtime(i['stamp'])))
                 continue
-            remaining = max(0, int((i['deadline'] - now + 59) // 60)) if i['deadline'] and not i.get('ending') else 0
+            due = effective_deadline(i)
+            remaining = max(0, int((due - now + 59) // 60)) if due and not i.get('ending') else 0
             expires = f'{remaining // 60}h {remaining % 60}m' if remaining else deadline(i)
+            if i.get('auto_idle') and not i.get('idle_deadline'):
+                expires = tr('回收时间未知', 'Unknown', 'Inconnu')
             node.setText(1, '—' if i.get('ending') else expires)
             node.setToolTip(1, deadline(i))
-            node.setText(3, '')
-            node.setText(4, '')
+            cpu_text = ram_text = ''
             if i.get('last_output'):
                 node.setText(5, time.strftime('%H:%M:%S', time.localtime(i['last_output'])))
             mins = int((now - i['started']) / 60)
@@ -1657,18 +1822,25 @@ def manager(win, focus_sid=None):
             if sid in last and 'cpu_time' in i:
                 ts, cpu = last[sid]
                 node.values[3] = max(0, i['cpu_time'] - cpu) * 100 / max(.01, now - ts)
-                node.setText(3, f'{node.values[3]:.1f}%')
+                cpu_text = f'{node.values[3]:.1f}%'
             if 'rss' in i and 'cpu_time' in i:
                 last[sid] = now, i['cpu_time']
-                node.setText(4, f"{i['rss']/1048576:.1f} MiB")
-        for sid in last.keys() - live:
-            del last[sid]
-        for node in nodes.values():
-            (node.parent() or tree.invisibleRootItem()).removeChild(node)
-        prune_groups()
+                ram_text = f"{i['rss']/1048576:.1f} MiB"
+            node.setText(3, cpu_text)
+            node.setText(4, ram_text)
+            for col, high in ((3, node.values[3] >= 80), (4, node.values[4] >= 2 * 1024 ** 3)):
+                node.setForeground(col, QColor(('#aa172b' if light else '#ff939c') if high else theme['text']))
+        if not partial:
+            for sid in last.keys() - live:
+                del last[sid]
+            for node in nodes.values():
+                (node.parent() or tree.invisibleRootItem()).removeChild(node)
+            prune_groups()
         update_summary()
         tree.setSortingEnabled(True)
         apply_filter()
+        if partial:
+            summary.setText(summary.text() + tr('  ·  正在刷新…', '  ·  Refreshing…', '  ·  Actualisation…'))
         if focus_sid in items:
             history.setChecked(True)
             if items[focus_sid]['node'].parent():
@@ -1700,8 +1872,17 @@ def manager(win, focus_sid=None):
     for button in dialog.findChildren(QPushButton):
         button.setAutoDefault(False)
     enable()
+    dialog._partial_sessions = lambda rows: refresh(rows, partial=True)
+    app = QApplication.instance()
     dialog._refresh_sessions = poll(dialog, 'metrics', refresh, 2000, history=True)
-    dialog.exec()
+    app._manager_sampling = True
+    try:
+        dialog.exec()
+    finally:
+        app._manager_sampling = False
+        trigger = getattr(app, '_refresh_sessions', None)
+        if win and trigger:
+            trigger()
     view = dict(grouped=grouped.isChecked(), size=[dialog.width(), dialog.height()],
                 widths=[tree.columnWidth(c) for c in range(tree.columnCount())],
                 column=tree.header().sortIndicatorSection(),
@@ -1725,10 +1906,14 @@ def extend_many(parent, items):
     run_requests(parent, jobs, skipped=len(items) - len(jobs))
 
 
-def poll(parent, op, callback, interval, *, history=False, active=None):
+def poll(parent, op, callback, interval, *, history=False, active=None, wall_clock=time.time):
+    from collections import deque
+    partial = getattr(parent, '_partial_sessions', None)
+    updates = deque()
+
     def collect():
         try:
-            rows = list(host.sessions(op))
+            rows = list(host.sessions(op, progress=updates.append) if partial else host.sessions(op))
             if history:
                 live = {i['id'] for i in rows}
                 rows.extend(i for i in host.recent_exits() if i['id'] not in live)
@@ -1744,16 +1929,33 @@ def poll(parent, op, callback, interval, *, history=False, active=None):
     pending = False
     requested = False
 
+    next_scan = 0
+    last_tick = wall_clock()
+
     def refresh():
-        nonlocal requested
+        nonlocal requested, next_scan
+        next_scan = 0
         # Don't start overlapping scans or publish a pre-stop snapshot.
         requested = pending
         if not pending:
             timer.start(1)
 
     def tick():
-        nonlocal pending, requested
+        nonlocal pending, requested, last_tick, next_scan
+        now = wall_clock()
+        # A gap in wall time also detects wake on systems that pause monotonic time.
+        resumed = now < last_tick or now - last_tick > 3
+        last_tick = now
+        if resumed:
+            next_scan = 0
+            requested = pending
+        if not pending and now < next_scan:
+            timer.setInterval(max(1, min(1000, int((next_scan - now) * 1000))))
+            return
+        if pending and not result and updates and not requested:
+            partial([updates.popleft() for _ in range(len(updates))])
         if result:
+            updates.clear()
             pending = False
             rows = result.pop()
             if rows is None:
@@ -1762,7 +1964,14 @@ def poll(parent, op, callback, interval, *, history=False, active=None):
                 return
             if not requested:
                 stopping = isinstance(parent, QDialog) and any(row.get('ending') for row in rows)
-                timer.setInterval(250 if stopping else interval)
+                if stopping:
+                    timer.setInterval(250)
+                elif not rows and not isinstance(parent, QDialog):
+                    next_scan = now + max(interval, 10000) / 1000
+                    timer.setInterval(1000)
+                else:
+                    next_scan = now + interval / 1000
+                    timer.setInterval(min(interval, 1000))
                 callback(rows)
                 return
             requested = False
@@ -1869,6 +2078,7 @@ class ExpiryContext(NamedTuple):
     lease: str
     deadline: float
     title: str
+    idle_revision: int | None = None
 
 
 class TaskContext(NamedTuple):
@@ -1966,8 +2176,12 @@ def tray():
                                          bool(i.get('working')), i.get('detached_at'))
                     for i in background if i.get('notifications')}
         contexts.update((i['id'], i['outcome']) for i in rows if i.get('outcome'))
-        expiry = {i['id']: ExpiryContext(i['lease'], i['deadline'], label(i))
-                  for i in background if i.get('lease') and i.get('deadline')}
+        expiry = {}
+        for row in background:
+            due = effective_deadline(row)
+            if due and row.get('lease'):
+                revision = row.get('revision') if due == row.get('idle_deadline') else None
+                expiry[row['id']] = ExpiryContext(row['lease'], due, label(row), revision)
 
         def current(sid, context):
             if isinstance(context, ExpiryContext):
@@ -1996,7 +2210,7 @@ def tray():
         icon.setToolTip(f'{heading()} ({len(background)})')
         icon.show()
         menu.clear()
-        warned.intersection_update((i['id'], i['deadline']) for i in background)
+        warned.intersection_update((i['id'], effective_deadline(i)) for i in background)
         enabled = [i for i in background if i.get('notifications', True)]
         due = alerts.forgotten(enabled, time.time())
         for idle in alerts.idle_shells(background, time.time()):
@@ -2035,12 +2249,15 @@ def tray():
             group.addAction(tr('接管', 'Attach', 'Reprendre'), lambda _, x=i: reopen(x['id'], x.get('detached_at')))
             group.addAction(tr('修改期限', 'Duration', 'Durée'), lambda _, x=i: renew(None, x['id'], x['ttl'], lease=x.get('lease'), expected=x['deadline']))
             group.addAction(tr('结束…', 'End…', 'Arrêter…'), lambda _, x=i: end_sessions(None, [x]))
-            key = i['id'], i['deadline']
-            if i['id'] in expiry and 0 < i['deadline'] - time.time() <= 300 and key not in warned:
+            context = expiry.get(i['id'])
+            key = i['id'], effective_deadline(i)
+            if context and 0 < context.deadline - time.time() <= 300 and key not in warned:
                 warned.add(key)
-                notify(label(i), tr('即将到期，点击续时 2 小时', 'Expiring soon. Click to extend by 2 h',
-                                    'Expiration proche. Cliquez pour prolonger de 2 h') + ' · ' + deadline(i),
-                       i['id'], expiry[i['id']])
+                message = (tr('即将空闲回收，点击取消回收', 'Idle cleanup soon. Click to cancel',
+                              'Arrêt automatique imminent. Cliquez pour annuler') if context.idle_revision is not None else
+                           tr('即将到期，点击续时 2 小时', 'Expiring soon. Click to extend by 2 h',
+                              'Expiration proche. Cliquez pour prolonger de 2 h'))
+                notify(label(i), message + ' · ' + deadline(i), i['id'], context)
         menu.addSeparator()
         menu.addAction(heading() + '…', lambda: reopen())
         menu.addAction(tr('结束全部后台终端…', 'End all detached…', 'Tout arrêter…'),
@@ -2051,6 +2268,12 @@ def tray():
         if target and isinstance(target_context, ExpiryContext):
             sid, context = target, target_context
             target = ''
+            if context.idle_revision is not None:
+                if confirm(None, context.title + '\n' + tr('取消本次空闲回收？原保活期限不变。',
+                       'Cancel idle cleanup? The regular deadline remains.', 'Annuler l’arrêt automatique sans changer l’échéance ?')):
+                    run_requests(None, [(sid, 'auto_idle', dict(lease=context.lease, enabled=False,
+                                                                 revision=context.idle_revision))])
+                return
             if confirm(None, context.title + '\n' + tr('从原到期时间续时两小时？', 'Extend the deadline by two hours?',
                                                        'Prolonger le délai de deux heures ?')):
                 extend_session(None, dict(id=sid, lease=context.lease, deadline=context.deadline))

@@ -149,8 +149,51 @@ def retire_dead_host(file):
         return False
 
 
+def save_local(sid, suffix, data):
+    """Atomic private sidecar. Screen capture requires an explicit per-detach opt-in."""
+    import tempfile
+    path = credential(sid).with_suffix(suffix)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.pending-')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(data, stream, ensure_ascii=False)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def read_local(sid, suffix):
+    path = credential(sid).with_suffix(suffix)
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1048576:
+        raise ValueError('No local record')
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def check_remaining(sid):
+    """Never signal a PID from a record. Match both PID and creation time."""
+    import psutil
+    record = read_local(sid, '.check')
+    remaining = []
+    unknown = not record['complete']
+    for pid, stamp in record['tasks']:
+        try:
+            process = psutil.Process(pid)
+            if process.create_time() == stamp and not _zombie(process):
+                remaining.append((pid, process.name()))
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.Error:
+            unknown = True
+    return remaining, unknown
+
+
 def record_exit(file, reason, *, notify=False):
-    # Keep only an opaque id and a reason. Never persist command or screen data.
+    # Exit records themselves contain only a reason.
+    if reason not in ('failed', 'lost', 'unverified'):
+        try:
+            file.with_suffix('.screen').unlink(missing_ok=True)
+        except OSError:
+            pass
     try:
         with file.with_suffix('.exit').open('x') as stream:
             stream.write(reason)
@@ -167,12 +210,16 @@ def recent_exits():
         try:
             stamp = path.stat().st_mtime
             if time.time() - stamp > 86400:
+                for suffix in ('.notice', '.screen', '.check'):
+                    path.with_suffix(suffix).unlink(missing_ok=True)
                 path.unlink()
-                path.with_suffix('.notice').unlink(missing_ok=True)
                 continue
             reason = path.read_text() if path.stat().st_size < 32 else ''
             if reason in ('lost', 'completed', 'expired', 'ended', 'failed', 'unverified', 'idle'):
-                yield dict(id=path.stem, error=reason, outcome=reason, stamp=stamp)
+                row = dict(id=path.stem, error=reason, outcome=reason, stamp=stamp)
+                if reason in ('failed', 'lost', 'unverified') and path.with_suffix('.screen').is_file():
+                    row['saved_screen'] = True
+                yield row
         except (OSError, UnicodeError):
             continue
 
@@ -202,7 +249,7 @@ def end_args(info):
     return args
 
 
-def sessions(op='status'):
+def sessions(op='status', *, progress=None):
     def query(file):
         try:
             return request(file.stem, op)
@@ -217,9 +264,14 @@ def sessions(op='status'):
         yield from filter(None, map(query, files))
         return
     # Limit simultaneous connections. Keep registry order for stable selections.
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     with ThreadPoolExecutor(max_workers=min(4, len(files))) as pool:
-        yield from filter(None, pool.map(query, files))
+        tasks = [pool.submit(query, file) for file in files]
+        if progress:
+            for task in as_completed(tasks):
+                if task.result():
+                    progress(task.result())
+        yield from filter(None, (task.result() for task in tasks))
 
 
 def executable():
@@ -317,6 +369,9 @@ class Host:
         self.received_input = False
         self.tab_name = ''
         self.favorite = False
+        self.capture = False
+        self.capture_seq = -1
+        self.next_capture = 0
         self.idle_since = None
         self.idle_cpu = None
         self.idle_seq = None
@@ -411,13 +466,23 @@ class Host:
             except OSError:
                 pass
 
+    def checkpoint(self):
+        if self.capture and self.capture_seq != self.seq:
+            lines = [line.rstrip()[:1500] for line in self.screen.display[-100:]]
+            save_local(self.sid, '.screen', lines)
+            self.capture_seq = self.seq
+        self.next_capture = time.monotonic() + 5
+
     def info(self, metrics=False):
         result = dict(id=self.sid, protocol=PROTOCOL, revision=self.policy_revision, lease=self.lease, title=self.title, cwd=self.cwd,
                       attached=self.owner is not None, ttl=self.ttl, deadline=self.deadline,
                       pid=self.process.pid, started=self.started, ending=self.ending,
                       host=os.getpid(), last_output=self.last_output,
                       detached_at=None if self.owner else self.detached_at)
-        result.update(tab_name=self.tab_name, favorite=self.favorite, auto_idle=self.idle_since is not None)
+        result.update(tab_name=self.tab_name, favorite=self.favorite, auto_idle=self.idle_since is not None,
+                      capture=self.capture, features=['idle_deadline', 'capture', 'renew_cancels_idle'])
+        if self.idle_since is not None:
+            result['idle_deadline'] = self.idle_wall
         if not self.owner and not self.ending:
             import psutil
             try:
@@ -484,7 +549,7 @@ class Host:
             return dict(ending=True)
         if self.ending or self.done.is_set():
             raise OSError('Session ending')
-        if op in ('rename', 'favorite', 'auto_idle'):
+        if op in ('rename', 'favorite', 'auto_idle', 'capture'):
             if self.owner or not self.lease or args.get('lease') != self.lease:
                 raise OSError('Background session changed')
             if op == 'rename':
@@ -496,17 +561,33 @@ class Host:
                 enabled = args.get('enabled')
                 if type(enabled) is not bool:
                     raise ValueError('Invalid setting')
-                if op == 'favorite':
+                if op == 'capture':
+                    self.capture = enabled
+                    self.capture_seq = -1
+                    if enabled:
+                        try:
+                            self.checkpoint()
+                        except OSError:
+                            self.capture = False
+                            raise
+                    else:
+                        credential(self.sid).with_suffix('.screen').unlink(missing_ok=True)
+                elif op == 'favorite':
                     self.favorite = enabled
+                elif 'revision' in args and self.policy_revision != args['revision']:
+                    raise OSError('Session policy changed')
                 elif enabled:
                     info = self.info(True)
                     if not info.get('idle_verified') or 'cpu_time' not in info:
                         raise OSError('Shell is no longer idle')
                     self.idle_since = time.monotonic()
+                    self.idle_wall = time.time() + 3600
                     self.idle_cpu = info['cpu_time']
                     self.idle_seq = self.seq
                 else:
                     self.idle_since = None
+                if op == 'auto_idle':
+                    self.policy_revision += 1
             return self.info()
         if op == 'notifications':
             if self.owner or not self.lease or args.get('lease') != self.lease or type(args.get('enabled')) is not bool:
@@ -528,6 +609,9 @@ class Host:
                 raise OSError('Deadline changed. Refresh and retry.')
             if not args.get('extend'):
                 if self.ttl == ttl:
+                    if self.idle_since is not None:
+                        self.idle_since = None
+                        self.policy_revision += 1
                     return self.info()
                 self.ttl = ttl
                 self.last_extend = None
@@ -539,6 +623,7 @@ class Host:
                     return self.info()
                 self.last_extend = (self.deadline, ttl, self.deadline + ttl)
                 self.extended_at = time.monotonic()
+            self.idle_since = None
             self.policy_revision += 1
             if not self.owner:
                 base = self.deadline if args.get('extend') and self.deadline else time.time()
@@ -580,6 +665,9 @@ class Host:
                 else:
                     if self.owner or self.ending or self.done.is_set() or args['protocol'] != PROTOCOL:
                         raise OSError('Session unavailable or already attached')
+                    if self.capture:
+                        credential(self.sid).with_suffix('.screen').unlink(missing_ok=True)
+                        self.capture = False
                     self.lease = None
                     self.idle_since = None
                     self.notify_exit = False
@@ -707,6 +795,11 @@ class Host:
         expired = idle = False
         while not self.done.wait(.1):
             with self.lock:
+                if self.capture and time.monotonic() >= self.next_capture:
+                    try:
+                        self.checkpoint()
+                    except OSError:
+                        self.next_capture = time.monotonic() + 30
                 expired = self.deadline is not None and time.time() >= self.deadline
                 idle = not self.ending and not expired and self.idle_due(time.monotonic())
                 if self.ending or expired or idle:
@@ -727,6 +820,11 @@ class Host:
             self.outcome = 'expired' if expired else 'ended'
         else:
             self.outcome = 'completed' if self.status == 0 else 'failed'
+        if self.capture and self.outcome in ('failed', 'unverified'):
+            try:
+                self.checkpoint()
+            except OSError:
+                pass
 
     def terminate(self):
         import psutil
@@ -737,6 +835,14 @@ class Host:
             inspected = False
             children = []
         tasks = children + [self.process]
+
+        def unverified():
+            try:
+                save_local(self.sid, '.check', dict(complete=inspected,
+                           tasks=[(p.pid, p.create_time()) for p in tasks]))
+            except (psutil.Error, OSError, TypeError):
+                pass
+            return False
         for p in tasks:
             try:
                 p.terminate()
@@ -748,7 +854,7 @@ class Host:
         while time.monotonic() < until:
             alive = [p for p in tasks if p.is_running() and not _zombie(p)]
             if not alive:
-                return inspected
+                return inspected or unverified()
             # Interactive shells often ignore TERM. Once their jobs have
             # finished, give the shell the normal terminal hangup signal.
             # Never signal a process group or cut short a job's grace period.
@@ -774,9 +880,9 @@ class Host:
         until = time.monotonic() + 1
         while any(p.is_running() and not _zombie(p) for p in tasks):
             if time.monotonic() >= until:
-                return False
+                return unverified()
             time.sleep(.025)
-        return inspected
+        return inspected or unverified()
 
 
 def _abandon(file):
