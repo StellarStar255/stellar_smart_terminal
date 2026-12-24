@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.47 更新说明](docs/releases/v1.36.47.md) — 移到回收站前可直接核对和复制完整路径。iPhone 端精简了终端名称，并支持短暂保留连接和设置后台预览。
+[v1.36.48 更新说明](docs/releases/v1.36.48.md) — 可让指定终端在关闭窗口后继续运行，随时从「后台终端」接管。iPhone 支持在顶部下拉查看历史输出，新建终端时可选择项目。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

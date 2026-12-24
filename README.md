@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.47 release notes](docs/releases/v1.36.47.md) — Review and copy full paths before moving files to Trash. The iPhone companion adds shorter terminal names and options for switching apps.
+[v1.36.48 release notes](docs/releases/v1.36.48.md) — Keep selected terminals running after closing the window, then reconnect from the Background menu. On iPhone, scroll through earlier output and choose a project when opening a terminal.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
