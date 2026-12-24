@@ -15,14 +15,14 @@ BUNDLE = "dev.stellar.smartterminal.phone"
 
 
 def output(*args, **kwargs):
-    return subprocess.check_output(args, cwd=ROOT, text=True, **kwargs).strip()
+    return subprocess.check_output(args, cwd=ROOT, encoding="utf-8", **kwargs).strip()
 
 
 def device_info(*args):
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "result.json"
         output("xcrun", "devicectl", *args, "--timeout", "30", "--json-output", path)
-        return json.loads(path.read_text())["result"]
+        return json.loads(path.read_text(encoding="utf-8"))["result"]
 
 
 def choose(devices, wanted):
@@ -77,7 +77,7 @@ def main():
     if args.check:
         print("USB 连接、解锁状态和开发团队检查通过。")
         return
-    version = re.search(r'^version = "([0-9.]+)"', (ROOT / "pyproject.toml").read_text(), re.M)[1]
+    version = re.search(r'^version = "([0-9.]+)"', (ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M)[1]
     revision = output("git", "rev-parse", "--short", "HEAD")
     if output("git", "status", "--porcelain", "--", "ios"):
         revision += " + 本地修改"
