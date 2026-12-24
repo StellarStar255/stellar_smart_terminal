@@ -144,7 +144,7 @@ class FoldoutToolBar(QToolBar):
         self._row.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         for action in self._expanded_actions:
             self.removeAction(action)
-            if not action.isVisible():
+            if not action.isVisible() and not action.property('dynamicVisibility'):
                 continue
             if action.isSeparator():
                 widget = _FlowSeparator(self._row, self.palette().mid().color().name())
@@ -154,7 +154,7 @@ class FoldoutToolBar(QToolBar):
                 widget = QToolButton(self._row)
                 widget.setDefaultAction(action)
             layout.addWidget(widget)
-            widget.show()
+            widget.setVisible(action.isVisible())
             if keyboard and action in hidden_actions:
                 overflow_controls.append(widget)
         # QToolBar otherwise sizes the new row at its minimum width before
@@ -633,7 +633,9 @@ class ToolbarMixin:
         from session_ui import setup_session_controls
         setup_session_controls(self)
         toolbar.addWidget(self.start_group)
-        toolbar.addWidget(self.background_btn)
+        self._background_action = toolbar.addWidget(self.background_btn)
+        self._background_action.setVisible(False)
+        self._background_action.setProperty('dynamicVisibility', True)
 
         # 停止按钮
         self.stop_btn = QPushButton(t("toolbar.stop"))
@@ -1299,7 +1301,8 @@ class ToolbarMixin:
         # 左右对齐 unpin QToolBar 的 12px padding（需减去 QToolBar/QWidgetAction
         # 内部约 3px 的隐式边距）
         self._flow_layout = FlowLayout(self._pinned_flow_widget, h_spacing=5, v_spacing=5,
-                                       shrinkable_widget=self.command_palette)
+                                       shrinkable_widget=self.command_palette,
+                                       companion_widget=self.background_btn)
         self._flow_layout.setContentsMargins(9, 2, 9, 2)
         self._pinned_flow_toolbar.addWidget(self._pinned_flow_widget)
         self._pinned_flow_widget.installEventFilter(self)
@@ -1545,8 +1548,8 @@ class ToolbarMixin:
 
             # 3. 恢复核心控件到 main_toolbar
             for w in self._core_toolbar_widgets:
-                self.main_toolbar.addWidget(w)
-                w.show()
+                action = self.main_toolbar.addWidget(w)
+                w.setVisible(action.isVisible())
 
             # 4. 按分组顺序将所有组按钮添加回 main_toolbar
             for group_name in effective_group_order:
@@ -1641,7 +1644,7 @@ class ToolbarMixin:
         for w in self._core_toolbar_widgets:
             w.setParent(self._pinned_flow_widget)
             self._flow_layout.addWidget(w)
-            w.show()
+            w.setVisible(w is not self.background_btn or self._background_action.isVisible())
 
         # 2. 按分组顺序添加所有组的按钮
         for group_name in effective_group_order:

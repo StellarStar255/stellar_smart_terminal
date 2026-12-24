@@ -368,7 +368,7 @@ def setup_session_controls(win):
     win.background_btn = QPushButton()
     win.background_btn.setObjectName('backgroundTerminals')
     win.background_btn.clicked.connect(lambda: open_background(win))
-    win._session_summary = (0, '', False)
+    win._session_summary = (0, '', False, False)
     refresh_session_controls(win)
 
 
@@ -383,15 +383,30 @@ def refresh_session_controls(win):
     show_session_summary(win, *win._session_summary)
 
 
-def show_session_summary(win, count, resources, unknown):
-    win._session_summary = count, resources, unknown
+def show_session_summary(win, count, resources, unknown, expiring=False):
+    win._session_summary = count, resources, unknown, expiring
     number = (f'{count}+' if count else '?') if unknown else str(count)
     text = tr('后台终端', 'Background', 'Arrière-plan') + ' · ' + number
     hint = heading() + ' · ' + number + resources
     if unknown:
         hint += '\n' + tr('部分终端暂时无法连接', 'Some terminals are unreachable', 'Certains terminaux sont injoignables')
-    win.background_btn.setText(text)
-    win.background_btn.setToolTip(hint)
+    button = win.background_btn
+    if expiring:
+        hint += '\n' + tr('有终端将在 5 分钟内到期', 'A terminal expires within 5 minutes',
+                          'Un terminal expire dans les 5 minutes')
+    if bool(button.property('expiring')) != expiring:
+        button.setProperty('expiring', expiring)
+        button.style().unpolish(button)
+        button.style().polish(button)
+        button.update()
+    button.setText(text)
+    visible = bool(count or unknown)
+    action = getattr(win, '_background_action', None)
+    if action is not None:
+        action.setVisible(visible)
+    if action is None or action not in win.main_toolbar.actions():
+        button.setVisible(visible)
+    button.setToolTip(hint)
     if hasattr(win, 'session_status'):
         win.session_status.setText(text + resources)
         win.session_status.setToolTip(hint)
@@ -501,7 +516,8 @@ class SessionUsage:
             memory = (f"{sum(i['rss'] for i in active) / 1048576:.0f} MiB"
                       if all('rss' in i for i in active) else '—')
             resources = f'   CPU {percent} · {memory}'
-        return len(active), resources, any(i.get('error') for i in rows)
+        expiring = any(i.get('deadline') and i['deadline'] - time.time() <= 300 for i in active)
+        return len(active), resources, any(i.get('error') for i in rows), expiring
 
 
 def install_session_status(win):
@@ -513,7 +529,7 @@ def install_session_status(win):
     app = QApplication.instance()
     if not hasattr(app, '_session_usage'):
         app._session_usage = SessionUsage()
-        app._session_summary = (0, '', False)
+        app._session_summary = (0, '', False, False)
 
         def windows():
             return [w for w in app.topLevelWidgets() if hasattr(w, 'session_status')]
@@ -531,7 +547,7 @@ def install_session_status(win):
                 return False
             if host.directory().is_dir():
                 return True
-            if app._session_summary != (0, '', False):
+            if app._session_summary != (0, '', False, False):
                 update([])
             return False
 

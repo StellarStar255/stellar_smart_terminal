@@ -1143,7 +1143,7 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
         for pinned in (True, False, True):
             win.pin_row2_checkbox.setChecked(pinned)
             QTest.qWait(60)
-            assert win.background_btn.isVisible() and win.start_options.isVisible()
+            assert win.start_options.isVisible()
             assert win.start_btn.height() == win.start_options.height()
             assert win.start_btn.geometry().right() + 1 == win.start_options.geometry().left()
             assert win.start_options.width() == 20
@@ -1161,18 +1161,18 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
             QTest.qWait(50)
 
         geometry = win.start_group.geometry()
-        hover(win.background_btn)
+        hover(win.manage_preset_btn)
         idle = win.start_options.grab().toImage()
         hover(win.start_btn)
         assert win.start_options.grab().toImage() != idle
         hover(win.start_options)
         assert win.start_group.underMouse()
-        hover(win.background_btn)
+        hover(win.manage_preset_btn)
         assert win.start_options.grab().toImage() == idle
         assert win.start_group.geometry() == geometry
-        for b in (win.background_btn, win.session_status):
-            QTest.mouseClick(b, Qt.MouseButton.LeftButton)
-        assert opened == [win, win]
+        assert not win.background_btn.isVisible()
+        QTest.mouseClick(win.session_status, Qt.MouseButton.LeftButton)
+        assert opened == [win]
         QTest.mouseClick(win.start_btn, Qt.MouseButton.LeftButton)
         assert calls[-1]['managed']['ttl'] == 1800
         menu = win.start_options.menu()
@@ -1194,7 +1194,7 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
         QTest.mouseClick(win.start_options, Qt.MouseButton.LeftButton)
         QTest.qWait(120)
         assert seen == [True] and len(calls) == 2 and 'managed' not in calls[-1]
-        hover(win.background_btn)
+        hover(win.manage_preset_btn)
         assert win.start_options.grab().toImage() == idle
         win.persistent_action.trigger()
         assert calls[-1]['managed']['ttl'] == 7200
@@ -1219,6 +1219,7 @@ def test_shared_background_indicator_and_attach(home):
         b.stop(detach=True)
         wait(lambda: first._session_summary[0] == second._session_summary[0] == 1, app, timeout=9)
         assert 'MiB' in first.session_status.text()
+        assert first.background_btn.isVisible() and second.background_btn.isVisible()
         assert first.background_btn.text() == second.background_btn.text()
         wait(lambda: '%' in second.session_status.text(), app, timeout=8)
         from PyQt6.QtTest import QTest
@@ -1236,6 +1237,7 @@ def test_shared_background_indicator_and_attach(home):
         wait(lambda: not first.tab_widget.tabIcon(idx).isNull(), app)
         assert first.tab_widget.tabToolTip(idx)
         wait(lambda: first._session_summary[0] == second._session_summary[0] == 0, app, timeout=8)
+        assert not first.background_btn.isVisible() and not second.background_btn.isVisible()
         assert 'MiB' not in second.session_status.text()
         term = first.terminal
         first._add_new_tab(tab_name='Garden')
@@ -1257,14 +1259,16 @@ def test_shared_background_indicator_and_attach(home):
 def test_background_usage_excludes_attached_and_expired(monkeypatch):
     import session_ui as ui
     sample = ui.SessionUsage().sample
-    clock = iter([2, 4, 5, 7])
-    monkeypatch.setattr(ui, 'time', type('Clock', (), {'monotonic': lambda: next(clock)}))
+    clock = iter([2, 4, 5, 7, 8, 9])
+    monkeypatch.setattr(ui, 'time', type('Clock', (), {'monotonic': lambda: next(clock), 'time': lambda: 100}))
     task = dict(id='garden', lease='first', cpu_time=2, rss=5 * 1048576)
     others = [dict(task, attached=True), dict(task, ending=True)]
-    assert sample([task, *others]) == (1, '   CPU — · 5 MiB', False)
-    assert sample([dict(task, cpu_time=3), *others]) == (1, '   CPU 50% · 5 MiB', False)
-    assert sample([dict(task, lease='second'), dict(error='offline')]) == (1, '   CPU — · 5 MiB', True)
-    assert sample(others) == (0, '', False)
+    assert sample([task, *others]) == (1, '   CPU — · 5 MiB', False, False)
+    assert sample([dict(task, cpu_time=3), *others]) == (1, '   CPU 50% · 5 MiB', False, False)
+    assert sample([dict(task, lease='second'), dict(error='offline')]) == (1, '   CPU — · 5 MiB', True, False)
+    assert sample(others) == (0, '', False, False)
+    assert sample([dict(task, deadline=400)])[-1]
+    assert not sample([dict(task, deadline=401), dict(task, attached=True, deadline=110)])[-1]
 
 
 def test_quick_background_snapshot_and_stale_targets(home, monkeypatch):
@@ -1346,6 +1350,66 @@ def test_quick_background_cancel_and_attach_all(home):
         for panes in win.tab_terminals.values():
             for term in panes:
                 term.stop_process()
+        win.hide()
+        win.deleteLater()
+        app.processEvents()
+
+
+def test_background_toolbar_visibility_and_layout(home):
+    from PyQt6.QtTest import QTest
+    from main_window import MainWindow
+    import session_ui as ui
+    app = application()
+    win = MainWindow()
+    win.resize(1500, 790)
+    win.show()
+    button = win.background_btn
+    search = win.command_palette
+
+    def update(count, expiring=False, unknown=False):
+        ui.show_session_summary(win, count, '', unknown, expiring)
+        QTest.qWait(100)
+        assert win._background_action.isVisible() == bool(count or unknown)
+        assert bool(button.property('expiring')) == expiring
+
+    try:
+        QTest.qWait(220)
+        wait(lambda: not app._session_usage.rows, app, timeout=8)
+        win.pin_row2_checkbox.setChecked(True)
+        update(0)
+        assert button.isHidden()
+        start = win.start_group.geometry()
+        before = search.geometry()
+        update(1)
+        assert button.isVisible() and not button.visibleRegion().isEmpty()
+        assert start == win.start_group.geometry()
+        assert not button.geometry().intersects(search.geometry())
+        if before.width() >= search.minimumSizeHint().width() + button.width() + 5:
+            assert before.right() == search.geometry().right()
+            assert before.y() == search.y()
+        regular = button.grab().toImage()
+        update(1, expiring=True)
+        assert button.grab().toImage() != regular
+        update(1)
+        assert button.grab().toImage() == regular
+        update(0)
+        assert button.isHidden() and search.geometry() == before
+        win.resize(900, 720)
+        for pinned in (False, True, False, True):
+            win.pin_row2_checkbox.setChecked(pinned)
+            QTest.qWait(140)
+            assert button.isHidden()
+            if not pinned:
+                win.main_toolbar._expand()
+            update(0, unknown=True)
+            assert '?' in button.text() and button.isVisible()
+            update(2)
+            assert button.isVisible()
+            assert not button.geometry().intersects(win.start_group.geometry())
+            update(0)
+            assert button.isHidden()
+            win.main_toolbar.collapse()
+    finally:
         win.hide()
         win.deleteLater()
         app.processEvents()

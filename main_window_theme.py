@@ -443,6 +443,13 @@ class ThemeMixin:
             QToolBar QPushButton#startOptions:pressed {{
                 background-color: {t.get('toolbar_start_hover', t['success_hover'])};
             }}
+            QToolBar QPushButton#backgroundTerminals[expiring="true"] {{
+                background-color: #ffab47;
+                color: #301900;
+            }}
+            QToolBar QPushButton#backgroundTerminals[expiring="true"]:hover {{
+                background-color: #ffbf70;
+            }}
             QToolBar QPushButton#stopBtn {{
                 background-color: {t['danger']};
             }}

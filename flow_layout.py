@@ -9,11 +9,12 @@ from PyQt6.QtCore import QRect, QSize, QPoint
 class FlowLayout(QLayout):
     """自动换行布局：子控件按从左到右排列，超出宽度时自动换行"""
 
-    def __init__(self, parent=None, h_spacing=5, v_spacing=5, shrinkable_widget=None):
+    def __init__(self, parent=None, h_spacing=5, v_spacing=5, shrinkable_widget=None, companion_widget=None):
         super().__init__(parent)
         self._h_spacing = h_spacing
         self._v_spacing = v_spacing
         self._shrinkable_widget = shrinkable_widget
+        self._companion_widget = companion_widget
         self._items = []
 
     def addItem(self, item):
@@ -102,7 +103,15 @@ class FlowLayout(QLayout):
                 row_height = 0
 
             if shrinkable:
-                item_size.setWidth(max(minimum_width, min(item_size.width(), remaining)))
+                # A transient button on the same row shares the preferred
+                # search width. Keep the full field when it wraps independently.
+                preferred = item_size.width()
+                if self._companion_widget is not None:
+                    for other, size, _ in current_row:
+                        if other.widget() is self._companion_widget:
+                            preferred -= size.width() + spacing
+                            break
+                item_size.setWidth(max(minimum_width, min(preferred, remaining)))
             current_row.append((item, item_size, x))
             x += item_size.width() + spacing
             row_height = max(row_height, item_size.height())
