@@ -1168,7 +1168,7 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
             assert win.start_options.isVisible()
             assert win.start_btn.height() == win.start_options.height()
             assert win.start_btn.geometry().right() + 1 == win.start_options.geometry().left()
-            assert win.start_options.width() == 20
+            assert win.start_options.width() == 16
             opt = QStyleOptionButton()
             win.start_btn.initStyleOption(opt)
             contents = win.start_btn.style().subElementRect(
@@ -2453,7 +2453,7 @@ def test_start_controls_share_height_with_unequal_size_hints():
             app.processEvents()
             assert win.start_btn.height() == win.start_options.height()
             assert win.start_btn.y() == win.start_options.y()
-            assert win.start_options.width() == 20
+            assert win.start_options.width() == 16
     finally:
         win.start_group.close()
         win.start_group.deleteLater()

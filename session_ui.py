@@ -347,7 +347,7 @@ class StartOptionsButton(QPushButton):
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
         x, y = self.width() / 2, self.height() / 2
-        painter.drawPolyline(QPointF(x - 3.5, y - 1.5), QPointF(x, y + 2), QPointF(x + 3.5, y - 1.5))
+        painter.drawPolyline(QPointF(x - 3, y - 1.5), QPointF(x, y + 1.5), QPointF(x + 3, y - 1.5))
         painter.end()
 
 
@@ -360,7 +360,7 @@ def setup_session_controls(win):
     row.addWidget(win.start_btn)
     win.start_options = StartOptionsButton()
     win.start_options.setObjectName('startOptions')
-    win.start_options.setFixedWidth(20)
+    win.start_options.setFixedWidth(16)
     menu = QMenu(win.start_options)
     win.start_options.setMenu(menu)
     menu.installEventFilter(win.start_options)
