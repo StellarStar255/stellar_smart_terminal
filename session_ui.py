@@ -340,13 +340,12 @@ class StartOptionsButton(QPushButton):
         option = QStyleOptionButton()
         self.initStyleOption(option)
         # Match the primary button's hover fill across the seam.
-        hovered = self.parentWidget().underMouse()
-        if hovered:
+        if self.parentWidget().underMouse():
             option.state |= QStyle.StateFlag.State_MouseOver
         painter = QStylePainter(self)
         painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
         # The popup takes pointer focus until it closes.
-        if not (hovered or self.menu().isVisible()):
+        if not (self.underMouse() or self.menu().isVisible()):
             painter.end()
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)

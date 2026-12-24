@@ -1188,17 +1188,28 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
             return tuple(image.pixel(round((win.start_options.x() + dx) * scale),
                                      image.height() // 2) for dx in (-2, 2))
 
+        def chevron_visible():
+            # Ignore changes to the hover and pressed backgrounds.
+            image = win.start_options.grab().toImage()
+            x, y = image.width() // 2, image.height() // 2
+            return any(image.pixel(i, y) != image.pixel(2, y) for i in range(x // 2, x + x // 2))
+
         geometry = win.start_group.geometry()
         hover(win.manage_preset_btn)
         idle = win.start_options.grab().toImage()
+        assert not chevron_visible()
         hover(win.start_btn)
+        assert not chevron_visible()
         assert win.start_options.grab().toImage() != idle
         left, right = seam_colors()
         assert left == right
         hover(win.start_options)
         assert win.start_group.underMouse()
+        assert chevron_visible()
         left, right = seam_colors()
         assert left != right
+        hover(win.start_btn)
+        assert not chevron_visible()
         hover(win.manage_preset_btn)
         assert win.start_options.grab().toImage() == idle
         assert win.start_group.geometry() == geometry
@@ -1214,11 +1225,7 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
             pos = menu.actionGeometry(win.ordinary_action).center()
             QTest.mouseMove(menu, pos)
             QTest.qWait(50)
-            # Check the chevron itself, ignoring changes to the pressed background.
-            image = win.start_options.grab().toImage()
-            x, y = image.width() // 2, image.height() // 2
-            seen.append(menu.isVisible() and any(
-                image.pixel(i, y) != image.pixel(2, y) for i in range(x // 2, x + x // 2)))
+            seen.append(menu.isVisible() and chevron_visible())
             QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=pos)
             menu.close()
 
