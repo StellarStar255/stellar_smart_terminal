@@ -965,10 +965,10 @@ final class Link: ObservableObject {
         }
     }
 
-    private func rememberPane(_ session: String, on pin: String) {
+    private func rememberPane(_ session: String, on pin: String?) {
         guard recentSessions.first != session else { return }
         recentSessions = [session] + recentSessions.filter { $0 != session }.prefix(8)
-        UserDefaults.standard.set(recentSessions, forKey: "recentSessions." + pin)
+        if let pin { UserDefaults.standard.set(recentSessions, forKey: "recentSessions." + pin) }
     }
 
     func alias(_ pane: Pane) -> String { aliases[pane.session] ?? "" }
@@ -1107,6 +1107,62 @@ final class Link: ObservableObject {
     }
 
     func clearProjectFilter() { projectFilter = nil }
+
+    struct PanePeek {
+        let ticket = UUID().uuidString
+        let pane: Pane
+        let origin: MenuContext
+        var caption: String
+        var text: String
+    }
+    @Published private(set) var peek: PanePeek?
+    private var supportsPeek = false
+    private var peekTimeout: Task<Void, Never>?
+
+    func endPeek() {
+        peekTimeout?.cancel()
+        peekTimeout = nil
+        if peek != nil { peek = nil }
+    }
+
+    func beginPeek(_ pane: Pane) {
+        endPeek()
+        guard connected, suspension == nil, !switching,
+              panes.contains(where: { $0.id == pane.id && $0.session == pane.session }) else { return }
+        var card = PanePeek(pane: pane, origin: menuContext, caption: "正在读取画面…", text: "")
+        if pane.id == target && !missingSession {
+            card.caption = "当前画面"
+            card.text = String((latestScreen ?? "").suffix(8192))
+            peek = card
+        } else if supportsPeek, let ws = socket {
+            peek = card
+            let ticket = card.ticket
+            send(["peek": ticket, "target": pane.id, "session": pane.session], on: ws)
+            peekTimeout = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                self?.finishPeek(ticket, nil)
+            }
+        } else {
+            let cached = visitedScreens[pane.session]
+            card.caption = cached == nil ? "电脑端暂不支持预览，轻点进入" : "上次查看 · 非实时"
+            card.text = String((cached ?? "").suffix(8192))
+            peek = card
+        }
+    }
+
+    private func finishPeek(_ ticket: String, _ snapshot: String?) {
+        guard var card = peek, card.ticket == ticket, peekTimeout != nil else { return }
+        peekTimeout?.cancel()
+        peekTimeout = nil
+        guard connected, suspension == nil, !switching, card.origin == menuContext,
+              panes.contains(where: { $0.id == card.pane.id && $0.session == card.pane.session }) else {
+            endPeek()
+            return
+        }
+        card.caption = snapshot == nil ? "暂时无法预览，请重试" : "按下时的画面"
+        card.text = String((snapshot ?? "").suffix(8192))
+        peek = card
+    }
 
     // Keep only the last visible output of visited sessions on this connection.
     private var visitedScreens: [String: String] = [:]
@@ -1309,6 +1365,7 @@ final class Link: ObservableObject {
     func select(_ id: String) {
         guard suspension == nil, let ws = socket, !sending, !switching, target != id || missingSession else { return }
         flushDraft()
+        endPeek()
         requested = id
         requestedSession = panes.first { $0.id == id }?.session
         commandStarted = .now
@@ -2964,6 +3021,11 @@ final class Link: ObservableObject {
                     return
                 }
                 self.lastResponse = .now
+                if let ticket = reply["peek"] as? String {
+                    self.finishPeek(ticket, reply["snapshot"] as? String)
+                    self.receive(on: ws)
+                    return
+                }
                 if let ticket = reply["history"] as? String {
                     self.receiveHistory(reply, ticket: ticket)
                     self.receive(on: ws)
@@ -2997,6 +3059,7 @@ final class Link: ObservableObject {
                     }
                 }
                 if let text = reply["screen"] as? String {
+                    self.supportsPeek = reply["panePeek"] as? Bool == true
                     if let frame = reply["frameID"] as? String {
                         self.acknowledge(frame, adaptive: reply["adaptiveFrames"] as? Bool == true, on: ws)
                     }
@@ -3031,9 +3094,11 @@ final class Link: ObservableObject {
                        self.requestedSession == nil || self.requestedSession == sessionID {
                         self.missingSession = false
                     }
-                    if !self.missingSession, let session = sessionID, let pin = self.current?.pin,
-                       self.computers.contains(where: { $0.pin == pin }) {
-                        self.rememberPane(session, on: pin)
+                    let rememberedPin = self.current.flatMap { record in self.computers.contains { $0.pin == record.pin } ? record.pin : nil }
+                    if !self.missingSession, let session = sessionID {
+                        self.rememberPane(session, on: rememberedPin)
+                    }
+                    if !self.missingSession, let session = sessionID, let pin = rememberedPin {
                         let key = "lastPane." + pin
                         let previous = UserDefaults.standard.string(forKey: key)
                         if self.screen == nil { self.restoredPane = previous == session }
@@ -3050,6 +3115,9 @@ final class Link: ObservableObject {
                                         project: row["project"] ?? "", projectID: row["projectID"] ?? "", launchFolder: row["launchFolder"],
                                         occupiedByOther: row["inputState"] == "busy", inputStatus: Pane.ownership(row))
                         }
+                        if let card = self.peek, id != self.target || !self.panes.contains(where: {
+                            $0.id == card.pane.id && $0.session == card.pane.session
+                        }) { self.endPeek() }
                         if !self.visitedOrder.isEmpty {
                             let live = Set(self.panes.map(\.session))
                             self.visitedOrder.removeAll { !live.contains($0) }
@@ -3789,6 +3857,8 @@ final class Link: ObservableObject {
             updateSummary(current.pin, counts: counts)
         }
         draftRevision &+= 1
+        endPeek()
+        supportsPeek = false
         visitedOrder.removeAll()
         visitedScreens.removeAll()
         photoKey = nil

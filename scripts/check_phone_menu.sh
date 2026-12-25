@@ -47,6 +47,10 @@ sed -i '' -e 's/link.startOnce()/link.simulateMenuFeed()/' \
     -e 's/recovering = request }/recovering = request; link.simulateEdit() }/' \
     -e 's/SettingsButton {$/SettingsButton { link.scheduleMenuChange()/' \
     -e 's/^[ ]*settingsMenu(previous, label: previousLabel)$/            settingsMenu(previous, label: previousLabel).accessibilityValue("font-\\(Int(textSize))")/'  TerminalPhone/TerminalPhone.swift
+# XCTest blocks during press(). Mark only a rendered, then dismissed preview.
+sed -i '' '/Text("松开返回")/a\
+                            .onDisappear { if card.text == "Rehearsal complete" && link.peek == nil { link.panes[1].state = "done" } }
+' TerminalPhone/TerminalPhone.swift
 # Expose the actual scroll offset only in this isolated UI test build.
 sed -i '' '/edge.isHidden =/a\
         accessibilityValue = bounds.minX > 8 ? "panned" : "leading"
@@ -125,6 +129,11 @@ extension Link {
             }
             panes += [track("mix", window), track("drums", "Percussion", true),
                       track("audio", "Live recording and acoustic calibration for the rehearsal")]
+        }
+        if ProcessInfo.processInfo.arguments.contains("-Peek") {
+            visitedScreens["strings"] = "Rehearsal complete"
+            recentSessions = ["music", "strings"]
+            return
         }
         if ProcessInfo.processInfo.arguments.contains("-PaneSignals") {
             panes[1].state = "output"

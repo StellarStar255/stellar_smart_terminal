@@ -2497,7 +2497,32 @@ class Pairing(QDialog):
                 result = {"error": "changed"}
         socket.sendTextMessage(json.dumps(dict(result, history=ticket), ensure_ascii=False))
 
+    def peek_pane(self, socket, message):
+        # One visible screen, without selecting the pane, consuming unread
+        # output, touching the history cursor or taking the input turn.
+        ticket, key = message.get("peek"), message.get("target")
+        if not isinstance(ticket, str) or not 1 <= len(ticket) <= 64:
+            return
+        reply = {"peek": ticket}
+        now = time.monotonic()
+        if (set(message) == {"peek", "target", "session"}
+                and isinstance(key, str) and key in self.targets
+                and self.permits_preview(socket, self.selected)
+                and not self._background_busy and socket.bytesToWrite() <= 65536
+                and self.target_valid(self.targets[key]) and self.session_id(key) == message["session"]
+                and now >= self.next_peek):
+            self.next_peek = now + 0.25
+            term = self.targets[key][1]
+            if term._screen_lock.acquire(blocking=False):
+                try:
+                    text, _ = phone_screen(term.screen, False)
+                    reply["snapshot"] = text[-8192:]
+                finally:
+                    term._screen_lock.release()
+        socket.sendTextMessage(json.dumps(reply, ensure_ascii=False))
+
     def reset_stream(self, login):
+        self.next_peek = 0.0
         self.page_cursor = None
         self.colors_enabled = login.get("colors") == "1"
         self.last_frame_at = 0.0
@@ -2620,6 +2645,9 @@ class Pairing(QDialog):
             socket.sendTextMessage('{"pong":true}')
             return
         self.prune()
+        if "peek" in message:
+            self.peek_pane(socket, message)
+            return
         if self._background_busy:
             socket.sendTextMessage('{"accepted":false}')
             return
@@ -2851,6 +2879,7 @@ class Pairing(QDialog):
             frame["events"] = list(self.events)
             frame["photoReceipts"] = True
             frame["adaptiveFrames"] = True
+            frame["panePeek"] = True
             frame["images"] = allowed and not waiting and not getattr(term, "_ssh_recovery", None)
             if waiting:
                 frame["waiting"] = True

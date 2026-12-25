@@ -353,10 +353,31 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(favorites.waitForNonExistence(timeout: 3))
     }
 
+    func testPeek() {
+        let app = launch(["-Peek"])
+        let back = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "切回 ")).firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 3))
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()
+        let row = app.cells.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Violin")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        row.press(forDuration: 2)
+        let released = app.cells.buttons.matching(NSPredicate(format: "label CONTAINS %@", "命令已完成")).firstMatch
+        XCTAssertTrue(released.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["松开返回"].exists)
+        row.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.navigationBars["项目与终端"].exists)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(back.waitForExistence(timeout: 3))
+        back.press(forDuration: 1)
+        XCTAssertFalse(app.staticTexts["松开返回"].exists)
+    }
+
     func testPaneMenu() {
         let app = launch()
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Violin")).firstMatch.press(forDuration: 1)
+        app.buttons.matching(identifier: "更多操作").element(boundBy: 1).tap()
         let change = item("切换到此终端", in: app)
         XCTAssertTrue(change.waitForExistence(timeout: 3))
         stable(change, samples: 6)

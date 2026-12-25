@@ -250,6 +250,22 @@ def test_select_and_remove_other_window_without_redirecting_input(share):
         dialog.multiple.click()
         wait_for(lambda: len(replies[-1].get("panes", [])) == 2)
         key = replies[-1]["panes"][1]["id"]
+        assert replies[-1]["panePeek"]
+        session = replies[-1]["panes"][1]["session"]
+        pane._output_revision = 2
+
+        def peek(ticket, **changes):
+            message = dict({"peek": ticket, "target": key, "session": session}, **changes)
+            client.sendTextMessage(json.dumps(message))
+            wait_for(lambda: any(m.get("peek") == ticket for m in replies))
+            return next(m for m in replies if m.get("peek") == ticket)
+
+        assert peek("unknown", target="missing") == {"peek": "unknown"}
+        assert peek("replaced", session="old") == {"peek": "replaced"}
+        assert peek("invalid", text="extra") == {"peek": "invalid"}
+        assert peek("read") == {"peek": "read", "snapshot": "Garden"}
+        assert dialog.selected == dialog.primary and not writes and not typed
+        assert dialog.pane_info(key)["unread"] == "1"
         client.sendTextMessage(json.dumps({"select": key}))
         wait_for(lambda: replies[-1].get("screen") == "Garden")
         dialog.control.click()

@@ -30,7 +30,17 @@ extension Link {
             let pending = replacement(for: "old")
             var recognition = beginDictation()!
             let picker = composerContext!
-            if old != destination { select(destination) }
+            if old != destination {
+                if index == 1 { select(destination) }
+                else {
+                    precondition(previousPane?.id == destination)
+                    if index.isMultiple(of: 8) {
+                        beginPeek(previousPane!)
+                        endPeek()
+                    }
+                    choose(previousPane!)
+                }
+            }
             await wait { self.target == destination && !self.switching && self.control }
             if old != destination {
                 precondition(!canReplace(pending!) && !acceptsSelection(picker))
@@ -45,7 +55,7 @@ extension Link {
             for char in String(format: "leaf%04d", index) { type(String(char), to: destination) }
             typeKey("return", to: destination)
             await wait { !self.sending && self.keystrokes.isEmpty }
-            precondition(socket === ws && target == destination && error.isEmpty)
+            precondition(socket === ws && target == destination && error.isEmpty && peek == nil)
         }
         disconnect()
         stage("PASS")
@@ -240,6 +250,12 @@ extension Link {
             // Use the same selection path as a tap on a live waiting pane.
             let index = panes.firstIndex { $0.id != target }!
             let stable = panes[index].id
+            let first = target
+            beginPeek(panes[index])
+            await until { self.peek?.text.contains("Maple") == true }
+            precondition(target == first && draft == "unfinished" && !switching)
+            endPeek()
+            precondition(peek == nil)
             panes[index].state = "waiting"
             let pending = panes[index]
             let origin = menuContext
@@ -249,6 +265,7 @@ extension Link {
             panes[index].state = "waiting"
             chooseReminder(pending, signal: .waiting, from: origin)
             await until { self.target == stable && !self.switching }
+            precondition(previousPane?.id == first)
             frozen = screen
             scrolled(to: UnitPoint(x: 0.25, y: 0.75), target: target)
             background()
@@ -277,8 +294,11 @@ extension Link {
         restorePosition("different output", session: draftKey!.pane)
         precondition(frozen == nil)
         let moving = panes.first { $0.id != target }!.id
-        select(moving)
+        let priorTarget = target
+        precondition(previousPane?.id == moving)
+        choose(previousPane!)
         await until { self.target == moving && !self.switching }
+        precondition(previousPane?.id == priorTarget)
         precondition(draft == "unfinished")
         precondition(restoredDraftInfo != nil)
         stage("pending input")

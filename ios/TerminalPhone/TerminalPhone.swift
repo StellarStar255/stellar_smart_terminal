@@ -200,6 +200,80 @@ private struct StatusDot: View {
     }
 }
 
+// Keep the SwiftUI button for VoiceOver. UIKit distinguishes a release after
+// a hold from a tap and lets a scrolling list cancel the gesture.
+private struct PeekTouch: UIViewRepresentable {
+    let link: Link
+    let pane: Pane
+    let tap: () -> Void
+
+    @MainActor final class Coordinator: NSObject {
+        var source: PeekTouch
+        var ticket: String?
+        init(_ source: PeekTouch) { self.source = source }
+        @objc func tapped() { source.tap() }
+        @objc func held(_ gesture: UILongPressGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                source.link.beginPeek(source.pane)
+                ticket = source.link.peek?.ticket
+            case .ended, .cancelled, .failed:
+                close()
+            default: break
+            }
+        }
+        func close() {
+            if let ticket, source.link.peek?.ticket == ticket { source.link.endPeek() }
+            ticket = nil
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.held))
+        hold.minimumPressDuration = 0.38
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
+        tap.require(toFail: hold)
+        view.addGestureRecognizer(hold)
+        view.addGestureRecognizer(tap)
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) { context.coordinator.source = self }
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) { coordinator.close() }
+}
+
+private struct PeekCard: View {
+    @ObservedObject var link: Link
+    var body: some View {
+        if let card = link.peek {
+            GeometryReader { bounds in
+                let lines = min(12, max(2, Int((bounds.size.height * 0.62 - 76) / 18)))
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        StatusDot(signal: link.signal(for: card.pane))
+                        Text(link.paneLabel(card.pane)).font(.headline).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text("松开返回").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text(card.caption).font(.caption).foregroundStyle(.secondary)
+                    if !card.text.isEmpty {
+                        Divider()
+                        Text(verbatim: card.text.split(separator: "\n", omittingEmptySubsequences: false)
+                            .suffix(lines).joined(separator: "\n"))
+                            .font(.system(size: 13, design: .monospaced))
+                            .lineLimit(lines).truncationMode(.head)
+                    }
+                }
+                .foregroundStyle(.white).padding(14).frame(maxWidth: 560, alignment: .leading)
+                .background(Ink.panel, in: RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.18)))
+                .shadow(color: .black.opacity(0.4), radius: 12)
+                .padding(12).frame(maxWidth: .infinity)
+            }.allowsHitTesting(false)
+        }
+    }
+}
+
 // Resolve the rows once per opening. Keep the provider current without
 // replacing the presented menu as permissions and drafts change.
 private struct SettingsButton: UIViewRepresentable {
@@ -721,7 +795,7 @@ struct Console: View {
         return StableMenu(state: state) {
             copyActions(pane)
             Button(state.pinned ? "取消收藏" : "收藏置顶", systemImage: state.pinned ? "star.slash" : "star") {
-                guard link.acceptsPane(pane, from: state.origin) else { return }
+                guard link.acceptsPane(pane, from: state.origin), link.pinned(pane) == state.pinned else { return }
                 link.togglePin(pane)
             }
             if let shortcut {
@@ -752,6 +826,18 @@ struct Console: View {
         }.equatable()
     }
 
+    private func peekButton<Label: View>(_ pane: Pane, action: @escaping () -> Void,
+                                                @ViewBuilder label: () -> Label) -> some View {
+        Button(action: action, label: label)
+            .overlay {
+                if !busy {
+                    PeekTouch(link: link, pane: pane, tap: action)
+                        .id(pane.session).accessibilityHidden(true)
+                }
+            }
+            .disabled(busy).accessibilityHint("轻点进入，长按预览，松开返回")
+    }
+
     private func paneRow(_ pane: Pane, titles: Link.PaneTitles, group: String = "", recent: Bool = false) -> some View {
         let selected = pane.id == link.target && !link.missingSession
         let state = paneMenuState(pane)
@@ -762,7 +848,8 @@ struct Console: View {
         let context = [link.alias(pane).isEmpty ? "" : pane.listName, project == group ? "" : project]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(spacing: 4) {
-            Button {
+            peekButton(pane) {
+                guard link.acceptsPane(pane, from: state.origin) else { return }
                 choosingPane = false
                 link.choose(pane)
             } label: {
@@ -804,7 +891,6 @@ struct Console: View {
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(busy)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .contextMenu { paneActions(pane, state: state) }
             Button { paneOptions = (pane, state, titles.listTitle(pane)) } label: {
                 Image(systemName: "ellipsis").font(.body.bold()).foregroundStyle(Ink.muted)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -1023,16 +1109,7 @@ struct Console: View {
             .confirmationDialog(paneOptions?.title ?? "", isPresented: Binding(
                 get: { paneOptions != nil }, set: { if !$0 { paneOptions = nil } }
             ), titleVisibility: .visible, presenting: paneOptions) { option in
-                Button(option.state.pinned ? "取消收藏" : "收藏置顶") {
-                    guard link.acceptsPane(option.pane, from: option.state.origin),
-                          link.pinned(option.pane) == option.state.pinned else { return }
-                    link.togglePin(option.pane)
-                }
-                Button("编辑终端备注") {
-                    guard link.acceptsPane(option.pane, from: option.state.origin) else { return }
-                    paneAlias = link.alias(option.pane)
-                    renamePane = (option.pane, option.state.origin)
-                }
+                paneActions(option.pane, state: option.state)
                 Button("取消", role: .cancel) {}
             }
             .alert("终端备注", isPresented: Binding(get: { renamePane != nil }, set: { if !$0 { renamePane = nil } }), presenting: renamePane) { request in
@@ -1055,7 +1132,7 @@ struct Console: View {
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { choosingPane = false } }
             }
-        }.presentationDetents([.medium, .large], selection: $paneHeight)
+        }.overlay { PeekCard(link: link) }.presentationDetents([.medium, .large], selection: $paneHeight)
     }
 
     private var routeMetrics: some View {
@@ -1601,9 +1678,9 @@ struct Console: View {
             .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { swipe($0.translation) })
             let previous = link.previousPane
             let previousLabel = previous.map(link.paneLabel)
-            if !landscape, let previous, let previousLabel {
-                Button { typing = false; link.choose(previous) } label: {
-                    Image(systemName: "arrow.uturn.backward").frame(width: 40, height: 44)
+            if let previous, let previousLabel {
+                peekButton(previous) { typing = false; link.choose(previous) } label: {
+                    Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
                 }.disabled(busy).accessibilityLabel("切回 " + previousLabel)
             }
             if let ms = link.latency, !typeSize.isAccessibilitySize {
@@ -1828,7 +1905,7 @@ struct Console: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
                         ForEach(link.matchingPanes("").filter(link.pinned)) { pane in
-                            Button { typing = false; link.choose(pane) } label: {
+                            peekButton(pane) { typing = false; link.choose(pane) } label: {
                                 HStack(spacing: 5) {
                                     StatusDot(signal: link.signal(for: pane))
                                     Label(link.paneLabel(pane), systemImage: pane.id == link.target ? "checkmark" : "star")
@@ -2047,7 +2124,7 @@ struct Console: View {
                         .labelStyle(.iconOnly).buttonStyle(.borderedProminent).padding(8)
                 }
             } else if let screen = link.screen {
-                ConsoleLayer { terminal(screen) }
+                ConsoleLayer { terminal(screen) }.overlay { if !choosingPane { PeekCard(link: link) } }
             } else if let preview = link.reconnectPreview {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
@@ -2320,6 +2397,7 @@ struct Console: View {
             if let scene = note.object as? UIWindowScene { PreviewShield.update(scene, mode: .normal) }
         }
         .onChange(of: phase) { _, new in
+            if new != .active { link.endPeek() }
             if new == .inactive { link.flushDraft() }
             if new == .background {
                 voice.stop()
