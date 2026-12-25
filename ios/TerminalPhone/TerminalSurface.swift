@@ -11,7 +11,7 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
     var expectsDictation: () -> Bool = { UITextInputContext.current()?.isDictationInputExpected == true }
     private var pendingSpeech: Task<Void, Never>?
     private var marking = false
-    private var composing = false
+    private(set) var composing = false
 
     init() {
         super.init(frame: .zero, textContainer: nil)
@@ -57,16 +57,19 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
     }
 
     override func insertText(_ text: String) {
-        if markedTextRange == nil && !expectsDictation() && (text == "\n" || text == "\r") {
+        // The input context can change between insertion and UIKit's delegate callback.
+        if expectsDictation() {
+            holdSpeech()
+        } else if markedTextRange == nil && (text == "\n" || text == "\r") {
             if pendingSpeech != nil {
                 finishSpeech()
                 return // Never execute an unreviewed phrase with the same keystroke.
             }
             sendKey("return")
-        } else {
-            super.insertText(text)
-            consume()
+            return
         }
+        super.insertText(text)
+        consume()
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -79,6 +82,11 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
             if let name = arrows[key.keyCode] { sendKey(name); return }
         }
         super.pressesBegan(presses, with: event)
+    }
+
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        if expectsDictation() { holdSpeech() }
+        return true
     }
 
     func textViewDidChange(_ textView: UITextView) { consume() }
@@ -109,12 +117,14 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
         pendingSpeech?.cancel()
         pendingSpeech = Task { [weak self] in
             do {
+                // An input-mode transition can briefly clear the hint. Require
+                // consecutive quiet samples, resetting on any new edit or positive hint.
+                var quiet = 0
                 repeat {
-                    try await Task.sleep(for: .milliseconds(180))
+                    try await Task.sleep(for: .milliseconds(150))
                     guard let self else { return }
-                    if self.expectsDictation() { continue }
-                    try await Task.sleep(for: .milliseconds(120))
-                    if !self.expectsDictation() {
+                    quiet = self.expectsDictation() ? 0 : quiet + 1
+                    if quiet == 5 {
                         self.finishSpeech()
                         return
                     }
@@ -126,7 +136,7 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
     private func showComposition(_ marked: Bool) {
         if composing != marked {
             composing = marked
-            backgroundColor = marked ? .secondarySystemBackground : .clear
+            superview?.setNeedsLayout()
             tintColor = marked ? .systemOrange : .clear
             composingChanged(marked)
         }
@@ -322,7 +332,9 @@ struct TerminalSurface: UIViewRepresentable {
                 output.original = text
                 output.attributedText = styled
                 setNeedsDisplay()
-                input.font = font
+                // Screen echoes (including pasted images) must not restyle the
+                // native editor while UIKit is revising its first phrase.
+                if input.font != font { input.font = font }
                 invalidateIntrinsicContentSize()
             }
             if !holdCaret && cursor == nil { offset = nil }
@@ -439,7 +451,7 @@ struct TerminalSurface: UIViewRepresentable {
                 view.frame = CGRect(x: 0, y: top, width: bounds.width, height: bottom - top)
                 return view.frame
             }
-            bar.isHidden = offset == nil
+            bar.isHidden = offset == nil || input.composing
             let end = output.textStorage.length
             let index = min(end, max(0, offset ?? end))
             guard let position = output.position(from: output.beginningOfDocument, offset: index) else { return }
@@ -451,6 +463,17 @@ struct TerminalSurface: UIViewRepresentable {
             let x = min(rect.minX, max(0, bounds.width - 80))
             input.frame = CGRect(x: x, y: rect.minY, width: max(80, min(280, bounds.width - x)),
                                  height: rect.height + 4)
+            // Let the terminal panel show through. Only cover existing text
+            // (e.g. a prompt hint) with the same row color while composing.
+            var backdrop = UIColor.clear
+            if input.composing, index < end {
+                let string = output.textStorage.string as NSString
+                if string.character(at: index) != 10 {
+                    let row = sourceRow(at: CGPoint(x: rect.midX, y: rect.midY))
+                    backdrop = row.flatMap { rowColors[$0] } ?? UIColor(Ink.canvas)
+                }
+            }
+            if input.backgroundColor != backdrop { input.backgroundColor = backdrop }
             input.isUserInteractionEnabled = enabled && input.isFirstResponder
             positionChanged(rect)
         }

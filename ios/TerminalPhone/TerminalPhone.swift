@@ -1809,6 +1809,11 @@ struct Console: View {
 
     private func clearInputTools() {
         voice.stop()
+        clearAttachments()
+    }
+
+    // A delayed photo receipt must not stop a newer dictation session.
+    private func clearAttachments() {
         picking = false
         pickerOrigin = nil
         photos = []
@@ -1834,14 +1839,14 @@ struct Console: View {
                 PhotoThumbnail(data: imageData).frame(width: 68, height: 52)
                 Text("\(previews.count) 张图片 → " + link.destinationLabel).font(.caption).lineLimit(2)
                 Spacer()
-                Button("移除") { link.discardPhoto(); clearInputTools() }
+                Button("移除") { link.discardPhoto(); clearAttachments() }
                 Button(link.retryPhoto == imageData ? "确认重发" : "发送图片") { if let imageKey { link.sendPhotos(previews, to: imageTarget, key: imageKey) } }
                     .buttonStyle(.bordered).disabled(imageKey == nil || imageKey != link.composerDestination || !link.acceptsPhotos || link.inputBusy || link.frozen != nil)
             } else if preparingImage {
                 ProgressView()
                 Text("正在准备图片…").font(.caption)
                 Spacer()
-                Button("取消") { clearInputTools() }
+                Button("取消") { clearAttachments() }
             }
         }.disabled(link.sending)
     }
@@ -2311,16 +2316,16 @@ struct Console: View {
                 imageTarget = origin.menu.target
                 previews = prepared
             } catch {
-                if !Task.isCancelled { link.error = "无法读取或压缩图片，请选择较小的照片"; clearInputTools() }
+                if !Task.isCancelled { link.error = "无法读取或压缩图片，请选择较小的照片"; clearAttachments() }
             }
         }
         .onChange(of: link.sending) { wasSending, sending in
             if wasSending && !sending && imageData != nil, let batch = link.currentBatch { previews = batch.remaining }
         }
         .onChange(of: link.currentBatch?.id) { previous, current in
-            if previous != nil && current == nil { clearInputTools() }
+            if previous != nil && current == nil { clearAttachments() }
         }
-        .onChange(of: link.sentImage) { _, sent in if sent { clearInputTools() } }
+        .onChange(of: link.sentImage) { _, sent in if sent { clearAttachments() } }
     }
 
     private var activeDestination: String {

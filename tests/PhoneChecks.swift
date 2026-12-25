@@ -61,6 +61,51 @@ extension Link {
         stage("PASS")
     }
 
+    private func checkSpeechAfterPhoto() async {
+        precondition(sentImage && !sending)
+        let view = TerminalSurface.Surface()
+        view.frame = CGRect(x: 0, y: 0, width: 340, height: 140)
+        var listening = false
+        var initialHint = true
+        var commits: [String] = []
+        view.input.expectsDictation = {
+            defer { initialHint = false }
+            return initialHint || listening
+        }
+        view.input.sendText = { commits.append($0) }
+        view.input.sendKey = { _ in preconditionFailure("unexpected key during dictation") }
+        func frame(_ prefix: String) {
+            let prompt = prefix + "\n> "
+            view.render(prompt, colors: [[1, 0x363349]], cursor: prompt.utf16.count,
+                        size: 14, holdCaret: false, width: 340)
+            view.layoutIfNeeded()
+        }
+        frame("Album")
+        view.input.insertText("春")
+        for i in 1...5 {
+            frame("Album \(i)")
+            try? await Task.sleep(for: .milliseconds(90))
+        }
+        listening = true
+        precondition(commits.isEmpty && view.input.text == "春")
+        view.input.insertText("天的花园")
+        view.layoutIfNeeded()
+        precondition(view.bar.isHidden)
+        let context = CGContext(data: nil, width: 340, height: 140, bitsPerComponent: 8,
+                                bytesPerRow: 340, space: CGColorSpaceCreateDeviceGray(),
+                                bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        context.translateBy(x: 0, y: 140)
+        context.scaleBy(x: 1, y: -1)
+        view.layer.render(in: context)
+        let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+        let row = Int(view.input.frame.midY) * 340
+        precondition(pixels[row + 320] > 0 && pixels[row + 240] == pixels[row + 320])
+        listening = false
+        for _ in 0..<30 where commits.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+        view.layoutIfNeeded()
+        precondition(commits == ["春天的花园"] && !view.bar.isHidden)
+    }
+
     private func checkPickerNames() {
         let picker = Link()
         func voice(_ id: String, _ title: String, _ split: Int, _ window: String, _ project: String = "Suite") -> Pane {
@@ -995,6 +1040,8 @@ extension Link {
         sendPhotos([photo], to: target, key: composerDestination!)
         await until { self.sentImage && !self.sending }
         precondition(retryPhoto == nil)
+        stage("speech after photo")
+        await checkSpeechAfterPhoto()
         let prior = composerContext!
         var interruptedSpeech = beginDictation()!
         background()
