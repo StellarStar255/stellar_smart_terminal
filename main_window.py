@@ -220,6 +220,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     # 窗口计数器（用于生成唯一窗口标题）
     _window_counter = 0
+    _pending_native_closes = weakref.WeakKeyDictionary()
     _pending_appearance = weakref.WeakKeyDictionary()
     _appearance_timer = None
     # 整批关闭（Dock 上 Quit / Cmd+Q）：Qt 在同一条调用链里逐个给窗口发
@@ -5980,6 +5981,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _batch_window_exit(cls):
         already_closing = cls._batch_closing
         if not already_closing:
+            cls._quit_confirmed_at = 0.0
             try:
                 cls._write_workspace_snapshot()
             except Exception:
@@ -7640,9 +7642,55 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 logger.warning(f"[ForceClose] close failed: {e}")
         QTimer.singleShot(0, _do_close)
 
+    def _has_active_terminals_for_close(self):
+        try:
+            return any(
+                term.is_running() or term.is_starting()
+                for terminals in self.tab_terminals.values()
+                for term in terminals
+            )
+        except Exception:
+            return False
+
+    @classmethod
+    def _drain_native_closes(cls):
+        # Ubuntu Dock sends one native close per window. Qt drops subsequent
+        # native requests while the first modal save/quit dialog is open.
+        # Replay only the windows actually requested, even across workspaces.
+        targets = [w for w in cls._pending_native_closes
+                   if not sip.isdeleted(w) and not w._closing_in_progress]
+        cls._pending_native_closes.clear()
+        if not targets or QApplication.activeModalWidget() is not None:
+            return
+        whole_app = len(targets) > 1 and all(
+            w in targets or w._closing_in_progress for w in QApplication.topLevelWidgets()
+            if isinstance(w, cls) and not sip.isdeleted(w)
+        )
+
+        def close_requested():
+            for window in targets:
+                if not sip.isdeleted(window) and not window._closing_in_progress and not window.close():
+                    break
+
+        if whole_app:
+            # Ask about running processes before closing any idle windows.
+            targets.sort(key=lambda w: not w._has_active_terminals_for_close())
+            with cls._batch_window_exit():
+                close_requested()
+        else:
+            close_requested()
+
     def closeEvent(self, event):
         if getattr(self, '_checking_window_close', False):
             event.ignore()
+            return
+        if (sys.platform.startswith("linux") and event.spontaneous() and not MainWindow._batch_closing
+                and not self._force_closing and not self._closing_in_progress):
+            event.ignore()
+            pending = MainWindow._pending_native_closes
+            if not pending:
+                QTimer.singleShot(100, MainWindow._drain_native_closes)
+            pending[self] = True
             return
         # Modal editor and terminal confirmations move focus. During this
         # operation the explicit Save/Discard choice owns disk writes.
@@ -7676,17 +7724,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 event.ignore()
                 return
 
-        # 检查是否有任何终端在运行
-        try:
-            any_running = any(
-                term.is_running() or term.is_starting()
-                for terminals in self.tab_terminals.values()
-                for term in terminals
-            )
-        except Exception:
-            any_running = False
-
-        if any_running and not force_closing and not self._exit_prepared and not self._quit_recently_confirmed():
+        if (not force_closing and not self._exit_prepared and not self._quit_recently_confirmed()
+                and self._has_active_terminals_for_close()):
             message = t("msg.confirm_quit_processes" if self._batch_closing else "msg.confirm_exit_msg")
             if not self._confirm_window_close(message):
                 MainWindow._quit_confirmed_at = 0.0
