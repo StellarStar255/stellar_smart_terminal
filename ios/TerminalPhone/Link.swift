@@ -271,18 +271,19 @@ final class Link: ObservableObject {
     private var frozenColors: [[Int]] = []
     var visibleColors: [[Int]] { frozen == nil ? colors : frozenColors }
     private var readingMetadata: NSDictionary?
+    private static let readingLifetime: TimeInterval = 30 * 60
     private struct Bookmark {
         let key: DraftKey
         let text: String
         let anchor: UnitPoint
         let colors: [[Int]]
-        let expires = ContinuousClock.now.advanced(by: .seconds(600))
+        let expires: ContinuousClock.Instant
     }
     private var bookmarkExpiry: Task<Void, Never>?
     private func purgeBookmarks() {
         bookmarks.removeAll { $0.expires <= .now }
         bookmarkExpiry?.cancel()
-        guard let deadline = bookmarks.last?.expires else { return }
+        guard let deadline = bookmarks.map(\.expires).min() else { return }
         bookmarkExpiry = Task { [weak self] in
             do { try await ContinuousClock().sleep(until: deadline) } catch { return }
             self?.purgeBookmarks()
@@ -296,10 +297,51 @@ final class Link: ObservableObject {
         if id == target && frozen != nil { readingAnchor = anchor }
     }
 
-    private func saveReading() {
+    // Never persist terminal output. Only reapply a position to an identical
+    // authenticated frame of the same process after a cold launch.
+    private struct ReadingPosition: Codable {
+        let key: String
+        let digest: Data
+        let x, y: Double
+        let date: Date
+    }
+    private static let positionKey = "phoneReadingPosition"
+    private static func positionID(_ key: DraftKey) -> String {
+        routeHash(key.computer + "." + key.pane)
+    }
+
+    private func checkpointReading() {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: Self.positionKey)
+        guard let key = draftKey, key.persistent, key.computer == current?.pin,
+              let frozen, let anchor = readingAnchor, !inlineHistory,
+              frozen.utf8.count <= 512 * 1024 else { return }
+        let position = ReadingPosition(key: Self.positionID(key),
+                                       digest: Data(SHA256.hash(data: Data(frozen.utf8))),
+                                       x: anchor.x, y: anchor.y, date: Date())
+        defaults.set(try? JSONEncoder().encode(position), forKey: Self.positionKey)
+    }
+
+    private func restorePosition(_ text: String, session: String?) {
+        let defaults = UserDefaults.standard
+        guard let data = defaults.data(forKey: Self.positionKey) else { return }
+        defaults.removeObject(forKey: Self.positionKey)
+        guard frozen == nil, restoredPane, !missingSession, let key = draftKey,
+              key.persistent, key.computer == current?.pin, key.pane == session,
+              let position = try? JSONDecoder().decode(ReadingPosition.self, from: data),
+              (0...Self.readingLifetime).contains(-position.date.timeIntervalSinceNow),
+              position.key == Self.positionID(key), (0...1).contains(position.x),
+              (0...1).contains(position.y), text.utf8.count <= 512 * 1024,
+              position.digest == Data(SHA256.hash(data: Data(text.utf8))) else { return }
+        frozen = text
+        readingAnchor = UnitPoint(x: position.x, y: position.y)
+    }
+
+    private func saveReading(since: ContinuousClock.Instant = .now) {
         if let key = draftKey, let text = frozen, text.utf8.count <= 512 * 1024 {
             bookmarks.removeAll { $0.key == key }
-            bookmarks.insert(Bookmark(key: key, text: text, anchor: readingAnchor ?? .topLeading, colors: frozenColors), at: 0)
+            bookmarks.insert(Bookmark(key: key, text: text, anchor: readingAnchor ?? .topLeading,
+                                      colors: frozenColors, expires: since.advanced(by: .seconds(Self.readingLifetime))), at: 0)
             bookmarks = Array(bookmarks.prefix(6))
             purgeBookmarks()
         }
@@ -2591,6 +2633,7 @@ final class Link: ObservableObject {
     private var menuEpoch = 0
     private var retestOnReturn = false
     private var deferredFrame: String?
+    private var parkedPreview: (pin: String, text: String, until: ContinuousClock.Instant)?
     private static let grace: Duration = .seconds(30)
 
     private func endBackgroundTask() {
@@ -2635,6 +2678,7 @@ final class Link: ObservableObject {
         menuEpoch &+= 1
         draftRevision &+= 1
         resendRequest = nil
+        checkpointReading()
         let parked = Suspension.parked(.now)
         suspension = parked
         // A timer alone does not give a physical device execution time to drain
@@ -2656,7 +2700,16 @@ final class Link: ObservableObject {
 
     private func closeForBackground() {
         let resume = resumeOnActive ?? (autoRetry && !sending ? reconnectMode : nil)
-        if connected || retry != nil || searching { disconnect("回到前台后可继续连接", retainExpiry: resume != nil) }
+        if connected || retry != nil || searching {
+            let parked = suspension
+            let preview = frozen ?? screen
+            let pin = current?.pin
+            let eligible = resume == .selected && !missingSession && !sending && !sendingImage && !switching
+            disconnect("回到前台后可继续连接", retainExpiry: resume != nil)
+            if case .parked(let since) = parked, eligible, let pin, let preview {
+                parkedPreview = (pin, String(preview.suffix(6000)), since.advanced(by: .seconds(Self.readingLifetime)))
+            }
+        }
         // Keep the notification, but an offline timer cannot know about desktop renewals.
         if resume != nil {
             expiryTask?.cancel()
@@ -2702,6 +2755,11 @@ final class Link: ObservableObject {
         endBackgroundTask()
         retryCleanup()
         retryDrafts()
+        // A warm return has its own in-memory bookmark and monotonic deadline.
+        // Leave cold-launch state alone on the first active scene notification.
+        if suspension != nil || resumeOnActive != nil {
+            UserDefaults.standard.removeObject(forKey: Self.positionKey)
+        }
         if case .parked(let since) = suspension {
             if since.duration(to: .now) < Self.grace, let ws = socket,
                saved?.pin == current?.pin, (shareEndsAt?.timeIntervalSinceNow ?? 1) > 0 {
@@ -2713,6 +2771,17 @@ final class Link: ObservableObject {
         guard let mode = resumeOnActive else { return }
         trace("返回前台 · 恢复连接")
         resumeOnActive = nil
+        // Start the short preview timeout on return, not while suspended.
+        if let preview = parkedPreview {
+            parkedPreview = nil
+            guard saved?.pin == preview.pin else {
+                disconnect("原电脑已变更，请手动选择电脑")
+                return
+            }
+            if preview.until > .now && (shareEndsAt?.timeIntervalSinceNow ?? 1) > 0 {
+                retainPreview(preview.text)
+            }
+        }
         // Re-arm from the authenticated reply even for an unchanged deadline.
         if let expiryPin {
             guard saved?.pin == expiryPin else {
@@ -3018,6 +3087,7 @@ final class Link: ObservableObject {
                     self.cursor = reply["cursor"] as? Int
                     self.previousPin = nil
                     if self.reconnectPreview != nil { self.retainPreview(nil) }
+                    if self.screen == nil { self.restorePosition(text, session: sessionID) }
                     self.screen = text
                     if let project = self.pendingProject, self.current?.pin == project.pin {
                         self.pendingProject = nil
@@ -3702,7 +3772,11 @@ final class Link: ObservableObject {
     }
 
     func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false, keepReading: Bool = false, preservePreview: Bool = false) {
+        let pausedAt: ContinuousClock.Instant
+        if case .parked(let since) = suspension { pausedAt = since } else { pausedAt = .now }
         clearSuspension()
+        parkedPreview = nil
+        if !retainExpiry { UserDefaults.standard.removeObject(forKey: Self.positionKey) }
         if !preservePreview { retainPreview(nil) }
         relayHops = []
         desktopPath = ""
@@ -3720,7 +3794,7 @@ final class Link: ObservableObject {
         photoKey = nil
         clearRecovery()
         if connectionID != nil { trace("连接结束"); connectionID = nil }
-        if (keepReading || retainExpiry), draftKey?.persistent == true { saveReading() }
+        if (keepReading || retainExpiry), draftKey?.persistent == true { saveReading(since: pausedAt) }
         else { bookmarks.removeAll { $0.key.computer == draftComputer } }
         if !retainExpiry { pendingProject = nil }
         projectFilter = nil

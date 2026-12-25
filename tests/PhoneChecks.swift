@@ -136,11 +136,19 @@ extension Link {
             groupComputer(saved!, name: "Reading Room")
             draft = "unfinished"
             flushDraft()
+            // The second synthetic pane is stable across a real process restart.
+            let stable = panes.first { $0.id != target }!.id
+            select(stable)
+            await until { self.target == stable && !self.switching }
+            frozen = screen
+            scrolled(to: UnitPoint(x: 0.25, y: 0.75), target: target)
+            background()
+            expireBackground(suspension!)
+            precondition(UserDefaults.standard.data(forKey: Self.positionKey) != nil)
             // Validate the original single-record Keychain format after relaunch.
             let legacy = try! JSONEncoder().encode(saved!)
             precondition(SecItemUpdate(PairedComputer.query as CFDictionary,
                                        [kSecValueData as String: legacy] as CFDictionary) == errSecSuccess)
-            disconnect()
             // The harness terminates the process as soon as it sees this marker.
             precondition(UserDefaults.standard.synchronize())
             stage("paired")
@@ -153,7 +161,16 @@ extension Link {
         precondition(summary(for: saved!)?.total == 2)
         startOnce()
         await until { self.control && self.panes.count == 2 }
-        precondition(draft == "unfinished" && restoredPane)
+        precondition(restoredPane && frozen == screen && readingAnchor == UnitPoint(x: 0.25, y: 0.75))
+        precondition(UserDefaults.standard.data(forKey: Self.positionKey) == nil)
+        checkpointReading()
+        frozen = nil
+        restorePosition("different output", session: draftKey!.pane)
+        precondition(frozen == nil)
+        let moving = panes.first { $0.id != target }!.id
+        select(moving)
+        await until { self.target == moving && !self.switching }
+        precondition(draft == "unfinished")
         precondition(restoredDraftInfo != nil)
         stage("pending input")
         unconfirmed = Submission(target: target, key: draftKey, execute: false, content: "viola")
@@ -777,6 +794,7 @@ extension Link {
             background()
             suspension = .parked(.now.advanced(by: .seconds(-31)))
             foreground()
+            precondition(reconnectPreview == pause.map { String($0.suffix(6000)) } && !control)
             await until { self.control && self.target == original }
             precondition(socket !== previous && draft == "unfinished" && restoredPane && frozen == pause && readingAnchor == point)
             frozen = nil
@@ -962,6 +980,15 @@ extension Link {
             resendRequest = nil
         }
         stage("background recovery guards")
+        frozen = screen
+        scrolled(to: point, target: target)
+        background()
+        suspension = .parked(.now.advanced(by: .seconds(-1900)))
+        foreground()
+        precondition(UserDefaults.standard.data(forKey: Self.positionKey) == nil)
+        precondition(reconnectPreview == nil && !bookmarks.contains { $0.key == draftKey })
+        await until { self.control }
+        precondition(frozen == nil)
         background()
         let parked = suspension!
         let budget = backgroundTask
@@ -976,6 +1003,7 @@ extension Link {
         expireBackground(parked)
         precondition(connected && suspension == next)
         expireBackground(next)
+        precondition(parkedPreview != nil && reconnectPreview == nil)
         precondition(!connected && backgroundTask == .invalid && resumeOnActive != nil)
         foreground()
         await until { self.control }
@@ -990,6 +1018,7 @@ extension Link {
         foreground()
         try? await Task.sleep(for: .milliseconds(150))
         precondition(socket == nil && !searching && !autoRetry && suspension == nil)
+        precondition(parkedPreview == nil && reconnectPreview == nil)
         reconnect()
         await until { self.control }
         sending = true
