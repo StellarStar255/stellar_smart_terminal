@@ -1139,6 +1139,13 @@ def test_notification_delivery_rechecks_detachment(home, monkeypatch):
     assert attached == [live]
 
 
+def _start_chevron_visible(arrow):
+    # Ignore changes to the hover and pressed backgrounds.
+    image = arrow.grab().toImage()
+    x, y = image.width() // 2, image.height() // 2
+    return any(image.pixel(i, y) != image.pixel(2, y) for i in range(x // 2, x + x // 2))
+
+
 def test_start_dropdown_and_manager_entries(home, monkeypatch):
     from PyQt6.QtWidgets import QStyle, QStyleOptionButton
     from PyQt6.QtTest import QTest
@@ -1188,28 +1195,22 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
             return tuple(image.pixel(round((win.start_options.x() + dx) * scale),
                                      image.height() // 2) for dx in (-2, 2))
 
-        def chevron_visible():
-            # Ignore changes to the hover and pressed backgrounds.
-            image = win.start_options.grab().toImage()
-            x, y = image.width() // 2, image.height() // 2
-            return any(image.pixel(i, y) != image.pixel(2, y) for i in range(x // 2, x + x // 2))
-
         geometry = win.start_group.geometry()
         hover(win.manage_preset_btn)
         idle = win.start_options.grab().toImage()
-        assert not chevron_visible()
+        assert not _start_chevron_visible(win.start_options)
         hover(win.start_btn)
-        assert not chevron_visible()
+        assert not _start_chevron_visible(win.start_options)
         assert win.start_options.grab().toImage() != idle
         left, right = seam_colors()
         assert left == right
         hover(win.start_options)
         assert win.start_group.underMouse()
-        assert chevron_visible()
+        assert _start_chevron_visible(win.start_options)
         left, right = seam_colors()
         assert left != right
         hover(win.start_btn)
-        assert not chevron_visible()
+        assert not _start_chevron_visible(win.start_options)
         hover(win.manage_preset_btn)
         assert win.start_options.grab().toImage() == idle
         assert win.start_group.geometry() == geometry
@@ -1225,7 +1226,7 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
             pos = menu.actionGeometry(win.ordinary_action).center()
             QTest.mouseMove(menu, pos)
             QTest.qWait(50)
-            seen.append(menu.isVisible() and chevron_visible())
+            seen.append(menu.isVisible() and _start_chevron_visible(win.start_options))
             QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=pos)
             menu.close()
 
@@ -1389,6 +1390,61 @@ def test_quick_background_cancel_and_attach_all(home):
         for panes in win.tab_terminals.values():
             for term in panes:
                 term.stop_process()
+        win.hide()
+        win.deleteLater()
+        app.processEvents()
+
+
+def test_start_chevron_boundary_and_menu_cancel(home):
+    from PyQt6.QtCore import QPoint, Qt, QTimer
+    from PyQt6.QtTest import QTest
+    from main_window import MainWindow
+    from themes import THEMES
+
+    app = application()
+    win = MainWindow()
+    win.resize(1250, 730)
+    win.show()
+    win.raise_()
+    win.activateWindow()
+    arrow = win.start_options
+    menu = arrow.menu()
+    triggered = []
+    menu.triggered.connect(triggered.append)
+    opened = []
+
+    def cancel():
+        opened.append(menu.isVisible())
+        QTest.keyClick(menu, Qt.Key.Key_Escape)
+
+    def move(x):
+        point = arrow.mapTo(win, QPoint(x, arrow.height() // 2))
+        QTest.mouseMove(win.windowHandle(), point, 1)
+        app.processEvents()
+
+    try:
+        QTest.qWait(100)
+        # Keep the target on the virtual screen even at high device pixel ratios.
+        if app.platformName() == "offscreen":
+            win.move(100 - arrow.mapTo(win, QPoint()).x(), 10)
+            app.processEvents()
+        for theme in THEMES:
+            win._apply_theme(theme)
+            QTest.qWait(40)
+            geometry = win.start_group.geometry()
+            for x in (-1, 0, 15, 16, 15, 0, -1):
+                move(x)
+                assert _start_chevron_visible(arrow) == (0 <= x < 16), (theme, x)
+                assert win.start_group.geometry() == geometry
+            move(8)
+            QTimer.singleShot(50, cancel)
+            QTest.mouseClick(arrow, Qt.MouseButton.LeftButton)
+            wait(lambda: opened and not menu.isVisible(), app, timeout=2)
+            assert opened.pop()
+            move(-1)
+            assert not _start_chevron_visible(arrow)
+            assert not triggered
+    finally:
         win.hide()
         win.deleteLater()
         app.processEvents()
