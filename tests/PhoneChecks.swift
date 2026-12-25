@@ -313,6 +313,11 @@ extension Link {
         precondition(!restoreSubmission(stale) && draft == "unfinished")
         precondition(restoreSubmission(recoveryRequest!) && draft == "flute" && !sending)
         unconfirmed = nil
+        var phrase = beginDictation()!
+        for partial in ["小", "小提", "小提琴", "小提琴练习"] {
+            precondition(applyDictation(partial, session: &phrase) && draft == "flute" + partial)
+        }
+        draft = "flute"
         var speech = beginDictation()!
         precondition(applyDictation(" du", session: &speech))
         precondition(applyDictation(" duet", session: &speech) && draft == "flute duet")
@@ -717,6 +722,36 @@ extension Link {
         keyboard.sendKey = { keys.append($0) }
         var committed: [String] = []
         keyboard.sendText = { committed.append($0) }
+        stage("keyboard dictation first character")
+        var dictating = true
+        keyboard.expectsDictation = { dictating }
+        keyboard.insertText("花")
+        precondition(keyboard.text == "花" && committed.isEmpty)
+        keyboard.insertText("元")
+        keyboard.selectedRange = NSRange(location: 1, length: 1)
+        keyboard.insertText("园")
+        try? await Task.sleep(for: .milliseconds(450))
+        precondition(keyboard.text == "花园" && committed.isEmpty && keys.isEmpty)
+        dictating = false
+        await until(ticks: 30) { committed == ["花园"] }
+        precondition(keyboard.text.isEmpty && keys.isEmpty)
+        committed.removeAll()
+        dictating = true
+        keyboard.insertText("苗")
+        keyboard.textViewDidEndEditing(keyboard)
+        dictating = false
+        try? await Task.sleep(for: .milliseconds(400))
+        precondition(keyboard.text.isEmpty && committed.isEmpty && keys.isEmpty)
+        stage("keyboard dictation return")
+        dictating = true
+        keyboard.insertText("新叶")
+        dictating = false
+        keyboard.insertText("\n")
+        precondition(committed == ["新叶"] && keys.isEmpty)
+        try? await Task.sleep(for: .milliseconds(400))
+        precondition(committed == ["新叶"] && keys.isEmpty)
+        committed.removeAll()
+        stage("keyboard composition")
         keyboard.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0))
         precondition(keyboard.markedTextRange != nil && committed.isEmpty && keys.isEmpty)
         keyboard.insertText("拼")

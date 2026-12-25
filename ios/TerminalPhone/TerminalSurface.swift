@@ -8,6 +8,8 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
     var sendKey: (String) -> Void = { _ in }
     var focusChanged: (Bool) -> Void = { _ in }
     var composingChanged: (Bool) -> Void = { _ in }
+    var expectsDictation: () -> Bool = { UITextInputContext.current()?.isDictationInputExpected == true }
+    private var pendingSpeech: Task<Void, Never>?
     private var marking = false
     private var composing = false
 
@@ -55,7 +57,11 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
     }
 
     override func insertText(_ text: String) {
-        if markedTextRange == nil && (text == "\n" || text == "\r") {
+        if markedTextRange == nil && !expectsDictation() && (text == "\n" || text == "\r") {
+            if pendingSpeech != nil {
+                finishSpeech()
+                return // Never execute an unreviewed phrase with the same keystroke.
+            }
             sendKey("return")
         } else {
             super.insertText(text)
@@ -77,17 +83,64 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
 
     func textViewDidChange(_ textView: UITextView) { consume() }
     func textViewDidBeginEditing(_ textView: UITextView) { focusChanged(true) }
-    func textViewDidEndEditing(_ textView: UITextView) { focusChanged(false) }
+    func textViewDidEndEditing(_ textView: UITextView) {
+        cancelSpeech()
+        focusChanged(false)
+    }
 
-    private func consume() {
-        guard !marking else { return }
-        let marked = markedTextRange != nil
+    func cancelSpeech() {
+        guard let pendingSpeech else { return }
+        pendingSpeech.cancel()
+        self.pendingSpeech = nil
+        text = ""
+        showComposition(false)
+    }
+
+    private func finishSpeech() {
+        pendingSpeech?.cancel()
+        pendingSpeech = nil
+        consume()
+    }
+
+    // UIKit can deliver unmarked words while still revising the same phrase.
+    // Keep its native text range intact until dictation has settled. A pause
+    // alone is not a reason to clear the range or send a partial command.
+    private func holdSpeech() {
+        pendingSpeech?.cancel()
+        pendingSpeech = Task { [weak self] in
+            do {
+                repeat {
+                    try await Task.sleep(for: .milliseconds(180))
+                    guard let self else { return }
+                    if self.expectsDictation() { continue }
+                    try await Task.sleep(for: .milliseconds(120))
+                    if !self.expectsDictation() {
+                        self.finishSpeech()
+                        return
+                    }
+                } while !Task.isCancelled
+            } catch { return }
+        }
+    }
+
+    private func showComposition(_ marked: Bool) {
         if composing != marked {
             composing = marked
             backgroundColor = marked ? .secondarySystemBackground : .clear
             tintColor = marked ? .systemOrange : .clear
             composingChanged(marked)
         }
+    }
+
+    private func consume() {
+        guard !marking else { return }
+        if pendingSpeech != nil || (hasText && expectsDictation()) {
+            showComposition(true)
+            holdSpeech()
+            return
+        }
+        let marked = markedTextRange != nil
+        showComposition(marked)
         guard !marked, let value = text, !value.isEmpty else { return }
         text = ""
         sendText(value)
@@ -123,6 +176,7 @@ struct TerminalSurface: UIViewRepresentable {
         view.render(screen, colors: colors, cursor: cursor, size: size, holdCaret: holdCaret,
                     width: wrap ? availableWidth : nil)
         view.inspect = inspect
+        if !enabled { view.input.cancelSpeech() }
         view.input.sendText = enabled ? sendText : { _ in }
         view.input.sendKey = enabled ? sendKey : { _ in }
         view.input.focusChanged = { focused in
@@ -140,6 +194,7 @@ struct TerminalSurface: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: Surface, coordinator: ()) {
+        view.input.cancelSpeech()
         view.input.sendText = { _ in }
         view.input.sendKey = { _ in }
         view.setKeyboardFocus(false)
