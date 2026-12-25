@@ -2545,6 +2545,11 @@ def test_full_row_colors_survive_trim_without_padding_or_expanding_highlights(sh
     assert frame["cursor"] == 1
     assert [r for r in frame["colors"] if len(r) == 2] == [[i, 0x445566] for i in range(3)]
     assert [7, 3, -1, 0x445566] in frame["colors"]
+    # A final blank cursor row survives trimming without any padding glyph.
+    pyte.Stream(term.screen).feed("\x1b[5;1H\x1b[44m\x1b[2K")
+    wait_for(lambda: frames[-1].get("screen", "").endswith("\n"))
+    assert frames[-1]["colors"][-1] == [4, 0x445566]
+    assert frames[-1]["cursor"] == len("\n树🌳\n\ntag end\n".encode("utf-16-le")) // 2
     phone.abort()
 
 

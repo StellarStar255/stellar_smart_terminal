@@ -290,7 +290,15 @@ struct TerminalSurface: UIViewRepresentable {
                 start = index + 1
                 row += 1
             }
-            fill(until: output.textStorage.length)
+            // The final empty cursor row has no glyph, even for an empty screen.
+            if start == output.textStorage.length, let color = rowColors[row] {
+                let extra = layout.extraLineFragmentRect
+                let box = extra.height > 0 ? extra : output.caretRect(for: output.endOfDocument)
+                color.setFill()
+                UIRectFill(CGRect(x: 0, y: box.minY, width: bounds.width, height: box.height))
+            } else {
+                fill(until: output.textStorage.length)
+            }
         }
 
         override func layoutSubviews() {

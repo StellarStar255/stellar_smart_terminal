@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.52 release notes](docs/releases/v1.36.52.md) — Hover over the right edge of Start to reveal the smaller arrow for session options. Clicking Start still uses your preset.
+[v1.36.53 release notes](docs/releases/v1.36.53.md) — Full-row backgrounds now span the iPhone terminal with the updated companion. Frequent commands keep a steadier order throughout the day.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
