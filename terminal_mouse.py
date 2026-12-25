@@ -125,6 +125,7 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
         self.sync_timer = QTimer(self, interval=250)
         self.sync_timer.timeout.connect(self._sync)
         self.sync_callback = None
+        self.visible_order = None
         self.options = None
         self.undo_unavailable = None
 
@@ -336,6 +337,7 @@ class _FrequentCommandMenu(_TerminalPopupMenu):
 
     def hideEvent(self, event):
         self.sync_timer.stop()
+        self.visible_order = None
         self.clear_hover()
         super().hideEvent(event)
 
@@ -1036,7 +1038,15 @@ class TerminalMenuMixin:
             menu.sync_callback = sync
             menu.undo_unavailable = lambda: owner.statusbar.showMessage(t("ctx.undo_unavailable"), 5000)
             groups = frequent_presets(cwd, owner.local_presets, owner.presets, config=config,
-                                      maintain=owner._local_commands_valid)
+                                      maintain=owner._local_commands_valid, stable_menu=True,
+                                      frozen_order=menu.visible_order if menu.isVisible() else None)
+            # Keep vacated slots until dismissal so undo restores the same row.
+            if not menu.isVisible() or menu.visible_order is None:
+                menu.visible_order = []
+            for group in groups:
+                batch = tuple(group.preset['commands'])
+                if not group.pinned and batch not in menu.visible_order:
+                    menu.visible_order.append(batch)
             show_clear = bool(groups) or has_command_history(config, cwd)
             # Qt can put QWidgetAction rows in a second column beyond the
             # screen edge. Reserve height for navigation, undo and clear.

@@ -1,6 +1,7 @@
 """Count explicitly delivered preset batches per project, without saving command text."""
 from bisect import bisect_left
 from dataclasses import dataclass, field
+from datetime import date
 import hashlib
 import json
 import os
@@ -44,6 +45,17 @@ def _bucket(config, field):
     return config[field]
 
 
+def _today():
+    return date.today().toordinal()
+
+
+def _days(value, today):
+    # JSON keys are strings. Ignore expired, future and invalid buckets.
+    return {day: count for day, count in _mapping(value).items()
+            if isinstance(day, str) and day.isascii() and day.isdigit() and len(day) <= 7
+            and 0 <= today - int(day) < 30 and type(count) is int and count > 0}
+
+
 def remember_local_command(directory, name, commands):
     if not directory or not commands or not any(cmd.strip() for cmd in commands):
         return
@@ -59,6 +71,11 @@ def remember_local_command(directory, name, commands):
         _release_slots(records, 'rank', counts, {key, alias}, {key})
         counts[key] = counts.pop(key, 0) + counts.pop(alias, 0) + 1
         history[directory] = counts
+        today = _today()
+        daily = _bucket(_bucket(config, 'command_days'), directory)
+        days = _days(daily.get(key), today)
+        days[str(today)] = days.get(str(today), 0) + 1
+        daily[key] = days
         missing = _mapping(_mapping(config.get('missing_commands')).get(directory))
         missing.pop(key, None)
         missing.pop(alias, None)
@@ -104,7 +121,14 @@ def migrate_preset_history(presets, directory=None):
 
 
 def _remove(config, project, keys=None):
-    for field_name in ('recent_local_commands', 'command_aliases', 'command_pins', 'missing_commands'):
+    menus = _mapping(config.get('command_menu_order'))
+    if keys is None:
+        menus.pop(project, None)
+    else:
+        menu = _mapping(menus.get(project))
+        if isinstance(menu.get('keys'), list):
+            menu['keys'] = [k for k in menu['keys'] if isinstance(k, str) and k not in keys]
+    for field_name in ('recent_local_commands', 'command_aliases', 'command_pins', 'missing_commands', 'command_days'):
         projects = _mapping(config.get(field_name))
         if keys is None:
             projects.pop(project, None)
@@ -129,6 +153,8 @@ class RemovedCommand:
     rank: int
     pin_rank: int | None
     expires: float
+    days: dict = field(default_factory=dict)
+    menu_index: int | None = None
     token: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     def valid(self, config, directory):
@@ -256,6 +282,10 @@ def forget_local_command(directory, name, commands, aliases=(), *, removed=None)
                                   list(counts).index(matches[-1]) + 1 - len(matches),
                                   list(pins).index(body) if pins.get(body) is True else None,
                                   time.monotonic() + 10)
+            item.days = _days(_mapping(_mapping(cfg.get('command_days')).get(project)).get(body), _today())
+            order = _mapping(_mapping(cfg.get('command_menu_order')).get(project)).get('keys')
+            if isinstance(order, list) and body in order:
+                item.menu_index = order.index(body)
             pending.append(item)
             records = _bucket(_bucket(cfg, 'command_removals'), project)
             item.rank = _reserve_position(records, 'rank', item.rank)
@@ -298,6 +328,17 @@ def restore_command(directory, item):
             index = _visible_position(records, 'rank', rank)
             counts = _insert_at(counts, index, key, item.count)
             _bucket(_bucket(cfg, 'command_aliases'), project)[key] = item.alias
+        if item.days:
+            daily = _bucket(_bucket(cfg, 'command_days'), project)
+            today = _today()
+            days = _days(daily.get(key), today)
+            for day, count in _days(item.days, today).items():
+                days[day] = days.get(day, 0) + count
+            daily[key] = days
+        order = _mapping(_mapping(cfg.get('command_menu_order')).get(project)).get('keys')
+        if item.menu_index is not None and isinstance(order, list) and key not in order:
+            order.insert(item.menu_index, key)
+            del order[20:]
         histories[project] = counts
         pin_rank = records[key].get('pin')
         if type(pin_rank) is int and pin_rank >= 0:
@@ -490,13 +531,68 @@ def _prune_missing(config, project, counts, valid):
     update_config_with(update, description='prune unavailable commands')
 
 
-def frequent_presets(directory, local, global_presets=(), *, maintain=False, config=None):
+def _menu_ranking(config, directory, ranked, frozen_order, maintain):
+    """Preserve the first displayed order, then allow decisive changes once per local day."""
+    project = _directory_key(directory)
+    today = _today()
+    previous = _mapping(_mapping(config.get('command_menu_order')).get(project))
+    groups = {_body(g.preset['commands']): g for g in ranked}
+    keys = previous.get('keys')
+    if frozen_order is not None:
+        # Live cross-window refresh can still remove rows and change pins.
+        keys = [_body(batch) for batch in frozen_order]
+    if not isinstance(keys, list):
+        keys = []
+    order = list(dict.fromkeys(k for k in keys if isinstance(k, str) and k in groups))[:20]
+    daily = _mapping(_mapping(config.get('command_days')).get(project))
+
+    def score(key):
+        days = _days(daily.get(key), today)
+        total = sum(days.values())
+        # Integer quarter units: a delivery in the latest seven days weighs 1.25.
+        return total, 4 * total + sum(n for d, n in days.items() if today - int(d) < 7)
+
+    fresh = [key for key in groups if key not in order]
+    if order and frozen_order is None and previous.get('day') != today:
+        scores = {key: score(key) for key in groups}
+        fresh.sort(key=lambda k: scores[k][1], reverse=True)
+        # Only the top 20 incumbents matter. Never move past a near tie.
+        candidates, order = order + fresh, []
+        for key in candidates:
+            uses, weight = scores[key]
+            index = len(order)
+            while index:
+                ahead, baseline = scores[order[index - 1]]
+                if uses < ahead + 3 or 5 * weight < 6 * baseline:
+                    break
+                index -= 1
+            order.insert(index, key)
+            del order[20:]
+    else:
+        order.extend(fresh[:20 - len(order)])
+
+    state = {'day': today, 'keys': order}
+    if maintain and order and frozen_order is None and previous != state:
+        def save(cfg):
+            # A stale window must not overwrite another window's first opening or a clear.
+            if (_mapping(_mapping(cfg.get('command_menu_order')).get(project)) != previous
+                    or menu_state(cfg, directory) != menu_state(config, directory)):
+                return False
+            _bucket(cfg, 'command_menu_order')[project] = state
+        update_config_with(save, description='remember frequent command order')
+    return [groups[key] for key in order]
+
+
+def frequent_presets(directory, local, global_presets=(), *, maintain=False, config=None,
+                     stable_menu=False, frozen_order=None):
     if config is None:
         config = read_config()
     groups = project_presets(config, directory, local, global_presets, maintain=maintain, used_only=True)
     pinned = sorted((g for g in groups.values() if g.count and g.pinned), key=lambda g: g.pin_order)
     ranked = sorted((g for g in groups.values() if g.count and not g.pinned),
                     key=lambda g: g.usage, reverse=True)
+    if stable_menu and directory and ranked:
+        ranked = _menu_ranking(config, directory, ranked, frozen_order, maintain)
     return pinned + ranked[:20]
 
 

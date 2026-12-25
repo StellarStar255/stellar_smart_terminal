@@ -84,6 +84,66 @@ class RecentLocalCommandTests(unittest.TestCase):
             self.assertTrue(forget_local_command(folder, removed['name'], removed['commands']))
             self.assertEqual(read_fresh(), [str(i) for i in [*expected[1:], 2]])
 
+    def test_stable_menu_thresholds_daily_rollover_and_expiry(self):
+        from recent_commands import frequent_presets, clear_project_commands, restore_command
+        from app_config import read_config
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STELLAR_DATA_DIR=folder), \
+                patch('recent_commands._today', return_value=100) as day:
+            a, b = items = [dict(name=n, commands=['echo ' + n]) for n in ('Elm', 'Oak')]
+
+            def order():
+                return [g.preset for g in frequent_presets(folder, items, maintain=True, stable_menu=True)]
+
+            def run(preset, count):
+                for _ in range(count):
+                    remember_local_command(folder, **preset)
+
+            run(b, 20)
+            run(a, 20)
+            self.assertEqual(order(), [a, b])
+            run(b, 3)
+            day.return_value += 1
+            self.assertEqual(order(), [a, b])  # 15% is too close
+            run(b, 1)
+            self.assertEqual(order(), [a, b])  # already evaluated today
+            day.return_value += 1
+            self.assertEqual(order(), [b, a])  # exactly 20%
+            removed = []
+            forget_local_command(folder, **b, removed=removed)
+            self.assertEqual(order(), [a])
+            self.assertTrue(restore_command(folder, removed[0]))
+            self.assertEqual(order(), [b, a])
+            day.return_value = 129
+            run(a, 3)
+            self.assertEqual(order(), [b, a])
+            day.return_value = 130
+            self.assertEqual(order(), [b, a])  # 3 vs 1, still fewer than 3 extra
+            day.return_value = 131
+            self.assertEqual(order(), [a, b])
+            clear_project_commands(folder)
+            for field in ('command_menu_order', 'command_days'):
+                self.assertFalse(read_config().get(field))
+
+    def test_stable_menu_recent_weight_and_cutoff(self):
+        from recent_commands import frequent_presets
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STELLAR_DATA_DIR=folder), \
+                patch('recent_commands._today', return_value=100) as day:
+            items = [dict(name=str(i), commands=['echo ' + str(i)]) for i in range(21)]
+
+            def order():
+                return [g.preset for g in frequent_presets(folder, items, maintain=True, stable_menu=True)]
+
+            for p in items[:20]:
+                remember_local_command(folder, **p)
+            for _ in range(19):
+                remember_local_command(folder, **items[0])
+            self.assertEqual(order()[0], items[0])
+            day.return_value += 8
+            for _ in range(23):
+                remember_local_command(folder, **items[-1])
+            # 23 vs 20 is below 20% by count but passes with the recent-week bonus.
+            self.assertEqual(order(), [items[-1], items[0], *items[19:1:-1]])
+
     def test_old_history_starts_each_used_preset_at_one(self):
         from app_config import update_config_with
         from recent_commands import _preset_key
@@ -384,6 +444,11 @@ class ProjectCommandDeliveryTests(unittest.TestCase):
         self.win.presets = [{'name': 'Orchard', 'commands': ['echo apples']}]
         self.win._populate_presets()
         self.term = self.win.terminal
+        # Cocoa can dismiss the first popup while activating a hidden owner.
+        if self.app.platformName() == 'cocoa':
+            self.win.show()
+            self.win.activateWindow()
+            self.assertTrue(QTest.qWaitForWindowActive(self.win))
 
     def tearDown(self):
         self.win._force_closing = True
@@ -817,6 +882,28 @@ class ProjectCommandDeliveryTests(unittest.TestCase):
             send.assert_not_called()
             self.assertEqual(self.groups()[0].count, 1)
         menu.close()
+
+    def test_open_menu_holds_positions_across_windows_until_reopened(self):
+        from recent_commands import frequent_presets
+        self.win.presets.append({'name': 'Cove', 'commands': ['echo coast']})
+        first, second = self.win.presets
+        menu = _FrequentCommandMenu(self.term)
+        with patch('recent_commands._today', return_value=100) as day:
+            for preset in (second, first):
+                remember_local_command(self.project, **preset)
+            self.term._populate_recent_commands(menu)
+            menu.popup(QPoint(35, 35))
+            self.assertTrue(QTest.qWaitForWindowExposed(menu))
+            for _ in range(3):
+                remember_local_command(self.project, **second)
+            day.return_value += 1
+            groups = frequent_presets(self.project, self.win.presets, maintain=True, stable_menu=True)
+            self.assertEqual(groups[0].preset, second)
+            QTest.qWait(370)
+            self.assertEqual(menu.actions()[0].text(), first['name'])
+            menu.close()
+            self.term._populate_recent_commands(menu)
+            self.assertEqual(menu.actions()[0].text(), second['name'])
 
     def test_open_menu_sync_preserves_selection_and_ignores_unrelated_writes(self):
         from recent_commands import pin_command, clear_project_commands
