@@ -229,3 +229,48 @@ def test_last_link_does_not_extend_into_right_padding(terminal):
                                      Qt.KeyboardModifier.NoModifier) == 'https://example.com/edge'
     assert terminal._link_at_pointer(QPoint(end, top + height // 2),
                                      Qt.KeyboardModifier.NoModifier) == ''
+
+
+def test_plain_url_click_excludes_surrounding_prose(terminal, monkeypatch):
+    opened = Mock()
+    monkeypatch.setattr('terminal_mouse.QDesktopServices.openUrl', opened)
+    url = 'http://books.invalid:8080/?page=4&lang=en'
+    terminal._process_output_text(f'书目 ({url})。新、旧 版本')
+    first = 6
+    after = first + len(url)
+    modifier = Qt.KeyboardModifier.ControlModifier
+    QTest.mouseClick(terminal, Qt.MouseButton.LeftButton, modifier, _point(terminal, 0, after - 1))
+    opened.assert_called_once()
+    assert opened.call_args.args[0].toString() == url
+    for col in range(after, after + 9):
+        assert not terminal._link_at_pointer(_point(terminal, 0, col), modifier)
+    QTest.mouseClick(terminal, Qt.MouseButton.LeftButton, modifier, _point(terminal, 0, after))
+    opened.assert_called_once()
+
+
+@pytest.mark.parametrize('address, suffix', [
+    ('https://books.invalid/书名', '，详见下文'),
+    ('https://books.invalid/图册（上）', '）附录'),
+    ('https://books.invalid/a(b(c))', ')继续'),
+    ('https://books.invalid/a?x=1,2&y=%29#part', '）。'),
+    ('https://books.invalid/a', '.”'),
+    ('www.books.invalid/page', '；下一页'),
+    ('https://books.invalid/a', "',"),
+])
+def test_plain_url_boundaries(terminal, address, suffix):
+    terminal._process_output_text(address + suffix)
+    expected = 'https://' + address if address.startswith('www.') else address
+    assert terminal._get_url_at_pos((0, 0)) == expected
+
+
+def test_plain_urls_separated_by_punctuation(terminal):
+    left, right = 'https://books.invalid', 'https://art.invalid'
+    terminal._process_output_text(f'{left}、{right}')
+    assert terminal._get_url_at_pos((0, 0)) == left
+    assert terminal._get_url_at_pos((0, len(left) + 2)) == right
+
+
+def test_explicit_url_retains_literal_punctuation(terminal):
+    url = 'https://books.invalid/title?name=Hello!'
+    terminal._process_output_text(f'\x1b]8;;{url}\a{url}\x1b]8;;\a。')
+    assert terminal._get_url_at_pos((0, len(url) - 1)) == url

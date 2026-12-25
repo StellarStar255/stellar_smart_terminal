@@ -49,6 +49,38 @@ from local_command_categories import category_name
 from widgets import suppress_popup_flash
 
 
+_URL_PREFIX = re.compile(r'https?://|www\.')
+_URL_DELIMITERS = frozenset('<>"{}|\\^`[]，。！？、；：【】《》「」『』“”‘’…')
+
+
+def _plain_url_at(text: str, offset: int) -> str:
+    """Only infer boundaries for plain text. OSC 8 supplies its own target."""
+    cursor = 0
+    while match := _URL_PREFIX.search(text, cursor):
+        start = match.start()
+        if start > offset:
+            break
+        end = match.end()
+        closing = []
+        while end < len(text):
+            ch = text[end]
+            if ch.isspace() or ch in _URL_DELIMITERS:
+                break
+            if ch in '(（':
+                closing.append(')' if ch == '(' else '）')
+            elif ch in ')）':
+                if not closing or closing.pop() != ch:
+                    break
+            end += 1
+        if offset < end:
+            url = text[start:end].rstrip(".,;:!?'")
+            if len(url) <= len(match.group()) or offset >= start + len(url):
+                return ""
+            return 'https://' + url if url.startswith('www.') else url
+        cursor = end
+    return ""
+
+
 class _TerminalPopupMenu(QMenu):
     def __init__(self, *args):
         super().__init__(*args)
@@ -2888,14 +2920,7 @@ class TerminalMouseMixin(TerminalMenuMixin):
                 offset -= 1
             line_text = ''.join(cells)
 
-        for match in self._url_pattern.finditer(line_text):
-            start, end = match.span()
-            if start <= offset < end:
-                url = match.group()
-                if url.startswith('www.'):
-                    url = 'https://' + url
-                return url
-        return ""
+        return _plain_url_at(line_text, offset)
 
     @staticmethod
     def _link_url(url: str):

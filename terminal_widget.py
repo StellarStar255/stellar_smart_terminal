@@ -989,12 +989,6 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._auto_scroll_pull = 0  # 鼠标拉出边缘的距离（像素），用于自适应速度
         self._last_mouse_pos = None  # 记录最后的鼠标位置
 
-        # URL检测正则
-        self._url_pattern = re.compile(
-            r'https?://[^\s<>"{}|\\^`\[\]]+|'
-            r'www\.[^\s<>"{}|\\^`\[\]]+'
-        )
-
         # 启用拖拽
         self.setAcceptDrops(True)
 
