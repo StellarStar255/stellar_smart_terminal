@@ -228,6 +228,7 @@ jobs:
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_directory_new_window.py tests/test_workspace_preferences.py -k "phone_shortcut_follows_pin or directory_label_reflows or directory_width_tracks or new_window_uses_path or turkish_terminal or terminal_spring or language_selection_persists or imported_layout_survives"
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_workspace_preferences.py tests/test_workspace_restore.py tests/test_git_panel_shutdown_orphan.py tests/test_paste_progress.py -k "title_updates_skip or full_title_preserves or toolbar_tracks or unchanged_saves or settings_menu_reads or update_restore_returns or restore_applies_current_tab or shutdown or mixed_sources"
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_session_host.py -k "start_dropdown or start_chevron or start_controls or background_toolbar"
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "background_handle_hover or activation_only_resumes or hover_exit_survives or restart_preserves_dropped or height_survives_restart or corner_drop_centers or tracks_rebased_display"
           STELLAR_SSH_INTEGRATION=1 python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_terminal_graphics.py
@@ -282,6 +283,7 @@ jobs:
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_directory_new_window.py tests/test_workspace_preferences.py -k "phone_shortcut_follows_pin or directory_label_reflows or directory_width_tracks or new_window_uses_path or turkish_terminal or terminal_spring or language_selection_persists or imported_layout_survives" || exit /b 1
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_workspace_preferences.py tests/test_workspace_restore.py tests/test_git_panel_shutdown_orphan.py tests/test_paste_progress.py -k "title_updates_skip or full_title_preserves or toolbar_tracks or unchanged_saves or settings_menu_reads or update_restore_returns or restore_applies_current_tab or shutdown or mixed_sources" || exit /b 1
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py || exit /b 1
+          python -m pytest -q --timeout=40 --timeout-method=thread tests/test_session_host.py -k "start_dropdown or start_chevron or start_controls or background_toolbar" || exit /b 1
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "restart_preserves_dropped or height_survives_restart or corner_drop_centers or tracks_rebased_display" || exit /b 1
           set STELLAR_SSH_INTEGRATION=1
           python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py || exit /b 1
@@ -340,6 +342,7 @@ jobs:
             python -m pytest -q --timeout=40 --timeout-method=thread tests/test_directory_new_window.py tests/test_workspace_preferences.py -k "phone_shortcut_follows_pin or directory_label_reflows or directory_width_tracks or new_window_uses_path or turkish_terminal or terminal_spring or language_selection_persists or imported_layout_survives"
             python -m pytest -q --timeout=40 --timeout-method=thread tests/test_workspace_preferences.py tests/test_workspace_restore.py tests/test_git_panel_shutdown_orphan.py tests/test_paste_progress.py -k "title_updates_skip or full_title_preserves or toolbar_tracks or unchanged_saves or settings_menu_reads or update_restore_returns or restore_applies_current_tab or shutdown or mixed_sources"
             python -m pytest -q --timeout=40 --timeout-method=thread tests/test_hover_tooltips.py
+            python -m pytest -q --timeout=40 --timeout-method=thread tests/test_session_host.py -k "start_dropdown or start_chevron or start_controls or background_toolbar"
             python -m pytest -q --timeout=40 --timeout-method=thread tests/test_window_navigator.py -k "restart_preserves_dropped or height_survives_restart or corner_drop_centers or tracks_rebased_display"
             STELLAR_SSH_INTEGRATION=1 python -m pytest -q --timeout=40 --timeout-method=thread tests/test_ssh_recovery.py tests/test_ssh_client_recovery.py
             STELLAR_SSH_INTEGRATION=1 python -m pytest -q --timeout=40 --timeout-method=thread tests/test_openssh_forward_integration.py -k terminal_reconnect

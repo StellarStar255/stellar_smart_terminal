@@ -1146,7 +1146,32 @@ def _start_chevron_visible(arrow):
     return any(image.pixel(i, y) != image.pixel(2, y) for i in range(x // 2, x + x // 2))
 
 
-def test_start_dropdown_and_manager_entries(home, monkeypatch):
+@pytest.fixture
+def move_pointer():
+    from PyQt6.QtGui import QCursor
+    from PyQt6.QtTest import QTest
+
+    app = application()
+    native = app.platformName() != 'offscreen'
+    original = QCursor.pos()
+
+    def move(widget, point):
+        # Keep the native pointer and Qt's synthetic mouse events in sync.
+        if native:
+            QCursor.setPos(widget.mapToGlobal(point))
+            QTest.qWait(30)
+        window = widget.window()
+        QTest.mouseMove(window.windowHandle(), widget.mapTo(window, point), 1)
+        app.processEvents()
+
+    try:
+        yield move
+    finally:
+        if native:
+            QCursor.setPos(original)
+
+
+def test_start_dropdown_and_manager_entries(home, monkeypatch, move_pointer):
     from PyQt6.QtWidgets import QStyle, QStyleOptionButton
     from PyQt6.QtTest import QTest
     from PyQt6.QtCore import Qt, QTimer
@@ -1186,7 +1211,7 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
         wait(lambda: not app._session_usage.rows, app, timeout=8)
 
         def hover(button):
-            QTest.mouseMove(win.windowHandle(), button.mapTo(win, button.rect().center()))
+            move_pointer(button, button.rect().center())
             QTest.qWait(50)
 
         def seam_colors():
@@ -1224,7 +1249,7 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch):
 
         def pick():
             pos = menu.actionGeometry(win.ordinary_action).center()
-            QTest.mouseMove(menu, pos)
+            move_pointer(menu, pos)
             QTest.qWait(50)
             seen.append(menu.isVisible() and _start_chevron_visible(win.start_options))
             QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=pos)
@@ -1395,7 +1420,7 @@ def test_quick_background_cancel_and_attach_all(home):
         app.processEvents()
 
 
-def test_start_chevron_boundary_and_menu_cancel(home):
+def test_start_chevron_boundary_and_menu_cancel(home, move_pointer):
     from PyQt6.QtCore import QPoint, Qt, QTimer
     from PyQt6.QtTest import QTest
     from main_window import MainWindow
@@ -1418,9 +1443,7 @@ def test_start_chevron_boundary_and_menu_cancel(home):
         QTest.keyClick(menu, Qt.Key.Key_Escape)
 
     def move(x):
-        point = arrow.mapTo(win, QPoint(x, arrow.height() // 2))
-        QTest.mouseMove(win.windowHandle(), point, 1)
-        app.processEvents()
+        move_pointer(arrow, QPoint(x, arrow.height() // 2))
 
     try:
         QTest.qWait(100)
