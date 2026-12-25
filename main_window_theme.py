@@ -569,6 +569,10 @@ class ThemeMixin:
             self._original_widget_styles[id(self)] = (self, window_style)
         self.setStyleSheet(self._scaled_gui_style(window_style, self._gui_font_size, window=True))
 
+        self.start_options.menu().setStyleSheet(
+            menu_qss(t, padding="5px") + "QMenu { font-size: 14px; }"
+        )
+
         # 主分割器样式
         self.sidebar_splitter.setStyleSheet(f"""
             QSplitter::handle {{

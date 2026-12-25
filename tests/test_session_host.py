@@ -1245,6 +1245,8 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch, move_pointer):
         QTest.mouseClick(win.start_btn, Qt.MouseButton.LeftButton)
         assert calls[-1]['managed']['ttl'] == 1800
         menu = win.start_options.menu()
+        for action in (win.ordinary_action, win.persistent_action):
+            assert menu.actionGeometry(action).height() >= menu.fontMetrics().height() + 10
         seen = []
 
         def pick():
