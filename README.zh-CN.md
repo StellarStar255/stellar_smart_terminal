@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.51 更新说明](docs/releases/v1.36.51.md) — 将鼠标移到「启动」按钮右侧边缘，才会显示更小的启动方式箭头。点击「启动」仍按预设运行。
+[v1.36.52 更新说明](docs/releases/v1.36.52.md) — 将鼠标移到「启动」按钮右侧边缘，才会显示更小的启动方式箭头。点击「启动」仍按预设运行。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

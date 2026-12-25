@@ -327,7 +327,24 @@ def create(win, preset=False, split=None):
 class StartOptionsButton(QPushButton):
     """Keep the menu target wide enough without a full-height split line."""
 
+    _pointer_inside = False
+
+    def enterEvent(self, event):
+        self._pointer_inside = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._pointer_inside = False
+        self.update()
+        super().leaveEvent(event)
+
     def eventFilter(self, obj, event):
+        # After Esc Qt can leave both siblings marked underMouse. Entering
+        # Start or leaving the whole group ends the arrow hover unambiguously.
+        if ((event.type() == QEvent.Type.Enter and isinstance(obj, QPushButton))
+                or (event.type() == QEvent.Type.Leave and obj is self.parentWidget())):
+            self._pointer_inside = False
         if event.type() in (QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.Show, QEvent.Type.Hide):
             self.update()
         return super().eventFilter(obj, event)
@@ -345,7 +362,7 @@ class StartOptionsButton(QPushButton):
         painter = QStylePainter(self)
         painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
         # The popup takes pointer focus until it closes.
-        if not (self.underMouse() or self.menu().isVisible()):
+        if not (self._pointer_inside or self.menu().isVisible()):
             painter.end()
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -380,6 +397,7 @@ def setup_session_controls(win):
         policy.setVerticalPolicy(QSizePolicy.Policy.Minimum)
         button.setSizePolicy(policy)
     row.addWidget(win.start_options)
+    win.start_btn.installEventFilter(win.start_options)
     win.start_group.installEventFilter(win.start_options)
     win.background_btn = QPushButton()
     win.background_btn.setObjectName('backgroundTerminals')

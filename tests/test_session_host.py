@@ -1466,6 +1466,17 @@ def test_start_chevron_boundary_and_menu_cancel(home, move_pointer):
             assert opened.pop()
             move(-1)
             assert not _start_chevron_visible(arrow)
+            # A dismissed popup can leave the old hover flag on the arrow
+            # even though the main button received the pointer.
+            arrow.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+            try:
+                assert not _start_chevron_visible(arrow)
+            finally:
+                arrow.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+            move(0)
+            assert _start_chevron_visible(arrow)
+            move(-1)
+            assert not _start_chevron_visible(arrow)
             assert not triggered
     finally:
         win.hide()
