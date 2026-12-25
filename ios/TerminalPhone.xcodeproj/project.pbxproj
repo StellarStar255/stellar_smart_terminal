@@ -13,6 +13,7 @@
 		84F69AAE6BC427D2EB2B8259 /* ComputerDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01BE067FA6102EC300C2F420 /* ComputerDiscovery.swift */; };
 		A34E67A3B45172C6F32F4305 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DC0513017BC8C7BBE4DE4316 /* Assets.xcassets */; };
 		A62A62FF42A7E829E8D5735F /* TerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEF1C05CF39C388346D5F464 /* TerminalSurface.swift */; };
+		C041F666F43CDAAB73D19639 /* TerminalLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BC7FC2C086EC3B9B5D98DDF /* TerminalLayout.swift */; };
 		CE2B3FF494B98B895AA30A18 /* PhoneTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62EEB33DCF221631ED6A2335 /* PhoneTools.swift */; };
 		CE85CE6B49A05E9AF5EB008A /* TerminalReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65AFC668C0194930D17ECBE /* TerminalReader.swift */; };
 		ED76F6D35BE5EE77E3F91471 /* PhoneLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83D09663C12E12D42E998ADD /* PhoneLibrary.swift */; };
@@ -21,6 +22,7 @@
 /* Begin PBXFileReference section */
 		01BE067FA6102EC300C2F420 /* ComputerDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputerDiscovery.swift; sourceTree = "<group>"; };
 		083FBC946EF77FEA69B478CB /* TerminalPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TerminalPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5BC7FC2C086EC3B9B5D98DDF /* TerminalLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalLayout.swift; sourceTree = "<group>"; };
 		62EEB33DCF221631ED6A2335 /* PhoneTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTools.swift; sourceTree = "<group>"; };
 		83D09663C12E12D42E998ADD /* PhoneLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLibrary.swift; sourceTree = "<group>"; };
 		998D9815E655318DD8758AF6 /* PhoneInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneInput.swift; sourceTree = "<group>"; };
@@ -41,6 +43,7 @@
 				998D9815E655318DD8758AF6 /* PhoneInput.swift */,
 				83D09663C12E12D42E998ADD /* PhoneLibrary.swift */,
 				62EEB33DCF221631ED6A2335 /* PhoneTools.swift */,
+				5BC7FC2C086EC3B9B5D98DDF /* TerminalLayout.swift */,
 				D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */,
 				D65AFC668C0194930D17ECBE /* TerminalReader.swift */,
 				EEF1C05CF39C388346D5F464 /* TerminalSurface.swift */,
@@ -136,6 +139,7 @@
 				47C2E67C514B3BCCE94A6526 /* PhoneInput.swift in Sources */,
 				ED76F6D35BE5EE77E3F91471 /* PhoneLibrary.swift in Sources */,
 				CE2B3FF494B98B895AA30A18 /* PhoneTools.swift in Sources */,
+				C041F666F43CDAAB73D19639 /* TerminalLayout.swift in Sources */,
 				09BD193886416054454220ED /* TerminalPhone.swift in Sources */,
 				CE85CE6B49A05E9AF5EB008A /* TerminalReader.swift in Sources */,
 				A62A62FF42A7E829E8D5735F /* TerminalSurface.swift in Sources */,

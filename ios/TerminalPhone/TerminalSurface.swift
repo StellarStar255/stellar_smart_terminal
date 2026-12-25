@@ -110,10 +110,16 @@ struct TerminalSurface: UIViewRepresentable {
     let sendKey: (String) -> Void
 
     let inspect: (String, Int) -> Void
+    let regions: Regions
+
+    final class Regions {
+        var frames: [CGRect] = []
+    }
 
     func makeUIView(context: Context) -> Surface { Surface() }
 
     func updateUIView(_ view: Surface, context: Context) {
+        view.regions = regions
         view.render(screen, colors: colors, cursor: cursor, size: size, holdCaret: holdCaret,
                     width: wrap ? availableWidth : nil)
         view.inspect = inspect
@@ -148,7 +154,7 @@ struct TerminalSurface: UIViewRepresentable {
 
     final class Surface: UIView {
         // Reuse TextKit 1 layout across measurements of the same snapshot.
-        let output = UITextView(usingTextLayoutManager: false)
+        let output = TerminalOutput(usingTextLayoutManager: false)
         var inspect: (String, Int) -> Void = { _, _ in }
 
         // TextKit soft wraps do not change the string. Directory reflow can
@@ -178,7 +184,13 @@ struct TerminalSurface: UIViewRepresentable {
 
         let input = TerminalKeyboard()
         let bar = UIView()
-        var enabled = false
+        var enabled = false {
+            didSet {
+                for block in blocks { block.view.label.isUserInteractionEnabled = !enabled }
+            }
+        }
+        var regions = Regions()
+        private(set) var blocks: [(range: NSRange, view: TerminalBlock)] = []
         var positionChanged: (CGRect) -> Void = { _ in }
         private var wantsKeyboard = false
 
@@ -222,9 +234,7 @@ struct TerminalSurface: UIViewRepresentable {
         required init?(coder: NSCoder) { fatalError() }
 
         func render(_ text: String, colors: [[Int]] = [], cursor: Int?, size: CGFloat, holdCaret: Bool, width: CGFloat?) {
-            let changedColors = colors != lastColors
-            let sameWidth = lastWidth == width
-            if changedColors || content != text || pointSize != size || lastWidth != width || lastCursor != cursor {
+            if colors != lastColors || !content.utf8.elementsEqual(text.utf8) || pointSize != size || lastWidth != width || lastCursor != cursor {
                 lastColors = colors
                 lastWidth = width
                 lastCursor = cursor
@@ -232,15 +242,18 @@ struct TerminalSurface: UIViewRepresentable {
                 pointSize = size
                 let font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
                 let advance = (" " as NSString).size(withAttributes: [.font: font]).width
-                let (display, mapped, breaks) = TerminalColumns.fit(text, cursor: cursor, width: (width ?? 0) - 2) {
+                let rows = text.components(separatedBy: "\n")
+                rowColors.removeAll(keepingCapacity: true)
+                for run in colors.prefix(1024) where run.count == 2 && rows.indices.contains(run[0]) && (0...0xffffff).contains(run[1]) {
+                    rowColors[run[0]] = TerminalColors.color(run[1])
+                }
+                let panels = IndexSet(rowColors.keys)
+                let plan = TerminalLayout(rows, capacity: ((width ?? 0) - 3) / advance, cursor: cursor, panels: panels)
+                let (display, mapped, breaks) = TerminalColumns.fit(rows, plan: plan, cursor: cursor, width: (width ?? 0) - 2) {
                     CGFloat($0.reduce(0) { $0 + TerminalGrid.cells($1) }) * advance
                 }
                 insertedBreaks = breaks
                 if !holdCaret { offset = mapped }
-                if sameWidth && !changedColors && colors.isEmpty && output.text == display && input.font == font {
-                    setNeedsLayout()
-                    return
-                }
                 let style = NSMutableParagraphStyle()
                 style.lineSpacing = 4
                 style.lineBreakMode = .byCharWrapping
@@ -250,17 +263,75 @@ struct TerminalSurface: UIViewRepresentable {
                 ])
                 TerminalGrid.apply(to: styled, font: font, width: width, style: style)
                 TerminalColors.apply(colors, source: text, to: styled)
+                arrange(plan, text: styled, style: style, font: font)
+                output.original = text
                 output.attributedText = styled
-                rowColors.removeAll(keepingCapacity: true)
-                for run in colors.prefix(1024) where run.count == 2 && run[0] >= 0 && (0...0xffffff).contains(run[1]) {
-                    rowColors[run[0]] = TerminalColors.color(run[1])
-                }
                 setNeedsDisplay()
                 input.font = font
                 invalidateIntrinsicContentSize()
             }
             if !holdCaret && cursor == nil { offset = nil }
             setNeedsLayout()
+        }
+
+        // Keep one paragraph per original row under each scrollable block.
+        // TextKit still owns selection offsets, hit testing and vertical layout.
+        private func arrange(_ plan: TerminalLayout, text: NSMutableAttributedString,
+                             style: NSParagraphStyle, font: UIFont) {
+            var old = blocks
+            blocks.removeAll(keepingCapacity: true)
+            defer { for block in old { block.view.removeFromSuperview() } }
+            guard !plan.rules.isEmpty || !plan.horizontal.isEmpty else { return }
+            let clipped = style.mutableCopy() as! NSMutableParagraphStyle
+            clipped.lineBreakMode = .byClipping
+            let value = style.mutableCopy() as! NSMutableParagraphStyle
+            value.lineBreakMode = .byWordWrapping
+            value.firstLineHeadIndent = 14
+            value.headIndent = 14
+            value.paragraphSpacing = 5
+            var starts = [0]
+            for (index, unit) in text.string.utf16.enumerated() where unit == 10 { starts.append(index + 1) }
+            starts.append(text.length + 1)
+            var source = [0]
+            for i in 1..<(starts.count - 1) where !insertedBreaks.contains(i - 1) { source.append(i) }
+            source.append(starts.count - 1)
+            func range(_ rows: Range<Int>) -> NSRange {
+                let start = starts[source[rows.lowerBound]]
+                return NSRange(location: start, length: starts[source[rows.upperBound]] - start - 1)
+            }
+            for i in plan.stacked.keys {
+                let label = starts[source[i]]
+                let detail = starts[source[i] + 1]
+                text.addAttribute(.font, value: UIFont.monospacedSystemFont(ofSize: font.pointSize, weight: .semibold),
+                                  range: NSRange(location: label, length: detail - label - 1))
+                text.addAttribute(.paragraphStyle, value: value,
+                                  range: NSRange(location: detail, length: starts[source[i + 1]] - detail - 1))
+            }
+            for i in plan.rules {
+                let span = range(i..<(i + 1))
+                text.addAttribute(.paragraphStyle, value: clipped, range: span)
+                if plan.stacked[i - 1] != nil || plan.stacked[i + 1] != nil {
+                    let tint = text.attribute(.foregroundColor, at: span.location, effectiveRange: nil) as? UIColor
+                    text.addAttributes([.foregroundColor: UIColor.clear,
+                                        .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                                        .strikethroughColor: (tint ?? .white).withAlphaComponent(0.35)], range: span)
+                }
+            }
+            for rows in plan.horizontal {
+                let span = range(rows)
+                text.addAttribute(.paragraphStyle, value: clipped, range: span)
+                let part = text.attributedSubstring(from: span)
+                let view: TerminalBlock
+                if let index = old.firstIndex(where: { $0.view.label.text.utf8.elementsEqual(part.string.utf8) }) {
+                    view = old.remove(at: index).view
+                } else {
+                    view = TerminalBlock()
+                    view.label.isUserInteractionEnabled = !enabled
+                    insertSubview(view, aboveSubview: output)
+                }
+                view.update(part)
+                blocks.append((span, view))
+            }
         }
 
         private var rowColors = [Int: UIColor]()
@@ -304,6 +375,15 @@ struct TerminalSurface: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             output.frame = bounds
+            regions.frames = blocks.map { span, view in
+                let layout = output.layoutManager
+                let first = layout.glyphIndexForCharacter(at: span.location)
+                let last = layout.glyphIndexForCharacter(at: NSMaxRange(span) - 1)
+                let top = layout.lineFragmentRect(forGlyphAt: first, effectiveRange: nil).minY
+                let bottom = layout.lineFragmentRect(forGlyphAt: last, effectiveRange: nil).maxY
+                view.frame = CGRect(x: 0, y: top, width: bounds.width, height: bottom - top)
+                return view.frame
+            }
             bar.isHidden = offset == nil
             let end = output.textStorage.length
             let index = min(end, max(0, offset ?? end))
@@ -445,16 +525,16 @@ enum TerminalGrid {
         for (i, row) in rows.enumerated() {
             let scale = scales[i]
             let padding = compact[i]
-            if scale == 1 && padding == nil && !row.contains("/") && !row.contains("\\")
-                && row.utf8.allSatisfy({ $0 < 128 }) {
-                offset += row.utf8.count + 1
-                continue
-            }
             guard grid.contains(i) else {
                 // Let TextKit keep closing punctuation with the preceding word.
                 let range = NSRange(location: offset, length: row.utf16.count)
                 text.addAttribute(.paragraphStyle, value: prose, range: range)
                 offset += range.length + 1
+                continue
+            }
+            if scale == 1 && padding == nil && !row.contains("/") && !row.contains("\\")
+                && row.utf8.allSatisfy({ $0 < 128 }) {
+                offset += row.utf8.count + 1
                 continue
             }
             let face = scale == 1 ? font : font.withSize(font.pointSize * scale)
@@ -490,18 +570,13 @@ enum TerminalGrid {
 // Reflow only runs of aligned columns. Keep the source snapshot intact for
 // copying and translate the desktop UTF-16 caret past any replaced padding.
 enum TerminalColumns {
-    static func fit(_ source: String, cursor: Int?, width: CGFloat,
+    static func fit(_ source: [String], plan: TerminalLayout, cursor: Int?, width: CGFloat,
                     measure: (String) -> CGFloat) -> (String, Int?, IndexSet) {
-        guard width > 0, source.contains("  ") else { return (source, cursor, []) }
-        var rows = source.components(separatedBy: "\n")
-        var start = 0
+        var rows = source
         let space = measure(" ")
-        guard space > 0 else { return (source, cursor, []) }
-        let code = TerminalGrid.codeRows(rows)
+        guard width > 0, space > 0 else { return (source.joined(separator: "\n"), cursor, []) }
         let columns = rows.enumerated().map { i, line -> (step: Int, fields: [String])? in
-            defer { start += line.utf16.count + 1 }
-            if let cursor, (start ... start + line.utf16.count).contains(cursor) { return nil }
-            guard !code.contains(i), line.first != " ", !line.contains("───"), line.contains("  ") else { return nil }
+            guard !plan.protected.contains(i), line.first != " ", !line.contains("───"), line.contains("  ") else { return nil }
 
             // A full-width entry may leave only one separating space. Infer
             // the stride from the second word and verify subsequent gaps.
@@ -542,6 +617,14 @@ enum TerminalColumns {
             let block = rows[first..<index]
             let length = block.reduce(0) { $0 + $1.utf16.count + 1 }
             defer { original += length }
+            if let line = plan.stacked[first] {
+                inserted.insert(first + inserted.count)
+                if let cursor, cursor > original {
+                    mapped = mapped.map { $0 + line.utf16.count - rows[first].utf16.count }
+                }
+                rows[first] = line
+                continue
+            }
             guard block.count >= 2, block.contains(where: { measure($0) > width }) else { continue }
 
             // Use one column width for the whole block, even on shorter rows.
@@ -582,23 +665,27 @@ enum TerminalColors {
                 blue: CGFloat(rgb & 255) / 255, alpha: 1)
     }
 
+    static func offsets(from source: String, to destination: String) -> [Int]? {
+        guard !source.utf8.elementsEqual(destination.utf8) else { return [] }
+        let dest = Array(destination.utf16)
+        var mapping = [Int]()
+        var j = 0
+        for unit in source.utf16 {
+            if unit != 32 && unit != 10 {
+                while j < dest.count && (dest[j] == 32 || dest[j] == 10) { j += 1 }
+                guard j < dest.count && dest[j] == unit else { return nil }
+            }
+            mapping.append(j)
+            if j < dest.count && dest[j] == unit { j += 1 }
+        }
+        mapping.append(dest.count)
+        return mapping
+    }
+
     static func apply(_ runs: [[Int]], source: String, to output: NSMutableAttributedString) {
         guard !runs.isEmpty else { return }
         let length = source.utf16.count
-        var mapping: [Int] = []
-        if source != output.string {
-            let dest = Array(output.string.utf16)
-            var j = 0
-            for unit in source.utf16 {
-                if unit != 32 && unit != 10 {
-                    while j < dest.count && (dest[j] == 32 || dest[j] == 10) { j += 1 }
-                    guard j < dest.count && dest[j] == unit else { return }
-                }
-                mapping.append(j)
-                if j < dest.count && dest[j] == unit { j += 1 }
-            }
-            mapping.append(dest.count)
-        }
+        guard let mapping = offsets(from: source, to: output.string) else { return }
         for run in runs.prefix(1024) where run.count == 4 {
             let start = run[0], count = run[1]
             guard start >= 0, start < length, count > 0, count <= length - start else { continue }

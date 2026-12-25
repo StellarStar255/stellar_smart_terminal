@@ -47,6 +47,10 @@ sed -i '' -e 's/link.startOnce()/link.simulateMenuFeed()/' \
     -e 's/recovering = request }/recovering = request; link.simulateEdit() }/' \
     -e 's/SettingsButton {$/SettingsButton { link.scheduleMenuChange()/' \
     -e 's/^[ ]*settingsMenu(previous, label: previousLabel)$/            settingsMenu(previous, label: previousLabel).accessibilityValue("font-\\(Int(textSize))")/'  TerminalPhone/TerminalPhone.swift
+# Expose the actual scroll offset only in this isolated UI test build.
+sed -i '' '/edge.isHidden =/a\
+        accessibilityValue = bounds.minX > 8 ? "panned" : "leading"
+' TerminalPhone/TerminalLayout.swift
 cat >> TerminalPhone/Link.swift <<'SWIFT'
 
 extension Link {
@@ -121,6 +125,13 @@ extension Link {
             }
             panes += [track("mix", window), track("drums", "Percussion", true),
                       track("audio", "Live recording and acoustic calibration for the rehearsal")]
+        }
+        if ProcessInfo.processInfo.arguments.contains("-WideReader") {
+            let rule = String(repeating: "────────────────────────  ", count: 2) + "────────────────────────"
+            screen = ["Music library", "", "Title                     Composer                  Instrument",
+                      rule, "Wild roses                Lily                      Piano", "", "~~~",
+                      "let catalogue = library.pieces.filter { $0.available }.map { $0.instrument }", "~~~"].joined(separator: "\n")
+            return
         }
         func event(_ i: Int) -> PhoneEvent {
             PhoneEvent(["id": String(i), "target": target, "kind": i == 0 ? "idle" : i >= 24 ? "alert" : "waiting",

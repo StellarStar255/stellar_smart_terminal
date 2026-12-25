@@ -196,7 +196,7 @@ private struct SettingsButton: UIViewRepresentable {
     }
 }
 
-private enum Ink {
+enum Ink {
     static let canvas = Color(red: 0.043, green: 0.050, blue: 0.067)
     static let panel = Color(red: 0.079, green: 0.090, blue: 0.115)
     static let raised = Color(red: 0.135, green: 0.150, blue: 0.181)

@@ -79,6 +79,68 @@ extension Link {
         precondition(Set(large.map(numbered.listTitle)).count == large.count)
     }
 
+    private func checkNarrowReader(_ surface: TerminalSurface.Surface) {
+        let divider = String(repeating: "─", count: 32) + "  " + String(repeating: "─", count: 18)
+        let pair = "月亮🌙" + String(repeating: " ", count: 28) + "周末开放"
+        let many = String(repeating: "──────────────  ", count: 2) + "──────────────────"
+        let code = "~~~\nlet titles = shelf.availableBooks.map { $0.title }\n~~~"
+        let grid = "Book            Kind            Shelf\n" + many + "\nFerns           Field guide     East"
+        let footer = "Search    the library for a picture book"
+        let source = ["An afternoon at the library", divider, pair, divider, "", grid, "", code, "",
+                      String(repeating: "─", count: 90), footer].joined(separator: "\n")
+        let color = (source as NSString).range(of: "周末")
+        for width: CGFloat in [185, 290, 185] {
+            surface.frame.size = CGSize(width: width, height: 1200)
+            surface.render(source, colors: [[color.location, 2, 0xff9900, -1]], cursor: source.utf16.count,
+                           size: 14, holdCaret: false, width: width)
+            surface.layoutIfNeeded()
+            let view = surface.output
+            let display = view.text! as NSString
+            precondition(display.contains("月亮🌙\n周末开放") && display.hasSuffix(footer))
+            precondition(view.originalSelection(display.range(of: "月亮🌙\n周末开放")) == pair)
+            precondition(view.originalSelection(display.range(of: "月亮🌙")) == "月亮🌙")
+            precondition(view.originalSelection(NSRange(location: 0, length: display.length)) == source)
+            let value = display.range(of: "周末").location
+            let tint = view.textStorage.attribute(.foregroundColor, at: value, effectiveRange: nil) as? UIColor
+            precondition(tint == TerminalColors.color(0xff9900))
+            let prose = view.textStorage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+            precondition(prose?.lineBreakMode == .byWordWrapping)
+            for (name, expected) in [("月亮", 2), ("周末", 2), ("Book", 5), ("Ferns", 7), ("let titles", 10), ("Search", 14)] {
+                let index = display.range(of: name).location
+                let pos = view.position(from: view.beginningOfDocument, offset: index)!
+                let y = view.caretRect(for: pos).midY
+                precondition(surface.sourceRow(at: CGPoint(x: 3, y: y)) == expected, name)
+            }
+            precondition(surface.bar.frame.minY == view.caretRect(for: view.endOfDocument).minY)
+            let layout = view.layoutManager
+            var lines = 0
+            let rule = display.range(of: String(repeating: "─", count: 90))
+            layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(forCharacterRange: rule, actualCharacterRange: nil)) {
+                _, _, _, _, _ in lines += 1
+            }
+            precondition(lines == 1)
+            precondition(surface.blocks.count == 2)
+            for (_, block) in surface.blocks {
+                block.layoutIfNeeded()
+                precondition(block.contentSize.width > 400 && block.contentSize.height == block.bounds.height)
+                block.contentOffset.x = 40
+                precondition(block.label.text == grid || block.label.text == code)
+            }
+            surface.render(source + "s", cursor: source.utf16.count + 1, size: 14, holdCaret: false, width: width)
+            surface.layoutIfNeeded()
+            precondition(surface.blocks.allSatisfy { $0.view.contentOffset.x == 40 })
+        }
+        for width: CGFloat? in [650, nil] {
+            surface.frame.size.width = width ?? 900
+            surface.render(source, cursor: nil, size: 14, holdCaret: false, width: width)
+            surface.layoutIfNeeded()
+            precondition(surface.output.text == source && surface.blocks.isEmpty && surface.regions.frames.isEmpty)
+        }
+        surface.frame.size.width = 180
+        surface.render(source, colors: [[2, 0x222222]], cursor: color.location, size: 14, holdCaret: false, width: 180)
+        precondition(surface.output.text.contains(pair))
+    }
+
     func runChecks(scene: Bool = false) async {
         let url = URL.documentsDirectory.appending(path: "result")
         func stage(_ value: String) { try! value.write(to: url, atomically: true, encoding: .utf8) }
@@ -570,6 +632,8 @@ extension Link {
         surface.layoutIfNeeded()
         let firstLabel = (table as NSString).range(of: "星云").location
         precondition((surface.output.textStorage.attribute(.font, at: firstLabel, effectiveRange: nil) as? UIFont)?.pointSize == 14)
+        stage("narrow reader")
+        checkNarrowReader(surface)
         stage("read only and preview")
         readOnly = true
         key("return")

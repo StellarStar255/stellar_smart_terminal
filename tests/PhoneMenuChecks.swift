@@ -103,6 +103,21 @@ final class MenuTests: XCTestCase {
         }
     }
 
+    func testWideReader() {
+        let app = launch(["-WideReader"])
+        let blocks = app.scrollViews.matching(identifier: "terminal.horizontal")
+        XCTAssertTrue(blocks.element(boundBy: 1).waitForExistence(timeout: 5))
+        XCTAssertEqual(blocks.count, 2)
+        for index in 0..<2 {
+            let block = blocks.element(boundBy: index)
+            block.swipeLeft()
+            XCTAssertEqual(block.value as? String, "panned")
+            XCTAssertEqual(blocks.element(boundBy: 1 - index).value as? String, "leading")
+            block.swipeRight()
+            XCTAssertEqual(block.value as? String, "leading")
+        }
+    }
+
     func testInput() {
         let app = launch()
         app.buttons["更多输入方式"].firstMatch.tap()
@@ -137,7 +152,11 @@ final class MenuTests: XCTestCase {
             }
             settings.tap()
             let diagnostics = item("连接诊断", in: app)
-            XCTAssertTrue(diagnostics.waitForExistence(timeout: 3) && diagnostics.isHittable)
+            // A menu item can enter the accessibility tree during the
+            // rotation animation, before its hit target is ready.
+            let ready = NSPredicate(format: "exists == true AND hittable == true")
+            let visible = XCTNSPredicateExpectation(predicate: ready, object: diagnostics)
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 4), .completed)
             let end = item("断开连接", in: app)
             for _ in 0..<4 {
                 if end.exists && end.isHittable { break }

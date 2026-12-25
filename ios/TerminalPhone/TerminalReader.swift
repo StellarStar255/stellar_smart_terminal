@@ -11,6 +11,7 @@ struct TerminalReader: View {
     @Binding var composing: Bool
     let sendText: (String) -> Void
     let sendKey: (String) -> Void
+    @State private var regions = TerminalSurface.Regions()
     @State private var caret: CGRect = .zero
     @Binding var size: Double
     let wrap: Bool
@@ -109,7 +110,7 @@ struct TerminalReader: View {
                                     size: size, wrap: wrap, availableWidth: area.size.width - 28,
                                     enabled: enabled && frozen == nil,
                                     typing: $typing, composing: $composing, caret: $caret,
-                                    sendText: sendText, sendKey: sendKey, inspect: inspect)
+                                    sendText: sendText, sendKey: sendKey, inspect: inspect, regions: regions)
                         .overlay(alignment: .topLeading) {
                             // ScrollViewReader uses the layout frame, before visual offsets.
                             // Include nearby text so the caret isn't pinned to an edge.
@@ -206,7 +207,9 @@ struct TerminalReader: View {
                             earlier()
                             return
                         }
-                        if wrap && frozen == nil && initialSize == nil && !typing && !composing {
+                        let start = CGPoint(x: value.startLocation.x - 14, y: value.startLocation.y - top - 15)
+                        if wrap && frozen == nil && initialSize == nil && !typing && !composing &&
+                            !regions.frames.contains(where: { $0.contains(start) }) {
                             swipe(value.translation)
                         }
                         if let link = historyLink, link.remoteScrolling || !link.replay.isEmpty {
