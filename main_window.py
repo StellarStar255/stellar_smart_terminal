@@ -221,6 +221,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     # 窗口计数器（用于生成唯一窗口标题）
     _window_counter = 0
     _pending_native_closes = weakref.WeakKeyDictionary()
+    _pending_sidebars = weakref.WeakKeyDictionary()
+    _sidebar_timer = None
     _pending_appearance = weakref.WeakKeyDictionary()
     _appearance_timer = None
     # 整批关闭（Dock 上 Quit / Cmd+Q）：Qt 在同一条调用链里逐个给窗口发
@@ -679,6 +681,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         super().changeEvent(event)
         if event.type() == QEvent.Type.ActivationChange:
             if self.isActiveWindow():
+                self._flush_pending_sidebar()
                 self._flush_window_appearance()
                 # Restoring a window only exposes its current pane.
                 if self._nav_jump_terminal is None:
@@ -5932,7 +5935,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 'geometry': [geo.x(), geo.y(), geo.width(), geo.height()],
                 'maximized': bool(w.isMaximized()),
                 'color': getattr(w, '_window_color', None),
-                'panel': w._current_sidebar_panel(),
+                'panel': MainWindow._pending_sidebars.get(w, w._current_sidebar_panel()),
                 'last_sidebar_panel': w._last_sidebar_panel,
                 'tabs': tabs,
                 'current_tab': w.tab_widget.currentIndex(),
@@ -6219,7 +6222,33 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             return 'remote'
         return None
 
+    def _flush_pending_sidebar(self):
+        pending = MainWindow._pending_sidebars
+        if self in pending:
+            panel = pending.pop(self)
+            if not self._closing_in_progress:
+                self._apply_sidebar_panel(panel)
+
+    @staticmethod
+    def _sync_next_sidebar():
+        # Each live window may reflow thousands of rows and repaint several
+        # panes. Let the compositor and keyboard run between windows.
+        pending = MainWindow._pending_sidebars
+        if not pending:
+            return
+        window = next(iter(pending))
+        try:
+            if sip.isdeleted(window):
+                pending.pop(window, None)
+            else:
+                window._flush_pending_sidebar()
+        finally:
+            if pending and not MainWindow._sidebar_timer.isActive():
+                MainWindow._sidebar_timer.start(20)
+
     def _sidebar_panel_toggled(self, panel, sync_visibility):
+        pending = MainWindow._pending_sidebars
+        pending.pop(self, None)
         self._last_sidebar_panel = panel
         if not sync_visibility:
             return
@@ -6238,11 +6267,31 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                     or window._closing_in_progress or not hasattr(window, 'sidebar_splitter')):
                 continue
             window._saved_sidebar_open = opened
-            if window._file_sidebar_open() != opened:
-                window._apply_sidebar_panel(window._last_sidebar_panel if opened else None)
+            pending.pop(window, None)
+            if window._file_sidebar_open() == opened:
+                continue
+            target = window._last_sidebar_panel if opened else None
+            panes = window.tab_terminals.get(window.tab_widget.currentIndex(), ())
+            if any(not sip.isdeleted(term) and (term.has_started() or term._get_history_count())
+                   for term in panes):
+                pending[window] = target
+            else:
+                window._apply_sidebar_panel(target)
+        if pending:
+            timer = MainWindow._sidebar_timer
+            if timer is None or sip.isdeleted(timer):
+                timer = QTimer(QApplication.instance())
+                timer.setSingleShot(True)
+                timer.timeout.connect(MainWindow._sync_next_sidebar)
+                MainWindow._sidebar_timer = timer
+            # Give the initiating window a frame even when the first resize
+            # also has to wrap a long scrollback. A second toggle supersedes
+            # every peer that hasn't resized yet.
+            timer.start(80)
 
     def _apply_sidebar_panel(self, panel, *, defer_content=False):
         """Apply a panel locally during restore or cross-window synchronization."""
+        MainWindow._pending_sidebars.pop(self, None)
         current = self._current_sidebar_panel()
         if current == panel:
             return

@@ -113,6 +113,49 @@ class TestWorkspacePreferences(unittest.TestCase):
         self.assertFalse(restored.nav_panel.window_list.isVisible())
         self.assertTrue(restored.nav_panel.fold_button.isChecked())
 
+    def test_sidebar_shortcut_coalesces_live_peer_reflows(self):
+        host, peer = self.windows
+        action = host.shortcut_actions['toggle_explorer']
+        with patch.object(peer.terminal, 'has_started', return_value=True), \
+             patch.object(peer, '_apply_sidebar_panel', wraps=peer._apply_sidebar_panel) as apply:
+            action.trigger()
+            self.assertTrue(host.explorer_panel_visible)
+            self.assertFalse(peer._file_sidebar_open())
+            self.assertTrue(peer._saved_sidebar_open)
+            entries = MainWindow._collect_windows_snapshot()
+            saved = next(e for e in entries if e['window_id'] == peer._workspace_id)
+            self.assertEqual(saved['panel'], 'explorer')
+            action.trigger()
+            QTest.qWait(150)
+            apply.assert_not_called()
+            self.assertFalse(peer._file_sidebar_open())
+            action.trigger()
+            QTest.qWait(200)
+            self.assertTrue(peer.explorer_panel_visible)
+            apply.assert_called_once_with('explorer')
+            action.trigger()
+            self.assertIn(peer, MainWindow._pending_sidebars)
+            peer.activateWindow()
+            QTest.qWait(150)
+            self.assertNotIn(peer, MainWindow._pending_sidebars)
+            self.assertFalse(peer._file_sidebar_open())
+
+    def test_sidebar_pending_peer_activation_and_local_override(self):
+        host, peer = self.windows
+        peer._last_sidebar_panel = 'git'
+        with patch.object(peer.terminal, 'has_started', return_value=True):
+            host._toggle_explorer_panel()
+            self.assertEqual(MainWindow._pending_sidebars[peer], 'git')
+            peer._flush_pending_sidebar()
+            self.assertTrue(peer.git_panel_visible)
+            host._toggle_explorer_panel()
+            self.assertIn(peer, MainWindow._pending_sidebars)
+            peer._toggle_explorer_panel()
+            QTest.qWait(180)
+            self.assertTrue(peer.explorer_panel_visible)
+            self.assertTrue(host.explorer_panel_visible)
+            self.assertNotIn(peer, MainWindow._pending_sidebars)
+
     def test_shared_sidebar_remembers_each_windows_panel(self):
         first, second = self.windows
         first.explorer_toggle_btn.click()

@@ -634,6 +634,9 @@ class _BreadcrumbBar(QWidget):
         self.setToolTip("")
         # resize 每帧都会触发 _rebuild：可见段没变就不重建（见 _rebuild）；
         # 段的额外像素按字体缓存（见 _seg_overhead），不每次新建样本控件实测
+        self._resize_rebuild = QTimer(self)
+        self._resize_rebuild.setSingleShot(True)
+        self._resize_rebuild.timeout.connect(self._rebuild)
         self._shown: Optional[list] = None
         self._overhead_cache: Optional[tuple] = None   # (font.key(), overhead)
 
@@ -757,7 +760,9 @@ class _BreadcrumbBar(QWidget):
 
     def resizeEvent(self, event):             # noqa: N802 — Qt 回调
         super().resizeEvent(event)
-        self._rebuild()
+        # Showing a splitter child first gives it a provisional width.
+        # Only build labels for the final width of this layout pass.
+        self._resize_rebuild.start(0)
 
     def _rebuild(self, force: bool = False):
         """按当前宽度重建各段控件。
@@ -766,6 +771,7 @@ class _BreadcrumbBar(QWidget):
         拖分栏时每帧 resize 都全量拆建十几个 QLabel 纯属浪费。路径/颜色变了
         走 force=True。
         """
+        self._resize_rebuild.stop()
         shown = self.visible_segments()
         if not force and self._shown is not None and shown == self._shown:
             return

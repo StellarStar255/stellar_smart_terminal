@@ -1629,13 +1629,10 @@ def test_open_switcher_tracks_screen_changes_and_window_closure(windows, monkeyp
 
 
 @pytest.mark.parametrize('theme', ['午夜黑', '浅色'])
-def test_folded_menu_uses_live_window_colors_and_markers(windows, theme):
+def test_folded_menu_uses_live_window_colors_and_markers(windows, theme, activate_test_window):
     app, (host, target) = windows
     host._apply_theme(theme)
-    host.raise_()
-    host.activateWindow()
-    QApplication.setActiveWindow(host)
-    assert QTest.qWaitForWindowActive(host)
+    activate_test_window(host)
     nav = host.nav_panel
     nav._force_refresh()
     nav.select_window(host)

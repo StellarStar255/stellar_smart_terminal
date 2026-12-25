@@ -52,6 +52,14 @@ class TestBreadcrumbRebuildCache(unittest.TestCase):
         self.assertEqual([id(w) for w in before], [id(w) for w in after],
                          "可见段未变却全量重建了子控件")
 
+    def test_transient_splitter_width_does_not_recreate_labels(self):
+        bar = self._bar()
+        before = self._layout_widgets(bar)
+        bar.resize(60, 24)
+        bar.resize(600, 24)
+        self.app.processEvents()
+        self.assertEqual(before, self._layout_widgets(bar))
+
     def test_seg_overhead_is_cached_per_font(self):
         bar = self._bar()
         first = bar._seg_overhead()
