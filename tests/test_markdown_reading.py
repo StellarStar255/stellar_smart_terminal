@@ -2247,3 +2247,50 @@ def test_source_link_hover_and_local_targets(pane):
             if needle != 'We':
                 QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, alt, pos)
         opened.assert_not_called()
+
+
+def test_source_link_last_glyph_before_wrap(pane):
+    from PyQt6.QtCore import QPointF
+
+    pane._set_md_preview(False)
+    editor = pane.editor
+    editor.set_word_wrap(True)
+    url = 'https://books.invalid/' + 'chapter/' * 16 + '?page=5'
+    editor.setPlainText(f'[Read]({url})')
+    QApplication.processEvents()
+    block = editor.document().begin()
+    layout = block.layout()
+    assert layout.lineCount() > 1
+    origin = editor.blockBoundingGeometry(block).translated(editor.contentOffset()).topLeft()
+    with patch('file_editor.QDesktopServices.openUrl') as opened:
+        for n in range(layout.lineCount() - 1):
+            line = layout.lineAt(n)
+            end = line.textStart() + line.textLength()
+            x = (line.cursorToX(end - 1)[0] + 3 * line.cursorToX(end)[0]) / 4
+            pos = (origin + QPointF(x, line.y() + line.height() / 2)).toPoint()
+            assert editor.viewport().rect().contains(pos)
+            QTest.mouseClick(editor.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier, pos)
+            assert opened.call_count == n + 1
+            assert opened.call_args.args[0].toString() == url
+
+
+def test_preview_bare_url_before_prose(pane):
+    url = 'https://books.invalid/a?vol=2#intro'
+    pane.editor.setPlainText(f'🍐 {url}，详情。\n\n`https://code.invalid/a，示例`\n\n'
+                             '[https://label.invalid](https://target.invalid/)')
+    pane._set_md_preview(True)
+    QApplication.processEvents()
+    view = pane._md_browser
+
+    def point(needle):
+        return view.cursorRect(view.document().find(needle)).center()
+
+    assert view.anchorAt(point('books')) == url
+    assert not view.anchorAt(point('详'))
+    assert not view.anchorAt(point('code'))
+    assert view.anchorAt(point('label')) == 'https://target.invalid/'
+    with patch('file_editor.QDesktopServices.openUrl') as opened:
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier,
+                         point('books'))
+        opened.assert_called_once()
+        assert opened.call_args.args[0].toString() == url

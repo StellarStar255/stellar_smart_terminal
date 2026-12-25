@@ -38,6 +38,40 @@ class TestShutdownOrphansRunningWorkers(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_panel_collected_immediately_after_worker_start(self):
+        import gc
+        import weakref
+        from PyQt6.QtWidgets import QMainWindow
+        import git_widget
+
+        release = threading.Event()
+
+        def launch():
+            window = QMainWindow()
+            window.cycle = window
+            panel = git_widget.GitPanel(parent=window)
+            window.setCentralWidget(panel)
+            worker = _StubbornWorker(panel, release)
+            panel._register_worker(worker)
+            # Check before starting so a regression fails without aborting Qt.
+            self.assertIsNone(worker.parent())
+            worker.start()
+            return weakref.ref(window), weakref.ref(worker)
+
+        window_ref, worker_ref = launch()
+        try:
+            gc.collect()
+            self.assertIsNone(window_ref())
+            worker = worker_ref()
+            self.assertIsNotNone(worker)
+            self.assertTrue(worker.isRunning())
+        finally:
+            release.set()
+            if worker_ref() is not None:
+                self.assertTrue(worker_ref().wait(5000))
+            self.app.processEvents()
+        self.assertNotIn(worker, git_widget._LIVE_GIT_WORKERS)
+
     def test_parent_deletion_without_close_keeps_running_worker_alive(self):
         from PyQt6 import sip
         from PyQt6.QtCore import QEvent

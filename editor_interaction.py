@@ -114,6 +114,10 @@ class MarkdownLinkClicks:
         point = event.position() - self.blockBoundingGeometry(block).translated(self.contentOffset()).topLeft()
         layout = block.layout()
         line = layout.lineForTextPosition(cursor.positionInBlock())
+        # The caret nearest the right half of the last glyph may belong
+        # to the next visual line. Hit-test the line under the pointer.
+        if line.isValid() and point.y() < line.y() and line.lineNumber() > 0:
+            line = layout.lineAt(line.lineNumber() - 1)
         if not line.isValid() or not line.naturalTextRect().contains(point):
             return
         column = line.xToCursor(point.x(), QTextLine.CursorPosition.CursorOnCharacter)

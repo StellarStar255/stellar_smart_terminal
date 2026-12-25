@@ -231,6 +231,9 @@ logger = get_logger(__name__)
 # shutdown() 等不到的后台线程：脱离面板后由这里持有到它自己结束。
 # 绝不能让一个仍在 running 的 QThread 随父面板析构——那会 abort 整个进程。
 _ORPHANED_WORKERS = set()
+# Python GC can clear the panel and its destroyed callback together, even
+# between QThread.start() and entry into run(). Own the thread independently.
+_LIVE_GIT_WORKERS = set()
 
 
 def _detach_running_worker(worker):
@@ -4156,6 +4159,9 @@ class GitPanel(QWidget):
 
     def _register_worker(self, worker):
         """登记后台线程：跑完自动从集合移除并 deleteLater；关闭时统一等待。"""
+        worker.setParent(None)
+        _LIVE_GIT_WORKERS.add(worker)
+        worker.finished.connect(lambda: _LIVE_GIT_WORKERS.discard(worker))
         self._active_workers.add(worker)
         worker.finished.connect(self._worker_finished)
         worker.finished.connect(worker.deleteLater)

@@ -32,13 +32,11 @@ _URL_PREFIX = re.compile(r'https?://|www\.')
 _URL_DELIMITERS = frozenset('<>"{}|\\^`[]，。！？、；：【】《》「」『』“”‘’…')
 
 
-def plain_url_at(text: str, offset: int) -> str:
+def plain_url_spans(text: str):
     """Only infer boundaries for plain text. Explicit links supply their own targets."""
     cursor = 0
     while match := _URL_PREFIX.search(text, cursor):
         start = match.start()
-        if start > offset:
-            break
         end = match.end()
         closing = []
         while end < len(text):
@@ -51,12 +49,18 @@ def plain_url_at(text: str, offset: int) -> str:
                 if not closing or closing.pop() != ch:
                     break
             end += 1
-        if offset < end:
-            url = text[start:end].rstrip(".,;:!?'")
-            if len(url) <= len(match.group()) or offset >= start + len(url):
-                return ""
-            return 'https://' + url if url.startswith('www.') else url
+        url = text[start:end].rstrip(".,;:!?'")
+        if len(url) > len(match.group()):
+            yield start, start + len(url), 'https://' + url if url.startswith('www.') else url
         cursor = end
+
+
+def plain_url_at(text: str, offset: int) -> str:
+    for start, end, url in plain_url_spans(text):
+        if start > offset:
+            break
+        if offset < end:
+            return url
     return ""
 
 

@@ -1,7 +1,7 @@
 """Shared Qt block and table layout for preview and standalone exports."""
 import re
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QUrl
 from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QTextBlockFormat, QTextCharFormat,
                          QTextCursor, QTextFormat, QTextFrameFormat, QTextImageFormat,
                          QTextLength, QTextTable)
@@ -10,7 +10,7 @@ from editor_highlighting import readable_color, code_background
 from markdown_browser import PAD, FENCE_LINE, mixed_offsets
 import markdown_source
 from markdown_source import IMAGE_TAG, fenced_sections, image_attributes
-from utils import utf16_length
+from utils import plain_url_spans, utf16_length
 
 
 def image_width_limit(block, width, padding):
@@ -668,6 +668,23 @@ class MarkdownLayoutMixin:
                         patch.setForeground(quote_link if bf.hasProperty(
                             QTextFormat.Property.BlockQuoteLevel) else link_fg)
                         patch.setFontUnderline(True)
+                    elif not fcf.isImageFormat():
+                        # Qt skips bare links next to CJK punctuation. Keep
+                        # existing anchors and code spans exactly as parsed.
+                        text = frag.text()
+                        if '://' in text or 'www.' in text:
+                            for left, right, target in plain_url_spans(text):
+                                url = QUrl(target, QUrl.ParsingMode.StrictMode)
+                                if not url.isValid() or not url.host():
+                                    continue
+                                fmt = QTextCharFormat()
+                                fmt.setAnchor(True)
+                                fmt.setAnchorHref(target)
+                                fmt.setForeground(quote_link if bf.hasProperty(
+                                    QTextFormat.Property.BlockQuoteLevel) else link_fg)
+                                fmt.setFontUnderline(True)
+                                patches.append((frag.position() + utf16_length(text[:left]),
+                                                utf16_length(text[left:right]), fmt))
                     if spacing is not None and not fcf.fontFixedPitch():
                         for offset in mixed_offsets(frag.text(), frag.position()):
                             patches.append((offset, 1, spacing))
