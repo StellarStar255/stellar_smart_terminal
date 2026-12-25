@@ -3268,3 +3268,19 @@ def test_pending_phone_stop_expires_on_shell_activity(share, tmp_path, monkeypat
     fresh, = dialog.background_grants.values()
     assert fresh['rights'] == {'end', 'preview'}
     assert fresh['last_output'] == 11
+
+
+def test_close_during_route_probe(share, monkeypatch):
+    import sys
+    dialog, _ = share
+    monkeypatch.setattr(dialog, "tailscale_peer", lambda: "100.75.4.12")
+    monkeypatch.setattr(mobile, "tailscale_binary", lambda: sys.executable)
+    start = mobile.QProcess.start
+    monkeypatch.setattr(mobile.QProcess, "start", lambda proc, *_: start(
+        proc, sys.executable, ["-c", "import time; time.sleep(10)"]))
+    dialog.try_direct()
+    probe = dialog.route_process
+    assert probe.waitForStarted(3000)
+    dialog.reject()
+    mobile.sip.delete(dialog)
+    wait_for(lambda: mobile.sip.isdeleted(probe))

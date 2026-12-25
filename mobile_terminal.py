@@ -1996,6 +1996,9 @@ class Pairing(QDialog):
         self.next_path_sample = 0
         process, self.route_process = self.route_process, None
         if process is not None:
+            # kill() is asynchronous. Let the probe outlive the closing dialog
+            # until its finished/error signal schedules deletion.
+            process.setParent(QApplication.instance())
             process.kill()
         self.route_button.hide()
         self.route_button.setEnabled(True)
@@ -2051,8 +2054,10 @@ class Pairing(QDialog):
         process = self.route_process = QProcess(self)
 
         def finish(*_):
+            if sip.isdeleted(process):
+                return
             process.deleteLater()
-            if self.route_process is not process:
+            if sip.isdeleted(self) or self.route_process is not process:
                 return
             self.route_process = None
             self.route_button.setEnabled(True)
