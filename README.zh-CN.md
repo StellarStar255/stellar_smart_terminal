@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.53 更新说明](docs/releases/v1.36.53.md) — 配合新版 iPhone 客户端，整行底色会铺满手机终端。常用命令在一天内保持稳定排序。
+[v1.36.54 更新说明](docs/releases/v1.36.54.md) — 在 Markdown 源码中点击打开网页，终端链接不再夹带句尾标点，启动菜单也更大、更容易点选。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
