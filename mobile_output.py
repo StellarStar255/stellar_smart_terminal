@@ -14,6 +14,16 @@ def screen_colors(term, text):
     last_style = None
     for y, row in enumerate(text.split("\n")):
         cells = screen.buffer.get(y, {})
+        # A two-item entry describes a full source row, even when rstrip()
+        # removed all its text. Older readers only consume four-item runs.
+        first = cells.get(0)
+        if (first and first.bg != "default" and not first.reverse
+                and all((c := cells.get(x)) is not None and not c.reverse and c.bg == first.bg
+                        for x in range(1, screen.columns))):
+            if len(runs) >= 1024:
+                return runs
+            runs.append([y, resolve(first.bg, is_bg=True).rgb() & 0xffffff])
+            last_style = None
         remaining = len(row)
         for column in range(screen.columns):
             if not remaining:

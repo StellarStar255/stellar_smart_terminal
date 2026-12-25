@@ -443,6 +443,32 @@ extension Link {
         stage("wrapped source rows")
         let surface = TerminalSurface.Surface()
         surface.frame = CGRect(x: 0, y: 0, width: 110, height: 420)
+        let panel = "\nMaple Grove catalogue\n\nFooter"
+        for width: CGFloat in [110, 320] {
+            surface.frame.size.width = width
+            for active in [true, false] {
+                surface.render(panel, colors: active ? [[0, 0xffffff], [1, 0xffffff], [2, 0xffffff]] : [],
+                               cursor: 1, size: 14, holdCaret: false, width: width)
+                surface.layoutIfNeeded()
+                precondition(surface.output.text == panel)
+                let context = CGContext(data: nil, width: Int(width), height: 420, bitsPerComponent: 8,
+                                        bytesPerRow: Int(width), space: CGColorSpaceCreateDeviceGray(),
+                                        bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+                context.setFillColor(gray: 0, alpha: 1)
+                context.fill(surface.bounds)
+                // Match UIKit's top-left origin in the bitmap.
+                context.translateBy(x: 0, y: surface.bounds.height)
+                context.scaleBy(x: 1, y: -1)
+                surface.layer.render(in: context)
+                let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+                for index in [0, 1, 20, 23, 24] {
+                    let position = surface.output.position(from: surface.output.beginningOfDocument, offset: index)!
+                    let y = Int(surface.output.caretRect(for: position).midY)
+                    precondition((pixels[(y + 1) * Int(width) - 2] > 200) == (active && index < 24))
+                }
+            }
+        }
+        surface.frame.size.width = 110
         surface.render("树🌳换行测试 Maple Grove\nError /tmp/book.txt", cursor: nil,
                        size: 14, holdCaret: false, width: 110)
         surface.layoutIfNeeded()

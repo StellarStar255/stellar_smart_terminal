@@ -203,6 +203,8 @@ struct TerminalSurface: UIViewRepresentable {
 
         init() {
             super.init(frame: .zero)
+            isOpaque = false
+            contentMode = .redraw
             output.isEditable = false
             output.isScrollEnabled = false
             output.backgroundColor = .clear
@@ -249,11 +251,46 @@ struct TerminalSurface: UIViewRepresentable {
                 TerminalGrid.apply(to: styled, font: font, width: width, style: style)
                 TerminalColors.apply(colors, source: text, to: styled)
                 output.attributedText = styled
+                rowColors.removeAll(keepingCapacity: true)
+                for run in colors.prefix(1024) where run.count == 2 && run[0] >= 0 && (0...0xffffff).contains(run[1]) {
+                    rowColors[run[0]] = TerminalColors.color(run[1])
+                }
+                setNeedsDisplay()
                 input.font = font
                 invalidateIntrinsicContentSize()
             }
             if !holdCaret && cursor == nil { offset = nil }
             setNeedsLayout()
+        }
+
+        private var rowColors = [Int: UIColor]()
+
+        // Use TextKit's actual line fragments, including soft wraps and empty
+        // lines. Column reflow can insert extra newlines within one source row.
+        override func draw(_ rect: CGRect) {
+            guard !rowColors.isEmpty else { return }
+            let layout = output.layoutManager
+            layout.ensureLayout(for: output.textContainer)
+            var row = 0
+            var line = 0
+            var start = 0
+            func fill(until end: Int) {
+                guard let color = rowColors[row], end > start else { return }
+                let first = layout.glyphIndexForCharacter(at: start)
+                let last = layout.glyphIndexForCharacter(at: end - 1)
+                let top = layout.lineFragmentRect(forGlyphAt: first, effectiveRange: nil).minY
+                let bottom = layout.lineFragmentRect(forGlyphAt: last, effectiveRange: nil).maxY
+                color.setFill()
+                UIRectFill(CGRect(x: 0, y: top, width: bounds.width, height: bottom - top))
+            }
+            for (index, unit) in output.text.utf16.enumerated() where unit == 10 {
+                defer { line += 1 }
+                if insertedBreaks.contains(line) { continue }
+                fill(until: index + 1)
+                start = index + 1
+                row += 1
+            }
+            fill(until: output.textStorage.length)
         }
 
         override func layoutSubviews() {
@@ -532,6 +569,11 @@ enum TerminalColumns {
 // Desktop offsets use UTF-16, as does TextKit. Column fitting changes only
 // spaces and line breaks. Translate the endpoints once per layout.
 enum TerminalColors {
+    static func color(_ rgb: Int) -> UIColor {
+        UIColor(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
+                blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+
     static func apply(_ runs: [[Int]], source: String, to output: NSMutableAttributedString) {
         guard !runs.isEmpty else { return }
         let length = source.utf16.count
@@ -556,10 +598,6 @@ enum TerminalColors {
             let to = mapping.isEmpty ? start + count : mapping[start + count]
             guard from < to, to <= output.length else { continue }
             let range = NSRange(location: from, length: to - from)
-            func color(_ rgb: Int) -> UIColor {
-                UIColor(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
-                        blue: CGFloat(rgb & 255) / 255, alpha: 1)
-            }
             if run[3] >= 0 { output.addAttribute(.backgroundColor, value: color(run[3]), range: range) }
             var fg = run[2] >= 0 ? run[2] : 0xebebeb
             let bg = run[3] >= 0 ? run[3] : 0x101216

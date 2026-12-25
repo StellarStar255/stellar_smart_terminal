@@ -2524,6 +2524,30 @@ def test_history_pages_concurrent_output_and_permissions(share):
     phone.abort()
 
 
+def test_full_row_colors_survive_trim_without_padding_or_expanding_highlights(share):
+    import pyte
+    from PyQt6.QtGui import QColor
+    from terminal_screen import CompatibleHistoryScreen
+
+    dialog, _ = share
+    term = dialog.terminal
+    term.screen = CompatibleHistoryScreen(150, 5, history=10)
+    term._get_char_color = lambda *args, **kwargs: QColor("#445566")
+    pyte.Stream(term.screen).feed(
+        "\x1b[44m\x1b[2K\r\n\x1b[2K树🌳\r\n\x1b[2K\r\n"
+        "tag\x1b[0m end\x1b[1;2H")
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2, "colors": "1"})
+    wait_for(lambda: frames)
+    dialog.approve()
+    wait_for(lambda: "screen" in frames[-1])
+    frame = frames[-1]
+    assert frame["screen"] == " \n树🌳\n\ntag end"
+    assert frame["cursor"] == 1
+    assert [r for r in frame["colors"] if len(r) == 2] == [[i, 0x445566] for i in range(3)]
+    assert [7, 3, -1, 0x445566] in frame["colors"]
+    phone.abort()
+
+
 def test_color_runs_use_utf16_and_skip_wide_cell_continuations(share):
     import pyte
     from PyQt6.QtGui import QColor
