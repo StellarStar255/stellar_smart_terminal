@@ -1,6 +1,80 @@
 import SwiftUI
 import Combine
 
+// Priority is shared by the bell, the quick menu and the full pending list.
+enum PaneSignal: Int, CaseIterable {
+    case waiting, failed, done, output
+
+    var color: UIColor {
+        switch self {
+        case .waiting: .systemOrange
+        case .failed: .systemRed
+        case .done: .systemGreen
+        case .output: .systemYellow
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .waiting: "等待操作"
+        case .failed: "失败或告警"
+        case .done: "命令已完成"
+        case .output: "新输出"
+        }
+    }
+}
+
+struct ReminderBadge: Equatable {
+    var signal: PaneSignal?
+    var waiting = 0
+
+    var description: String? {
+        if waiting > 0 { return "\(waiting) 个终端等待操作" }
+        return signal?.title
+    }
+}
+
+extension Link {
+    func signal(for pane: Pane, pendingOnly: Bool = false) -> PaneSignal? {
+        if pane.state == "waiting" { return .waiting }
+        if pane.state == "failed" || (notice?.kind == "alert" && notice?.target == pane.id) { return .failed }
+        // Do not infer success from a pause. A completed command stays green
+        // in the picker, but only unread results need a shortcut in the bell.
+        let unread = pane.unread && (pane.id != target || missingSession)
+        if pane.state == "done" { return !pendingOnly || unread ? .done : nil }
+        if unread || (!pendingOnly && pane.state == "output") { return .output }
+        return nil
+    }
+
+    var reminderBadge: ReminderBadge {
+        var badge = ReminderBadge()
+        for pane in panes {
+            guard let status = signal(for: pane, pendingOnly: true) else { continue }
+            if status == .waiting { badge.waiting += 1 }
+            if status.rawValue < (badge.signal?.rawValue ?? Int.max) { badge.signal = status }
+        }
+        return badge
+    }
+
+    var attentionPanes: [Pane] {
+        var groups: [PaneSignal: [Pane]] = [:]
+        for pane in panes {
+            if let status = signal(for: pane, pendingOnly: true) {
+                groups[status, default: []].append(pane)
+            }
+        }
+        return PaneSignal.allCases.flatMap { groups[$0] ?? [] }
+    }
+
+    func chooseReminder(_ pane: Pane, signal expected: PaneSignal, from origin: MenuContext) {
+        let live = panes.first { $0.id == pane.id && $0.session == pane.session }
+        let matches = live.map { signal(for: $0, pendingOnly: true) == expected } ?? false
+        guard acceptsMenu(origin, allowed: !sending && matches), let live else { return }
+        if notice?.target == live.id { notice = nil }
+        choose(live)
+    }
+}
+
 extension Link {
     func attentionSummary(at date: Date) -> String {
         var waiting = 0, failed = 0, unknown = 0
@@ -14,12 +88,6 @@ extension Link {
         }
         let suffix = unknown == 0 ? "" : " · \(unknown) 台待更新"
         return "待操作 \(waiting) · 失败 \(failed)" + suffix
-    }
-
-    var attentionPanes: [Pane] {
-        panes.filter { $0.state == "waiting" } +
-        panes.filter { $0.state == "failed" } +
-        panes.filter { $0.unread && $0.state != "waiting" && $0.state != "failed" }
     }
 
     func adjacentPane(_ movement: CGSize, recent: Bool = false) -> String? {

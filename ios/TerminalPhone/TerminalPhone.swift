@@ -129,7 +129,7 @@ private struct ReminderButton: UIViewRepresentable, Equatable {
     }
 
     let link: Link
-    let badge: Bool
+    let badge: ReminderBadge
     let showAll: () -> Void
 
     func makeUIView(context: Context) -> UIButton {
@@ -142,6 +142,24 @@ private struct ReminderButton: UIViewRepresentable, Equatable {
             let all = UIAction(title: "所有电脑的待处理事项", image: UIImage(systemName: "list.bullet")) { _ in showAll() }
             let notifications = UIAction(title: link.notifications ? "关闭系统本地通知" : "启用系统本地通知") { _ in
                 Task { await link.toggleNotifications() }
+            }
+            // Resolve at menu opening, then keep rows still under the finger.
+            // A live command may finish or a session may be replaced before tap.
+            let pending = link.attentionPanes.filter { $0.id != link.target || link.missingSession }
+            var sections = [UIMenuElement]()
+            if !pending.isEmpty {
+                let titles = link.paneTitles
+                let quick = pending.prefix(5).compactMap { pane -> UIAction? in
+                    guard let status = link.signal(for: pane, pendingOnly: true) else { return nil }
+                    let dot = UIImage(systemName: "circle.fill")?.withTintColor(status.color, renderingMode: .alwaysOriginal)
+                    let action = UIAction(title: titles.listTitle(pane), image: dot) { [weak link] _ in
+                        link?.chooseReminder(pane, signal: status, from: origin)
+                    }
+                    action.subtitle = [status.title, pane.project, pane.inputStatus ?? ""]
+                        .filter { !$0.isEmpty }.joined(separator: " · ")
+                    return action
+                }
+                sections.append(UIMenu(title: "快速切换 · 其他终端", options: .displayInline, children: quick))
             }
             var items = link.events.reversed().map { event in
                 let pane = link.panes.first { $0.id == event.target }
@@ -156,18 +174,29 @@ private struct ReminderButton: UIViewRepresentable, Equatable {
                 return action
             }
             if items.isEmpty { items = [UIAction(title: "暂无提醒", attributes: .disabled) { _ in }] }
-            complete([all, notifications, UIMenu(title: "最近提醒 · 断开期间的记录会在重连时同步",
-                                                   options: .displayInline, children: items)])
+            sections += [all, notifications, UIMenu(title: "最近提醒 · 断开期间的记录会在重连时同步",
+                                                    options: .displayInline, children: items)]
+            complete(sections)
         }])
         return button
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
-        let label = badge ? "有新提醒" : "提醒"
-        guard button.accessibilityLabel != label else { return }
-        button.accessibilityLabel = label
-        button.setImage(UIImage(systemName: badge ? "bell.badge" : "bell",
-                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 18)), for: .normal)
+        button.accessibilityLabel = badge.signal == nil ? "提醒" : "有新提醒"
+        button.accessibilityValue = badge.description
+        if button.currentImage == nil {
+            button.setImage(UIImage(systemName: "bell", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18)), for: .normal)
+        }
+    }
+}
+
+private struct StatusDot: View {
+    let signal: PaneSignal?
+    var body: some View {
+        if let signal {
+            Circle().fill(Color(uiColor: signal.color)).frame(width: 9, height: 9)
+                .accessibilityLabel(signal.title)
+        }
     }
 }
 
@@ -726,6 +755,8 @@ struct Console: View {
     private func paneRow(_ pane: Pane, titles: Link.PaneTitles, group: String = "", recent: Bool = false) -> some View {
         let selected = pane.id == link.target && !link.missingSession
         let state = paneMenuState(pane)
+        let signal = link.signal(for: pane)
+        let activity = signal == .failed && pane.state != "failed" ? "触发告警" : pane.activity
         let pinned = state.pinned
         let project = pane.project.isEmpty ? pane.window : pane.project
         let context = [link.alias(pane).isEmpty ? "" : pane.listName, project == group ? "" : project]
@@ -740,9 +771,12 @@ struct Console: View {
                         .font(.body).frame(width: 24)
                         .foregroundStyle(selected ? Ink.live : pinned ? Ink.amber : Ink.muted)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(titles.listTitle(pane))
-                            .font(.body.weight(.medium)).foregroundStyle(.primary)
-                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                        HStack(spacing: 6) {
+                            StatusDot(signal: signal).accessibilityHidden(true)
+                            Text(titles.listTitle(pane))
+                                .font(.body.weight(.medium)).foregroundStyle(.primary)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                        }
                         if !context.isEmpty {
                             Text(context).font(.subheadline).foregroundStyle(.secondary)
                                 .lineLimit(1).truncationMode(.middle)
@@ -754,14 +788,13 @@ struct Console: View {
                         if let status = pane.inputStatus {
                             Label(status, systemImage: "keyboard").font(.caption).foregroundStyle(Ink.amber)
                         }
-                        if pane.unread || pane.activity != nil {
+                        if pane.unread || activity != nil {
                             HStack(spacing: 6) {
                                 if pane.unread {
-                                    Circle().frame(width: 6, height: 6).foregroundStyle(Ink.amber)
-                                    Text("新输出").foregroundStyle(Ink.amber)
+                                    Text("新输出").foregroundStyle(Color.yellow)
                                 }
-                                if let activity = pane.activity {
-                                    Text(activity).foregroundStyle(pane.state == "waiting" ? Ink.amber : Ink.muted)
+                                if let activity {
+                                    Text(activity).foregroundStyle(signal.map { Color(uiColor: $0.color) } ?? Ink.muted)
                                 }
                             }.font(.caption)
                         }
@@ -1299,7 +1332,7 @@ struct Console: View {
                 }
                 let pending = link.attentionPanes
                 if pending.isEmpty {
-                    Text("这台电脑暂无等待操作、失败或有新输出的终端。").foregroundStyle(Ink.muted)
+                    Text("这台电脑暂无待处理的终端。").foregroundStyle(Ink.muted)
                 }
                 ForEach(pending) { pane in
                     Button {
@@ -1307,12 +1340,16 @@ struct Console: View {
                         link.choose(pane)
                     } label: {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(link.paneTitle(pane)).foregroundStyle(.primary)
+                            let signal = link.signal(for: pane)
+                            HStack(spacing: 6) {
+                                StatusDot(signal: signal).accessibilityHidden(true)
+                                Text(link.paneTitle(pane)).foregroundStyle(.primary)
+                            }
                             if !link.paneContext(pane).isEmpty { Text(link.paneContext(pane)).foregroundStyle(Ink.muted).font(.caption) }
                             HStack {
-                                if let activity = pane.activity { Text(activity) }
-                                if pane.unread { Text("新输出") }
-                            }.foregroundStyle(pane.state == "failed" ? Color.red : Ink.amber).font(.subheadline)
+                                if let signal { Text(signal.title) }
+                                if pane.unread && signal != .output { Text("新输出") }
+                            }.foregroundStyle(signal.map { Color(uiColor: $0.color) } ?? Ink.muted).font(.subheadline)
                         }
                     }.disabled(busy)
                 }
@@ -1368,11 +1405,29 @@ struct Console: View {
     }
 
     private var reminders: some View {
-        let badge = link.notice != nil || link.panes.contains { $0.unread || $0.state == "waiting" || $0.state == "failed" }
+        let badge = link.reminderBadge
         return ReminderButton(link: link, badge: badge) {
             typing = false
             showingAttention = true
-        }.equatable().frame(width: 42, height: 44).disabled(busy)
+        }.equatable().frame(width: 42, height: 44)
+            .overlay(alignment: .topTrailing) {
+                if let signal = badge.signal {
+                    Group {
+                        if badge.waiting > 0 {
+                            Text(badge.waiting > 99 ? "99+" : String(badge.waiting))
+                                .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.black).padding(.horizontal, 4)
+                                .frame(minWidth: 17, minHeight: 17)
+                        } else {
+                            Color.clear.frame(width: 11, height: 11)
+                        }
+                    }
+                    .background(Color(uiColor: signal.color), in: Capsule())
+                    .overlay(Capsule().stroke(Ink.panel, lineWidth: 1.5))
+                    .padding(.top, 3).padding(.trailing, 1)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }.disabled(busy)
     }
 
     private var accessLabel: String {
@@ -1774,8 +1829,11 @@ struct Console: View {
                     HStack {
                         ForEach(link.matchingPanes("").filter(link.pinned)) { pane in
                             Button { typing = false; link.choose(pane) } label: {
-                                Label(link.paneLabel(pane), systemImage: pane.id == link.target ? "checkmark" : "star")
-                                    .lineLimit(1).frame(maxWidth: 240)
+                                HStack(spacing: 5) {
+                                    StatusDot(signal: link.signal(for: pane))
+                                    Label(link.paneLabel(pane), systemImage: pane.id == link.target ? "checkmark" : "star")
+                                        .lineLimit(1)
+                                }.frame(maxWidth: 240)
                             }.buttonStyle(.bordered).disabled(busy || pane.id == link.target)
                         }
                     }.font(.caption).padding(.horizontal, 12)

@@ -79,6 +79,45 @@ extension Link {
         precondition(Set(large.map(numbered.listTitle)).count == large.count)
     }
 
+    private func checkPaneSignals() {
+        let sample = Link()
+        sample.connected = true
+        sample.target = "map"
+        let current = Pane(session: "map", state: "output", unread: true, id: "map", name: "Map")
+        let printing = Pane(session: "leaf", state: "output", unread: true, id: "leaf", name: "Leaves")
+        let finished = Pane(session: "rose", state: "done", unread: true, id: "rose", name: "Roses")
+        let failed = Pane(session: "fern", state: "failed", id: "fern", name: "Ferns")
+        let waiting = Pane(session: "seed", state: "waiting", id: "seed", name: "Seeds")
+        sample.panes = [current]
+        precondition(sample.reminderBadge.signal == nil)
+        sample.panes.append(printing)
+        precondition(sample.reminderBadge.signal == .output)
+        sample.panes.append(finished)
+        precondition(sample.reminderBadge.signal == .done)
+        sample.panes.append(failed)
+        precondition(sample.reminderBadge.signal == .failed)
+        sample.panes.append(waiting)
+        sample.panes.append(Pane(session: "oak", state: "waiting", id: "oak", name: "Oaks"))
+        precondition(sample.reminderBadge == ReminderBadge(signal: .waiting, waiting: 2))
+        precondition(sample.attentionPanes.map(\.id) == ["seed", "oak", "fern", "rose", "leaf"])
+        let origin = sample.menuContext
+        var viewed = finished
+        viewed.unread = false
+        sample.panes = [current, viewed, Pane(session: "seed", id: "seed", name: "Seeds")]
+        precondition(sample.signal(for: viewed) == .done && sample.reminderBadge.signal == nil)
+        sample.chooseReminder(waiting, signal: .waiting, from: origin)
+        precondition(!sample.menuWarning.isEmpty && sample.target == "map" && !sample.switching)
+        sample.notice = PhoneEvent(["id": "1", "target": "seed", "kind": "alert", "time": "123"])
+        precondition(sample.reminderBadge.signal == .failed)
+        sample.notice = nil
+        sample.panes = [current, Pane(session: "new", state: "waiting", id: "seed", name: "New seeds")]
+        precondition(!sample.acceptsPane(waiting, from: origin))
+        sample.panes = (0..<120).map { Pane(session: String($0), state: "waiting", id: String($0), name: "Tree") }
+        precondition(sample.reminderBadge.waiting == 120)
+        sample.panes = []
+        precondition(sample.reminderBadge.signal == nil && sample.attentionPanes.isEmpty)
+    }
+
     private func checkNarrowReader(_ surface: TerminalSurface.Surface) {
         let divider = String(repeating: "─", count: 32) + "  " + String(repeating: "─", count: 18)
         let pair = "月亮🌙" + String(repeating: " ", count: 28) + "周末开放"
@@ -194,13 +233,21 @@ extension Link {
                 stage("PASS")
                 return
             }
+            checkPaneSignals()
             prefer(saved!.pin)
             groupComputer(saved!, name: "Reading Room")
             draft = "unfinished"
-            flushDraft()
-            // The second synthetic pane is stable across a real process restart.
-            let stable = panes.first { $0.id != target }!.id
-            select(stable)
+            // Use the same selection path as a tap on a live waiting pane.
+            let index = panes.firstIndex { $0.id != target }!
+            let stable = panes[index].id
+            panes[index].state = "waiting"
+            let pending = panes[index]
+            let origin = menuContext
+            panes[index].state = "done"
+            chooseReminder(pending, signal: .waiting, from: origin)
+            precondition(!switching && target != stable && draft == "unfinished")
+            panes[index].state = "waiting"
+            chooseReminder(pending, signal: .waiting, from: origin)
             await until { self.target == stable && !self.switching }
             frozen = screen
             scrolled(to: UnitPoint(x: 0.25, y: 0.75), target: target)

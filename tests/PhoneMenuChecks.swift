@@ -65,6 +65,28 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(item("断开连接", in: app).isHittable)
     }
 
+    func testPaneSignals() {
+        let app = launch(["-PaneSignals"])
+        let badge = app.buttons["有新提醒"].firstMatch
+        XCTAssertTrue(badge.waitForExistence(timeout: 4))
+        XCTAssertEqual(badge.value as? String, "2 个终端等待操作")
+        badge.tap()
+        let names = ["Bells", "Drums", "Horn", "Flute", "Violin"]
+        var y: CGFloat = -1
+        for name in names {
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 3))
+            XCTAssertGreaterThan(row.frame.midY, y)
+            y = row.frame.midY
+        }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.65)).tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()
+        for (name, state) in [("Bells", "等待操作"), ("Horn", "命令失败"), ("Flute", "命令已完成"), ("Violin", "正在输出")] {
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", name, state))
+            XCTAssertTrue(row.firstMatch.waitForExistence(timeout: 3))
+        }
+    }
+
     func testReminders() {
         let app = launch()
         app.buttons["提醒"].firstMatch.tap()

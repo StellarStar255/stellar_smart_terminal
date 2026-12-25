@@ -126,6 +126,15 @@ extension Link {
             panes += [track("mix", window), track("drums", "Percussion", true),
                       track("audio", "Live recording and acoustic calibration for the rehearsal")]
         }
+        if ProcessInfo.processInfo.arguments.contains("-PaneSignals") {
+            panes[1].state = "output"
+            panes[1].unread = true
+            panes.append(Pane(session: "winds", state: "done", unread: true, id: "flute", name: "Flute"))
+            panes.append(Pane(session: "brass", state: "failed", id: "horn", name: "Horn"))
+            panes.append(Pane(session: "mallets", state: "waiting", id: "bells", name: "Bells"))
+            panes.append(Pane(session: "percussion", state: "waiting", id: "drums", name: "Drums"))
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("-WideReader") {
             let rule = String(repeating: "────────────────────────  ", count: 2) + "────────────────────────"
             screen = ["Music library", "", "Title                     Composer                  Instrument",
