@@ -6,8 +6,7 @@ subprocess.communicate() 里：shutdown() 先 cancel_running 再 wait(3s)、
 terminate、wait(1s)，超时后就放弃；worker 的 parent 是面板，面板 deleteLater
 时 Qt 连带析构一个仍在 running 的 QThread → abort 整个进程。
 
-修复：shutdown() 结束时仍在跑的 worker 脱离父对象，由模块级集合持有到它
-自己结束，绝不随面板销毁。
+worker 启动前就脱离父对象，由模块级集合持有到线程结束。
 
     QT_QPA_PLATFORM=offscreen python3 -m pytest tests/test_git_panel_shutdown_orphan.py -v
 """
@@ -90,12 +89,12 @@ class TestShutdownOrphansRunningWorkers(unittest.TestCase):
             self.assertTrue(sip.isdeleted(panel))
             self.assertTrue(worker.isRunning())
             self.assertIsNone(worker.parent())
-            self.assertIn(worker, git_widget._ORPHANED_WORKERS)
+            self.assertIn(worker, git_widget._LIVE_GIT_WORKERS)
         finally:
             release.set()
             worker.wait(5000)
             self.app.processEvents()
-        self.assertNotIn(worker, git_widget._ORPHANED_WORKERS)
+        self.assertNotIn(worker, git_widget._LIVE_GIT_WORKERS)
 
     def test_cancel_running_shares_remaining_time_across_processes(self):
         from unittest.mock import Mock, patch
@@ -136,7 +135,7 @@ class TestShutdownOrphansRunningWorkers(unittest.TestCase):
                 elapsed = time.monotonic() - start
             self.assertLess(elapsed, .45)
             self.assertFalse(window._pending_git_panels)
-            self.assertTrue(set(workers) <= git_widget._ORPHANED_WORKERS)
+            self.assertTrue(set(workers) <= git_widget._LIVE_GIT_WORKERS)
         finally:
             release.set()
             for worker in workers:
@@ -144,7 +143,7 @@ class TestShutdownOrphansRunningWorkers(unittest.TestCase):
             self.app.processEvents()
             for panel in panels:
                 panel.deleteLater()
-        self.assertFalse(set(workers) & git_widget._ORPHANED_WORKERS)
+        self.assertFalse(set(workers) & git_widget._LIVE_GIT_WORKERS)
 
     def test_running_worker_is_detached_from_panel(self):
         import git_widget
@@ -164,14 +163,14 @@ class TestShutdownOrphansRunningWorkers(unittest.TestCase):
             self.assertTrue(worker.isRunning(), "桩线程应仍在运行（terminate 对它无效）")
             self.assertIsNone(worker.parent(),
                               "仍在运行的 worker 必须脱离面板，否则面板析构时进程 abort")
-            self.assertIn(worker, git_widget._ORPHANED_WORKERS)
+            self.assertIn(worker, git_widget._LIVE_GIT_WORKERS)
         finally:
             release.set()
             worker.wait(5000)
             self.app.processEvents()
             panel.deleteLater()
             self.app.processEvents()
-        self.assertNotIn(worker, git_widget._ORPHANED_WORKERS, "线程结束后应从孤儿集合移除")
+        self.assertNotIn(worker, git_widget._LIVE_GIT_WORKERS, "线程结束后应从运行集合移除")
 
 
 if __name__ == '__main__':

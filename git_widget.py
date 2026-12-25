@@ -228,32 +228,9 @@ from app_logging import get_logger
 
 logger = get_logger(__name__)
 
-# shutdown() 等不到的后台线程：脱离面板后由这里持有到它自己结束。
-# 绝不能让一个仍在 running 的 QThread 随父面板析构——那会 abort 整个进程。
-_ORPHANED_WORKERS = set()
 # Python GC can clear the panel and its destroyed callback together, even
 # between QThread.start() and entry into run(). Own the thread independently.
 _LIVE_GIT_WORKERS = set()
-
-
-def _detach_running_worker(worker):
-    """Keep a live QThread out of Qt's recursive child destruction."""
-    if sip.isdeleted(worker) or not worker.isRunning():
-        return
-    worker.setParent(None)
-    _ORPHANED_WORKERS.add(worker)
-    worker.finished.connect(lambda: _ORPHANED_WORKERS.discard(worker))
-    # finished may have been emitted between isRunning() and connect().
-    if not worker.isRunning():
-        _ORPHANED_WORKERS.discard(worker)
-
-
-def _detach_panel_workers(workers):
-    # QObject.destroyed runs before Qt deletes the children. The panel wrapper
-    # itself is already invalid here, so only retain the worker collection.
-    for worker in tuple(workers):
-        _detach_running_worker(worker)
-    workers.clear()
 
 
 # 文件状态颜色
@@ -3133,8 +3110,6 @@ class GitPanel(QWidget):
         self._git_manager = GitManager(self)
         self._last_fetch_ts = 0.0  # 上次后台 fetch 的时间（节流用）
         self._active_workers = set()  # 在跑的后台线程，关闭时统一等待，避免被销毁时 abort
-        # Parent destruction and deleteLater can bypass the window close handler.
-        self.destroyed.connect(lambda _, workers=self._active_workers: _detach_panel_workers(workers))
         self._fetch_running = False
         self._commit_running = False
         self._push_preparing = False
@@ -4204,12 +4179,9 @@ class GitPanel(QWidget):
             try:
                 remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
                 if worker.isRunning() and not worker.wait(remaining_ms):
-                    # 不再 terminate()：对阻塞在 Python 代码里的线程它会连 GIL
-                    # 一起带走（死锁），对阻塞在 C 库里的又不可靠。等不到就让
-                    # 它脱离面板，由模块级集合持有到自己结束——线程泄漏一个，
-                    # 但进程不会因为"析构仍在运行的 QThread"而 abort。
-                    logger.warning("shutdown: git worker still running, orphaning it")
-                    _detach_running_worker(worker)
+                    # The independent registry keeps this worker alive until
+                    # finished. Never terminate a thread holding the GIL.
+                    logger.warning("shutdown: git worker still running after deadline")
             except RuntimeError:  # Qt 对象已销毁（窗口/面板已关）
                 pass
         self._active_workers.clear()
