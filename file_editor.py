@@ -26,7 +26,7 @@ from markdown_source import source_headings, fenced_sections
 from markdown_browser import (MarkdownBrowser, MarkdownImageViewer, PAD, FENCE_LINE, preview_lines,
                               patch_line, HeadingPanel)
 import app_config
-from editor_interaction import SourceOverlays
+from editor_interaction import SourceOverlays, MarkdownLinkClicks
 from editor_status import EditorStatus
 from markdown_reader import MarkdownReaderMixin
 import markdown_assets
@@ -197,7 +197,7 @@ class _LineNumberArea(QWidget):
         self._editor.line_number_area_paint_event(event)
 
 
-class CodeEditor(SourceOverlays, QPlainTextEdit):
+class CodeEditor(MarkdownLinkClicks, SourceOverlays, QPlainTextEdit):
     """带左侧行号条的编辑器"""
 
     # 由右键菜单 / 快捷键触发，向上转发给 FileEditorWidget → EditorArea
@@ -211,6 +211,7 @@ class CodeEditor(SourceOverlays, QPlainTextEdit):
         super().__init__(parent)
         self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         self._ime_composing = False
+        self.viewport().setMouseTracking(True)
         self._link_popup = None
         self.cursorPositionChanged.connect(self._hide_links)
         self.verticalScrollBar().valueChanged.connect(self._hide_links)
@@ -318,6 +319,7 @@ class CodeEditor(SourceOverlays, QPlainTextEdit):
             self._suggest_links()
 
     def focusOutEvent(self, event):
+        self._reset_link_pointer()
         self._ime_composing = False
         # 失焦时撤掉灰字建议，避免残留
         if self._ai is not None:

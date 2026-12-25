@@ -28,6 +28,38 @@ def utf16_length(text: str) -> int:
     return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
 
 
+_URL_PREFIX = re.compile(r'https?://|www\.')
+_URL_DELIMITERS = frozenset('<>"{}|\\^`[]，。！？、；：【】《》「」『』“”‘’…')
+
+
+def plain_url_at(text: str, offset: int) -> str:
+    """Only infer boundaries for plain text. Explicit links supply their own targets."""
+    cursor = 0
+    while match := _URL_PREFIX.search(text, cursor):
+        start = match.start()
+        if start > offset:
+            break
+        end = match.end()
+        closing = []
+        while end < len(text):
+            ch = text[end]
+            if ch.isspace() or ch in _URL_DELIMITERS:
+                break
+            if ch in '(（':
+                closing.append(')' if ch == '(' else '）')
+            elif ch in ')）':
+                if not closing or closing.pop() != ch:
+                    break
+            end += 1
+        if offset < end:
+            url = text[start:end].rstrip(".,;:!?'")
+            if len(url) <= len(match.group()) or offset >= start + len(url):
+                return ""
+            return 'https://' + url if url.startswith('www.') else url
+        cursor = end
+    return ""
+
+
 def parse_search_tokens(query: str) -> list:
     """把搜索框文本拆成空格分隔的关键词（小写、去空白、去重保序）。
 

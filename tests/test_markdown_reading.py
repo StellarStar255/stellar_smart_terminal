@@ -2165,3 +2165,85 @@ def test_pdf_emoji_clusters_are_visible_and_html_remains_text(pane, tmp_path):
         assert any(bitmap.pixelColor(x, y).saturation() > 110
                    for x in range(45, 270) for y in range(35, 160))
     assert pane.editor.toPlainText() == '# ' + text
+
+
+@pytest.mark.parametrize('modifier', [
+    Qt.KeyboardModifier.AltModifier,
+    Qt.KeyboardModifier.ControlModifier,
+    Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier,
+])
+@pytest.mark.parametrize('preview', [False, True])
+def test_markdown_modified_link_click(pane, modifier, preview):
+    url = 'https://books.invalid/a?vol=2&part=3#intro'
+    pane.editor.setPlainText(f'🍐 [Guide]({url})。')
+    pane._set_md_preview(preview)
+    QApplication.processEvents()
+    view = pane._md_browser if preview else pane.editor
+    pos = view.cursorRect(view.document().find('Gu')).center()
+    with patch('file_editor.QDesktopServices.openUrl') as opened:
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, modifier, pos)
+        opened.assert_called_once()
+        assert opened.call_args.args[0].toString() == url
+
+
+def test_source_link_targets_and_edits(pane):
+    pane._set_live_preview(True)
+    editor = pane.editor
+    editor.set_word_wrap(True)
+    url = 'https://books.invalid/p(1)?x=2#n'
+    editor.setPlainText(f'🍐 [目录][ref]\n\n[ref]: {url}\n\n({url})。注释\n\n[Go]({url})')
+    QApplication.processEvents()
+    with patch('file_editor.QDesktopServices.openUrl') as opened:
+        for needle in ('目', '注', 'Go'):
+            pos = editor.cursorRect(editor.document().find(needle)).center()
+            assert editor.viewport().rect().contains(pos)
+            QTest.mouseClick(editor.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier, pos)
+            assert opened.call_count == (2 if needle == 'Go' else 1)
+        editor.setPlainText('[目录][ref]\n\n[ref]: https://new.invalid')
+        pos = editor.cursorRect(editor.document().find('目')).center()
+        QTest.mouseClick(editor.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier, pos)
+        assert [c.args[0].toString() for c in opened.call_args_list] == [url, url, 'https://new.invalid']
+
+
+def test_source_plain_url_click_and_drag(pane):
+    pane._set_md_preview(False)
+    editor = pane.editor
+    url = 'https://books.invalid/a(b)?q=2'
+    text = f'🍐 ({url})。说明'
+    editor.setPlainText(text)
+    viewport = editor.viewport()
+    pos = editor.cursorRect(editor.document().find('https')).center()
+    end = editor.cursorRect(editor.document().find('books')).center()
+    left, alt = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier
+    with patch('file_editor.QDesktopServices.openUrl') as opened:
+        QTest.mouseClick(viewport, left, pos=pos)
+        QTest.mousePress(viewport, left, alt, pos)
+        QTest.mouseMove(viewport, end)
+        QTest.mouseRelease(viewport, left, alt, end)
+        assert editor.textCursor().hasSelection()
+        opened.assert_not_called()
+        QTest.mouseClick(viewport, left, alt, pos)
+        opened.assert_called_once()
+        assert opened.call_args.args[0].toString() == url
+        assert editor.toPlainText() == text
+
+
+def test_source_link_hover_and_local_targets(pane):
+    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtGui import QMouseEvent
+
+    pane._set_md_preview(False)
+    editor = pane.editor
+    editor.setPlainText('[Web](https://books.invalid)\n[Local](more.md)\n[App](custom://books)')
+    viewport = editor.viewport()
+    alt = Qt.KeyboardModifier.AltModifier
+    with patch('file_editor.QDesktopServices.openUrl') as opened:
+        for needle in ('We', 'Lo', 'Ap'):
+            pos = editor.cursorRect(editor.document().find(needle)).center()
+            move = QMouseEvent(QEvent.Type.MouseMove, QPointF(pos), Qt.MouseButton.NoButton,
+                               Qt.MouseButton.NoButton, alt)
+            QApplication.sendEvent(viewport, move)
+            assert (viewport.cursor().shape() == Qt.CursorShape.PointingHandCursor) == (needle == 'We')
+            if needle != 'We':
+                QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, alt, pos)
+        opened.assert_not_called()
