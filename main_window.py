@@ -293,6 +293,11 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 return screen, shared.get(screen, shared.get(None)), width
         return None
 
+    # Qt does not own top-level windows. Keep visible windows alive even
+    # after the caller drops its reference: GC can otherwise clear child
+    # wrappers before Qt sends their final hide and focus events.
+    _visible_windows = {}
+
     def __init__(self, initial_tab_data=None, window_title=None, *, sidebar_width_snapshot=None):
         """初始化主窗口
 
@@ -307,6 +312,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             sidebar_width_snapshot: 来源窗口所在屏幕、当时的共享宽度、可见宽度。
         """
         super().__init__()
+        self.destroyed.connect(lambda _, key=id(self): MainWindow._visible_windows.pop(key, None))
         self._inherited_sidebar_width = sidebar_width_snapshot
         self._quick_command_host_result = _QuickCommandHostResult()
         self._quick_command_host_result.ready.connect(self._apply_quick_command_host, Qt.ConnectionType.QueuedConnection)
@@ -600,8 +606,15 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         elif self.explorer_panel_visible and not hasattr(self, 'explorer_panel'):
             self._ensure_explorer_panel()
 
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        # Spontaneous hides (e.g. minimizing) leave the window logically visible.
+        if not self.isVisible():
+            MainWindow._visible_windows.pop(id(self), None)
+
     def showEvent(self, event):
         """窗口显示事件 - 设置 macOS 原生窗口属性"""
+        MainWindow._visible_windows[id(self)] = self
         super().showEvent(event)
         # 再次强制固定工具栏可见性（show 事件可能重置可见性）
         if self._pin_toolbar_row2:

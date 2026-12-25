@@ -133,6 +133,38 @@ def test_bad_key(home):
         h.request('../no', 'status')
 
 
+def test_visible_window_survives_caller_collection(home):
+    import gc
+    import weakref
+    from PyQt6 import sip
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtTest import QTest
+    from main_window import MainWindow
+
+    app = application()
+    window = MainWindow()
+    window.show()
+    app.processEvents()
+    key = id(window)
+    ref = weakref.ref(window)
+    assert MainWindow._visible_windows.get(key) is window
+    del window
+    # Let the delayed setup callbacks release their own references first.
+    QTest.qWait(1600)
+    gc.collect()
+    window = ref()
+    assert window is not None and window.isVisible()
+    window.hide()
+    assert key not in MainWindow._visible_windows
+    window.show()
+    assert MainWindow._visible_windows.get(key) is window
+    window._force_closing = True
+    assert window.close()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert sip.isdeleted(window)
+    assert key not in MainWindow._visible_windows
+
+
 def test_real_window_reconnect(home):
     from main_window import MainWindow
     app = application()
