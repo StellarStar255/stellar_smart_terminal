@@ -1404,6 +1404,31 @@ final class Link: ObservableObject {
     }
     @Published private(set) var pastes: [DraftKey: PasteItem] = [:]
     @Published private(set) var batches: [DraftKey: PhotoBatch] = [:]
+    // Confirmed JPEGs only. Never infer a file path or attachment identity
+    // from text printed by a terminal, including reusable image numbers.
+    struct PastedPhoto: Identifiable {
+        let id: UUID
+        let key: DraftKey
+        let data: Data
+    }
+    @Published private var photoHistory: [PastedPhoto] = []
+    var pastedPhotos: [PastedPhoto] {
+        guard connected, !missingSession, !switching, let draftKey,
+              panes.contains(where: { $0.id == target && $0.session == draftKey.pane }) else { return [] }
+        return photoHistory.filter { $0.key == draftKey }
+    }
+
+    private func rememberPhoto(_ data: Data, id: UUID, key: DraftKey) {
+        guard !photoHistory.contains(where: { $0.id == id }) else { return }
+        var history = photoHistory
+        history.append(PastedPhoto(id: id, key: key, data: data))
+        var bytes = history.reduce(0) { $0 + $1.data.count }
+        while history.count > 12 || bytes > 24 * 1024 * 1024 {
+            bytes -= history.removeFirst().data.count
+        }
+        photoHistory = history
+    }
+
     private var photoKey: DraftKey?
     private var photoTarget = ""
     var retryPhoto: Data? { currentBatch?.remaining.first }
@@ -3118,6 +3143,12 @@ final class Link: ObservableObject {
                         if let card = self.peek, id != self.target || !self.panes.contains(where: {
                             $0.id == card.pane.id && $0.session == card.pane.session
                         }) { self.endPeek() }
+                        if !self.photoHistory.isEmpty {
+                            let live = Set(self.panes.map(\.session))
+                            if self.photoHistory.contains(where: { !live.contains($0.key.pane) }) {
+                                self.photoHistory.removeAll { !live.contains($0.key.pane) }
+                            }
+                        }
                         if !self.visitedOrder.isEmpty {
                             let live = Set(self.panes.map(\.session))
                             self.visitedOrder.removeAll { !live.contains($0) }
@@ -3263,6 +3294,7 @@ final class Link: ObservableObject {
                     self.sending = false
                     if self.sendingImage, let key = self.photoKey, var batch = self.batches[key] {
                         if ok {
+                            self.rememberPhoto(batch.remaining[0], id: batch.tokens[batch.completed], key: key)
                             batch.remaining.removeFirst()
                             self.batches[key] = batch.remaining.isEmpty ? nil : batch
                             if !batch.remaining.isEmpty && !self.pauseAfterPhoto {
@@ -3861,6 +3893,7 @@ final class Link: ObservableObject {
         supportsPeek = false
         visitedOrder.removeAll()
         visitedScreens.removeAll()
+        photoHistory.removeAll()
         photoKey = nil
         clearRecovery()
         if connectionID != nil { trace("连接结束"); connectionID = nil }

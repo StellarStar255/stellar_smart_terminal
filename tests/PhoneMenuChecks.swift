@@ -353,6 +353,32 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(favorites.waitForNonExistence(timeout: 3))
     }
 
+    func testGallery() {
+        let app = launch(["-Gallery"])
+        let entry = app.buttons["预览本机粘贴的图片，共 2 张"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 4))
+        entry.tap()
+        let large = app.images["图片大图"].firstMatch
+        XCTAssertTrue(large.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["2 / 2"].exists)
+        large.doubleTap()
+        large.doubleTap()
+        app.buttons["查看第 1 张"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["1 / 2"].waitForExistence(timeout: 3))
+        app.buttons["完成"].firstMatch.tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 3))
+        let output = app.descendants(matching: .any)["terminal.output"].firstMatch
+        XCTAssertTrue(output.waitForExistence(timeout: 3))
+        output.coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.5)).tap()
+        let tile = app.buttons["打开第 1 张"].firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 4))
+        tile.tap()
+        XCTAssertTrue(large.waitForExistence(timeout: 4))
+        large.swipeLeft()
+        XCTAssertTrue(app.staticTexts["2 / 2"].waitForExistence(timeout: 3))
+        app.buttons["完成"].firstMatch.tap()
+    }
+
     func testPeek() {
         let app = launch(["-Peek"])
         let back = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "切回 ")).firstMatch

@@ -22,6 +22,7 @@ struct TerminalReader: View {
     let remember: (UnitPoint) -> Void
     var historyLink: Link? = nil
     var historyBlocked = false
+    var openPhotos: (() -> Void)?
     @State private var top: CGFloat = 0
     @State private var previousExtent: CGFloat?
     @State private var horizontal: CGFloat = 0
@@ -132,10 +133,14 @@ struct TerminalReader: View {
                             moved(frame, width: area.size.width, height: area.size.height)
                         }
                         .contentShape(Rectangle())
-                        .simultaneousGesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { result in
+                        .simultaneousGesture(TapGesture(count: 2).exclusively(before: SpatialTapGesture(coordinateSpace: .global)).onEnded { result in
                             switch result {
                             case .first: size = size <= 12 ? 17 : 11
-                            case .second: if enabled && frozen == nil { typing = true }
+                            case .second(let tap):
+                                if let openPhotos, !composing, let surface = regions.surface,
+                                   surface.hitsPhoto(at: surface.output.convert(tap.location, from: nil)) {
+                                    openPhotos()
+                                } else if enabled && frozen == nil { typing = true }
                             }
                         })
                         .id("screen")

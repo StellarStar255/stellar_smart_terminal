@@ -80,6 +80,7 @@ extension Link {
     }
 
     func simulateMenuFeed() {
+        if ProcessInfo.processInfo.arguments.contains("-Gallery"), !photoHistory.isEmpty { return }
         connected = true
         canReadHistory = true
         remoteControl = true
@@ -100,6 +101,25 @@ extension Link {
         screen = "Playing"
         panes = [Pane(session: "music", id: target, name: "Piano")]
         panes.append(Pane(session: "strings", id: "violin", name: "Violin"))
+        if ProcessInfo.processInfo.arguments.contains("-Gallery") {
+            let key = DraftKey(computer: "studio", pane: "music", persistent: false)
+            draftKey = key
+            inputState = .mine
+            inputAction = InputAction(take: false, revision: "sheet", target: target)
+            screen = "[Image #1] [Image #2]  "
+            cursor = screen?.utf16.count
+            colors = [[0, 0x343147]]
+            for color in [UIColor.systemBlue, UIColor.systemOrange] {
+                let sheet = UIGraphicsImageRenderer(size: CGSize(width: 260, height: 160)).image { ctx in
+                    color.setFill()
+                    ctx.fill(CGRect(x: 0, y: 0, width: 260, height: 160))
+                    UIColor.white.setFill()
+                    ctx.cgContext.fillEllipse(in: CGRect(x: 90, y: 40, width: 80, height: 80))
+                }
+                rememberPhoto(sheet.jpegData(compressionQuality: 0.9)!, id: UUID(), key: key)
+            }
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("-PickerEdit") {
             let studio = Invite(v: 1, host: "studio.example.invalid", port: 8700, pin: "studio", secret: "", name: "Studio")
             current = studio

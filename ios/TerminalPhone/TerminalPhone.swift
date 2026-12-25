@@ -118,7 +118,7 @@ private struct PaneMenuState: Equatable {
 
 private struct InputMenuState: Equatable {
     let origin: Link.MenuContext
-    let busy, landscape, replies, commands, photos: Bool
+    let busy, landscape, replies, commands, photos, pasted: Bool
 }
 
 // Resolve reminders once per presentation. New arrivals update the badge
@@ -464,6 +464,7 @@ struct Console: View {
     @State private var pickerOrigin: Link.ComposerContext?
     @State private var photos: [PhotosPickerItem] = []
     @State private var previews: [Data] = []
+    @State private var gallery: PhotoGallery?
     private var imageData: Data? { previews.first }
     @State private var imageTarget = ""
     @State private var imageKey: DraftKey?
@@ -1731,7 +1732,7 @@ struct Console: View {
             StableMenu(state: InputMenuState(origin: origin,
                 busy: busy, landscape: landscape, replies: landscape ? landscapeReplies : showReplies,
                 commands: link.composerDestination?.persistent == true,
-                photos: link.acceptsPhotos && link.retryPhoto == nil)) {
+                photos: link.acceptsPhotos && link.retryPhoto == nil, pasted: !link.pastedPhotos.isEmpty)) {
                 Menu {
                     Button("常用命令", systemImage: "star.square") {
                         guard link.acceptsMenu(origin, allowed: !busy && link.composerDestination?.persistent == true) else { return }
@@ -1748,6 +1749,12 @@ struct Console: View {
                     Button("语音听写", systemImage: "mic") {
                         guard link.acceptsMenu(origin, allowed: !busy && link.composerContext != nil) else { return }
                         dictate()
+                    }
+                    if !link.pastedPhotos.isEmpty {
+                        Button("最近粘贴的图片", systemImage: "photo.stack") {
+                            guard link.acceptsMenu(origin) else { return }
+                            showPastedPhotos()
+                        }
                     }
                     Button("照片或截图", systemImage: "photo") {
                         guard link.acceptsMenu(origin, allowed: !busy && link.composerContext != nil),
@@ -1833,10 +1840,39 @@ struct Console: View {
         }, failure: { link.error = $0 })
     }
 
+    private func showPastedPhotos(choose: Bool = false) {
+        let images = link.pastedPhotos.map(\.data)
+        guard !images.isEmpty, !composing, !voice.active else { return }
+        typing = false
+        gallery = PhotoGallery(title: "本机最近粘贴", images: images, start: choose ? nil : images.count - 1)
+    }
+
+    @ViewBuilder private var pastedButton: some View {
+        let items = link.pastedPhotos
+        if let last = items.last {
+            Button { showPastedPhotos() } label: {
+                HStack(spacing: 4) {
+                    PhotoThumbnail(data: last.data).frame(width: 44, height: 36)
+                    if items.count > 1 { Text("×\(items.count)").font(.caption.monospacedDigit()) }
+                }.frame(minHeight: 44)
+            }.buttonStyle(.plain).disabled(composing || voice.active)
+                .accessibilityLabel("预览本机粘贴的图片，共 \(items.count) 张")
+        }
+    }
+
+    private func previewButton(_ index: Int, width: CGFloat, height: CGFloat) -> some View {
+        Button {
+            guard previews.indices.contains(index) else { return }
+            gallery = PhotoGallery(title: "待发送图片", images: previews, start: index)
+        } label: {
+            PhotoThumbnail(data: previews[index]).frame(width: width, height: height)
+        }.buttonStyle(.plain).accessibilityLabel("预览待发送图片 \(index + 1)")
+    }
+
     private var attachment: some View {
         HStack {
             if let imageData {
-                PhotoThumbnail(data: imageData).frame(width: 68, height: 52)
+                if previews.count == 1 { previewButton(0, width: 68, height: 52) }
                 Text("\(previews.count) 张图片 → " + link.destinationLabel).font(.caption).lineLimit(2)
                 Spacer()
                 Button("移除") { link.discardPhoto(); clearAttachments() }
@@ -1935,7 +1971,9 @@ struct Console: View {
             if link.frozen == nil && link.inputState != .idle {
                 HStack {
                     switch link.inputState {
-                    case .mine: Label("本机输入中", systemImage: "keyboard")
+                    case .mine:
+                        pastedButton
+                        Label("本机输入中", systemImage: "keyboard")
                     case .busy:
                         if link.resumeIn > 0 {
                             Text(link.inputOwner + " 正在操作 · 约\(link.resumeIn)秒后恢复")
@@ -2003,7 +2041,8 @@ struct Console: View {
                            linesVisible = true
                        },
                        remember: { link.scrolled(to: $0, target: destination) },
-                       historyLink: link, historyBlocked: busy || copying || linesVisible || editingDraft)
+                       historyLink: link, historyBlocked: busy || copying || linesVisible || editingDraft,
+                       openPhotos: link.pastedPhotos.isEmpty ? nil : { showPastedPhotos(choose: true) })
             .id(link.target)
     }
 
@@ -2020,8 +2059,10 @@ struct Console: View {
         } else if !link.delivery.isEmpty {
             Text(link.delivery).font(.footnote).foregroundStyle(Ink.live).padding(6)
         } else if link.sentImage {
-            Label("图片已粘贴，请核对终端后再回车", systemImage: "checkmark.circle")
-                .font(.footnote).foregroundStyle(Ink.live).padding(8)
+            HStack {
+                if link.inputState != .mine { pastedButton }
+                Label("图片已粘贴，请核对终端后再回车", systemImage: "checkmark.circle")
+            }.font(.footnote).foregroundStyle(Ink.live).padding(8)
         }
         VStack(spacing: 4) {
             if link.hasInputPermission {
@@ -2084,9 +2125,9 @@ struct Console: View {
                         ScrollView(.horizontal) {
                             HStack {
                                 ForEach(previews.indices, id: \.self) { index in
-                                    PhotoThumbnail(data: previews[index]).frame(width: 54, height: 42)
+                                    previewButton(index, width: 54, height: 44)
                                         .overlay(alignment: .bottomTrailing) {
-                                            Text(String(index + 1)).font(.caption2).background(.black)
+                                            Text(String(index + 1)).font(.caption2).background(.black).allowsHitTesting(false)
                                         }
                                 }
                             }
@@ -2294,6 +2335,7 @@ struct Console: View {
 
     private var consoleWithPhotos: some View {
         presentedConsole
+        .fullScreenCover(item: $gallery) { PhotoViewer($0) }
         .photosPicker(isPresented: $picking, selection: $photos, maxSelectionCount: 6, selectionBehavior: .ordered, matching: .images)
         .task(id: photos) {
             guard !photos.isEmpty, let origin = pickerOrigin, link.acceptsSelection(origin) else { return }
@@ -2342,6 +2384,7 @@ struct Console: View {
             highlightTarget = false
         }
         .onChange(of: link.menuContext) { _, _ in
+            gallery = nil
             immersive = false
             linesVisible = false
             copying = false

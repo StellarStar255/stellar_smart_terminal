@@ -134,3 +134,138 @@ final class Dictation: ObservableObject {
         active = false
     }
 }
+
+struct PhotoGallery: Identifiable {
+    let id = UUID()
+    let title: String
+    let images: [Data]
+    let start: Int?
+}
+
+struct PhotoViewer: View {
+    let gallery: PhotoGallery
+    @State private var index: Int
+    @State private var choosing: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    init(_ gallery: PhotoGallery) {
+        self.gallery = gallery
+        _index = State(initialValue: gallery.start ?? 0)
+        _choosing = State(initialValue: gallery.start == nil && gallery.images.count > 1)
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text(gallery.title).font(.headline)
+                Spacer()
+                if !choosing {
+                    Text("\(index + 1) / \(gallery.images.count)").monospacedDigit().foregroundStyle(.secondary)
+                }
+                Button("完成") { dismiss() }.padding(.leading, 10).frame(minHeight: 44)
+            }.padding(.horizontal)
+            if choosing {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 125))], spacing: 12) {
+                        ForEach(gallery.images.indices.reversed(), id: \.self) { i in
+                            Button {
+                                index = i
+                                choosing = false
+                            } label: {
+                                PhotoThumbnail(data: gallery.images[i]).frame(maxWidth: .infinity)
+                                    .frame(height: 140).background(Ink.panel, in: RoundedRectangle(cornerRadius: 10))
+                            }.accessibilityLabel("打开第 \(i + 1) 张")
+                        }
+                    }.padding(.horizontal)
+                }
+            } else {
+                pages
+            }
+        }.background(Color.black.ignoresSafeArea()).preferredColorScheme(.dark).tint(Ink.amber)
+    }
+
+    @ViewBuilder private var pages: some View {
+        TabView(selection: $index) {
+            ForEach(gallery.images.indices, id: \.self) { i in
+                PhotoPage(data: gallery.images[i]).tag(i)
+            }
+        }.tabViewStyle(.page(indexDisplayMode: .never))
+        if gallery.images.count > 1 {
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(gallery.images.indices, id: \.self) { i in
+                            Button { index = i } label: {
+                                PhotoThumbnail(data: gallery.images[i]).frame(width: 56, height: 50)
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(i == index ? Ink.amber : .clear, lineWidth: 2))
+                            }.id(i).accessibilityLabel("查看第 \(i + 1) 张")
+                        }
+                    }.padding(4)
+                }.onChange(of: index, initial: true) { _, current in reader.scrollTo(current, anchor: .center) }
+            }.padding(.horizontal, 8)
+        }
+    }
+}
+
+private struct PhotoPage: View {
+    let data: Data
+    @State private var image: UIImage?
+    @State private var unavailable = false
+
+    var body: some View {
+        Group {
+            if let image { ZoomPhoto(image: image) }
+            else if unavailable { ContentUnavailableView("无法显示图片", systemImage: "photo") }
+            else { ProgressView() }
+        }.task {
+            let decoded = await Task.detached(priority: .userInitiated) {
+                PhotoEncoder.thumbnail(data, pixels: 2048)
+            }.value
+            guard !Task.isCancelled else { return }
+            image = decoded.map { UIImage(cgImage: $0) }
+            unavailable = decoded == nil
+        }.onDisappear { image = nil }
+    }
+}
+
+private struct ZoomPhoto: UIViewRepresentable {
+    let image: UIImage
+    final class Canvas: UIScrollView, UIScrollViewDelegate {
+        let picture = UIImageView()
+        private var lastSize = CGSize.zero
+        init(image: UIImage) {
+            super.init(frame: .zero)
+            picture.image = image
+            picture.contentMode = .scaleAspectFit
+            picture.accessibilityLabel = "图片大图"
+            picture.isAccessibilityElement = true
+            addSubview(picture)
+            delegate = self
+            maximumZoomScale = 6
+            showsHorizontalScrollIndicator = false
+            showsVerticalScrollIndicator = false
+            contentInsetAdjustmentBehavior = .never
+            let tap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom))
+            tap.numberOfTapsRequired = 2
+            addGestureRecognizer(tap)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard bounds.size != lastSize else { return }
+            lastSize = bounds.size
+            setZoomScale(1, animated: false)
+            picture.frame = CGRect(origin: .zero, size: lastSize)
+            contentSize = lastSize
+        }
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
+        @objc private func toggleZoom(_ tap: UITapGestureRecognizer) {
+            if zoomScale > 1 { setZoomScale(1, animated: true); return }
+            let point = tap.location(in: picture)
+            let w = bounds.width / 2.5, h = bounds.height / 2.5
+            zoom(to: CGRect(x: point.x - w/2, y: point.y - h/2, width: w, height: h), animated: true)
+        }
+    }
+    func makeUIView(context: Context) -> Canvas { Canvas(image: image) }
+    func updateUIView(_ view: Canvas, context: Context) {}
+}

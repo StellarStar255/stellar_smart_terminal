@@ -61,6 +61,27 @@ extension Link {
         stage("PASS")
     }
 
+    private func checkPhotoHistory() {
+        let client = Link()
+        let key = DraftKey(computer: "orchard", pane: "pear", persistent: false)
+        client.connected = true
+        client.target = "branch"
+        client.draftKey = key
+        client.panes = [Pane(session: key.pane, id: client.target, name: "Pear")]
+        let jpeg = Data(repeating: 1, count: 4 * 1024 * 1024)
+        for _ in 0..<7 { client.rememberPhoto(jpeg, id: UUID(), key: key) }
+        precondition(client.pastedPhotos.count == 6)
+        for index in 0..<14 {
+            let token = UUID()
+            for _ in 0..<2 { client.rememberPhoto(Data([UInt8(index)]), id: token, key: key) }
+        }
+        precondition(client.pastedPhotos.map(\.data) == (2..<14).map { Data([UInt8($0)]) })
+        client.panes = [Pane(session: "new", id: client.target, name: "Pear")]
+        precondition(client.pastedPhotos.isEmpty)
+        client.disconnect()
+        precondition(client.photoHistory.isEmpty)
+    }
+
     private func checkSpeechAfterPhoto() async {
         precondition(sentImage && !sending)
         let view = TerminalSurface.Surface()
@@ -289,6 +310,7 @@ extension Link {
                 return
             }
             checkPaneSignals()
+            checkPhotoHistory()
             prefer(saved!.pin)
             groupComputer(saved!, name: "Reading Room")
             draft = "unfinished"
@@ -864,7 +886,7 @@ extension Link {
         let photo = Data("Maple".utf8)
         sendPhotos([photo], to: target, key: composerDestination!)
         await until { !self.sending }
-        precondition(!sentImage && retryPhoto == photo)
+        precondition(!sentImage && retryPhoto == photo && pastedPhotos.isEmpty)
         type("Maple\nNotes", to: target)
         let originKey = draftKey!
         choose(other)
@@ -908,6 +930,7 @@ extension Link {
         sendPhotos([photo, photo, photo], to: target, key: composerDestination!)
         await until { !self.sending }
         precondition(currentBatch?.completed == 1 && currentBatch?.remaining.count == 2)
+        precondition(pastedPhotos.map(\.data) == [photo])
         precondition(batches[originKey]?.remaining == [photo] && batches.count == 2 && pastes.count == 2)
         recoverPaste()
         precondition(draft == "existing")
@@ -958,6 +981,7 @@ extension Link {
         sendPhotos(currentBatch!.remaining, to: target, key: composerDestination!)
         await until { !self.sending }
         precondition(sentImage && batches[originKey] != nil && batches.count == 1)
+        precondition(Set(pastedPhotos.map(\.id)).count == 3 && pastedPhotos[1].id == retryToken)
         sendPhotos([photo, photo, photo], to: target, key: composerDestination!)
         stage("photo controls while sending")
         precondition(canPausePhotos && composerDestination == nil && currentBatch?.remaining.count == 3)
@@ -984,7 +1008,7 @@ extension Link {
         precondition(acceptsMenu(previousMenu))
         select(original)
         await until { self.target == original && !self.switching }
-        precondition(!acceptsMenu(previousMenu) && !sending)
+        precondition(!acceptsMenu(previousMenu) && !sending && pastedPhotos.isEmpty)
         precondition(!acceptsSelection(selection))
         precondition(!applyDictation(" delayed", session: &oldSpeech) && draft == "unfinished")
         precondition(!acceptsPane(Pane(session: "retired", id: target, name: "Retired"), from: menuContext))
@@ -1040,6 +1064,7 @@ extension Link {
         sendPhotos([photo], to: target, key: composerDestination!)
         await until { self.sentImage && !self.sending }
         precondition(retryPhoto == nil)
+        precondition(pastedPhotos.map(\.data) == [photo])
         stage("speech after photo")
         await checkSpeechAfterPhoto()
         let prior = composerContext!

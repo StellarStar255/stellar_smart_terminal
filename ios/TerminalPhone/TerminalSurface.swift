@@ -176,6 +176,7 @@ struct TerminalSurface: UIViewRepresentable {
     let regions: Regions
 
     final class Regions {
+        weak var surface: Surface?
         var frames: [CGRect] = []
     }
 
@@ -183,6 +184,7 @@ struct TerminalSurface: UIViewRepresentable {
 
     func updateUIView(_ view: Surface, context: Context) {
         view.regions = regions
+        regions.surface = view
         view.render(screen, colors: colors, cursor: cursor, size: size, holdCaret: holdCaret,
                     width: wrap ? availableWidth : nil)
         view.inspect = inspect
@@ -232,6 +234,21 @@ struct TerminalSurface: UIViewRepresentable {
             let row = output.text.utf16.prefix(index).filter { $0 == 10 }.count
             return row - insertedBreaks.count(in: 0..<row)
         }
+
+        // Hit-test only the printed marker, not the whole row or trailing whitespace.
+        func hitsPhoto(at point: CGPoint) -> Bool {
+            let layout = output.layoutManager
+            let index = layout.characterIndex(for: point, in: output.textContainer,
+                                               fractionOfDistanceBetweenInsertionPoints: nil)
+            let text = output.textStorage.string as NSString
+            guard index < text.length else { return false }
+            let area = NSRange(location: max(0, index - 24), length: min(text.length, index + 24) - max(0, index - 24))
+            guard let range = Self.photoMarker.matches(in: text as String, range: area)
+                .first(where: { NSLocationInRange(index, $0.range) })?.range else { return false }
+            let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            return layout.boundingRect(forGlyphRange: glyphs, in: output.textContainer).insetBy(dx: -2, dy: -3).contains(point)
+        }
+        private static let photoMarker = try! NSRegularExpression(pattern: #"\[(?:Image|图片)\s*#\d{1,8}\]"#)
 
         @objc private func inspectRow(_ gesture: UILongPressGestureRecognizer) {
             guard gesture.state == .began, let row = sourceRow(at: gesture.location(in: output)) else { return }
