@@ -560,7 +560,16 @@ class ProjectCommandDeliveryTests(unittest.TestCase):
                 self.assertEqual([g.count for g in self.groups()], [1] if manual else [])
                 output.unlink()
             finally:
+                # The ordinary Windows host keeps live-terminals as its cwd
+                # until it exits, even after removing its session key.
+                from session_host import ManagedBackend
+                import psutil
+                backend = self.term._backend
+                owner = (psutil.Process(backend.host_pid)
+                         if isinstance(backend, ManagedBackend) and hasattr(backend, 'host_pid') else None)
                 self.term.stop_process()
+                if owner is not None:
+                    owner.wait(timeout=10)
 
     def test_manual_shell_only_and_shortcut(self):
         self.win.presets[0]['commands'] = ['sh']

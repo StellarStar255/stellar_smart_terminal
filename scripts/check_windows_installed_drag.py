@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 
+import psutil
 from pywinauto import Application, clipboard, keyboard, mouse
 from pywinauto.timings import wait_until
 
@@ -73,8 +74,15 @@ def main(executable):
             print(f"Installed Windows app copied {len(interior)} consecutive rows via ConPTY")
         finally:
             if process.poll() is None:
+                # Ordinary ConPTY sessions have a separate owner. The GUI
+                # exiting closes its lease, but the runtime DLLs stay locked
+                # until that owner has finished shutting down.
+                children = psutil.Process(process.pid).children()
                 process.terminate()
                 process.wait(timeout=10)
+                _, alive = psutil.wait_procs(children, timeout=15)
+                if alive:
+                    raise AssertionError(f"Processes still running after GUI exit: {alive}")
 
 
 if __name__ == "__main__":

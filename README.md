@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.57 release notes](docs/releases/v1.36.57.md) — Turn persistence on or off for a running terminal, navigate folder history in Explorer, and close multiple windows from the Linux dock.
+[v1.36.58 release notes](docs/releases/v1.36.58.md) — Turn persistence on or off for a running terminal, navigate folder history in Explorer, and close multiple windows from the Linux dock.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

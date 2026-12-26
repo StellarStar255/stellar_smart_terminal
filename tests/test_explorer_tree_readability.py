@@ -195,10 +195,13 @@ class TestFileListLayout(_Base):
         panel.resize(280, 400)
         panel.show()
         tree = panel.tree_view
-        for _ in range(100):
-            if tree.verticalScrollBar().maximum():
+        # Wait for this directory, not a transient scrollbar from the
+        # previous root while QFileSystemModel is loading asynchronously.
+        for _ in range(500):
+            if tree.model().rowCount(tree.rootIndex()) == 60 and tree.verticalScrollBar().isVisible():
                 break
             QTest.qWait(10)
+        self.assertEqual(tree.model().rowCount(tree.rootIndex()), 60)
 
         for view in panel.file_lists:
             tree.setVisible(view is tree)
@@ -211,7 +214,7 @@ class TestFileListLayout(_Base):
                 if view is tree:
                     tree.header().setStretchLastSection(False)
                     tree.setColumnWidth(0, max(700, tree.width() * 2))
-                for _ in range(100):
+                for _ in range(500):
                     if view.horizontalScrollBar().isVisible() and view.verticalScrollBar().isVisible():
                         break
                     QTest.qWait(10)
