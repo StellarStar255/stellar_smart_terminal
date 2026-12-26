@@ -710,14 +710,20 @@ def test_output_burst_real_ipc_resumes_deltas(home, monkeypatch):
     monkeypatch.setattr(h, 'runtime', lambda: [sys.executable, str(launcher)])
     b = h.ManagedBackend(title='Orchard', tray=False)
     frames, output = [], []
-    b.on_frame = frames.append
+    # A PTY may split the burst into several recovery frames. Only send
+    # the next input after the final row has reached the client.
+    def recovered(frame):
+        output.clear()
+        frames.append(''.join(restore(frame, 80, 24)[0].display).rstrip().encode())
+
+    b.on_frame = recovered
     b.on_output = output.append
-    command = [sys.executable, '-u', '-c', 'input();print("g"*2048);input();print("mint");input()']
+    command = [sys.executable, '-u', '-c', 'input();print("g"*2048+"-done");input();print("mint");input()']
     try:
         assert b.start(command, home, 80, 24)
         b.listen()
         assert b.write(b'run\r')
-        wait(lambda: bool(frames))
+        wait(lambda: frames and b'-done' in frames[-1] + b''.join(output))
         assert b.write(b'next\r')
         wait(lambda: b'mint' in b''.join(output))
         assert h.request(b.sid, 'status')['attached']
@@ -2992,9 +2998,13 @@ def test_promotion_during_output_preserves_sequence(home, monkeypatch):
     term.raw_output_received.connect(received.append)
     code = """
 import time
+start = time.monotonic()
 for counter in range(500):
     print('oak-%03d.' % counter)
-    time.sleep(.002)
+    # Pace against a clock so scheduler delays do not accumulate 500 times.
+    delay = start + (counter + 1) * .002 - time.monotonic()
+    if delay > 0:
+        time.sleep(delay)
 print('finished')
 input()
 """
@@ -3002,9 +3012,10 @@ input()
         term.start_process([sys.executable, '-u', '-c', code], cwd=home)
         wait(lambda: 'oak-010.' in ''.join(received), app)
         ui.enable_persistence(win, term, term._backend)
-        wait(lambda: not term._switching_host and 'finished' in ''.join(received), app)
+        wait(lambda: not term._switching_host, app)
         assert not errors, errors
         assert ui.managed_backend(term)
+        wait(lambda: 'finished' in ''.join(received), app)
         assert list(map(int, re.findall(r'oak-(\d+)\.', ''.join(received)))) == list(range(500))
     finally:
         term.stop_process()

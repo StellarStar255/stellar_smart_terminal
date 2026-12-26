@@ -112,9 +112,12 @@ def test_capped_refresh_refills_partial_row_after_eviction(terminal):
     w._MAX_SEARCH_RESULTS = 7
     w.stream.feed('pear pear\r\n' * (w.term_rows + 64))
     search(w, 'pear')
+    # The renderer reads the visible history during a pending paint.
+    # Measure the synchronous search snapshot before pumping paint events.
     with patch.object(w, '_get_history_slice', wraps=w._get_history_slice) as read:
-        search(w, 'pear', refresh=True)
+        w._perform_search(refresh=True)
         read.assert_not_called()
+        assert w._search_inflight is None
     for batch in (1, 3, 15, 43, 2, w.term_rows):
         w.stream.feed('plum\r\n' * batch)
         search(w, 'pear', refresh=True)
