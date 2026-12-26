@@ -125,6 +125,7 @@ class TransferProgressDialog(QDialog):
     # 用户手动收起 / 重新打开窗口（True = 现在可见）。调用方据此在面板上
     # 显示「传输进度」按钮，收起后还能找回来。
     visibility_changed = pyqtSignal(bool)
+    progress_changed = pyqtSignal()
 
     def __init__(self, rows, parent=None, title: str = "", header: str = "",
                  delay_ms: int = 300):
@@ -176,6 +177,7 @@ class TransferProgressDialog(QDialog):
         self._bar.setRange(0, BAR_SCALE)
         self._bar.setValue(0)
         self._bar.setTextVisible(False)
+        self._bar.valueChanged.connect(self.progress_changed)
         layout.addWidget(self._bar)
 
         self._tree = QTreeWidget()

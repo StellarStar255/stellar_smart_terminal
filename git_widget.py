@@ -70,6 +70,19 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
         p.drawLine(QPointF(cx - m, cy - m), QPointF(cx + m, cy + m))
         p.drawLine(QPointF(cx + m, cy - m), QPointF(cx - m, cy + m))
 
+    elif kind in ('back', 'forward'):
+        direction = -1 if kind == 'back' else 1
+        tip = cx + direction * s * .32
+        p.drawLine(QPointF(cx - direction * s * .32, cy), QPointF(tip, cy))
+        p.drawPolyline(QPointF(cx + direction * s * .04, s * .22),
+                       QPointF(tip, cy), QPointF(cx + direction * s * .04, s * .78))
+
+    elif kind == 'history':
+        p.drawArc(QRectF(.13 * s, .13 * s, .74 * s, .74 * s), 160 * 16, -310 * 16)
+        p.drawPolyline(QPointF(.10 * s, .18 * s), QPointF(.14 * s, .40 * s),
+                       QPointF(.35 * s, .35 * s))
+        p.drawPolyline(QPointF(cx, .30 * s), QPointF(cx, cy), QPointF(.64 * s, .60 * s))
+
     elif kind == 'up':
         m = s * 0.32
         p.drawLine(QPointF(cx, cy - m), QPointF(cx, cy + m))  # 竖杆

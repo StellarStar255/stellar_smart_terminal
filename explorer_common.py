@@ -27,7 +27,7 @@ from message_box import MessageBox as QMessageBox
 from file_persistence import _replace_file, publish_new_entry, rename_new_entry
 from i18n import t
 from ssh_process_io import check_transfer_cancelled
-from transfer_progress import FileProgressDialog, ProgressText, TransferProgressDialog
+from transfer_progress import ElidedLabel, FileProgressDialog, ProgressText, TransferProgressDialog
 from app_logging import get_logger
 import app_config
 import explorer_clipboard
@@ -582,7 +582,7 @@ class _TransferRateTracker:
         return (bytes_total - bytes_done) / avg
 
 
-class _CrumbLabel(QLabel):
+class _CrumbLabel(ElidedLabel):
     """面包屑里的一段：可点击的 QLabel。
 
     不用 QToolButton：它在 macOS 样式下有 10px 的固定额外宽度（padding 调到 0
@@ -596,6 +596,7 @@ class _CrumbLabel(QLabel):
         # 样式表一设 padding，QLabel 就按"有边框"处理，自动再加约 6px 的
         # indent——这正是间距压不下去的原因；明确设为 0，留白只由 padding 决定
         self.setIndent(0)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
 
     def mousePressEvent(self, event):         # noqa: N802 — Qt 回调
         if event.button() == Qt.MouseButton.LeftButton:
@@ -780,8 +781,10 @@ class _BreadcrumbBar(QWidget):
             item = self._layout.takeAt(0)
             w = item.widget()
             if w is not None:
-                w.setParent(None)      # 先摘干净：只 deleteLater 的话
-                w.deleteLater()        # 布局缓存不失效，整行高度会塌成 0
+                # Qt may still have a queued show event for a newly added label.
+                # Keep it parented until deletion so it cannot steal window focus.
+                w.hide()
+                w.deleteLater()
         hidden = [seg for seg in self.segments()
                   if seg not in [s for s in shown if s[0] is not None]]
         prev_was_root = False
@@ -820,6 +823,10 @@ class _BreadcrumbBar(QWidget):
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             # 不许被布局压扁：宁可少显示几段（左边折叠成 …），也不要把
             # 每段名字挤成 "aie…ger" 那种谁也认不出的样子
+            if last:
+                # Only the leaf may shrink once all its ancestors have folded.
+                btn.setMinimumWidth(1)
+                btn.setToolTip(full)
             btn.setSizePolicy(QSizePolicy.Policy.Fixed,
                               QSizePolicy.Policy.Preferred)
             btn.setStyleSheet(self._btn_qss(color, weight) if name is None

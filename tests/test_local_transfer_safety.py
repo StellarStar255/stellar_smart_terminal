@@ -976,6 +976,49 @@ def test_restartable_copy(tmp_path, monkeypatch, event):
     assert not list(cache.iterdir())
 
 
+def test_operation_indicator_lifecycle(panel):
+    widget, _ = panel
+    ops = widget.operations
+    button = ops.button
+    assert button.isHidden()
+    ops._populate()
+    assert not ops.menu.actions()
+
+    def run():
+        assert not button.isHidden() and button.text() == '1'
+        job = widget._begin_transfer_job(['apple', 'pear'], header='Fruit')
+        ops.watch(job)
+        try:
+            job.finish_row(0)
+            assert button.text() == '50% · 1'
+            ops.submit('berries', lambda: pytest.fail("cancelled task ran"))
+            assert button.text() == '50% · 2'
+            ops._populate()
+            assert all(a.text() != '—' for a in ops.menu.actions())
+            job.hide_for_now()
+            assert '50%' in widget._transfer_chip.text()
+            assert button.text() == '1'
+            widget._transfer_chip.click()
+            assert widget._transfer_chip.isHidden() and button.text() == '50% · 2'
+            ops.cancel(ops.pending[0])
+            assert button.text() == '50% · 1'
+            job.finish_row(1)
+        finally:
+            widget._end_transfer_job(job)
+
+    ops.submit('orchard', run)
+    assert not button.isHidden() and not button.text() and not button.icon().isNull()
+    ops._populate()
+    assert any('berries' in action.text() for action in ops.menu.actions())
+
+
+def test_record_without_transfer_shows_history(panel):
+    widget, _ = panel
+    widget.operations.record('pear', 'done')
+    assert not widget.operations.button.isHidden()
+    assert widget.operations.button.accessibleName()
+
+
 def test_navigation_shortcuts_and_branches(panel, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
@@ -1004,6 +1047,12 @@ def test_navigation_shortcuts_and_branches(panel, tmp_path):
         menu = widget._build_path_context_menu(widget._current_path)
         return next(a for a in menu.actions() if a.text().split("\t")[0] == t(label))
 
+    assert widget.back_dir_button.isEnabled() and not widget.forward_dir_button.isEnabled()
+    assert not widget.back_dir_button.icon().isNull() and not widget.forward_dir_button.icon().isNull()
+    widget.back_dir_button.click()
+    assert widget._current_path == str(tmp_path)
+    widget.forward_dir_button.click()
+    assert widget._current_path == str(one)
     history_action("editor.nav_back").trigger()
     assert widget._current_path == str(tmp_path)
     history_action("editor.nav_forward").trigger()

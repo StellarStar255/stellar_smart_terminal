@@ -1285,6 +1285,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 那条路径栏驱动），侧边栏嵌入模式下根本看不见，进到深层就不知道
         # 自己在哪。可编辑，回车跳转，与远程面板一致。
         self.breadcrumb = _BreadcrumbBar()
+        # Let the breadcrumb collapse before it crowds out the path controls.
+        self.breadcrumb.setMinimumWidth(1)
         self.breadcrumb.setToolTip(self._current_path)
         self.breadcrumb.path_selected.connect(self.set_root_path)
         self.breadcrumb.edit_requested.connect(self._begin_path_edit)
@@ -1302,6 +1304,16 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         path_bar = QHBoxLayout()
         path_bar.setContentsMargins(0, 0, 0, 4)
         path_bar.setSpacing(0)
+        self.back_dir_button = QToolButton()
+        self.forward_dir_button = QToolButton()
+        for forward, button in ((False, self.back_dir_button), (True, self.forward_dir_button)):
+            button.setFixedSize(23, 23)
+            button.setIconSize(QSize(16, 16))
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda checked=False, f=forward: self._navigate_history(f))
+            path_bar.addWidget(button)
+        self._sync_directory_history()
         path_bar.addWidget(self.breadcrumb, 1)
         path_bar.addWidget(self.path_edit, 1)
         self.operations = ExplorerOperations(self)
@@ -1625,6 +1637,27 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         for btn, icon in ((self.up_btn, 'up'), (self.home_btn, 'home')):
             btn.setIcon(_make_git_tool_icon(icon, text, btn.iconSize().width()))
             btn.setStyleSheet(navigation_style)
+        path_style = f"""
+            QToolButton {{ background: transparent; border: none; border-radius: 5px;
+                           padding: 0 3px; color: {text}; }}
+            QToolButton:enabled:hover {{ background-color: {bg_hover}; }}
+            QToolButton:enabled:pressed {{ background-color: {border}; }}
+            QToolButton::menu-indicator {{ image: none; width: 0; }}
+        """
+        for button, kind in ((self.back_dir_button, 'back'), (self.forward_dir_button, 'forward')):
+            icon = _make_git_tool_icon(kind, text, 16)
+            dim = QColor(text_dim)
+            dim.setAlphaF(.55)
+            icon.addPixmap(_make_git_tool_icon(kind, dim, 16).pixmap(48, 48), icon.Mode.Disabled)
+            button.setIcon(icon)
+            button.setStyleSheet(path_style)
+        self._transfer_chip.setStyleSheet(
+            f"QPushButton {{ color: {text}; background: {bg_medium}; border: 1px solid {border};"
+            f" border-radius: 4px; padding: 0 5px; }}"
+            f"QPushButton:hover {{ background: {bg_hover}; border-color: {accent}; }}")
+        self.operations.button.setStyleSheet(path_style)
+        self.operations.set_icons(_make_git_tool_icon('history', text_dim, 16),
+                                  _make_git_tool_icon('list', accent, 16))
         self.path_edit.setStyleSheet(
             f"QLineEdit {{ background: transparent; border: none;"
             f" color: {text_dim}; padding: 0 2px; font-size: 11px; }}"
@@ -1850,6 +1883,10 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if root.isValid():
             self.tree_view.setRootIndex(root)
 
+    def _sync_directory_history(self):
+        self.back_dir_button.setEnabled(bool(self._back_dirs))
+        self.forward_dir_button.setEnabled(bool(self._forward_dirs))
+
     def _navigate_history(self, forward):
         source, opposite = self._forward_dirs, self._back_dirs
         if not forward:
@@ -1859,7 +1896,8 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if path != self._current_path and os.path.isdir(path):
                 opposite.append(self._current_path)
                 self.set_root_path(path, navigating=True)
-                break
+                return
+        self._sync_directory_history()
 
     def set_root_path(self, path: str, *, navigating=False):
         """设置根目录（路径未变时跳过，避免重复扫描目录）"""
@@ -1873,6 +1911,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if not navigating and self.model.rootPath() and self._current_path != path:
                 self._back_dirs.append(self._current_path)
                 self._forward_dirs.clear()
+            self._sync_directory_history()
             self._current_path = path
             self.project_filters = self._load_project_filters(app_config.read_config(), path)
             self._proxy.project_filters = self.project_filters
@@ -2472,8 +2511,12 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         """
         self._translate_search_mode()
         self.path_edit.setPlaceholderText(t("explorer.path_placeholder"))
+        for button, label, chord in ((self.back_dir_button, "editor.nav_back", "Ctrl+["),
+                                     (self.forward_dir_button, "editor.nav_forward", "Ctrl+]")):
+            button.setAccessibleName(t(label))
+            shortcut = QKeySequence(chord).toString(QKeySequence.SequenceFormat.NativeText)
+            button.setToolTip(f"{t(label)} ({shortcut})")
         self.operations.refresh()
-        self._transfer_chip.setText(t("transfer.reopen"))
         self._transfer_chip.setToolTip(t("transfer.reopen_tooltip"))
         shortcut = self._go_up_shortcut.key().toString(QKeySequence.SequenceFormat.NativeText)
         self.up_btn.setAccessibleName(t("explorer.go_up"))
@@ -3326,6 +3369,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             [self._clipboard_item_name(it) for it in items],
             header=ProgressText("explorer.pasting_into", dst=target_dir),
             retry_failed=retry_failed if retrying or large_file or len(items) > 1 or items[0][0] == 'remote' else None)
+
+        if job is not None:
+            self.operations.watch(job)
 
         moved = []
         completed_moves = set()

@@ -4,9 +4,10 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from PyQt6 import sip
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtWidgets import QMenu, QToolButton
 
+from transfer_progress import BAR_SCALE
 from i18n import t
 from message_box import MessageBox, notify
 
@@ -28,20 +29,68 @@ class ExplorerOperations:
         self.timer.timeout.connect(self._advance)
         self.button = QToolButton(panel)
         self.button.setAutoRaise(True)
+        self.button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.button.setIconSize(QSize(16, 16))
+        self.button.setFixedHeight(23)
+        self.button.setMinimumWidth(23)
+        self.button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._icons = None
+        self._display = None
         self.button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu = QMenu(self.button)
         self.menu.aboutToShow.connect(self._populate)
         self.button.setMenu(self.menu)
         self.refresh()
 
+    def watch(self, job):
+        job.progress_changed.connect(self.refresh)
+        job.visibility_changed.connect(self.refresh)
+        self.refresh()
+
+    def set_icons(self, history, queue):
+        self._icons = (history, queue)
+        self._display = None
+        self.refresh()
+
     def refresh(self):
-        self.button.setText("☷" + (f" {len(self.pending)}" if self.pending else ""))
-        label = t('transfer.title') + " · " + t('toolbar.history')
+        if sip.isdeleted(self.button):
+            return
+        job = self.panel._active_transfer_job()
+        collapsed = job is not None and not self.panel._transfer_chip.isHidden()
+        running = self.active is not None and not collapsed
+        pending = len(self.pending)
+        percent = f"{job.overall_value() * 100 // BAR_SCALE}%" if job is not None else ""
+        label = t('transfer.title')
+        if running:
+            label += " · " + t('transfer.state_running') + (" " + percent if percent else "")
+        if pending:
+            label += f" · {t('transfer.state_pending')} {pending}"
+        if self.history:
+            label += " · " + t('toolbar.history')
+        state = running, pending, percent, collapsed, label, t('transfer.reopen')
+        if state == self._display:
+            return
+        self._display = state
+        # A collapsed dialog has its own one-click restore button in the search row.
+        self.panel._transfer_chip.setText(t('transfer.reopen') + (" " + percent if collapsed else ""))
+        count = int(running) + pending
+        if self._icons:
+            self.button.setIcon(self._icons[bool(count)])
+        caption = str(count) if count else ""
+        if running and percent:
+            caption = f"{percent} · {count}"
+        self.button.setText(caption)
+        # Reserve a stable width across percentage updates to avoid path reflows.
+        sample = f"100% · {count}" if running and percent else caption
+        self.button.setFixedWidth(30 + self.button.fontMetrics().horizontalAdvance(sample) if sample else 23)
         self.button.setToolTip(label)
         self.button.setAccessibleName(label)
+        self.button.setVisible(bool(count or self.history))
 
     def record(self, label, status, details=""):
         self.history.appendleft((datetime.now().strftime("%H:%M:%S"), label, status, details))
+        self.refresh()
 
     def submit(self, label, run):
         task = PendingOperation(label, run)
@@ -57,6 +106,7 @@ class ExplorerOperations:
 
     def _execute(self, task):
         self.active = task
+        self.refresh()
         try:
             return task.run()
         finally:
@@ -84,7 +134,6 @@ class ExplorerOperations:
         if task in self.pending:
             self.pending.remove(task)
             self.record(task.label, t('transfer.state_skipped'))
-            self.refresh()
 
     def shutdown(self):
         self.timer.stop()
@@ -97,18 +146,18 @@ class ExplorerOperations:
         menu.setStyleSheet(self.panel._menu_qss())
         if self.active:
             menu.addSection(t('transfer.state_running'))
-            menu.addAction(self.active.label.replace('&', '&&'), self.panel._reopen_transfer_job)
+            action = menu.addAction(self.active.label.replace('&', '&&'), self.panel._reopen_transfer_job)
+            action.setEnabled(self.panel._active_transfer_job() is not None)
         if self.pending:
             menu.addSection(t('transfer.state_pending'))
             for task in self.pending:
                 submenu = menu.addMenu(task.label.replace('&', '&&'))
                 submenu.addAction(t('transfer.cancel'), lambda checked=False, item=task: self.cancel(item))
-        menu.addSection(t('toolbar.history'))
+        if self.history:
+            menu.addSection(t('toolbar.history'))
         for when, label, status, details in self.history:
             title = f"{when}  {label} · {status}"
             action = menu.addAction(title.replace('&', '&&'))
             action.triggered.connect(lambda checked=False, text=title, body=details:
                                      MessageBox.information(self.panel, t('toolbar.history'), text,
                                                             details=body))
-        if not self.history:
-            menu.addAction("—").setEnabled(False)
