@@ -260,8 +260,7 @@ struct TerminalSurface: UIViewRepresentable {
         // Use the actual TextKit line fragments so reflow above the prompt
         // cannot move an image over the input or over terminal output.
         private var tiles: [(id: UUID, image: UIImageView)] = []
-        private var previewRows: (first: Int, prompt: Int, marker: NSRange, aligned: Bool)?
-        private let recentLabel = UILabel()
+        private var previewRows: (first: Int, prompt: Int, marker: NSRange)?
         private var previewIDs: [UUID] = []
         private var previewDirty = true
 
@@ -273,12 +272,9 @@ struct TerminalSurface: UIViewRepresentable {
             previewRows = nil
             var active: [Link.PastedPhoto] = []
             if !photos.isEmpty, let offset, let text = output.text,
-               let slot = Self.previewSlot(in: text, cursor: offset) {
-                // Receipts and screen frames arrive independently. When counts
-                // differ, show a local gallery without assigning terminal numbers.
-                let aligned = slot.count == photos.count
+               let slot = Self.previewSlot(in: text, cursor: offset), slot.count == photos.count {
                 let start = composerStart((slot.first, slot.prompt))
-                previewRows = (start, slot.prompt, slot.marker, aligned)
+                previewRows = (start, slot.prompt, slot.marker)
                 active = photos
             }
             var previous = tiles
@@ -308,7 +304,8 @@ struct TerminalSurface: UIViewRepresentable {
             setNeedsLayout()
         }
 
-        static func previewSlot(in text: String, cursor: Int) -> (first: Int, prompt: Int, count: Int, marker: NSRange)? {
+        // A missing or clipped prompt is not evidence that attachments were removed.
+        static func composerMarkers(in text: String, cursor: Int) -> (prompt: Int, ranges: [NSRange])? {
             let string = text as NSString
             guard cursor >= 0, cursor <= string.length else { return nil }
             var prompt = string.lineRange(for: NSRange(location: cursor, length: 0)).location
@@ -317,12 +314,18 @@ struct TerminalSurface: UIViewRepresentable {
                 if string.substring(with: row).trimmingCharacters(in: .whitespaces).hasPrefix("›") { break }
                 prompt = string.lineRange(for: NSRange(location: prompt - 1, length: 0)).location
             }
-            guard prompt > 0 else { return nil }
+            guard string.substring(from: prompt).trimmingCharacters(in: .whitespaces).hasPrefix("›") else { return nil }
             let matches = photoMarker.matches(in: text, range: NSRange(location: prompt, length: string.length - prompt))
-            // A clipped label or a foreign attachment makes the mapping ambiguous.
-            guard !matches.isEmpty, matches.enumerated().allSatisfy({ index, match in
+            guard matches.enumerated().allSatisfy({ index, match in
                 string.substring(with: match.range(at: 1)) == String(index + 1)
             }) else { return nil }
+            return (prompt, matches.map(\.range))
+        }
+
+        static func previewSlot(in text: String, cursor: Int) -> (first: Int, prompt: Int, count: Int, marker: NSRange)? {
+            guard let (prompt, ranges) = composerMarkers(in: text, cursor: cursor),
+                  let marker = ranges.first else { return nil }
+            let string = text as NSString
             var first = prompt
             for _ in 0..<6 {
                 guard first > 0 else { break }
@@ -330,7 +333,7 @@ struct TerminalSurface: UIViewRepresentable {
                 guard string.substring(with: row).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { break }
                 first = row.location
             }
-            return first < prompt ? (first, prompt, matches.count, matches[0].range) : nil
+            return first < prompt ? (first, prompt, ranges.count, marker) : nil
         }
 
         private func composerStart(_ rows: (first: Int, prompt: Int)) -> Int {
@@ -352,7 +355,6 @@ struct TerminalSurface: UIViewRepresentable {
         }
 
         private func layoutPreviews() {
-            recentLabel.isHidden = true
             guard let rows = previewRows, !tiles.isEmpty else { return }
             let layout = output.layoutManager
             func top(_ index: Int) -> CGFloat {
@@ -361,28 +363,31 @@ struct TerminalSurface: UIViewRepresentable {
             let bottom = top(rows.prompt)
             let glyphs = layout.glyphRange(forCharacterRange: rows.marker, actualCharacterRange: nil)
             let marker = layout.boundingRect(forGlyphRange: glyphs, in: output.textContainer)
-            let natural = rows.aligned && marker.minY < bottom + marker.height ? max(4, marker.minX) : 6
+            let natural = marker.minY < bottom + marker.height ? max(4, marker.minX) : 6
             let left = natural + CGFloat(tiles.count) * 44 <= bounds.width ? natural : 4
-            let inset: CGFloat = rows.aligned ? 0 : 42
             let gap: CGFloat = tiles.count > 6 ? 2 : 5
-            let width = min(max(60, marker.width), (bounds.width - left - inset - 4 + gap) / CGFloat(tiles.count) - gap)
+            let width = min(max(60, marker.width), (bounds.width - left - 4 + gap) / CGFloat(tiles.count) - gap)
             let height = min(96, bottom - top(rows.first) - 10)
             let hidden = height < 28 || width < 14
-            if !rows.aligned && !hidden {
-                recentLabel.frame = CGRect(x: left, y: bottom - height - 5, width: inset, height: height)
-                recentLabel.isHidden = false
-            }
             for (index, tile) in tiles.enumerated() {
                 tile.image.isHidden = hidden
                 if !hidden {
-                    tile.image.frame = CGRect(x: left + inset + CGFloat(index) * (width + gap),
+                    tile.image.frame = CGRect(x: left + CGFloat(index) * (width + gap),
                                               y: bottom - height - 5, width: width, height: height)
                 }
             }
         }
 
         func previewID(at point: CGPoint) -> UUID? {
-            tiles.first { !$0.image.isHidden && $0.image.frame.contains(point) }?.id
+            if let tile = tiles.first(where: { !$0.image.isHidden && $0.image.frame.contains(point) }) {
+                return tile.id
+            }
+            guard !previewIDs.isEmpty, let offset, hitsPhoto(at: point),
+                  let markers = Self.composerMarkers(in: output.textStorage.string, cursor: offset),
+                  markers.ranges.count == previewIDs.count else { return nil }
+            let location = output.layoutManager.characterIndex(for: point, in: output.textContainer,
+                                                               fractionOfDistanceBetweenInsertionPoints: nil)
+            return markers.ranges.firstIndex { NSLocationInRange(location, $0) }.map { previewIDs[$0] }
         }
 
         // Hit-test only the printed marker, not the whole row or trailing whitespace.
@@ -459,11 +464,6 @@ struct TerminalSurface: UIViewRepresentable {
             addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(inspectRow(_:))))
             bar.backgroundColor = .systemOrange
             bar.isUserInteractionEnabled = false
-            recentLabel.text = "最近"
-            recentLabel.textColor = UIColor(white: 0.85, alpha: 1)
-            recentLabel.font = .systemFont(ofSize: 12)
-            recentLabel.isHidden = true
-            addSubview(recentLabel)
             addSubview(bar)
             addSubview(input)
         }

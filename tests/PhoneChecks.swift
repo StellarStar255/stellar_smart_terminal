@@ -76,6 +76,16 @@ extension Link {
             for _ in 0..<2 { client.rememberPhoto(Data([UInt8(index)]), id: token, key: key) }
         }
         precondition(client.pastedPhotos.map(\.data) == (2..<14).map { Data([UInt8($0)]) })
+        func echo(_ count: Int, caret: Int? = nil) {
+            let labels = (0..<count).map { "[Image #\($0 + 1)]" }
+            let line = "› " + labels.joined(separator: " ")
+            client.screen = line
+            client.cursor = caret ?? line.utf16.count
+            client.reconcilePhotos()
+        }
+        echo(1)
+        precondition(client.inlinePhotos.map(\.data) == [Data([2])])
+        echo(12)
         precondition(client.inlinePhotos.count == 12)
         let surface = TerminalSurface.Surface()
         surface.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
@@ -99,10 +109,16 @@ extension Link {
                 precondition(surface.previewID(at: CGPoint(x: rect.midX, y: rect.midY)) == photo.id)
             }
         }
+        echo(11, caret: "› [Image #1] ".utf16.count)
+        precondition(client.inlinePhotos.map(\.data) == ([2] + Array(4..<14)).map { Data([UInt8($0)]) })
+        echo(0)
+        precondition(client.inlinePhotos.isEmpty)
         client.finishPhotoInput()
         precondition(client.inlinePhotos.isEmpty && client.pastedPhotos.count == 12)
         let token = UUID()
         client.rememberPhoto(Data([42]), id: token, key: key)
+        precondition(client.inlinePhotos.isEmpty)
+        echo(1)
         precondition(client.inlinePhotos.map(\.id) == [token])
         client.disconnect(retainExpiry: true)
         precondition(client.pastedPhotos.isEmpty)

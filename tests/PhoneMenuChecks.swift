@@ -356,13 +356,16 @@ final class MenuTests: XCTestCase {
     func testGalleryPendingFrame() {
         let app = launch(["-Gallery", "-PendingFrame"])
         let first = app.images["输入区图片 1"].firstMatch
-        let last = app.images["输入区图片 3"].firstMatch
+        let last = app.images["输入区图片 2"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 4))
         XCTAssertTrue(last.exists)
+        XCTAssertFalse(app.images["输入区图片 3"].exists)
+        XCTAssertFalse(app.staticTexts["最近"].exists)
+        XCTAssertFalse(app.buttons["预览本机粘贴的图片，共 3 张"].exists)
         XCTAssertEqual(first.frame.minY, last.frame.minY, accuracy: 1)
         XCTAssertLessThan(first.frame.maxX, last.frame.minX)
         last.tap()
-        XCTAssertTrue(app.staticTexts["3 / 3"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["2 / 2"].waitForExistence(timeout: 4))
         app.buttons["完成"].firstMatch.tap()
     }
 
@@ -383,18 +386,8 @@ final class MenuTests: XCTestCase {
 
     func testGallery() {
         let app = launch(["-Gallery"])
-        let entry = app.buttons["预览本机粘贴的图片，共 2 张"].firstMatch
-        XCTAssertTrue(entry.waitForExistence(timeout: 4))
-        entry.tap()
         let large = app.images["图片大图"].firstMatch
-        XCTAssertTrue(large.waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts["2 / 2"].exists)
-        large.doubleTap()
-        large.doubleTap()
-        app.buttons["查看第 1 张"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["1 / 2"].waitForExistence(timeout: 3))
-        app.buttons["完成"].firstMatch.tap()
-        XCTAssertTrue(entry.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["预览本机粘贴的图片，共 2 张"].exists)
         let output = app.descendants(matching: .any)["terminal.output"].firstMatch
         XCTAssertTrue(output.waitForExistence(timeout: 3))
         output.coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.5)).tap()
@@ -402,6 +395,8 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(tile.waitForExistence(timeout: 4))
         tile.tap()
         XCTAssertTrue(large.waitForExistence(timeout: 4))
+        large.doubleTap()
+        large.doubleTap()
         large.swipeLeft()
         XCTAssertTrue(app.staticTexts["2 / 2"].waitForExistence(timeout: 3))
         app.buttons["完成"].firstMatch.tap()

@@ -1411,8 +1411,33 @@ final class Link: ObservableObject {
         let key: DraftKey
         let data: Data
         var inComposer = true
+        var visible = false
     }
-    var inlinePhotos: [PastedPhoto] { pastedPhotos.filter(\.inComposer) }
+    var inlinePhotos: [PastedPhoto] { pastedPhotos.filter { $0.inComposer && $0.visible } }
+
+    // A paste receipt often precedes the screen echo. Only bind confirmed
+    // images as their markers appear. Keep unpainted receipts for later frames.
+    private func reconcilePhotos() {
+        guard !photoHistory.isEmpty, let screen, let cursor, !remoteScrolling,
+              let markers = TerminalSurface.Surface.composerMarkers(in: screen, cursor: cursor) else { return }
+        let current = pastedPhotos.filter(\.inComposer)
+        guard !current.isEmpty else { return }
+        let shown = current.filter(\.visible)
+        let count = markers.ranges.count
+        guard count != shown.count, count <= current.count else { return }
+        var history = photoHistory
+        if count < shown.count {
+            // After an attachment edit the caret is at the cut, before the
+            // renumbered suffix. Retire exactly the deleted span.
+            let start = markers.ranges.prefix { NSMaxRange($0) <= cursor }.count
+            let removed = Set(shown[start..<(start + shown.count - count)].map(\.id))
+            for i in history.indices where removed.contains(history[i].id) { history[i].inComposer = false }
+        } else {
+            let ids = Set(current.prefix(count).map(\.id))
+            for i in history.indices where ids.contains(history[i].id) { history[i].visible = true }
+        }
+        photoHistory = history
+    }
 
     private func finishPhotoInput() {
         guard let draftKey, photoHistory.contains(where: { $0.key == draftKey && $0.inComposer }) else { return }
@@ -1439,6 +1464,7 @@ final class Link: ObservableObject {
             bytes -= history.removeFirst().data.count
         }
         photoHistory = history
+        reconcilePhotos()
     }
 
     private var photoKey: DraftKey?
@@ -3201,6 +3227,7 @@ final class Link: ObservableObject {
                     if self.reconnectPreview != nil { self.retainPreview(nil) }
                     if self.screen == nil { self.restorePosition(text, session: sessionID) }
                     self.screen = text
+                    self.reconcilePhotos()
                     if let project = self.pendingProject, self.current?.pin == project.pin {
                         self.pendingProject = nil
                         self.projectFilter = project
@@ -3614,6 +3641,12 @@ final class Link: ObservableObject {
 
     func pasteSelection(_ images: [Data], from origin: ComposerContext) {
         guard acceptsSelection(origin) else { return }
+        // A fresh selection on a blank prompt starts a new set, even if an
+        // earlier receipt was never echoed before the line was cleared.
+        if let screen, let cursor, !remoteScrolling, frozen == nil,
+           TerminalSurface.Surface.composerMarkers(in: screen, cursor: cursor)?.ranges.isEmpty == true {
+            finishPhotoInput()
+        }
         sendPhotos(images, to: origin.menu.target, key: origin.key)
     }
 

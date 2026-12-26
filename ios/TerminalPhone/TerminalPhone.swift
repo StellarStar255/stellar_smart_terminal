@@ -1841,24 +1841,13 @@ struct Console: View {
     }
 
     private func showPastedPhotos(choose: Bool = false, id: UUID? = nil) {
-        let items = link.pastedPhotos
-        let images = items.map(\.data)
-        guard !images.isEmpty, !composing, !voice.active else { return }
+        let items = id == nil ? link.pastedPhotos : link.inlinePhotos
+        guard !items.isEmpty, !composing, !voice.active else { return }
+        let index = items.firstIndex { $0.id == id }
+        guard id == nil || index != nil else { return }
         typing = false
-        gallery = PhotoGallery(title: "本机最近粘贴", images: images, start: choose ? items.firstIndex { $0.id == id } : images.count - 1)
-    }
-
-    @ViewBuilder private var pastedButton: some View {
-        let items = link.pastedPhotos
-        if let last = items.last {
-            Button { showPastedPhotos() } label: {
-                HStack(spacing: 4) {
-                    PhotoThumbnail(data: last.data).frame(width: 44, height: 36)
-                    if items.count > 1 { Text("×\(items.count)").font(.caption.monospacedDigit()) }
-                }.frame(minHeight: 44)
-            }.buttonStyle(.plain).disabled(composing || voice.active)
-                .accessibilityLabel("预览本机粘贴的图片，共 \(items.count) 张")
-        }
+        gallery = PhotoGallery(title: id == nil ? "本机最近粘贴" : "当前输入图片",
+                               images: items.map(\.data), start: choose ? index : items.count - 1)
     }
 
     private func previewButton(_ index: Int, width: CGFloat, height: CGFloat) -> some View {
@@ -1973,7 +1962,6 @@ struct Console: View {
                 HStack {
                     switch link.inputState {
                     case .mine:
-                        pastedButton
                         Label("本机输入中", systemImage: "keyboard")
                     case .busy:
                         if link.resumeIn > 0 {
@@ -2060,10 +2048,8 @@ struct Console: View {
         } else if !link.delivery.isEmpty {
             Text(link.delivery).font(.footnote).foregroundStyle(Ink.live).padding(6)
         } else if link.sentImage {
-            HStack {
-                if link.inputState != .mine { pastedButton }
-                Label("图片已粘贴，请核对终端后再回车", systemImage: "checkmark.circle")
-            }.font(.footnote).foregroundStyle(Ink.live).padding(8)
+            Label("图片已粘贴，请核对终端后再回车", systemImage: "checkmark.circle")
+                .font(.footnote).foregroundStyle(Ink.live).padding(8)
         }
         VStack(spacing: 4) {
             if link.hasInputPermission {
