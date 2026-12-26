@@ -226,6 +226,8 @@ pip install PyQt6==6.7.1 PyQt6-Qt6==6.7.1 --no-cache-dir
 
 ## Guides
 
+[Android preview](android/README.md) · Build and pair the Android client (guide in Chinese).
+
 [Stellar Relay setup](docs/stellar-relay.md) for iPhone connections over Tailscale.
 
 The following guides are written in Chinese.

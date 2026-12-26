@@ -1,0 +1,8 @@
+<resources>
+    <style name="Terminal" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#FFAD54</item>
+        <item name="android:windowBackground">#0C0E13</item>
+        <item name="android:navigationBarColor">#16191F</item>
+        <item name="android:statusBarColor">#16191F</item>
+    </style>
+</resources>
