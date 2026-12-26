@@ -110,6 +110,7 @@ extension Link {
         listening = true
         precondition(commits.isEmpty && view.input.text == "春")
         view.input.insertText("天的花园")
+        view.input.insertText("\n")
         view.layoutIfNeeded()
         precondition(view.bar.isHidden)
         let context = CGContext(data: nil, width: 340, height: 140, bitsPerComponent: 8,
@@ -818,6 +819,16 @@ extension Link {
         try? await Task.sleep(for: .milliseconds(400))
         precondition(committed == ["新叶"] && keys.isEmpty)
         committed.removeAll()
+        stage("dictation with extra line breaks")
+        for (spoken, expected) in [("新叶\n", "新叶"), ("\r\n春风\r\n", "春风"),
+                                   ("花\n园", "花\n园"), ("长廊  ", "长廊  "), ("\n", "")] {
+            dictating = true
+            keyboard.insertText(spoken)
+            dictating = false
+            keyboard.insertText("\n")
+            precondition(committed == (expected.isEmpty ? [] : [expected]) && keys.isEmpty)
+            committed.removeAll()
+        }
         stage("keyboard composition")
         keyboard.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0))
         precondition(keyboard.markedTextRange != nil && committed.isEmpty && keys.isEmpty)
@@ -829,6 +840,10 @@ extension Link {
         precondition(keys.isEmpty && !sending && draft.isEmpty)
         keyboard.insertText("\n")
         precondition(keys == ["return"])
+        stage("ordinary paste still needs confirmation")
+        keyboard.insertText("garden\n")
+        precondition(resendRequest?.execute == false && draft == "garden\n" && !sending)
+        draft = ""
         sending = true
         type("first\nsecond", to: target)
         sending = false

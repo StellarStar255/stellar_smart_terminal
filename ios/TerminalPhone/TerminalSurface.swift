@@ -107,7 +107,7 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
     private func finishSpeech() {
         pendingSpeech?.cancel()
         pendingSpeech = nil
-        consume()
+        consume(finishingSpeech: true)
     }
 
     // UIKit can deliver unmarked words while still revising the same phrase.
@@ -142,9 +142,9 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
         }
     }
 
-    private func consume() {
+    private func consume(finishingSpeech: Bool = false) {
         guard !marking else { return }
-        if pendingSpeech != nil || (hasText && expectsDictation()) {
+        if pendingSpeech != nil || (hasText && expectsDictation()) || (finishingSpeech && markedTextRange != nil) {
             showComposition(true)
             holdSpeech()
             return
@@ -153,6 +153,16 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
         showComposition(marked)
         guard !marked, let value = text, !value.isEmpty else { return }
         text = ""
+        // The keyboard can include a final Return in the last dictation
+        // update. It must neither execute the line nor turn it into a paste.
+        if finishingSpeech {
+            let phrase = value.trimmingCharacters(in: .newlines)
+            guard !phrase.isEmpty else { return }
+            if !phrase.contains(where: { $0.isNewline }) {
+                sendText(phrase)
+                return
+            }
+        }
         sendText(value)
     }
 }
