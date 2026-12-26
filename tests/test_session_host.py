@@ -2957,3 +2957,148 @@ input()
         win.hide()
         win.deleteLater()
         app.processEvents()
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_host_start_survives_early_background_refresh(home, monkeypatch, legacy):
+    """A status refresh can win the first socket connection before the owner."""
+    backend = h.ManagedBackend(title='Seasons', tray=False)
+    spawn = h.spawn
+    replies = []
+    if legacy:
+        # Previously running GUIs send the attach request directly.
+        send = h.send
+        def legacy_send(channel, payload):
+            if payload.get('op') != 'launch':
+                send(channel, payload)
+        monkeypatch.setattr(h, 'send', legacy_send)
+
+    def refresh_first(args):
+        child = spawn(args)
+        def refresh():
+            try:
+                replies.append(h.request(backend.sid, 'metrics'))
+            except h.ERRORS:
+                return child.poll() is not None
+            return True
+        wait(refresh)
+        assert not list(h.sessions())
+        return child
+
+    monkeypatch.setattr(h, 'spawn', refresh_first)
+    try:
+        assert backend.start([sys.executable, '-c', 'input()'], home, 80, 24), backend.start_error
+        backend.listen()
+        assert replies and replies[0].get('starting')
+        assert h.request(backend.sid, 'status')['pid'] == backend._child_pid
+    finally:
+        backend.stop()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Unix PTY transfer')
+@pytest.mark.parametrize('phase', ['prepare', 'commit'])
+def test_close_during_promotion_releases_host_and_leaves_replacement_alone(home, monkeypatch, phase):
+    import threading
+    from main_window import MainWindow
+    import session_ui as ui
+
+    app = application()
+    win = MainWindow()
+    win.show()
+    term = win.terminal
+    errors = []
+    reached, proceed = threading.Event(), threading.Event()
+    monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(ui, 'choose', lambda *args: 1800)
+    operation = 'prepare' if phase == 'prepare' else 'start'
+    original = getattr(h.ManagedBackend, operation)
+
+    def pause(backend, *args, **kw):
+        result = original(backend, *args, **kw)
+        reached.set()
+        assert proceed.wait(10)
+        return result
+
+    monkeypatch.setattr(h.ManagedBackend, operation, pause)
+    try:
+        term.start_process([sys.executable, '-u', '-c', 'print("pear");input()'], cwd=home)
+        wait(lambda: 'pear' in ''.join(term.screen.display), app)
+        ui.enable_persistence(win, term, term._backend)
+        wait(reached.is_set, app)
+        term.stop_process()
+        term.start_process([sys.executable, '-u', '-c', 'print("birch");print("leaf-"+input());input()'], cwd=home)
+        replacement = term._backend
+        proceed.set()
+        wait(lambda: not term._switching_host and 'birch' in ''.join(term.screen.display), app)
+        assert not errors, errors
+        assert term._backend is replacement and replacement.write(b'42\r')
+        wait(lambda: 'leaf-42' in ''.join(term.screen.display), app)
+        wait(lambda: not list(h.directory().glob('*.key')), app, timeout=3)
+    finally:
+        proceed.set()
+        term.stop_process()
+        win.hide()
+        win.deleteLater()
+        app.processEvents()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Unix PTY handoff')
+def test_promotion_follows_moved_pane_and_retries_after_lost_connection(home, monkeypatch):
+    from main_window import MainWindow
+    import session_ui as ui
+    import threading
+    app = application()
+    first, second = MainWindow(), MainWindow()
+    first.show()
+    second.show()
+    term = first.terminal
+    errors = []
+    monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(ui, 'choose', lambda *args: 1800)
+    launch = h.ManagedBackend.start
+    reached, proceed = threading.Event(), threading.Event()
+
+    def interrupted(self, *args, **kwargs):
+        result = launch(self, *args, **kwargs)
+        self.channel.close()
+        return result
+
+    def transferring(self, *args, **kwargs):
+        result = launch(self, *args, **kwargs)
+        reached.set()
+        assert proceed.wait(10)
+        return result
+
+    try:
+        term.start_process([sys.executable, '-u', '-c', 'print("sprout");print("branch-"+input());input()'],
+                           cwd=home)
+        wait(lambda: 'sprout' in ''.join(term.screen.display), app)
+        old = term._backend
+        pid = old._child_pid
+        monkeypatch.setattr(h.ManagedBackend, 'start', interrupted)
+        ui.enable_persistence(first, term, old)
+        wait(lambda: not term._switching_host, app)
+        assert errors and term._backend is old
+        assert old.write(b'9\r')
+        wait(lambda: 'branch-9' in ''.join(term.screen.display), app)
+        errors.clear()
+        first._add_new_tab(tab_name='Meadow')
+        monkeypatch.setattr(h.ManagedBackend, 'start', transferring)
+        ui.enable_persistence(first, term, old)
+        wait(reached.is_set, app)
+        moved = second._adopt_tab_from(first, first._find_tab_of_terminal(term))
+        proceed.set()
+        wait(lambda: not term._switching_host, app)
+        assert not errors, errors
+        assert ui.managed_backend(term)._child_pid == pid
+        assert not second.tab_widget.tabIcon(moved).isNull()
+        assert first.tab_widget.tabIcon(0).isNull()
+        ui.end_on_close(second, term, term._backend)
+        assert second.tab_widget.tabIcon(moved).isNull()
+    finally:
+        proceed.set()
+        term.stop_process()
+        for win in (first, second):
+            win.hide()
+            win.deleteLater()
+        app.processEvents()

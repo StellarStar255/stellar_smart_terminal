@@ -339,7 +339,8 @@ def end_args(info):
 def sessions(op='status', *, progress=None):
     def query(file):
         try:
-            return request(file.stem, op)
+            result = request(file.stem, op)
+            return None if result.get('starting') else result
         except ERRORS as exc:
             if file.exists() and not retire_dead_host(file):
                 return dict(id=file.stem, error=str(exc) or type(exc).__name__,
@@ -932,14 +933,39 @@ class Host:
 
     def run(self, listener):
         # Fork on the host main thread before creating any server threads.
-        c = authenticate(listener.accept(), self.key, server=True)
+        # The registry is visible before the launching GUI connects. A
+        # concurrent refresh must never consume the one launch request.
+        while True:
+            c = listener.accept()
+            try:
+                authenticate(c, self.key, server=True)
+                if not c.poll(10):
+                    c.close()
+                    continue
+                args = receive(c)
+                if args.get('op') == 'launch':
+                    break
+                # A GUI started from source before an update can still send
+                # its launch parameters in the first attach message.
+                if args.get('op') == 'attach' and (args.get('command') or 'adopt' in args):
+                    break
+                if args.get('op') in ('status', 'metrics'):
+                    send(c, dict(id=self.sid, starting=True))
+                else:
+                    send(c, dict(error='Terminal is starting'))
+            except ERRORS:
+                c.close()
+                continue
+            c.close()
         self.watchdog.cancel()
         self.watchdog.join()
         try:
-            if not c.poll(10):
-                c.close()
-                return
-            args = receive(c)
+            # A prepared handoff may be cancelled before the screen is sent.
+            if args['op'] == 'launch':
+                if not c.poll(10):
+                    c.close()
+                    return
+                args = receive(c)
             if 'adopt' in args:
                 from multiprocessing.reduction import recv_handle
                 if not c.poll(5):
@@ -951,9 +977,14 @@ class Host:
                 self.exit_pipe = recv_handle(c)
                 os.set_inheritable(self.exit_pipe, False)
             self.start(args)
-        except Exception as exc:
-            send(c, dict(error=str(exc)))
+        except EOFError:
             c.close()
+            return
+        except Exception as exc:
+            try:
+                send(c, dict(error=str(exc)))
+            finally:
+                c.close()
             return
         threading.Thread(target=self.serve, args=(c, args), daemon=True).start()
         threading.Thread(target=self.accept, args=(listener,), daemon=True).start()
@@ -1139,6 +1170,9 @@ class ManagedBackend:
                 while True:
                     try:
                         c = connect(self.sid)
+                        # Claim the launch before pausing a live PTY. A later
+                        # EOF now belongs to the launcher, not a status poll.
+                        send(c, dict(op='launch'))
                         break
                     except (OSError, EOFError):
                         if child.poll() is not None or time.monotonic() >= until:
