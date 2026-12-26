@@ -269,3 +269,104 @@ private struct ZoomPhoto: UIViewRepresentable {
     func makeUIView(context: Context) -> Canvas { Canvas(image: image) }
     func updateUIView(_ view: Canvas, context: Context) {}
 }
+
+// Keep the native SwiftUI button for VoiceOver. A single touch owns the
+// complete gesture, even as it crosses other keys on the way to the cursor.
+struct CursorKeyTouch: UIViewRepresentable {
+    let key: ShortcutKey
+    let origin: Link.MenuContext
+    let send: (ShortcutKey, Bool) -> Bool
+    @Environment(\.isEnabled) private var enabled
+
+    func makeUIView(context: Context) -> Pad { Pad() }
+    func updateUIView(_ view: Pad, context: Context) {
+        if !enabled || origin != view.origin || key != view.key { view.stop() }
+        view.origin = origin
+        view.key = key
+        view.send = send
+        view.isUserInteractionEnabled = enabled
+    }
+    static func dismantleUIView(_ view: Pad, coordinator: ()) { view.stop() }
+
+    final class Pad: UIView {
+        var key: ShortcutKey = .left
+        var origin: Link.MenuContext?
+        var send: (ShortcutKey, Bool) -> Bool = { _, _ in false }
+        private let tick = UISelectionFeedbackGenerator()
+        private var start: CGPoint?
+        private var anchor: CGFloat = 0
+        private var sliding = false
+        private var repeated = false
+        private var repeatTask: Task<Void, Never>?
+        private var repeatable: Bool { key == .left || key == .right || key == .backspace }
+
+        func stop() {
+            repeatTask?.cancel()
+            repeatTask = nil
+            start = nil
+            backgroundColor = .clear
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { stop() }
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let point = touches.first?.location(in: self) else { return }
+            stop()
+            start = point
+            anchor = point.x
+            sliding = false
+            repeated = false
+            layer.cornerRadius = 8
+            backgroundColor = UIColor.systemOrange.withAlphaComponent(0.32)
+            tick.prepare()
+            guard repeatable else { return }
+            repeatTask = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .milliseconds(420))
+                    while !Task.isCancelled {
+                        guard let self, self.start != nil, !self.sliding else { return }
+                        self.repeated = true
+                        if self.send(self.key, true) { self.tick.selectionChanged() }
+                        try await Task.sleep(for: .milliseconds(self.key == .backspace ? 120 : 85))
+                    }
+                } catch { return }
+            }
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let start, let point = touches.first?.location(in: self) else { return }
+            let dx = point.x - start.x
+            if abs(point.y - start.y) > 30 || (key == .backspace && abs(dx) > 12) {
+                stop()
+                return
+            }
+            guard key != .backspace, sliding || abs(dx) >= 9 else { return }
+            sliding = true
+            repeatTask?.cancel()
+            let delta = point.x - anchor
+            // Slow strokes resolve individual characters. Fast strokes need
+            // less travel per character, with no momentum after lift-off.
+            let stride: CGFloat = abs(delta) >= 18 ? 6 : 9
+            for _ in 0..<min(3, Int(abs(delta) / stride)) {
+                guard send(delta < 0 ? .left : .right, true) else {
+                    anchor = point.x
+                    break
+                }
+                anchor += delta < 0 ? -stride : stride
+                tick.selectionChanged()
+            }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            defer { stop() }
+            guard start != nil, !sliding, !repeated, let point = touches.first?.location(in: self),
+                  bounds.insetBy(dx: -4, dy: -4).contains(point) else { return }
+            if send(key, false) { tick.selectionChanged() }
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { stop() }
+    }
+}

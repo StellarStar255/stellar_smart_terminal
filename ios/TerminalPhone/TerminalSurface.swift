@@ -257,6 +257,37 @@ struct TerminalSurface: UIViewRepresentable {
             return row - insertedBreaks.count(in: 0..<row)
         }
 
+        // Map a tap only within the live prompt. Sending cursor keys on an
+        // arbitrary output row could change a shell history or a menu selection.
+        static func promptSteps(_ text: String, cursor: Int, tap: Int) -> Int? {
+            let ns = text as NSString
+            guard cursor != tap, min(cursor, tap) >= 0, max(cursor, tap) <= ns.length else { return nil }
+            let row = ns.lineRange(for: NSRange(location: cursor, length: 0))
+            guard tap >= row.location, tap < NSMaxRange(row) || tap == ns.length else { return nil }
+            let line = ns.substring(with: row)
+            let trimmed = line.drop(while: { $0 == " " })
+            guard trimmed.hasPrefix("› ") else { return nil }
+            let first = row.location + line.utf16.count - trimmed.utf16.count + 2
+            let path = NSRange(location: min(cursor, tap), length: abs(cursor - tap))
+            guard path.location >= first, ns.rangeOfComposedCharacterSequences(for: path) == path else { return nil }
+            let span = ns.substring(with: path)
+            guard !span.contains(where: { $0.isNewline }), span.count <= 32,
+                  !photoMarker.matches(in: text, range: row).contains(where: {
+                      NSIntersectionRange(path, $0.range).length > 0
+                  }) else { return nil }
+            return tap < cursor ? -span.count : span.count
+        }
+
+        func cursorSteps(at point: CGPoint, screen: String, cursor: Int) -> Int? {
+            guard enabled, input.isFirstResponder, !input.composing, !input.hasText,
+                  lastCursor == cursor, content == screen, let offset,
+                  let position = output.closestPosition(to: point) else { return nil }
+            let caret = output.caretRect(for: position)
+            guard caret.insetBy(dx: -pointSize, dy: -2).contains(point) else { return nil }
+            let index = output.offset(from: output.beginningOfDocument, to: position)
+            return Self.promptSteps(output.text, cursor: offset, tap: index)
+        }
+
         // Use the actual TextKit line fragments so reflow above the prompt
         // cannot move an image over the input or over terminal output.
         private var tiles: [(id: UUID, image: UIImageView)] = []

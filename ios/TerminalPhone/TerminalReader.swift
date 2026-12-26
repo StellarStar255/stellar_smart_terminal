@@ -144,6 +144,16 @@ struct TerminalReader: View {
                                     if let id = surface.previewID(at: point) { openPhotos(id); return }
                                     if surface.hitsPhoto(at: point) { openPhotos(nil); return }
                                 }
+                                if enabled, typing, !composing, !historyBlocked, frozen == nil,
+                                   replayText == nil, page == nil, let cursor,
+                                   let link = historyLink, link.canUseMenuKey, !link.remoteScrolling,
+                                   link.screen == screen, link.cursor == cursor,
+                                   let surface = regions.surface,
+                                   let steps = surface.cursorSteps(at: surface.convert(tap.location, from: nil),
+                                                                   screen: screen, cursor: cursor) {
+                                    for _ in 0..<abs(steps) { sendKey(steps < 0 ? "left" : "right") }
+                                    UISelectionFeedbackGenerator().selectionChanged()
+                                }
                                 if enabled && frozen == nil { typing = true }
                             }
                         })

@@ -209,6 +209,63 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(open.frame.midY, baseline, accuracy: 4)
     }
 
+    func testCursorKeys() {
+        let app = launch(["-CursorKeys"])
+        let keys = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Keys")).firstMatch
+        let left = app.buttons["向左"].firstMatch
+        let right = app.buttons["向右"].firstMatch
+        XCTAssertTrue(left.waitForExistence(timeout: 3))
+        left.tap()
+        XCTAssertEqual(keys.label, "Keys l")
+        right.press(forDuration: 0.86)
+        let held = keys.label
+        XCTAssertTrue(held.hasPrefix("Keys lrrr"), held)
+        usleep(250000)
+        XCTAssertEqual(keys.label, held)
+        let start = app.buttons["向上"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.06, thenDragTo: start.withOffset(CGVector(dx: 78, dy: 0)))
+        let swipe = keys.label
+        XCTAssertTrue(swipe.count > held.count && swipe.dropFirst(held.count).allSatisfy { $0 == "r" }, swipe)
+        app.buttons["退格"].firstMatch.press(forDuration: 0.83)
+        let deleted = keys.label
+        XCTAssertTrue(deleted.hasPrefix(swipe + "bb"), deleted)
+        usleep(250000)
+        XCTAssertEqual(keys.label, deleted)
+    }
+
+    func testPromptTap() {
+        let app = launch(["-CursorKeys"])
+        let output = app.descendants(matching: .any)["terminal.output"].firstMatch
+        let keys = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Keys")).firstMatch
+        app.buttons["打开键盘"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["收起键盘"].firstMatch.waitForExistence(timeout: 4))
+        let origin = output.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: 45, dy: 8)).tap()
+        let moved = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Keys ll")).firstMatch
+        XCTAssertTrue(moved.waitForExistence(timeout: 3), keys.label)
+        let after = keys.label
+        origin.withOffset(CGVector(dx: 200, dy: 8)).tap()
+        usleep(500000)
+        XCTAssertEqual(keys.label, after)
+    }
+
+    func testKeyboardDraft() {
+        let app = launch(["-CursorKeys"])
+        app.buttons["打开键盘"].firstMatch.press(forDuration: 0.8)
+        item("编辑多行文字", in: app).tap()
+        let draft = app.descendants(matching: .any)["draft.inline"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 3))
+        draft.tap()
+        draft.typeText("garden")
+        app.buttons["全屏编辑"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["编辑草稿"].waitForExistence(timeout: 3))
+        app.buttons["完成"].firstMatch.tap()
+        XCTAssertTrue(draft.waitForExistence(timeout: 3))
+        XCTAssertEqual(draft.value as? String, "garden")
+        app.buttons["收起"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["继续编辑草稿"].firstMatch.waitForExistence(timeout: 3))
+    }
+
     func testKeyboardAndHand() {
         let app = launch()
         app.buttons["打开键盘"].firstMatch.tap()

@@ -79,6 +79,10 @@ sed -i '' '/Text("松开返回")/a\
 sed -i '' '/edge.isHidden =/a\
         accessibilityValue = bounds.minX > 8 ? "panned" : "leading"
 ' TerminalPhone/TerminalLayout.swift
+# Record accepted keys without a connection, only in the gesture fixture.
+sed -i '' '/^        keystrokes.append(value)/i\
+        if ProcessInfo.processInfo.arguments.contains("-CursorKeys"), let key = value["key"] { delivery += String(key.prefix(1)); return }
+' TerminalPhone/Link.swift
 cat >> TerminalPhone/Link.swift <<'SWIFT'
 
 extension Link {
@@ -186,6 +190,13 @@ extension Link {
             }
             panes += [track("mix", window), track("drums", "Percussion", true),
                       track("audio", "Live recording and acoustic calibration for the rehearsal")]
+        }
+        if ProcessInfo.processInfo.arguments.contains("-CursorKeys") {
+            draftKey = DraftKey(computer: "studio", pane: "music", persistent: false)
+            screen = "› abcdefghij"
+            cursor = screen?.utf16.count
+            delivery = "Keys "
+            return
         }
         if ProcessInfo.processInfo.arguments.contains("-Peek") {
             visitedScreens["strings"] = "Rehearsal complete"

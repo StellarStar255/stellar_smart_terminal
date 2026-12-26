@@ -708,11 +708,13 @@ struct DraftEditor: View {
         func makeCoordinator() -> Delegate { Delegate() }
         func makeUIView(context: Context) -> UITextView {
             editor.text = initial
-            editor.autocorrectionType = .no
+            editor.autocorrectionType = UserDefaults.standard.bool(forKey: "phone.draftCorrection") ? .default : .no
             editor.autocapitalizationType = .none
             editor.smartDashesType = .no
             editor.smartQuotesType = .no
-            editor.font = .monospacedSystemFont(ofSize: 16, weight: .regular)
+            editor.font = .preferredFont(forTextStyle: .body)
+            editor.adjustsFontForContentSizeCategory = true
+            editor.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
             editor.delegate = context.coordinator
             DispatchQueue.main.async { editor.becomeFirstResponder() }
             return editor

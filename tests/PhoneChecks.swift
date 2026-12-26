@@ -317,6 +317,30 @@ extension Link {
         precondition(surface.output.text.contains(pair))
     }
 
+    private func checkCursorEditing() {
+        let steps = TerminalSurface.Surface.promptSteps
+        let text = "Music\n› 春天🎵abc"
+        let end = text.utf16.count
+        precondition(steps(text, end, end - 6) == -5)
+        precondition(steps(text, end - 6, end) == 5)
+        precondition(steps(text, end, end - 4) == nil) // Mid-surrogate.
+        precondition(steps("› e\u{301}!", 5, 3) == nil)
+        precondition(steps("› e\u{301}!", 5, 2) == -2)
+        precondition(steps(text, end, 1) == nil)
+        precondition(steps(text, end, 6) == nil)
+        precondition(steps("playing", 3, 1) == nil)
+        precondition(steps("› [Image #1] notes", 17, 2) == nil)
+        precondition(steps("› " + String(repeating: "x", count: 40), 42, 2) == nil)
+        let origin = menuContext
+        let stale = MenuContext(epoch: origin.epoch + 1, pin: origin.pin, connection: origin.connection,
+                            session: origin.session, target: origin.target)
+        precondition(!cursorKey(.backspace, origin: stale, automatic: true))
+        let prior = sending
+        sending = true
+        precondition(!cursorKey(.left, origin: origin, automatic: true))
+        sending = prior
+    }
+
     func runChecks(scene: Bool = false) async {
         let url = URL.documentsDirectory.appending(path: "result")
         func stage(_ value: String) { try! value.write(to: url, atomically: true, encoding: .utf8) }
@@ -370,6 +394,7 @@ extension Link {
                 stage("PASS")
                 return
             }
+            checkCursorEditing()
             checkPaneSignals()
             checkPhotoHistory()
             prefer(saved!.pin)

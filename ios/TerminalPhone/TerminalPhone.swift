@@ -361,6 +361,15 @@ enum ShortcutKey: String, CaseIterable, Identifiable {
         }
     }
 
+    var gestureHint: String {
+        switch self {
+        case .left, .right: "左右滑动移动光标，长按连续移动"
+        case .up, .down: "左右滑动移动光标"
+        case .backspace: "长按连续删除"
+        default: ""
+        }
+    }
+
     var symbol: String? {
         switch self {
         case .left, .right, .up, .down: "arrow." + rawValue
@@ -373,6 +382,7 @@ enum ShortcutKey: String, CaseIterable, Identifiable {
 
 private struct ShortcutEditor: View {
     @Binding var layout: String
+    @AppStorage("phone.draftCorrection") private var draftCorrection = false
     @Environment(\.dismiss) private var dismiss
     private var keys: [ShortcutKey] { ShortcutKey.decode(layout) }
     private func save(_ items: [ShortcutKey]) { layout = items.map(\.rawValue).joined(separator: ",") }
@@ -393,6 +403,11 @@ private struct ShortcutEditor: View {
                             }
                         }
                     }
+                }
+                Section {
+                    Toggle("草稿自动纠错", isOn: $draftCorrection)
+                } footer: {
+                    Text("仅在编辑草稿时使用系统纠错。输入命令或路径时建议关闭。")
                 }
                 Section("按住右侧手柄调整顺序") {
                     ForEach(keys) { key in
@@ -485,6 +500,7 @@ struct Console: View {
     @State private var filter: Link.PaneFilter = .all
     @AppStorage("phone.pinnedBar") private var pinnedBar = false
     @State private var editingKeys = false
+    @AppStorage("phone.draftCorrection") private var draftCorrection = false
     @AppStorage("phone.shortcutLayout") private var shortcutLayout = ShortcutKey.defaults
     @State private var lastOverview: String?
     @State private var manualAddress = ""
@@ -1761,9 +1777,11 @@ struct Console: View {
     }
 
     private func shortcutRow(_ shortcuts: [ShortcutKey]) -> some View {
-        HStack(spacing: 4) {
+        let origin = link.menuContext
+        return HStack(spacing: 2) {
             ForEach(shortcuts) { key in
                 Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
                     if key == .interrupt { interruptOrigin = link.menuContext }
                     else { shortcut(key.rawValue) }
                 } label: {
@@ -1771,13 +1789,29 @@ struct Console: View {
                         if let symbol = key.symbol { Image(systemName: symbol) }
                         else { Text(key.title) }
                     }.frame(minWidth: key == .backtab ? 80 : key == .interrupt ? 60 : 32)
-                }.accessibilityLabel(key.title)
+                }
+                .accessibilityLabel(key.title)
+                .accessibilityHint(key.gestureHint)
+                .overlay {
+                    if [.left, .right, .up, .down, .backspace].contains(key), phase == .active, !composing {
+                        CursorKeyTouch(key: key, origin: origin) { step, automatic in
+                            link.cursorKey(step, origin: origin, automatic: automatic)
+                        }.accessibilityHidden(true)
+                    }
+                }
             }
         }
     }
 
+    private func openDraft(from origin: Link.MenuContext) {
+        guard link.acceptsMenu(origin, allowed: !busy && link.composerContext != nil) else { return }
+        typing = false
+        editingDraft = true
+        draftFocused = true
+    }
+
     private var keys: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             let origin = link.menuContext
             StableMenu(state: InputMenuState(origin: origin,
                 busy: busy, landscape: landscape, replies: landscape ? landscapeReplies : showReplies,
@@ -1791,10 +1825,7 @@ struct Console: View {
                     }.disabled(busy || link.composerDestination?.persistent != true)
                     Toggle(landscape ? "横屏显示快捷回复栏" : "显示快捷回复栏", isOn: landscape ? $landscapeReplies : $showReplies)
                     Button("编辑多行文字", systemImage: "square.and.pencil") {
-                        guard link.acceptsMenu(origin, allowed: !busy && link.composerContext != nil) else { return }
-                        typing = false
-                        editingDraft = true
-                        draftFocused = true
+                        openDraft(from: origin)
                     }
                     Button("语音听写", systemImage: "mic") {
                         guard link.acceptsMenu(origin, allowed: !busy && link.composerContext != nil) else { return }
@@ -1832,10 +1863,20 @@ struct Console: View {
                     shortcutRow(shortcuts).scrollTargetLayout()
                 }.scrollTargetBehavior(.viewAligned)
             }
-            Button { typing.toggle() } label: {
+            Button {
+                UISelectionFeedbackGenerator().selectionChanged()
+                typing.toggle()
+            } label: {
                 Image(systemName: typing ? "keyboard.chevron.compact.down" : "keyboard")
                     .foregroundStyle(Ink.amber)
-            }.frame(width: 36).accessibilityLabel(typing ? "收起键盘" : "打开键盘")
+            }
+            .frame(width: landscape ? 48 : 38)
+            .accessibilityLabel(typing ? "收起键盘" : "打开键盘")
+            .contextMenu {
+                Button("编辑多行文字", systemImage: "square.and.pencil") {
+                    openDraft(from: origin)
+                }.disabled(busy || link.composerContext == nil)
+            }
         }
         .buttonStyle(Keycap(compact: landscape && !typeSize.isAccessibilitySize))
         .disabled((link.sending && !link.streaming) || link.switching || link.target.isEmpty)
@@ -1850,10 +1891,10 @@ struct Console: View {
         func makeBody(configuration: Configuration) -> some View {
             configuration.label
                 .lineLimit(1).minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity, minHeight: compact ? 30 : 34)
+                .frame(maxWidth: .infinity, minHeight: compact ? 34 : 36)
                 .background(configuration.isPressed ? Ink.amber.opacity(0.45) : Ink.raised,
                             in: RoundedRectangle(cornerRadius: 8))
-                .frame(minHeight: compact ? 36 : 42).contentShape(Rectangle())
+                .frame(minHeight: compact ? 40 : 44).contentShape(Rectangle())
         }
     }
 
@@ -1933,9 +1974,12 @@ struct Console: View {
                 .font(.caption).foregroundStyle(highlightTarget ? Ink.amber : Ink.muted).lineLimit(2).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
             TextField("编辑文字", text: $link.draft, axis: .vertical)
-                .lineLimit(1...(landscape ? 2 : 5)).disabled(voice.active || link.sending)
-                .focused($draftFocused).autocorrectionDisabled().textInputAutocapitalization(.never)
-                .font(.system(.body, design: .monospaced)).padding(10)
+                .lineLimit(1...(landscape ? 3 : 6)).disabled(voice.active || link.sending)
+                .focused($draftFocused).autocorrectionDisabled(!draftCorrection).textInputAutocapitalization(.never)
+                .font(.body).lineSpacing(3)
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("draft.inline")
                 .background(Ink.canvas, in: RoundedRectangle(cornerRadius: 10))
             let actions = typeSize.isAccessibilitySize && !landscape ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
             actions {
@@ -1944,7 +1988,7 @@ struct Console: View {
                     Button("全屏编辑", systemImage: "arrow.up.left.and.arrow.down.right") {
                         draftFocused = false
                         fullEditor = link.composerDestination
-                    }.labelStyle(.iconOnly)
+                    }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 if !typeSize.isAccessibilitySize || landscape { Spacer() }
                 if voice.active {
@@ -2278,7 +2322,9 @@ struct Console: View {
         .sheet(isPresented: $showingDrafts) {
             DraftBox(link: link) { editingDraft = true; draftFocused = true }
         }
-        .fullScreenCover(isPresented: Binding(get: { fullEditor != nil }, set: { if !$0 { fullEditor = nil } })) {
+        .fullScreenCover(isPresented: Binding(get: { fullEditor != nil }, set: { if !$0 { fullEditor = nil } }), onDismiss: {
+            if editingDraft && link.composerContext != nil { draftFocused = true }
+        }) {
             if let key = fullEditor { DraftEditor(link: link, key: key) }
         }
         .sheet(isPresented: $editingKeys) { ShortcutEditor(layout: $shortcutLayout) }

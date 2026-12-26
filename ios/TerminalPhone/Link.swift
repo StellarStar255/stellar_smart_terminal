@@ -3747,6 +3747,16 @@ final class Link: ObservableObject {
         enqueue([paste ? "paste" : "text": value], to: destination)
     }
 
+    // Never accumulate automatic repeats behind a slow network acknowledgement.
+    func cursorKey(_ key: ShortcutKey, origin: MenuContext, automatic: Bool) -> Bool {
+        guard connected, control, !switching, !missingSession, !waitingForTerminal,
+              !inputBusy, frozen == nil, origin == menuContext, !target.isEmpty,
+              !sending || (streaming && !automatic),
+              !automatic || keystrokes.isEmpty else { return false }
+        typeKey(key.rawValue, to: origin.target)
+        return true
+    }
+
     func typeKey(_ name: String, to destination: String) {
         enqueue(["key": name], to: destination)
     }
