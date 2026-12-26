@@ -2880,20 +2880,39 @@ def test_background_tab_menu_switches_only_clicked_process(home, monkeypatch):
     errors = []
     monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *args: errors.append(args[-1]))
 
+    # Clicking the menu enters a nested event loop. Keep a separate timer
+    # for the duration dialog so a slow popup cannot consume its only click.
+    popup = QTimer(win)
+    duration = QTimer(win)
+    watchdog = QTimer(win)
+    watchdog.setSingleShot(True)
+
     def click_top_action():
         menu = app.activePopupWidget()
-        if not isinstance(menu, QMenu):
-            errors.append("No tab menu")
+        if not isinstance(menu, QMenu) or not menu.isVisible() or not menu.actions():
             return
+        popup.stop()
+        if keep:
+            duration.start(30)
         QTest.mouseClick(menu, Qt.MouseButton.LeftButton,
                          pos=menu.actionGeometry(menu.actions()[0]).center())
 
     def confirm_duration():
         dialog = app.activeModalWidget()
-        if isinstance(dialog, QDialog):
+        if (isinstance(dialog, QDialog) and dialog.parent() is win
+                and dialog.windowTitle() == ui.heading() and dialog.isVisible()):
+            duration.stop()
             dialog.accept()
-        else:
-            errors.append("No duration dialog")
+
+    def timeout():
+        errors.append("Timed out waiting for tab menu or persistence duration")
+        for widget in (app.activeModalWidget(), app.activePopupWidget()):
+            if widget is not None:
+                widget.close()
+
+    popup.timeout.connect(click_top_action)
+    duration.timeout.connect(confirm_duration)
+    watchdog.timeout.connect(timeout)
 
     try:
         for term in (first, second):
@@ -2902,11 +2921,14 @@ def test_background_tab_menu_switches_only_clicked_process(home, monkeypatch):
         pid = first._backend._child_pid
         untouched = second._backend
         for keep in (True, False):
-            QTimer.singleShot(100, click_top_action)
-            if keep:
-                QTimer.singleShot(300, confirm_duration)
             bar = win.tab_widget.tabBar()
-            bar.customContextMenuRequested.emit(bar.tabRect(0).center())
+            watchdog.start(8000)
+            popup.start(50)
+            try:
+                bar.customContextMenuRequested.emit(bar.tabRect(0).center())
+            finally:
+                for timer in (popup, duration, watchdog):
+                    timer.stop()
             wait(lambda: not getattr(first, '_switching_host', False), app)
             assert not errors, errors
             assert bool(ui.managed_backend(first)) == keep

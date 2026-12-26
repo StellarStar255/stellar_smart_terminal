@@ -105,7 +105,11 @@ def test_live_edit_navigation_and_switch(pane, tmp_path):
     pane.editor.moveCursor(QTextCursor.MoveOperation.End)
     QTest.keyClicks(pane.editor, 'Pear')
     assert pane._md_live.isActive()
-    QTest.qWait(380)
+    # The preview debounce adapts to the previous render (up to 4 s).
+    for _ in range(250):
+        if 'Pear' in view.toPlainText():
+            break
+        QTest.qWait(20)
     assert 'Pear' in view.toPlainText()
     pane.outline_btn.click()
     pane.outline.query.setText('Harvest')
