@@ -189,6 +189,26 @@ final class MenuTests: XCTestCase {
         }
     }
 
+    func testKeyboardInterruption() {
+        let app = launch(["-InterruptKeyboard"])
+        let open = app.buttons["打开键盘"].firstMatch
+        let close = app.buttons["收起键盘"].firstMatch
+        let baseline = open.frame.midY
+        open.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 6))
+        usleep(500000)
+        XCTAssertEqual(open.frame.midY, baseline, accuracy: 4)
+        usleep(5000000)
+        open.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 4))
+        usleep(450000)
+        XCTAssertLessThan(close.frame.midY, baseline - 100)
+        close.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 4))
+        usleep(400000)
+        XCTAssertEqual(open.frame.midY, baseline, accuracy: 4)
+    }
+
     func testKeyboardAndHand() {
         let app = launch()
         app.buttons["打开键盘"].firstMatch.tap()

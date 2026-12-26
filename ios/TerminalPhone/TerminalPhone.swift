@@ -2157,7 +2157,11 @@ struct Console: View {
                         .labelStyle(.iconOnly).buttonStyle(.borderedProminent).padding(8)
                 }
             } else if let screen = link.screen {
-                ConsoleLayer { terminal(screen) }.overlay { if !choosingPane { PeekCard(link: link) } }
+                ConsoleLayer { terminal(screen) }
+                    // System overlays can end editing before the keyboard inset clears.
+                    // Only reserve keyboard space while a console editor has focus.
+                    .ignoresSafeArea(.keyboard, edges: typing || draftFocused ? [] : .bottom)
+                    .overlay { if !choosingPane { PeekCard(link: link) } }
             } else if let preview = link.reconnectPreview {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {

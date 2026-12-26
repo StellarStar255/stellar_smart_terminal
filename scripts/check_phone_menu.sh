@@ -47,6 +47,30 @@ sed -i '' -e 's/link.startOnce()/link.simulateMenuFeed()/' \
     -e 's/recovering = request }/recovering = request; link.simulateEdit() }/' \
     -e 's/SettingsButton {$/SettingsButton { link.scheduleMenuChange()/' \
     -e 's/^[ ]*settingsMenu(previous, label: previousLabel)$/            settingsMenu(previous, label: previousLabel).accessibilityValue("font-\\(Int(textSize))")/'  TerminalPhone/TerminalPhone.swift
+# Keep a keyboard inset alive after the terminal has lost focus, as during
+# a system overlay. Only edit the isolated simulator build.
+sed -i '' 's/textViewDidBeginEditing(_ textView: UITextView) { focusChanged(true) }/textViewDidBeginEditing(_ textView: UITextView) { focusChanged(true); interruptOnce() }/' TerminalPhone/TerminalSurface.swift
+cat >> TerminalPhone/TerminalSurface.swift <<'SWIFT'
+
+extension TerminalKeyboard {
+    private static var interrupted = false
+    func interruptOnce() {
+        guard ProcessInfo.processInfo.arguments.contains("-InterruptKeyboard"), !Self.interrupted else { return }
+        Self.interrupted = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let self, let window = self.window, self.isFirstResponder else { return }
+            let field = UITextField(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            field.inputView = UIView(frame: CGRect(x: 0, y: 0, width: window.bounds.width, height: 270))
+            window.addSubview(field)
+            field.becomeFirstResponder()
+            try? await Task.sleep(for: .seconds(5))
+            field.resignFirstResponder()
+            field.removeFromSuperview()
+        }
+    }
+}
+SWIFT
 # XCTest blocks during press(). Mark only a rendered, then dismissed preview.
 sed -i '' '/Text("松开返回")/a\
                             .onDisappear { if card.text == "Rehearsal complete" && link.peek == nil { link.panes[1].state = "done" } }
