@@ -111,9 +111,43 @@ final class LiveInput extends EditText {
     };
   }
 
+  // Android normally moves focus to a toolbar button on Tab or a D-pad key.
+  // Let the IME handle candidate navigation while it has local composition.
+  @Override
   public boolean onKeyDown(int code, KeyEvent event) {
     if (!isEnabled() || !hasFocus()) return false;
-    if (code == KeyEvent.KEYCODE_ENTER) {
+    if (getText().length() == 0) {
+      String key = null;
+      if (event.hasNoModifiers()) {
+        switch (code) {
+          case KeyEvent.KEYCODE_TAB:
+            key = "tab";
+            break;
+          case KeyEvent.KEYCODE_ESCAPE:
+            key = "escape";
+            break;
+          case KeyEvent.KEYCODE_DPAD_LEFT:
+            key = "left";
+            break;
+          case KeyEvent.KEYCODE_DPAD_RIGHT:
+            key = "right";
+            break;
+          case KeyEvent.KEYCODE_DPAD_UP:
+            key = "up";
+            break;
+          case KeyEvent.KEYCODE_DPAD_DOWN:
+            key = "down";
+            break;
+        }
+      } else if (code == KeyEvent.KEYCODE_TAB && event.hasModifiers(KeyEvent.META_SHIFT_ON)) {
+        key = "backtab";
+      }
+      if (key != null) {
+        sink.emit("key", key);
+        return true;
+      }
+    }
+    if (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
       enter();
       return true;
     }

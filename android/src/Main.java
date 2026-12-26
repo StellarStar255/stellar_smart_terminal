@@ -550,6 +550,36 @@ public final class Main extends Activity implements Link.Events {
             });
   }
 
+  @Override
+  public boolean dispatchKeyEvent(KeyEvent event) {
+    // With a physical keyboard the first character can arrive before a tap.
+    // Never auto-route Enter, shortcuts or navigation into a remote session.
+    if (frame != null
+        && writable
+        && visible
+        && !submitting
+        && !preparing
+        && hasWindowFocus()
+        && selecting.isEmpty()
+        && event.getAction() == KeyEvent.ACTION_DOWN
+        && event.getRepeatCount() == 0
+        && event.getDeviceId() != KeyCharacterMap.VIRTUAL_KEYBOARD
+        && event.isPrintingKey()
+        && event.getUnicodeChar() > 32
+        && !event.isCtrlPressed()
+        && !event.isMetaPressed()
+        && !event.isAltPressed()) {
+      EditText editor = chat ? draft : live;
+      if (!editor.hasFocus()
+          && editor.isShown()
+          && editor.isEnabled()
+          && !(getCurrentFocus() instanceof EditText)) {
+        editor.requestFocus();
+      }
+    }
+    return super.dispatchKeyEvent(event);
+  }
+
   private void focusInput() {
     if (!writable || submitting) return;
     EditText view = chat ? draft : live;

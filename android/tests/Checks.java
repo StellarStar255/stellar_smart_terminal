@@ -3,6 +3,7 @@ package dev.stellar.smartterminal.phone;
 import android.app.*;
 import android.content.Intent;
 import android.os.Bundle;
+import android.view.KeyEvent;
 import android.view.inputmethod.*;
 import java.util.*;
 import org.json.JSONObject;
@@ -64,6 +65,37 @@ public final class Checks extends Instrumentation {
                 input.commitText("花", 1, new TextAttribute.Builder().build());
                 check(sent.size() == 5 && sent.get(4).equals("text 花"), "modern commit");
               }
+              sent.clear();
+              for (int code :
+                  new int[] {
+                    KeyEvent.KEYCODE_TAB,
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_ESCAPE,
+                    KeyEvent.KEYCODE_R,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER
+                  }) {
+                field.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+                field.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+              }
+              check(
+                  sent.equals(
+                      Arrays.asList(
+                          "key tab",
+                          "key left",
+                          "key up",
+                          "key right",
+                          "key down",
+                          "key escape",
+                          "text r",
+                          "key return")),
+                  sent.toString());
+              input.setComposingText("hua", 1);
+              field.dispatchKeyEvent(
+                  new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT));
+              check(sent.size() == 8, "IME navigation leaked");
               field.resetInput();
               field.requestFocus();
               int count = sent.size();
