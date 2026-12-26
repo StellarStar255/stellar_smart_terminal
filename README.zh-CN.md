@@ -10,7 +10,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.56 更新说明](docs/releases/v1.36.56.md) — 在 Markdown 源码中点击打开网页，终端链接不再夹带句尾标点，启动菜单也更大、更容易点选。
+[v1.36.57 更新说明](docs/releases/v1.36.57.md) — 运行中的终端可以随时开启或关闭保活，文件浏览器支持目录前进和后退，Linux 可从程序坞一次关闭多个窗口。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

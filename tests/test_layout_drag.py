@@ -35,6 +35,16 @@ class LayoutDragTest(unittest.TestCase):
             QTest.qWait(20)
         self.assertTrue(done(), 'Qt did not finish deferred cleanup')
 
+    def stop_live_pane(self, pane):
+        # ConPTY runs in a separate owner. stop_process requests shutdown,
+        # but Windows keeps its working directory locked until the child exits.
+        from session_host import ManagedBackend, credential
+        backend = pane._backend
+        pane.stop_process()
+        if isinstance(backend, ManagedBackend):
+            key = credential(backend.sid)
+            self.wait_for_cleanup(lambda: not key.exists())
+
     def new_window(self):
         win = self.window()
         win.resize(1200, 850)
@@ -232,7 +242,7 @@ class LayoutDragTest(unittest.TestCase):
         left, right = self.split_pair(src)
         right.start_process([sys.executable, '-u', '-c', "print('ready'); print(input()); input()"],
                             cwd=folder.name)
-        self.addCleanup(right.stop_process)
+        self.addCleanup(self.stop_live_pane, right)
         self.wait_for_cleanup(lambda: 'ready' in right.get_content())
         backend = right._backend
         panel = WindowNavigatorPanel()
@@ -748,7 +758,7 @@ class LayoutDragTest(unittest.TestCase):
             "pathlib.Path('line.txt').write_text(input())\n"
         )
         pane.start_process([sys.executable, '-u', '-c', command], cwd=folder.name)
-        self.addCleanup(pane.stop_process)
+        self.addCleanup(self.stop_live_pane, pane)
         wait_for(lambda: Path(folder.name, 'ready').exists())
         backend = pane._backend
         backend.write(b'birch')
@@ -891,7 +901,7 @@ class LayoutDragTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         pane.start_process([sys.executable, '-u', '-c', "print('ready'); input()"], cwd=folder.name)
-        self.addCleanup(pane.stop_process)
+        self.addCleanup(self.stop_live_pane, pane)
         self.wait_for_cleanup(lambda: 'ready' in pane.get_content())
         backend = pane._backend
         src._toggle_terminal_recording()
@@ -986,7 +996,7 @@ class LayoutDragTest(unittest.TestCase):
             pane.start_process([sys.executable, '-u', '-c',
                                 "print('ready')\nwhile True: print('received', input())"],
                                cwd=folder.name)
-            self.addCleanup(pane.stop_process)
+            self.addCleanup(self.stop_live_pane, pane)
         self.wait_for_cleanup(lambda: all('ready' in p.get_content() for p in (left, right)))
         backends = left._backend, right._backend
         src.raise_()

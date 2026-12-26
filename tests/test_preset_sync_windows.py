@@ -782,6 +782,13 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
                                 '\n'.join(terminal.screen.display))
                 self.assertEqual(received.read_text().splitlines(), ['crocus'])
                 self.assertEqual(recent_local_presets(project, window.local_presets), [preset])
+                # Wait for ConPTY to release the temporary working directory.
+                terminal.send_text("exit\r")
+                for _ in range(250):
+                    if not terminal.is_running():
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(terminal.is_running(), "Temporary shell did not exit")
             finally:
                 terminal.stop_process()
 
