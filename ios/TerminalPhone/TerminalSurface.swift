@@ -184,6 +184,7 @@ struct TerminalSurface: UIViewRepresentable {
 
     let inspect: (String, Int) -> Void
     let regions: Regions
+    var photos: [Link.PastedPhoto] = []
 
     final class Regions {
         weak var surface: Surface?
@@ -197,6 +198,7 @@ struct TerminalSurface: UIViewRepresentable {
         regions.surface = view
         view.render(screen, colors: colors, cursor: cursor, size: size, holdCaret: holdCaret,
                     width: wrap ? availableWidth : nil)
+        view.showPreviews(photos)
         view.inspect = inspect
         if !enabled { view.input.cancelSpeech() }
         view.input.sendText = enabled ? sendText : { _ in }
@@ -245,6 +247,96 @@ struct TerminalSurface: UIViewRepresentable {
             return row - insertedBreaks.count(in: 0..<row)
         }
 
+        // Use the actual TextKit line fragments so reflow above the prompt
+        // cannot move an image over the input or over terminal output.
+        private var tiles: [(id: UUID, image: UIImageView)] = []
+        private var previewRows: (first: Int, prompt: Int)?
+        private var previewIDs: [UUID] = []
+        private var previewDirty = true
+
+        func showPreviews(_ photos: [Link.PastedPhoto]) {
+            let ids = photos.map(\.id)
+            guard previewDirty || ids != previewIDs else { return }
+            previewDirty = false
+            previewIDs = ids
+            previewRows = nil
+            var active: [Link.PastedPhoto] = []
+            if !photos.isEmpty, let offset, let text = output.text,
+               let slot = Self.previewSlot(in: text, cursor: offset), slot.count == photos.count {
+                previewRows = (slot.first, slot.prompt)
+                active = photos
+            }
+            var previous = tiles
+            tiles = active.enumerated().map { i, photo in
+                if let index = previous.firstIndex(where: { $0.id == photo.id }) {
+                    return previous.remove(at: index)
+                }
+                let thumbnail = UIImageView()
+                thumbnail.contentMode = .scaleAspectFit
+                thumbnail.clipsToBounds = true
+                thumbnail.layer.cornerRadius = 5
+                thumbnail.isAccessibilityElement = true
+                thumbnail.accessibilityLabel = "输入区图片 \(i + 1)"
+                insertSubview(thumbnail, belowSubview: bar)
+                Task { [weak thumbnail] in
+                    let decoded = await Task.detached(priority: .userInitiated) {
+                        PhotoEncoder.thumbnail(photo.data, pixels: 360)
+                    }.value
+                    if let decoded { thumbnail?.image = UIImage(cgImage: decoded) }
+                }
+                return (photo.id, thumbnail)
+            }
+            for old in previous { old.image.removeFromSuperview() }
+            setNeedsLayout()
+        }
+
+        static func previewSlot(in text: String, cursor: Int) -> (first: Int, prompt: Int, count: Int)? {
+            let string = text as NSString
+            guard cursor >= 0, cursor <= string.length else { return nil }
+            var prompt = string.lineRange(for: NSRange(location: cursor, length: 0)).location
+            while prompt > 0 {
+                let row = string.lineRange(for: NSRange(location: prompt, length: 0))
+                if string.substring(with: row).trimmingCharacters(in: .whitespaces).hasPrefix("›") { break }
+                prompt = string.lineRange(for: NSRange(location: prompt - 1, length: 0)).location
+            }
+            guard prompt > 0 else { return nil }
+            let matches = photoMarker.matches(in: text, range: NSRange(location: prompt, length: string.length - prompt))
+            // A clipped label or a foreign attachment makes the mapping ambiguous.
+            guard !matches.isEmpty, matches.enumerated().allSatisfy({ index, match in
+                string.substring(with: match.range(at: 1)) == String(index + 1)
+            }) else { return nil }
+            var first = prompt
+            for _ in 0..<6 {
+                guard first > 0 else { break }
+                let row = string.lineRange(for: NSRange(location: first - 1, length: 0))
+                guard string.substring(with: row).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { break }
+                first = row.location
+            }
+            return first < prompt ? (first, prompt, matches.count) : nil
+        }
+
+        private func layoutPreviews() {
+            guard let rows = previewRows, !tiles.isEmpty else { return }
+            let layout = output.layoutManager
+            func top(_ index: Int) -> CGFloat {
+                layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: index), effectiveRange: nil).minY
+            }
+            let bottom = top(rows.prompt)
+            let height = min(112, bottom - top(rows.first) - 6)
+            let width = min(116, (bounds.width - 12) / CGFloat(tiles.count) - 4)
+            for (index, tile) in tiles.enumerated() {
+                tile.image.isHidden = height < 32 || width < 24
+                if !tile.image.isHidden {
+                    tile.image.frame = CGRect(x: 8 + CGFloat(index) * (width + 4), y: bottom - height - 3,
+                                              width: width, height: height)
+                }
+            }
+        }
+
+        func previewID(at point: CGPoint) -> UUID? {
+            tiles.first { !$0.image.isHidden && $0.image.frame.contains(point) }?.id
+        }
+
         // Hit-test only the printed marker, not the whole row or trailing whitespace.
         func hitsPhoto(at point: CGPoint) -> Bool {
             let layout = output.layoutManager
@@ -258,7 +350,7 @@ struct TerminalSurface: UIViewRepresentable {
             let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             return layout.boundingRect(forGlyphRange: glyphs, in: output.textContainer).insetBy(dx: -2, dy: -3).contains(point)
         }
-        private static let photoMarker = try! NSRegularExpression(pattern: #"\[(?:Image|图片)\s*#\d{1,8}\]"#)
+        private static let photoMarker = try! NSRegularExpression(pattern: #"\[(?:Image|图片)\s*#(\d{1,8})\]"#)
 
         @objc private func inspectRow(_ gesture: UILongPressGestureRecognizer) {
             guard gesture.state == .began, let row = sourceRow(at: gesture.location(in: output)) else { return }
@@ -327,6 +419,7 @@ struct TerminalSurface: UIViewRepresentable {
 
         func render(_ text: String, colors: [[Int]] = [], cursor: Int?, size: CGFloat, holdCaret: Bool, width: CGFloat?) {
             if colors != lastColors || !content.utf8.elementsEqual(text.utf8) || pointSize != size || lastWidth != width || lastCursor != cursor {
+                previewDirty = true
                 lastColors = colors
                 lastWidth = width
                 lastCursor = cursor
@@ -469,6 +562,7 @@ struct TerminalSurface: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             output.frame = bounds
+            layoutPreviews()
             regions.frames = blocks.map { span, view in
                 let layout = output.layoutManager
                 let first = layout.glyphIndexForCharacter(at: span.location)

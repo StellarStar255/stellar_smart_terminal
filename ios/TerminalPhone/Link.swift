@@ -1410,7 +1410,19 @@ final class Link: ObservableObject {
         let id: UUID
         let key: DraftKey
         let data: Data
+        var inComposer = true
     }
+    var inlinePhotos: [PastedPhoto] { pastedPhotos.filter(\.inComposer) }
+
+    private func finishPhotoInput() {
+        guard let draftKey, photoHistory.contains(where: { $0.key == draftKey && $0.inComposer }) else { return }
+        photoHistory = photoHistory.map { item in
+            var photo = item
+            if photo.key == draftKey { photo.inComposer = false }
+            return photo
+        }
+    }
+
     @Published private var photoHistory: [PastedPhoto] = []
     var pastedPhotos: [PastedPhoto] {
         guard connected, !missingSession, !switching, let draftKey,
@@ -2887,6 +2899,7 @@ final class Link: ObservableObject {
         retryAt = nil
         flushDraft()
         if draftComputer != invite.pin {
+            photoHistory.removeAll()
             draftKey = nil
             draftComputer = invite.pin
             target = ""
@@ -3236,6 +3249,7 @@ final class Link: ObservableObject {
                     }
                     let changedLine = ok && reply["inputRevision"] != nil && self.returnRetry != nil
                     if ok, let revision = reply["inputRevision"] as? String {
+                        if revision.isEmpty { self.finishPhotoInput() }
                         self.inputState = revision.isEmpty ? .idle : .mine
                         self.inputAction = revision.isEmpty ? nil :
                             InputAction(take: false, revision: revision, target: self.target)
@@ -3893,7 +3907,7 @@ final class Link: ObservableObject {
         supportsPeek = false
         visitedOrder.removeAll()
         visitedScreens.removeAll()
-        photoHistory.removeAll()
+        if !retainExpiry { photoHistory.removeAll() }
         photoKey = nil
         clearRecovery()
         if connectionID != nil { trace("连接结束"); connectionID = nil }

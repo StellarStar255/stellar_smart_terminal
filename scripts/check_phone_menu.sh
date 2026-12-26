@@ -109,6 +109,11 @@ extension Link {
             screen = "[Image #1] [Image #2]  "
             cursor = screen?.utf16.count
             colors = [[0, 0x343147]]
+            if ProcessInfo.processInfo.arguments.contains("-Inline") {
+                screen = "Studio\n\n\n\n\n› [Image #1] [Image #2]  "
+                colors = (1...5).map { [$0, 0x343147] }
+                cursor = screen?.utf16.count
+            }
             for color in [UIColor.systemBlue, UIColor.systemOrange] {
                 let sheet = UIGraphicsImageRenderer(size: CGSize(width: 260, height: 160)).image { ctx in
                     color.setFill()

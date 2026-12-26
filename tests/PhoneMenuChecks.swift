@@ -353,6 +353,21 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(favorites.waitForNonExistence(timeout: 3))
     }
 
+    func testGalleryInline() {
+        let app = launch(["-Gallery", "-Inline"])
+        for i in 1...2 {
+            let keyboard = app.buttons["打开键盘"].firstMatch
+            if keyboard.exists { keyboard.tap() }
+            XCTAssertTrue(app.buttons["收起键盘"].firstMatch.waitForExistence(timeout: 3))
+            let image = app.images["输入区图片 \(i)"].firstMatch
+            XCTAssertTrue(image.waitForExistence(timeout: 4))
+            image.tap()
+            XCTAssertTrue(app.images["图片大图"].firstMatch.waitForExistence(timeout: 4))
+            XCTAssertTrue(app.staticTexts["\(i) / 2"].exists)
+            app.buttons["完成"].firstMatch.tap()
+        }
+    }
+
     func testGallery() {
         let app = launch(["-Gallery"])
         let entry = app.buttons["预览本机粘贴的图片，共 2 张"].firstMatch

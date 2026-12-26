@@ -1840,11 +1840,12 @@ struct Console: View {
         }, failure: { link.error = $0 })
     }
 
-    private func showPastedPhotos(choose: Bool = false) {
-        let images = link.pastedPhotos.map(\.data)
+    private func showPastedPhotos(choose: Bool = false, id: UUID? = nil) {
+        let items = link.pastedPhotos
+        let images = items.map(\.data)
         guard !images.isEmpty, !composing, !voice.active else { return }
         typing = false
-        gallery = PhotoGallery(title: "本机最近粘贴", images: images, start: choose ? nil : images.count - 1)
+        gallery = PhotoGallery(title: "本机最近粘贴", images: images, start: choose ? items.firstIndex { $0.id == id } : images.count - 1)
     }
 
     @ViewBuilder private var pastedButton: some View {
@@ -2042,7 +2043,7 @@ struct Console: View {
                        },
                        remember: { link.scrolled(to: $0, target: destination) },
                        historyLink: link, historyBlocked: busy || copying || linesVisible || editingDraft,
-                       openPhotos: link.pastedPhotos.isEmpty ? nil : { showPastedPhotos(choose: true) })
+                       openPhotos: link.pastedPhotos.isEmpty ? nil : { showPastedPhotos(choose: true, id: $0) })
             .id(link.target)
     }
 

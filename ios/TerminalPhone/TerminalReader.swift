@@ -22,7 +22,7 @@ struct TerminalReader: View {
     let remember: (UnitPoint) -> Void
     var historyLink: Link? = nil
     var historyBlocked = false
-    var openPhotos: (() -> Void)?
+    var openPhotos: ((UUID?) -> Void)?
     @State private var top: CGFloat = 0
     @State private var previousExtent: CGFloat?
     @State private var horizontal: CGFloat = 0
@@ -111,7 +111,9 @@ struct TerminalReader: View {
                                     size: size, wrap: wrap, availableWidth: area.size.width - 28,
                                     enabled: enabled && frozen == nil,
                                     typing: $typing, composing: $composing, caret: $caret,
-                                    sendText: sendText, sendKey: sendKey, inspect: inspect, regions: regions)
+                                    sendText: sendText, sendKey: sendKey, inspect: inspect, regions: regions,
+                                    photos: frozen == nil && replayText == nil && historyLink?.remoteScrolling != true
+                                        ? historyLink?.inlinePhotos ?? [] : [])
                         .overlay(alignment: .topLeading) {
                             // ScrollViewReader uses the layout frame, before visual offsets.
                             // Include nearby text so the caret isn't pinned to an edge.
@@ -137,10 +139,12 @@ struct TerminalReader: View {
                             switch result {
                             case .first: size = size <= 12 ? 17 : 11
                             case .second(let tap):
-                                if let openPhotos, !composing, let surface = regions.surface,
-                                   surface.hitsPhoto(at: surface.output.convert(tap.location, from: nil)) {
-                                    openPhotos()
-                                } else if enabled && frozen == nil { typing = true }
+                                if let openPhotos, !composing, let surface = regions.surface {
+                                    let point = surface.convert(tap.location, from: nil)
+                                    if let id = surface.previewID(at: point) { openPhotos(id); return }
+                                    if surface.hitsPhoto(at: point) { openPhotos(nil); return }
+                                }
+                                if enabled && frozen == nil { typing = true }
                             }
                         })
                         .id("screen")

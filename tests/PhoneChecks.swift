@@ -76,10 +76,32 @@ extension Link {
             for _ in 0..<2 { client.rememberPhoto(Data([UInt8(index)]), id: token, key: key) }
         }
         precondition(client.pastedPhotos.map(\.data) == (2..<14).map { Data([UInt8($0)]) })
+        precondition(client.inlinePhotos.count == 12)
+        client.finishPhotoInput()
+        precondition(client.inlinePhotos.isEmpty && client.pastedPhotos.count == 12)
+        let token = UUID()
+        client.rememberPhoto(Data([42]), id: token, key: key)
+        precondition(client.inlinePhotos.map(\.id) == [token])
+        client.disconnect(retainExpiry: true)
+        precondition(client.pastedPhotos.isEmpty)
+        client.connected = true
+        client.target = "branch"
+        client.draftKey = key
+        client.panes = [Pane(session: key.pane, id: client.target, name: "Pear")]
+        precondition(client.inlinePhotos.map(\.id) == [token])
         client.panes = [Pane(session: "new", id: client.target, name: "Pear")]
         precondition(client.pastedPhotos.isEmpty)
         client.disconnect()
         precondition(client.photoHistory.isEmpty)
+
+        let header = "🌳 Orchard\n"
+        let prompt = "› [Image #1] 描述\n  [Image #2]"
+        let screen = header + "\n\n\n" + prompt
+        let slot = TerminalSurface.Surface.previewSlot(in: screen, cursor: screen.utf16.count)
+        precondition(slot?.first == header.utf16.count && slot?.prompt == header.utf16.count + 3 && slot?.count == 2)
+        for other in [header + prompt, header + "\n\n› Hello", header + "\n\n› [Image #2]", header + "\n\n[Image #1]"] {
+            precondition(TerminalSurface.Surface.previewSlot(in: other, cursor: other.utf16.count) == nil)
+        }
     }
 
     private func checkSpeechAfterPhoto() async {
