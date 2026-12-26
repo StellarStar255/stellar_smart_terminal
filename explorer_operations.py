@@ -35,6 +35,7 @@ class ExplorerOperations:
         self.button.setFixedHeight(23)
         self.button.setMinimumWidth(23)
         self.button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._compact = False
         self._icons = None
         self._display = None
         self.button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -47,6 +48,12 @@ class ExplorerOperations:
         job.progress_changed.connect(self.refresh)
         job.visibility_changed.connect(self.refresh)
         self.refresh()
+
+    def set_compact(self, compact):
+        if compact != self._compact:
+            self._compact = compact
+            self._display = None
+            self.refresh()
 
     def set_icons(self, history, queue):
         self._icons = (history, queue)
@@ -80,9 +87,14 @@ class ExplorerOperations:
         caption = str(count) if count else ""
         if running and percent:
             caption = f"{percent} · {count}"
+        if count and self._compact:
+            # A transfer must not force a narrow sidebar wider. Keep the exact
+            # progress and task count accessible in the tooltip and menu.
+            label += f" · {count}"
+            caption = ""
         self.button.setText(caption)
         # Reserve a stable width across percentage updates to avoid path reflows.
-        sample = f"100% · {count}" if running and percent else caption
+        sample = f"100% · {count}" if caption and running and percent else caption
         self.button.setFixedWidth(30 + self.button.fontMetrics().horizontalAdvance(sample) if sample else 23)
         self.button.setToolTip(label)
         self.button.setAccessibleName(label)

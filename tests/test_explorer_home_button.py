@@ -35,6 +35,34 @@ class TestExplorerHomeButton(unittest.TestCase):
         self.assertEqual(got, [1])
         p.deleteLater()
 
+    def test_navigation_and_search_reflow(self):
+        from explorer_widget import ExplorerPanel
+        panel = ExplorerPanel()
+        self.addCleanup(panel.deleteLater)
+        self.addCleanup(panel.close)
+        panel.show()
+        buttons = (panel.back_dir_button, panel.forward_dir_button, panel.up_btn, panel.home_btn)
+        panel.search_edit.setFocus()
+        for width in (480, 305, 225, 480):
+            panel.resize(width, 350)
+            self.app.processEvents()
+            self.assertTrue(panel.search_edit.hasFocus())
+            for button in buttons:
+                self.assertEqual(button.size(), buttons[0].size())
+                self.assertEqual(button.y(), buttons[0].y())
+                self.assertFalse(button.icon().isNull())
+            for left, right in zip(buttons, buttons[1:]):
+                self.assertLess(left.geometry().right(), right.x())
+            if width < 255:
+                self.assertGreater(panel.search_mode_btn.y(), panel.home_btn.geometry().bottom())
+            else:
+                self.assertLess(panel.home_btn.geometry().right(), panel.search_mode_btn.x())
+                self.assertLessEqual(abs(panel.search_edit.y() - panel.home_btn.y()), 3)
+            self.assertLess(panel.search_mode_btn.geometry().right(), panel.search_edit.x())
+            self.assertGreaterEqual(panel.search_edit.width(), 100)
+            self.assertEqual(panel.breadcrumb.width(), panel.width())
+            self.assertGreater(panel.breadcrumb.y(), panel.search_edit.geometry().bottom())
+
     def test_home_returns_to_window_cwd(self):
         import main_window
         win = main_window.MainWindow()
@@ -44,6 +72,7 @@ class TestExplorerHomeButton(unittest.TestCase):
             win.working_dir_combo.setCurrentText(proj)
             win._apply_working_dir()
             panel = win._ensure_explorer_panel()
+            self.assertIs(panel.operations.button.parentWidget(), win._explorer_header)
             panel.set_root_path(other)
             # The deferred startup warm-up must respect this explicit navigation.
             from PyQt6.QtTest import QTest

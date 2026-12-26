@@ -993,6 +993,10 @@ def test_operation_indicator_lifecycle(panel):
             assert button.text() == '50% · 1'
             ops.submit('berries', lambda: pytest.fail("cancelled task ran"))
             assert button.text() == '50% · 2'
+            ops.set_compact(True)
+            assert not button.text() and '50%' in button.toolTip() and button.width() == 23
+            ops.set_compact(False)
+            assert button.text() == '50% · 2'
             ops._populate()
             assert all(a.text() != '—' for a in ops.menu.actions())
             job.hide_for_now()

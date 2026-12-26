@@ -1225,18 +1225,52 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if self.search_edit.text().strip():
             self._on_search_text_changed(self.search_edit.text())
 
+    def _fit_toolbar(self):
+        # Allow for a useful search field even with the transfer dialog collapsed.
+        available = self.width()
+        self.operations.set_compact(available < 310)
+        if not self._transfer_chip.isHidden():
+            available -= self._transfer_chip.sizeHint().width() + 4
+        compact, stacked = available < 340, available < 255
+        if self._toolbar_mode == (compact, stacked):
+            return
+        self._toolbar_mode = compact, stacked
+        direction = QHBoxLayout.Direction
+        self._toolbar.setDirection(direction.TopToBottom if stacked else direction.LeftToRight)
+        for row in (self._toolbar, self._navigation, self._search_row):
+            row.setSpacing(2 if compact else 4)
+        for button in self._nav_buttons:
+            button.setFixedSize(26 if compact else 30, 28)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_toolbar()
+
+    def _set_transfer_chip_visible(self, visible):
+        super()._set_transfer_chip_visible(visible)
+        self._fit_toolbar()
+
     def _setup_ui(self):
         """设置 UI"""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # 顶部搜索栏：左侧模式切换按钮（文件名 / 文件内容）+ 搜索框。
+        # 目录导航和搜索各自成组，窄侧栏可换行。
         # 文件名模式：多关键词（空格分隔）递归匹配名称；
         # 内容模式：在文件内容中递归查找（优先用 ripgrep，缺失则纯 Python 回退）。
-        search_bar = QHBoxLayout()
-        search_bar.setContentsMargins(4, 4, 4, 4)
-        search_bar.setSpacing(4)
+        self._toolbar = QHBoxLayout()
+        self._toolbar.setContentsMargins(4, 4, 4, 4)
+        self._navigation = QHBoxLayout()
+        self._search_row = QHBoxLayout()
+        self._toolbar.addLayout(self._navigation)
+        self._toolbar.addLayout(self._search_row, 1)
+
+        self.back_dir_button = QToolButton()
+        self.forward_dir_button = QToolButton()
+        self.back_dir_button.clicked.connect(lambda: self._navigate_history(False))
+        self.forward_dir_button.clicked.connect(lambda: self._navigate_history(True))
+        self._sync_directory_history()
 
         # 「上一级」：换根之后必须有路可回。以前这个面板的根只由主窗口
         # 路径栏驱动，所以没这个按钮；加了双击进入之后不给回路 = 把人困住。
@@ -1246,12 +1280,13 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         # 主页：一键回到窗口工作目录。往上翻了几层想回项目根，不用逐级点回去
         self.home_btn = QToolButton()
         self.home_btn.clicked.connect(self.home_requested.emit)
-        for btn in (self.up_btn, self.home_btn):
+        self._nav_buttons = (self.back_dir_button, self.forward_dir_button, self.up_btn, self.home_btn)
+        for btn in self._nav_buttons:
             btn.setIconSize(QSize(17, 17))
-            btn.setFixedSize(30, 28)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            search_bar.addWidget(btn)
+            self._navigation.addWidget(btn)
+        self._navigation.addStretch()
 
         self.search_mode_btn = QToolButton()
         self.search_mode_btn.setCheckable(True)
@@ -1260,14 +1295,14 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self.search_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.search_mode_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.search_mode_btn.toggled.connect(self._on_search_mode_toggled)
-        search_bar.addWidget(self.search_mode_btn)
+        self._search_row.addWidget(self.search_mode_btn)
 
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(t("search.placeholder"))
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.installEventFilter(self)
         self.search_edit.textChanged.connect(self._on_search_text_changed)
-        search_bar.addWidget(self.search_edit, 1)
+        self._search_row.addWidget(self.search_edit, 1)
 
         # 传输进度窗口被收起时才出现：点一下把窗口叫回来
         self._transfer_chip = QPushButton(t("transfer.reopen"))
@@ -1277,9 +1312,9 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._transfer_chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._transfer_chip.clicked.connect(self._reopen_transfer_job)
         self._transfer_chip.hide()
-        search_bar.addWidget(self._transfer_chip)
-
-        layout.addLayout(search_bar)
+        self._toolbar.addWidget(self._transfer_chip)
+        layout.addLayout(self._toolbar)
+        self._toolbar_mode = None
 
         # 当前所在目录：这个面板以前从不显示自己的路径（根只由主窗口顶部
         # 那条路径栏驱动），侧边栏嵌入模式下根本看不见，进到深层就不知道
@@ -1304,20 +1339,11 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         path_bar = QHBoxLayout()
         path_bar.setContentsMargins(0, 0, 0, 4)
         path_bar.setSpacing(0)
-        self.back_dir_button = QToolButton()
-        self.forward_dir_button = QToolButton()
-        for forward, button in ((False, self.back_dir_button), (True, self.forward_dir_button)):
-            button.setFixedSize(23, 23)
-            button.setIconSize(QSize(16, 16))
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.clicked.connect(lambda checked=False, f=forward: self._navigate_history(f))
-            path_bar.addWidget(button)
-        self._sync_directory_history()
         path_bar.addWidget(self.breadcrumb, 1)
         path_bar.addWidget(self.path_edit, 1)
         self.operations = ExplorerOperations(self)
-        path_bar.addWidget(self.operations.button)
+        self._navigation.addWidget(self.operations.button)
+        self._fit_toolbar()
         layout.addLayout(path_bar)
 
         # 搜索结果列表（扁平展示命中项；默认隐藏，搜索时替换 tree_view）。
@@ -1634,9 +1660,14 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QToolButton:hover:enabled {{ background-color: {bg_hover}; border-color: {accent}; }}
             QToolButton:pressed {{ background-color: {border}; }}
         """
-        for btn, icon in ((self.up_btn, 'up'), (self.home_btn, 'home')):
-            btn.setIcon(_make_git_tool_icon(icon, text, btn.iconSize().width()))
-            btn.setStyleSheet(navigation_style)
+        dim = QColor(text_dim)
+        dim.setAlphaF(.55)
+        for button, kind in zip(self._nav_buttons, ('back', 'forward', 'up', 'home')):
+            size = button.iconSize().width()
+            icon = _make_git_tool_icon(kind, text, size)
+            icon.addPixmap(_make_git_tool_icon(kind, dim, size).pixmap(size * 3, size * 3), icon.Mode.Disabled)
+            button.setIcon(icon)
+            button.setStyleSheet(navigation_style)
         path_style = f"""
             QToolButton {{ background: transparent; border: none; border-radius: 5px;
                            padding: 0 3px; color: {text}; }}
@@ -1644,13 +1675,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             QToolButton:enabled:pressed {{ background-color: {border}; }}
             QToolButton::menu-indicator {{ image: none; width: 0; }}
         """
-        for button, kind in ((self.back_dir_button, 'back'), (self.forward_dir_button, 'forward')):
-            icon = _make_git_tool_icon(kind, text, 16)
-            dim = QColor(text_dim)
-            dim.setAlphaF(.55)
-            icon.addPixmap(_make_git_tool_icon(kind, dim, 16).pixmap(48, 48), icon.Mode.Disabled)
-            button.setIcon(icon)
-            button.setStyleSheet(path_style)
         self._transfer_chip.setStyleSheet(
             f"QPushButton {{ color: {text}; background: {bg_medium}; border: 1px solid {border};"
             f" border-radius: 4px; padding: 0 5px; }}"
@@ -1714,7 +1738,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             {scrollbar_css}
         """)
 
-        # 搜索框（已置于带 4px 外边距的 search_bar 里，故自身不再加 margin）
+        # 搜索框外边距由工具栏提供。
         self.search_edit.setStyleSheet(f"""
             QLineEdit {{
                 background-color: {bg_medium};

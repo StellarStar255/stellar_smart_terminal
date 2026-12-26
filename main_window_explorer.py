@@ -33,6 +33,7 @@ class ExplorerPanelMixin:
         """)
         explorer_header_layout = QHBoxLayout(self._explorer_header)
         explorer_header_layout.setContentsMargins(10, 5, 10, 5)
+        explorer_header_layout.setSpacing(4)
 
         self._explorer_title = QLabel(t("explorer.title"))
         self._explorer_title.setStyleSheet("color: #22c55e; font-weight: bold;")
@@ -253,6 +254,9 @@ class ExplorerPanelMixin:
         current_theme = self.THEMES.get(self.current_theme, self.THEMES["午夜黑"])
         panel = ExplorerPanel(theme=current_theme)
         self.explorer_panel = panel
+        # Keep the full path row available to the breadcrumb and path editor.
+        header = self._explorer_header.layout()
+        header.insertWidget(header.indexOf(self._explorer_favorites_btn), panel.operations.button)
         self._apply_file_browser_font(panel)
         self.explorer_splitter.insertWidget(0, panel)
         if not (hasattr(self, 'editor_area') and self.editor_area.isVisible()):

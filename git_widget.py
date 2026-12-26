@@ -72,10 +72,9 @@ def _make_git_tool_icon(kind: str, color: str, px: int = 16) -> QIcon:
 
     elif kind in ('back', 'forward'):
         direction = -1 if kind == 'back' else 1
-        tip = cx + direction * s * .32
-        p.drawLine(QPointF(cx - direction * s * .32, cy), QPointF(tip, cy))
-        p.drawPolyline(QPointF(cx + direction * s * .04, s * .22),
-                       QPointF(tip, cy), QPointF(cx + direction * s * .04, s * .78))
+        p.drawPolyline(QPointF(cx - direction * s * .13, s * .24),
+                       QPointF(cx + direction * s * .13, cy),
+                       QPointF(cx - direction * s * .13, s * .76))
 
     elif kind == 'history':
         p.drawArc(QRectF(.13 * s, .13 * s, .74 * s, .74 * s), 160 * 16, -310 * 16)
