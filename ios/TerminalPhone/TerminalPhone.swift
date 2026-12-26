@@ -398,6 +398,8 @@ private struct ShortcutEditor: View {
 }
 
 struct Console: View {
+    private static let previousPaneSymbol = "rectangle.on.rectangle.angled.fill"
+
     @Environment(\.scenePhase) private var phase
     @Environment(\.verticalSizeClass) private var verticalSize
     @StateObject private var link = Link()
@@ -1545,7 +1547,7 @@ struct Console: View {
             rows.append(toggle("显示收藏终端栏", $pinnedBar))
             rows.append(toggle("本机只读", $link.readOnly, requiresIdle: true))
             if let previous, let label {
-                rows.append(action("切回 " + label, "arrow.uturn.backward", disabled: busy, available: idle) {
+                rows.append(action("切回 " + label, Self.previousPaneSymbol, disabled: busy, available: idle) {
                     guard link.acceptsPane(previous, from: origin) else { return }
                     typing = false
                     link.choose(previous)
@@ -1681,7 +1683,19 @@ struct Console: View {
             let previousLabel = previous.map(link.paneLabel)
             if let previous, let previousLabel {
                 peekButton(previous) { typing = false; link.choose(previous) } label: {
-                    Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+                    Image(systemName: Self.previousPaneSymbol)
+                        .font(.system(size: 20))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .white.opacity(0.65))
+                        .overlay {
+                            // Center the arrows on the front card of the angled stack.
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Ink.panel)
+                                .offset(x: 3, y: 2)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(width: 44, height: 44)
                 }.disabled(busy).accessibilityLabel("切回 " + previousLabel)
             }
             if let ms = link.latency, !typeSize.isAccessibilitySize {
