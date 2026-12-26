@@ -669,7 +669,7 @@ struct DraftEditor: View {
         NavigationStack {
             VStack(alignment: .leading) {
                 Text(link.destinationLabel).font(.caption).lineLimit(2).padding(.horizontal)
-                EditorField(editor: editor, initial: link.draft) { value in
+                EditorField(editor: editor, initial: link.draft, conversation: link.conversationInput) { value in
                     if link.composerDestination == key { link.draft = value }
                 }
                 Text("\(link.draft.utf8.count) / 32768 字节").font(.caption).padding(.horizontal)
@@ -696,6 +696,7 @@ struct DraftEditor: View {
     private struct EditorField: UIViewRepresentable {
         let editor: UITextView
         let initial: String
+        let conversation: Bool
         let change: (String) -> Void
         final class Delegate: NSObject, UITextViewDelegate {
             var change: (String) -> Void = { _ in }
@@ -708,7 +709,7 @@ struct DraftEditor: View {
         func makeCoordinator() -> Delegate { Delegate() }
         func makeUIView(context: Context) -> UITextView {
             editor.text = initial
-            editor.autocorrectionType = UserDefaults.standard.bool(forKey: "phone.draftCorrection") ? .default : .no
+            editor.autocorrectionType = conversation || UserDefaults.standard.bool(forKey: "phone.draftCorrection") ? .default : .no
             editor.autocapitalizationType = .none
             editor.smartDashesType = .no
             editor.smartQuotesType = .no

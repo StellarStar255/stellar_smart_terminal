@@ -399,6 +399,9 @@ extension Link {
             checkPhotoHistory()
             prefer(saved!.pin)
             groupComputer(saved!, name: "Reading Room")
+            precondition(!conversationInput)
+            precondition(setConversationInput(true, from: menuContext))
+            precondition(conversationInput)
             draft = "unfinished"
             // Use the same selection path as a tap on a live waiting pane.
             let index = panes.firstIndex { $0.id != target }!
@@ -419,6 +422,8 @@ extension Link {
             chooseReminder(pending, signal: .waiting, from: origin)
             await until { self.target == stable && !self.switching }
             precondition(previousPane?.id == first)
+            precondition(!conversationInput && !setConversationInput(true, from: origin))
+            precondition(!conversationInput)
             frozen = screen
             scrolled(to: UnitPoint(x: 0.25, y: 0.75), target: target)
             background()
@@ -440,6 +445,7 @@ extension Link {
         precondition(summary(for: saved!)?.total == 2)
         startOnce()
         await until { self.control && self.panes.count == 2 }
+        precondition(!conversationInput)
         precondition(restoredPane && frozen == screen && readingAnchor == UnitPoint(x: 0.25, y: 0.75))
         precondition(UserDefaults.standard.data(forKey: Self.positionKey) == nil)
         checkpointReading()

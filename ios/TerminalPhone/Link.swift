@@ -695,6 +695,22 @@ final class Link: ObservableObject {
     @Published private(set) var draftWarning = ""
     @Published private(set) var delivery = ""
     private var draftKey: DraftKey?
+    // An explicit choice for this pane only. Never route other shells into
+    // a saved, autocorrecting editor based on prompt text or a display name.
+    @Published private var conversationPanes: Set<DraftKey> = []
+    var conversationInput: Bool {
+        guard let draftKey else { return false }
+        return conversationPanes.contains(draftKey)
+    }
+
+    func setConversationInput(_ enabled: Bool, from origin: MenuContext) -> Bool {
+        guard acceptsMenu(origin, allowed: composerContext != nil && !inputBusy && frozen == nil),
+              let key = composerDestination else { return false }
+        if enabled { conversationPanes.insert(key) }
+        else { conversationPanes.remove(key) }
+        return true
+    }
+
     var composerDestination: DraftKey? {
         connected && control && !waitingForTerminal && !switching && !sending ? draftKey : nil
     }
@@ -3934,6 +3950,7 @@ final class Link: ObservableObject {
     }
 
     func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false, keepReading: Bool = false, preservePreview: Bool = false) {
+        conversationPanes.removeAll()
         let pausedAt: ContinuousClock.Instant
         if case .parked(let since) = suspension { pausedAt = since } else { pausedAt = .now }
         clearSuspension()

@@ -249,6 +249,31 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(keys.label, after)
     }
 
+    func testConversationInput() {
+        let app = launch(["-CursorKeys"])
+        let more = app.buttons["更多输入方式"].firstMatch
+        more.tap()
+        item("对话输入", in: app).tap()
+        let draft = app.descendants(matching: .any)["draft.inline"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 4))
+        draft.typeText("spring garden")
+        XCTAssertEqual(draft.value as? String, "spring garden")
+        app.buttons["收起"].firstMatch.tap()
+        let chat = app.buttons["打开对话输入"].firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 3))
+        chat.tap()
+        XCTAssertTrue(draft.waitForExistence(timeout: 3))
+        XCTAssertEqual(draft.value as? String, "spring garden")
+        app.buttons["收起"].firstMatch.tap()
+        app.descendants(matching: .any)["terminal.output"].firstMatch.tap()
+        XCTAssertTrue(draft.waitForExistence(timeout: 3))
+        app.buttons["收起"].firstMatch.tap()
+        more.tap()
+        item("切回实时输入", in: app).tap()
+        XCTAssertTrue(app.buttons["打开键盘"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["继续编辑草稿"].firstMatch.exists)
+    }
+
     func testKeyboardDraft() {
         let app = launch(["-CursorKeys"])
         app.buttons["打开键盘"].firstMatch.press(forDuration: 0.8)

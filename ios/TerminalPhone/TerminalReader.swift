@@ -23,6 +23,7 @@ struct TerminalReader: View {
     var historyLink: Link? = nil
     var historyBlocked = false
     var openPhotos: ((UUID?) -> Void)?
+    var openConversation: (() -> Void)?
     @State private var top: CGFloat = 0
     @State private var previousExtent: CGFloat?
     @State private var horizontal: CGFloat = 0
@@ -154,7 +155,10 @@ struct TerminalReader: View {
                                     for _ in 0..<abs(steps) { sendKey(steps < 0 ? "left" : "right") }
                                     UISelectionFeedbackGenerator().selectionChanged()
                                 }
-                                if enabled && frozen == nil { typing = true }
+                                if enabled && frozen == nil {
+                                    if let openConversation { openConversation() }
+                                    else { typing = true }
+                                }
                             }
                         })
                         .id("screen")

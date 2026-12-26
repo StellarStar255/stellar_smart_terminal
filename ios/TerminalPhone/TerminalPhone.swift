@@ -118,7 +118,7 @@ private struct PaneMenuState: Equatable {
 
 private struct InputMenuState: Equatable {
     let origin: Link.MenuContext
-    let busy, landscape, replies, commands, photos, pasted: Bool
+    let busy, landscape, replies, commands, photos, pasted, conversation: Bool
 }
 
 // Resolve reminders once per presentation. New arrivals update the badge
@@ -1810,14 +1810,24 @@ struct Console: View {
         draftFocused = true
     }
 
+    private func conversationAction(_ origin: Link.MenuContext, active: Bool) -> some View {
+        Button(active ? "切回实时输入" : "对话输入", systemImage: active ? "terminal" : "text.bubble") {
+            guard !busy, link.setConversationInput(!active, from: origin) else { return }
+            if !active { openDraft(from: origin) }
+        }.disabled(busy || link.composerContext == nil)
+    }
+
     private var keys: some View {
         HStack(spacing: 2) {
             let origin = link.menuContext
+            let conversation = link.conversationInput
             StableMenu(state: InputMenuState(origin: origin,
                 busy: busy, landscape: landscape, replies: landscape ? landscapeReplies : showReplies,
                 commands: link.composerDestination?.persistent == true,
-                photos: link.acceptsPhotos && link.retryPhoto == nil, pasted: !link.pastedPhotos.isEmpty)) {
+                photos: link.acceptsPhotos && link.retryPhoto == nil, pasted: !link.pastedPhotos.isEmpty,
+                conversation: conversation)) {
                 Menu {
+                    conversationAction(origin, active: conversation)
                     Button("常用命令", systemImage: "star.square") {
                         guard link.acceptsMenu(origin, allowed: !busy && link.composerDestination?.persistent == true) else { return }
                         typing = false
@@ -1865,14 +1875,16 @@ struct Console: View {
             }
             Button {
                 UISelectionFeedbackGenerator().selectionChanged()
-                typing.toggle()
+                if !typing && conversation { openDraft(from: origin) }
+                else { typing.toggle() }
             } label: {
-                Image(systemName: typing ? "keyboard.chevron.compact.down" : "keyboard")
+                Image(systemName: typing ? "keyboard.chevron.compact.down" : (conversation ? "text.bubble" : "keyboard"))
                     .foregroundStyle(Ink.amber)
             }
             .frame(width: landscape ? 48 : 38)
-            .accessibilityLabel(typing ? "收起键盘" : "打开键盘")
+            .accessibilityLabel(typing ? "收起键盘" : (conversation ? "打开对话输入" : "打开键盘"))
             .contextMenu {
+                conversationAction(origin, active: conversation)
                 Button("编辑多行文字", systemImage: "square.and.pencil") {
                     openDraft(from: origin)
                 }.disabled(busy || link.composerContext == nil)
@@ -1973,9 +1985,9 @@ struct Console: View {
             Label(link.destinationLabel, systemImage: "arrow.up.right.square")
                 .font(.caption).foregroundStyle(highlightTarget ? Ink.amber : Ink.muted).lineLimit(2).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            TextField("编辑文字", text: $link.draft, axis: .vertical)
+            TextField(link.conversationInput ? "写消息，点发送后提交" : "编辑文字", text: $link.draft, axis: .vertical)
                 .lineLimit(1...(landscape ? 3 : 6)).disabled(voice.active || link.sending)
-                .focused($draftFocused).autocorrectionDisabled(!draftCorrection).textInputAutocapitalization(.never)
+                .focused($draftFocused).autocorrectionDisabled(!link.conversationInput && !draftCorrection).textInputAutocapitalization(.never)
                 .font(.body).lineSpacing(3)
                 .padding(.horizontal, 12).padding(.vertical, 10)
                 .frame(minHeight: 44)
@@ -2110,6 +2122,7 @@ struct Console: View {
 
     private func reader(_ screen: String) -> some View {
         let destination = link.target
+        let origin = link.menuContext
         return TerminalReader(screen: screen, colors: link.visibleColors, cursor: link.cursor,
                        enabled: !immersive && link.control && !link.inputBusy && !link.switching && !editingDraft && !preparingImage && imageData == nil,
                        typing: $typing, composing: $composing,
@@ -2125,7 +2138,8 @@ struct Console: View {
                        },
                        remember: { link.scrolled(to: $0, target: destination) },
                        historyLink: link, historyBlocked: busy || copying || linesVisible || editingDraft,
-                       openPhotos: link.pastedPhotos.isEmpty ? nil : { showPastedPhotos(choose: true, id: $0) })
+                       openPhotos: link.pastedPhotos.isEmpty ? nil : { showPastedPhotos(choose: true, id: $0) },
+                       openConversation: link.conversationInput ? { openDraft(from: origin) } : nil)
             .id(link.target)
     }
 
