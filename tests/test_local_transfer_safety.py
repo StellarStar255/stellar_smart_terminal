@@ -998,9 +998,19 @@ def test_navigation_shortcuts_and_branches(panel, tmp_path):
     assert widget._current_path == str(tmp_path)
     QTest.keyClick(tree, Qt.Key.Key_BracketRight, ctrl)
     assert widget._current_path == str(one)
-    widget.back_dir_button.click()
+
+    def history_action(label):
+        from i18n import t
+        menu = widget._build_path_context_menu(widget._current_path)
+        return next(a for a in menu.actions() if a.text().split("\t")[0] == t(label))
+
+    history_action("editor.nav_back").trigger()
+    assert widget._current_path == str(tmp_path)
+    history_action("editor.nav_forward").trigger()
+    assert widget._current_path == str(one)
+    history_action("editor.nav_back").trigger()
     widget.set_root_path(str(two))
-    assert not widget.forward_dir_button.isEnabled()
+    assert not history_action("editor.nav_forward").isEnabled()
 
 
 def test_alt_drag_copy(panel, tmp_path):

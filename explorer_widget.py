@@ -1302,17 +1302,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         path_bar = QHBoxLayout()
         path_bar.setContentsMargins(0, 0, 0, 4)
         path_bar.setSpacing(0)
-        self.back_dir_button = QToolButton()
-        self.forward_dir_button = QToolButton()
-        for button, arrow in ((self.back_dir_button, Qt.ArrowType.LeftArrow),
-                              (self.forward_dir_button, Qt.ArrowType.RightArrow)):
-            button.setArrowType(arrow)
-            button.setAutoRaise(True)
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setEnabled(False)
-            path_bar.addWidget(button)
-        self.back_dir_button.clicked.connect(lambda: self._navigate_history(False))
-        self.forward_dir_button.clicked.connect(lambda: self._navigate_history(True))
         path_bar.addWidget(self.breadcrumb, 1)
         path_bar.addWidget(self.path_edit, 1)
         self.operations = ExplorerOperations(self)
@@ -1861,10 +1850,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if root.isValid():
             self.tree_view.setRootIndex(root)
 
-    def _sync_directory_history(self):
-        self.back_dir_button.setEnabled(bool(self._back_dirs))
-        self.forward_dir_button.setEnabled(bool(self._forward_dirs))
-
     def _navigate_history(self, forward):
         source, opposite = self._forward_dirs, self._back_dirs
         if not forward:
@@ -1875,7 +1860,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 opposite.append(self._current_path)
                 self.set_root_path(path, navigating=True)
                 break
-        self._sync_directory_history()
 
     def set_root_path(self, path: str, *, navigating=False):
         """设置根目录（路径未变时跳过，避免重复扫描目录）"""
@@ -1889,7 +1873,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             if not navigating and self.model.rootPath() and self._current_path != path:
                 self._back_dirs.append(self._current_path)
                 self._forward_dirs.clear()
-            self._sync_directory_history()
             self._current_path = path
             self.project_filters = self._load_project_filters(app_config.read_config(), path)
             self._proxy.project_filters = self.project_filters
@@ -2490,8 +2473,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._translate_search_mode()
         self.path_edit.setPlaceholderText(t("explorer.path_placeholder"))
         self.operations.refresh()
-        self.back_dir_button.setToolTip(t("editor.nav_back"))
-        self.forward_dir_button.setToolTip(t("editor.nav_forward"))
         self._transfer_chip.setText(t("transfer.reopen"))
         self._transfer_chip.setToolTip(t("transfer.reopen_tooltip"))
         shortcut = self._go_up_shortcut.key().toString(QKeySequence.SequenceFormat.NativeText)
@@ -2745,9 +2726,18 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
             menu.addAction(t("git.open_repository"), lambda: self.open_git_repository.emit(path))
 
     def _build_path_context_menu(self, path: str) -> QMenu:
-        """面包屑某一段（或当前目录）的右键菜单：收藏 + 复制路径。"""
+        """路径栏右键菜单：目录历史、收藏和复制路径。"""
         menu = QMenu(self)
         menu.setStyleSheet(self._menu_qss())
+        for forward, label, chord, history in (
+            (False, "editor.nav_back", "Ctrl+[", self._back_dirs),
+            (True, "editor.nav_forward", "Ctrl+]", self._forward_dirs),
+        ):
+            shortcut = QKeySequence(chord).toString(QKeySequence.SequenceFormat.NativeText)
+            action = menu.addAction(t(label) + "\t" + shortcut)
+            action.setEnabled(bool(history))
+            action.triggered.connect(lambda checked=False, f=forward: self._navigate_history(f))
+        menu.addSeparator()
         self._add_git_repository_action(menu, path)
         self._add_favorite_action(menu, path)
         menu.addSeparator()
