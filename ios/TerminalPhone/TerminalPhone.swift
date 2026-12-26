@@ -200,12 +200,38 @@ private struct StatusDot: View {
     }
 }
 
+// The gesture overlay receives touches instead of the SwiftUI button below it.
+private final class PaneSwitchTouchView: UIView {
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        backgroundColor = UIColor.white.withAlphaComponent(0.16)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        backgroundColor = bounds.contains(touch.location(in: self)) ? UIColor.white.withAlphaComponent(0.16) : .clear
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        backgroundColor = .clear
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        backgroundColor = .clear
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = min(bounds.width, bounds.height) / 2
+    }
+}
+
 // Keep the SwiftUI button for VoiceOver. UIKit distinguishes a release after
 // a hold from a tap and lets a scrolling list cancel the gesture.
 private struct PeekTouch: UIViewRepresentable {
     let link: Link
     let pane: Pane
     let tap: () -> Void
+    let isPaneSwitch: Bool
 
     @MainActor final class Coordinator: NSObject {
         var source: PeekTouch
@@ -229,7 +255,7 @@ private struct PeekTouch: UIViewRepresentable {
     }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+        let view = isPaneSwitch ? PaneSwitchTouchView() : UIView()
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.held))
         hold.minimumPressDuration = 0.38
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
@@ -446,6 +472,8 @@ struct Console: View {
         }
     }
     @State private var showingIncidents = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var paneSwitchTaps = 0
     @State private var choosingPane = false
     @State private var paneHeight: PresentationDetent = .large
     @State private var paneOptions: (pane: Pane, state: PaneMenuState, title: String)?
@@ -829,12 +857,12 @@ struct Console: View {
         }.equatable()
     }
 
-    private func peekButton<Label: View>(_ pane: Pane, action: @escaping () -> Void,
+    private func peekButton<Label: View>(_ pane: Pane, isPaneSwitch: Bool = false, action: @escaping () -> Void,
                                                 @ViewBuilder label: () -> Label) -> some View {
         Button(action: action, label: label)
             .overlay {
                 if !busy {
-                    PeekTouch(link: link, pane: pane, tap: action)
+                    PeekTouch(link: link, pane: pane, tap: action, isPaneSwitch: isPaneSwitch)
                         .id(pane.session).accessibilityHidden(true)
                 }
             }
@@ -1682,7 +1710,11 @@ struct Console: View {
             let previous = link.previousPane
             let previousLabel = previous.map(link.paneLabel)
             if let previous, let previousLabel {
-                peekButton(previous) { typing = false; link.choose(previous) } label: {
+                peekButton(previous, isPaneSwitch: true) {
+                    paneSwitchTaps += 1
+                    typing = false
+                    link.choose(previous)
+                } label: {
                     Image(systemName: Self.previousPaneSymbol)
                         .font(.system(size: 20))
                         .symbolRenderingMode(.palette)
@@ -1692,11 +1724,15 @@ struct Console: View {
                             Image(systemName: "arrow.triangle.2.circlepath")
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(Ink.panel)
+                                .rotationEffect(.degrees(reduceMotion ? 0 : Double(paneSwitchTaps) * 180))
+                                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: paneSwitchTaps)
                                 .offset(x: 3, y: 2)
                                 .accessibilityHidden(true)
                         }
                         .frame(width: 44, height: 44)
-                }.disabled(busy).accessibilityLabel("切回 " + previousLabel)
+                }
+                .sensoryFeedback(.selection, trigger: paneSwitchTaps)
+                .accessibilityLabel("切回 " + previousLabel)
             }
             if let ms = link.latency, !typeSize.isAccessibilitySize {
                 Button { showingIncidents = true } label: {
